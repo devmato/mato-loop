@@ -8,12 +8,13 @@
         :name="tab.key"
         :label="tab.label"
         :text="tab.title"
-        :accessible-label="`${tab.label}${tab.preview ? ', Vorschau' : ''}`"
+        :accessible-label="`${tab.label}${tab.preview ? ', Vorschau' : ''}${tab.status?.kind === 'unread' ? `, ${tab.status.label}` : ''}`"
         :close-label="`Tab ${tab.label} schließen`"
         :active="tab.key === activeKey"
         class="session-tabs__tab"
         :class="{
           'session-tabs__preview': tab.preview,
+          'session-tabs__unread': tab.status?.kind === 'unread',
           'session-tabs__dragging': draggedId === tab.key,
           'session-tabs__drop-before': dropTarget?.id === tab.key && !dropTarget.after,
           'session-tabs__drop-after': dropTarget?.id === tab.key && dropTarget.after
@@ -170,6 +171,10 @@ async function close(tab) {
 
 .session-tabs__dragging { opacity: .45 !important; }
 
+.session-tabs .session-tabs__tab.session-tabs__unread:not(.app-closable-tab--active) {
+  background: color-mix(in srgb, var(--app-shell-bg) 82%, var(--q-primary)) padding-box;
+}
+
 .session-tabs .session-tabs__tab.app-closable-tab--active {
   background: var(--app-page-bg);
   border-color: var(--app-surface-border);
@@ -213,6 +218,7 @@ async function close(tab) {
 .session-tabs :deep(.q-tab__indicator) { display: none; }
 .session-tabs :deep(.q-tabs__arrow) { display: none; }
 .session-tabs__preview :deep(.app-closable-tab__label) { font-style: italic; }
+.session-tabs__unread :deep(.app-closable-tab__label) { font-weight: 700; }
 .session-tabs :deep(.app-closable-tab__close) { min-width: 24px; flex-basis: 24px; }
 .session-tabs :deep(.app-closable-tab__close .q-icon) { font-size: 14px; }
 </style>

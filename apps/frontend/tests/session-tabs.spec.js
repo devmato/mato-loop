@@ -198,6 +198,19 @@ it('shows pending questions even before a restored session summary is loaded', a
     .toEqual(['ML', '1 offene Anfrage'])
 })
 
+it('highlights a session tab only while its answer is unread', async () => {
+  const { tabs, settings } = await mount()
+  settings.sessionTabsEnabled = true
+  tabs.visit(b, { keep: true })
+  const highlighted = () => [...root.querySelectorAll('.session-tabs__unread [role="tab"]')].map(tab => tab.getAttribute('aria-label'))
+  tabs.summaries = { b: { ...b, hasUnreadMessages: true } }
+  await nextTick()
+  const unread = highlighted()
+  tabs.summaries = { b }
+  await nextTick()
+  expect([unread, highlighted()]).toEqual([['Beta, Ungelesene Antwort'], []])
+})
+
 it('loads summaries for restored project sessions without loading sidebar scopes', async () => {
   const { tabs } = await mount()
   tabs.$patch({ owner: 'owner', loaded: true, items: [{ key: 'b', sessionId: 'b', title: 'Beta', projectId: 'project', preview: true }] })
