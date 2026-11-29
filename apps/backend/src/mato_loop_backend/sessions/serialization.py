@@ -481,8 +481,13 @@ def message_payload(
         else None
     )
     source = (item.provider_data or {}).get("_matoloop", {}).get("source", {})
+    subagent_update = (
+        item.role == "assistant" and runtime_data.get("origin") == "host"
+        and isinstance(runtime_data.get("subagentResults"), dict)
+    )
     content = (
         error.message if error
+        else "" if subagent_update
         else canonical_assistant_content(item.content) if item.role == "assistant"
         else item.content
     )
@@ -516,7 +521,7 @@ def message_payload(
         "id": str(item.id),
         "role": item.role,
         **({"requestId": runtime_data["requestId"]} if item.role == "user" and isinstance(runtime_data.get("requestId"), str) else {}),
-        "kind": "runtime_error" if error else "message",
+        "kind": "runtime_error" if error else "subagent_update" if subagent_update else "message",
         "state": "error" if error else "normal",
         "origin": "host" if error or runtime_data.get("origin") == "host" else item.role,
         "content": content,

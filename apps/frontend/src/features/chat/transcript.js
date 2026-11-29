@@ -151,7 +151,7 @@ export function buildChatTranscript(
   let executionBlocked = false
   const transcriptMessages = messages
     .map((message, index) => ({ message, index }))
-    .filter(({ message }) => message.role !== 'tool')
+    .filter(({ message }) => message.role !== 'tool' && message.kind !== 'subagent_update')
     .map(({ message, index }) => ({
       ...message,
       content: message.error ? apiErrorMessage(message.error) : message.content,

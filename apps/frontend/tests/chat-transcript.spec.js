@@ -14,7 +14,9 @@ describe('chat transcript', () => {
     const hasText = computed(() => Boolean(text.value))
     const transcript = computed(() => buildChatTranscript([
       { id: 'user', role: 'user', content: 'Start' },
-      { id: 'partial', role: 'assistant', content: 'Prefix', continuationSegment: true }
+      { id: 'partial', role: 'assistant', content: 'Prefix', continuationSegment: true },
+      { id: 'update', role: 'assistant', kind: 'subagent_update', continuationSegment: true,
+        content: 'Aktualisierungen delegierter Aufgaben sind eingetroffen.' }
     ], [], { running: true, liveMessage: {
       id: 'live', role: 'assistant', liveText: hasText.value ? () => text.value : null
     } }))
