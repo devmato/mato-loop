@@ -391,8 +391,8 @@ async def _fetch_transcript(
 
 WEB_SEARCH = ToolDefinition(
             "web_search",
-            "Search the web after resolving any clear catalog skill match. Fetch imageUrl from image "
-            "results before use.",
+            "Search the web after resolving a clear skill match. For image research, fetch the exact "
+            "imageUrl before use; snippets are not visual evidence.",
             WebSearchArguments,
             _web_search,
             requires_search=True,

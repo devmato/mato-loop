@@ -359,11 +359,6 @@ class ToolBatchResult:
     memory_workflow_resolved: bool = False
     memory_write_attempted: bool = False
     resolved_memory_outcome: str | None = None
-    required_search_called: bool = False
-    required_search_succeeded: bool = False
-    required_search_error: str | None = None
-    skill_load_called: bool = False
-    skill_load_succeeded: bool = False
 
 
 async def execute_tool_batch(
@@ -872,8 +867,7 @@ async def execute_tool_batch(
             )
             content, metadata = envelope.content, envelope.metadata
         workflow_repair = (
-            (call.name == "web_search" and session.web_search_policy == WebSearchPolicy.REQUIRED)
-            or call.name == "memory_write"
+            call.name == "memory_write"
             or (call.name == "render_openscad" and state.openscad_render_pending)
         )
         # A wrapper has no repair target. Match retries at the child call instead.
@@ -1069,16 +1063,6 @@ async def execute_tool_batch(
             await run_events.publish(run.id, {
                 "type": "agent.identity.updated", "identity": updated_identity,
             })
-        if call.name == "web_search":
-            state.required_search_called = True
-            if isinstance(error_code, str):
-                state.required_search_error = error_code
-            else:
-                state.required_search_succeeded = True
-        if call.name == "load_skill":
-            state.skill_load_called = True
-            if not isinstance(metadata.get("errorCode"), str):
-                state.skill_load_succeeded = True
 
     pending: list[AsyncGenerator[asyncio.Task[ToolResult], None]] = []
     pending_signatures: set[str] = set()

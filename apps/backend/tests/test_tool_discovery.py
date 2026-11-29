@@ -11,7 +11,8 @@ from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.integrations.mcp.adapter import mcp_model_tool_name
 from mato_loop_backend.integrations.registry import effective_execution_integration_settings
 from mato_loop_backend.models import ContextSummary, Message, WebSearchPolicy
-from mato_loop_backend.providers.base import ProviderResult, ToolCall
+from mato_loop_backend.providers.base import ProviderRequest, ProviderResult, ToolCall
+from mato_loop_backend.providers.openai_compatible import _chat_body, _responses_body
 from mato_loop_backend.settings.effective import integration_tool_loading
 from mato_loop_backend.settings.models import (
     GENERAL_PROFILE_ID,
@@ -36,12 +37,12 @@ def calendar(name="Calendar"):
                                config={"base_url": "https://calendar.example.test", "username": "owner"})
 
 
-def offer(instances, profile, records=()):
+def offer(instances, profile, records=(), *, defer_builtins=False, memory=False):
     settings = IntegrationSettings(instances=instances)
     tools = ToolSettings()
     tools._agent_profile = profile
-    effective = tool_registry.effective(settings, tool_settings=tools)
-    return offer_integration_tools(effective, settings, profile, list(records))
+    effective = tool_registry.effective(settings, tool_settings=tools, memory_enabled=memory, memory_write_enabled=memory)
+    return offer_integration_tools(effective, settings, profile, list(records), defer_builtins=defer_builtins)
 
 
 def discovery(result):
@@ -74,12 +75,12 @@ def test_loading_uses_existing_connection_and_profile_override_precedence(profil
 
 
 @pytest.mark.parametrize("kind,adapter,expected", [
-    ("calendar", "caldav", "all"),
-    ("browser", "browser", "all"),
-    ("music", "sonobin", "all"),
+    ("calendar", "caldav", "on_demand"),
+    ("browser", "browser", "on_demand"),
+    ("music", "sonobin", "on_demand"),
     ("mcp", "mcp_streamable_http", "on_demand"),
 ])
-def test_general_profile_native_default_uses_registered_adapter_not_transport(kind, adapter, expected):
+def test_general_profile_defaults_to_on_demand(kind, adapter, expected):
     instance = IntegrationInstance(name="Any name", integration_type=kind, adapter_type=adapter)
     assert integration_tool_loading(instance, general_profile()) == expected
 
@@ -133,7 +134,7 @@ async def test_shared_tool_schema_loads_only_pinned_accounts_and_search_rechecks
 
 
 @pytest.mark.parametrize("available", [True, False])
-def test_deferred_browser_guidance_respects_effective_availability(available):
+async def test_browser_discovery_respects_effective_availability(available):
     profile = AgentProfile(name="Agent", instructions="Task")
     browser = IntegrationInstance(
         name="Browser", integration_type="browser", adapter_type="browser",
@@ -141,7 +142,72 @@ def test_deferred_browser_guidance_respects_effective_availability(available):
         profile_permissions={profile.id: IntegrationPermissions(available=available)},
     )
     initial = offer([calendar(), browser], profile)
-    assert ("call search_tools with query=browser_tabs" in "\n".join(initial.prompt_fragments)) is available
+    context = SimpleNamespace(current_integrations=AsyncMock(return_value=IntegrationSettings(instances=[browser])))
+    result = await initial.tools["search_tools"].definition.handler(SearchToolsArguments(query="browser_tabs"), context)
+    assert ("browser_tabs" in result.metadata["toolDiscovery"]["tools"]) is available
+
+
+@pytest.mark.parametrize("serialize", [_chat_body, _responses_body])
+@pytest.mark.parametrize("name", ["customize_matoloop", "memory_browse", "memory_write", "request_session_permissions"])
+async def test_builtin_search_appends_schema_and_rechecks_profile_on_replay(serialize, name):
+    profile = general_profile()
+    initial = offer([], profile, defer_builtins=True, memory=True)
+    assert name not in initial.tools
+    result = await initial.tools["search_tools"].definition.handler(
+        SearchToolsArguments(query=name), None,
+    )
+    assert list(result.metadata["toolDiscovery"]["tools"]) == [name]
+    record = discovery(result)
+    reloaded = offer([], profile, [record], defer_builtins=True, memory=True)
+    messages = [{"role": "system", "content": "Stable host context"}, {"role": "user", "content": "Enable the skill"}]
+    before = serialize(ProviderRequest("local-model", messages, initial.schemas(), prompt_cache_key="session"))
+    after = serialize(ProviderRequest("local-model", messages, reloaded.schemas(), prompt_cache_key="session"))
+    assert json.dumps(after["tools"][:-1]) == json.dumps(before["tools"])
+    record.provider_data = json.loads(json.dumps(record.provider_data, sort_keys=True))
+    persisted = offer([], profile, [record], defer_builtins=True, memory=True)
+    assert json.dumps(serialize(ProviderRequest("local-model", messages, persisted.schemas(), prompt_cache_key="session"))) == json.dumps(after)
+    assert list(reloaded.tools)[-1] == name
+    profile.tool_availability[name] = False
+    settings = ToolSettings(tool_availability=profile.tool_availability)
+    effective = tool_registry.effective(
+        IntegrationSettings(), tool_settings=settings, memory_enabled=True, memory_write_enabled=True,
+    )
+    assert name not in offer_integration_tools(
+        effective, IntegrationSettings(), profile, [record], defer_builtins=True,
+    ).tools
+
+
+@pytest.mark.parametrize("name", ["notify", "silence"])
+async def test_chat_notice_discovery_only_loads_for_its_run(name):
+    settings, profile, run_id = IntegrationSettings(), general_profile(), uuid4()
+    effective = tool_registry.effective(settings, tool_settings=ToolSettings())
+
+    def offer_for(current_run, *records):
+        return offer_integration_tools(effective, settings, profile, list(records),
+                                       defer_builtins=True, run_id=current_run)
+
+    initial = offer_for(run_id)
+    assert name not in initial.tools
+    search = initial.tools["search_tools"].definition.handler
+    assert name not in (await search(SearchToolsArguments(query=f"{name} tools"), None)).metadata["toolDiscovery"]["tools"]
+    result = await search(SearchToolsArguments(query=name), None)
+    record = discovery(result)
+    record.provider_data["_matoloop"]["runId"] = str(run_id)
+    assert list(offer_for(run_id, record).tools) == [*initial.tools, name]
+    assert offer_for(uuid4(), record).schemas() == initial.schemas()
+
+
+async def test_named_connection_disambiguates_without_loading_tools():
+    first, second = calendar("Calendar"), calendar("Calendar")
+    initial = offer([first, second], general_profile(), defer_builtins=True)
+    search = initial.tools["search_tools"].definition.handler
+    context = SimpleNamespace(current_integrations=AsyncMock(return_value=IntegrationSettings(instances=[first, second])))
+    assert str(first.id) not in "\n".join(initial.prompt_fragments)
+    ambiguous = await search(SearchToolsArguments(query="tasks_create", integration_name="calendar"), context)
+    assert {item["id"] for item in json.loads(ambiguous.content)["ambiguousIntegrations"]} == {str(first.id), str(second.id)}
+    assert "toolDiscovery" not in ambiguous.metadata
+    scoped = await search(SearchToolsArguments(query="tasks_create", integration_id=first.id), context)
+    assert scoped.metadata["toolDiscovery"]["tools"]["tasks_create"] == [str(first.id)]
 
 
 async def test_computer_mcp_catalog_is_searchable_only_on_bound_computer():
@@ -164,16 +230,16 @@ async def test_computer_mcp_catalog_is_searchable_only_on_bound_computer():
         return offer_integration_tools(tools, eligible, profile, list(records))
 
     initial = offer_on(local.execution_agent_id)
-    catalog = next(fragment for fragment in initial.prompt_fragments if fragment.startswith("Integration catalog"))
-    assert '"transport": "computer-stdio"' in catalog
+    assert not any(fragment.startswith("Integration catalog") for fragment in initial.prompt_fragments)
     context = SimpleNamespace(current_integrations=AsyncMock(return_value=settings))
     result = await initial.tools["search_tools"].definition.handler(
         SearchToolsArguments(query="create model", integration_id=local.id), context,
     )
+    assert json.loads(result.content)["tools"][0]["integrations"][0]["transport"] == "computer-stdio"
     reloaded = offer_on(local.execution_agent_id, [discovery(result)])
     name = mcp_model_tool_name(local.id, "create_model", local.name)
     assert name in reloaded.tools
-    assert catalog in reloaded.prompt_fragments
+    assert not any(fragment.startswith("Integration catalog") for fragment in reloaded.prompt_fragments)
     assert reloaded.schemas()[:len(initial.tools)] == initial.schemas()
     other = offer_on(uuid4(), [discovery(result)])
     assert "SolidCraft" not in "\n".join(other.prompt_fragments) and name not in other.tools

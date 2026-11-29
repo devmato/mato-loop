@@ -30,23 +30,17 @@ from mato_loop_backend.web.access import webfetch_available
 class PermissionTarget(ToolArguments):
     tool: str = Field(
         min_length=1, max_length=200,
-        description="Exact offered tool name, such as shell_run. Do not add a functions. prefix.",
+        description="Exact offered tool name, without a prefix.",
     )
     arguments: dict[str, Any] = Field(
-        description=(
-            "Arguments matching the named tool's schema, as a JSON object, not a JSON string. "
-            "If the target tool offers _reason, its optional explanation belongs inside this object."
-        ),
+        description="Tool arguments as an object, including its own _reason if supplied.",
     )
 
 
 class RequestSessionPermissionsArguments(ToolArguments):
     requests: list[PermissionTarget] = Field(
         min_length=1, max_length=8,
-        description=(
-            "Proposed tool calls. Each item contains only tool and arguments. "
-            "An optional explanation for the whole preparation belongs in _reason alongside requests."
-        ),
+        description="Proposed calls. Put a shared explanation in the outer _reason.",
     )
 
 
@@ -168,15 +162,11 @@ async def request_session_permissions(arguments: RequestSessionPermissionsArgume
 
 REQUEST_SESSION_PERMISSIONS = ToolDefinition(
     "request_session_permissions",
-    "Prepare permissions without execution for unattended automations or on explicit request. "
-    "Use offered tools and arguments: session/workspace files, shell, context search, session read/browse, "
-    "web_search, webfetch for known URLs, and declared integrations. "
+    "Prepare session grants without executing calls, for unattended automations or on explicit request. "
+    "Use offered file, shell, context/session, web or integration tools with exact arguments. "
     "No elevation, environment overrides, automation management, notify or silence. "
-    "For directories, propose read/create_directory/delete_path at that path. "
-    "Files use exact paths; directories and unknown targets include descendants. Approval can select the parent. "
-    "Shell scopes bind command/context or the computer. "
-    "Allowed access needs no prompt; disabled stays blocked. Action-bound consent requires execution. "
-    "Wait for permissionsReady=true.",
+    "For directories, propose read/create_directory/delete_path on that path; scopes can include descendants. "
+    "Disabled and action-bound access cannot be preapproved. Wait for permissionsReady=true.",
     RequestSessionPermissionsArguments, request_session_permissions,
     label="Session-Freigaben anfragen", icon="verified_user",
     actions=(ToolAction("permissions.request", "Freigaben anfragen", category="write", default=ToolExecutionPolicy.AUTO, configurable=False, allowed_policies=(ToolExecutionPolicy.AUTO,)),),

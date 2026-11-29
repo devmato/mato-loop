@@ -36,7 +36,7 @@ Unter **Control Center > Session** bearbeitest du die Vorgaben; Agent, Modell un
 | Agent | Arbeitsweise, Tool-Rechte und Integrationsauswahl |
 | Modell und Reasoning | Modell und unterstützte Reasoning-Stufe |
 | Memory | Voll, nur lesen oder deaktiviert |
-| Websuche | Erzwingen, verfügbar oder deaktiviert |
+| Websuche | Bei Bedarf oder deaktiviert |
 | Computer und Arbeitsordner | Optionaler lokaler Ausführungsort |
 
 **Allgemein** bietet Allgemein und Sysadmin. Die **Coding**-Profile Plan, Build und Interactive benötigen einen verbundenen Computer mit zugänglichem Arbeitsordner. Eine Vorlagenauswahl ersetzt deren Sessionwerte, aber nicht Projekt, Computer, Arbeitsordner oder Websuche. Spätere Vorlagenänderungen wirken nicht rückwirkend.

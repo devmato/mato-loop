@@ -28,7 +28,7 @@ from mato_loop_backend.tools.catalog import (
     effective_tool_capabilities,
     tool_registry,
 )
-from mato_loop_backend.tools.discovery import offer_integration_tools
+from mato_loop_backend.tools.discovery import NOTICE_TOOLS, offer_integration_tools
 from mato_loop_backend.tools.registry import EffectiveToolSet
 
 
@@ -42,7 +42,6 @@ class TurnTools:
     effective_count: int
     schema_tokens: int
     inactive_groups: tuple[str, ...]
-    search_pending: bool
     available_names: frozenset[str]
     script_names: frozenset[str]
 
@@ -64,8 +63,6 @@ def select_turn_tools(
     memory_read_enabled: bool,
     memory_write_enabled: bool,
     web_fetch_enabled: bool,
-    required_search: bool,
-    required_search_completed: bool,
     memory_write_pending: bool,
     source_review_pending: tuple[str, str] | None,
     render_pending: bool,
@@ -135,7 +132,7 @@ def select_turn_tools(
             toolset = toolset.without(
                 "provide_file", "download_file", "generate_qr_code", "generate_image",
                 "edit_image", "generate_speech", "generate_audio", "save_skill",
-                "edit_skill", "select_execution_agent",
+                "edit_skill", "select_execution_agent", "customize_matoloop",
             )
             if execution_client is None:
                 toolset = toolset.without(
@@ -150,12 +147,16 @@ def select_turn_tools(
     wrapper = toolset.tools.get(SCRIPT_TOOL) if toolset is not None else None
     available_names = frozenset(toolset.tools if toolset else ())
     if toolset is not None:
-        toolset = offer_integration_tools(toolset, integration_settings, active_profile, discovery_records or [],
-                                         required_names=frozenset({"render_openscad"}) if render_pending else frozenset())
-    search_pending = required_search and not required_search_completed and not tool_budget_exhausted
-    if search_pending and toolset is not None:
-        toolset = toolset.only("web_search") if skill_state.active else toolset.only("load_skill", "edit_skill", "web_search")
-    elif memory_write_pending and toolset is not None:
+        required_names = frozenset({"render_openscad"}) if render_pending else frozenset()
+        if run.automation_origin:
+            required_names |= NOTICE_TOOLS
+        if memory_write_pending:
+            required_names |= {"memory_write", "memory_browse"}
+        toolset = offer_integration_tools(
+            toolset, integration_settings, active_profile, discovery_records or [],
+            required_names=required_names, defer_builtins=main_chat, run_id=run.id,
+        )
+    if memory_write_pending and toolset is not None:
         toolset = toolset.only("context_search", "memory_browse", "memory_write")
     elif source_review_pending is not None and toolset is not None:
         toolset = toolset.only("read")
@@ -202,8 +203,6 @@ def select_turn_tools(
                 elif isinstance(value, list):
                     pending.extend(value)
     schema_tokens = estimate_tokens(schemas, model.characters_per_token) if schemas else 0
-    if search_pending and "web_search" not in logical_names:
-        raise AgentRunError("agent.requiredWebSearchUnsupported")
     if memory_write_pending and "memory_write" not in logical_names:
         raise AgentRunError("agent.requiredMemoryWriteMissing")
     if render_pending and "render_openscad" not in logical_names:
@@ -213,5 +212,5 @@ def select_turn_tools(
     return TurnTools(
         integration_settings, execution_client, toolset, schemas,
         {schema["name"] for schema in schemas}, effective_count,
-        schema_tokens, inactive_groups, search_pending, available_names, script_names,
+        schema_tokens, inactive_groups, available_names, script_names,
     )

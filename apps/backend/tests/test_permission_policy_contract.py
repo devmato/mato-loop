@@ -51,6 +51,7 @@ from mato_loop_backend.permissions.policy import (
     media_permission,
     memory_write_permission,
     path_permission,
+    personal_settings_permission,
     project_session_path_permission,
     session_browse_permission,
     session_grant_options,
@@ -84,6 +85,7 @@ from mato_loop_backend.settings import (
 from mato_loop_backend.settings.models import (
     AgentProfilePermissions,
     IntegrationPermissions,
+    plan_profile,
     sysadmin_profile,
 )
 from mato_loop_backend.tools.actions import ToolAction
@@ -1366,6 +1368,21 @@ async def test_skill_policy_revocation_while_waiting_stops_loading(
     )
 
     assert decision == PermissionDecision.DENY
+
+
+async def test_plan_skill_update_requires_approval_with_automatic_settings_policy(tmp_path, monkeypatch):
+    profile = plan_profile()
+    session = _session(user_id=uuid4(), agent_profile_id=profile.id)
+    run = AgentRun(id=uuid4(), session_id=session.id, agent_profile_id=profile.id)
+    tools = _tool_settings({"policies": {"settings.personal.update": "auto"}})
+    monkeypatch.setattr(mock_agent_runtime, "load_agent_profile_tools", AsyncMock(return_value=(tools, profile)))
+    monkeypatch.setattr(mock_agent_runtime, "load_effective_integrations", AsyncMock(return_value=IntegrationSettings()))
+    assert await AgentRuntime._authorize(
+        _db_with_grants(), run, session,
+        ToolCall("skill", "customize_matoloop", {}),
+        personal_settings_permission(session.user_id, "skills", "update", skill_id=uuid4()),
+        _root_files(tmp_path, session), check_only=True,
+    ) == PermissionDecision.ASK
 
 
 @pytest.mark.usefixtures("mock_db_settings")

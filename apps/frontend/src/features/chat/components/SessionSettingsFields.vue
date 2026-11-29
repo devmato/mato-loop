@@ -214,15 +214,7 @@ const memoryModeIcon = computed(() => ({ full: 'memory', read_only: 'visibility'
 const searchAvailable = computed(() => integrations.search.effectiveEnabled)
 const webSearchOptions = computed(() => [
   {
-    label: searchAvailable.value && modelSupportsTools.value ? 'Erzwingen' : 'Erzwingen (nicht verfügbar)',
-    shortLabel: searchAvailable.value && modelSupportsTools.value ? 'Pflicht' : 'Nicht verfügbar',
-    value: 'required',
-    icon: 'travel_explore',
-    disable: !searchAvailable.value || !modelSupportsTools.value,
-    description: 'Vor jeder Antwort erfolgreich im Web suchen'
-  },
-  {
-    label: searchAvailable.value && modelSupportsTools.value ? 'Verfügbar' : 'Nicht verfügbar',
+    label: searchAvailable.value && modelSupportsTools.value ? 'Bei Bedarf' : 'Nicht verfügbar',
     shortLabel: searchAvailable.value && modelSupportsTools.value ? 'Auto' : 'Nicht verfügbar',
     value: 'available',
     icon: 'public',
@@ -231,7 +223,6 @@ const webSearchOptions = computed(() => [
   { label: 'Deaktiviert', shortLabel: 'Aus', value: 'disabled', icon: 'public_off', description: 'Kein Websuch-Tool anbieten' }
 ])
 const webSearchIcon = computed(() => ({
-  required: 'travel_explore',
   available: 'public',
   disabled: 'public_off'
 })[props.session?.webSearchPolicy] || 'public')
@@ -249,9 +240,6 @@ const webSearchMessage = computed(() => (
   || webSearchOptions.value.find((option) => option.value === props.session?.webSearchPolicy)?.description
   || 'Websuche für diese Session konfigurieren.'
 ))
-const requiredSearchUnavailable = computed(() => (
-  props.session?.webSearchPolicy === 'required' && (!searchAvailable.value || !modelSupportsTools.value)
-))
 const computerInfo = computed(() => (
   has('computer') && !executionAgents.loadFailed && !props.session?.preferredExecutionAgentId
     ? executionAgentMessage.value : ''
@@ -267,7 +255,6 @@ const warning = computed(() => {
     && props.session?.memoryUnavailableReason !== 'session.modelUnavailable'
     && (props.session?.memoryUnavailableReason || (!props.session?.memoryToolsAvailable && effectiveMemoryMode.value !== 'disabled'))
   ) warnings.push(memoryMessage.value)
-  if (requiredSearchUnavailable.value) warnings.push(webSearchTooltip.value || 'Die erforderliche Websuche ist nicht verfügbar.')
   if (has('computer') && executionAgentMessage.value && !computerInfo.value) warnings.push(executionAgentMessage.value)
   return warnings.join(' ')
 })
@@ -479,7 +466,7 @@ const WebSearchField = defineComponent(() => () => h(AppSelect, selectProps({
   persistentHint: !props.compact,
   'onUpdate:modelValue': (value) => update({ web_search_policy: value })
 }), {
-  prepend: () => h(QIcon, { name: webSearchIcon.value, size: props.compact ? '18px' : undefined, color: props.compact && requiredSearchUnavailable.value ? 'warning' : undefined }),
+  prepend: () => h(QIcon, { name: webSearchIcon.value, size: props.compact ? '18px' : undefined }),
   selected: props.compact ? () => h('span', { class: 'ellipsis' }, `${$q.screen.lt.sm ? 'Web' : 'Websuche'}: ${webSearchOptions.value.find(
     (option) => option.value === props.session?.webSearchPolicy
   )?.[$q.screen.lt.sm ? 'shortLabel' : 'label'] || 'Nicht verfügbar'}`) : undefined

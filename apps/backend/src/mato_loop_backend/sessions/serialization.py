@@ -145,7 +145,11 @@ def _public_research_payload(item: Message) -> dict[str, Any] | None:
         return None
     policy = research.get("policy")
     used = research.get("used")
-    if policy not in {item.value for item in WebSearchPolicy} or not isinstance(used, bool):
+    if not isinstance(policy, str) or not isinstance(used, bool):
+        return None
+    try:
+        policy = WebSearchPolicy(policy).value
+    except ValueError:
         return None
     linked_sources = []
     raw_sources = research.get("linkedSources")
@@ -317,7 +321,7 @@ def session_payload(
         "reasoningEffort": item.reasoning_effort,
         "memoryMode": item.memory_mode,
         "trustLevel": item.trust_level,
-        "webSearchPolicy": item.web_search_policy,
+        "webSearchPolicy": WebSearchPolicy(item.web_search_policy or WebSearchPolicy.AVAILABLE).value,
         "preferredExecutionAgentId": (
             str(item.preferred_execution_agent_id)
             if item.preferred_execution_agent_id

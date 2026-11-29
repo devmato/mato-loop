@@ -1802,6 +1802,13 @@ class AgentRuntime:
                 else sorted(set(session_write_paths) & set(ceiling_paths))
             )
         policy = agent_run_support._tool_policy(tool_settings, integration_settings, request)
+        if (
+            call.name == "customize_matoloop"
+            and (_profile.base_profile_id or _profile.id) == PLAN_PROFILE_ID
+            and request.capability == "settings.personal.update"
+            and policy == ToolExecutionPolicy.AUTO
+        ):
+            policy = ToolExecutionPolicy.ASK
         external_working_directory_policy = agent_run_support._external_working_directory_policy(tool_settings)
         sensitive_request = replace(
             request, capability="sensitive_data.access", resource_type="sensitive_data",

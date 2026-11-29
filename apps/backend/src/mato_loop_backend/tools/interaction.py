@@ -396,16 +396,11 @@ VARIABLE_WRITE = ToolDefinition(
 
 SECRET_INPUT = ToolDefinition(
             "secret_input",
-            "Collect usernames and secrets; return references, never values. "
-            "Reuse references by default. After rejected authentication, set refresh=true on affected fields; keep their names. "
-            "Submitting refresh invalidates old references, including skipped fields; cancellation keeps them. "
-            "References last for this run unless remembered for this session. "
-            "Call alone; continue work before answering. Pass references to protected text parts, "
-            "shell_run.environment, or customize_matoloop. Use masked=false for visible input only. "
-            "For selected-computer administrator input, set administrator=true, masked=true; "
-            "pass the reference as sudo_password_ref. Elevated tools request missing passwords directly. "
-            "Input grants no action rights. "
-            "Durable storage via customize_matoloop requires an explicit user request.",
+            "Call alone to collect credentials and continue using references, never values. Reuse live refs. "
+            "After rejection, set refresh=true with the same field names; submission replaces old refs even for skipped fields, "
+            "cancellation preserves them. Refs last for this run unless remembered for the session. "
+            "Pass refs to protected text, shell_run.environment or customize_matoloop; persist only on explicit request. "
+            "Admin input: administrator=true, masked=true, then sudo_password_ref. Elevated tools can request it directly.",
             SecretInputArguments,
             collect_secret_input,
             output_preview=False,

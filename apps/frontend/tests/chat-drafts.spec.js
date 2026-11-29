@@ -176,9 +176,9 @@ describe('chat drafts', () => {
     first.setDraft('Newer text', { defer: true })
     first.flushDraftWrite()
 
-    await second.updateActive({ web_search_policy: 'required' })
+    await second.updateActive({ web_search_policy: 'disabled' })
 
-    expect(loadDrafts('user-1').newSession).toMatchObject({ message: 'Newer text', options: { webSearchPolicy: 'required' } })
+    expect(loadDrafts('user-1').newSession).toMatchObject({ message: 'Newer text', options: { webSearchPolicy: 'disabled' } })
   })
 
   it('does not restore an autosaved session draft after explicit deletion', () => {
@@ -280,7 +280,7 @@ describe('chat drafts', () => {
     expect(restored.activeDraft).toBe('Bleibt lokal erhalten')
   })
 
-  it('migrates the persisted forced-search draft to the required policy', () => {
+  it('restores legacy forced-search drafts as on-demand search', () => {
     window.localStorage.setItem('matoLoopChatDrafts', JSON.stringify({
       ownerUserId: 'user-1',
       newSession: { message: '', options: { forceWebSearch: true } },
@@ -291,7 +291,7 @@ describe('chat drafts', () => {
     chat.setDraftOwner(null)
     chat.setDraftOwner('user-1')
 
-    expect(chat.activeContext.webSearchPolicy).toBe('required')
+    expect(chat.activeContext.webSearchPolicy).toBe('available')
   })
 
   it('preserves restored session trust when loading draft defaults', async () => {
@@ -338,18 +338,18 @@ describe('chat drafts', () => {
   it('sends the selected web-search policy when creating a session', async () => {
     api.post.mockResolvedValue({
       data: {
-        session: { id: 'session-1', webSearchPolicy: 'required', messages: [] },
+        session: { id: 'session-1', webSearchPolicy: 'disabled', messages: [] },
         runId: 'run-1'
       }
     })
     const chat = useChatStore()
     vi.spyOn(chat, 'watchRun').mockImplementation(() => {})
-    await chat.updateActive({ web_search_policy: 'required' })
+    await chat.updateActive({ web_search_policy: 'disabled' })
 
     await chat.startSession('Bitte recherchieren')
 
     expect(api.post).toHaveBeenCalledWith('/sessions', expect.objectContaining({
-      web_search_policy: 'required'
+      web_search_policy: 'disabled'
     }))
     expect(chat.current.userRequestCount).toBe(1)
   })
@@ -1285,7 +1285,7 @@ describe('chat drafts', () => {
       memoryUnavailableReason: 'session.modelUnavailable'
     })
 
-    await chat.reconcileNewSession(['default-model'], true)
+    await chat.reconcileNewSession(['default-model'])
 
     expect(chat.activeContext).toMatchObject({
       modelId: 'default-model',

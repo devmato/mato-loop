@@ -156,9 +156,7 @@ export function normalizedNewSessionDraft(value) {
       memoryUnavailableReason: typeof options.memoryUnavailableReason === 'string'
         ? options.memoryUnavailableReason
         : null,
-      webSearchPolicy: ['required', 'available', 'disabled'].includes(options.webSearchPolicy)
-        ? options.webSearchPolicy
-        : (options.forceWebSearch === true ? 'required' : 'available'),
+      webSearchPolicy: options.webSearchPolicy === 'disabled' ? 'disabled' : 'available',
       preferredExecutionAgentId: typeof options.preferredExecutionAgentId === 'string'
         ? options.preferredExecutionAgentId
         : null,

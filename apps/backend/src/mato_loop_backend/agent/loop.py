@@ -32,7 +32,6 @@ from mato_loop_backend.agent.run_support import (
     REQUIRED_MEMORY_WRITE_RETRIES,
     REQUIRED_OPENSCAD_RENDER_RETRIES,
     REQUIRED_OPENSCAD_SOURCE_REVIEW_RETRIES,
-    REQUIRED_WEB_SEARCH_RETRIES,
     TRUNCATED_TOOL_BATCH_RETRIES,
     logger,
 )
@@ -60,7 +59,6 @@ from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
 from mato_loop_backend.events import run_events
 from mato_loop_backend.execution import execution_agent_connections
 from mato_loop_backend.files.service import RootFileService
-from mato_loop_backend.integrations.search import search_available
 from mato_loop_backend.media.attachments import AttachmentService
 from mato_loop_backend.memory import policy as memory_policy
 from mato_loop_backend.message_content import canonical_assistant_content
@@ -71,7 +69,6 @@ from mato_loop_backend.models import (
     ExecutionAgent,
     Message,
     Project,
-    WebSearchPolicy,
 )
 from mato_loop_backend.privacy import shared_protection_cache
 from mato_loop_backend.providers.base import ProviderImageInput, ProviderTurnState, ToolCall
@@ -233,12 +230,6 @@ async def execute_loop_body(
 
     memory_state: memory_policy.EffectiveMemory | None = None
 
-    effective_search = search_available(integration_settings)
-    required_search = not delegated and chat_session.web_search_policy == WebSearchPolicy.REQUIRED
-    if required_search and not effective_search:
-        raise AgentRunError("integration.searchUnavailable")
-    if required_search and not model.supports_tools:
-        raise AgentRunError("agent.requiredWebSearchUnsupported")
     model_requests = 0
 
     def count_helper_request() -> None:
@@ -247,8 +238,6 @@ async def execute_loop_body(
 
     def next_helper_request() -> int:
         return model_requests + 1
-    required_search_completed = False
-    required_search_retries = 0
     empty_response_retries = 0
     privacy_repair_used = False
     model_repair_hint: str | None = None
@@ -519,8 +508,6 @@ async def execute_loop_body(
             delegated=delegated, memory_read_enabled=memory_state.read_enabled,
             memory_write_enabled=memory_state.write_enabled,
             web_fetch_enabled=web_fetch_enabled,
-            required_search=required_search,
-            required_search_completed=required_search_completed,
             memory_write_pending=memory_write_pending,
             source_review_pending=openscad_source_review_pending,
             render_pending=openscad_render_pending,
@@ -538,7 +525,6 @@ async def execute_loop_body(
         effective_tool_count = turn_tools.effective_count
         tool_schema_tokens = turn_tools.schema_tokens
         inactive_capability_groups = turn_tools.inactive_groups
-        search_pending = turn_tools.search_pending
         load_skill_results = partial(
             prepare_skill_context,
             db, records, run_id=run.id, user_id=chat_session.user_id, root_files=root_files,
@@ -599,9 +585,6 @@ async def execute_loop_body(
             project_directory=project.default_current_directory if project is not None else None,
             memory_context_enabled=memory_state.read_enabled,
             memory_overview_prefetched=memory_overview_prefetched,
-            web_search_required=required_search and not tool_budget_exhausted,
-            web_search_completed=required_search_completed,
-            web_search_retry=required_search_retries,
             openscad_render_pending=openscad_render_pending,
             openscad_source_review_pending=openscad_source_review_pending,
             memory_write_pending=memory_write_pending,
@@ -662,8 +645,7 @@ async def execute_loop_body(
             "tools": schemas,
             "tool_choice": "none" if script_finalization else (
                 "required" if not tool_budget_exhausted and (
-                    search_pending
-                    or memory_write_pending
+                    memory_write_pending
                     or openscad_render_pending
                     or openscad_source_review_pending is not None
                 )
@@ -715,7 +697,11 @@ async def execute_loop_body(
                 load_skill_results=load_skill_results,
                 runtime_context="\n\n".join(part for part in (review_context, tool_budget_prompt(
                     None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),
-                ), finalization_context, model_repair_hint) if part) or None,
+                ), finalization_context, model_repair_hint, (
+                    "Cite eligible sources beside the claims they support, using the exact returned URL and title. "
+                    "Use the hostname if no title was returned. Never invent citations."
+                    if research_sources else None
+                )) if part) or None,
                 schemas=schemas,
                 offered_tool_names=frozenset(effective_toolset.tools if effective_toolset else ()),
                 tool_snapshots=collect_tool_snapshots(
@@ -747,7 +733,6 @@ async def execute_loop_body(
 
         hold_response = (
             tool_budget_exhausted
-            or search_pending
             or memory_write_pending
             or openscad_render_pending
         )
@@ -888,14 +873,6 @@ async def execute_loop_body(
                 "stop", "tool_calls", "content_filter", *_OUTPUT_LIMIT_REASONS,
             } else {}),
         }
-        if search_pending and not rejected_batch_code and (
-            not normalized_calls
-            or any(call.name not in offered_tool_names for call in normalized_calls)
-        ):
-            required_search_retries += 1
-            if required_search_retries > REQUIRED_WEB_SEARCH_RETRIES:
-                raise AgentRunError("agent.requiredWebSearchMissing")
-            continue
         if memory_write_pending and not rejected_batch_code and (
             not normalized_calls
             or any(
@@ -981,7 +958,6 @@ async def execute_loop_body(
             serialized_calls=serialized_calls,
             content=assistant_content,
             trust_level=model_trust_level,
-            search_pending=search_pending,
             memory_write_pending=memory_write_pending,
             openscad_render_pending=openscad_render_pending,
             openscad_source_review_pending=openscad_source_review_pending,
@@ -1083,16 +1059,10 @@ async def execute_loop_body(
         openscad_source_review_retries = batch.openscad_source_review_retries
         repeated_tool_call_seen = batch.repeated_tool_call_seen
         repeated_tool_call_limit_reached = batch.repeated_tool_call_limit_reached
-        user_denied_batch = batch.user_denied_batch
         memory_workflow_started = batch.memory_workflow_started
         memory_workflow_resolved = batch.memory_workflow_resolved
         memory_write_attempted = batch.memory_write_attempted
         resolved_memory_outcome = batch.resolved_memory_outcome
-        required_search_called = batch.required_search_called
-        required_search_succeeded = batch.required_search_succeeded
-        required_search_error = batch.required_search_error
-        skill_load_called = batch.skill_load_called
-        skill_load_succeeded = batch.skill_load_succeeded
         if repeated_tool_call_seen:
             repeated_tool_call_repair_available = False
         if tool_budget_exhausted:
@@ -1126,27 +1096,7 @@ async def execute_loop_body(
                 raise AgentRunError("agent.requiredMemoryWriteMissing")
         if (repeated_tool_call_limit_reached or empty_script_rounds >= 2) and not budget_finalization:
             if (turn_tools.script_names and (research_used or read_evidence_available)
-                    and (not required_search or required_search_completed)
                     and not (memory_write_pending or openscad_render_pending or openscad_source_review_pending)):
                 script_finalization = True
                 continue
             raise AgentRunError("tool.scriptNoProgress" if empty_script_rounds >= 2 else "agent.repeatedToolCall")
-        if search_pending:
-            if user_denied_batch:
-                required_search_completed = True
-                required_search_retries = 0
-            elif required_search_succeeded:
-                required_search_completed = True
-                required_search_retries = 0
-            elif required_search_called:
-                required_search_retries += 1
-                if required_search_retries > REQUIRED_WEB_SEARCH_RETRIES and not budget_finalization:
-                    if required_search_error and required_search_error.startswith(
-                        "integration."
-                    ):
-                        raise AgentRunError(required_search_error)
-                    raise AgentRunError("agent.requiredWebSearchFailed")
-            elif (skill_load_called or turn_tools.script_names) and not skill_load_succeeded:
-                required_search_retries += 1
-                if required_search_retries > REQUIRED_WEB_SEARCH_RETRIES and not budget_finalization:
-                    raise AgentRunError("agent.requiredWebSearchMissing")

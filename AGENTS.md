@@ -65,10 +65,7 @@ This file defines the mandatory working rules for coding agents in MatoLoop.
 - Do not share another instance's database, Agent state, credentials or pairing state, or bypass checkout ownership checks. Keep existing instances untouched unless explicitly asked to operate on them.
 - Run evaluations through `./scripts/eval.sh`; it delegates to `./scripts/dev.sh compose` and adds `docker-compose.eval.yaml` only for evaluation-specific services.
 - Start the prepared production stack only when explicitly requested.
-- The development stack consists of `db`, `embedding`, `backend`, `frontend`, and `matoloop-agent`.
-- Each development stack owns `db_data` (PostgreSQL), `app_data` (separate backend, Agent state and Agent workspace subdirectories), and `dev_data` (installed dependencies and generated frontend files). Use `dev.sh` to initialize volume subpaths before starting containers; do not mount the entire application volume into individual services.
-- Only reproducible downloads use the repository-scoped `download_cache` volume, with separate uv, Yarn and embedding subdirectories; never put credentials or instance data there. Checks use disposable dependency/output mounts. See `docs/development.md#data`.
-- The repository bind mounts at `/workspace` (backend/frontend) and `/source` (Agent) exist only for HMR and live code changes.
+- Follow [development storage rules](docs/development.md#data) before changing mounts or volumes. Keep instance data isolated; shared caches hold reproducible downloads only.
 - `down` retains data. Outside the task-completion workflow above, `cleanup --dependencies` requires an explicit request to remove rebuildable dependencies; `cleanup --all`, `reset-storage`, and `down --volumes` require an explicit request to delete the affected instance's data. Confirmation flags are not authorization and never bypass tool approvals. Never prune unrelated Docker resources.
 
 ## Backend
@@ -103,42 +100,12 @@ This file defines the mandatory working rules for coding agents in MatoLoop.
 
 - Follow `docs/harness.md#prompt-construction-and-cache-stability`. Keep stable host contracts before changing context; do not prepend changing counters, timestamps, or inventories to the reusable prefix.
 - Preserve turn-local history: replay profile reminders, Memory envelopes, reasoning, and tool images at their original user turn or source exchange. Do not rebuild old turns from today's state merely for presentation.
-- Serialize equivalent provider input deterministically, including sorted tool-argument JSON keys across live and database-loaded history. Keep host-only projection metadata out of wire payloads.
-- Keep eligible tool schemas in stable order and Plan/Build's shared focused defaults aligned. Do not churn schemas merely for budgeting or tool selection; required workflows and live security/availability checks may narrow them.
-- Reuse identical request preparation only within its validated input/provider binding. Never cache permission decisions, skip post-approval checks, or revive revoked sources to preserve a prefix.
-- Keep privacy markers owner/session-isolated and protection caches bounded. Restoration authority stays request-local; never share restoration maps or log/persist cache originals.
-- Keep session cache routing stable in the provider adapter; retain Codex's matching `prompt_cache_key` and `session-id` mapping without leaking that header to other adapters.
-- Preserve the repository-discovery cache contract in `docs/harness.md#repository-instructions`: reuse historical target classification, not instruction contents or permissions; keep current-target checks and the aggregate file budget before effects.
-- Changes to prompt assembly, history projection, tool schemas, privacy, provider conversion/routing, or repository discovery must pass the affected cache regression tests linked in `docs/harness.md#prompt-construction-and-cache-stability`. Compare serialized retained prefixes across tool rounds and live-to-persisted follow-ups, not only internal objects; extend existing tests when a changed boundary lacks coverage. Do not weaken assertions merely to accept an unexplained prefix break or repeated scan.
-- Correctness, current instructions, privacy, revocation, and context limits take precedence over cache reuse. Document intentional prefix invalidation; distinguish historical measurements from new validation and never promise cache hits.
+- Keep wire serialization, schema order and adapter routing stable. Never cache permission decisions, skip post-approval checks, or revive revoked sources for cache reuse. Keep privacy and restoration authority isolated as specified in the harness.
+- Before changing repository discovery, read [its cache contract](docs/harness.md#repository-instructions). For any affected cache boundary, run the linked regressions and compare serialized prefixes across tool rounds and persisted follow-ups. Document intentional invalidation; never promise cache hits.
 
 ## Error Contract
 
-- Error responses contain a stable, language-neutral `error.code`.
-- Transfer dynamic values through `error.params`; field-related errors may include `error.field`.
-- The backend adds a controlled English `error.message` fallback for channels without localization.
-- English fallbacks come only from the central error catalog; raw Pydantic, provider, and exception text is never exposed.
-- The frontend translates error codes centrally in `apps/frontend/src/utils/api-errors.js`.
-- The central Axios response interceptor displays Axios errors as negative Quasar toasts.
-- Persistent agent and runtime errors appear as MatoLoop chat responses; SSE only accelerates delivery of that canonical state.
-- Non-persistable SSE transport errors and errors outside Axios use the same formatter and toast helper.
-- Unknown codes must fall back to a safe message based on HTTP status.
-- Frontend code must not compare error text or render structured error objects directly.
-
-Example:
-
-```json
-{
-  "error": {
-    "code": "validation.tooShort",
-    "message": "The request contains invalid data.",
-    "field": "password",
-    "params": {
-      "minLength": 10
-    }
-  }
-}
-```
+- Follow the [error contract](docs/architecture.md#error-contract): stable codes, structured details, central English fallbacks and central UI translation. Never expose raw provider or validation errors.
 
 ## Frontend
 
@@ -181,34 +148,12 @@ Example:
 - Before repeating or broadening a check, state the specific reason in one short sentence. Stop when the selected checks pass. Committing or writing the final response is not a reason to rerun them.
 - Documentation-only changes need a diff review, not application tests or builds.
 
-Run checks through the Docker development stack. Repository-wide checks, when warranted:
-
-```bash
-./scripts/dev.sh check
-./scripts/dev.sh test
-```
-
-Prefer the relevant target:
-
-```bash
-./scripts/dev.sh check backend
-./scripts/dev.sh check frontend
-./scripts/dev.sh check matoloop-agent
-./scripts/dev.sh test backend
-./scripts/dev.sh test frontend
-./scripts/dev.sh test matoloop-agent
-./scripts/dev.sh db current
-```
+Run the applicable checks through `./scripts/dev.sh`. See the [development guide](docs/development.md#checks-migrations-and-evaluations) for commands.
 
 For UI changes, verify the affected interaction. Check desktop and mobile when layout or responsive behavior is affected, and light and dark mode when theme-dependent appearance is affected; do not automatically require all four combinations for every UI change. If visual verification is unavailable, state that briefly and request screenshots only to resolve a concrete visual uncertainty. For API errors, verify both the backend contract and the human-readable frontend message.
 
 ## CI and Releases
 
-- Pull requests run complete checks and image builds without registry or release secrets and never publish artifacts.
-- Feature branch pushes run tests only. Both `develop` and `main` use `YYYY-MM-DD-<SHA8>` versions derived from the UTC commit date and Git SHA, with `-dirty` for local changes. The shared helper lives in `libs/python/version`. Stamp the version before packaging; Python/npm package versions are fixed packaging placeholders.
-- Add one `Release-Note: <category>: <text>` Git trailer at the end of a non-merge commit for each noteworthy change. Supported categories are `Added`, `Changed`, `Fixed`, and `Security`; use concise English text. Multiple trailers must be contiguous in the final commit-message paragraph. Commits without a trailer are omitted from release notes. There are no version bumps.
-- Start a release manually in GitHub Actions from `develop` or from a clean, current local `develop` branch with `./scripts/release.sh`. GitHub's manual workflow uses `GITHUB_TOKEN` and publishes the new release commit directly in the same workflow; its pushes do not trigger CI. The retained Forgejo workflow supports the same process when Forgejo is the primary host; disable Actions on the pull mirror. It commits dated notes, checks the result, fast-forwards release-only `main`, tags the final commit, and pushes atomically. Do not create release tags manually.
-- Both publication channels use the same immutable date/SHA image tags; moving aliases are `develop` and `latest`. Publication workflows are serialized so the same commit is not published twice concurrently. Published artifacts currently target `linux/amd64` only.
-- Agent setup and updates follow the running backend's full commit SHA, exposed by `/api/execution-agents/installation-target`. Freeze this target once per operation; do not select branches or require version equality to connect. Dirty or unknown backend builds cannot supply a managed installation target; local checkouts remain an explicit development path. Native and Docker updates stage and verify the exact commit without modifying user checkouts.
-- Managed Docker Agents support WebUI updates through their container launcher. Updates survive container restarts, but recreating a container restores its image version. Keep credentials and workspaces in their existing mounts. Reuse the shared container browser setup for builds and updates.
-- CI publishes images and releases only. GitHub is the primary host and Forgejo is a Git pull mirror. Shared CI helpers use neutral names and receive `CI_API_URL`, `CI_REPOSITORY`, and `CI_TOKEN` from the platform workflow. CI does not deploy, mutate deployment storage, or clean runner Docker storage.
+- Read [CI and Releases](docs/ci-and-releases.md) before changing CI, packaging or publication. Pull requests never publish or receive release secrets; CI never deploys or prunes deployment storage.
+- Use the documented release workflow, not manual tags or version bumps. Add contiguous English `Release-Note: <category>: <text>` trailers for noteworthy non-merge commits.
+- For Agent setup or updates, follow [Computer Maintenance](docs/computer-maintenance.md). Use the running backend's exact commit, not a branch; preserve existing credentials and workspaces.

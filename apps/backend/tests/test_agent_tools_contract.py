@@ -104,7 +104,7 @@ from mato_loop_backend.settings import (
     UserIntegrationSettings,
     UserProfileSettings,
 )
-from mato_loop_backend.settings.models import GITHUB_REPO_OPS_SKILL_ID, ModelConfig
+from mato_loop_backend.settings.models import GITHUB_REPO_OPS_SKILL_ID, ModelConfig, plan_profile
 from mato_loop_backend.skill_packages import (
     MAX_SKILL_BYTES,
     SkillFile,
@@ -2056,8 +2056,6 @@ def test_browser_setup_hint_only_in_main_chat(session_type, has_parent, expects_
         memory_read_enabled=False,
         memory_write_enabled=False,
         web_fetch_enabled=False,
-        required_search=False,
-        required_search_completed=False,
         memory_write_pending=False,
         source_review_pending=None,
         render_pending=False,
@@ -3564,7 +3562,8 @@ async def test_customize_skill_respects_approval_and_updates_current_catalog(
         "action": "update", "area": "skills", "changes": {"skill_id": str(skill_id), "enabled": True},
     })
     context = _context(tmp_path, update, decision=PermissionDecision.DENY)
-    context.tool_settings.private_permissions.policies["settings.personal.update"] = "ask"
+    context.tool_settings._agent_profile = plan_profile()
+    context.tool_settings.private_permissions.policies["settings.personal.update"] = "auto"
     monkeypatch.setattr(mock_tools_access, "profile_tool_settings", AsyncMock(return_value=context.tool_settings))
     instance, personal = InstanceSkillsSettings(), SkillsSettings()
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(
@@ -3577,6 +3576,8 @@ async def test_customize_skill_respects_approval_and_updates_current_catalog(
     context.tool_settings.private_permissions.policies["settings.personal.read"] = "auto"
     listed = json.loads((await tool_registry.execute(get, context)).content)["skills"]
     assert {"id": str(skill_id), "name": "github-repo-ops", "enabled": False} in listed
+    unrelated = ToolCall("memory", "customize_matoloop", {"action": "update", "area": "memory", "changes": {"enabled": False}})
+    assert (await tool_registry.execute(unrelated, context)).metadata["errorCode"] == "tool.unavailable"
 
     denied = await tool_registry.execute(update, context)
     assert denied.metadata["errorCode"] == "permission.denied"

@@ -44,11 +44,11 @@ One immutable effective set belongs to one model request. Schema export, validat
 
 ### Tool loading
 
-Profiles support `integrationToolLoading=on_demand|native|all`. Allgemein defaults to `native`; other shipped profiles to `on_demand`. A connection's `toolLoading` resolves from selected-profile entry, base-profile entry, connection default, then profile default. Built-in tools remain directly offered.
+Shipped profiles default to `on_demand`. Existing profile (`integrationToolLoading=on_demand|native|all`) and connection overrides still apply. A connection's `toolLoading` resolves from selected-profile entry, base-profile entry, connection default, then profile default. Main chats also defer selected specialized built-ins; core built-ins remain directly offered.
 
 `search_tools` searches the already eligible catalog and loads at most five definitions; it executes no external action and grants no rights. Its search index is built on the first call and reused within that offered tool set; each call still checks current integration availability. Discoveries persist with ordinary tool messages in the session, independently of the selected profile, and rebuild in stable order after the current compaction boundary. Current availability, permissions and delegation ceilings determine which discovered tools can be offered or executed. A temporarily excluded discovery can become available again without another search. Compaction/context pressure may expire old discovery metadata without deleting results; tools can be searched again. Delegation freezes the eligible catalog, not just already discovered tools. Stable offers aid prefix caching but do not guarantee hits.
 
-The eligible integration catalog includes stable connection IDs. Pass `integration_id` to restrict search to a named connection; query text, including `+` prefixes, is not a connection filter. Unknown or unavailable IDs yield no matches, never a global fallback. Each result identifies its source connections by ID, name and type. Shared tools load only the matching connection bindings; the filter neither disables already offered tools nor authorizes execution.
+The startup prompt contains no connection inventory. Search by tool name or task, optionally narrowing to an exact `integration_name` or `integration_id`. Unknown or unavailable connections yield no matches; ambiguous names return candidates without loading their schemas. Omit the query to list up to 30 eligible connections without loading tools. Each result identifies its source connections by ID, name and type. Shared tools load only the matching connection bindings; the filter neither disables already offered tools nor authorizes execution.
 
 ## MCP
 

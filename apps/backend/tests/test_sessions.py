@@ -3015,7 +3015,7 @@ async def test_session_accepts_unavailable_model_for_host_failure(monkeypatch, s
     start.assert_awaited_once()
 
 
-async def test_required_search_unavailability_does_not_reject_user_message(monkeypatch) -> None:
+async def test_legacy_required_search_session_accepts_messages(monkeypatch) -> None:
     user = _user()
     session = ChatSession(
         id=uuid4(),
@@ -3023,6 +3023,9 @@ async def test_required_search_unavailability_does_not_reject_user_message(monke
         title="Test",
         web_search_policy="required",
     )
+    assert session_payload(session)["webSearchPolicy"] == "available"
+    assert SessionCreateRequest(content="Test", web_search_policy="required").web_search_policy == "available"
+    assert SessionUpdateRequest(web_search_policy="required").web_search_policy == "available"
     run = AgentRun(id=uuid4(), session_id=session.id, status="queued")
     user_message = Message(
         id=uuid4(), session_id=session.id, role="user", content="Aktuelle Frage"

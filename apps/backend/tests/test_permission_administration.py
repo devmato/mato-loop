@@ -298,7 +298,7 @@ async def test_profile_integration_default_preserves_tool_overrides(monkeypatch,
     response = await get_profile_integration_availability(profile_id, user, db, scope)
     tools, _ = await load_agent_profile_tools(db, user.id, profile_id, TrustLevel.PUBLIC)
     assert (response["integrationsEnabledByDefault"], response["integrationToolLoading"],
-            response["inheritedIntegrationToolLoading"], tool_execution_policy(tools, "shell.write")) == (False, None, "native", "auto")
+            response["inheritedIntegrationToolLoading"], tool_execution_policy(tools, "shell.write")) == (False, None, "on_demand", "auto")
 
 
 def test_profile_integration_default_rejects_removed_connection_assignments():

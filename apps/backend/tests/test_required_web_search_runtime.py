@@ -32,7 +32,6 @@ from mato_loop_backend.agent.research import _linked_research_source_ids
 from mato_loop_backend.agent.run_contracts import (
     AgentRunError,
     ApprovalResolution,
-    _VisibleResponse,
 )
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.automations import AutomationService
@@ -92,13 +91,17 @@ async def test_session_automation_context_refreshes_between_model_requests(monke
         search_policy=WebSearchPolicy.DISABLED,
         input_budget_tokens=100_000,
     )
+    db.get.return_value.session_type = "chat"
+    run.automation_origin = True
     monkeypatch.setattr(AutomationService, "session_definitions", AsyncMock(side_effect=[
         [{"name": "Check", "task": "Watch the job", "revision": 1}],
         [{"name": "Check", "task": "Watch the updated job", "revision": 2}],
     ]))
     await AgentRuntime._execute_loop(db, run)
+    assert requests[0]["tools"] == requests[1]["tools"]
+    assert [tool["name"] for tool in requests[0]["tools"] if tool["name"] in {"notify", "silence"}] == ["notify", "silence"]
     assert [
-        task in request["messages"][0]["content"]
+        task in request["messages"][-1]["content"]
         for task, request in zip(("Watch the job", "Watch the updated job"), requests, strict=True)
     ] == [True, True]
 
@@ -396,7 +399,7 @@ async def test_child_reuses_context_and_only_inherited_computer_files(
     execution_agent_id = uuid4() if computer else None
     db, run, requests, projections, _events = await _runtime_setup(
         monkeypatch, [ProviderResult(content="Translated text", finish_reason="stop")],
-        search_policy=WebSearchPolicy.REQUIRED, reasoning_effort="high",
+        search_policy=WebSearchPolicy.AVAILABLE, reasoning_effort="high",
         execution_agent_id=execution_agent_id,
         execution_operations=("filesystem.read", "filesystem.write") if computer else (),
     )
@@ -1396,7 +1399,7 @@ async def test_reasoning_summary_label_remains_after_content_updates(
     ] == ["Nachdenken", "Plan prüfen", "Plan prüfen"]
 
 
-async def test_required_search_loads_matching_skill_before_search(monkeypatch) -> None:
+async def test_search_can_use_loaded_skill_context(monkeypatch) -> None:
     skill = SkillDefinition(
         name="current-research",
         description="Use for current web research.",
@@ -1443,111 +1446,12 @@ async def test_required_search_loads_matching_skill_before_search(monkeypatch) -
     db.add.side_effect = persist
     await AgentRuntime._execute_loop(db, run)
 
-    assert {tool["name"] for tool in requests[0]["tools"]} == {
-        "load_skill",
-        "edit_skill",
-        "web_search",
-    }
-    assert [tool["name"] for tool in requests[1]["tools"]] == ["web_search"]
+    assert "load_skill" in {tool["name"] for tool in requests[0]["tools"]}
+    assert "web_search" in {tool["name"] for tool in requests[1]["tools"]}
     assert skill.instructions not in projections[0]["system_prompt"]
     assert skill.instructions not in projections[1]["system_prompt"]
     results = await projections[1]["load_skill_results"](set())
     assert any(skill.instructions in result for result in results.values())
-
-
-async def test_repeated_skill_loads_do_not_satisfy_required_search(
-    monkeypatch,
-) -> None:
-    skill = SkillDefinition(
-        name="current-research",
-        description="Use for current web research.",
-        instructions="Search official sources first.",
-    )
-    stale = ToolCall(
-        id="stale-load",
-        name="load_skill",
-        arguments={"skill_id": str(skill.id)},
-    )
-    db, run, requests, _projections, events = await _runtime_setup(
-        monkeypatch,
-        [
-            ProviderResult(
-                tool_calls=[
-                    ToolCall(
-                        id="initial-load",
-                        name="load_skill",
-                        arguments={"skill_id": str(skill.id)},
-                    )
-                ],
-                finish_reason="tool_calls",
-            ),
-            ProviderResult(tool_calls=[stale], finish_reason="tool_calls"),
-            ProviderResult(tool_calls=[stale], finish_reason="tool_calls"),
-            ProviderResult(tool_calls=[stale], finish_reason="tool_calls"),
-        ],
-        skills=[skill],
-    )
-
-    async def execute(call, context, bound_tool):
-        return await ToolRegistry._execute_definition(
-            tool_registry, call, context, bound_tool
-        )
-
-    tool_registry._execute_definition.side_effect = execute
-
-    with pytest.raises(AgentRunError) as exc_info:
-        await AgentRuntime._execute_loop(db, run)
-
-    assert exc_info.value.code == "agent.requiredWebSearchMissing"
-    assert len(requests) == 4
-    tool_registry._execute_definition.assert_awaited_once()
-    persisted = [
-        call.args[0]
-        for call in db.add.call_args_list
-        if isinstance(call.args[0], Message)
-    ]
-    assert [message.role for message in persisted] == ["assistant", "tool"]
-    assert "stale-load" not in str([message.tool_calls for message in persisted])
-    assert all(event.get("toolCallId") != "stale-load" for event in events)
-
-
-async def test_invalid_skill_loads_consume_required_search_retries(monkeypatch) -> None:
-    skill = SkillDefinition(
-        name="current-research",
-        description="Use for current web research.",
-        instructions="Search official sources first.",
-    )
-    db, run, requests, _projections, _events = await _runtime_setup(
-        monkeypatch,
-        [
-            ProviderResult(
-                tool_calls=[
-                    ToolCall(
-                        id=f"invalid-load-{index}",
-                        name="load_skill",
-                        arguments={"skill_id": str(uuid4())},
-                    )
-                ],
-                finish_reason="tool_calls",
-            )
-            for index in range(3)
-        ],
-        skills=[skill],
-    )
-
-    async def execute(call, context, bound_tool):
-        return await ToolRegistry._execute_definition(
-            tool_registry, call, context, bound_tool
-        )
-
-    tool_registry._execute_definition.side_effect = execute
-
-    with pytest.raises(AgentRunError) as exc_info:
-        await AgentRuntime._execute_loop(db, run)
-
-    assert exc_info.value.code == "agent.requiredWebSearchMissing"
-    assert len(requests) == 3
-    assert tool_registry._execute_definition.await_count == 3
 
 
 async def test_load_skill_is_rejected_when_called_with_another_tool(monkeypatch) -> None:
@@ -2165,13 +2069,14 @@ async def test_direct_message_arriving_at_final_commit_keeps_run_open(monkeypatc
         _clear_continuation_test_state(run.id)
 
 
-async def test_available_can_answer_without_research(monkeypatch) -> None:
+@pytest.mark.parametrize("stored_policy", ["available", "required"])
+async def test_available_can_answer_without_research(monkeypatch, stored_policy) -> None:
     answer = "Antwort aus stabilem Wissen"
     db, run, requests, _, events = await _runtime_setup(
         monkeypatch,
         [ProviderResult(content=answer, finish_reason="stop")],
-        search_policy=WebSearchPolicy.AVAILABLE,
     )
+    db.get.return_value.web_search_policy = stored_policy
 
     await AgentRuntime._execute_loop(db, run)
 
@@ -2187,7 +2092,7 @@ async def test_available_can_answer_without_research(monkeypatch) -> None:
     }
 
 
-async def test_required_search_transitions_to_the_shared_streaming_loop(monkeypatch) -> None:
+async def test_optional_search_streams_with_sources(monkeypatch) -> None:
     answer = f"{'A' * 1_100} {SOURCE_CITATION}"
     db, run, requests, projections, events = await _runtime_setup(
         monkeypatch,
@@ -2209,21 +2114,16 @@ async def test_required_search_transitions_to_the_shared_streaming_loop(monkeypa
 
     await AgentRuntime._execute_loop(db, run)
 
-    assert [request["tool_choice"] for request in requests] == ["required", "auto"]
-    assert [tool["name"] for tool in requests[0]["tools"]] == ["load_skill", "edit_skill", "web_search"]
+    assert [request["tool_choice"] for request in requests] == ["auto", "auto"]
     assert {tool["name"] for tool in requests[1]["tools"]} >= {
         "read",
         "web_search",
     }
-    assert "Mandatory web research is active" in projections[0]["system_prompt"]
-    assert "Mandatory web research is active" not in projections[1]["system_prompt"]
-    assert "Web research contract:" in projections[0]["system_prompt"]
-    assert "Web research contract:" in projections[1]["system_prompt"]
+    assert "Cite eligible sources" not in (projections[0]["runtime_context"] or "")
+    assert "Cite eligible sources" in projections[1]["runtime_context"]
+    assert all("Cite eligible sources" not in p["system_prompt"] for p in projections)
     persisted_contents = [message.content for message in _assistant_messages(db)]
-    assert all("chat_reasoning_content" not in (message.provider_data or {}) for message in _assistant_messages(db))
-    assert "Ich recherchiere." not in persisted_contents
     assert answer in persisted_contents
-    assert all(event.get("delta") != "Ich recherchiere." for event in events)
     assert any(event.get("delta") == answer for event in events)
     final = next(message for message in _assistant_messages(db) if not message.tool_calls)
     assert final.provider_data["_matoloop"]["runId"] == str(run.id)
@@ -2232,7 +2132,7 @@ async def test_required_search_transitions_to_the_shared_streaming_loop(monkeypa
     )
     assert "providerSupplied" not in final.provider_data["_matoloop"]
     assert final.provider_data["_matoloop"]["research"] == {
-        "policy": "required",
+        "policy": "available",
         "used": True,
         "linkedSources": [{"title": SOURCE_TITLE, "url": SOURCE_URL}],
     }
@@ -2366,7 +2266,7 @@ async def test_empty_output_at_length_limit_is_not_repaired(monkeypatch) -> None
     assert len(requests) == 1
 
 
-async def test_empty_required_search_satisfies_the_gate(monkeypatch) -> None:
+async def test_empty_search_reports_no_sources(monkeypatch) -> None:
     db, run, requests, _, events = await _runtime_setup(
         monkeypatch,
         [
@@ -2383,55 +2283,16 @@ async def test_empty_required_search_satisfies_the_gate(monkeypatch) -> None:
 
     await AgentRuntime._execute_loop(db, run)
 
-    assert [request["tool_choice"] for request in requests] == ["required", "auto"]
+    assert [request["tool_choice"] for request in requests] == ["auto", "auto"]
     assert any(
         event.get("delta") == "Keine aktuellen Treffer gefunden." for event in events
     )
     final = next(message for message in _assistant_messages(db) if not message.tool_calls)
     assert final.provider_data["_matoloop"]["research"] == {
-        "policy": "required",
+        "policy": "available",
         "used": True,
         "linkedSources": [],
     }
-
-
-async def test_required_search_retries_hidden_after_tool_failure(monkeypatch) -> None:
-    db, run, requests, projections, events = await _runtime_setup(
-        monkeypatch,
-        [
-            ProviderResult(
-                content="Unbelegte Antwort",
-                tool_calls=[_search_call("search-failed", "Fehlerhafte Suche")],
-                finish_reason="tool_calls",
-            ),
-            ProviderResult(
-                content="Zweiter Versuch",
-                tool_calls=[_search_call("search-ok", "Neu formulierte Suche")],
-                finish_reason="tool_calls",
-            ),
-            ProviderResult(content="Normale Antwort", finish_reason="stop"),
-        ],
-    )
-    tool_registry._execute_definition.side_effect = [
-        ToolResult.error("integration.unavailable"),
-        _search_result(),
-    ]
-
-    await AgentRuntime._execute_loop(db, run)
-
-    assert [request["tool_choice"] for request in requests] == [
-        "required",
-        "required",
-        "auto",
-    ]
-    assert "previous attempt did not complete" in projections[1]["system_prompt"]
-    persisted_contents = [message.content for message in _assistant_messages(db)]
-    assert "Unbelegte Antwort" not in persisted_contents
-    assert "Zweiter Versuch" not in persisted_contents
-    assert all(
-        event.get("delta") not in {"Unbelegte Antwort", "Zweiter Versuch"}
-        for event in events
-    )
 
 
 async def test_failed_mutation_allows_an_honest_negative_final_response(monkeypatch) -> None:
@@ -2579,7 +2440,7 @@ async def test_user_denial_skips_the_remaining_tool_batch(monkeypatch) -> None:
     assert _assistant_messages(db)[-1].content == "Die Aktion wurde abgelehnt."
 
 
-async def test_user_denial_resolves_required_search(monkeypatch) -> None:
+async def test_user_denial_allows_reply_without_search(monkeypatch) -> None:
     db, run, requests, _projections, _events = await _runtime_setup(
         monkeypatch,
         [
@@ -2617,7 +2478,7 @@ async def test_user_denial_resolves_required_search(monkeypatch) -> None:
 
     await AgentRuntime._execute_loop(db, run)
 
-    assert [request["tool_choice"] for request in requests] == ["required", "auto"]
+    assert [request["tool_choice"] for request in requests] == ["auto", "auto"]
     assert json.loads(_tool_messages(db)[0].content)["error"]["code"] == (
         "permission.userDenied"
     )
@@ -2873,7 +2734,7 @@ async def test_repeated_successful_research_call_does_not_hit_the_network(monkey
     assert "Research budget limit" not in projections[2]["system_prompt"]
 
 
-async def test_tool_call_limit_applies_after_required_gate(monkeypatch) -> None:
+async def test_tool_call_limit_applies_after_search(monkeypatch) -> None:
     db, run, requests, _, _ = await _runtime_setup(
         monkeypatch,
         [
@@ -2956,25 +2817,6 @@ async def test_oversized_tool_batch_executes_nothing(monkeypatch) -> None:
     assert all(json.loads(message.content)["error"]["code"] == "agent.toolCallLimitReached" for message in _tool_messages(db))
     assert _assistant_messages(db)[-1].provider_data["_matoloop"]["completionCause"] == "agent.toolCallLimitReached"
     tool_registry._execute_definition.assert_not_awaited()
-
-
-async def test_required_search_stops_after_two_semantic_retries(monkeypatch) -> None:
-    db, run, requests, _, events = await _runtime_setup(
-        monkeypatch,
-        [
-            ProviderResult(content="Antwort 1", finish_reason="stop"),
-            ProviderResult(content="Antwort 2", finish_reason="stop"),
-            ProviderResult(content="Antwort 3", finish_reason="stop"),
-        ],
-    )
-
-    with pytest.raises(AgentRunError) as exc_info:
-        await AgentRuntime._execute_loop(db, run)
-
-    assert exc_info.value.code == "agent.requiredWebSearchMissing"
-    assert len(requests) == 3
-    assert db.add.call_count == 0
-    assert all(event["type"] != "message.delta" for event in events)
 
 
 @pytest.mark.parametrize(
@@ -3180,24 +3022,3 @@ async def test_video_frames_are_analyzed_in_provider_sized_batches(monkeypatch) 
     assert [
         image.data for request in image_requests for image in request["image_inputs"]
     ] == [frame.data for frame in frames]
-
-
-async def test_cancel_does_not_capture_required_gate_text(monkeypatch) -> None:
-    db, run, _, _, events = await _runtime_setup(monkeypatch, [])
-    visible_response = _VisibleResponse()
-
-    async def cancel_during_gate(_db, **kwargs):
-        await kwargs["on_delta"]("Nicht freigegebener Entwurf")
-        raise asyncio.CancelledError
-
-    monkeypatch.setattr(
-        ProviderService,
-        "complete",
-        staticmethod(cancel_during_gate),
-    )
-
-    with pytest.raises(asyncio.CancelledError):
-        await AgentRuntime._execute_loop(db, run, visible_response)
-
-    assert visible_response.content == ""
-    assert all(event["type"] != "message.delta" for event in events)

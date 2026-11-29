@@ -4,8 +4,7 @@
 
 | Modus | Verhalten |
 | --- | --- |
-| Erzwingen | Vor der normalen Antwort muss eine erfolgreiche Websuche stattfinden |
-| Verfügbar | Der Agent kann bei Bedarf suchen |
+| Bei Bedarf | Der Agent kann bei Bedarf suchen |
 | Deaktiviert | Das Suchwerkzeug wird nicht angeboten |
 
 Die Auswahl des tatsächlichen Suchproviders erfolgt durch MatoLoop und kann vom Modell nicht überschrieben werden.

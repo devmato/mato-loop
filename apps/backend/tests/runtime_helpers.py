@@ -74,7 +74,7 @@ async def _runtime_setup(
     results: list[ProviderResult],
     *,
     max_tool_calls: int | None = 25,
-    search_policy: WebSearchPolicy = WebSearchPolicy.REQUIRED,
+    search_policy: WebSearchPolicy = WebSearchPolicy.AVAILABLE,
     active_supports_image_input: bool = False,
     vision_fallback: bool = False,
     vision_fallback_private: bool = False,

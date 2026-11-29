@@ -25,7 +25,7 @@ from mato_loop_backend.diagnostics.service import (
 )
 from mato_loop_backend.events import run_events
 from mato_loop_backend.memory.episode_indexing import EpisodeIndexService
-from mato_loop_backend.models import AgentRun, ChatSession, Message
+from mato_loop_backend.models import AgentRun, ChatSession, Message, WebSearchPolicy
 from mato_loop_backend.providers.base import (
     ProviderImageInput,
     ProviderResult,
@@ -241,7 +241,6 @@ async def persist_model_response(
     serialized_calls: list[dict[str, Any]] | None,
     content: str,
     trust_level: TrustLevel,
-    search_pending: bool,
     memory_write_pending: bool,
     openscad_render_pending: bool,
     openscad_source_review_pending: tuple[str, str] | None,
@@ -262,7 +261,7 @@ async def persist_model_response(
         or (call.name == "memory_retrieve" and call.arguments.get("purpose") == "write")
         for call in calls
     )
-    hide_tool_round = (search_pending and bool(calls)) or (
+    hide_tool_round = (
         memory_write_pending or openscad_render_pending
         or openscad_source_review_pending is not None or starts_memory_workflow
         or bool(rejected_batch_code)
@@ -304,7 +303,7 @@ async def persist_model_response(
     public_research = None
     if not calls:
         public_research = _research_snapshot(
-            policy=session.web_search_policy, used=research_used,
+            policy=WebSearchPolicy(session.web_search_policy).value, used=research_used,
             content=content, sources=research_sources, titles=research_source_titles,
         )
         provider_data["_matoloop"] = {

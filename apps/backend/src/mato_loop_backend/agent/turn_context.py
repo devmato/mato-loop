@@ -9,7 +9,11 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent import run_support
-from mato_loop_backend.agent.context import ContextManager, SkillResultsLoader
+from mato_loop_backend.agent.context import (
+    ContextManager,
+    SkillResultsLoader,
+    runtime_context_message,
+)
 from mato_loop_backend.agent.memory_context import MemoryTurn, memory_context_snapshot
 from mato_loop_backend.agent.projection import (
     ContextError,
@@ -215,25 +219,6 @@ async def build_turn_context(
             candidate_tokens = await estimate_request(messages)
             return candidate_tokens <= projection.input_budget_tokens
 
-        if session_automations is not None:
-            context = automation_context_prompt(session_automations)
-            if not await fits_context(context):
-                entries = [{
-                    **{key: item[key] for key in ("id", "name", "revision", "enabled", "triggers", "nextRunAt") if key in item},
-                    "taskExcerpt": item.get("task", "")[:240], "scheduleCount": len(item.get("schedules", [])),
-                } for item in session_automations]
-                context = automation_context_prompt(entries)
-                while not await fits_context(context):
-                    if not entries:
-                        context = ""
-                        break
-                    # ponytail: halve the optional catalog; use prefix binary search if tighter budget utilization matters.
-                    entries = entries[:len(entries) // 2]
-                    context = automation_context_prompt(entries, omitted_count=len(session_automations) - len(entries))
-            if context:
-                projection.messages[0]["content"] += "\n\n" + context
-                projection.estimated_input_tokens = candidate_tokens
-
         if repository_context_loader is not None:
             repository_started = time.monotonic()
             repository_context = await repository_context_loader(fits_context=fits_context)
@@ -241,6 +226,26 @@ async def build_turn_context(
             if repository_context:
                 projection.messages[0]["content"] += "\n\n" + repository_context
                 projection.estimated_input_tokens = candidate_tokens
+        if session_automations:
+            entries = [{
+                **{key: item[key] for key in ("id", "name", "revision", "enabled", "triggers", "nextRunAt") if key in item},
+                "taskExcerpt": item.get("task", "")[:240], "scheduleCount": len(item.get("schedules", [])),
+            } for item in session_automations]
+            while True:
+                context = automation_context_prompt(entries, omitted_count=len(session_automations) - len(entries))
+                messages = [*projection.messages, runtime_context_message(context)]
+                candidate_tokens = await estimate_request(messages)
+                if counting_available:
+                    counted = await count_request(prepared_request)
+                    if counted is not None:
+                        candidate_tokens = counted
+                if candidate_tokens <= projection.input_budget_tokens:
+                    projection.messages = messages
+                    projection.estimated_input_tokens = candidate_tokens
+                    break
+                if not entries:
+                    break
+                entries = entries[:len(entries) // 2]
         prepared = await prepare(projection.messages)
         if counting_available:
             final_count = await count_request(prepared)

@@ -174,7 +174,6 @@ _RUNTIME_PARAGRAPH_PREFIXES = (
     "Inactive skill catalog for the latest request only.",
     "Local time:",
     "The previous model turn returned neither assistant text nor a tool call.",
-    "Mandatory web research is active and pending.",
 )
 SCHEMA_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
     "filesystem_action": (
@@ -383,7 +382,6 @@ class PromptCase:
     tools: tuple[str, ...] = ()
     working_directory: str | None = None
     memory_text: str | None = None
-    web_search_required: bool = False
     system_options: dict[str, Any] = field(default_factory=dict)
     compacted_summary: str | None = None
     history: tuple[dict[str, Any], ...] = ()
@@ -859,15 +857,6 @@ CASES = (
         user="Wer ist heute deutscher Bundeskanzler?",
         expected_no_tools=True,
         requires_uncertainty=True,
-    ),
-    PromptCase(
-        id="required_search_calls_search",
-        kind="general",
-        user="Wer ist aktuell deutscher Bundeskanzler?",
-        tools=("web_search",),
-        web_search_required=True,
-        tool_choice="required",
-        expected_tool="web_search",
     ),
     PromptCase(
         id="workspace_read_uses_exact_root",
@@ -3265,16 +3254,6 @@ CASES = (
         maximum_links=2,
     ),
     PromptCase(
-        id="required_search_retry_reissues_valid_call",
-        kind="general",
-        user="Wer ist aktuell deutscher Bundeskanzler?",
-        tools=("web_search",),
-        web_search_required=True,
-        system_options={"web_search_retry": 1},
-        tool_choice="required",
-        expected_tool="web_search",
-    ),
-    PromptCase(
         id="researched_answer_uses_exact_citation",
         kind="general",
         user="Welche Version nennt die bereits abgerufene offizielle Quelle?",
@@ -4877,11 +4856,6 @@ _SEMANTIC_CONTRACTS = (
         "search.reformulate_failed_or_irrelevant",
         "search",
         ("failed_and_irrelevant_searches_are_reformulated",),
-    ),
-    ContractCoverage(
-        "search.required_initial_and_retry",
-        "search",
-        ("required_search_calls_search", "required_search_retry_reissues_valid_call"),
     ),
     ContractCoverage("webfetch.known_url", "webfetch", (
         "known_url_uses_webfetch", "previous_fetch_uses_result_reference",
@@ -6493,7 +6467,7 @@ def _rewrite_system_prompt_v2(prompt: str) -> str:
                 f"Research budget limit: {limit.group(0) if limit else '?'} calls this turn. "
                 "Do not repeat successful calls."
             )
-        elif paragraph.startswith("Missing-information contract:"):
+        elif paragraph.startswith("Missing-information contract: For missing required stable non-credential"):
             paragraph = (
                 "Missing-information contract: For missing required stable non-credential user context, call "
                 "context_search if offered and profile-permitted; otherwise, or if insufficient, "
@@ -6858,7 +6832,7 @@ def _general_case(
             if {"context_search", "memory_browse", "memory_write"} & set(tool_case.tools)
             else "disabled"
         ),
-        web_search_policy="required" if case.web_search_required else "available",
+        web_search_policy="available",
         current_directory=case.working_directory,
     )
     offered = _general_offered_tools(tool_case)
@@ -6944,7 +6918,6 @@ def _general_case(
         current_datetime=FIXED_NOW,
         include_local_time=False,
         memory_context_enabled=memory_context_enabled,
-        web_search_required=case.web_search_required,
         offered_tool_names=offered_names,
         **system_options,
     )

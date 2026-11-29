@@ -670,7 +670,7 @@ class ToolRegistry:
                 item.name != "webfetch" or webfetch_provider_available(integration_settings)
             )
         }
-        if "customize_matoloop" in available_names:
+        if "customize_matoloop" in available_names and (tool_settings is None or tool_settings._agent_profile is None):
             available_names.discard("variable_write")
         if "context_search" in available_names and tool_settings is not None:
             from mato_loop_backend.tools.context_search import source_available

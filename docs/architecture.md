@@ -129,7 +129,13 @@ Provider input is a transient, budgeted projection. Compaction summarizes a comp
 
 API, tool and persistent runtime failures use `error.code`, a centrally controlled English `error.message`, optional `error.params` and `error.field`. Never expose raw Pydantic, provider or exception text. HTTP status supplies a safe fallback for unknown codes.
 
-The frontend translates centrally in `apps/frontend/src/utils/api-errors.js`. Axios failures produce one central negative toast; persistent agent errors are ordinary canonical chat responses, not duplicate toasts. SSE accelerates that state. [AGENTS.md](../AGENTS.md#error-contract) defines the required response shape and implementation rules.
+The frontend translates centrally in `apps/frontend/src/utils/api-errors.js`. Axios failures produce one central negative toast; persistent agent errors are ordinary canonical chat responses, not duplicate toasts. SSE accelerates that state. Non-persistable SSE and other non-Axios errors use the same formatter and toast helper. Frontend code must not compare error text or render structured error objects directly.
+
+For field validation, return a stable code and structured details, for example:
+
+```json
+{"error":{"code":"validation.tooShort","message":"The request contains invalid data.","field":"password","params":{"minLength":10}}}
+```
 
 ## Notifications
 

@@ -791,8 +791,7 @@ async function loadBackgroundData() {
     await chat.reconcileNewSession(
       providers.selectionOptions(null, true)
         .filter((option) => !option.disable)
-        .map((option) => option.value),
-      integrations.search.effectiveEnabled
+        .map((option) => option.value)
     ).catch(() => {})
   }
 }

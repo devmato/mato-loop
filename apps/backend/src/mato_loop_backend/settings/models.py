@@ -412,7 +412,6 @@ def general_profile() -> AgentProfile:
         name=CORE_PROFILE_NAMES[GENERAL_PROFILE_ID],
         description="Standardagent für Sessions ohne ausgewähltes Profil.",
         instructions="Follow the user's request and the selected persona.",
-        integration_tool_loading="native",
         assistant_context="automatic",
         delegation_enabled=False,
         session_write_paths=None,
@@ -432,7 +431,6 @@ CODING_PROFILE_TOOL_AVAILABILITY = dict.fromkeys(
         "run_automation", "delete_automation",
         "memory_write", "memory_browse",
         "save_skill", "edit_skill",
-        "customize_matoloop",
     ),
     False,
 )
@@ -514,7 +512,9 @@ def plan_profile() -> AgentProfile:
         runtime_instructions=(
             "Plan mode is active. Inspect, analyze, ask questions, and plan only. Available tools, user requests, "
             "and tool approvals do not authorize implementation. Do not modify project files or external state, "
-            "install software, start or stop services, or delegate implementation. Permitted temporary files "
+            "install software, start or stop services, or delegate implementation. One exception: on an explicit "
+            "request in the latest user message, use customize_matoloop to enable or disable a personal skill "
+            "after approval, then load it separately if needed. This does not authorize project changes. Permitted temporary files "
             "are for analysis checks in the reported temporary directory only. Memory reads and writes follow "
             "the normal memory permissions. These limits apply to actual effects through tools, shell commands, "
             "scripts, APIs, and subprocesses; shell.read does not guarantee read-only effects. "

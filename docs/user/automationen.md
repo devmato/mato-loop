@@ -27,11 +27,13 @@ Agent, Computer, Arbeitsordner und Rechte stammen bei der Ausführung aus den ak
 
 ### Hinweise und stille Prüfungen
 
+Bei Automationsläufen stehen `notify` und `silence` direkt bereit, sofern das Agentenprofil sie erlaubt. Im normalen Chat lädt der Agent sie nur auf ausdrücklichen Wunsch nach.
+
 Antworten verwenden dieselben Ungelesen-Markierungen und Benachrichtigungen wie interaktive Chats. Der Agent kann mit `notify` einen gezielten Hinweis erzeugen oder mit `silence` den gewöhnlichen Abschluss-Hinweis unterdrücken, etwa wenn eine verlangte Prüfung nichts Berichtenswertes fand. Eine stumme Antwort bleibt im Chat und erzeugt keine Ungelesen-Markierung an der Session oder am Projekt. Ein erfolgreich abgeschlossener stummer Lauf ohne gezielten Hinweis rückt die Session unter **Zuletzt aktiv** nicht nach oben. Ältere ungelesene Antworten bleiben markiert. Fehler, Freigaben, Fragen und schon erzeugte Hinweise werden dadurch nicht unterdrückt.
 
 Eine sichtbar fokussierte Session erzeugt keinen automatischen Antwort-Hinweis. Web Push wird nur bei fehlender aktiver Anwendungspräsenz gesendet; siehe [Benachrichtigungen](anmeldung-und-oberflaeche.md#benachrichtigungen).
 
-Vor Modellschritten erhält der Agent aktuelle Definitionen seiner Session, einschließlich deaktivierter Aufgaben und nächstem wirksamem Termin, soweit das Kontextbudget reicht. Bei Platzmangel wird ein kompakter Katalog mit Auslassungszahl verwendet; Details können über das normale Tool nachgeladen werden. Definitionen sind Konfigurationsdaten, keine automatische Aufforderung, jede Aufgabe zu starten.
+Vor Modellschritten erhält der Agent einen kompakten, aktuellen Überblick über die Automationen seiner Session, einschließlich deaktivierter Aufgaben und nächstem wirksamem Termin. Der Überblick steht hinter dem bisherigen Gespräch und wird nicht im Verlauf gespeichert. Bei knappem Kontext können Einträge fehlen; vollständige Aufgaben und Zeitpläne kann der Agent bei Bedarf abrufen. Definitionen sind Konfigurationsdaten, keine Aufforderung, Aufgaben zu starten.
 
 ## Persönlichen Assistenten einrichten
 

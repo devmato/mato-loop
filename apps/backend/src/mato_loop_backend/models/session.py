@@ -36,9 +36,13 @@ if TYPE_CHECKING:
 
 
 class WebSearchPolicy(StrEnum):
-    REQUIRED = "required"
     AVAILABLE = "available"
     DISABLED = "disabled"
+
+    @classmethod
+    def _missing_(cls, value: object):
+        # Legacy sessions and clients may still use the former mandatory mode.
+        return cls.AVAILABLE if value == "required" else None
 
 
 class TitleGenerationStatus(StrEnum):

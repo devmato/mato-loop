@@ -1262,11 +1262,9 @@ PROVIDE_FILE = ToolDefinition(
 
 WRITE_FILE = ToolDefinition(
             "write_file",
-            "Create/overwrite a UTF-8 file. root defaults to computer; use files for session storage. "
-            "Parents must exist; otherwise use create_directory. Use edit_file for partial changes. "
-            "Set exactly one: content (string) or protected_content (secret_input value_ref parts). Resolve after authorization. "
-             "elevated=true uses administrator rights for root=computer; "
-              "pass a matching sudo_password_ref or omit it for automatic authentication reuse or protected input.",
+            "Write a UTF-8 file; parents must exist. Use edit_file for partial changes. "
+            "Set content or protected_content (value_ref parts), not both. "
+            "For computer admin writes use elevated=true; sudo_password_ref is optional.",
             WriteFileArguments,
             _write_file,
             tool_type="shared",
@@ -1281,11 +1279,9 @@ WRITE_FILE = ToolDefinition(
 
 EDIT_FILE = ToolDefinition(
             "edit_file",
-            "Replace exact text in a UTF-8 file. root defaults to computer; use files for session storage. "
-             "oldString must be unique unless replaceAll=true. Preserve indentation; omit line-number prefixes. "
-             "For each input set exactly one: plain string or protected_oldString/protected_newString with value_ref parts. "
-              "elevated=true uses administrator rights for root=computer; "
-              "pass a matching sudo_password_ref or omit it for automatic authentication reuse or protected input.",
+            "Replace exact UTF-8 text. Match once unless replaceAll=true. Preserve indentation; omit line numbers. "
+            "For each input choose plain text or its protected_ field (value_ref parts). "
+            "For computer admin edits use elevated=true; sudo_password_ref is optional.",
             EditFileArguments,
             _edit_file,
             tool_type="shared",

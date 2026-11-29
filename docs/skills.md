@@ -118,7 +118,9 @@ archive entries are rejected. The library uses no-follow directory walks.
 
 On explicit request, `customize_matoloop` can change the enabled state of a
 personal or bundled skill for the current user. It uses the existing personal
-settings permission and personal-skill gate. After the change is saved, only
+settings permission and personal-skill gate. In a main chat, find the tool with
+`search_tools`. Plan allows only skill settings through this tool and requires
+approval for changes. After the change is saved, only
 that entry changes in the current run's catalog. This intentionally changes the
 catalog prefix; `load_skill` still checks its own permission before loading.
 

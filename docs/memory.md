@@ -88,7 +88,7 @@ The response keeps `memories` and `sessions` separate. Its `sources` map disting
 
 Already-authorized sources are resolved before requesting additional approval. Refusing the additional memory request therefore does not cancel an independently allowed conversation search; the refused source remains blocked.
 
-`memory_browse` lists memories chronologically using the existing paired cursor and optional category filter. `memory_write` remains separate; an ordinary search does not start a required-write workflow. Once a write is attempted, its existing repair and outcome guards remain active. Summary retrieval introduces no new model tool, search index, or permission capability.
+`memory_browse` lists memories chronologically using the paired cursor and optional category filter. In main chats, `search_tools` loads the overview or explicitly requested `memory_write` when needed; `context_search` and host-side retrieval remain independent. An ordinary search does not start a write workflow. Once a write is attempted, repair and confirmed-outcome guards stay active. Summary retrieval introduces no new tool, index, or permission.
 
 The authenticated Memory UI retains full search, filtering, create, edit, pin or unpin, and delete access even when model-facing Memory or Dreaming is disabled. Every update and delete uses the record revision so a stale UI action cannot overwrite or delete a newer version.
 

@@ -333,51 +333,12 @@ def test_agent_web_routing_production_prompt_is_conditional() -> None:
             },
         )
     )
-    rule = (
-        "Tool routing: For direct HTTP/API requests, use shell_run with an established HTTP client "
-        "such as curl. Use custom scripts only when available command-line tools cannot reasonably "
-        "handle the required processing. Simple GET or POST requests do not need a script. "
-        "Use shell_run for API pagination, processing API responses, and computer downloads. "
-        "Use webfetch when available for web pages and static "
-        "documents. Verify unknown API paths and fields in official docs or schemas; "
-        "use HTTP status and error details before retrying. "
-        "Use a browser only for page interaction or browser-authenticated access. Verify saved "
-        "downloads before claiming success."
-    )
-
+    rule = "Use CLI for direct APIs and webfetch for pages."
     assert tools == prompt_eval._general_offered_tools(case).only(*case.tools).schemas()
-    assert {tool["name"] for tool in tools} == {
-        "web_search",
-        "webfetch",
-        "shell_run",
-    }
     assert messages[0]["content"].count(rule) == 1
     assert rule not in offline_messages[0]["content"]
-    assert (
-        "For interactive and visual UI checks, use this chat's Browser integration when available "
-        "and suitable, before installing or launching a separate browser. Discover its tools first; "
-        "use browser_run_code for permitted Python/Playwright checks in the existing browser. "
-        "Continue to run existing project browser test suites normally. Do not bypass denied or "
-        "disabled browser access with scripts or another browser."
-    ) in messages[0]["content"]
-    command_rule = (
-        "Use the most suitable available tool. Prefer dedicated tools and established "
-        "command-line utilities over custom scripts. Give each shell call one purpose. "
-        "Each shell_run starts in currentDirectory. Do not prepend cd to that same directory. "
-        "Use cd for a different directory within one call; use change_directory for persistent changes. "
-        "Separate protected reads from diagnostics; avoid repeating them. Keep commands "
-        "reviewable; skip needless pre-checks and fallbacks."
-    )
-    assert messages[0]["content"].count(command_rule) == 1
-    assert messages[0]["content"].index(command_rule) < messages[0]["content"].index("Selected computer context:")
-    assert command_rule not in offline_messages[0]["content"]
-    assert "20-cell bar" in messages[0]["content"]
-    assert "With tee, use pipefail or equivalent." in messages[0]["content"]
-    assert "to stderr at start, every 2–5 s and at end" in messages[0]["content"]
-    growth = prompt_eval.estimate_tokens(messages[0]["content"], 4.0) - prompt_eval.estimate_tokens(
-        offline_messages[0]["content"], 4.0
-    )
-    assert 100 <= growth <= 650
+    assert "Do not bypass denied or disabled browser access" in messages[0]["content"]
+    assert "20-cell bar" not in messages[0]["content"]
 
     shell_only_messages, _tools = build_case(
         replace(case, tools=("shell_run",))
@@ -474,12 +435,6 @@ def test_qr_generation_requires_an_explicit_user_request() -> None:
 
 
 def test_eval_cases_reuse_runtime_prompts_and_schemas() -> None:
-    required = _case("required_search_calls_search")
-    messages, tools = build_case(required)
-
-    assert "Mandatory web research is active" in messages[0]["content"]
-    assert [tool["name"] for tool in tools] == ["web_search"]
-
     memory_messages, memory_tools = build_case(
         replace(
             _case("explicit_self_context_writes_memory"),
@@ -537,7 +492,7 @@ def test_eval_cases_reuse_runtime_prompts_and_schemas() -> None:
         "question",
         "calendar_create_event",
     ]
-    assert "never ask in assistant text" in calendar_messages[0]["content"]
+    assert "one question call, not chat text" in calendar_messages[0]["content"]
     assert "Copy every requested type exactly" in calendar_tools[0]["description"]
     assert "Examples are not options" in calendar_tools[0]["description"]
     assert "Never use for commands, output, or permissions" in calendar_tools[0]["description"]
@@ -549,13 +504,7 @@ def test_eval_cases_reuse_runtime_prompts_and_schemas() -> None:
     assert "Timed events require start and end" in calendar_tools[1]["description"]
     assert "Configured default calendar" in calendar_messages[0]["content"]
     assert "Missing-information contract" in calendar_messages[0]["content"]
-    assert (
-        "Recipe clarification: When developing a new recipe, reuse supplied or known context, then ask "
-        "for missing servings and relevant preferences together in one question call. Do not ask again "
-        "for known details. When adopting a recipe from a URL, text, PDF or photo, proceed without "
-        "unnecessary questions if the source and task suffice. Do not invent source facts; ask only "
-        "when a missing or unclear detail blocks the task."
-    ) in calendar_messages[0]["content"]
+    assert "Recipe clarification:" not in calendar_messages[0]["content"]
     create_required = calendar_tools[1]["parameters"]["required"]
     assert "integration_id" in create_required
     assert "calendar_key" in create_required
@@ -732,12 +681,8 @@ def test_prompt_slimming_system_variants_keep_security_contracts() -> None:
     ):
         assert required in compact[0]["content"]
         assert required in prose_v2[0]["content"]
-    for required in (
-        "Never invent image URLs",
-        "citationEligible",
-        "For high-stakes claims",
-    ):
-        assert required in prose_v2[0]["content"]
+    assert "check primary sources" in prose_v2[0]["content"]
+    assert "Cite eligible sources" not in prose_v2[0]["content"]
 
 
 def test_atomic_prompt_candidate_removes_only_targeted_paragraphs() -> None:
@@ -1619,7 +1564,7 @@ def test_memory_tool_driven_layout_starts_without_prefetched_memory() -> None:
     assert case.memory_text in current[1]["content"]
     assert case.memory_text not in candidate[0]["content"]
     assert "Persistent memory status:" not in candidate[0]["content"]
-    assert "Use memory_browse" in candidate[0]["content"]
+    assert "memory_browse exactly once with limit=10" in candidate[0]["content"]
     assert "Never answer a memory overview from general knowledge" in candidate[0]["content"]
     assert [message["role"] for message in candidate] == ["system", "user"]
 
@@ -2200,7 +2145,7 @@ def test_direct_message_cases_keep_open_questions_unless_replaced() -> None:
     additional = _case("additional_message_keeps_unanswered_question")
     messages, _tools = build_case(additional)
     assert "Keep unanswered questions" in messages[0]["content"]
-    assert "replace only conflicting or cancelled/replaced parts" in messages[0]["content"]
+    assert "unfinished work unless superseded" in messages[0]["content"]
     assert "Beispielserver" in str(messages)
     assert evaluate(additional, ProviderResult(content="Verstanden, künftig kurz."))
     assert evaluate(additional, ProviderResult(content="Nicht direkt kompatibel. Alternative: Transkription → Chat → Sprachausgabe.")) == []
@@ -2471,11 +2416,11 @@ def test_markdown_report_contains_totals_failures_usage_and_coverage() -> None:
     report = markdown_report(payload)
 
     assert payload["caseCount"] == len(CASES)
-    assert payload["semanticContractCount"] == 142
-    assert payload["contractCount"] == len(CASES) + 142
+    assert payload["semanticContractCount"] == 141
+    assert payload["contractCount"] == len(CASES) + 141
     assert f"Cases: {len(CASES)}" in report
-    assert "Semantic contracts: 142" in report
-    assert f"All inventory rows: {len(CASES) + 142}" in report
+    assert "Semantic contracts: 141" in report
+    assert f"All inventory rows: {len(CASES) + 141}" in report
     assert "Total: 1/2 passed" in report
     assert "| model-a | 1/2 |" in report
     assert "| general | 1/1 |" in report

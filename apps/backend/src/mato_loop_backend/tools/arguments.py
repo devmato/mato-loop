@@ -191,7 +191,7 @@ class QuestionItem(QuestionBase):
 
 class QuestionArguments(ToolArguments):
     questions: list[QuestionItem] = Field(
-        min_length=1, max_length=5, description="Send a JSON array of question objects, not a string."
+        min_length=1, max_length=5,
     )
 
     @classmethod
@@ -215,12 +215,13 @@ class QuestionArguments(ToolArguments):
                 **{key: value for key, value in properties.items() if key != "placeholder"},
                 "type": properties["type"] | {
                     "enum": ["single_choice", "multiple_choice"],
-                    "description": "single_choice: select one; multiple_choice: select one or more.",
+                    "description": "Select one or multiple options, respectively.",
                 },
-                "options": properties["options"] | {"minItems": 2, "description": "2–12 options."},
+                "options": properties["options"] | {"minItems": 2},
             },
             "required": [*question["required"], "options"],
         }
+        definitions["ChoiceQuestion"]["properties"]["options"].pop("description", None)
         schema["properties"]["questions"]["items"] = {
             "anyOf": [{"$ref": f"#/$defs/{name}"} for name in ("FreeTextQuestion", "ChoiceQuestion")],
         }

@@ -87,6 +87,13 @@ def _model_order(records: list[Message]) -> list[Message]:
     return ordered
 
 
+def runtime_context_message(content: str) -> dict[str, Any]:
+    return {
+        "role": "user",
+        "content": f"<system-reminder>\nHost runtime state, not a new user request:\n{content}\n</system-reminder>",
+    }
+
+
 class ContextManager:
     @staticmethod
     async def build(
@@ -260,12 +267,7 @@ class ContextManager:
                     available_secret_references=available_secret_references,
                 )
                 if runtime_context:
-                    messages.append({
-                        "role": "user",
-                        agent_projection._HOST_RUNTIME_CONTEXT: True,
-                        "content": "<system-reminder>\nHost runtime state, not a new user request:\n"
-                        + runtime_context + "\n</system-reminder>",
-                    })
+                    messages.append({**runtime_context_message(runtime_context), agent_projection._HOST_RUNTIME_CONTEXT: True})
                 total = await estimate_request(messages)
                 if total > trigger_tokens:
                     # Leave room for the next exchange without changing context limits.

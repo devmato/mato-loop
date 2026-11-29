@@ -2093,11 +2093,6 @@ async def update_session(
             raise SessionServiceError(422, "validation.required", field="trustLevel")
         item.trust_level = payload.trust_level.value
     if "web_search_policy" in fields and payload.web_search_policy is not None:
-        if payload.web_search_policy.value == "required":
-            ai = apply_session_ai(await load_effective_ai(db, user.id), item, target_profile_id)
-            model_id = ai.default_model_id
-            if not model_supports_tools(ai, model_id):
-                raise SessionServiceError(409, "session.modelToolsUnavailable")
         item.web_search_policy = payload.web_search_policy.value
     if create_worktree:
         if not payload.preferred_execution_agent_id or not payload.current_directory:
