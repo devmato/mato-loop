@@ -275,7 +275,7 @@ function openDeletionDialog(action, trashEnabled) {
   root = document.createElement('div')
   document.body.append(root)
   app = createApp({ render: () => h('div') })
-  app.use(Quasar, { ...quasarOptions, plugins: { Dialog } }).mount(root)
+  app.use(Quasar, { ...quasarOptions, plugins: { Dialog, Notify } }).mount(root)
   return action(app.config.globalProperties.$q)
 }
 
