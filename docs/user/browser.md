@@ -25,7 +25,7 @@ Markiere Text mit Maus oder Tastatur und verwende **Strg/Cmd+C** und **Strg/Cmd+
 
 Bei kurzen Verbindungsabbrüchen bleibt das letzte Bild sichtbar. Die Browser-App verbindet sich bis zu dreimal automatisch mit demselben laufenden Browser, ohne die Seite neu zu laden oder Eingaben zu wiederholen. Zugeklappte Ansichten pausieren die Versuche.
 
-Ist die Browserlaufzeit nicht mehr vorhanden, öffnet MatoLoop die gespeicherten Webadressen automatisch in einem neuen Browser. Beim ersten Start durch ein Browser-Tool lädt MatoLoop die Seiten erst nach der Freigabe. Die Adressen werden auf dem ausgewählten Computer bis zu sieben Tage nach der letzten Änderung aufbewahrt. Website-Anmeldungen und ungespeicherte Eingaben werden nicht wiederhergestellt. Scheitert die Verbindung, klicke direkt in der Browseransicht auf **Erneut verbinden**; du musst die WebUI nicht neu laden.
+Ist die Browserlaufzeit nicht mehr vorhanden, öffnet MatoLoop die gespeicherten Webadressen automatisch in einem neuen Browser. Beim ersten Start durch ein Browser-Tool lädt MatoLoop die Seiten erst nach der Freigabe. Mit einem aktuellen Agent können Website-Anmeldungen auf dem ausgewählten Computer erhalten bleiben. Abgelaufene Anmeldungen und ungespeicherte Eingaben kommen nicht zurück. Scheitert die Verbindung, klicke in der Browseransicht auf **Erneut verbinden**; du musst die WebUI nicht neu laden.
 
 ### Dateien hochladen und herunterladen
 
@@ -54,9 +54,15 @@ Die URL muss vom ausgewählten Computer aus erreichbar sein. `localhost` bezeich
 
 - **Laden stoppen** beendet das manuelle Seitenladen.
 - **Agent-Anfrage stoppen** beendet den Agentenlauf, auch während eines Browserbefehls. Mobil findest du diese Aktion im Kopf des Control Centers.
-- Das Schließen des App-Tabs beendet die Browserlaufzeit nicht.
-- **Browser schließen** verwirft Tabs, Website-Anmeldungen und ungespeicherte Website-Eingaben; gespeicherte Downloads bleiben erhalten.
+- Wenn du das Control Center zuklappst oder zu einer anderen App wechselst, läuft der Browser weiter.
+- **Browser schließen** beendet die Laufzeit und verwirft ungespeicherte Website-Eingaben. Auf aktuellen Agents bleiben Tabs und das Browserprofil erhalten; gespeicherte Downloads bleiben immer in der Session-Ablage.
 
-Jeder Chat besitzt einen eigenen Browser. Andere Chats erhalten dessen Cookies, Tabs und Anmeldungen nicht. Mehrere Ansichten desselben Chats teilen dagegen denselben Browser. Nach Agent-Neustart musst du dich erneut an Websites anmelden.
+Jeder Chat besitzt pro Computer ein eigenes Browserprofil. Mehrere Ansichten desselben Chats teilen den Browser, andere Chats aber weder Cookies noch Tabs oder Anmeldungen.
 
 Abbruch macht bereits ausgeführte Website-Aktionen nicht rückgängig. Prüfe vor dem Wiederholen einer unklaren Änderung zuerst den tatsächlichen Websitezustand.
+
+## Browserdaten löschen
+
+**Browser aus Session entfernen** (× am Browser-App-Tab) beendet nach Rückfrage den Browser und löscht das Profil mit Tabs und Website-Anmeldungen auf dem ausgewählten Computer. Profile desselben Chats auf anderen Computern und bereits in die Session-Ablage übertragene Downloads bleiben erhalten.
+
+Im Löschdialog einer Session kannst du **Browserdaten ebenfalls dauerhaft löschen** wählen, wenn Daten verfügbar sind. Dann bleibt der Worktree erhalten, auch wenn seine Entfernung vorausgewählt war. Browserdaten werden sofort gelöscht, selbst wenn du die Session nur in den Papierkorb verschiebst. Beim Wiederherstellen kommen sie nicht zurück. Ohne Häkchen bleiben die Browserdaten auf dem Computer, auch wenn du die Session endgültig löschst. Wenn der Agent offline ist, wird keine Löschung vorgemerkt.

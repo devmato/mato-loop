@@ -74,8 +74,11 @@ class MacOSBrowserRuntime(NativeBrowserRuntime):
         )
         return environment
 
-    def storage_directory(self, path: Path) -> None:
-        self.directory(path, 0o700, os.getuid())
+    def storage_directory(self, path: Path, *, create: bool = True) -> None:
+        self.directory(path, 0o700, os.getuid(), create=create)
+
+    def runtime_directory(self, path: Path, *, create: bool = True) -> None:
+        self.storage_directory(path, create=create)
 
     async def start_setup(self, owner_id: str) -> dict:
         if not self.supported:

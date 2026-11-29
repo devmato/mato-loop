@@ -58,6 +58,8 @@ Aktiviere unter **Einstellungen > Grundeinstellungen** bei Bedarf **Papierkorb v
 
 Wähle im Löschdialog **In den Papierkorb**, um den Eintrag wiederherstellbar zu entfernen. Mit **Sofort löschen** überspringst du den Papierkorb. Beim Verschieben bleiben Session-Dateien und Automationen erhalten; Unterhaltungen sind nicht lesbar und neue Aufträge gesperrt. Ein [ausdrücklich zur Entfernung ausgewählter Worktree](git-und-worktrees.md#worktree-entfernen) wird trotzdem sofort entfernt. Unter **Papierkorb** siehst du Projekte und einzeln gelöschte Sessions mit ihrer Wiederherstellungsfrist. Klappe ein Projekt auf, um die enthaltenen Sessions zu sehen. Zuvor einzeln gelöschte Sessions behalten ihre Frist und können dort einzeln endgültig gelöscht werden. Der Archivstatus bleibt unverändert. Im Archiv öffnest du Sessions direkt per Klick auf die Zeile und kannst sie über das Aktionsmenü löschen.
 
+Beim Löschen einer Session kannst du entweder den Worktree entfernen oder [Browserdaten ebenfalls dauerhaft löschen](browser.md#browserdaten-loschen). Gelöschte Browserdaten kommen beim Wiederherstellen der Session nicht zurück.
+
 !!! warning "Endgültiges Löschen ist unwiderruflich"
     Ohne aktivierten Papierkorb oder mit **Sofort löschen** werden Inhalte dauerhaft gelöscht. Beachte dabei die zusätzlichen Hinweise zu abhängigen Automationen und einer optionalen Worktree-Entfernung. Nach Ablauf der angezeigten Frist ist keine Wiederherstellung mehr möglich; endgültiges Löschen bleibt verfügbar. Auch bei ausgeschaltetem Papierkorb erreichst du vorhandene Einträge weiterhin über die Seitenleiste.
 
@@ -69,7 +71,7 @@ In den Listen für Skills, Agenten, Provider, Modelle, Integrationen und MCP-Ser
 
 Die schwebende Schaltfläche öffnet das Control Center. **Session** ist der feste Einstellungsbereich. Neue Sessions haben außerdem die App **Ablage**; **Computer-Dateien**, **Automationen**, **Terminal**, **Browser** und andere verfügbare Apps fügst du über den Launcher hinzu. Sessiongebundene Apps können einen Entwurf als leere Session speichern.
 
-Apps lassen sich umordnen und schließen. Das Schließen eines App-Tabs löscht seine Daten oder Konfiguration nicht; eine Automation läuft beispielsweise weiter. Das Zuklappen des Panels erhält Tabs und Dateientwürfe. Nur beim Schließen einer Datei mit ungespeicherten Änderungen ist eine Entscheidung erforderlich. Der feste Sessionbereich kann nicht entfernt werden.
+Apps lassen sich umordnen und aus der Session entfernen. Eine Automation läuft danach weiter. **Browser aus Session entfernen** ist eine Ausnahme: Nach Rückfrage werden die [Browserdaten auf dem ausgewählten Computer](browser.md#browserdaten-loschen) gelöscht. Das Zuklappen des Panels erhält Tabs und Dateientwürfe und beendet den Browser nicht. Beim Schließen einer Datei mit ungespeicherten Änderungen erscheint eine Rückfrage. Der feste Sessionbereich kann nicht entfernt werden.
 
 Reihenfolge, Dateiziele und Ansichten werden je Session gespeichert, Editorentwürfe bleiben im Browser-Arbeitsspeicher. Der Öffnungszustand gilt dagegen gemeinsam für alle Sessions und wird für dein Konto geräteübergreifend gespeichert. Ab 1024 Pixeln stellt MatoLoop diese Sichtbarkeit im geteilten Layout wieder her. Der Vollbilddialog auf kleineren Bildschirmen startet geschlossen und muss ausdrücklich geöffnet werden; sein Öffnen und Schließen verändert die gespeicherte Sichtbarkeit nicht.
 

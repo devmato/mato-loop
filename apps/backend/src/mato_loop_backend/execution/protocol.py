@@ -47,6 +47,7 @@ SUPPORTED_OPERATIONS = frozenset(
         "integration.browser.clipboard",
         "integration.browser.view",
         "integration.browser.close",
+        "integration.browser.profile",
         "integration.browser.execute",
         "integration.browser.file",
         "integration.browser.files",

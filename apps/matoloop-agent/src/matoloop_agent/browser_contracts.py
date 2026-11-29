@@ -69,9 +69,17 @@ class BrowserIdArguments(StrictModel):
     browser_id: Id = Field(alias="browserId")
 
 
-class BrowserOpenArguments(BrowserOwnerArguments, BrowserIdArguments):
+class BrowserSessionArguments(BrowserOwnerArguments):
     session_id: Id = Field(alias="sessionId")
+
+
+class BrowserProfileArguments(BrowserSessionArguments):
+    action: Literal["status", "delete"]
+
+
+class BrowserOpenArguments(BrowserSessionArguments, BrowserIdArguments):
     color_scheme: Literal["light", "dark"] = Field(default="light", alias="colorScheme")
+    persist_profile: bool = Field(default=False, alias="persistProfile")
 
 
 class BrowserOpenViewArguments(BrowserOpenArguments):
@@ -588,6 +596,7 @@ class BrowserActionResult(StrictModel):
 
 BROWSER_ARGUMENT_MODELS = {
     "integration.browser.status": BrowserStatusArguments,
+    "integration.browser.profile": BrowserProfileArguments,
     "integration.browser.setup": BrowserOwnerArguments,
     "integration.browser.setupread": BrowserSetupReadArguments,
     "integration.browser.setupwrite": BrowserSetupWriteArguments,

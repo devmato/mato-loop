@@ -177,6 +177,8 @@ async def browser_control(websocket: WebSocket, integration_id: UUID) -> None:
         async def check_login():
             while True:
                 await asyncio.sleep(ACCESS_INTERVAL)
+                if connection.access_suspended.is_set():
+                    continue
                 await connection.check_view(view_id)
 
         async def controls():
@@ -197,6 +199,7 @@ async def browser_control(websocket: WebSocket, integration_id: UUID) -> None:
                     except ExecutionClientError as exc:
                         await _error(websocket, exc, operation="navigation")
                 elif message.type == "close":
+                    await connection.check_view(view_id)
                     return True
                 elif message.type == "release":
                     return False
@@ -244,14 +247,14 @@ async def _pump_socket(websocket: WebSocket, incoming, outgoing, *, connection=N
             data = message.get("bytes")
             if not isinstance(data, bytes) or len(data) > 1024 * 1024:
                 raise ExecutionClientError("browser.invalidTarget")
-            if relay is not None and relay.connection.closed:
+            if relay is not None and (relay.ended.is_set() or relay.connection.closed):
                 continue
             # Backpressure keeps frame traffic off the command channel and bounds memory.
             if connection is None:
                 async with asyncio.timeout(10):
                     await outgoing.put(data)
             else:
-                if connection.closed:
+                if connection.closed or connection.access_suspended.is_set():
                     continue
                 async with asyncio.timeout(10):
                     await outgoing.put(data)
@@ -259,8 +262,18 @@ async def _pump_socket(websocket: WebSocket, incoming, outgoing, *, connection=N
     async def send():
         while True:
             data = await incoming.get()
-            if (connection is not None and connection.closed) or (relay is not None and relay.connection.closed):
+            if (connection is not None and connection.closed) or (
+                relay is not None and (relay.ended.is_set() or relay.connection.closed)
+            ):
                 continue
+            if connection is None and relay is not None and relay.connection.access_suspended.is_set():
+                # Never replay input queued before an access check failed.
+                continue
+            if connection is not None and connection.access_suspended.is_set():
+                # Keep the byte stream intact; it can span multiple WebSocket messages.
+                await connection.access_resumed.wait()
+                if connection.closed or (relay is not None and relay.ended.is_set()):
+                    return
             async with asyncio.timeout(10):
                 await websocket.send_bytes(data)
 
@@ -293,7 +306,7 @@ async def browser_view(websocket: WebSocket, integration_id: UUID) -> None:
             raise ExecutionClientError("browser.busy")
         connection.view_sockets[view_id] = websocket
         await websocket.accept()
-        relay = BrowserRelay(connection)
+        relay = BrowserRelay(connection, view_id=view_id)
         browser_coordinator.relays[relay.relay_id] = relay
         async with connection.action_lock:
             await connection.check_access()
@@ -306,7 +319,7 @@ async def browser_view(websocket: WebSocket, integration_id: UUID) -> None:
         if not result.ok or not relay.accepted:
             raise ExecutionClientError("browser.notConnected")
         tasks = [
-            asyncio.create_task(_pump_socket(websocket, relay.incoming, relay.outgoing, connection=connection)),
+            asyncio.create_task(_pump_socket(websocket, relay.incoming, relay.outgoing, connection=connection, relay=relay)),
             asyncio.create_task(relay.ended.wait()),
         ]
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

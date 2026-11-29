@@ -56,7 +56,13 @@ from .browser_contracts import (
     BrowserStatus,
     decode_chunk,
 )
-from .browser_storage import browser_file, restorable_url, write_tabs
+from .browser_storage import (
+    browser_file,
+    restorable_url,
+    session_profile,
+    tab_checkpoint,
+    write_tabs,
+)
 from .errors import AgentError
 
 
@@ -148,6 +154,7 @@ class BrowserWorker:
         self,
         *,
         color_scheme: Literal["light", "dark"] = "light",
+        session_id: str | None = None,
     ) -> dict:
         self.startup_stage = "storage"
         try:
@@ -186,7 +193,11 @@ class BrowserWorker:
             "accept_downloads": True,
             "color_scheme": color_scheme,
             "downloads_path": str(live / "downloads"),
-            "args": ["--disable-gpu", "--hide-crash-restore-bubble"],
+            "args": [
+                "--disable-gpu",
+                "--hide-crash-restore-bubble",
+                f"--disk-cache-dir={live / 'cache'}",
+            ],
         }
         launch["viewport"] = self.geometry
         launch["channel"] = "chromium"
@@ -209,7 +220,7 @@ class BrowserWorker:
                     f"(KHTML, like Gecko) Chrome/{browser_major}.0.0.0 Safari/537.36"
                 )
             self.context = await self.playwright.chromium.launch_persistent_context(
-                str(live / "profile"),
+                str(session_profile(self.root, session_id) if session_id else live / "profile"),
                 **launch,
                 timeout=20_000,
             )
@@ -2023,12 +2034,14 @@ async def serve(root: Path) -> None:
                 request = json.loads(raw)
                 op = request["op"]
                 if op == "start":
+                    session_id = request.get("sessionId")
                     result = await worker.start(
                         color_scheme=request.get("colorScheme", "light"),
+                        session_id=session_id if request.get("persistProfile") is True else None,
                     )
-                    if result["state"] == "ready" and (checkpoint := request.get("checkpoint")):
+                    if result["state"] == "ready" and session_id:
                         urls, active = request.get("tabs", []), request.get("active", 0)
-                        worker.deferred_tabs = root / checkpoint, urls, active
+                        worker.deferred_tabs = tab_checkpoint(root, session_id), urls, active
                         if urls and request.get("deferRestore"):
                             result["restorePending"] = True
                         else:

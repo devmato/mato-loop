@@ -136,6 +136,18 @@ describe('control center panel', () => {
     expect(root.querySelector('#control-center-tab-terminal')).toBeNull()
   })
 
+  it.each([false, true])('only removes the Browser after confirmation (%s)', async (accepted) => {
+    controlCenter.syncSession({ id: 'session-1', controlCenter: { tabs: [{ appId: 'browser' }], activeAppId: 'browser' } })
+    confirm.mockResolvedValueOnce(accepted)
+    const remove = vi.spyOn(controlCenter, 'removeIntegration').mockResolvedValue()
+    await mountPanel()
+    root.querySelector('[aria-label="Browser aus Session entfernen"]').click()
+    await nextTick()
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Tabs und Webseiten-Anmeldungen dieses Chats werden dauerhaft gelöscht'),
+      'Browser aus Session entfernen?', { okLabel: 'Entfernen' })
+    expect(remove.mock.calls).toEqual(accepted ? [['browser']] : [])
+  })
+
   it.each(['success', 'failure'])('never closes the current session shell after an older tab save settles (%s)', async (outcome) => {
     vi.stubGlobal('WebSocket', FakeWebSocket)
     const terminal = useTerminalStore()

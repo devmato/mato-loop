@@ -24,7 +24,8 @@
           :alert-icon="tab.appId === 'terminal' ? 'priority_high' : undefined"
           :active="activeFlexibleTabId === tab.tabId"
           :disable="controlCenter.saving || !controlCenter.ready"
-          :close-tooltip="tab.kind === 'file' ? 'Datei schließen' : 'App aus Session entfernen'"
+          :close-label="tab.appId === 'browser' ? browserRemovalLabel : undefined"
+          :close-tooltip="tab.kind === 'file' ? 'Datei schließen' : tab.appId === 'browser' ? browserRemovalLabel : 'App aus Session entfernen'"
           class="control-center__tab-shell"
           :class="{
             'control-center__tab--dragging': draggedIntegrationId === tab.tabId,
@@ -286,6 +287,7 @@ const maximizeLabel = computed(() => props.maximized
   ? 'Geteilte Ansicht wiederherstellen'
   : 'Control Center maximieren')
 const { confirm } = useConfirm()
+const browserRemovalLabel = 'Browser aus Session entfernen'
 const controlCenter = useControlCenterStore()
 const notifications = useInAppNotificationStore()
 const mail = useMailStore()
@@ -370,15 +372,6 @@ async function closePanel() {
   document.getElementById('control-center-toggle')?.focus()
 }
 
-async function removeIntegration(appId) {
-  try {
-    await controlCenter.removeIntegration(appId)
-    // Terminal cleanup follows persisted tabs on the backend, never optimistic browser state.
-  } catch {
-    // The central API interceptor displays the error and the store restores server state.
-  }
-}
-
 async function closeTab(tab) {
   if (tab.kind === 'file') {
     if (workspace.fileTabDirty(tab.tabId) && !await confirm(
@@ -394,7 +387,20 @@ async function closeTab(tab) {
       return
     }
   } else {
-    await removeIntegration(tab.appId)
+    const generation = controlCenter.requestGeneration
+    if (tab.appId === 'browser' && !await confirm(
+      'Die gespeicherten Tabs und Webseiten-Anmeldungen dieses Chats werden dauerhaft gelöscht.',
+      `${browserRemovalLabel}?`,
+      { okLabel: 'Entfernen' }
+    )) return
+    if (generation !== controlCenter.requestGeneration) return
+    try {
+      await controlCenter.removeIntegration(tab.appId)
+    } catch {
+      // The central API interceptor displays the error.
+      return
+    }
+    if (generation !== controlCenter.requestGeneration) return
   }
   await nextTick()
   const activeId = controlCenter.activeAppId === 'session'

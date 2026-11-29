@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 import websockets
 
@@ -31,11 +32,20 @@ from .browser_contracts import (
     BrowserIdArguments,
     BrowserNavigationResult,
     BrowserOpenViewArguments,
+    BrowserProfileArguments,
     BrowserResizeResult,
     BrowserSetupReadResult,
     BrowserStatus,
 )
-from .browser_storage import browser_file, prune_tabs, read_tabs, tab_checkpoint
+from .browser_storage import (
+    browser_file,
+    checkpoint_exists,
+    delete_tabs,
+    prune_tabs,
+    read_tabs,
+    session_profile,
+    tab_checkpoint,
+)
 from .errors import AgentError
 from .platform import FilesystemAdapter
 from .terminal import MAX_BUFFER_BYTES, TerminalManager
@@ -66,7 +76,7 @@ class BrowserRuntime:
         )
         self.browser_id = None
         self.session_id = None
-        self.owner_id = None
+        self.pending_dispatches = 0
         self.view_tasks: set[asyncio.Task] = set()
         self.setup = None
         self.setup_offset = 0
@@ -101,10 +111,10 @@ class BrowserRuntime:
         return environment, options
 
     @staticmethod
-    def directory(path: Path, mode: int, uid: int) -> None:
+    def directory(path: Path, mode: int, uid: int, *, create: bool = True) -> None:
         # Refuse symlinked ancestors, including a replaced persistent storage mount.
         for ancestor in reversed([path, *path.parents]):
-            if ancestor == path:
+            if ancestor == path and create:
                 ancestor.mkdir(mode=mode, exist_ok=True)
             metadata = ancestor.lstat()
             if not stat.S_ISDIR(metadata.st_mode):
@@ -114,55 +124,66 @@ class BrowserRuntime:
         metadata = path.lstat()
         if metadata.st_uid != uid:
             raise AgentError("browser.profileOwnerMismatch", "Browser storage owner differs")
-        path.chmod(mode)
+        if create:
+            path.chmod(mode)
 
-    def storage_directory(self, path: Path) -> None:
-        self.directory(path, 0o711 if os.getuid() == 0 else 0o700, os.getuid())
+    def storage_directory(self, path: Path, *, create: bool = True) -> None:
+        self.directory(path, 0o711 if os.getuid() == 0 else 0o700, os.getuid(), create=create)
 
-    def storage(self, owner_id: str | None = None) -> Path:
+    def storage(self, owner_id: str | None = None, *, create: bool = True) -> Path:
         identity = hashlib.sha256(
             f"{self.config.backend_url}\n{self.config.agent_id}".encode()
         ).hexdigest()
         tools = self.config.data_dir / "tools"
-        self.storage_directory(tools)
+        self.storage_directory(tools, create=create)
         base = tools / "browser"
-        self.storage_directory(base)
+        self.storage_directory(base, create=create)
         root = base / identity
-        self.storage_directory(root)
+        self.storage_directory(root, create=create)
         if owner_id is not None:
-            binding = json.dumps(
-                {
-                    "owner": owner_id.lower(),
-                    "agent": self.config.agent_id,
-                    "backend": self.config.backend_url,
-                },
-                sort_keys=True,
-            ).encode()
-            try:
-                with browser_file(root / "binding", "wb", create=True) as handle:
-                    handle.write(binding)
-            except FileExistsError:
-                with browser_file(root / "binding") as handle:
-                    if handle.read(16_384) != binding:
-                        raise AgentError(
-                            "browser.profileOwnerMismatch", "Browser binding differs"
-                        ) from None
-            self.owner_id = owner_id
+            self.check_storage_binding(root, owner_id, create=create)
         return root
 
-    def runtime_root(self, root: Path) -> Path:
+    def check_storage_binding(self, root: Path, owner_id: str, *, create: bool) -> None:
+        binding = json.dumps(
+            {
+                "owner": owner_id.lower(),
+                "agent": self.config.agent_id,
+                "backend": self.config.backend_url,
+            },
+            sort_keys=True,
+        ).encode()
+        marker = root / "binding"
+        if create:
+            try:
+                with browser_file(marker, "wb", create=True) as handle:
+                    handle.write(binding)
+                return
+            except FileExistsError:
+                pass
+        # Use one missing-path convention, including Windows browser_file().
+        marker.lstat()
+        with browser_file(marker) as handle:
+            if handle.read(16_384) != binding:
+                raise AgentError("browser.profileOwnerMismatch", "Browser binding differs")
+
+    def runtime_root(self, root: Path, *, create: bool = True) -> Path:
+        runtime = root / "browser"
+        self.runtime_directory(runtime, create=create)
+        return runtime
+
+    def runtime_directory(self, path: Path, *, create: bool = True) -> None:
         _, options = self.environment()
         uid = options.get("user", os.getuid())
-        runtime = root / "browser"
-        try:
-            runtime.mkdir(mode=0o700)
-        except FileExistsError:
-            pass
-        else:
-            if os.getuid() == 0:
-                os.chown(runtime, uid, options["group"], follow_symlinks=False)
-        self.directory(runtime, 0o700, uid)
-        return runtime
+        if create:
+            try:
+                path.mkdir(mode=0o700)
+            except FileExistsError:
+                pass
+            else:
+                if os.getuid() == 0:
+                    os.chown(path, uid, options["group"], follow_symlinks=False)
+        self.directory(path, 0o700, uid, create=create)
 
     def missing_python_packages(self) -> list[str]:
         if self.container:
@@ -274,7 +295,7 @@ class BrowserRuntime:
                     logger.warning(
                         "Browser startup failed: stage=%s profile=%s",
                         stage if stage in {"storage", "chromium", "page"} else "unknown",
-                        "temporary",
+                        "session" if values.get("sessionId") else "temporary",
                     )
                 raise AgentError(code, "Browser worker operation failed")
             if op == "file":
@@ -333,7 +354,7 @@ class BrowserRuntime:
                 await self.setup_task
         closing = getattr(self, "_close_task", None)
         if closing is None or closing.done():
-            process, self.worker = self.worker, None
+            process = self.worker
             views, self.view_tasks = self.view_tasks, set()
             self.browser_id = None
 
@@ -342,6 +363,7 @@ class BrowserRuntime:
                     view.cancel()
                 if process is not None:
                     await self.stop_worker(process)
+                    self.worker = None
                 if views:
                     await asyncio.wait(views, timeout=1)
 
@@ -370,8 +392,7 @@ class BrowserRuntime:
             # Reap descendants only after the worker's 10-second cleanup budget.
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(process.wait(), 1)
+            await asyncio.wait_for(process.wait(), 1)
 
     async def status(self) -> dict:
         if not self.supported:
@@ -611,7 +632,7 @@ class BrowserRuntime:
                     await self.close()
                     if session_id and not getattr(args, "preserve_tabs", False):
                         checkpoint = tab_checkpoint(self.runtime_root(self.storage()), session_id)
-                        checkpoint.unlink(missing_ok=True)
+                        delete_tabs(checkpoint)
                     return {"ok": True}
                 if self.worker is not None and self.worker.returncode is not None:
                     await self.close()
@@ -628,7 +649,7 @@ class BrowserRuntime:
                     if self.worker:
                         if (
                             self.browser_id == args.browser_id
-                            and self.session_id == args.session_id
+                            and self.session_id == args.session_id.lower()
                             and (await self.rpc("health"))["ok"]
                         ):
                             return {"browserId": self.browser_id, "protocol": "chat-browser-v1"}
@@ -640,11 +661,14 @@ class BrowserRuntime:
                         tabs, active = read_tabs(checkpoint) if restore else ([], 0)
                         if restore and args.recover_only and not tabs:
                             raise AgentError("browser.notConnected", "No saved browser tabs")
+                        if args.persist_profile:
+                            self.runtime_directory(session_profile(worker_root, args.session_id))
                         await self.spawn(worker_root)
                         started = await self.rpc(
                             "start",
                             colorScheme=args.color_scheme,
-                            checkpoint=checkpoint.name,
+                            sessionId=args.session_id,
+                            persistProfile=args.persist_profile,
                             tabs=tabs,
                             active=active,
                             deferRestore=restore and args.defer_restore,
@@ -659,7 +683,7 @@ class BrowserRuntime:
                                 "Browser is not ready",
                             )
                         self.browser_id = args.browser_id
-                        self.session_id = args.session_id
+                        self.session_id = args.session_id.lower()
                     except BaseException:
                         await self.close()
                         raise
@@ -807,6 +831,7 @@ class BrowserManager(BrowserRuntime):
     def __init__(self, config, terminal, filesystem=None):
         super().__init__(config, terminal, filesystem)
         self.runtimes: dict[str, BrowserRuntime] = {}
+        self._session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._next_tab_cleanup = 0.0
 
     def prune_tab_checkpoints(self) -> None:
@@ -825,6 +850,82 @@ class BrowserManager(BrowserRuntime):
     def maintenance_busy(self) -> bool:
         return bool(self.runtimes) or super().maintenance_busy
 
+    def session_runtime(self, session_id: str) -> tuple[str, BrowserRuntime] | None:
+        for key, runtime in self.runtimes.items():
+            if runtime.session_id == session_id:
+                return key, runtime
+        return None
+
+    def profile_on_disk(self, root: Path, session_id: str, *, delete: bool) -> bool:
+        try:
+            worker_root = self.runtime_root(root, create=False)
+        except FileNotFoundError:
+            return False
+        profile = session_profile(worker_root, session_id)
+        checkpoint = tab_checkpoint(worker_root, session_id)
+        try:
+            self.runtime_directory(profile, create=False)
+        except FileNotFoundError:
+            exists = False
+        else:
+            exists = True
+        has_tabs = checkpoint_exists(checkpoint)
+        if not delete:
+            return exists or has_tabs or any(worker_root.glob(f".{checkpoint.name}-*"))
+        if exists:
+            # rmtree does not follow directory symlinks or Windows junctions.
+            shutil.rmtree(profile)
+        delete_tabs(checkpoint)
+        return False
+
+    async def profile(self, args: BrowserProfileArguments, session_id: str) -> dict:
+        try:
+            if not self.supported:
+                raise AgentError("browser.unsupported", "Browser host is unsupported")
+            bound = self.session_runtime(session_id)
+            root = None
+            try:
+                root = self.storage(create=False)
+                self.check_storage_binding(root, args.owner_id, create=False)
+            except FileNotFoundError:
+                if bound is not None or (
+                    root is not None and self.profile_on_disk(root, session_id, delete=False)
+                ):
+                    raise AgentError(
+                        "browser.profileOwnerMismatch", "Browser binding is missing"
+                    ) from None
+                return {"exists": False}
+            if args.action == "status":
+                if bound is not None:
+                    _, runtime = bound
+                    if runtime.browser_id is not None and runtime.worker.returncode is None:
+                        return {"exists": True}
+                return {"exists": self.profile_on_disk(root, session_id, delete=False)}
+            if bound is not None:
+                key, runtime = bound
+                async with runtime.lock:
+                    await runtime.close()
+                    if self.runtimes.get(key) is runtime:
+                        self.runtimes.pop(key)
+            removal = asyncio.create_task(
+                asyncio.to_thread(self.profile_on_disk, root, session_id, delete=True)
+            )
+            try:
+                return {"exists": await asyncio.shield(removal)}
+            except asyncio.CancelledError:
+                # Keep the session lock until deletion stops touching its files.
+                while not removal.done():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.shield(removal)
+                removal.result()
+                raise
+        except AgentError as exc:
+            if exc.code.startswith("browser."):
+                raise
+            raise AgentError("browser.actionFailed", "Browser profile operation failed") from None
+        except Exception:
+            raise AgentError("browser.actionFailed", "Browser profile operation failed") from None
+
     async def dispatch(self, operation: str, args) -> dict:
         action = operation.rsplit(".", 1)[-1]
         if action.startswith("setup") or action == "status":
@@ -834,6 +935,25 @@ class BrowserManager(BrowserRuntime):
                 if action == "setup":
                     raise AgentError("browser.busy", "Browser runtime is active")
             return await super().dispatch(operation, args)
+        if action in {"profile", "open", "openview"}:
+            session_id = args.session_id.lower()
+            lock = self._session_locks.setdefault(session_id, asyncio.Lock())
+            async with lock:
+                if action == "profile":
+                    return await self.profile(args, session_id)
+                if (bound := self.session_runtime(session_id)) and bound[0] != args.browser_id:
+                    key, runtime = bound
+                    async with runtime.lock:
+                        if runtime.browser_id is not None and runtime.worker.returncode is None:
+                            raise AgentError("browser.busy", "Another browser is active")
+                        # Reap the old worker group before opening the same persistent profile.
+                        await runtime.close()
+                        if self.runtimes.get(key) is runtime:
+                            self.runtimes.pop(key)
+                return await self.dispatch_runtime(operation, action, args, session_id=session_id)
+        return await self.dispatch_runtime(operation, action, args)
+
+    async def dispatch_runtime(self, operation: str, action: str, args, *, session_id=None) -> dict:
         async with self.lock:
             runtime = self.runtimes.get(args.browser_id)
             if runtime is None:
@@ -845,11 +965,21 @@ class BrowserManager(BrowserRuntime):
                     raise AgentError("browser.busy", "Browser runtime capacity is unavailable")
                 runtime = self.runtime_class(self.config, self.terminal, self.filesystem)
                 runtime.installation, runtime.container = self.installation, self.container
+                runtime.session_id = session_id
                 self.runtimes[args.browser_id] = runtime
+            elif session_id is not None and runtime.session_id != session_id:
+                raise AgentError("browser.bindingChanged", "Browser belongs to another chat")
+            runtime.pending_dispatches += 1
         try:
             return await runtime.dispatch(operation, args)
         finally:
-            if runtime.worker is None and self.runtimes.get(args.browser_id) is runtime:
+            # A queued same-ID open can reuse this runtime after the close releases its lock.
+            runtime.pending_dispatches -= 1
+            if (
+                not runtime.pending_dispatches
+                and runtime.worker is None
+                and self.runtimes.get(args.browser_id) is runtime
+            ):
                 self.runtimes.pop(args.browser_id, None)
 
     async def close(self, *, stop_setup: bool = False) -> None:

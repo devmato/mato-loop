@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from matoloop_agent.browser import BrowserManager, BrowserRuntime, NativeBrowserRuntime
 from matoloop_agent.browser_contracts import (
+    BrowserCloseArguments,
     BrowserControlArguments,
     BrowserExecuteArguments,
     BrowserFileArguments,
@@ -25,6 +26,7 @@ from matoloop_agent.browser_contracts import (
     BrowserNavigationArguments,
     BrowserOpenArguments,
     BrowserOpenViewArguments,
+    BrowserProfileArguments,
     BrowserResizeArguments,
     BrowserSetupReadArguments,
     BrowserSetupResizeArguments,
@@ -33,6 +35,7 @@ from matoloop_agent.browser_contracts import (
 from matoloop_agent.browser_storage import (
     TAB_RETENTION_SECONDS,
     read_tabs,
+    session_profile,
     tab_checkpoint,
     write_tabs,
 )
@@ -68,22 +71,152 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(self.manager.close)
 
-    def test_expired_tab_checkpoint_is_pruned_without_a_worker(self):
+    def test_only_legacy_tab_checkpoint_expires_without_a_worker(self):
         root = self.manager.storage(self.owner_id) / "browser"
         root.mkdir()
         expired = tab_checkpoint(root, str(uuid4()))
         recent = tab_checkpoint(root, str(uuid4()))
-        for path in (expired, recent):
-            write_tabs(path, ["https://example.test/"], 0)
-        interrupted = root / ".tabs-interrupted"
+        durable_session = str(uuid4())
+        durable = tab_checkpoint(root, durable_session)
+        session_profile(root, durable_session).mkdir()
+        urls = ["https://example.test/"]
+        for path in (expired, recent, durable):
+            write_tabs(path, urls, 0)
+        interrupted = root / f".{durable.name}-interrupted"
         interrupted.write_bytes(expired.read_bytes())
         old = time() - TAB_RETENTION_SECONDS - 1
-        os.utime(expired, (old, old))
-        os.utime(interrupted, (old, old))
+        for path in (expired, durable, interrupted):
+            os.utime(path, (old, old))
+        self.assertEqual(read_tabs(expired), ([], 0))
         with patch.object(self.manager, "runtime_root", return_value=root):
             self.manager.prune_tab_checkpoints()
-        self.assertEqual(list(root.glob("tabs-*.json")), [recent])
+        self.assertEqual(set(root.glob("tabs-*.json")), {recent, durable})
+        self.assertEqual(read_tabs(durable), (urls, 0))
         self.assertFalse(interrupted.exists())
+
+    async def test_profile_operations_validate_binding_and_only_touch_the_requested_chat(self):
+        session_id, other_session = str(uuid4()), str(uuid4())
+
+        async def profile(action, owner=self.owner_id):
+            return await self.manager.dispatch(
+                "integration.browser.profile",
+                BrowserProfileArguments(ownerId=owner, sessionId=session_id.upper(), action=action),
+            )
+
+        self.assertEqual(await profile("status"), {"exists": False})
+        self.assertEqual(await profile("delete"), {"exists": False})
+        self.assertFalse((self.root / "tools").exists())
+        root = self.manager.runtime_root(self.manager.storage(self.owner_id))
+        checkpoint = tab_checkpoint(root, session_id)
+        write_tabs(checkpoint, ["https://example.test/"], 0)
+        self.assertEqual(await profile("status"), {"exists": True})
+        abandoned = root / f".{checkpoint.name}-interrupted"
+        abandoned.write_bytes(checkpoint.read_bytes())
+        other = session_profile(root, other_session)
+        self.manager.runtime_directory(other)
+        target = session_profile(root, session_id)
+        target.symlink_to(other, target_is_directory=True)
+        with self.assertRaises(AgentError):
+            await profile("delete")
+        target.unlink()
+        self.manager.runtime_directory(target)
+        marker = root.parent / "binding"
+        saved_marker = marker.rename(marker.with_name("saved-binding"))
+        with self.assertRaises(AgentError) as missing:
+            await profile("delete")
+        self.assertEqual(missing.exception.code, "browser.profileOwnerMismatch")
+        saved_marker.rename(marker)
+        # Links inside a Chromium profile must not be traversed either.
+        (target / "external").symlink_to(other, target_is_directory=True)
+        with self.assertRaises(AgentError) as mismatch:
+            await profile("delete", str(uuid4()))
+        self.assertEqual(mismatch.exception.code, "browser.profileOwnerMismatch")
+        self.assertEqual(await profile("delete"), {"exists": False})
+        self.assertEqual(await profile("status"), {"exists": False})
+        self.assertFalse(abandoned.exists())
+        self.assertTrue(other.is_dir())
+
+    async def test_profile_delete_waits_for_start_and_worker_shutdown(self):
+        session_id = str(uuid4())
+        start_entered, allow_start = asyncio.Event(), asyncio.Event()
+        stop_entered, allow_stop = asyncio.Event(), asyncio.Event()
+
+        async def spawn(runtime, _):
+            runtime.worker = SimpleNamespace(returncode=None)
+
+        async def start(runtime, op, **kwargs):
+            start_entered.set()
+            await allow_start.wait()
+            return {"state": "ready"}
+
+        async def stop(runtime, process):
+            stop_entered.set()
+            await asyncio.wait_for(allow_stop.wait(), 3)
+
+        async def open_browser(browser_id):
+            return await self.manager.dispatch(
+                "integration.browser.open",
+                BrowserOpenArguments(
+                    ownerId=self.owner_id,
+                    sessionId=session_id,
+                    browserId=browser_id,
+                    persistProfile=True,
+                ),
+            )
+
+        with (
+            patch.object(BrowserRuntime, "spawn", spawn),
+            patch.object(BrowserRuntime, "rpc", start),
+            patch.object(BrowserRuntime, "stop_worker", stop),
+        ):
+            try:
+                async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+                    opening = tasks.create_task(open_browser(self.browser_id))
+                    await start_entered.wait()
+                    deletion = tasks.create_task(
+                        self.manager.dispatch(
+                            "integration.browser.profile",
+                            BrowserProfileArguments(
+                                ownerId=self.owner_id, sessionId=session_id, action="delete"
+                            ),
+                        )
+                    )
+                    await asyncio.sleep(0)
+                    self.assertFalse(deletion.done())
+                    allow_start.set()
+                    await opening
+                    await stop_entered.wait()
+                    root = self.manager.runtime_root(self.manager.storage(self.owner_id))
+                    profile = session_profile(root, session_id)
+                    (profile / "before-delete").touch()
+                    reopened_id = str(uuid4())
+                    reopened = tasks.create_task(open_browser(reopened_id))
+                    await asyncio.sleep(0)
+                    self.assertFalse(reopened.done())
+                    allow_stop.set()
+                    self.assertEqual(await deletion, {"exists": False})
+                    await reopened
+                    self.assertFalse((profile / "before-delete").exists())
+
+                    stop_entered.clear()
+                    allow_stop.clear()
+                    closing = tasks.create_task(
+                        self.manager.dispatch(
+                            "integration.browser.close",
+                            BrowserCloseArguments(browserId=reopened_id, preserveTabs=True),
+                        )
+                    )
+                    await stop_entered.wait()
+                    reopening = tasks.create_task(open_browser(reopened_id))
+                    await asyncio.sleep(0)
+                    allow_stop.set()
+                    await closing
+                    await reopening
+                    self.assertIn(reopened_id, self.manager.runtimes)
+            finally:
+                allow_start.set()
+                allow_stop.set()
+                await self.manager.close()
 
     def test_empty_live_browser_discards_the_checkpoint(self):
         worker = BrowserWorker(self.root)
@@ -590,7 +723,10 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.dispatch(
                 "integration.browser.open",
                 BrowserOpenArguments(
-                    ownerId=self.owner_id, browserId=browser_id, sessionId=sessions[browser_id]
+                    ownerId=self.owner_id,
+                    browserId=browser_id,
+                    sessionId=sessions[browser_id],
+                    persistProfile=True,
                 ),
             )
 
@@ -614,7 +750,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         await execute(
             ids[0],
             "evaluate",
-            function="() => {document.cookie='owner=A'; "
+            function="() => {document.cookie='owner=A; Max-Age=3600'; "
             "localStorage.setItem('owner','A'); return true}",
         )
         other = await execute(
@@ -761,6 +897,26 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(value["script"]["value"], "Grüße 🌍")
         await self.manager.dispatch(
+            "integration.browser.close",
+            BrowserCloseArguments(browserId=ids[0], preserveTabs=True),
+        )
+        result = await self.manager.dispatch(
+            "integration.browser.openview",
+            BrowserOpenViewArguments(
+                ownerId=self.owner_id,
+                browserId=ids[0],
+                sessionId=sessions[ids[0]],
+                recoverOnly=True,
+                persistProfile=True,
+            ),
+        )
+        self.assertEqual(result.get("restoredTabs"), 1)
+        await execute(ids[0], "tabs")
+        stored = await execute(
+            ids[0], "evaluate", function="() => [document.cookie,localStorage.getItem('owner')]"
+        )
+        self.assertEqual(stored["script"]["value"], ["owner=A", "A"])
+        await self.manager.dispatch(
             "integration.browser.close", BrowserIdArguments(browserId=ids[0])
         )
         with self.assertRaises(AgentError) as closed:
@@ -776,13 +932,29 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(closed.exception.code, "browser.notConnected")
         self.assertIn(ids[1], self.manager.runtimes)
         self.assertEqual((old_profile / "sentinel").read_text(), "untouched")
+        self.assertEqual(
+            await self.manager.dispatch(
+                "integration.browser.profile",
+                BrowserProfileArguments(
+                    ownerId=self.owner_id, sessionId=sessions[ids[0]], action="delete"
+                ),
+            ),
+            {"exists": False},
+        )
         await self.manager.dispatch(
             "integration.browser.open",
-            BrowserOpenArguments(ownerId=self.owner_id, browserId=ids[0], sessionId=str(uuid4())),
+            BrowserOpenArguments(
+                ownerId=self.owner_id,
+                browserId=ids[0],
+                sessionId=sessions[ids[0]],
+                persistProfile=True,
+            ),
         )
         await execute(ids[0], "navigate", url=url)
-        reset = await execute(ids[0], "evaluate", function="() => document.cookie")
-        self.assertEqual(reset["script"]["value"], "")
+        reset = await execute(
+            ids[0], "evaluate", function="() => [document.cookie,localStorage.getItem('owner')]"
+        )
+        self.assertEqual(reset["script"]["value"], ["", None])
 
         second_url = f"{url}second"
         await execute(ids[1], "newtab", url=second_url)
@@ -822,3 +994,15 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual([tab["url"] for tab in restored["tabs"]], [url, second_url])
         self.assertEqual(restored["activeTabId"], restored["tabs"][1]["id"])
+        self.assertEqual(
+            await self.manager.dispatch(
+                "integration.browser.profile",
+                BrowserProfileArguments(
+                    ownerId=self.owner_id, sessionId=sessions[ids[1]], action="delete"
+                ),
+            ),
+            {"exists": False},
+        )
+        self.assertNotIn(recovered_id, self.manager.runtimes)
+        self.assertFalse(checkpoint.exists())
+        self.assertFalse(session_profile(old_profile.parent, sessions[ids[1]]).exists())

@@ -84,7 +84,7 @@ Verbindungs-ID und ursprünglicher Werkzeugname bestimmen die Ressource; eine Um
 
 Die Umstellung auf **Browser verwenden** und das zusätzliche Python-Recht verwirft bisherige Browserregeln und Browserfreigaben; offene Browseranfragen laufen ab. Danach gelten die neuen Profilstandards. Integrationsaktivierung und andere Rechte bleiben erhalten. Prüfe insbesondere automatische Browserrechte für Build.
 
-Frühere dauerhafte Browserprofile werden weder geladen noch automatisch gelöscht. Sie und ihre Backups können unverschlüsselte Websitecookies enthalten. Behandle sie vertraulich und bereinige nur ausdrücklich identifizierte Altbestände. Aktuelle Chat-Browser sind flüchtig.
+Frühere dauerhafte Browserprofile werden weder geladen noch automatisch gelöscht. Behandle sie und ihre Backups vertraulich und bereinige nur ausdrücklich identifizierte Altbestände. Neue [Chat-Browserprofile](browser.md) sind davon getrennt und benötigen einen aktuellen Agent und ein aktuelles Backend.
 
 ### Modell-Ausgabelimits
 

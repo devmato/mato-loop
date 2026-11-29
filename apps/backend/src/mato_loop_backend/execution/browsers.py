@@ -13,8 +13,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from tempfile import SpooledTemporaryFile
 from time import monotonic
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Literal
 from uuid import UUID, uuid4
+from weakref import WeakValueDictionary
 
 from anyio import CancelScope
 from fastapi import WebSocket
@@ -41,6 +42,7 @@ from mato_loop_backend.execution.browser_contracts import (
     BrowserNavigationResult,
     BrowserOpenResult,
     BrowserOrigin,
+    BrowserProfileResult,
     BrowserResizeResult,
     BrowserRestoreResult,
 )
@@ -72,6 +74,7 @@ from mato_loop_backend.settings.effective import (
 )
 
 ACCESS_INTERVAL = 2
+PROFILE_OPERATION = "integration.browser.profile"
 MAX_BROWSERS = 32
 logger = logging.getLogger(__name__)
 
@@ -219,6 +222,8 @@ class BrowserConnection:
     closed: bool = False
     ready: bool = False
     manual_enabled: bool = True
+    access_suspended: asyncio.Event = field(default_factory=asyncio.Event)
+    access_resumed: asyncio.Event = field(default_factory=asyncio.Event)
     navigation: BrowserNavigationResult | None = None
     restored_tabs: int = 0
     restore_incomplete: bool = False
@@ -264,7 +269,7 @@ class BrowserConnection:
         restored_tabs = self.restored_tabs if report_restore else 0
         await self.send({
             "type": "state", "browserId": str(self.browser_id), "viewId": str(self.view_id),
-            "busy": self.busy or not self.manual_enabled,
+            "busy": self.busy or not self.manual_enabled or self.access_suspended.is_set(),
             "downloads": self.downloads,
             **({"restoredTabs": restored_tabs} if restored_tabs else {}),
             **({"restoreIncomplete": True} if report_restore and self.restore_incomplete else {}),
@@ -281,9 +286,11 @@ class BrowserConnection:
         self.origins[token] = (origin, self.control_epoch)
         return {"origin": token, "controlEpoch": self.control_epoch}
 
-    async def check_access(self, *, login_id: UUID | None = None) -> None:
+    async def check_access(self, *, login_id: UUID | None = None, monitor: bool = False) -> None:
         if self.closed or execution_agent_connections.generation(self.agent_id) != self.generation:
             raise ExecutionClientError("browser.notConnected")
+        if not monitor and self.access_suspended.is_set():
+            raise ExecutionClientError("browser.busy")
         instance, self.model_available = await validate_browser_access(
             self.owner_id, self.integration_id, session_id=self.session_id,
             run_id=self.run_id, login_id=login_id,
@@ -323,6 +330,7 @@ class BrowserConnection:
 @dataclass(slots=True)
 class BrowserRelay:
     connection: BrowserConnection
+    view_id: UUID | None = None
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
     relay_id: UUID = field(default_factory=uuid4)
     incoming: asyncio.Queue[bytes] = field(default_factory=lambda: asyncio.Queue(maxsize=4))
@@ -351,7 +359,58 @@ class BrowserCoordinator:
     def __init__(self) -> None:
         self.connections: dict[tuple[UUID, UUID], BrowserConnection] = {}
         self.relays: dict[UUID, BrowserRelay] = {}
-        self.lock = asyncio.Lock()
+        self.profile_locks: WeakValueDictionary[UUID, asyncio.Lock] = WeakValueDictionary()
+
+    def profile_guard(self, session_id: UUID) -> asyncio.Lock:
+        """Keep a new browser open from overlapping a session mutation that deletes its profile."""
+        return self.profile_locks.setdefault(session_id, asyncio.Lock())
+
+    @staticmethod
+    async def _profile_client(db, session: ChatSession) -> ExecutionClient | None:
+        if session.preferred_execution_agent_id is None or session.parent_session_id is not None:
+            return None
+        agent = await db.get(ExecutionAgent, session.preferred_execution_agent_id)
+        if agent is None or agent.user_id != session.user_id or agent.revoked_at is not None:
+            return None
+        return browser_client(agent.id)
+
+    @staticmethod
+    async def _profile_request(client: ExecutionClient, session: ChatSession, action: str) -> BrowserProfileResult:
+        return await client.request(PROFILE_OPERATION, {
+            "ownerId": str(session.user_id), "sessionId": str(session.id), "action": action,
+        }, BrowserProfileResult, timeout=3 if action == "status" else 30)
+
+    async def profile_status(self, db, session: ChatSession) -> Literal["available", "unavailable"] | None:
+        layout = session.control_center or {}
+        may_have_data = layout.get("browser_tab_handled") or any(tab.get("app_id") == "browser" for tab in layout.get("tabs", []))
+        try:
+            client = await self._profile_client(db, session)
+            if client is not None and client.supports(PROFILE_OPERATION):
+                return "available" if (await self._profile_request(client, session, "status")).exists else None
+            if may_have_data and client is not None and client.supports("integration.browser.openview"):
+                return "unavailable"
+        except ExecutionClientError:
+            if may_have_data:
+                return "unavailable"
+        return None
+
+    async def delete_profile(self, db, session: ChatSession, *, required: bool = True) -> None:
+        client = await self._profile_client(db, session)
+        if client is None:
+            if required:
+                raise ExecutionClientError("browser.unavailable")
+            return
+        connection = self.connections.get((session.id, client.agent_id))
+        if not client.supports(PROFILE_OPERATION):
+            if required or client.supports("integration.browser.openview"):
+                raise ExecutionClientError("executionAgent.updateRequired")
+            if connection is not None:
+                await self.close(connection)
+            return
+        if connection is not None:
+            await self.close(connection, reason="profileDeleted")
+        if (await self._profile_request(client, session, "delete")).exists:
+            raise ExecutionClientError("browser.actionFailed")
 
     def current_for(self, session_id: UUID, agent_id: UUID) -> BrowserConnection | None:
         connection = self.connections.get((session_id, agent_id))
@@ -365,12 +424,11 @@ class BrowserCoordinator:
                    *, run_id: UUID | None = None,
                    expected_browser_id: UUID | None = None,
                    color_scheme: str = "light") -> BrowserConnection:
-        instance, model_available = await validate_browser_access(
-            owner_id, integration_id, login_id=login_id, session_id=session_id,
-            run_id=run_id,
-        )
-        agent_id = instance.execution_agent_id
-        async with self.lock:
+        async with self.profile_guard(session_id):
+            instance, model_available = await validate_browser_access(
+                owner_id, integration_id, login_id=login_id, session_id=session_id, run_id=run_id,
+            )
+            agent_id = instance.execution_agent_id
             previous = self.connections.get((session_id, agent_id))
             client = browser_client(agent_id)
             restore = client.supports("integration.browser.openview")
@@ -447,6 +505,7 @@ class BrowserCoordinator:
                     "browserId": str(connection.browser_id),
                     "sessionId": str(connection.session_id),
                     "colorScheme": color_scheme,
+                    **({"persistProfile": True} if connection.client.supports(PROFILE_OPERATION) else {}),
                     **({"recoverOnly": recover_only, "deferRestore": True} if restore else {}),
                 },
                 BrowserOpenResult, timeout=60,
@@ -483,22 +542,57 @@ class BrowserCoordinator:
             raise
 
     async def watch(self, connection: BrowserConnection) -> None:
+        async def suspend_access(exc: Exception) -> None:
+            if not connection.access_suspended.is_set():
+                connection.access_resumed.clear()
+                connection.access_suspended.set()
+                connection.diagnostic("accessSuspended", type(exc).__name__)
+                await connection.state()
+
+        async def recheck_access() -> bool:
+            try:
+                await connection.check_access(monitor=True)
+                if connection.access_suspended.is_set():
+                    for socket, login_id in list(connection.sockets.values()):
+                        try:
+                            await connection.check_access(login_id=login_id, monitor=True)
+                        except ExecutionClientError as exc:
+                            if exc.code != "auth.sessionExpired":
+                                raise
+                            await self.release(connection, socket)
+                            with suppress(Exception):
+                                async with asyncio.timeout(1):
+                                    await socket.close(code=4401)
+            except (SQLAlchemyError, TimeoutError) as exc:
+                await suspend_access(exc)
+                return False
+            if connection.access_suspended.is_set():
+                connection.access_suspended.clear()
+                connection.access_resumed.set()
+                await connection.state()
+            return True
+
         try:
             while not connection.closed:
                 await asyncio.sleep(ACCESS_INTERVAL)
-                await connection.check_access()
+                if not await recheck_access():
+                    continue
                 if (not connection.manual_enabled
                         and not connection.action_lock.locked()):
                     raise ExecutionClientError("browser.actionFailed")
                 if connection.sockets and connection.navigation is not None and not connection.action_lock.locked():
                     try:
                         await self.navigate(connection, BrowserNavigationArguments(action="state"))
+                    except (SQLAlchemyError, TimeoutError) as exc:
+                        await suspend_access(exc)
+                        continue
                     except ExecutionClientError:
                         # Command failures have their own reply; transient observations retain state.
                         pass
                 if not connection.action_lock.locked():
                     async with connection.action_lock:
-                        await connection.check_access()
+                        if not await recheck_access():
+                            continue
                         try:
                             changed = await self.poll_downloads(connection)
                         except ExecutionClientError as exc:
@@ -525,10 +619,14 @@ class BrowserCoordinator:
         for view_id, (socket, _) in list(connection.sockets.items()):
             if socket is websocket:
                 connection.sockets.pop(view_id, None)
+                for relay in self.relays.values():
+                    if relay.connection is connection and relay.view_id == view_id:
+                        relay.ended.set()
                 viewer = connection.view_sockets.get(view_id)
                 if viewer is not None:
                     with suppress(Exception):
-                        await viewer.close()
+                        async with asyncio.timeout(1):
+                            await viewer.close()
 
     async def close(self, connection: BrowserConnection, *, reason: str = "manualClose",
                     error_code: str | None = None) -> None:
@@ -548,8 +646,8 @@ class BrowserCoordinator:
                     await connection.request(
                         "integration.browser.close", {
                             "browserId": str(connection.browser_id),
-                            **({"preserveTabs": True} if reason != "manualClose"
-                               and connection.client.supports("integration.browser.openview") else {}),
+                            **({"preserveTabs": True} if connection.client.supports(PROFILE_OPERATION)
+                               or (reason != "manualClose" and connection.client.supports("integration.browser.openview")) else {}),
                         },
                         BrowserControlResult, timeout=15,
                     )

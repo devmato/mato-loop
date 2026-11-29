@@ -114,6 +114,17 @@ class SessionServiceError(Exception):
         self.params = params
 
 
+async def delete_session_browser_data(
+    db: AsyncSession, item: ChatSession, *, required: bool = True,
+) -> None:
+    from mato_loop_backend.execution.browsers import browser_coordinator
+
+    try:
+        await browser_coordinator.delete_profile(db, item, required=required)
+    except ExecutionClientError as exc:
+        raise SessionServiceError(409, exc.code, params=exc.params) from exc
+
+
 def _latest_model_context(provider_data: Any) -> dict[str, int] | None:
     runtime_data = provider_data.get("_matoloop") if isinstance(provider_data, dict) else None
     performance = runtime_data.get("performance") if isinstance(runtime_data, dict) else None
@@ -2240,6 +2251,8 @@ async def update_session(
             item.project_id = target_project_id
         await db.flush()
         await db.refresh(item)
+        if "control_center" in fields and payload.browser_tab_action == "remove":
+            await delete_session_browser_data(db, item, required=False)
         for settings_run_id in active_run_ids:
             active_task = AgentRuntime._tasks.get(settings_run_id)
             if original_settings is not None and active_task is not None and not active_task.done():
@@ -2288,6 +2301,7 @@ async def session_delete_impact(
     *,
     owned_session_query,
 ) -> dict[str, Any]:
+    from mato_loop_backend.execution.browsers import browser_coordinator
     from mato_loop_backend.sessions.coding import (
         scheduled_worktree_is_missing,
         session_worktree,
@@ -2325,6 +2339,12 @@ async def session_delete_impact(
             db, deleted_session_ids,
         ),
     }
+    try:
+        browser_data = await browser_coordinator.profile_status(db, item)
+    except ExecutionClientError:
+        browser_data = "unavailable"
+    if browser_data is not None:
+        impact["browserData"] = browser_data
     try:
         async with asyncio.timeout(3):
             if scheduled and await scheduled_worktree_is_missing(db, item, scheduled):
@@ -2409,6 +2429,7 @@ async def delete_session(
     owned_session_query,
     worktree_impact: str | None = None,
     keep_worktree: bool = False,
+    delete_browser_data: bool = False,
     expired_only: bool = False,
 ) -> None:
     item = await db.scalar(
@@ -2502,6 +2523,9 @@ async def delete_session(
         raise SessionServiceError(404, "session.notFound")
     if expired_only and (item.delete_at is None or item.delete_at > datetime.now(UTC)):
         return
+    remove_worktree = not keep_worktree and (bool(item.trash_worktree_removal) or worktree_impact is not None)
+    if delete_browser_data and remove_worktree:
+        raise SessionServiceError(400, "validation.invalid", field="deleteBrowserData")
     if await active_connection(db, session_id):
         raise SessionServiceError(409, "voice.busy")
     linked_automations = list(
@@ -2559,6 +2583,7 @@ async def delete_session(
                 owned_session_query=owned_session_query,
                 worktree_impact=worktree_impact,
                 keep_worktree=keep_worktree,
+                delete_browser_data=delete_browser_data,
                 expired_only=expired_only,
             )
     session_storage = storage_factory()
@@ -2641,7 +2666,7 @@ async def delete_session(
 
     commit_task: asyncio.Task[None] | None = None
     try:
-        if not keep_worktree and (item.trash_worktree_removal or worktree_impact is not None):
+        if remove_worktree:
             from mato_loop_backend.sessions.coding import remove_session_worktree
 
             await remove_session_worktree(db, item, impact=worktree_impact, scheduled=item.trash_worktree_removal)
@@ -2653,6 +2678,8 @@ async def delete_session(
         from mato_loop_backend.assistant import clear_assistant_binding
 
         await clear_assistant_binding(db, user_id, session_ids=[session_id])
+        if delete_browser_data:
+            await delete_session_browser_data(db, item)
         await db.delete(item)
         commit_task = asyncio.create_task(db.commit())
         await asyncio.shield(commit_task)

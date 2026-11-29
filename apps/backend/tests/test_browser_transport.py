@@ -242,6 +242,36 @@ def test_resume_recovers_saved_tabs_after_runtime_loss(env):
     assert sum(bool(args.get("restoreTabs")) for _, args in env.calls) == 1
 
 
+def test_profile_reset_addresses_the_bound_chat_even_without_a_view(env):
+    env.operations |= {execution.PROFILE_OPERATION}
+    calls = []
+
+    async def reply(operation, args):
+        if operation == execution.PROFILE_OPERATION:
+            calls.append(args)
+            return {"exists": args["action"] == "status" and len(calls) == 1}
+
+    env.reply = reply
+    db = execution.AsyncSessionFactory()
+    assert env.client.portal.call(env.coordinator.profile_status, db, env.session) == "available"
+    env.client.portal.call(env.coordinator.delete_profile, db, env.session)
+    assert env.client.portal.call(env.coordinator.profile_status, db, env.session) is None
+    assert calls == [{"ownerId": str(env.user.id), "sessionId": str(env.session.id), "action": action}
+                     for action in ("status", "delete", "status")]
+
+
+def test_profile_reset_requires_agent_upgrade_when_only_tab_restore_is_supported(env):
+    env.operations |= {"integration.browser.openview"}
+    db = execution.AsyncSessionFactory()
+    assert env.client.portal.call(env.coordinator.profile_status, db, env.session) == "unavailable"
+
+    async def reset():
+        await env.coordinator.delete_profile(db, env.session, required=False)
+
+    with pytest.raises(ExecutionClientError, match="executionAgent.updateRequired"):
+        env.client.portal.call(reset)
+
+
 @pytest.mark.parametrize("decision", [PermissionDecision.DENY, PermissionDecision.ALLOW])
 def test_tool_start_defers_restoration_until_authorized(env, monkeypatch, decision):
     integrations = IntegrationSettings(instances=[env.instance])
@@ -345,6 +375,53 @@ def test_live_access_revocation_closes_browser(env, monkeypatch, change):
             env.client.portal.call(watch_gate.set)
             event = control.receive_json()
             assert event["type"] == "error"
+
+
+@pytest.mark.parametrize("failure_check", [1, 2], ids=["first-check", "navigation-check"])
+def test_transient_background_access_timeout_keeps_the_same_browser(env, monkeypatch, failure_check):
+    validate = execution.validate_browser_access
+    watched = None
+    armed = asyncio.Event()
+    recover = asyncio.Event()
+    checks = 0
+
+    async def check(*args, **kwargs):
+        nonlocal checks
+        if watched is not None and asyncio.current_task() is watched.task and armed.is_set():
+            checks += 1
+            if checks == failure_check:
+                raise TimeoutError
+            if checks > failure_check:
+                await recover.wait()
+        return await validate(*args, **kwargs)
+
+    monkeypatch.setattr(execution, "validate_browser_access", check)
+    monkeypatch.setattr(execution, "ACCESS_INTERVAL", 0.01)
+    with env.client.websocket_connect(env.url, headers=ORIGIN) as control:
+        before = control.receive_json()
+        watched = env.coordinator.current_for(env.session.id, env.agent.id)
+        login = LoginSession(id=uuid4(), user_id=env.user.id, expires_at=env.login.expires_at)
+        env.objects[LoginSession, login.id] = login
+        monkeypatch.setattr(routes, "_browser_login", AsyncMock(return_value=_BrowserLogin(env.user, login.id, login.expires_at)))
+        with env.client.websocket_connect(env.url, headers=ORIGIN) as other:
+            other.receive_json()
+
+            async def arm():
+                watched.navigation = execution.BrowserNavigationResult.model_validate(env.navigation)
+                armed.set()
+
+            env.client.portal.call(arm)
+            try:
+                assert control.receive_json()["busy"] is True
+                assert other.receive_json()["busy"] is True
+                with pytest.raises(ExecutionClientError, match="browser.busy"):
+                    env.client.portal.call(watched.check_access)
+                login.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            finally:
+                env.client.portal.call(recover.set)
+            assert other.receive()["code"] == 4401
+            after = control.receive_json()
+            assert (after["browserId"], after["busy"]) == (before["browserId"], False)
 
 
 def test_view_disconnect_during_action_does_not_cancel_rpc(env):
@@ -1377,7 +1454,7 @@ async def test_page_stream_input_passes_transport_while_browser_action_lock_is_h
             return {"type": "websocket.receive", "bytes": b"typed-input"}
         await asyncio.Event().wait()
 
-    connection = SimpleNamespace(action_lock=asyncio.Lock(), closed=False)
+    connection = SimpleNamespace(action_lock=asyncio.Lock(), closed=False, access_suspended=asyncio.Event())
     await connection.action_lock.acquire()
     outgoing = asyncio.Queue(maxsize=4)
     task = asyncio.create_task(

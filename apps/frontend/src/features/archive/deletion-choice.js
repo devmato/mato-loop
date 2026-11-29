@@ -10,7 +10,8 @@ export async function chooseDeletion($q, label, title, { permanent = false, impa
       componentProps: {
         label, title, session: Boolean(impact),
         permanentLocked: permanent || !settings.trashEnabled,
-        worktree: impact?.worktree || null, hasWorktree: Boolean(impact?.hasWorktree)
+        worktree: impact?.worktree || null, hasWorktree: Boolean(impact?.hasWorktree),
+        browserData: impact?.browserData ?? null
       }
     }).onOk(resolve).onCancel(() => resolve(null)).onDismiss(() => resolve(null))
   })

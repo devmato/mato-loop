@@ -1004,6 +1004,16 @@ async def mark_session_read(
     return {"read": True}
 
 
+def _browser_profile_guard(session_id: UUID, enabled: bool):
+    from contextlib import nullcontext
+
+    if not enabled:
+        return nullcontext()
+    from mato_loop_backend.execution.browsers import browser_coordinator
+
+    return browser_coordinator.profile_guard(session_id)
+
+
 @router.patch("/{session_id}")
 async def update_session(
     session_id: UUID,
@@ -1012,15 +1022,16 @@ async def update_session(
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict:
     try:
-        return await session_service.update_session(
-            session_id,
-            payload,
-            user,
-            db,
-            storage_factory=SessionStorage,
-            owned_session_query=_mutable_session,
-            session_serializer=_session_payload,
-        )
+        async with _browser_profile_guard(session_id, payload.browser_tab_action == "remove"):
+            return await session_service.update_session(
+                session_id,
+                payload,
+                user,
+                db,
+                storage_factory=SessionStorage,
+                owned_session_query=_mutable_session,
+                session_serializer=_session_payload,
+            )
     except session_service.SessionServiceError as exc:
         _raise_api_error(exc)
 
@@ -1061,32 +1072,37 @@ async def delete_session(
     ] = None,
     keep_worktree: Annotated[bool, Query(alias="keepWorktree")] = False,
     permanent: bool | None = None,
+    delete_browser_data: Annotated[bool, Query(alias="deleteBrowserData")] = False,
 ) -> None:
     try:
-        if not permanent:
-            from mato_loop_backend.sessions.state import is_session_deleted
-            from mato_loop_backend.sessions.trash import move_to_trash
+        async with _browser_profile_guard(session_id, delete_browser_data):
+            if not permanent:
+                from mato_loop_backend.sessions.state import is_session_deleted
+                from mato_loop_backend.sessions.trash import move_to_trash
 
-            item = await _deletable_session(db, session_id, user.id)
-            if item is None:
-                raise session_service.SessionServiceError(404, "session.notFound")
-            preferences = await SettingsStore.load(db, UserPreferences, user_id=user.id)
-            if permanent is False or preferences.trash_enabled:
-                await move_to_trash(db, item, worktree_impact=worktree_impact)
-                return
-            if await is_session_deleted(db, item):
-                raise session_service.SessionServiceError(409, "session.inTrash")
-        await session_service.delete_session(
-            session_id,
-            user.id,
-            db,
-            automation_mode=automation_mode,
-            automation_impact=automation_impact,
-            storage_factory=SessionStorage,
-            owned_session_query=partial(_deletable_session, allow_deleted=bool(permanent)),
-            worktree_impact=worktree_impact,
-            keep_worktree=keep_worktree,
-        )
+                item = await _deletable_session(db, session_id, user.id)
+                if item is None:
+                    raise session_service.SessionServiceError(404, "session.notFound")
+                preferences = await SettingsStore.load(db, UserPreferences, user_id=user.id)
+                if permanent is False or preferences.trash_enabled:
+                    await move_to_trash(
+                        db, item, worktree_impact=worktree_impact, delete_browser_data=delete_browser_data,
+                    )
+                    return
+                if await is_session_deleted(db, item):
+                    raise session_service.SessionServiceError(409, "session.inTrash")
+            await session_service.delete_session(
+                session_id,
+                user.id,
+                db,
+                automation_mode=automation_mode,
+                automation_impact=automation_impact,
+                storage_factory=SessionStorage,
+                owned_session_query=partial(_deletable_session, allow_deleted=bool(permanent)),
+                worktree_impact=worktree_impact,
+                keep_worktree=keep_worktree,
+                delete_browser_data=delete_browser_data,
+            )
     except session_service.SessionServiceError as exc:
         _raise_api_error(exc)
 

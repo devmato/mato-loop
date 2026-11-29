@@ -4,7 +4,7 @@ Native Linux, native Windows, Apple Silicon macOS, and Linux container Agents ex
 `integration.browser.*` operations. Chromium
 runs headless with its renderer sandbox enabled. There is no X11 desktop, VNC process or
 public debugging listener. The backend owns authorization and chat bindings; the Agent
-owns browser processes, website traffic, temporary profiles and page input.
+owns browser processes, website traffic, local profiles and page input.
 On Linux, the user agent uses the installed Chromium major version with the regular `Chrome`
 token, avoiding blanket `HeadlessChrome` blocks. Headless mode, automation signals
 and the renderer sandbox remain unchanged; this does not guarantee website access.
@@ -13,27 +13,48 @@ and the renderer sandbox remain unchanged; this does not guarantee website acces
 
 `BrowserManager` routes opaque browser IDs to `BrowserRuntime` instances. Each runtime
 reuses the existing worker subprocess, typed private JSON pipes, execution lock, file
-staging and shutdown path. It launches one disposable Playwright persistent context in
-its private temporary directory. The context is persistent only for that runtime's
-lifetime; no profile is loaded from disk on the next open. The backend binds each runtime
-to a single owner/chat/computer. Eight concurrent workers are allowed per Agent.
+staging and shutdown path. Each chat on an Agent reopens its own native Chromium profile,
+including persistent cookies and site storage, after browser close or Agent restart.
+Chromium recovers data already written to disk after a crash; recent unflushed writes may
+be lost. Sites that use session-only cookies may require a new login when Chromium restarts;
+the Agent does not override Chromium's session-cookie behavior. The Agent does not export
+cookies or site storage to the backend or synchronize them between computers. Eight workers
+can run per Agent, at most one per chat.
 
 The protected backend/Agent/owner namespace remains under `<data>/tools/browser`.
 Root Linux Agents launch workers as `matoloop-browser` without supplementary groups;
 non-root Linux, macOS, and Windows Agents use their own account. Windows profiles and staging
 stay beneath that namespace, inheriting the managed installation's account-restricted
 ACL. Storage traversal refuses reparse points through the existing Windows file handles;
-Linux and macOS also verify numeric ownership. Worker environments are allowlisted and contain no Agent
-credentials. Existing
-old `browser/profile` directories are not loaded or deleted automatically.
+Linux and macOS also verify numeric ownership. Worker environments are allowlisted and
+contain no Agent credentials. New profiles use `browser/profile-v1-<session UUID>`; legacy
+`browser/profile` and old temporary profiles are not reopened, migrated, or deleted by the
+profile operation. Private storage may contain sensitive website data. There is no
+Agent-level encryption, profile size quota, or automatic profile expiry; use a single
+Agent process per data directory.
+
+The backend can send `integration.browser.profile` with `{ownerId, sessionId, action}`
+(UUIDs and `status` or `delete`). `status` returns `{exists: true}` when there is an active
+runtime, a stored profile, or a tab checkpoint, without creating storage. `delete` stops
+the chat's runtime before removing its profile and tab checkpoint and returns `{exists: false}`
+on success, including when there is nothing to remove. Start and delete are serialized per
+chat. Deletion is local, not a secure erase, and does not revoke remote website sessions
+or delete files already transferred to backend storage.
+
+Tab recovery uses a separate, best-effort checkpoint of restorable URLs and the selected
+tab. It has no automatic expiry while the chat has a v1 profile. Legacy-only checkpoints
+and interrupted writes still expire after seven days. A close with `preserveTabs: true`
+keeps the checkpoint; the legacy close default discards it without deleting the Chromium
+profile.
 
 Worker shutdown has a 10-second cleanup budget, runtime termination 12 seconds, and
 Agent shutdown retains its existing overall deadline. Browser workers close concurrently.
 Windows browser workers and setup processes own non-inheritable, kill-on-close Job Objects
 before starting children; process exit also terminates surviving descendants.
-Temporary profiles and staging are removed on orderly close; abrupt host failure cannot
-guarantee cleanup. Completed downloads stream to backend session files with SHA-256
-verification; worker staging is deleted only after successful backend storage. Existing
+Setup probes use disposable profiles. Viewer transports, the HTTP disk cache, and staged
+files and downloads stay in temporary runtime storage, removed on orderly close; abrupt
+host failure cannot guarantee cleanup. Completed downloads stream to backend session files
+with SHA-256 verification; worker staging is deleted only after successful backend storage. Existing
 computer downloads are not moved or removed. Transfers support 1 GiB per file and 2 GiB
 aggregate staging, while observations retain their separate 64 MiB limit.
 Linux and macOS additionally cap in-progress download files through `RLIMIT_FSIZE`; Windows

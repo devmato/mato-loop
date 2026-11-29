@@ -136,16 +136,19 @@ class WindowsBrowserRuntime(NativeBrowserRuntime):
             "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP,
         }
 
-    def storage_directory(self, path: Path) -> None:
+    def storage_directory(self, path: Path, *, create: bool = True) -> None:
         from . import windows_handles
 
-        with windows_handles.directory(path.as_posix(), create=True):
-            pass
+        try:
+            with windows_handles.directory(path.as_posix(), create=create):
+                pass
+        except AgentError as exc:
+            if exc.code == "path.notFound":
+                raise FileNotFoundError from None
+            raise
 
-    def runtime_root(self, root: Path) -> Path:
-        runtime = root / "browser"
-        self.storage_directory(runtime)
-        return runtime
+    def runtime_directory(self, path: Path, *, create: bool = True) -> None:
+        self.storage_directory(path, create=create)
 
     async def stop_worker(self, process) -> None:
         if process.returncode is not None:

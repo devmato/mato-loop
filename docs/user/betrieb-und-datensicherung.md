@@ -56,7 +56,7 @@ Eine vollständige Wiederherstellung braucht einen gemeinsamen Stand von:
 - Agent-Konfiguration und vollständigem dauerhaften Datenverzeichnis sowie benötigten Home-/Workspaces.
 - `.env`, gewählter Compose-Konfiguration, Proxykonfiguration und tatsächlich eingesetzten Image-Tags.
 
-Provider-, OAuth- und persönliche Variable-Zugangsdaten liegen verschlüsselt in der Datenbank. Ohne passenden Fernet-Schlüssel sind sie nicht entschlüsselbar. Aktuelle Chat-Browserprofile sind flüchtig und werden nach Laufzeitende nicht wiederhergestellt. Ältere persistente Browserprofile können weiterhin sensible unverschlüsselte Websitecookies im Agent-Datenverzeichnis enthalten; sie werden weder geladen noch automatisch gelöscht. Behandle solche Altbestände und ihre Sicherungen entsprechend vertraulich.
+Provider-, OAuth- und persönliche Variable-Zugangsdaten liegen verschlüsselt in der Datenbank. Ohne passenden Fernet-Schlüssel sind sie nicht entschlüsselbar. Chat-Browserprofile liegen dagegen lokal im privaten Agent-Datenverzeichnis. Sie und ihre Sicherungen können sensible Website-Anmeldungen enthalten und gehören nicht in geteilte Backups.
 
 Infinity-Modellcache und wegwerfbarer Agent-Sessioncache sind reproduzierbar. Agent-Zugangsdaten sind dagegen für eine Wiederherstellung ohne neue Kopplung erforderlich. Linux verwendet `<config-parent>/agent-state/credential.json` mit Dateimodus `0600` und eigentümergebundenem Verzeichnis `0700`. Windows verwendet DPAPI-gebundenes `agent-state/credential.dat`: eine Kopie ist ohne denselben entschlüsselbaren Windows-Benutzerkontext nicht portabel. Fehlt dieser Kontext, installiere die Tasks neu und kopple erneut.
 

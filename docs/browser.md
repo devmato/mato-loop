@@ -28,28 +28,30 @@ is used. Website traffic originates on the Agent, not the backend or the user's 
 
 ## Isolation and Lifetime
 
-Each chat/computer binding has a separate disposable worker and Chromium profile. Tabs in one
+Each chat/computer binding has a separate disposable worker and persistent Chromium profile. Tabs in one
 chat share that profile; other chats receive neither its tabs, cookies, logins, local storage
 nor service workers. Up to eight browser workers may be active on one Agent. This reuses the
 existing process cleanup and IPC boundaries rather than adding shared-browser context management.
 
-The runtime keeps its profile in a private temporary directory, not a workspace or backend
-session directory. Cookies are not restored after runtime close or Agent restart.
-The Agent checkpoints supported tab URLs, order and active tab in private browser storage.
-An authorized Browser view or tool can reopen those addresses after runtime loss. A failed
-navigation keeps its saved address. Explicit browser close discards the checkpoint; otherwise
-it expires seven days after its last write and is pruned by the Agent even without a worker.
-Profiles, page scripts and previous inputs are not replayed.
-Existing backend/Agent/owner binding checks remain. Old persistent profiles are neither loaded,
-migrated, nor deleted automatically. They may still contain sensitive credentials on disk and
-require explicit operator cleanup. There is no persistent-profile reset API or UI.
+The Agent keeps each profile and its tab checkpoint in private local browser storage, not in a
+workspace or backend session directory. Persistent cookies and website storage can survive a
+worker or Agent restart; websites can still expire logins. An authorized view or tool can reopen
+the saved tab URLs in order, including the active tab. A failed navigation keeps its saved address.
+Page scripts and unsaved inputs are not replayed.
+
+Explicitly removing the Browser app resets its data on the selected computer. The chat deletion
+dialog can request the same immediate reset, even when moving the chat to trash. Without that
+selection the data stays on the computer. Offline deletions are not queued. Profiles are not
+copied between computers. Legacy persistent profiles are neither loaded, migrated, nor deleted
+automatically. Treat local browser storage and its backups as sensitive.
 
 The model and human share their chat's runtime independently of the Control Center app.
 Switching chats opens a distinct binding. Multiple views of the same chat subscribe without
-takeover; each view retains its own authenticated login binding. Closing a view or the app does
-not end the runtime. The WebUI confirms explicit browser close because it removes logins and
-unsaved website input for every view. Explicit close, invalidated session/integration access, or Agent
-disconnect ends it. The existing worker limits bound retained runtimes. Worker cleanup remains
+takeover; each view retains its own authenticated login binding. Hiding the app does not end the
+runtime. Explicit browser close discards unsaved inputs for every view, not the saved profile on an
+updated Agent. Confirmed access revocation or an Agent disconnect ends the runtime. A temporary
+failure in the background access check suspends access until a successful recheck without closing
+the browser. The existing worker limits bound retained runtimes. Worker cleanup remains
 bounded and runs before Agent shutdown completes.
 On macOS, workers use the installing account and private POSIX storage; TCC restrictions
 still apply. macOS uses the same authenticated loopback viewer transport as Windows.

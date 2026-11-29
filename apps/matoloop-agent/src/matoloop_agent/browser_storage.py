@@ -1,9 +1,10 @@
-"""Private browser tab checkpoints and no-follow staging streams."""
+"""Private Chromium profiles, tab checkpoints, and no-follow staging streams."""
 
 from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -24,7 +25,7 @@ def prune_tabs(root: Path) -> None:
     cutoff = time() - TAB_RETENTION_SECONDS
     for path in chain(root.glob("tabs-*.json"), root.glob(".tabs-*")):
         try:
-            if path.lstat().st_mtime <= cutoff:
+            if expired_checkpoint(path, cutoff):
                 path.unlink(missing_ok=True)
         except OSError:
             continue
@@ -32,6 +33,45 @@ def prune_tabs(root: Path) -> None:
 
 def tab_checkpoint(root: Path, session_id: str) -> Path:
     return root / f"tabs-{UUID(session_id)}.json"
+
+
+def session_profile(root: Path, session_id: str) -> Path:
+    # Deliberately distinct from the legacy shared browser/profile and live directories.
+    return root / f"profile-v1-{UUID(session_id)}"
+
+
+def expired_checkpoint(path: Path, cutoff: float) -> bool:
+    if path.lstat().st_mtime > cutoff:
+        return False
+    if not path.name.startswith("tabs-") or path.suffix != ".json":
+        return True  # Interrupted writes never count as durable tab data.
+    try:
+        profile = session_profile(path.parent, path.stem.removeprefix("tabs-"))
+        metadata = profile.lstat()
+    except (ValueError, FileNotFoundError):
+        return True
+    return not stat.S_ISDIR(metadata.st_mode) or bool(
+        getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def checkpoint_exists(path: Path) -> bool:
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(metadata.st_mode) or (
+        getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise AgentError("browser.profileOwnerMismatch", "Invalid tab checkpoint type")
+    return True
+
+
+def delete_tabs(path: Path) -> None:
+    # Failed atomic writes can leave a chat-specific temporary checkpoint after a crash.
+    for checkpoint in chain((path,), path.parent.glob(f".{path.name}-*")):
+        if checkpoint_exists(checkpoint):
+            checkpoint.unlink(missing_ok=True)
 
 
 def restorable_url(url: str) -> str:
@@ -45,7 +85,7 @@ def restorable_url(url: str) -> str:
 
 def read_tabs(path: Path) -> tuple[list[str], int]:
     try:
-        if path.lstat().st_mtime <= time() - TAB_RETENTION_SECONDS:
+        if expired_checkpoint(path, time() - TAB_RETENTION_SECONDS):
             return [], 0
         with browser_file(path) as handle:
             payload = handle.read(1_048_577)
@@ -66,7 +106,7 @@ def write_tabs(path: Path, urls: list[str], active: int) -> None:
     if not any(url != "about:blank" for url in urls):
         path.unlink(missing_ok=True)
         return
-    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".tabs-")
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump({"urls": urls, "active": active}, handle, ensure_ascii=False)

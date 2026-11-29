@@ -10,7 +10,7 @@ from typing import Any
 import websockets
 from pydantic import ValidationError
 
-from .browser_contracts import BROWSER_ARGUMENT_MODELS
+from .browser_contracts import BROWSER_ARGUMENT_MODELS, BrowserProfileArguments
 from .config import AgentConfig
 from .errors import AgentError, argument_details
 from .maintenance_results import replay_maintenance_results
@@ -242,8 +242,10 @@ class MatoLoopAgent:
                 ) from exc
             raise AgentError("request.invalid", "Invalid operation arguments", params) from exc
 
-        passive = request.operation in PASSIVE_OPERATIONS or (
-            isinstance(arguments, GitChangesArguments) and arguments.status_only
+        passive = (
+            request.operation in PASSIVE_OPERATIONS
+            or (isinstance(arguments, GitChangesArguments) and arguments.status_only)
+            or (isinstance(arguments, BrowserProfileArguments) and arguments.action == "status")
         )
         with nullcontext() if passive else self._sleep_inhibitor.hold():
             return await self._execute_operation(request.operation, arguments, stream, backend_id)

@@ -66,7 +66,7 @@ def disconnect_error_code(
     if operation in {
         "integration.browser.execute", "integration.browser.setup",
         "integration.browser.setupwrite", "integration.browser.open", "integration.browser.openview",
-        "integration.browser.close",
+        "integration.browser.close", "integration.browser.profile",
         "integration.browser.file", "integration.browser.navigation",
         "integration.browser.files", "integration.browser.upload",
     }:

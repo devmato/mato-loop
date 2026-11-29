@@ -9,7 +9,7 @@
         </div>
         <template v-if="session && worktree">
           <div class="q-mt-sm">
-            <q-checkbox v-model="removeWorktree" :disable="Boolean(worktree.removalError && !worktree.scheduled)" label="Worktree ebenfalls entfernen" />
+            <q-checkbox :model-value="removeWorktree" :disable="worktreeRemovalDisabled" label="Worktree ebenfalls entfernen" @update:model-value="selectWorktreeRemoval" />
           </div>
           <p v-if="worktree.removalError" class="q-mb-none text-caption text-break" role="status">{{ apiErrorMessage({ error: worktree.removalError }) }}</p>
           <div v-if="!worktree.removalError || worktree.scheduled" :class="{ invisible: !removeWorktree }" :aria-hidden="!removeWorktree">
@@ -18,6 +18,11 @@
           </div>
         </template>
         <p v-else-if="session && hasWorktree" class="q-mt-sm q-mb-none text-caption" role="status">Der Worktree kann nicht geprüft werden und bleibt erhalten.</p>
+        <div v-if="session && browserData === 'available'" class="q-mt-sm">
+          <q-checkbox :model-value="deleteBrowserData" label="Browserdaten ebenfalls dauerhaft löschen" @update:model-value="selectBrowserDataDeletion" />
+          <p v-if="worktree && !worktreeRemovalDisabled" class="q-mb-none text-caption">Pro Löschvorgang kannst du nur den Worktree oder die Browserdaten entfernen.</p>
+        </div>
+        <p v-else-if="session && browserData === 'unavailable'" class="q-mt-sm q-mb-none text-caption" role="status">Browserdaten können gerade nicht geprüft oder gelöscht werden</p>
       </q-card-section>
       <q-card-actions align="right" class="delete-actions">
         <q-btn flat no-caps label="Abbrechen" @click="onDialogCancel" />
@@ -33,25 +38,39 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useDialogPluginComponent } from 'quasar'
 import { apiErrorMessage } from 'src/utils/api-errors'
 
 const props = defineProps({
   label: { type: String, required: true }, title: { type: String, required: true },
   session: Boolean, permanentLocked: Boolean,
-  worktree: { type: Object, default: null }, hasWorktree: Boolean
+  worktree: { type: Object, default: null }, hasWorktree: Boolean,
+  browserData: { type: String, default: null }
 })
 defineEmits([...useDialogPluginComponent.emits])
 const { dialogRef, onDialogHide, onDialogOK, onDialogCancel } = useDialogPluginComponent()
 const permanent = ref(props.permanentLocked)
 const removeWorktree = ref(Boolean(props.worktree?.scheduled))
+const deleteBrowserData = ref(false)
+const worktreeRemovalDisabled = computed(() => Boolean(props.worktree?.removalError && !props.worktree.scheduled))
+
+function selectWorktreeRemoval(value) {
+  removeWorktree.value = value
+  if (value) deleteBrowserData.value = false
+}
+
+function selectBrowserDataDeletion(value) {
+  deleteBrowserData.value = value
+  if (value) removeWorktree.value = false
+}
 
 function submit() {
   onDialogOK(props.session ? {
     permanent: permanent.value,
     worktreeImpact: removeWorktree.value && !props.worktree?.scheduled ? props.worktree?.impact || null : null,
-    keepWorktree: Boolean(props.worktree?.scheduled && !removeWorktree.value)
+    keepWorktree: Boolean(props.worktree?.scheduled && !removeWorktree.value),
+    ...(props.browserData === 'available' && deleteBrowserData.value ? { deleteBrowserData: true } : {})
   } : permanent.value)
 }
 </script>

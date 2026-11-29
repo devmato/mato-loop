@@ -293,7 +293,7 @@ export function useSidebarSessions({
     } catch { return false }
     if (selection === null) return false
     permanent = selection.permanent
-    const { worktreeImpact, keepWorktree } = selection
+    const { worktreeImpact, keepWorktree, deleteBrowserData } = selection
     const removingWorktree = worktreeImpact || (permanent && impact.worktree?.scheduled && !keepWorktree)
     if (permanent && impact.fileReferenceCount) {
       $q.notify({
@@ -327,6 +327,7 @@ export function useSidebarSessions({
     try {
       await chat.deleteSession(id, {
         permanent, worktreeImpact, keepWorktree,
+        ...(deleteBrowserData ? { deleteBrowserData } : {}),
         ...(permanent ? { automationMode,
           automationImpact: automationMode ? impact.automationImpact : null } : {})
       })

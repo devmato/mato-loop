@@ -319,6 +319,7 @@ describe('control center store', () => {
     const saving = store.activate('files')
     await store.removeIntegration('browser')
     await store.activate('session')
+    expect(store.tabs).toContainEqual(tab('browser'))
     finishSave(response([tab('files'), tab('browser')], 'files'))
     await saving
 
@@ -326,6 +327,20 @@ describe('control center store', () => {
       control_center: requestState(['session', 'files'], 'session'),
       browser_tab_action: 'remove'
     })
+    expect(store.tabs).not.toContainEqual(tab('browser'))
+  })
+
+  it('keeps the Browser active while removal is pending and when the server refuses it', async () => {
+    let fail
+    api.patch.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject }))
+    const store = useControlCenterStore()
+    store.syncSession({ id: 'session-1', controlCenter: { tabs: [tab('browser')], activeAppId: 'browser' } })
+
+    const removing = store.removeIntegration('browser')
+    expect(store.activeTab).toEqual(tab('browser'))
+    fail(new Error('computer unavailable'))
+    await expect(removing).rejects.toThrow('computer unavailable')
+    expect(store.activeTab).toEqual(tab('browser'))
   })
 
   it('reorders and removes integrations explicitly', async () => {

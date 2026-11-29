@@ -90,6 +90,10 @@ class BrowserControlResult(BrowserResult):
     ok: bool
 
 
+class BrowserProfileResult(BrowserResult):
+    exists: bool
+
+
 class BrowserRestoreResult(BrowserControlResult):
     restored_tabs: int = Field(default=0, ge=0, le=32)
     restore_incomplete: bool = False

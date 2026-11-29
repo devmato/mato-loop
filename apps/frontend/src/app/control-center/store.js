@@ -48,6 +48,18 @@ function appTab(appId) {
   return { tabId: appId, kind: 'app', appId, pinned: false }
 }
 
+function withoutAppTab(state, appId) {
+  const index = state.tabs.findIndex((tab) => tab.tabId === appId && tab.kind === 'app')
+  if (index < 0) return state
+  return {
+    ...state,
+    tabs: state.tabs.filter((tab) => tab.tabId !== appId),
+    activeAppId: state.activeAppId === appId
+      ? state.tabs[index + 1]?.tabId || state.tabs[index - 1]?.tabId || null
+      : state.activeAppId
+  }
+}
+
 function normalizedAbsolutePath(value) {
   return absoluteComputerPath(value)
     && !value.includes('\\')
@@ -385,7 +397,8 @@ export const useControlCenterStore = defineStore('control-center', {
         fileViews: value.fileViews || this.fileViews
       })
       if (!this.ready) return null
-      this.applyState(next)
+      // Keep the Browser mounted until the backend confirms the destructive removal.
+      if (!this.sessionId || browserTabAction !== 'remove') this.applyState(next)
       if (!this.sessionId) {
         this.confirmedState = copyState(next)
         if (reveal) await this.setOpen(true)
@@ -409,12 +422,19 @@ export const useControlCenterStore = defineStore('control-center', {
           this.pendingState = null
           this.pendingBrowserTabAction = null
           const { data } = await api.patch(`/sessions/${sessionId}`, {
-            control_center: controlCenterRequestState(pending),
+            control_center: controlCenterRequestState(action === 'remove' ? withoutAppTab(pending, 'browser') : pending),
             ...(action ? { browser_tab_action: action } : {})
           })
           if (this.sessionId !== sessionId || this.requestGeneration !== generation) return null
           this.confirmedState = normalizeState(data.controlCenter)
           if (!this.pendingState) this.applyState(this.confirmedState)
+          else if (action === 'remove' && this.pendingBrowserTabAction !== 'add') {
+            // A concurrent layout save may still include the Browser tab from the visible state.
+            this.pendingState = withoutAppTab({
+              ...this.pendingState, browserTabHandled: this.confirmedState.browserTabHandled
+            }, 'browser')
+            this.applyState(this.pendingState)
+          }
         }
       } catch (error) {
         if (this.sessionId === sessionId && this.requestGeneration === generation) {
@@ -550,13 +570,10 @@ export const useControlCenterStore = defineStore('control-center', {
     },
     async removeIntegration(appId) {
       if (controlCenterFixedAppIds.has(appId)) return
-      const index = this.tabs.findIndex((tab) => tab.tabId === appId && tab.kind === 'app')
-      if (index < 0) return
-      const tabs = this.tabs.filter((tab) => tab.tabId !== appId)
-      const activeAppId = this.activeAppId === appId
-        ? this.tabs[index + 1]?.tabId || this.tabs[index - 1]?.tabId || null
-        : this.activeAppId
-      return this.save({ tabs, activeAppId, fileView: this.fileView }, {
+      const current = copyState(this)
+      const next = withoutAppTab(current, appId)
+      if (next === current) return
+      return this.save(next, {
         browserTabAction: appId === 'browser' ? 'remove' : null
       })
     },

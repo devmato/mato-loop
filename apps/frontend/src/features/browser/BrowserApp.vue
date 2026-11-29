@@ -296,7 +296,11 @@ function retryResize() { if (browser.ownsDisplay) { browser.resizeLast = null; v
 
 async function closeBrowser() {
   const browserId = browser.browserId
-  if (!await confirm('Den Browser für alle Ansichten dieses Chats schließen? Webseiten-Anmeldungen und ungespeicherte Eingaben gehen verloren.', 'Browser schließen', { okLabel: 'Schließen' })) return
+  if (!await confirm(
+    'Den Browser für alle Ansichten dieses Chats schließen? Ungespeicherte Eingaben gehen verloren. Bei älteren Agents können auch Tabs und Webseiten-Anmeldungen verloren gehen.',
+    'Browser schließen',
+    { okLabel: 'Schließen' }
+  )) return
   if (browser.ownsDisplay && browser.browserId === browserId) browser.release({ close: true })
 }
 

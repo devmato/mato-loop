@@ -208,6 +208,7 @@ def test_supported_operations_match_the_execution_agent() -> None:
         "integration.browser.clipboard",
         "integration.browser.view",
         "integration.browser.close",
+        "integration.browser.profile",
         "integration.browser.execute",
         "integration.browser.file",
         "integration.browser.files",
