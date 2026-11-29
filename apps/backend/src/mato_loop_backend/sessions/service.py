@@ -1122,7 +1122,7 @@ async def list_sessions(
     standalone: bool,
     session_serializer_factory: Callable[
         [AsyncSession, list[ChatSession]], Awaitable[PayloadSerializer]
-    ],
+    ] | None = None,
     archived: bool = False,
     include_archived: bool = False,
     sort: Literal["pinned", "recent"] = "pinned",
@@ -1351,7 +1351,11 @@ async def list_sessions(
     page = rows if home_session_ids is not None else rows[:page_size]
     if not page:
         return {"items": [], "nextCursor": None}
-    session_serializer = None if status_only else await session_serializer_factory(db, [row[0] for row in page])
+    if not status_only and session_serializer_factory is None:
+        raise ValueError("Full session lists require a serializer factory")
+    session_serializer = None if session_serializer_factory is None or status_only else await session_serializer_factory(
+        db, [row[0] for row in page],
+    )
     items = []
     for row in page:
         item, last_message_at, last_assistant_message_at, active_status, activity_at, last_user_message_at = row[:6]

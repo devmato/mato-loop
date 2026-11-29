@@ -44,6 +44,47 @@ function reconcileSummaryRows(rows, requested, replacements, insertMissing = fal
 }
 
 export const sessionsActions = {
+    async applySessionSummaries(requested, summaries) {
+      if (!requested.length) return
+      const owner = this.draftOwnerUserId
+      await Promise.all(Object.values(this.sessionLists).flatMap((list) => [list.loadRequest, list.pageRequest, list.refreshRequest]).filter(Boolean).map((request) => request.catch(() => {})))
+      if (owner !== this.draftOwnerUserId) return
+      const updates = new Map(summaries.map((summary) => [summary.id, summary]))
+      const changedIds = new Set(requested)
+      this.evictSessionTranscripts(requested.filter(id => !updates.has(id)))
+      const byScope = new Map()
+      for (const summary of summaries) {
+        if (summary.archived) continue
+        const scope = sessionScopeKey(summary.projectId)
+        if (!byScope.has(scope)) byScope.set(scope, [])
+        byScope.get(scope).push(summary)
+      }
+      for (const [scope, list] of Object.entries(this.sessionLists)) {
+        const incoming = byScope.get(scope) || []
+        if (!this.visibleSessionScopes.includes(scope)) {
+          if (!list.stale && (incoming.length || list.items.some(item => changedIds.has(item.id)))) list.stale = true
+          continue
+        }
+        if (!list.loaded) continue
+        // Preserve the original keyset boundary when its row moves or disappears.
+        const boundary = list.boundary || list.items.at(-1)
+        const withinPage = (item) => !list.nextCursor || !boundary || compareSessions(item, boundary) <= 0
+        const additions = incoming.filter((item) => withinPage(item) && item.id !== this.personalChatSessionId)
+        const replacements = new Map(additions.map((item) => [item.id, item]))
+        const items = reconcileSummaryRows(list.items, changedIds, replacements, true)
+        if (items === list.items) continue
+        list.version += 1
+        list.boundary ||= boundary ? { ...boundary } : null
+        list.items = items
+      }
+      const catalog = reconcileSummaryRows(this.sessionCatalog, changedIds, updates)
+      // An equal response for a cached row must still invalidate an older catalog fetch.
+      if (catalog !== this.sessionCatalog || catalog.some(item => changedIds.has(item.id))) this.sessionCatalogVersion += 1
+      if (catalog !== this.sessionCatalog) this.sessionCatalog = catalog
+      const tabs = useSessionTabsStore()
+      const tabIds = tabs.items.map(tab => tab.sessionId).filter(id => changedIds.has(id))
+      if (tabIds.length) tabs.applySummaryUpdates(tabIds, Object.fromEntries(tabIds.map(id => [id, updates.get(id)])))
+    },
     syncSessionSummaries(ids, config = {}) {
       let sync = summarySyncs.get(this)
       if (sync && sync.owner === this.draftOwnerUserId) {
@@ -72,43 +113,10 @@ export const sessionsActions = {
               throw error
             }
             if (owner !== this.draftOwnerUserId) return
-            const available = new Set(data.items.map(item => item.id))
-            this.evictSessionTranscripts(batch.filter(id => !available.has(id)))
             summaries.push(...data.items)
           }
           if (owner !== this.draftOwnerUserId) return
-          // Pages may have started after the summary GET; apply only after they settle.
-          await Promise.all(Object.values(this.sessionLists).flatMap((list) => [list.loadRequest, list.pageRequest, list.refreshRequest]).filter(Boolean).map((request) => request.catch(() => {})))
-          if (owner !== this.draftOwnerUserId) return
-          const updates = new Map(summaries.map((summary) => [summary.id, summary]))
-          const changedIds = new Set(requested)
-          for (const [scope, list] of Object.entries(this.sessionLists)) {
-            const incoming = summaries.filter((item) => sessionScopeKey(item.projectId) === scope && !item.archived)
-            if (!this.visibleSessionScopes.includes(scope)) {
-              if (incoming.length || list.items.some(item => changedIds.has(item.id))) list.stale = true
-              continue
-            }
-            if (!list.loaded) continue
-            // Preserve the original keyset boundary when its row moves or disappears.
-            const boundary = list.boundary || list.items.at(-1)
-            const withinPage = (item) => !list.nextCursor || !boundary || compareSessions(item, boundary) <= 0
-            const additions = incoming.filter((item) => withinPage(item) && item.id !== this.personalChatSessionId)
-            const replacements = new Map(additions.map((item) => [item.id, item]))
-            const items = reconcileSummaryRows(list.items, changedIds, replacements, true)
-            if (items === list.items) continue
-            list.version += 1
-            list.boundary ||= boundary ? { ...boundary } : null
-            list.items = items
-          }
-          const catalog = reconcileSummaryRows(this.sessionCatalog, changedIds, updates)
-          // An equal response for a cached row must still invalidate an older catalog fetch.
-          if (catalog !== this.sessionCatalog || catalog.some(item => changedIds.has(item.id))) this.sessionCatalogVersion += 1
-          if (catalog !== this.sessionCatalog) this.sessionCatalog = catalog
-          const tabs = useSessionTabsStore()
-          const tabIds = tabs.items.map(tab => tab.sessionId).filter(id => changedIds.has(id))
-          if (tabIds.length) {
-            tabs.applySummaryUpdates(tabIds, Object.fromEntries(tabIds.map(id => [id, updates.get(id)])))
-          }
+          await this.applySessionSummaries(requested, summaries)
         }
       }).finally(() => { if (summarySyncs.get(this) === sync) summarySyncs.delete(this) })
       summarySyncs.set(this, sync)

@@ -1,5 +1,7 @@
+import asyncio
 import json
 from contextlib import aclosing, asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 from uuid import UUID, uuid4
@@ -13,7 +15,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, load_only, mapped_column
 from sqlalchemy.pool import NullPool
 
 from mato_loop_backend.api.routes.events import router
-from mato_loop_backend.change_events import ChangeEventBroker
+from mato_loop_backend.change_events import ChangeBatch, ChangeEventBroker
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db import changes
 from mato_loop_backend.db.session import get_db_session
@@ -61,6 +63,34 @@ async def test_changes_are_coalesced_and_isolated_by_owner():
             {("sessions", session_id), ("permissions", session_id)}, {("notifications", None)},
         )
     assert not broker._subscribers
+
+
+async def test_connected_tabs_share_one_projection_for_six_sessions():
+    broker = ChangeEventBroker(coalesce_seconds=0.001)
+    user_id = uuid4()
+    changes = {("sessions", uuid4()) for _ in range(6)}
+    load = AsyncMock(return_value=({}, {}))
+    async with aclosing(broker.subscribe(user_id)) as first, aclosing(broker.subscribe(user_id)) as second:
+        await anext(first)
+        await anext(second)
+        for change in changes:
+            broker.publish(user_id, {change})
+        batch, other = await anext(first), await anext(second)
+        assert batch == other == changes
+        await batch.project(load)
+        await other.project(load)
+        load.assert_awaited_once()
+
+
+async def test_stalled_status_projection_falls_back_to_hints(monkeypatch):
+    from mato_loop_backend.api.routes import events as route
+
+    async def stall(*_args):
+        await asyncio.Future()
+
+    monkeypatch.setattr(route, "change_summaries", stall)
+    monkeypatch.setattr(route, "asyncio", SimpleNamespace(timeout=lambda _seconds: asyncio.timeout(0)))
+    assert await route._load_summaries(uuid4(), ChangeBatch({("sessions", uuid4())})) == ({}, {})
 
 
 def test_workspace_update_does_not_invalidate_every_resource(monkeypatch):
@@ -158,15 +188,19 @@ async def test_stream_requires_authentication_and_subscribes_only_to_the_current
         yield db
 
     app.dependency_overrides[get_db_session] = get_db
-    user_id, project_id = uuid4(), uuid4()
+    user_id, project_id, session_id = uuid4(), uuid4(), uuid4()
     subscribe = Mock()
+    summary = {"id": str(session_id), "hasUnreadMessages": True, "activeRunStatus": None}
+    project = {"id": str(project_id), "hasUnreadMessages": True, "sessionCount": 1}
+    projection = AsyncMock(return_value=({str(session_id): summary}, {str(project_id): project}))
 
     async def stream(owner_id):
         subscribe(owner_id)
-        yield {("all", None)}
-        yield {("project_summaries", project_id)}
+        yield ChangeBatch({("all", None)})
+        yield ChangeBatch({("project_summaries", project_id), ("messages", session_id)})
 
     monkeypatch.setattr("mato_loop_backend.api.routes.events.change_events.subscribe", stream)
+    monkeypatch.setattr("mato_loop_backend.api.routes.events.change_summaries", projection)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
         assert (await client.get("/events")).status_code == 401
         app.dependency_overrides[require_user] = lambda: SimpleNamespace(id=user_id)
@@ -175,17 +209,23 @@ async def test_stream_requires_authentication_and_subscribes_only_to_the_current
     assert response.status_code == 200
     assert '"resource": "all"' in response.text
     payload = [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")]
-    assert payload[-1] == [{"resource": "project_summaries", "projectId": str(project_id)}]
+    assert {row["resource"]: row for row in payload[-1]} == {
+        "project_summaries": {"resource": "project_summaries", "projectId": str(project_id), "summary": project},
+        "messages": {"resource": "messages", "sessionId": str(session_id), "summary": summary},
+    }
+    projection.assert_awaited_once_with(user_id, {("project_summaries", project_id), ("messages", session_id)})
 
 
-@pytest.mark.parametrize("role", ["user", "tool"])
+@pytest.mark.parametrize("role", ["user", "assistant", "tool"])
 async def test_native_session_and_bulk_message_changes(request, monkeypatch, role):
     if not request.config.getoption("--memory-db"):
         pytest.skip("requires the migrated development PostgreSQL database")
-    from mato_loop_backend.models import ChatSession, Message, Project, UserAccount
+    from mato_loop_backend.api.routes import events as route
+    from mato_loop_backend.models import AgentRun, ChatSession, Message, Project, UserAccount
 
     engine = create_async_engine(get_runtime_config().database_url, poolclass=NullPool)
     session_factory = async_sessionmaker(engine, expire_on_commit=False, sync_session_class=changes.ChangeTrackingSession)
+    monkeypatch.setattr(route, "AsyncSessionFactory", session_factory)
     broker = ChangeEventBroker()
     publish = Mock(wraps=broker.publish)
     monkeypatch.setattr(broker, "publish", publish)
@@ -201,18 +241,44 @@ async def test_native_session_and_bulk_message_changes(request, monkeypatch, rol
             publish.reset_mock()
             await db.commit()
             await anext(stream)
-            db.add(ChatSession(id=session_id, user_id=user_id, project_id=project_id))
+            db.add(ChatSession(
+                id=session_id, user_id=user_id, project_id=project_id,
+                last_read_at=datetime(2025, 1, 1, tzinfo=UTC),
+            ))
             await db.flush()
-            db.add(Message(session_id=session_id, role=role, content="Test"))
+            message = Message(session_id=session_id, role=role, content="Test")
+            db.add(message)
+            run = AgentRun(session_id=session_id, status="running")
+            if role == "assistant":
+                db.add(run)
             await db.commit()
             created = await anext(stream)
+            if role == "assistant":
+                async def overview(batch):
+                    sessions, projects = await route.change_summaries(user_id, ChangeBatch(batch))
+                    session, project = sessions[str(session_id)], projects[str(project_id)]
+                    return session["activeRunStatus"], session["hasUnreadMessages"], project["hasUnreadMessages"]
+
+                assert await overview(created) == ("running", True, True)
+                assert await route.change_summaries(uuid4(), ChangeBatch(created)) == (
+                    {str(session_id): None}, {str(project_id): None},
+                )
+                run.status = "completed"
+                await db.commit()
+                completed = await anext(stream)
+                assert await overview(completed | {("project_summaries", project_id)}) == (None, True, True)
+                await db.execute(update(ChatSession).where(ChatSession.id == session_id).values(
+                    last_read_at=message.created_at,
+                ).execution_options(matoloop_session_read=True))
+                await db.commit()
+                assert await overview(await anext(stream)) == (None, False, False)
             publish.reset_mock()
             await db.execute(delete(Message).where(Message.session_id == session_id))
             await db.commit()
             assert (created, publish.call_args_list) == (
                 {("sessions", session_id), ("project_summaries", project_id)}
-                | ({("messages", session_id)} if role == "user" else set()),
-                [call(user_id, {("messages", session_id), ("project_summaries", project_id)})] if role == "user" else [],
+                | ({("messages", session_id)} if role != "tool" else set()),
+                [call(user_id, {("messages", session_id), ("project_summaries", project_id)})] if role != "tool" else [],
             )
     finally:
         async with session_factory() as db:

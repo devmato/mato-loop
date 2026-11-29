@@ -294,6 +294,19 @@ def _validate_automation_policy(
         )
 
 
+async def project_status_rows(db: AsyncSession, *filters) -> list[ProjectStatusResponse]:
+    session_count = select(func.count()).select_from(ChatSession).where(
+        ChatSession.project_id == Project.id, ChatSession.user_id == Project.user_id,
+        ChatSession.parent_session_id.is_(None), ChatSession.delete_at.is_(None),
+    ).correlate(Project).scalar_subquery()
+    rows = (await db.execute(
+        select(Project.id, session_count, _unread_project_sessions(live_project=True))
+        .where(*filters).order_by(Project.updated_at.desc(), Project.id.desc())
+    )).all()
+    return [ProjectStatusResponse(id=project_id, sessionCount=count, hasUnreadMessages=unread)
+            for project_id, count, unread in rows]
+
+
 @router.get("", response_model=ProjectListResponse | ProjectStatusListResponse)
 async def list_projects(
     user: Annotated[UserAccount, Depends(require_user)],
@@ -310,20 +323,7 @@ async def list_projects(
     )
     order = (Project.updated_at.desc(), Project.id.desc())
     if view == "status":
-        # The owning project is already known to be live. Count only its own
-        # live root sessions, without walking an unrelated deletion tree.
-        session_count = select(func.count()).select_from(ChatSession).where(
-            ChatSession.project_id == Project.id, ChatSession.user_id == Project.user_id,
-            ChatSession.parent_session_id.is_(None), ChatSession.delete_at.is_(None),
-        ).correlate(Project).scalar_subquery()
-        rows = (await db.execute(
-            select(Project.id, session_count, _unread_project_sessions(live_project=True))
-            .where(*filters).order_by(*order)
-        )).all()
-        return ProjectStatusListResponse(items=[
-            ProjectStatusResponse(id=project_id, sessionCount=count, hasUnreadMessages=unread)
-            for project_id, count, unread in rows
-        ])
+        return ProjectStatusListResponse(items=await project_status_rows(db, *filters))
 
     rows = (
         await db.execute(

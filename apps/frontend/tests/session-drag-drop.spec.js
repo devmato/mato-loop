@@ -58,12 +58,13 @@ const { chat, confirm, notifications, projects, pending, quasar, routeUpdate, te
       refreshSessions: vi.fn().mockResolvedValue(),
       reconcileSessionList: vi.fn().mockResolvedValue(),
       invalidateSessionLists: vi.fn().mockResolvedValue(),
+      applySessionSummaries: vi.fn().mockResolvedValue(),
       syncSessionSummaries: vi.fn().mockResolvedValue(),
       updateCachedSessions: vi.fn(),
       markSessionRead: vi.fn().mockResolvedValue(),
       flushDraftWrite: vi.fn()
     },
-    projects: { loaded: true, items: [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }], get visibleItems() { return this.items }, removingIds: new Set(), iconOrder: new Map(), fetchAll: vi.fn().mockResolvedValue(), refreshSummaries: vi.fn().mockResolvedValue() },
+    projects: { loaded: true, items: [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }], get visibleItems() { return this.items }, removingIds: new Set(), iconOrder: new Map(), fetchAll: vi.fn().mockResolvedValue(), refreshSummaries: vi.fn().mockResolvedValue(), applyEventSummaries: vi.fn().mockResolvedValue() },
     pending: { pending: [], forSession: () => [], fetchPending: vi.fn().mockResolvedValue(), fetchGrants: vi.fn().mockResolvedValue() },
     quasar: { dark: { isActive: false }, screen: { lt: { sm: false, md: false, lg: false } }, platform: { is: {} }, notify: vi.fn() }
   }
@@ -387,6 +388,41 @@ it('does not refresh the visible transcript for a background message and an unre
     expect(chat.refreshSession).not.toHaveBeenCalled()
   } finally {
     Object.assign(route, previous)
+    visibility.mockRestore()
+  }
+})
+
+it.each([false, true])('handles six background-session updates (status pushed=%s)', async (pushed) => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const route = useRoute()
+  const previous = route.query
+  route.query = { session: 'standalone' }
+  try {
+    const source = EventSource.instances[0]
+    const sessions = Array.from({ length: 6 }, (_, index) => `background-${index}`)
+    const updates = sessions.map(id => ({ id, activeRunStatus: null, hasUnreadMessages: true }))
+    const project = { resource: 'project_summaries', projectId: 'a', ...(pushed && { summary: { id: 'a', hasUnreadMessages: true, sessionCount: 6 } }) }
+    for (const summary of updates) {
+      source.emit([{ resource: 'sessions', sessionId: summary.id, ...(pushed && { summary: { ...summary, activeRunStatus: 'running' } }) }])
+      source.emit([{ resource: 'messages', sessionId: summary.id, ...(pushed && { summary }) }, project])
+    }
+    await vi.advanceTimersByTimeAsync(100)
+    expect({
+      sessionUpdates: chat.applySessionSummaries.mock.calls,
+      projectUpdates: projects.applyEventSummaries.mock.calls,
+      summaryRequests: chat.syncSessionSummaries.mock.calls,
+      projectRequests: projects.refreshSummaries.mock.calls,
+      transcriptRequests: chat.refreshSession.mock.calls
+    }).toEqual(pushed ? {
+      sessionUpdates: [[sessions, updates]], projectUpdates: [[[project]]],
+      summaryRequests: [], projectRequests: [], transcriptRequests: []
+    } : {
+      sessionUpdates: [], projectUpdates: [],
+      summaryRequests: [[sessions, { suppressErrorToast: true }]],
+      projectRequests: [[['a'], { suppressErrorToast: true }]], transcriptRequests: []
+    })
+  } finally {
+    route.query = previous
     visibility.mockRestore()
   }
 })

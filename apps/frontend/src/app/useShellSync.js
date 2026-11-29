@@ -142,7 +142,10 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     if (!changes.length) return
     for (const change of changes) {
       if (pendingChanges.has('all:') && change.resource !== 'notifications') continue
-      pendingChanges.set(`${change.resource}:${change.sessionId || change.projectId || ''}`, change)
+      const key = `${change.resource}:${change.sessionId || change.projectId || ''}`
+      // Keep delivery order when different resources describe the same session.
+      pendingChanges.delete(key)
+      pendingChanges.set(key, change)
     }
     if (pendingChanges.size > 128 || changes.some(change => change.resource === 'all')) {
       pendingChanges.clear()
@@ -184,11 +187,11 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     const sessionIds = new Set(changes.map((change) => change.sessionId).filter(Boolean))
     const listChanges = changes.filter((change) => ['sessions', 'messages', 'session_read'].includes(change.resource))
     const refreshAllLists = all || listChanges.some((change) => !change.sessionId)
-    const changedSessionIds = [...new Set(listChanges.map((change) => change.sessionId).filter(Boolean))]
+    const latestSessionChanges = new Map(listChanges.filter(change => change.sessionId).map(change => [change.sessionId, change]))
     const currentSessionChanged = all || listChanges.some(change => change.resource !== 'session_read'
       && (!change.sessionId || change.sessionId === routeSessionId.value))
     const config = { suppressErrorToast: true }
-    const projectIds = [...new Set(changes.filter((change) => change.resource === 'project_summaries').map((change) => change.projectId).filter(Boolean))]
+    const projectChanges = changes.filter(change => change.resource === 'project_summaries' && change.projectId)
     const requests = []
     const reload = (resource, request, sessionId = null) => requests.push({ resource, sessionId, request })
     const queueChanges = changes.filter(change => change.resource === 'message_queue')
@@ -199,9 +202,17 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     }
     if (all || resources.has('automations')) reload('automations', automations.fetchAutomations(config))
     if (refreshAllLists || resources.has('projects')) reload('projects', projects.fetchAll(config))
-    else if (projectIds.length) {
-      const request = projects.refreshSummaries(projectIds, config)
-      projectIds.forEach((projectId) => requests.push({ resource: 'project_summaries', projectId, request }))
+    else if (projectChanges.length) {
+      const pushed = projectChanges.filter(change => Object.hasOwn(change, 'summary'))
+      const missing = projectChanges.filter(change => !Object.hasOwn(change, 'summary'))
+      if (pushed.length) {
+        const request = projects.applyEventSummaries(pushed)
+        pushed.forEach(({ projectId }) => requests.push({ resource: 'project_summaries', projectId, request }))
+      }
+      if (missing.length) {
+        const request = projects.refreshSummaries(missing.map(change => change.projectId), config)
+        missing.forEach(({ projectId }) => requests.push({ resource: 'project_summaries', projectId, request }))
+      }
     }
     if (all || resources.has('approvals')) reload('approvals', approvals.fetchPending(config))
     if (all || resources.has('questions')) reload('questions', questions.fetchPending(config))
@@ -211,7 +222,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     if ((sessionsChanged || resources.has('session_read') || resources.has('home') || resources.has('projects') || resources.has('approvals') || resources.has('questions'))
       && (home.loaded || home.loadRequest)) {
       if (home.displayed) reload('home', home.load(config))
-      else home.invalidate()
+      else if (!home.stale || home.loadRequest) home.invalidate()
     }
     if (sessionsChanged || resources.has('session_read')) {
       if (route.name === 'chat' && routeSessionId.value
@@ -220,9 +231,17 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
         reload('messages', chat.refreshSession(routeSessionId.value, config), routeSessionId.value)
       }
       if (refreshAllLists) reload('sessions', chat.invalidateSessionLists(config))
-      else {
-        const request = chat.syncSessionSummaries(changedSessionIds, config)
-        for (const id of changedSessionIds) reload('sessions', request, id)
+      else if (latestSessionChanges.size) {
+        const pushed = [...latestSessionChanges.values()].filter(change => Object.hasOwn(change, 'summary'))
+        const missing = [...latestSessionChanges.values()].filter(change => !Object.hasOwn(change, 'summary'))
+        if (pushed.length) {
+          const request = chat.applySessionSummaries(pushed.map(change => change.sessionId), pushed.map(change => change.summary).filter(Boolean))
+          for (const { sessionId } of pushed) reload('sessions', request, sessionId)
+        }
+        if (missing.length) {
+          const request = chat.syncSessionSummaries(missing.map(change => change.sessionId), config)
+          for (const { sessionId } of missing) reload('sessions', request, sessionId)
+        }
       }
     }
     if ((all || resources.has('permissions')) && controlCenterVisible.value && controlCenter.activeContentId === 'session'
@@ -240,7 +259,8 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
       const status = result.reason?.response?.status
       if (status == null || status === 408 || status === 429 || status >= 500) {
         const { resource, sessionId, projectId } = requests[index]
-        pendingChanges.set(`${resource}:${sessionId || projectId || ''}`, { resource, sessionId, projectId })
+        const key = `${resource}:${sessionId || projectId || ''}`
+        if (!pendingChanges.has(key)) pendingChanges.set(key, { resource, sessionId, projectId })
         retry = true
       }
     })

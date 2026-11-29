@@ -62,6 +62,21 @@ export const useProjectStore = defineStore('projects', {
         if (fullRefreshRequests.get(this) === request) fullRefreshRequests.delete(this)
       }
     },
+    async applyEventSummaries(changes) {
+      // Preserve canonical metadata and let an already-started list load finish.
+      const full = fullRefreshRequests.get(this)
+      if (full) await full.catch(() => {})
+      if (!this.loaded) return
+      const summaries = new Map(changes.map(change => [change.projectId, change.summary]))
+      let next = this.items
+      for (const [index, item] of this.items.entries()) {
+        const summary = summaries.get(item.id)
+        if (!summary || (item.sessionCount === summary.sessionCount && item.hasUnreadMessages === summary.hasUnreadMessages)) continue
+        if (next === this.items) next = next.slice()
+        next[index] = { ...item, ...summary }
+      }
+      if (next !== this.items) this.items = next
+    },
     async refreshSummaries(ids, config = {}) {
       const requested = [...new Set(ids.filter(Boolean))]
       if (!requested.length) return
