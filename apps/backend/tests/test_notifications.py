@@ -673,9 +673,9 @@ async def test_response_notification_uses_persisted_current_run_tool_outcome(req
     from types import SimpleNamespace
 
     from mato_loop_backend.agent.tool_round import persist_tool_result
-    from mato_loop_backend.api.routes.projects import _unread_project_sessions
     from mato_loop_backend.media.attachments import AttachmentService
     from mato_loop_backend.models import AgentRun, Project
+    from mato_loop_backend.project_status import unread_project_sessions
     from mato_loop_backend.providers.base import ToolCall
     from mato_loop_backend.sessions.service import list_sessions
     from mato_loop_backend.settings import InstanceLimits, TrustLevel
@@ -768,7 +768,7 @@ async def test_response_notification_uses_persisted_current_run_tool_outcome(req
                     standalone=False, session_serializer_factory=serializer_factory, sort="recent", home_session_ids=[],
                 )
                 project_unread = await db.scalar(
-                    select(_unread_project_sessions()).select_from(Project).where(Project.id == project.id)
+                    select(unread_project_sessions()).select_from(Project).where(Project.id == project.id)
                 )
                 if outcome == "silence":
                     assert [item["id"] for item in summaries["items"]] == [str(recent.id), str(session.id)]

@@ -10,7 +10,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent.runtime import AgentRuntime
@@ -29,6 +29,11 @@ from mato_loop_backend.models import (
     ProjectPlanExecution,
     UserAccount,
 )
+from mato_loop_backend.project_status import (
+    ProjectStatusResponse,
+    project_status_rows,
+    unread_project_sessions,
+)
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions.archive import ArchiveRequest, set_archived
 from mato_loop_backend.sessions.cleanup import descendant_sessions
@@ -39,7 +44,6 @@ from mato_loop_backend.sessions.coding import (
 )
 from mato_loop_backend.sessions.service import (
     SessionServiceError,
-    unread_response_clause,
     validate_execution_preferences,
 )
 from mato_loop_backend.sessions.state import deleted_session_clause
@@ -133,12 +137,6 @@ class ProjectListResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     items: list[ProjectResponse]
-
-
-class ProjectStatusResponse(BaseModel):
-    id: UUID
-    session_count: int = Field(alias="sessionCount")
-    has_unread_messages: bool = Field(alias="hasUnreadMessages")
 
 
 class ProjectStatusListResponse(BaseModel):
@@ -294,19 +292,6 @@ def _validate_automation_policy(
         )
 
 
-async def project_status_rows(db: AsyncSession, *filters) -> list[ProjectStatusResponse]:
-    session_count = select(func.count()).select_from(ChatSession).where(
-        ChatSession.project_id == Project.id, ChatSession.user_id == Project.user_id,
-        ChatSession.parent_session_id.is_(None), ChatSession.delete_at.is_(None),
-    ).correlate(Project).scalar_subquery()
-    rows = (await db.execute(
-        select(Project.id, session_count, _unread_project_sessions(live_project=True))
-        .where(*filters).order_by(Project.updated_at.desc(), Project.id.desc())
-    )).all()
-    return [ProjectStatusResponse(id=project_id, sessionCount=count, hasUnreadMessages=unread)
-            for project_id, count, unread in rows]
-
-
 @router.get("", response_model=ProjectListResponse | ProjectStatusListResponse)
 async def list_projects(
     user: Annotated[UserAccount, Depends(require_user)],
@@ -327,7 +312,7 @@ async def list_projects(
 
     rows = (
         await db.execute(
-            select(Project, func.count(ChatSession.id), _unread_project_sessions())
+            select(Project, func.count(ChatSession.id), unread_project_sessions())
             .outerjoin(
                 ChatSession,
                 (ChatSession.project_id == Project.id)
@@ -369,16 +354,6 @@ async def reorder_projects(
     ]
     await SettingsStore.save(db, preferences, user_id=user.id)
     await db.commit()
-
-
-def _unread_project_sessions(*, live_project: bool = False):
-    return select(ChatSession.id).join(Message, Message.session_id == ChatSession.id).where(
-        ChatSession.project_id == Project.id, ChatSession.user_id == Project.user_id,
-        ChatSession.parent_session_id.is_(None), ChatSession.archived_at.is_(None),
-        ChatSession.delete_at.is_(None) if live_project else ~deleted_session_clause(),
-        unread_response_clause(),
-        or_(ChatSession.last_read_at.is_(None), Message.created_at > ChatSession.last_read_at),
-    ).correlate(Project).exists()
 
 
 @router.post("/{project_id}/archive", response_model=ProjectResponse)
@@ -498,7 +473,7 @@ async def update_project(
             project.default_current_directory = current_directory
     project.updated_at = datetime.now(UTC)
     await db.commit()
-    unread = await db.scalar(select(_unread_project_sessions()).select_from(Project).where(Project.id == project.id))
+    unread = await db.scalar(select(unread_project_sessions()).select_from(Project).where(Project.id == project.id))
     return _payload(project, session_count, bool(unread))
 
 

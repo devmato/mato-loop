@@ -15,7 +15,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
-from mato_loop_backend.api.routes.projects import project_status_rows
 from mato_loop_backend.change_events import (
     SUMMARY_RESOURCES,
     ChangeBatch,
@@ -26,6 +25,7 @@ from mato_loop_backend.change_events import (
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session
 from mato_loop_backend.models import Project, UserAccount
+from mato_loop_backend.project_status import project_status_rows
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions.service import list_sessions
 

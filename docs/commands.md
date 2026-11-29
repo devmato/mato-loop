@@ -280,8 +280,9 @@ No-findings reviews remain short and do not claim error-free code. These are mod
 instructions, not a rendered UI template or additional execution authority. Labels and
 explanations follow the global response-language contract in [the runtime reference](harness.md#profiles-and-workflow).
 
-Finish makes safe in-scope repairs; local integration resolves clear conflicts and integration
-findings in the task worktree and asks about unresolved intent. PR stops on conflicts,
+Finish makes safe in-scope repairs. Local integration, including the local stage of `/git-publish`,
+resolves clear conflicts without asking and fixes integration findings in the task worktree. It asks
+if intent remains unclear or a safe resolution is not possible. PR stops on conflicts,
 required findings or failed checks without repairing them. It creates or updates the existing
 PR after a normal push, without updating the local target or automatically merging the PR.
 Later hosted integration should use squash or rebase, not a merge commit.
