@@ -24,6 +24,11 @@ export const useHomeStore = defineStore('home', {
       this.revision += 1
       this.loading = false
     },
+    removeSessions({ id, projectId }) {
+      this.invalidate()
+      this.sessions = this.sessions.filter((session) => id ? session.id !== id : session.projectId !== projectId)
+      if (this.displayed) void this.load({ suppressErrorToast: true }).catch(() => {})
+    },
     ensureLoaded() {
       if (this.stale) return this.load()
       if (this.loadRequest) return this.loadRequest

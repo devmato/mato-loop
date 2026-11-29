@@ -8,7 +8,7 @@ vi.mock('quasar', () => ({
   Notify: { create: mocks.create }
 }))
 
-import { backendUnavailable, notifyBackendReachable, notifyBackendUnavailable } from '../src/utils/notifications'
+import { backendUnavailable, notifyBackendReachable, notifyBackendUnavailable, withRemovalNotice } from '../src/utils/notifications'
 
 describe('backend availability notification', () => {
   afterEach(() => {
@@ -45,4 +45,27 @@ describe('backend availability notification', () => {
       message: 'Der Ausgang der Aktion ist unklar. Prüfe zuerst, ob die Änderung übernommen wurde, bevor du es erneut versuchst.'
     }]])
   })
+})
+
+it('keeps slow progress visible until rejection, without duplicating the API error', async () => {
+  vi.useFakeTimers()
+  const dismiss = vi.fn()
+  mocks.create.mockReturnValueOnce(dismiss)
+  let rejectRemoval
+  const request = new Promise((resolve, reject) => { rejectRemoval = reject })
+  try {
+    const removal = withRemovalNotice(() => request, { success: 'Gelöscht' })
+    const outcome = expect(removal).rejects.toThrow('failed')
+    expect(mocks.create).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ spinner: true, timeout: 0 }))
+    expect(dismiss).not.toHaveBeenCalled()
+    rejectRemoval(new Error('failed'))
+    await outcome
+    expect(dismiss).toHaveBeenCalledOnce()
+    expect(mocks.create).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+    vi.clearAllMocks()
+  }
 })

@@ -66,8 +66,8 @@
           </q-card-section>
           <q-separator />
           <q-list separator>
-            <q-item v-if="!Object.keys(identity.profilePersonas).length"><q-item-section>{{ admin ? 'Ohne Zuordnung gilt die globale Standard-Persona.' : 'Ohne persönliche Zuordnung gilt dein Standard, ansonsten die globale Vorgabe für den Agenten.' }}</q-item-section></q-item>
-            <q-item v-for="(personaId, id) in identity.profilePersonas" :key="id" class="q-py-md">
+            <q-item v-if="!visibleOverrides.length && removingOverrideId === null"><q-item-section>{{ admin ? 'Ohne Zuordnung gilt die globale Standard-Persona.' : 'Ohne persönliche Zuordnung gilt dein Standard, ansonsten die globale Vorgabe für den Agenten.' }}</q-item-section></q-item>
+            <q-item v-for="[id, personaId] in visibleOverrides" :key="id" class="q-py-md">
               <q-item-section><q-item-label class="text-weight-medium">{{ profileName(id) }}</q-item-label><q-item-label caption>{{ personaName(personaId) }}</q-item-label></q-item-section>
               <q-item-section side><div class="row no-wrap">
                 <q-btn flat round dense :icon="personalBlocked ? 'visibility' : 'edit'" :aria-label="`${profileName(id)}: Zuordnung öffnen`" :disable="identity.settingsSaving || !identity.profiles.some((profile) => profile.id === id)" @click="openOverride(id)" />
@@ -116,6 +116,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
 import { useConfirm } from 'src/composables/confirm'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { useAgentIdentityStore } from 'stores/agent-identity'
 import { useAuthStore } from 'stores/auth'
 import PersonalSettingsGate from 'src/features/settings/PersonalSettingsGate.vue'
@@ -141,7 +142,10 @@ const showManagement = computed(() => !admin || section.value === 'management')
 const personalBlocked = computed(() => !admin && !auth.isAdmin && !identity.personalPersonasEnabled)
 const mutationBlocked = computed(() => !ready.value || identity.settingsSaving || personalBlocked.value)
 const nameDirty = computed(() => displayName.value.trim() !== (identity.configuredDisplayName || ''))
-const managedPersonas = computed(() => identity.personas.filter((persona) => persona.scope === scope.value))
+const removingPersonaId = ref(null)
+const removingOverrideId = ref(null)
+const managedPersonas = computed(() => identity.personas.filter((persona) => persona.scope === scope.value && persona.id !== removingPersonaId.value))
+const visibleOverrides = computed(() => Object.entries(identity.profilePersonas).filter(([id]) => id !== removingOverrideId.value))
 const personaOptions = computed(() => identity.personas.map((persona) => ({ label: `${persona.name} (${persona.scope === 'instance' ? 'Global' : 'Persönlich'})`, value: persona.id })))
 const availableProfiles = computed(() => identity.profiles.filter((profile) => !Object.hasOwn(identity.profilePersonas, profile.id)))
 const selectedProfile = computed(() => identity.profiles.find((profile) => profile.id === profileId.value))
@@ -170,10 +174,10 @@ async function saveDisplayName() {
   } catch { /* Central API toast. */ }
 }
 async function resetDisplayName() {
+  if (mutationBlocked.value || !identity.configuredDisplayName) return
   try {
-    await identity.resetDisplayName()
+    await withRemovalNotice(() => identity.resetDisplayName(), { success: 'Globaler Agentenname wird verwendet' })
     displayName.value = ''
-    $q.notify({ type: 'positive', message: 'Globaler Agentenname wird verwendet' })
   } catch { /* Central API toast. */ }
 }
 async function setPersonalEnabled(enabled) {
@@ -214,13 +218,26 @@ async function saveDialog() {
   } catch { /* Central API toast. */ }
 }
 async function removePersona(persona) {
+  if (mutationBlocked.value) return
   const defaultNotice = persona.id === identity.personalDefaultPersonaId ? ' Dein persönlicher Standard wird ebenfalls aufgehoben.' : ''
   if (!await confirm(`Persona „${persona.name}“ löschen? Ihre Zuordnungen fallen auf die Vorgabe zurück.${defaultNotice}`, 'Persona löschen?', { okLabel: 'Löschen', okColor: 'negative' })) return
-  try { await identity.deletePersona(persona.id); $q.notify({ type: 'positive', message: 'Persona gelöscht' }) } catch { /* Central API toast. */ }
+  if (mutationBlocked.value || !managedPersonas.value.some((item) => item.id === persona.id)) return
+  removingPersonaId.value = persona.id
+  try {
+    await withRemovalNotice(() => identity.deletePersona(persona.id), { success: 'Persona gelöscht' })
+  } catch { /* Central API toast. */ }
+  finally { removingPersonaId.value = null }
 }
 async function removeOverride(id) {
+  if (mutationBlocked.value) return
+  const requestedScope = scope.value
   if (!await confirm(`Persona-Zuordnung für „${profileName(id)}“ löschen? Danach gilt wieder die Vorgabe.`, 'Zuordnung löschen?', { okLabel: 'Löschen', okColor: 'negative' })) return
-  try { await identity.deletePersonaOverride(id); $q.notify({ type: 'positive', message: 'Persona-Zuordnung gelöscht' }) } catch { /* Central API toast. */ }
+  if (mutationBlocked.value || scope.value !== requestedScope || !Object.hasOwn(identity.profilePersonas, id)) return
+  removingOverrideId.value = id
+  try {
+    await withRemovalNotice(() => identity.deletePersonaOverride(id), { success: 'Persona-Zuordnung gelöscht' })
+  } catch { /* Central API toast. */ }
+  finally { removingOverrideId.value = null }
 }
 const confirmDiscard = () => !identity.settingsSaving && (!nameDirty.value || confirm('Ungespeicherte Änderungen verwerfen?'))
 watch(() => [admin, route.query.profileId], load, { immediate: true })

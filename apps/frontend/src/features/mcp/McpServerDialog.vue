@@ -71,8 +71,8 @@
             <q-banner v-if="servers.oauthAttempt" rounded class="app-surface-tonal" role="status">
               Die Anmeldung ist vorbereitet. Öffne den Anbieter, um die Verbindung abzuschließen.
             </q-banner>
-            <q-btn v-else-if="server?.oauth" outline no-caps color="primary" :label="server.authStatus === 'authorized' ? 'Erneut anmelden' : 'Verbinden'" :loading="saving" @click="connectOAuth" />
-            <q-btn v-if="server?.oauth" flat no-caps color="negative" label="Anmeldung entfernen" :disable="locked" @click="disconnectOAuth" />
+            <q-btn v-else-if="server?.oauth" outline no-caps color="primary" :label="server.authStatus === 'authorized' ? 'Erneut anmelden' : 'Verbinden'" :loading="saving && !disconnecting" :disable="disconnecting" @click="connectOAuth" />
+            <q-btn v-if="server?.oauth" flat no-caps color="negative" label="Anmeldung entfernen" :loading="disconnecting" :disable="locked" @click="disconnectOAuth" />
           </template>
           </template>
           <q-toggle dense v-model="form.enabled" color="primary" label="MCP-Server aktivieren" :disable="locked" />
@@ -82,7 +82,7 @@
           <q-btn flat no-caps label="Abbrechen" @click="close" />
           <q-space />
           <q-btn v-if="prepared" unelevated no-caps color="primary" label="Anmeldung öffnen" :href="servers.oauthAttempt.authorizationUrl" />
-          <q-btn v-else unelevated no-caps color="primary" type="submit" :label="needsOAuth ? 'Verbinden' : server ? 'Änderungen speichern' : 'MCP-Server hinzufügen'" :loading="saving" />
+          <q-btn v-else unelevated no-caps color="primary" type="submit" :label="needsOAuth ? 'Verbinden' : server ? 'Änderungen speichern' : 'MCP-Server hinzufügen'" :loading="saving && !disconnecting" :disable="disconnecting" />
         </q-card-actions>
       </q-form>
     </q-card>
@@ -93,6 +93,7 @@
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { useMcpServerStore } from 'stores/mcp-servers'
 import { useConfirm } from 'src/composables/confirm'
 import McpStdioFields from './McpStdioFields.vue'
@@ -111,6 +112,7 @@ const { confirm } = useConfirm()
 const prepared = computed(() => Boolean(servers.oauthAttempt))
 const formRef = ref(null)
 const saving = ref(false)
+const disconnecting = ref(false)
 const locked = computed(() => saving.value || prepared.value)
 const form = reactive({ name: '', endpoint: '', bearerToken: '', removeBearerToken: false, enabled: true })
 const transport = ref('http')
@@ -188,13 +190,18 @@ async function cancelOAuth() {
 }
 
 async function disconnectOAuth() {
-  if (!await confirm(`OAuth-Anmeldung für „${props.server.name}“ entfernen?`, 'Anmeldung entfernen', { okLabel: 'Entfernen' })) return
+  const server = props.server
+  if (locked.value || !server?.oauth) return
+  if (!await confirm(`OAuth-Anmeldung für „${server.name}“ entfernen?`, 'Anmeldung entfernen', { okLabel: 'Entfernen' })) return
+  if (locked.value || !props.modelValue || props.server !== server) return
   saving.value = true
+  disconnecting.value = true
   try {
-    await servers.disconnectOAuth(props.server)
-    $q.notify({ type: 'positive', message: 'OAuth-Anmeldung entfernt' })
-    emit('update:modelValue', false)
-  } catch { /* The central API interceptor displays the error. */ } finally { saving.value = false }
+    await withRemovalNotice(async () => {
+      await servers.disconnectOAuth(server)
+      emit('update:modelValue', false, { refresh: false })
+    }, { pending: 'OAuth-Anmeldung wird entfernt …', success: 'OAuth-Anmeldung entfernt' })
+  } catch { /* The central API interceptor displays the error. */ } finally { saving.value = false; disconnecting.value = false }
 }
 
 async function connectOAuth() {

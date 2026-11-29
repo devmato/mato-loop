@@ -77,6 +77,19 @@ describe('automation store', () => {
     expect(store.items).toEqual([])
   })
 
+  it('hides a pending removal in both lists and restores visibility on failure', async () => {
+    let rejectDelete
+    api.delete.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectDelete = reject }))
+    const store = useAutomationStore()
+    store.items = store.sessionItems = [automation]
+    const removing = store.deleteAutomation(automation.id, automation.revision)
+    expect([store.visibleItems, store.visibleSessionItems]).toEqual([[], []])
+    await expect(store.deleteAutomation(automation.id, automation.revision)).resolves.toBe(false)
+    rejectDelete(new Error('request failed'))
+    await expect(removing).rejects.toThrow('request failed')
+    expect([store.visibleItems, store.visibleSessionItems]).toEqual([[automation], [automation]])
+  })
+
   it('keeps state unchanged when a mutation fails', async () => {
     api.put.mockRejectedValue(new Error('request failed'))
     const store = useAutomationStore()

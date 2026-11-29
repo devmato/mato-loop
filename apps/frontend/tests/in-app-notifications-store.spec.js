@@ -90,13 +90,17 @@ describe('in-app notification store', () => {
     expect(start).toHaveBeenCalledOnce()
   })
 
-  it('removes a notification only after successful deletion', async () => {
+  it('hides a notification while deleting and shows it again on failure', async () => {
     const store = useInAppNotificationStore()
     store.items = [{ id: 'notice', readAt: null }]
     store.unreadCount = 1
-    api.delete.mockRejectedValueOnce(new Error('network'))
-    await expect(store.remove('notice')).rejects.toThrow('network')
-    expect(store.items).toHaveLength(1)
+    let rejectDelete
+    api.delete.mockReturnValueOnce(new Promise((resolve, reject) => { rejectDelete = reject }))
+    const deletion = store.remove('notice')
+    expect(store.visibleItems).toEqual([])
+    rejectDelete(new Error('network'))
+    await expect(deletion).rejects.toThrow('network')
+    expect(store.visibleItems).toHaveLength(1)
     api.delete.mockResolvedValueOnce({ data: { unreadCount: 0 } })
     await store.remove('notice')
     expect([store.items, store.unreadCount]).toEqual([[], 0])

@@ -227,7 +227,7 @@ describe('integration store', () => {
       name: 'OpenCode', removePassword: false
     })
     expect(api.delete).toHaveBeenCalledWith('/integrations/coding/opencode/opencode-id')
-    expect(store.coding).toEqual(codingResponse)
+    expect(store.coding).toEqual({ configured: false, instances: [] })
   })
 
   it('keeps the stored Arcane API key when updating its connection', async () => {
@@ -330,7 +330,7 @@ describe('integration store', () => {
     expect(api.delete).toHaveBeenCalledWith(
       '/integrations/calendar/accounts/calendar-id', { params: { scope: 'instance' } }
     )
-    expect(store.calendar.accounts).toHaveLength(1)
+    expect(store.calendar.accounts).toHaveLength(0)
   })
 
   it('does not reload another scope when an integration mutation finishes late', async () => {
@@ -394,7 +394,7 @@ describe('integration store', () => {
     expect(api.delete).toHaveBeenCalledWith(
       '/integrations/knowledge/bases/knowledge-id', { params: { scope: 'instance' } }
     )
-    expect(store.knowledge.bases).toHaveLength(1)
+    expect(store.knowledge.bases).toHaveLength(0)
   })
 
   it('omits incomplete token fields when updating a knowledge base', async () => {
@@ -445,7 +445,7 @@ describe('integration store', () => {
     expect(api.delete).toHaveBeenCalledWith(
       '/integrations/recipes/accounts/mealie-id', { params: { scope: 'instance' } }
     )
-    expect(store.recipes.accounts).toHaveLength(1)
+    expect(store.recipes.accounts).toHaveLength(0)
   })
 
   it.each([
@@ -505,7 +505,7 @@ describe('integration store', () => {
     expect(api.delete).toHaveBeenCalledWith(
       '/integrations/music/sonobin/sonobin-id', { params: { scope: 'instance' } }
     )
-    expect(store.music).toEqual(musicResponse)
+    expect(store.music).toEqual({ configured: false, instances: [] })
   })
 
   it('loads retained personal integrations regardless of catalog availability', async () => {
@@ -584,7 +584,7 @@ describe('integration store', () => {
       '/integrations/openscad/openscad-id', { params: { scope: 'instance' } }
     )
     expect(discovered.executablePath).toBe('/opt/openscad')
-    expect(store.openscad.instances).toEqual(openScadResponse.instances)
+    expect(store.openscad.instances).toEqual([])
   })
 
   it('keeps loading active until concurrent integration requests finish', async () => {

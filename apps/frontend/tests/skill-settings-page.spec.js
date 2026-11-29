@@ -8,7 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { quasarOptions } from './quasar-options'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
-vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), put: vi.fn(), post: vi.fn() } }))
+vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), put: vi.fn(), post: vi.fn(), delete: vi.fn() } }))
 const { confirm } = vi.hoisted(() => ({ confirm: vi.fn(async () => false) }))
 vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm }) }))
 
@@ -96,6 +96,23 @@ it.each(['text', 'executable', 'navigation'])('keeps %s edits made during a pend
     await selectFile('SKILL.md')
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith('Ungespeicherte Änderungen verwerfen?', 'Datei wechseln'))
   }
+})
+
+it('restores the selected file and its draft when deletion fails', async () => {
+  await mountPage('/skills/skill')
+  confirm.mockResolvedValueOnce(true)
+  let rejectDelete
+  api.delete.mockImplementationOnce(() => new Promise((_, reject) => { rejectDelete = reject }))
+  await vi.waitUntil(() => root.querySelector('[role="combobox"]'))
+  await selectFile('script.py')
+  const button = await vi.waitUntil(() => root.querySelector('[aria-label="Datei löschen"]:not(:disabled)'))
+  const view = EditorView.findFromDOM(root.querySelector('.cm-editor'))
+  view.dispatch({ changes: { from: 0, insert: '# Unsaved\n' }, userEvent: 'input.type' })
+  button.click()
+  await vi.waitUntil(() => rejectDelete && !root.querySelector('.q-select').textContent.includes('script.py'))
+  rejectDelete(new Error('offline'))
+  await vi.waitUntil(() => root.querySelector('.q-select').textContent.includes('script.py'))
+  expect(root.querySelector('.cm-content').textContent).toContain('# Unsaved')
 })
 
 it.each(['/skills', '/admin/skills'])('creates a skill from %s without losing edits during the URL change', async (base) => {

@@ -19,7 +19,7 @@
 
     <q-card flat class="app-surface user-list-card">
       <q-list separator>
-        <q-item v-for="user in users.items" :key="user.id" class="settings-list-item q-py-md">
+        <q-item v-for="user in visibleUsers" :key="user.id" class="settings-list-item q-py-md">
           <q-item-section avatar top>
             <q-avatar :color="user.isActive ? 'primary' : 'grey-7'" text-color="white" icon="person" />
           </q-item-section>
@@ -160,10 +160,11 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import AppMenu from 'src/shared/ui/AppMenu.vue'
 import { useConfirm } from 'src/composables/confirm'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { useAuthStore } from 'stores/auth'
 import { useUsersStore } from 'stores/users'
 
@@ -181,6 +182,7 @@ const passwordConfirmation = ref('')
 const saving = ref(false)
 const pendingUserId = ref(null)
 const pendingAction = ref(null)
+const visibleUsers = computed(() => users.items.filter((user) => pendingAction.value !== 'delete' || user.id !== pendingUserId.value || user.isActive))
 const createForm = reactive({ username: '', password: '', confirmation: '', isAdmin: false })
 const requiredRule = (value) => Boolean(String(value || '').trim()) || 'Pflichtfeld'
 const passwordRule = (value) => String(value || '').length >= 10 || 'Das Passwort muss mindestens 10 Zeichen lang sein.'
@@ -216,11 +218,13 @@ async function createUser() {
 }
 
 async function setAdmin(user, isAdmin) {
+  if (pendingUserId.value) return
   if (!isAdmin && !await confirm(
     `Administratorrechte von „${user.username}“ entziehen?`,
     'Administratorrechte entziehen',
     { okLabel: 'Entziehen' }
   )) return
+  if (pendingUserId.value) return
   pendingUserId.value = user.id
   pendingAction.value = 'admin'
   try {
@@ -236,11 +240,13 @@ async function setAdmin(user, isAdmin) {
 }
 
 async function setActive(user) {
+  if (pendingUserId.value) return
   if (user.isActive && !await confirm(
     `„${user.username}“ deaktivieren? Alle bestehenden Anmeldungen werden beendet.`,
     'Benutzer deaktivieren',
     { okLabel: 'Deaktivieren' }
   )) return
+  if (pendingUserId.value) return
   const nextActive = !user.isActive
   pendingUserId.value = user.id
   pendingAction.value = 'active'
@@ -271,16 +277,17 @@ async function resetPassword() {
 }
 
 async function removeUser(user) {
+  if (pendingUserId.value || user.isActive) return
   if (!await confirm(
     `„${user.username}“ endgültig löschen? Alle Sessions und zugehörigen Daten werden entfernt.`,
     'Benutzer löschen',
     { okLabel: 'Löschen' }
   )) return
+  if (pendingUserId.value || users.items.find((item) => item.id === user.id)?.isActive !== false) return
   pendingUserId.value = user.id
   pendingAction.value = 'delete'
   try {
-    await users.remove(user.id)
-    $q.notify({ type: 'positive', message: 'Benutzer gelöscht' })
+    await withRemovalNotice(() => users.remove(user.id), { success: 'Benutzer gelöscht' })
   } catch {
     // The central API interceptor displays the error; server state remains visible.
   } finally {

@@ -44,6 +44,6 @@ describe('mail integration settings dispatch', () => {
     )
     expect(api.post).toHaveBeenCalledWith('/integrations/mail/accounts/mail-1/test', null, scope)
     expect(api.delete).toHaveBeenCalledWith('/integrations/mail/accounts/mail-1', scope)
-    expect(store.mail.accounts).toHaveLength(1)
+    expect(store.mail.accounts).toHaveLength(0)
   })
 })

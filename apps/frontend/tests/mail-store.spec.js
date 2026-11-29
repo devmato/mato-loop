@@ -91,11 +91,18 @@ describe('mail store', () => {
 
   it('preserves a draft after a failed delete and removes it only after confirmation', async () => {
     const store = useMailStore()
+    store.accountId = 'mail-1'
     store.messages = [{ token: 'draft-1', isDraft: true }]
     store.detail = store.messages[0]
-    api.delete.mockRejectedValueOnce(new Error('failed')).mockResolvedValueOnce({})
+    let rejectDelete
+    api.delete.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectDelete = reject })).mockResolvedValueOnce({})
 
-    await expect(store.deleteDraft('mail-1', 'draft-1')).rejects.toThrow('failed')
+    const removing = store.deleteDraft('mail-1', 'draft-1')
+    expect(store.visibleMessages).toEqual([])
+    expect(store.detail.token).toBe('draft-1')
+    rejectDelete(new Error('failed'))
+    await expect(removing).rejects.toThrow('failed')
+    expect(store.visibleMessages).toHaveLength(1)
     expect(store.messages).toHaveLength(1)
     expect(store.detail.token).toBe('draft-1')
 

@@ -12,7 +12,7 @@ const { api } = vi.hoisted(() => ({
 }))
 
 vi.mock('src/boot/axios', () => ({ api }))
-vi.mock('src/utils/notifications', () => ({ notifyError: vi.fn() }))
+vi.mock('src/utils/notifications', async (importOriginal) => ({ ...await importOriginal(), notifyError: vi.fn() }))
 
 import { useChatStore } from '../src/features/chat/store'
 import { useUserPreferencesStore } from '../src/features/settings/user-preferences-store'

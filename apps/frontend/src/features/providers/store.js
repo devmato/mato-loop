@@ -264,15 +264,20 @@ export const useProviderStore = defineStore('providers', {
     async setModelEnabled(id, enabled) {
       await mutateAndRefresh(this, () => api.patch(`/providers/models/${id}/enabled`, { enabled }, scopeConfig(this.scope)))
     },
-    async removeModel(id) {
-      await mutateAndRefresh(this, () => api.delete(`/providers/models/${id}`, scopeConfig(this.scope)))
+    async removeModel(id, scope = this.scope) {
+      await api.delete(`/providers/models/${id}`, scopeConfig(scope))
+      this.models = this.models.filter((model) => model.id !== id)
+      if (this.availableModels) this.availableModels = this.availableModels.filter((model) => model.id !== id)
     },
     async testModel(id) {
       return (await api.post(`/providers/models/${id}/test`, null, scopeConfig(this.scope))).data
     },
-    async removeProvider(id) {
-      await api.delete(`/providers/configuration/${id}`, scopeConfig(this.scope))
-      await this.fetchAll()
+    async removeProvider(id, scope = this.scope) {
+      await api.delete(`/providers/configuration/${id}`, scopeConfig(scope))
+      this.providers = this.providers.filter((provider) => provider.id !== id)
+      this.models = this.models.filter((model) => model.providerId !== id)
+      if (this.availableProviders) this.availableProviders = this.availableProviders.filter((provider) => provider.id !== id)
+      if (this.availableModels) this.availableModels = this.availableModels.filter((model) => model.providerId !== id)
     },
     async testProvider(id) {
       const provider = this.providers.find((item) => item.id === id)
@@ -296,8 +301,13 @@ export const useProviderStore = defineStore('providers', {
       if (id) await this.syncModels(id)
     },
     async logoutCodex() {
-      await api.delete('/providers/codex/logout', scopeConfig(this.scope))
-      await this.fetchAll()
+      const scope = this.scope
+      const ids = new Set(this.providers.filter((provider) => provider.adapterType === 'openai-codex').map((provider) => provider.id))
+      await api.delete('/providers/codex/logout', scopeConfig(scope))
+      if (this.scope === scope) this.codex = { authenticated: false, accountId: null }
+      const disconnect = (provider) => ids.has(provider.id) ? { ...provider, hasCredential: false } : provider
+      this.providers = this.providers.map(disconnect)
+      if (this.availableProviders) this.availableProviders = this.availableProviders.map(disconnect)
     }
   }
 })

@@ -16,6 +16,7 @@ import { useSessionTabsStore } from './session-tabs-store'
 export const useChatStore = defineStore('chat', {
   state: () => ({
     sessionLists: { standalone: emptySessionList() },
+    removingSessionIds: new Set(),
     visibleSessionScopes: ['standalone'],
     sessionCatalog: [],
     sessionCatalogVersion: 0,
@@ -87,6 +88,7 @@ export const useChatStore = defineStore('chat', {
     queueDrainTimer: null,
     queueSendingEntryId: null,
     queueUndoId: null,
+    removingQueuedId: null,
     emptySessionPromise: null,
     createdSessionResult: null
   }),

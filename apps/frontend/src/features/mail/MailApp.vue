@@ -104,20 +104,20 @@
           </q-form>
           <q-scroll-area class="col">
             <q-list separator>
-              <q-item v-if="mail.messagesLoading && !mail.messages.length" class="q-pa-lg">
+              <q-item v-if="mail.messagesLoading && !mail.visibleMessages.length" class="q-pa-lg">
                 <q-item-section><q-skeleton v-for="row in 4" :key="row" type="text" /></q-item-section>
               </q-item>
-              <q-item v-else-if="mail.messagesLoadFailed && !mail.messages.length" class="q-pa-lg">
+              <q-item v-else-if="mail.messagesLoadFailed && !mail.visibleMessages.length" class="q-pa-lg">
                 <q-item-section>
                   <q-item-label>E-Mails konnten nicht geladen werden.</q-item-label>
                   <q-btn flat no-caps color="primary" label="Erneut laden" class="self-start q-mt-sm" @click="refresh" />
                 </q-item-section>
               </q-item>
-              <q-item v-else-if="!mail.messages.length && !mail.messagesLoading" class="q-pa-lg">
+              <q-item v-else-if="!mail.visibleMessages.length && !mail.messagesLoading" class="q-pa-lg">
                 <q-item-section class="text-center app-muted">{{ mail.query ? 'Keine E-Mails gefunden.' : 'Dieser Ordner ist leer.' }}</q-item-section>
               </q-item>
               <q-item
-                v-for="message in mail.messages"
+                v-for="message in mail.visibleMessages"
                 :key="message.token"
                 clickable
                 v-ripple
@@ -139,7 +139,7 @@
                 </q-item-section>
               </q-item>
             </q-list>
-            <div v-if="mail.nextCursor || (mail.messagesLoadFailed && mail.messages.length)" class="q-pa-sm">
+            <div v-if="mail.nextCursor || (mail.messagesLoadFailed && mail.visibleMessages.length)" class="q-pa-sm">
               <q-btn
                 outline
                 no-caps
@@ -176,9 +176,9 @@
                   </time>
                 </div>
                 <q-btn v-if="microsoft365 && can('createDraft') && !mail.detail.isDraft" flat round dense icon="reply" aria-label="Antwortentwurf erstellen" @click="openReply" />
-                <q-btn v-if="mail.detail.isDraft && can('editDraft')" flat round dense icon="edit" aria-label="Entwurf bearbeiten" @click="openCompose(mail.detail)" />
-                <q-btn v-if="microsoft365 && mail.detail.isDraft && can('send')" flat round dense icon="send" aria-label="Entwurf unverändert senden" :loading="draftSending" @click="sendCurrentDraft" />
-                <q-btn v-if="can('delete')" flat round dense color="negative" icon="delete" aria-label="E-Mail löschen" :disable="draftSending" @click="deleteCurrent" />
+                <q-btn v-if="mail.detail.isDraft && can('editDraft')" flat round dense icon="edit" aria-label="Entwurf bearbeiten" :disable="detailRemovalPending" @click="openCompose(mail.detail)" />
+                <q-btn v-if="microsoft365 && mail.detail.isDraft && can('send')" flat round dense icon="send" aria-label="Entwurf unverändert senden" :loading="draftSending" :disable="detailRemovalPending" @click="sendCurrentDraft" />
+                <q-btn v-if="can('delete')" flat round dense color="negative" icon="delete" aria-label="E-Mail löschen" :disable="draftSending || detailRemovalPending" @click="deleteCurrent" />
               </div>
               <q-separator class="q-my-md" />
               <div class="mail-plain-text">{{ plainBody }}</div>
@@ -270,6 +270,7 @@ import { useConfirm } from 'src/composables/confirm'
 import { formatAbsoluteDateTime } from 'src/utils/date-time'
 import { randomUuid } from 'src/utils/random-id'
 import { useMailStore } from 'stores/mail'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { safeSignature } from './signature'
 
 defineOptions({ name: 'MailApp' })
@@ -284,6 +285,7 @@ const searchQuery = ref('')
 const composeOpen = ref(false)
 const composeSaving = ref(false)
 const draftSending = ref(false)
+const detailRemovalPending = computed(() => mail.removalPending(selectedAccountId.value, mail.detail?.token))
 const draftSendAttempts = new Map()
 const compose = reactive(emptyCompose())
 const activeAccount = computed(() => mail.accounts.find((account) => account.id === selectedAccountId.value))
@@ -567,11 +569,12 @@ function notifySent(result) {
 }
 
 async function sendCurrentDraft() {
-  if (draftSending.value || !mail.detail?.isDraft) return
+  if (draftSending.value || detailRemovalPending.value || !mail.detail?.isDraft) return
   const accountId = selectedAccountId.value
   const { token, version } = mail.detail
   if (!await confirm('Diesen Entwurf unverändert mit allen Empfängern und Anhängen senden?', 'Entwurf senden', { okLabel: 'Senden' })) return
-  if (selectedAccountId.value !== accountId || mail.detail?.token !== token || mail.detail?.version !== version) return
+  if (selectedAccountId.value !== accountId || mail.detail?.token !== token || mail.detail?.version !== version
+    || draftSending.value || detailRemovalPending.value) return
   const attemptKey = `${accountId}:${token}`
   if (!draftSendAttempts.has(attemptKey)) draftSendAttempts.set(attemptKey, { key: randomUuid(), version })
   const attempt = draftSendAttempts.get(attemptKey)
@@ -594,13 +597,19 @@ function removeExistingAttachment(token) {
 }
 
 async function deleteComposeDraft() {
+  const accountId = selectedAccountId.value
+  const { token, version, idempotencyKey } = compose
+  const sameCompose = () => selectedAccountId.value === accountId && composeOpen.value && compose.idempotencyKey === idempotencyKey
+  const blocked = () => composeSaving.value || compose.sendPayload || draftSending.value || mail.removalPending(accountId, token)
+  if (!token || !can('delete') || blocked()) return
   if (!await confirm('Diesen Entwurf endgültig löschen?', 'Entwurf löschen', { okLabel: 'Löschen', okColor: 'negative' })) return
+  if (!sameCompose() || compose.token !== token || compose.version !== version || !can('delete') || blocked()) return
   composeSaving.value = 'delete'
   try {
-    await mail.deleteDraft(selectedAccountId.value, compose.token, compose.version)
-    composeOpen.value = false
-    selectedToken.value = null
-    $q.notify({ type: 'positive', message: 'Entwurf gelöscht' })
+    const removed = await withRemovalNotice(() => mail.deleteDraft(accountId, token, version), { success: 'Entwurf gelöscht' })
+    if (!removed) return
+    if (sameCompose()) composeOpen.value = false
+    if (selectedAccountId.value === accountId && selectedToken.value === token) selectedToken.value = null
   } catch {
     // The draft remains visible after a failed request.
   } finally {
@@ -609,18 +618,22 @@ async function deleteComposeDraft() {
 }
 
 async function deleteCurrent() {
-  if (!mail.detail) return
-  const draft = mail.detail.isDraft
+  if (!mail.detail || !can('delete') || draftSending.value || detailRemovalPending.value) return
+  const accountId = selectedAccountId.value
+  const detail = mail.detail
+  const { isDraft: draft, token, version } = detail
   if (!await confirm(
     draft ? 'Diesen Entwurf endgültig löschen?' : 'Diese E-Mail endgültig löschen?',
     draft ? 'Entwurf löschen' : 'E-Mail löschen',
     { okLabel: 'Löschen', okColor: 'negative' }
   )) return
+  if (selectedAccountId.value !== accountId || selectedToken.value !== token || mail.detail !== detail
+    || !can('delete') || draftSending.value || detailRemovalPending.value) return
   try {
-    if (draft) await mail.deleteDraft(selectedAccountId.value, mail.detail.token, mail.detail.version)
-    else await mail.deleteMessage(selectedAccountId.value, mail.detail.token, mail.detail.version)
-    selectedToken.value = null
-    $q.notify({ type: 'positive', message: draft ? 'Entwurf gelöscht' : 'E-Mail gelöscht' })
+    const removed = await withRemovalNotice(() => draft ? mail.deleteDraft(accountId, token, version) : mail.deleteMessage(accountId, token, version), {
+      success: draft ? 'Entwurf gelöscht' : 'E-Mail gelöscht'
+    })
+    if (removed && selectedAccountId.value === accountId && selectedToken.value === token) selectedToken.value = null
   } catch {
     // The current message remains visible after a failed request.
   }

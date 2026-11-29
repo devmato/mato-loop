@@ -107,10 +107,10 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { useQuasar } from 'quasar'
 import SessionSettingsFields from 'src/features/chat/components/SessionSettingsFields.vue'
 import { useConfirm } from 'src/composables/confirm'
 import { permissionGrantDisplay } from 'src/features/approvals/display'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { useApprovalStore } from 'stores/approvals'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
@@ -120,7 +120,6 @@ defineOptions({ name: 'SessionApp' })
 const approvals = useApprovalStore()
 const chat = useChatStore()
 const controlCenter = useControlCenterStore()
-const $q = useQuasar()
 const { confirm } = useConfirm()
 const revokingId = ref(null)
 const sessionGrants = computed(() => loadedGrantContext.value === grantContext.value
@@ -145,7 +144,7 @@ async function loadGrants() {
 
 async function revoke(grant) {
   const sessionId = chat.current?.id
-  if (!sessionId) return
+  if (!sessionId || revokingId.value) return
   const display = grantDisplay(grant)
   const sessionValue = grant.source === 'session_input'
   const accepted = await confirm(
@@ -155,11 +154,15 @@ async function revoke(grant) {
     sessionValue ? 'Session-Wert löschen' : 'Freigabe widerrufen',
     { okLabel: sessionValue ? 'Löschen' : 'Widerrufen', okColor: 'negative' }
   )
-  if (!accepted) return
+  if (!accepted || revokingId.value || chat.current?.id !== sessionId) return
   revokingId.value = grant.id
   try {
-    await approvals.revoke(sessionId, grant.id)
-    $q.notify({ type: 'positive', message: sessionValue ? 'Session-Wert gelöscht' : 'Freigabe widerrufen' })
+    await withRemovalNotice(() => approvals.revoke(sessionId, grant.id), {
+      pending: sessionValue ? 'Session-Wert wird gelöscht …' : 'Freigabe wird widerrufen …',
+      success: sessionValue ? 'Session-Wert gelöscht' : 'Freigabe widerrufen'
+    })
+  } catch {
+    // The central API interceptor displays the error.
   } finally {
     revokingId.value = null
   }
@@ -167,17 +170,20 @@ async function revoke(grant) {
 
 async function revokeAll() {
   const sessionId = chat.current?.id
-  if (!sessionId || !explicitGrants.value.length) return
+  if (!sessionId || revokingId.value || !explicitGrants.value.length) return
   const accepted = await confirm(
     `Sollen alle ${explicitGrants.value.length} Session-Freigaben widerrufen werden? Lauf-Freigaben und automatische Regeln gelten weiterhin. Gemerkte Session-Werte bleiben erhalten.`,
     'Alle Session-Freigaben widerrufen',
     { okLabel: 'Alle widerrufen', okColor: 'negative' }
   )
-  if (!accepted) return
+  if (!accepted || revokingId.value || chat.current?.id !== sessionId) return
   revokingId.value = 'all'
   try {
-    await approvals.revokeAll(sessionId)
-    $q.notify({ type: 'positive', message: 'Session-Freigaben widerrufen' })
+    await withRemovalNotice(() => approvals.revokeAll(sessionId), {
+      pending: 'Session-Freigaben werden widerrufen …', success: 'Session-Freigaben widerrufen'
+    })
+  } catch {
+    // The central API interceptor displays the error.
   } finally {
     revokingId.value = null
   }

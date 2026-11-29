@@ -85,7 +85,7 @@
 
       <q-card v-else flat class="app-surface integration-list-card">
         <q-list separator>
-          <q-item v-if="channels.loaded && !visibleEndpoints.length" class="q-py-lg">
+          <q-item v-if="channels.loaded && removingId === null && !visibleEndpoints.length" class="q-py-lg">
             <q-item-section avatar>
               <q-avatar color="grey-7" text-color="white" icon="forum" />
             </q-item-section>
@@ -135,7 +135,7 @@
                 <q-btn
                   flat round dense color="negative" icon="delete"
                   :aria-label="`${endpoint.name} löschen`"
-                  :loading="removingId === endpoint.id"
+                  :disable="removingId !== null || pairingId === endpoint.id || testingId === endpoint.id"
                   @click="removeEndpoint(endpoint)"
                 ><q-tooltip>Löschen</q-tooltip></q-btn>
               </div>
@@ -159,6 +159,7 @@ import TeamsRelayDialog from 'src/features/channels/TeamsRelayDialog.vue'
 import { useConfirm } from 'src/composables/confirm'
 import { useChannelStore } from 'stores/channels'
 import { apiErrorMessage } from 'src/utils/api-errors'
+import { withRemovalNotice } from 'src/utils/notifications'
 
 defineOptions({ name: 'ChannelSettingsPage' })
 const { admin } = defineProps({ admin: { type: Boolean, default: false } })
@@ -183,7 +184,7 @@ const allowedProviderNames = computed(() => new Set(allowedProviders.value.map((
 const canCreateChannel = computed(() => channels.enabled && allowedProviders.value.length > 0)
 const showInstances = computed(() => !admin)
 const visibleEndpoints = computed(() => channels.endpoints.filter(
-  (endpoint) => allowedProviderNames.value.has(endpoint.provider)
+  (endpoint) => endpoint.id !== removingId.value && allowedProviderNames.value.has(endpoint.provider)
 ))
 
 function providerLabel(provider) {
@@ -228,8 +229,14 @@ async function setProviderAllowed(provider, allowed) {
   )) return
   togglingProvider.value = provider.provider
   try {
-    await channels.setProviderAllowed(provider.provider, allowed)
-    $q.notify({ type: 'positive', message: 'Kanalanbieter gespeichert' })
+    if (allowed) {
+      await channels.setProviderAllowed(provider.provider, true)
+      $q.notify({ type: 'positive', message: 'Kanalanbieter gespeichert' })
+    } else {
+      await withRemovalNotice(() => channels.setProviderAllowed(provider.provider, false), {
+        pending: 'Kanalanbieter wird gesperrt …', success: 'Kanalanbieter gesperrt'
+      })
+    }
   } catch {
     // The central Axios interceptor displays the error.
   } finally {
@@ -245,8 +252,14 @@ async function setEnabled(enabled) {
   )) return
   savingSettings.value = true
   try {
-    await channels.setEnabled(enabled)
-    $q.notify({ type: 'positive', message: 'Kanaleinstellungen gespeichert' })
+    if (enabled) {
+      await channels.setEnabled(true)
+      $q.notify({ type: 'positive', message: 'Kanaleinstellungen gespeichert' })
+    } else {
+      await withRemovalNotice(() => channels.setEnabled(false), {
+        pending: 'Kommunikationskanäle werden deaktiviert …', success: 'Kommunikationskanäle deaktiviert'
+      })
+    }
   } catch {
     // The central Axios interceptor displays the error.
   } finally {
@@ -280,16 +293,18 @@ async function pairEndpoint(endpoint) {
 }
 
 async function removeEndpoint(endpoint) {
+  if (removingId.value !== null) return
   const accepted = await confirm(
     `Kanal „${endpoint.name}“ vollständig löschen?`,
     'Kanal löschen',
     { okLabel: 'Löschen' }
   )
-  if (!accepted) return
+  if (!accepted || removingId.value !== null || pairingId.value === endpoint.id || testingId.value === endpoint.id) return
   removingId.value = endpoint.id
   try {
-    await channels.removeEndpoint(endpoint)
-    $q.notify({ type: 'positive', message: 'Kanal gelöscht' })
+    await withRemovalNotice(() => channels.removeEndpoint(endpoint), {
+      pending: 'Kanal wird gelöscht …', success: 'Kanal gelöscht'
+    })
   } catch {
     // The central Axios interceptor displays the error.
   } finally {

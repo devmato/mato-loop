@@ -21,16 +21,16 @@
     <q-card v-if="loaded" flat class="app-surface">
       <q-card-section>
         <div class="row items-center no-wrap">
-          <q-select class="col q-mr-sm" dense outlined label="Datei" :transition-duration="0" :model-value="selectedPath" :options="editingSkill?.resourcePaths || ['SKILL.md']" :disable="busy" @update:model-value="selectFile" />
+          <q-select class="col q-mr-sm" dense outlined label="Datei" :transition-duration="0" :model-value="removingPath ? null : selectedPath" :options="visiblePaths" :disable="busy" @update:model-value="selectFile" />
           <q-btn v-if="editingSkill" flat round icon="download" aria-label="Datei herunterladen" :disable="busy" @click="downloadResource" />
           <q-btn v-if="editingSkill && !readonly" flat round icon="add" aria-label="Datei hinzufügen" :disable="writeBlocked" @click="uploadOpen = true" />
           <q-btn v-if="editingSkill && selectedPath !== 'SKILL.md' && !readonly" flat round color="negative" icon="delete_outline" aria-label="Datei löschen" :disable="writeBlocked" @click="deleteResource" />
         </div>
-        <q-checkbox v-if="selectedPath !== 'SKILL.md' && !binary" v-model="executable" :disable="readonly" label="Ausführbare Datei" />
+        <q-checkbox v-if="selectedPath !== 'SKILL.md' && !binary" v-model="executable" :disable="readonly || removingPath !== null" label="Ausführbare Datei" />
       </q-card-section>
       <q-separator />
       <q-banner v-if="binary" rounded class="app-surface-tonal q-ma-md">Binärdatei – zum Anzeigen herunterladen oder durch eine neue Datei ersetzen.</q-banner>
-      <WorkspaceFileEditor v-else v-model="document" class="skill-editor-content" :filename="selectedPath" :markdown="selectedPath.endsWith('.md')" :readonly="readonly" :dirty="dirty" :saving="busy" @save="saveSkill" @cancel="discardChanges" />
+      <WorkspaceFileEditor v-else v-model="document" class="skill-editor-content" :filename="selectedPath" :markdown="selectedPath.endsWith('.md')" :readonly="readonly || removingPath !== null" :dirty="dirty" :saving="busy" @save="saveSkill" @cancel="discardChanges" />
     </q-card>
     <q-inner-loading :showing="loading" />
 
@@ -55,6 +55,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vu
 import { exportFile, useQuasar } from 'quasar'
 import WorkspaceFileEditor from 'src/features/files/components/WorkspaceFileEditor.vue'
 import { useConfirm } from 'src/composables/confirm'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { skillDisplayName } from 'src/features/skills/skill-display'
 import { useSkillStore } from 'stores/skills'
 import { useAuthStore } from 'stores/auth'
@@ -83,6 +84,8 @@ const writeBlocked = computed(() => !loaded.value || !skills.settingsLoaded || r
 const document = ref('')
 const original = ref('')
 const selectedPath = ref('SKILL.md')
+const removingPath = ref(null)
+const visiblePaths = computed(() => (editingSkill.value?.resourcePaths || ['SKILL.md']).filter((path) => path !== removingPath.value))
 const executable = ref(false)
 const originalExecutable = ref(false)
 const binary = ref(false)
@@ -182,12 +185,19 @@ async function uploadResource() {
 }
 
 async function deleteResource() {
-  if (writeBlocked.value || !await confirm(`Datei „${selectedPath.value}“ löschen?`, 'Datei löschen', { okColor: 'negative' })) return
+  const path = selectedPath.value
+  const skill = editingSkill.value
+  if (writeBlocked.value || !skill || path === 'SKILL.md') return
+  if (!await confirm(`Datei „${path}“ löschen?`, 'Datei löschen', { okColor: 'negative' })) return
+  if (writeBlocked.value || removingPath.value !== null || editingSkill.value !== skill || selectedPath.value !== path) return
+  removingPath.value = path
   try {
-    editingSkill.value = await skills.deleteFile(editingSkill.value, selectedPath.value)
-    await readFile('SKILL.md')
-    $q.notify({ type: 'positive', message: 'Paketdatei gelöscht' })
+    editingSkill.value = await withRemovalNotice(() => skills.deleteFile(skill, path), { success: 'Paketdatei gelöscht' })
+    selectedPath.value = 'SKILL.md'
+    document.value = original.value = editingSkill.value.document
+    executable.value = originalExecutable.value = binary.value = false
   } catch { /* Central API toast. */ }
+  finally { removingPath.value = null }
 }
 
 async function discardChanges() {

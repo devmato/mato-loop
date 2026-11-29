@@ -24,7 +24,8 @@ export const useMcpServerStore = defineStore('mcp-servers', {
     scope: 'instance',
     oauthAttempt: null,
     oauthFinishing: false,
-    loadVersion: 0
+    loadVersion: 0,
+    serverRevision: 0
   }),
   actions: {
     selectScope(scope) {
@@ -38,12 +39,13 @@ export const useMcpServerStore = defineStore('mcp-servers', {
     },
     async fetchServers() {
       const version = ++this.loadVersion
+      const revision = this.serverRevision
       this.loading = true
       this.loadFailed = false
       try {
         const scope = this.scope
         const { data } = await api.get('/mcp/servers', branchConfig(scope))
-        if (this.loadVersion !== version || this.scope !== scope) return
+        if (this.loadVersion !== version || this.serverRevision !== revision || this.scope !== scope) return
         this.servers = serversFrom(data)
         this.loaded = true
         return this.servers
@@ -55,10 +57,12 @@ export const useMcpServerStore = defineStore('mcp-servers', {
       }
     },
     async fetchVisibleServers() {
+      const revision = this.serverRevision
       this.loading = true
       this.loadFailed = false
       try {
         const { data } = await api.get('/mcp/servers/visible')
+        if (this.serverRevision !== revision) return this.visibleServers
         this.visibleServers = serversFrom(data)
         this.loaded = true
         return this.visibleServers
@@ -119,7 +123,9 @@ export const useMcpServerStore = defineStore('mcp-servers', {
     async removeServer(id) {
       const scope = this.scope
       await api.delete(`/mcp/servers/${id}`, branchConfig(scope))
+      this.serverRevision += 1
       if (this.scope === scope) this.servers = this.servers.filter((server) => server.id !== id)
+      this.visibleServers = this.visibleServers.filter((server) => server.id !== id || server.scope !== scope)
     },
     async refreshServer(id) {
       const scope = this.scope
@@ -168,6 +174,14 @@ export const useMcpServerStore = defineStore('mcp-servers', {
     },
     async disconnectOAuth(server) {
       await api.delete(`/mcp/servers/${server.id}/oauth`, branchConfig(server.scope))
+      this.serverRevision += 1
+      const disconnect = (item) => item.id === server.id ? {
+        ...item,
+        authStatus: 'authorization_required',
+        hasClientSecret: item.oauth?.user_scoped === true && item.hasClientSecret === true
+      } : item
+      if (this.scope === server.scope) this.servers = this.servers.map(disconnect)
+      this.visibleServers = this.visibleServers.map((item) => item.scope === server.scope ? disconnect(item) : item)
     },
     async fetchSessions(server) {
       const { data } = await api.get(`/mcp/servers/${server.id}/sessions`, branchConfig(server.scope))

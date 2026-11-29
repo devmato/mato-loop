@@ -631,7 +631,8 @@ export const sessionsActions = {
               while (latest?.createdAt && cursor && !session.messages.some((message) => message.id === latest.id)
                 && Date.parse(session.messages[0]?.createdAt) >= Date.parse(latest.createdAt)) {
                 const { data } = await api.get(`/sessions/${id}/messages`, {
-                  signal: controller.signal, params: { cursor, pageSize: SESSION_PAGE_SIZE }
+                  signal: controller.signal, params: { cursor, pageSize: SESSION_PAGE_SIZE },
+                  ...(suppressErrorToast ? { suppressErrorToast: true } : {})
                 })
                 if (controller.signal.aborted || this.selectedSessionId !== id || this.sessionLoadVersion !== loadVersion) return
                 session.messages = mergeMessages(data.items, session.messages)
@@ -924,7 +925,6 @@ export const sessionsActions = {
       const { data } = await api.post(`/sessions/${id}/archive`, { archived })
       this.removeCachedSession(id)
       if (this.current?.id === id) this.current = { ...this.current, ...data }
-      await this.refreshSessions(null, data.projectId || null)
       return data
     },
     async deleteSession(id, { permanent = false, automationMode = null, automationImpact = null, worktreeImpact = null, keepWorktree = false, deleteBrowserData = false, suppressErrorToast = false } = {}) {

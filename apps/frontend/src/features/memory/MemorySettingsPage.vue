@@ -165,7 +165,7 @@
         </q-card>
 
         <q-card flat class="app-surface memory-list-card">
-          <q-card-section v-if="!memories.loading && !memories.items.length" class="q-pa-xl">
+          <q-card-section v-if="!memories.loading && !visibleMemories.length" class="q-pa-xl">
             <AppStateMessage
               icon="psychology_alt"
               :title="filtersActive ? 'Keine passenden Erinnerungen' : 'Noch keine Erinnerungen'"
@@ -174,7 +174,7 @@
           </q-card-section>
 
           <q-list v-else separator>
-            <q-item v-for="item in memories.items" :key="item.id" class="memory-item items-start q-py-md">
+            <q-item v-for="item in visibleMemories" :key="item.id" class="memory-item items-start q-py-md">
               <q-item-section>
                 <div class="memory-item__chips row items-center q-gutter-xs q-mb-sm">
                   <q-chip
@@ -553,6 +553,7 @@ import { useRoute, useRouter } from 'vue-router'
 import LegacyMemoryApprovalLink from './LegacyMemoryApprovalLink.vue'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import { useConfirm } from 'src/composables/confirm'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { useChatStore } from 'src/features/chat/store'
 import { useMemoryStore } from 'stores/memories'
 import { useAuthStore } from 'stores/auth'
@@ -655,6 +656,8 @@ const filtersActive = computed(() => (
   Boolean(filters.query || filters.category || filters.sourceType || filters.audience)
   || filters.pinned != null
 ))
+const removingMemoryIds = reactive(new Set())
+const visibleMemories = computed(() => memories.items.filter((item) => !removingMemoryIds.has(item.id)))
 const pageCount = computed(() => Math.max(1, Math.ceil(memories.total / pageSize.value)))
 const resultRange = computed(() => {
   if (!memories.total) return '0'
@@ -816,20 +819,22 @@ async function saveMemory() {
 }
 
 async function removeMemory(item) {
+  if (removingMemoryIds.has(item.id)) return
   const accepted = await confirm(
     'Diese Erinnerung dauerhaft löschen?',
     'Erinnerung löschen',
     { okLabel: 'Löschen' }
   )
-  if (!accepted) return
+  if (!accepted || removingMemoryIds.has(item.id) || !memories.items.some((entry) => entry.id === item.id)) return
+  removingMemoryIds.add(item.id)
   try {
-    await memories.deleteMemory(item.id, item.revision)
-    const targetPage = Math.min(page.value, Math.max(1, Math.ceil(memories.total / pageSize.value)))
-    page.value = targetPage
-    await loadMemories((targetPage - 1) * pageSize.value)
-    $q.notify({ type: 'positive', message: 'Erinnerung gelöscht' })
+    await withRemovalNotice(() => memories.deleteMemory(item.id, item.revision), { success: 'Erinnerung gelöscht' })
+    page.value = Math.min(page.value, pageCount.value)
+    void loadMemories((page.value - 1) * pageSize.value)
   } catch {
     // The central API interceptor displays the error.
+  } finally {
+    removingMemoryIds.delete(item.id)
   }
 }
 

@@ -39,7 +39,7 @@
 
     <q-card v-if="showManagement" flat class="app-surface">
       <q-list separator>
-         <q-item v-if="servers.loaded && !visibleServers.length" class="q-py-lg">
+         <q-item v-if="servers.loaded && removingId === null && !visibleServers.length" class="q-py-lg">
           <q-item-section avatar><q-avatar color="grey-7" text-color="white" icon="hub" /></q-item-section>
           <q-item-section>
             <q-item-label>Noch kein MCP-Server konfiguriert</q-item-label>
@@ -64,12 +64,12 @@
           </q-item-section>
           <q-item-section side top class="settings-list-actions">
             <div class="row items-center no-wrap q-gutter-sm">
-              <q-toggle dense :model-value="server.enabled" :aria-label="`${server.name} ${server.enabled ? 'deaktivieren' : 'aktivieren'}`" :disable="!canEdit(server) || togglingId !== null" @update:model-value="toggleServer(server, $event)" />
+              <q-toggle dense :model-value="server.enabled" :aria-label="`${server.name} ${server.enabled ? 'deaktivieren' : 'aktivieren'}`" :disable="!canEdit(server) || togglingId !== null || disconnectingId === server.id" @update:model-value="toggleServer(server, $event)" />
               <q-btn v-if="canConnect(server) && server.authStatus !== 'authorized'" outline no-caps color="primary" icon="login" label="Mit Konto verbinden" @click="connectServer(server)" />
-              <q-btn v-else-if="canConnect(server)" flat no-caps color="negative" icon="logout" label="Abmelden" @click="disconnectServer(server)" />
+              <q-btn v-else-if="canConnect(server)" flat no-caps color="negative" icon="logout" label="Abmelden" :loading="disconnectingId === server.id" :disable="disconnectingId !== null || togglingId === server.id" @click="disconnectServer(server)" />
               <div class="row items-center no-wrap q-gutter-xs">
                 <q-btn flat round dense icon="construction" :aria-label="`${server.name}: Tools und Berechtigungen anzeigen`" :disable="!canEdit(server)" :to="{ name: admin ? 'admin-mcp-tools' : 'settings-mcp-tools', params: { serverId: server.id } }" />
-                <q-btn flat round dense icon="more_vert" :aria-label="`Aktionen für ${server.name}`" :loading="refreshingId === server.id || removingId === server.id">
+                <q-btn flat round dense icon="more_vert" :aria-label="`Aktionen für ${server.name}`" :loading="refreshingId === server.id" :disable="disconnectingId === server.id">
                   <AppMenu auto-close>
                     <q-list>
                       <q-item v-if="server.transport === 'stdio'" clickable :disable="!canManageSessions(server)" @click="openSessions(server)">
@@ -84,7 +84,7 @@
                         <q-item-section avatar><q-icon name="edit" /></q-item-section>
                         <q-item-section>Bearbeiten</q-item-section>
                       </q-item>
-                      <q-item clickable :disable="removingId !== null || !canRemove(server)" @click="removeServer(server)">
+                      <q-item clickable :disable="removingId !== null || togglingId === server.id || !canRemove(server)" @click="removeServer(server)">
                         <q-item-section avatar><q-icon name="delete" color="negative" /></q-item-section>
                         <q-item-section class="text-negative">Löschen</q-item-section>
                       </q-item>
@@ -108,7 +108,7 @@ import AppMenu from 'src/shared/ui/AppMenu.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import { useRoute, useRouter } from 'vue-router'
-import { notifyError } from 'src/utils/notifications'
+import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import McpServerDialog from 'src/features/mcp/McpServerDialog.vue'
 import McpSessionsDialog from 'src/features/mcp/McpSessionsDialog.vue'
 import { useExecutionAgentStore } from 'stores/execution-agents'
@@ -136,8 +136,9 @@ const section = ref(route.query.oauthAttempt || route.query.oauthError ? 'manage
 const showManagement = computed(() => !admin || section.value === 'management')
 const refreshingId = ref(null)
 const removingId = ref(null)
+const disconnectingId = ref(null)
 const togglingId = ref(null)
-const visibleServers = computed(() => servers.visibleServers.filter((server) => (
+const visibleServers = computed(() => servers.visibleServers.filter((server) => server.id !== removingId.value && (
   admin ? server.scope === 'instance' : server.scope === 'personal' || server.oauth?.user_scoped === true
 )))
 const personalBlocked = computed(() => !admin && !auth.isAdmin && servers.settingsLoaded && !servers.personalAllowed)
@@ -157,7 +158,7 @@ function openSessions(server) { sessionsServer.value = server; sessionsOpen.valu
 function computerName(server) { return agentDisplayName(computers.byId(server.executionAgentId)) || server.executionAgentName || 'Nicht verfügbarer Computer' }
 function openCreate() { servers.selectScope(admin ? 'instance' : 'personal'); selectedServer.value = null; dialogOpen.value = true }
 function openEdit(server) { servers.selectScope(server.scope); selectedServer.value = server; dialogOpen.value = true }
-function onDialogChange(open) { if (!open) void load() }
+function onDialogChange(open, { refresh = true } = {}) { if (!open && refresh) void load() }
 function statusLabel(status) {
   return { unavailable: 'Nicht erreichbar', error: 'Fehler', stale: 'Tools veraltet' }[status] || status
 }
@@ -201,14 +202,18 @@ async function connectServer(server) {
   }
 }
 async function disconnectServer(server) {
+  if (disconnectingId.value !== null) return
   if (!await confirm(`OAuth-Anmeldung für „${server.name}“ entfernen?`, 'Abmelden', { okLabel: 'Abmelden' })) return
-  servers.selectScope(server.scope)
+  if (disconnectingId.value !== null || removingId.value === server.id || togglingId.value === server.id) return
+  disconnectingId.value = server.id
   try {
-    await servers.disconnectOAuth(server)
-    await load()
-    $q.notify({ type: 'positive', message: 'OAuth-Anmeldung entfernt' })
+    await withRemovalNotice(() => servers.disconnectOAuth(server), {
+      pending: 'OAuth-Anmeldung wird entfernt …', success: 'OAuth-Anmeldung entfernt'
+    })
   } catch {
     // The central API interceptor displays the error.
+  } finally {
+    disconnectingId.value = null
   }
 }
 async function toggleServer(server, enabled) {
@@ -224,13 +229,17 @@ async function toggleServer(server, enabled) {
   }
 }
 async function removeServer(server) {
+  if (removingId.value !== null) return
   if (!await confirm(`MCP-Server „${server.name}“ vollständig löschen?`, 'MCP-Server löschen', { okLabel: 'Löschen' })) return
+  if (removingId.value !== null || disconnectingId.value === server.id || togglingId.value === server.id || refreshingId.value === server.id || !canRemove(server)) return
   servers.selectScope(server.scope)
   removingId.value = server.id
   try {
-    await servers.removeServer(server.id)
-    await load()
-    $q.notify({ type: 'positive', message: 'MCP-Server gelöscht' })
+    await withRemovalNotice(() => servers.removeServer(server.id), {
+      pending: 'MCP-Server wird gelöscht …', success: 'MCP-Server gelöscht'
+    })
+  } catch {
+    // The central API interceptor displays the error.
   } finally { removingId.value = null }
 }
 async function completeOAuth() {

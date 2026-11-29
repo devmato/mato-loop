@@ -78,6 +78,7 @@ import { copyToClipboard, useQuasar } from 'quasar'
 import { computed, onMounted, ref } from 'vue'
 import { useConfirm } from 'src/composables/confirm'
 import { formatAbsoluteDateTime } from 'src/utils/date-time'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { useDebugAccessStore } from 'stores/debug-access'
 
 defineOptions({ name: 'DebugAccessSettingsPage' })
@@ -105,9 +106,12 @@ async function setEnabled(enabled) {
     'Debug-Zugang deaktivieren',
     { okLabel: 'Deaktivieren', okColor: 'negative' }
   )
-  if (!accepted) return
-  await access.revokeToken()
-  $q.notify({ type: 'positive', message: 'Debug-Zugang deaktiviert' })
+  if (!accepted || access.saving) return
+  try {
+    await withRemovalNotice(() => access.revokeToken(), {
+      pending: 'Debug-Zugang wird deaktiviert …', success: 'Debug-Zugang deaktiviert'
+    })
+  } catch { /* Central API toast. */ }
 }
 
 async function rotate() {

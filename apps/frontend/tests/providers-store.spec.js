@@ -21,6 +21,28 @@ describe('provider store', () => {
     vi.clearAllMocks()
   })
 
+  it('preserves an effective-model load when an earlier scoped deletion finishes', async () => {
+    const store = useProviderStore()
+    let finishDelete
+    let finishEffective
+    api.delete.mockReturnValueOnce(new Promise((resolve) => { finishDelete = resolve }))
+    api.get.mockImplementation((_url, config) => !config
+      ? new Promise((resolve) => { finishEffective = resolve })
+      : Promise.resolve({ data: { providers: [], models: [] } }))
+
+    const deletion = store.removeProvider('instance-provider', 'instance')
+    const effective = store.fetchEffective()
+    finishDelete({})
+    await deletion
+    finishEffective({ data: {
+      providers: [{ id: 'personal-provider', enabled: true }],
+      models: [{ id: 'personal-model', providerId: 'personal-provider', enabled: true }]
+    } })
+    await effective
+
+    expect(store.modelOptions.map((option) => option.value)).toEqual(['personal-model'])
+  })
+
   it('builds options from the effective provider and model state', () => {
     const store = useProviderStore()
     store.providers = [

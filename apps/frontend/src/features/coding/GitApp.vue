@@ -13,10 +13,11 @@
           </div>
         </q-tab>
       </q-tabs>
-      <q-btn flat dense no-caps icon="refresh" label="Aktualisieren" :loading="loading || gitState?.loading" :disable="!online || saving" @click="refresh" />
+      <q-btn flat dense no-caps icon="refresh" label="Aktualisieren" :loading="refreshingWorkspace || loading || gitState?.loading" :disable="saving || (!online && !commands.workspaceUnavailable)" @click="refresh" />
     </div>
     <q-separator />
-    <q-banner v-if="!online" dense rounded class="app-surface-tonal q-ma-md" role="status">Der Computer ist nicht verbunden oder bietet keinen Git-Zugriff.</q-banner>
+    <q-banner v-if="commands.workspaceUnavailable" dense rounded class="app-surface-tonal q-ma-md" role="status">Der bisherige Worktree wurde entfernt. Der aktuelle Arbeitsbereich ist noch nicht bekannt. Aktualisiere die Ansicht, um ihn vom Server zu laden.</q-banner>
+    <q-banner v-else-if="!online" dense rounded class="app-surface-tonal q-ma-md" role="status">Der Computer ist nicht verbunden oder bietet keinen Git-Zugriff.</q-banner>
     <q-banner v-if="error" dense rounded class="app-surface-tonal q-ma-md" role="alert">{{ apiErrorMessage(error) }}</q-banner>
     <q-banner v-if="worktreeRecovery" dense rounded class="app-surface-tonal q-ma-md" role="status">
       {{ worktreeRecovery.commit ? 'Der bisherige Worktree fehlt. Du kannst versuchen, ihn aus dem gespeicherten Git-Stand neu anzulegen.' : 'Der bisherige Git-Stand konnte nicht ermittelt werden.' }}
@@ -27,7 +28,7 @@
       Die Remote-Adresse dieser Session wurde geändert. Übernimm das neue Ziel ausdrücklich, bevor du veröffentlichst.
       <template #action><q-btn flat dense no-caps label="Ziel übernehmen" :disable="busy || !online" @click="openRemote" /></template>
     </q-banner>
-    <q-tab-panels v-model="changes.view" keep-alive class="col bg-transparent">
+    <q-tab-panels v-if="!commands.workspaceUnavailable" v-model="changes.view" keep-alive class="col bg-transparent">
       <q-tab-panel name="changes" class="q-pa-none">
         <q-scroll-area class="fit">
           <div class="q-pa-md q-gutter-y-md">
@@ -59,7 +60,7 @@
             <section v-if="chat.current || project || repository?.repository || initCommand" aria-labelledby="git-settings-title">
               <h2 id="git-settings-title" class="text-subtitle2 q-mt-none q-mb-sm">Einstellungen</h2>
               <GitWorkspacePanel v-if="repository?.repository || project" :project="project" :repository="repository" :loading="loading" :target-branch="targetBranch"
-                :remote="remote" :remote-disabled="busy || !online" @changed="refresh" @edit-remote="openRemote"
+                :remote="remote" :remote-disabled="busy || !online" @changed="refresh" @removed="refreshAfterRemoval" @edit-remote="openRemote"
                 @inspect-worktrees="refreshRepository({ worktreeDetails: true })"
                 @project-defaults="projectOpen = true" />
               <q-card v-if="!repository?.repository && initCommand" flat bordered class="app-surface">
@@ -130,7 +131,7 @@ const project = computed(() => projects.items.find(item => item.id === (chat.cur
 const visible = computed(() => controlCenter.open && controlCenter.activeContentId === 'git')
 const online = computed(() => gitControlCenterAvailable(context.value, agents))
 const worktreeRecovery = computed(() => chat.current?.codingWorkspace?.worktreeRecovery)
-const changesAvailable = computed(() => online.value && Boolean(chat.current?.id)
+const changesAvailable = computed(() => online.value && !commands.workspaceUnavailable && Boolean(chat.current?.id)
   && agents.byId(context.value?.preferredExecutionAgentId)?.operations?.includes('git.changes'))
 const overviewContext = computed(() => changesAvailable.value ? gitContext(chat.current) : null)
 const gitState = computed(() => gitContextKey(changes.overview) === gitContextKey(overviewContext.value) ? changes.overview : null)
@@ -141,6 +142,7 @@ const filteredFiles = computed(() => (gitState.value?.files || []).filter(file =
 const { commands: catalog, refresh: refreshCommands } = useCommandCatalog(visible)
 const initCommand = computed(() => catalog.items.find(command => command.name === 'git-init'))
 const saving = ref(false), remoteOpen = ref(false), projectOpen = ref(false)
+const refreshingWorkspace = ref(false)
 const remoteName = ref('origin'), remoteUrl = ref('')
 const remoteScope = ref(null)
 const scopeKey = computed(() => JSON.stringify([context.value?.preferredExecutionAgentId, context.value?.currentDirectory,
@@ -148,7 +150,7 @@ const scopeKey = computed(() => JSON.stringify([context.value?.preferredExecutio
 const binding = computed(() => chat.current?.codingWorkspace || {})
 const { repository, loading, error, refresh: refreshRepository } = useRepositoryProbe(
   () => context.value?.preferredExecutionAgentId,
-  () => context.value?.currentDirectory, visible
+  () => commands.workspaceUnavailable ? null : context.value?.currentDirectory, visible
 )
 const boundContext = computed(() => binding.value.executionAgentId === context.value?.preferredExecutionAgentId
   && (Boolean(repository.value?.commonDirectory && repository.value.commonDirectory === binding.value.commonDirectory)
@@ -172,8 +174,23 @@ async function retryWorktreeRecovery() {
 }
 
 async function refresh() {
+  if (commands.workspaceUnavailable) {
+    if (refreshingWorkspace.value || commands.managing) return
+    refreshingWorkspace.value = true
+    try { await commands.refreshWorkspace() } finally { refreshingWorkspace.value = false }
+    if (commands.workspaceUnavailable) return
+  }
   changes.setOverviewContext(overviewContext.value)
   await Promise.all([refreshRepository({ worktreeDetails: changes.view === 'repository' }), refreshCommands(), changes.refresh(changes.overview)])
+}
+function refreshAfterRemoval(action, { directory, name }) {
+  const info = repository.value
+  if (info && action === 'remove' && directory !== info.repository) {
+    info.worktrees = info.worktrees?.filter(item => item.path !== directory)
+  } else if (info && action === 'branch-delete' && name !== info.branch) {
+    info.localBranches = info.localBranches?.filter(item => item !== name)
+  }
+  return refresh()
 }
 watch([visible, () => gitContextKey(overviewContext.value), () => chat.running], ([shown, key, running], [wasShown, , wasRunning] = []) => {
   if (!shown) return

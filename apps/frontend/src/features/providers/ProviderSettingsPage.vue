@@ -109,7 +109,7 @@
                           <q-inner-loading :showing="testingProviderId === provider.id" />
                         </q-item>
                         <q-separator />
-                        <q-item v-close-popup clickable :disable="!canEdit(provider)" class="text-negative" @click="removeProvider(provider)">
+                        <q-item v-close-popup clickable :disable="!canEdit(provider) || removalPending" class="text-negative" @click="removeProvider(provider)">
                           <q-item-section avatar><q-icon name="delete" /></q-item-section>
                           <q-item-section>Löschen</q-item-section>
                         </q-item>
@@ -250,7 +250,7 @@
                               <q-item-section>Testen</q-item-section>
                             </q-item>
                             <q-separator v-if="modelSupportsCapability(model, 'chat')" />
-                            <q-item v-close-popup clickable :disable="!canEdit(provider)" class="text-negative" @click="removeModel(model, provider)">
+                            <q-item v-close-popup clickable :disable="!canEdit(provider) || removalPending" class="text-negative" @click="removeModel(model, provider)">
                               <q-item-section avatar><q-icon name="delete" /></q-item-section>
                               <q-item-section>Löschen</q-item-section>
                             </q-item>
@@ -276,6 +276,7 @@
       :provider="selectedProvider"
       @provider-created="handleProviderCreated"
       @provider-updated="handleProviderUpdated"
+      @codex-disconnected="handleCodexDisconnected"
       @update:model-value="onDialogChange"
     />
     <ModelConfigDialog
@@ -297,6 +298,7 @@ import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import ModelConfigDialog from 'src/features/providers/ModelConfigDialog.vue'
 import ProviderConfigDialog from 'src/features/providers/ProviderConfigDialog.vue'
 import { useConfirm } from 'src/composables/confirm'
+import { withRemovalNotice } from 'src/utils/notifications'
 import {
   discoveryState,
   isModelEffective,
@@ -340,10 +342,21 @@ const pageLoading = ref(true)
 const loadFailed = ref(false)
 const listedProviders = ref([])
 const listedModels = ref([])
+const removingProviderId = ref(null)
+const removingModelId = ref(null)
+const removalPending = computed(() => removingProviderId.value !== null || removingModelId.value !== null)
+let loadVersion = 0
 const scope = computed(() => admin ? 'instance' : 'personal')
+function handleCodexDisconnected(requestedScope) {
+  if (scope.value !== requestedScope) return
+  listedProviders.value = listedProviders.value.map((provider) => provider.adapterType === 'openai-codex'
+    ? { ...provider, hasCredential: false }
+    : provider)
+}
 const showManagement = computed(() => !admin || section.value === 'management')
 const llmProviders = computed(() => listedProviders.value.filter((item) => (
-  ['openai-codex', 'github-copilot', 'openai-compatible', 'lemonade', 'azure-speech', 'azure-openai-realtime', 'openai-realtime'].includes(item.adapterType)
+  item.id !== removingProviderId.value
+  && ['openai-codex', 'github-copilot', 'openai-compatible', 'lemonade', 'azure-speech', 'azure-openai-realtime', 'openai-realtime'].includes(item.adapterType)
 )))
 const personalBlocked = computed(() => !providers.personalProvidersEnabled && !auth.isAdmin)
 const canEdit = (provider) => provider.scope === scope.value && (admin ? auth.isAdmin : !personalBlocked.value)
@@ -355,27 +368,29 @@ async function prepareScope(scope) {
 }
 
 async function loadPage() {
+  const version = ++loadVersion
   const requestedScope = scope.value
+  const isCurrent = () => version === loadVersion && scope.value === requestedScope
   pageLoading.value = true
   loadFailed.value = false
   try {
     if (admin) await generalSettings.fetchSettings()
-    if (scope.value !== requestedScope) return
+    if (!isCurrent()) return
     await providers.fetchPersonalPolicy()
-    if (scope.value !== requestedScope) return
+    if (!isCurrent()) return
     if (!admin && personalBlocked.value) {
       await router.replace({ name: 'settings-personalization' })
       return
     }
     const data = (await api.get('/providers', { params: { scope: requestedScope } })).data
-    if (scope.value !== requestedScope) return
+    if (!isCurrent()) return
     listedProviders.value = data.providers.map((provider) => ({ ...provider, scope: requestedScope }))
     listedModels.value = data.models
   } catch {
-    if (scope.value === requestedScope) loadFailed.value = true
+    if (isCurrent()) loadFailed.value = true
     // The central API interceptor displays the error.
   } finally {
-    if (scope.value === requestedScope) pageLoading.value = false
+    if (isCurrent()) pageLoading.value = false
   }
 }
 
@@ -420,9 +435,8 @@ function providerModels(provider) {
 
 function filteredModels(provider) {
   const query = (modelSearch[provider.id] || '').trim().toLocaleLowerCase('de')
-  if (!query) return providerModels(provider)
   return providerModels(provider).filter((model) => (
-    `${model.name || ''} ${model.modelId}`.toLocaleLowerCase('de').includes(query)
+    model.id !== removingModelId.value && (!query || `${model.name || ''} ${model.modelId}`.toLocaleLowerCase('de').includes(query))
   ))
 }
 
@@ -610,29 +624,36 @@ async function testModel(model, provider) {
 }
 
 async function removeModel(model, provider) {
+  if (removalPending.value || !canEdit(provider)) return
   const confirmed = await confirm(
     `Modell „${model.name || model.modelId}“ löschen? Zugewiesene Sessions verwenden danach das Standardmodell.`,
     'Modell löschen',
     { okLabel: 'Löschen' }
   )
-  if (!confirmed) return
-  await prepareScope(provider.scope)
-  await providers.removeModel(model.id)
-  await loadPage()
-  $q.notify({ type: 'positive', message: 'Modell gelöscht' })
+  if (!confirmed || removalPending.value || !canEdit(provider) || !providerModels(provider).some((item) => item.id === model.id)) return
+  removingModelId.value = model.id
+  try {
+    await withRemovalNotice(() => providers.removeModel(model.id, provider.scope), { success: 'Modell gelöscht' })
+    listedModels.value = listedModels.value.filter((item) => item.id !== model.id)
+  } catch { /* Central API toast. */ }
+  finally { removingModelId.value = null }
 }
 
 async function removeProvider(provider) {
+  if (removalPending.value || !canEdit(provider)) return
   const confirmed = await confirm(
     `Provider „${provider.name}“ einschließlich aller Modelle und Zugangsdaten löschen?`,
     'Provider löschen',
     { okLabel: 'Löschen' }
   )
-  if (!confirmed) return
-  await prepareScope(provider.scope)
-  await providers.removeProvider(provider.id)
-  await loadPage()
-  $q.notify({ type: 'positive', message: 'Provider gelöscht' })
+  if (!confirmed || removalPending.value || !canEdit(provider) || !llmProviders.value.some((item) => item.id === provider.id)) return
+  removingProviderId.value = provider.id
+  try {
+    await withRemovalNotice(() => providers.removeProvider(provider.id, provider.scope), { success: 'Provider gelöscht' })
+    listedProviders.value = listedProviders.value.filter((item) => item.id !== provider.id)
+    listedModels.value = listedModels.value.filter((item) => item.providerId !== provider.id)
+  } catch { /* Central API toast. */ }
+  finally { removingProviderId.value = null }
 }
 
 watch(scope, () => {

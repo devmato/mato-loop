@@ -2,7 +2,7 @@
 import { createApp, h, nextTick, reactive } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
-import { Quasar, QBanner, QBtn, QCheckbox, QExpansionItem, QForm, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QPopupProxy, QScrollArea, QSelect, QSeparator, QSpinner, QToggle, ClosePopup, Ripple } from 'quasar'
+import { Quasar, Notify, QBanner, QBtn, QCheckbox, QExpansionItem, QForm, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QPopupProxy, QScrollArea, QSelect, QSeparator, QSpinner, QToggle, ClosePopup, Ripple } from 'quasar'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 const mocks = vi.hoisted(() => ({ stores: {}, confirm: vi.fn(async () => true) }))
@@ -12,6 +12,7 @@ vi.mock('src/features/chat/store', () => ({ useChatStore: () => mocks.stores.cha
 vi.mock('stores/control-center', () => ({ useControlCenterStore: () => mocks.stores.controlCenter }))
 vi.mock('stores/providers', () => ({ useProviderStore: () => ({ selectionOptions: () => [{ label: 'Automation model', value: 'model' }], fetchEffective: vi.fn() }) }))
 import AutomationApp from '../src/features/automations/AutomationApp.vue'
+import AutomationMenuItems from '../src/features/automations/AutomationMenuItems.vue'
 import { scheduleDraft } from '../src/features/automations/schedules'
 
 let app, root
@@ -24,11 +25,13 @@ async function mount(value = definition(), selected = value ? 'automation' : 'ne
   let saved = value ? (Array.isArray(value) ? value : [value]) : []
   const store = reactive({
     items: saved, sessionItems: saved,
+    pendingRemovals: new Set(),
+    get visibleSessionItems() { return this.sessionItems.filter((item) => !this.pendingRemovals.has(item.id)) },
     fetchForSession: vi.fn(async () => { store.sessionItems = saved; return saved }),
     fetchAutomation: vi.fn(async (id) => saved.find((item) => item.id === id)),
     createAutomation: vi.fn(async (payload) => { const item = { ...definition(), ...payload }; saved = [...saved, item]; store.items = saved; store.sessionItems = saved; return item }),
     updateAutomation: vi.fn(async (id, payload) => { const item = { ...saved.find((item) => item.id === id), ...payload, revision: payload.expectedRevision + 1 }; saved = saved.map((value) => value.id === id ? item : value); store.items = saved; store.sessionItems = saved; return item }),
-    deleteAutomation: vi.fn(async (id) => { saved = saved.filter((item) => item.id !== id); store.items = saved; store.sessionItems = saved }),
+    deleteAutomation: vi.fn(async (id) => { saved = saved.filter((item) => item.id !== id); store.items = saved; store.sessionItems = saved; return true }),
     runNow: vi.fn(async () => ({ id: 'run', status: 'queued' })),
     fetchRun: vi.fn(async () => ({ id: 'run', status: 'completed', trigger: 'manual', messageId: 'message', definition: {} }))
   })
@@ -43,8 +46,11 @@ async function mount(value = definition(), selected = value ? 'automation' : 'ne
   await router.push({ name: 'chat', query: { session: 'session', ...(selected ? { automation: selected } : {}), ...query } })
   root = document.createElement('div'); document.body.append(root)
   let page
-  app = createApp({ render: () => h(RouterView, null, { default: ({ Component }) => h(Component, { ref: (value) => { if (value) page = value.$.setupState } }) }) })
-  app.use(router).use(Quasar, { components: { QBanner, QBtn, QCheckbox, QExpansionItem, QForm, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QPopupProxy, QScrollArea, QSelect, QSeparator, QSpinner, QToggle }, directives: { ClosePopup, Ripple } })
+  app = createApp({ render: () => [
+    h('aside', [h(AutomationMenuItems, { automation: definition() })]),
+    h(RouterView, null, { default: ({ Component }) => h(Component, { ref: (value) => { if (value) page = value.$.setupState } }) })
+  ] })
+  app.use(router).use(Quasar, { components: { QBanner, QBtn, QCheckbox, QExpansionItem, QForm, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QPopupProxy, QScrollArea, QSelect, QSeparator, QSpinner, QToggle }, directives: { ClosePopup, Ripple }, plugins: { Notify } })
   app.config.globalProperties.$q.notify = vi.fn()
   app.config.globalProperties.$q.screen.lt.md = mobile
   const restoreSplit = vi.fn()
@@ -188,6 +194,29 @@ it('removes the automation without navigating away from its session', async () =
   await page.remove()
   expect(store.deleteAutomation).toHaveBeenCalledWith('automation', 4)
   expect(router.currentRoute.value.query.session).toBe('session')
+})
+
+it('authorizes sidebar deletion before the request and only drops the draft after success', async () => {
+  const { page, store, router } = await mount(definition(), 'automation', { project: 'project' })
+  page.form.task = 'Entwurf'
+  const clickDelete = () => root.querySelector('aside .text-negative').click()
+  mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+  clickDelete()
+  await vi.waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(2))
+  expect(store.deleteAutomation).not.toHaveBeenCalled()
+
+  let rejectDelete
+  store.deleteAutomation.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectDelete = reject }))
+  clickDelete()
+  await vi.waitFor(() => expect(store.deleteAutomation).toHaveBeenCalledOnce())
+  expect([router.currentRoute.value.query.automation, page.form.task]).toEqual(['automation', 'Entwurf'])
+  rejectDelete(new Error('automation.changed'))
+  await vi.waitFor(() => expect(page.saving).toBe(false))
+  expect([router.currentRoute.value.query.automation, page.form.task]).toEqual(['automation', 'Entwurf'])
+
+  clickDelete()
+  await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ project: 'project', session: 'session' }))
+  expect(mocks.confirm).toHaveBeenCalledTimes(6)
 })
 
 it('leaves an automation reopened before its pending deletion completes', async () => {

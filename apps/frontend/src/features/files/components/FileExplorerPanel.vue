@@ -311,6 +311,7 @@ import { useQuasar } from 'quasar'
 import FileTreeNode from 'src/features/files/components/FileTreeNode.vue'
 import { useConfirm } from 'src/composables/confirm'
 import { apiErrorMessage } from 'src/utils/api-errors'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { absoluteComputerPath } from 'src/features/files/state'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
@@ -452,7 +453,7 @@ const projectSessionEntries = computed(() => managedSessionOptions.value.map((op
 })))
 const displayEntries = computed(() => projectOverview.value
   ? projectSessionEntries.value
-  : workspace.entries[workspace.directoryPath] || [])
+  : (workspace.entries[workspace.directoryPath] || []).filter((entry) => !workspace.entryRemovalPending(entry.path)))
 const filterEmpty = computed(() => Boolean(
   workspace.filter
   && !displayEntries.value.some((entry) => (
@@ -693,10 +694,22 @@ async function renameEntry() {
 }
 
 async function removeEntry(entry) {
-  workspace.selectPath(entry.path, entry.kind)
+  if (workspace.entryRemovalPending(entry.path)) return
+  const context = workspace.contextVersion
+  const view = workspace.viewVersion
+  const sessionId = controlCenter.sessionId
   const target = fileTargetForPath(entry.path)
   const affectedTabs = target ? controlCenter.fileTabsForTarget(target) : []
-  const dirtyHint = affectedTabs.some((tab) => workspace.fileTabDirty(tab.tabId))
+  const affectedPath = (path) => path === entry.path || path?.startsWith(`${entry.path}/`)
+  const drafts = new Map()
+  function captureDraft(tabId, path) {
+    const content = workspace.fileRemovalDraft(tabId)
+    if (content !== undefined) drafts.set(tabId, { path, content })
+  }
+  affectedTabs.forEach((tab) => captureDraft(tab.tabId, tab.fileTarget.path))
+  if (!workspace.activeFileTabId && affectedPath(workspace.viewedEntry?.path)) captureDraft(null, workspace.viewedEntry.path)
+  const mayDiscardDraft = (tabId, path, content) => drafts.get(tabId)?.path === path && drafts.get(tabId)?.content === content
+  const dirtyHint = drafts.size
     ? ' Ungespeicherte Änderungen in geöffneten Datei-Tabs gehen verloren.'
     : ''
   const accepted = await confirm(
@@ -706,15 +719,33 @@ async function removeEntry(entry) {
     entry.kind === 'directory' ? 'Ordner löschen' : 'Datei löschen',
     { okLabel: 'Löschen', okColor: 'negative' }
   )
-  if (!accepted) return
+  if (!accepted || context !== workspace.contextVersion || view !== workspace.viewVersion || projectOverview.value
+    || sessionId !== controlCenter.sessionId) return
   const parent = parentPath(entry.path)
-  await workspace.deleteEntry(entry.path)
-  if (target) {
-    const removedTabs = await controlCenter.rebindFileTargets(target).catch(() => [])
-    removedTabs.forEach((tabId) => workspace.discardFileTab(tabId))
+  try {
+    const removed = await withRemovalNotice(() => workspace.deleteEntry(entry.path, {
+      mayDiscardDraft,
+      async onRemoved() {
+        if (!target || sessionId !== controlCenter.sessionId) return
+        const keep = [], close = []
+        for (const { tabId, fileTarget } of controlCenter.fileTabsForTarget(target)) {
+          const content = workspace.fileRemovalDraft(tabId)
+          if (content !== undefined && !mayDiscardDraft(tabId, fileTarget.path, content)) keep.push(tabId)
+          else close.push(tabId)
+        }
+        workspace.noteFileTabMutations(keep)
+        const removedTabs = await controlCenter.rebindFileTargets(target, null, close).catch(() => [])
+        if (sessionId === controlCenter.sessionId) removedTabs.forEach((tabId) => workspace.discardFileTab(tabId))
+      }
+    }), {
+      success: entry.kind === 'directory' ? 'Ordner gelöscht' : 'Datei gelöscht'
+    })
+    if (!removed || sessionId !== controlCenter.sessionId) return
+    if (context + 1 === workspace.contextVersion && sessionId === controlCenter.sessionId
+      && !projectOverview.value && workspace.selectedPath === parent) await focusPath(parent)
+  } catch {
+    // The central API interceptor displays the error.
   }
-  workspace.selectPath(parent)
-  await focusPath(parent)
 }
 
 function fileTargetForPath(path) {

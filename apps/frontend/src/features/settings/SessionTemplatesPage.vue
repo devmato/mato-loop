@@ -10,8 +10,8 @@
     <q-banner v-if="personalBlocked" class="app-surface-tonal q-mb-md">Persönliche Sessionvorlagen sind deaktiviert. Vorhandene Vorlagen bleiben gespeichert.</q-banner>
     <q-card v-if="showManagement" flat class="app-surface">
       <q-list separator>
-        <q-item v-if="ready && !store.templates.length"><q-item-section>Noch keine Sessionvorlagen vorhanden.</q-item-section></q-item>
-        <q-item v-for="item in store.templates" :key="item.id" class="q-py-md">
+        <q-item v-if="ready && !visibleTemplates.length"><q-item-section>Noch keine Sessionvorlagen vorhanden.</q-item-section></q-item>
+        <q-item v-for="item in visibleTemplates" :key="item.id" class="q-py-md">
           <q-item-section><q-item-label>{{ item.name }}</q-item-label><q-item-label caption>{{ item.agentIds.map((id) => agentOptions.find((agent) => agent.value === id)?.label || 'Nicht verfügbar').join(', ') }}</q-item-label></q-item-section>
           <q-item-section side><div class="row no-wrap"><q-btn flat round dense icon="edit" :aria-label="`${item.name} bearbeiten`" :disable="blocked" @click="edit(item)" /><q-btn flat round dense icon="delete_outline" color="negative" :aria-label="`${item.name} löschen`" :disable="blocked || admin && item.id === store.defaultTemplateId" @click="remove(item)" /></div></q-item-section>
         </q-item>
@@ -62,6 +62,7 @@ import { useAuthStore } from 'stores/auth'
 import { useProviderStore } from 'stores/providers'
 import { useAgentProfileStore } from 'stores/agent-profiles'
 import { useConfirm } from 'src/composables/confirm'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { randomUuid } from 'src/utils/random-id'
 import { useSessionTemplateStore } from './session-templates-store'
 import { useModelDefaultsStore } from './model-defaults-store'
@@ -76,6 +77,8 @@ const scope = computed(() => admin ? 'instance' : 'personal')
 const showManagement = computed(() => !admin || section.value === 'management')
 const personalBlocked = computed(() => !admin && !auth.isAdmin && !store.personalSettingsEnabled)
 const blocked = computed(() => !ready.value || failed.value || store.loading || store.saving || personalBlocked.value)
+const removingId = ref(null)
+const visibleTemplates = computed(() => store.templates.filter((item) => item.id !== removingId.value))
 const agentOptions = computed(() => agents.agents.filter((agent) => !admin || agent.scope === 'instance').map((agent) => ({ label: agent.name, value: agent.id })))
 const selectedAgentOptions = computed(() => agentOptions.value.filter((item) => form.value.agentIds?.includes(item.value)))
 const defaults = computed(() => ({ modelId: models.effective.defaultModelId, reasoningEffort: models.effective.reasoningEffort }))
@@ -115,8 +118,15 @@ async function save() {
   try { await store.save(scope.value, form.value); dialogOpen.value = false; $q.notify({ type: 'positive', message: 'Sessionvorlage gespeichert' }) } catch { /* Central API toast. */ }
 }
 async function remove(item) {
+  if (blocked.value) return
+  const requestedScope = scope.value
   if (!await confirm(`Vorlage „${item.name}“ löschen? Bestehende Sessions bleiben erhalten.`, 'Sessionvorlage löschen?', { okLabel: 'Löschen' })) return
-  try { await store.remove(scope.value, item.id); $q.notify({ type: 'positive', message: 'Sessionvorlage gelöscht' }) } catch { /* Central API toast. */ }
+  if (blocked.value || scope.value !== requestedScope || !visibleTemplates.value.some((entry) => entry.id === item.id)) return
+  removingId.value = item.id
+  try {
+    await withRemovalNotice(() => store.remove(requestedScope, item.id), { success: 'Sessionvorlage gelöscht' })
+  } catch { /* Central API toast. */ }
+  finally { removingId.value = null }
 }
 async function setEnabled(enabled) {
   try { await store.setPersonalEnabled(enabled); $q.notify({ type: 'positive', message: 'Einstellung gespeichert' }) } catch { /* Central API toast. */ }

@@ -137,7 +137,9 @@ const failedSources = computed(() => [
   ['Sessions', home], ['Projekte', projects], ['Automationen', automations],
   ['Computer', computers], ['Freigaben', approvals], ['Rückfragen', questions], ['Benachrichtigungen', notifications], ['Profil', profile]
 ].filter(([, store]) => store.loadFailed).map(([label]) => label))
-const recentSessions = computed(() => home.sessions.map((session) => ({
+const recentSessions = computed(() => home.sessions.filter((session) => (
+  !chat.removingSessionIds.has(session.id) && !projects.removingIds.has(session.projectId)
+)).map((session) => ({
   ...session,
   status: sessionSidebarStatus({
     ...session,
@@ -147,7 +149,7 @@ const recentSessions = computed(() => home.sessions.map((session) => ({
   chat.sessionHasPendingSend(session.id))
     || (session.hasUnreadMessages ? { kind: 'unread', label: 'Ungelesene Antwort' } : null)
 })))
-const upcoming = computed(() => automations.items
+const upcoming = computed(() => automations.visibleItems
   .filter((item) => item.effectiveState?.enabled && item.effectiveState.nextRunAt)
   .sort((left, right) => new Date(left.effectiveState.nextRunAt) - new Date(right.effectiveState.nextRunAt))
   .slice(0, 2))

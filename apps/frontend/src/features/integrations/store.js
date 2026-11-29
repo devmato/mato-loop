@@ -79,8 +79,18 @@ function withoutEmptyPassword(payload) {
   return request
 }
 
+function evictIntegration(store, field, id) {
+  store.loadVersions[field] = (store.loadVersions[field] || 0) + 1
+  const state = store[field]
+  const key = ['accounts', 'bases', 'instances', 'providers'].find((key) => Array.isArray(state[key]))
+  const items = state[key].filter((item) => item.id !== id)
+  if (items.length === state[key].length) return
+  store[field] = { ...state, [key]: items, ...('configured' in state ? { configured: items.length > 0 } : {}) }
+}
+
 function integrationActions(name, path, {
-  fetchName = `fetch${name}`, scoped = true, prepareUpdate = (payload) => payload
+  fetchName = `fetch${name}`, scoped = true, prepareUpdate = (payload) => payload,
+  fields = [name[0].toLowerCase() + name.slice(1)]
 } = {}) {
   return {
     async [`create${name}`](payload) {
@@ -96,7 +106,9 @@ function integrationActions(name, path, {
     async [`remove${name}`](id) {
       const context = scopeContext(this)
       await api.delete(`${path}/${id}`, ...(scoped ? [scopeConfig(context.scope)] : []))
-      if (contextIsCurrent(this, context)) await this[fetchName]()
+      if (contextIsCurrent(this, context)) {
+        for (const field of fields) evictIntegration(this, field, id)
+      }
     },
     async [`test${name}`](id) {
       return (await api.post(`${path}/${id}/test`, ...(scoped ? [null, scopeConfig(this.scope)] : []))).data
@@ -175,7 +187,7 @@ export const useIntegrationStore = defineStore('integrations', {
     }
   },
   actions: {
-    ...integrationActions('WebIq', '/integrations/webiq/providers', { scoped: false, fetchName: 'fetchAll' }),
+    ...integrationActions('WebIq', '/integrations/webiq/providers', { scoped: false, fetchName: 'fetchAll', fields: ['search', 'webfetch'] }),
     ...integrationActions('Search', '/integrations/search/providers'),
     ...integrationActions('Webfetch', '/integrations/webfetch/providers', { scoped: false }),
     ...integrationActions('Calendar', '/integrations/calendar/accounts', { prepareUpdate: withoutEmptyPassword }),
@@ -232,13 +244,14 @@ export const useIntegrationStore = defineStore('integrations', {
     }),
     ...integrationActions('SonoBin', '/integrations/music/sonobin', {
       fetchName: 'fetchMusic',
+      fields: ['music'],
       prepareUpdate(payload) {
         const request = { ...payload }
         if (!request.bearerToken) delete request.bearerToken
         return request
       }
     }),
-    ...integrationActions('OpenScad', '/integrations/openscad'),
+    ...integrationActions('OpenScad', '/integrations/openscad', { fields: ['openscad'] }),
     async testIntegration(integration) {
       if (['webiq', 'webiq_search'].includes(integration.providerType)) {
         await this.testWebIq(integration.id)
@@ -473,9 +486,8 @@ export const useIntegrationStore = defineStore('integrations', {
     },
     async removeOpenCode(id) {
       const context = scopeContext(this)
-      this.loadVersions.coding = (this.loadVersions.coding || 0) + 1
       await api.delete(`/integrations/coding/opencode/${id}`)
-      if (contextIsCurrent(this, context)) await this.fetchCoding()
+      if (contextIsCurrent(this, context)) evictIntegration(this, 'coding', id)
     },
     async testOpenCode(id) {
       return (await api.post(`/integrations/coding/opencode/${id}/test`)).data

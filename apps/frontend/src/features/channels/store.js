@@ -6,24 +6,30 @@ export const useChannelStore = defineStore('channels', {
     enabled: false,
     providers: [],
     endpoints: [],
+    providersRevision: 0,
+    endpointsRevision: 0,
     loading: false,
     loaded: false,
     loadFailed: false
   }),
   actions: {
     async fetchProviders(config) {
+      const revision = this.providersRevision
       const { data } = config
         ? await api.get('/channels/providers', config)
         : await api.get('/channels/providers')
-      this.providers = data.providers
-      this.enabled = data.enabled === true
+      if (revision === this.providersRevision) {
+        this.providers = data.providers
+        this.enabled = data.enabled === true
+      }
       return data
     },
     async fetchEndpoints(config) {
+      const revision = this.endpointsRevision
       const { data } = config
         ? await api.get('/channels/endpoints', config)
         : await api.get('/channels/endpoints')
-      this.endpoints = data.endpoints
+      if (revision === this.endpointsRevision) this.endpoints = data.endpoints
       return data
     },
     async fetchAll(config, includeEndpoints = true) {
@@ -40,11 +46,13 @@ export const useChannelStore = defineStore('channels', {
       }
     },
     async setProviderAllowed(provider, allowed) {
-      await api.put(`/channels/providers/${provider}`, { allowed })
-      await this.fetchProviders()
+      const { data } = await api.put(`/channels/providers/${provider}`, { allowed })
+      this.providersRevision += 1
+      this.providers = this.providers.map((item) => item.provider === provider ? data : item)
     },
     async setEnabled(enabled) {
       const { data } = await api.put('/channels/settings', { enabled })
+      this.providersRevision += 1
       this.enabled = data.enabled
     },
     async createTelegram(payload) {
@@ -61,7 +69,8 @@ export const useChannelStore = defineStore('channels', {
     },
     async removeTelegram(id) {
       await api.delete(`/channels/telegram/endpoints/${id}`)
-      await this.fetchEndpoints()
+      this.endpointsRevision += 1
+      this.endpoints = this.endpoints.filter((endpoint) => endpoint.id !== id)
     },
     async testTelegram(id) {
       const { data } = await api.post(`/channels/telegram/endpoints/${id}/test`)
@@ -101,7 +110,8 @@ export const useChannelStore = defineStore('channels', {
     async removeEndpoint(endpoint) {
       if (endpoint.provider === 'telegram') return this.removeTelegram(endpoint.id)
       await api.delete(`/channels/teams/endpoints/${endpoint.id}`)
-      await this.fetchEndpoints()
+      this.endpointsRevision += 1
+      this.endpoints = this.endpoints.filter((item) => item.id !== endpoint.id)
     },
     async startPairing(provider, id) {
       if (provider === 'telegram') return this.startTelegramPairing(id)

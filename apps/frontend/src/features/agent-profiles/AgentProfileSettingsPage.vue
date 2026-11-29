@@ -32,7 +32,7 @@
 
     <PersonalSettingsGate v-if="admin && section === 'general'" :model-value="agents.personalAgentsEnabled" title="Persönliche Agentenprofile erlauben" description="Benutzer können eigene Agentenprofile erstellen und verwenden." :disabled="gateSaving || agents.loading || agents.loadFailed" @update:model-value="setPersonalAgentsEnabled" />
 
-    <AppSelect dense v-if="admin && showManagement" :model-value="agents.defaultAgentProfileId" outlined emit-value map-options label="Fallback-Agent" hint="Für Funktionen ohne explizite Agentenauswahl. Neue Chats verwenden den Startagenten ihrer Sessionvorlage." class="q-mb-md" :options="visibleAgents.filter((agent) => agent.enabled !== false).map((agent) => ({ label: agent.name, value: agent.id }))" :disable="agents.loading || gateSaving" @update:model-value="setDefaultProfile" />
+    <AppSelect dense v-if="admin && showManagement" :model-value="agents.defaultAgentProfileId" outlined emit-value map-options label="Fallback-Agent" hint="Für Funktionen ohne explizite Agentenauswahl. Neue Chats verwenden den Startagenten ihrer Sessionvorlage." class="q-mb-md" :options="scopedAgents.filter((agent) => agent.enabled !== false).map((agent) => ({ label: agent.name, value: agent.id }))" :disable="agents.loading || gateSaving || removingId !== null" @update:model-value="setDefaultProfile" />
 
     <q-banner v-if="personalBlocked" rounded class="app-surface-tonal q-mb-md">
       <template #avatar><q-icon name="person" color="primary" /></template>
@@ -93,7 +93,7 @@
                   :disable="agent.scope === 'personal' && personalBlocked"
                   :to="{ name: admin ? 'admin-agent-edit' : 'settings-agent-edit', params: { agentId: agent.id } }"
                 ><q-tooltip>{{ agent.scope === 'instance' && !auth.isAdmin ? 'Ansehen' : 'Bearbeiten' }}</q-tooltip></q-btn>
-                <q-btn flat round dense icon="more_vert" :aria-label="`Weitere Aktionen für ${agent.name}`" :disable="!(agent.scope === 'personal' || auth.isAdmin) || personalBlocked || agent.protected || agent.id === agents.defaultAgentProfileId">
+                <q-btn flat round dense icon="more_vert" :aria-label="`Weitere Aktionen für ${agent.name}`" :disable="removingId !== null || !(agent.scope === 'personal' || auth.isAdmin) || personalBlocked || agent.protected || agent.id === agents.defaultAgentProfileId">
                   <AppMenu>
                     <q-list>
                       <q-item v-if="agent.scope === 'personal' || auth.isAdmin" clickable v-close-popup class="text-negative" :disable="personalBlocked || agent.protected || agent.id === agents.defaultAgentProfileId" @click="removeAgent(agent)">
@@ -122,6 +122,7 @@ import { useQuasar } from 'quasar'
 import { useRoute } from 'vue-router'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import { useConfirm } from 'src/composables/confirm'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { useAgentProfileStore } from 'stores/agent-profiles'
 import { useAuthStore } from 'stores/auth'
 import PersonalSettingsGate from 'src/features/settings/PersonalSettingsGate.vue'
@@ -138,10 +139,12 @@ const auth = useAuthStore()
 const showEditor = computed(() => ['settings-agent-create', 'settings-agent-edit', 'admin-agent-create', 'admin-agent-edit'].includes(route.name))
 const switchingId = ref(null)
 const gateSaving = ref(false)
+const removingId = ref(null)
 const section = ref(admin ? 'general' : 'management')
 const showManagement = computed(() => section.value === 'management')
 const showIntegrationOverview = computed(() => section.value === 'integrations')
-const visibleAgents = computed(() => agents.manageableAgents.filter((agent) => agent.scope === (admin ? 'instance' : 'personal')))
+const scopedAgents = computed(() => agents.manageableAgents.filter((agent) => agent.scope === (admin ? 'instance' : 'personal')))
+const visibleAgents = computed(() => scopedAgents.value.filter((agent) => agent.id !== removingId.value))
 const personalBlocked = computed(() => !admin && !auth.isAdmin && !agents.personalAgentsEnabled)
 
 function activeIntegrationCount(profileId) {
@@ -160,19 +163,22 @@ async function load() {
 }
 
 async function removeAgent(agent) {
+  if (removingId.value !== null) return
   const accepted = await confirm(
     `Soll der Agent „${agent.name}“ dauerhaft gelöscht werden? Verwendete Sessions wechseln zum aktuellen Standardprofil.`,
     'Agent löschen',
     { okLabel: 'Löschen', okColor: 'negative' }
   )
-  if (!accepted) return
+  if (!accepted || removingId.value !== null || !scopedAgents.value.some((item) => item.id === agent.id)) return
+  removingId.value = agent.id
   try {
     agents.selectScope(agent.scope)
-    await agents.deleteAgent(agent.id)
-    await load()
-    $q.notify({ type: 'positive', message: 'Agent gelöscht' })
+    await withRemovalNotice(() => agents.deleteAgent(agent.id), { success: 'Agent gelöscht' })
+    if (!showEditor.value && agent.scope === (admin ? 'instance' : 'personal')) void load()
   } catch {
     // The central Axios interceptor displays the error.
+  } finally {
+    removingId.value = null
   }
 }
 

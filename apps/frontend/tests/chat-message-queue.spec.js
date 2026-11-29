@@ -13,7 +13,7 @@ const { api } = vi.hoisted(() => ({
 }))
 
 vi.mock('src/boot/axios', () => ({ api }))
-vi.mock('src/utils/notifications', () => ({ notifyError: vi.fn() }))
+vi.mock('src/utils/notifications', async (importOriginal) => ({ ...await importOriginal(), notifyError: vi.fn() }))
 vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm: vi.fn().mockResolvedValue(true) }) }))
 
 import { useApprovalStore } from '../src/stores/approvals'

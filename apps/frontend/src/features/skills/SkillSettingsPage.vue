@@ -33,11 +33,11 @@
         <q-spinner color="primary" size="36px" />
         <div class="app-muted q-mt-sm">Skills werden geladen ...</div>
       </q-card-section>
-      <q-card-section v-else-if="loaded && !skills.scopedItems.length" class="q-pa-xl">
+      <q-card-section v-else-if="loaded && !visibleSkills.length" class="q-pa-xl">
         <AppStateMessage icon="school" title="Noch keine Skills" :description="admin ? 'Erstelle einen Skill für alle Benutzer.' : 'Erstelle einen persönlichen Skill.'" />
       </q-card-section>
       <q-list v-else separator>
-        <q-item v-for="skill in skills.scopedItems" :key="skill.id" class="settings-list-item q-py-md">
+        <q-item v-for="skill in visibleSkills" :key="skill.id" class="settings-list-item q-py-md">
           <q-item-section avatar top><q-avatar rounded color="primary" text-color="white" icon="school" /></q-item-section>
           <q-item-section>
             <q-item-label class="settings-list-name text-subtitle1 text-weight-medium">
@@ -96,6 +96,7 @@ import AppMenu from 'src/shared/ui/AppMenu.vue'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import PersonalSettingsGate from 'src/features/settings/PersonalSettingsGate.vue'
 import { useConfirm } from 'src/composables/confirm'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { skillDisplayDescription, skillDisplayName } from 'src/features/skills/skill-display'
 import { useSkillStore } from 'stores/skills'
 import { useAuthStore } from 'stores/auth'
@@ -115,6 +116,8 @@ const section = ref(showEditor.value ? 'management' : 'general')
 const showManagement = computed(() => !admin || section.value === 'management')
 const personalBlocked = computed(() => !admin && !auth.isAdmin && !skills.personalSkillsEnabled)
 const writeBlocked = computed(() => !loaded.value || loadFailed.value || !skills.settingsLoaded || personalBlocked.value || skills.saving)
+const removingId = ref(null)
+const visibleSkills = computed(() => skills.scopedItems.filter((item) => item.id !== removingId.value))
 const importOpen = ref(false)
 const importFile = ref(null)
 
@@ -142,13 +145,15 @@ async function importSkill() {
 }
 
 async function removeSkill(skill) {
+  if (writeBlocked.value) return
   if (!await confirm(`Soll der Skill „${skill.name}“ dauerhaft gelöscht werden?`, 'Skill löschen', { okLabel: 'Löschen', okColor: 'negative' })) return
+  if (writeBlocked.value || skill.scope !== scope.value || !visibleSkills.value.some((item) => item.id === skill.id)) return
+  removingId.value = skill.id
   try {
     skills.selectScope(skill.scope)
-    await skills.deleteSkill(skill.id)
-    await load()
-    $q.notify({ type: 'positive', message: 'Skill gelöscht' })
+    await withRemovalNotice(() => skills.deleteSkill(skill.id), { success: 'Skill gelöscht' })
   } catch { /* Central API toast. */ }
+  finally { removingId.value = null }
 }
 
 async function setEnabled(skill, enabled) {

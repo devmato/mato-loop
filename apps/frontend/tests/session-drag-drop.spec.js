@@ -37,7 +37,7 @@ const { chat, confirm, notifications, projects, pending, quasar, routeUpdate, te
     },
     routeUpdate: { callback: null },
     chat: {
-      cachedSessions: sessions, sessionLists,
+      cachedSessions: sessions, sessionLists, removingSessionIds: new Set(),
       pendingSendId: null,
       sessionHasPendingSend(id) { return this.pendingSendId === id },
       sessionList(id) { return this.sessionLists[id ?? 'standalone'] },
@@ -63,7 +63,7 @@ const { chat, confirm, notifications, projects, pending, quasar, routeUpdate, te
       markSessionRead: vi.fn().mockResolvedValue(),
       flushDraftWrite: vi.fn()
     },
-    projects: { loaded: true, items: [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }], iconOrder: new Map(), fetchAll: vi.fn().mockResolvedValue(), refreshSummaries: vi.fn().mockResolvedValue() },
+    projects: { loaded: true, items: [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }], get visibleItems() { return this.items }, removingIds: new Set(), iconOrder: new Map(), fetchAll: vi.fn().mockResolvedValue(), refreshSummaries: vi.fn().mockResolvedValue() },
     pending: { pending: [], forSession: () => [], fetchPending: vi.fn().mockResolvedValue(), fetchGrants: vi.fn().mockResolvedValue() },
     quasar: { dark: { isActive: false }, screen: { lt: { sm: false, md: false, lg: false } }, platform: { is: {} }, notify: vi.fn() }
   }
@@ -143,14 +143,14 @@ vi.mock('stores/integrations', async () => {
 vi.mock('stores/auth', () => ({ useAuthStore: () => ({ username: 'Tester' }) }))
 vi.mock('stores/automations', async () => {
   const { reactive } = await import('vue')
-  const store = reactive({ items: [], fetchAutomations: vi.fn().mockResolvedValue(), deleteAutomation: vi.fn().mockResolvedValue() })
+  const store = reactive({ items: [], get visibleItems() { return this.items }, pendingRemovals: new Set(), fetchAutomations: vi.fn().mockResolvedValue(), deleteAutomation: vi.fn().mockResolvedValue() })
   return { useAutomationStore: () => store }
 })
 vi.mock('stores/execution-agents', () => ({ useExecutionAgentStore: () => ({ byId: (id) => id === 'agent-1' ? { connected: true, operations: [] } : null }) }))
 vi.mock('stores/workspace', () => ({ useWorkspaceStore: () => workspace }))
 vi.mock('stores/search', () => ({ useSearchStore: () => ({ openDialog: vi.fn() }) }))
 vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm }) }))
-vi.mock('src/utils/notifications', () => ({ notifyError: vi.fn() }))
+vi.mock('src/utils/notifications', async (importOriginal) => ({ ...await importOriginal(), notifyError: vi.fn() }))
 vi.mock('src/features/auth/AccountDialog.vue', () => ({ default: { render: () => null } }))
 vi.mock('src/features/search/SearchDialog.vue', () => ({ default: { render: () => null } }))
 vi.mock('src/app/control-center/ControlCenterPanel.vue', () => ({ default: { render: () => null } }))
@@ -619,7 +619,7 @@ it('keeps project and session actions visible while their shared menu is open', 
   expect(root.querySelector('.session-actions-menu [aria-label="Project session anheften"]')).toBeNull()
 })
 
-it.each([false, true])('opens the automation and respects blocked navigation when deleting (blocked=%s)', async (blocked) => {
+it.each([false, true])('opens the automation and respects a declined editor discard when deleting (blocked=%s)', async (blocked) => {
   useChatStore().current = chat.cachedSessions[0]
   useRoute().query = { session: 'standalone' }
   useAutomationStore().items = [{ id: 'automation', executionSessionId: 'standalone', name: 'Bericht', revision: 4, enabled: true }]
@@ -634,11 +634,13 @@ it.each([false, true])('opens the automation and respects blocked navigation whe
   root.querySelector('[aria-label="Aktionen für Bericht"] .menu-stub__show').click()
   await nextTick()
   confirm.mockResolvedValueOnce(true)
-  if (blocked) routeUpdate.callback = vi.fn(() => false)
+  const removeSelected = vi.fn().mockResolvedValue(blocked)
+  useAutomationStore().removeSelectedFromMenu = removeSelected
   const remove = [...root.querySelectorAll('.session-actions-menu [clickable]')].find((item) => item.textContent === 'Automation löschen')
   remove.click()
+  await vi.waitFor(() => expect(removeSelected).toHaveBeenCalled())
+  useAutomationStore().removeSelectedFromMenu = null
   if (blocked) {
-    await vi.waitFor(() => expect(routeUpdate.callback).toHaveBeenCalled())
     expect(useAutomationStore().deleteAutomation).not.toHaveBeenCalled()
   } else {
     await vi.waitFor(() => expect(useAutomationStore().deleteAutomation).toHaveBeenCalledWith('automation', 4))

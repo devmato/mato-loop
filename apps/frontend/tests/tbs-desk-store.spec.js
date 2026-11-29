@@ -49,7 +49,7 @@ describe('tbs.Desk stores', () => {
     })
     expect(api.post).toHaveBeenCalledWith('/integrations/support/tbs-desk/tbs-1/test')
     expect(api.delete).toHaveBeenCalledWith('/integrations/support/tbs-desk/tbs-1')
-    expect(store.tbsDesk).toEqual(integrationsResponse)
+    expect(store.tbsDesk).toEqual({ configured: false, accounts: [] })
   })
 
   it('loads canonical session state, customer clearing and ticket details', async () => {

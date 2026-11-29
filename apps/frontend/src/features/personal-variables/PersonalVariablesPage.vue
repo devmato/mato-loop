@@ -15,14 +15,14 @@
 
     <q-card flat class="app-surface">
       <q-list separator>
-        <q-item v-if="variables.loaded && !variables.variables.length" class="q-py-lg">
+        <q-item v-if="variables.loaded && !visibleVariables.length" class="q-py-lg">
           <q-item-section avatar><q-avatar color="grey-7" text-color="white" icon="key" /></q-item-section>
           <q-item-section>
             <q-item-label>Noch keine Variablen oder Secrets</q-item-label>
             <q-item-label caption>Füge einen persönlichen Wert hinzu.</q-item-label>
           </q-item-section>
         </q-item>
-        <q-item v-for="variable in variables.variables" :key="variable.id" class="q-py-md">
+        <q-item v-for="variable in visibleVariables" :key="variable.id" class="q-py-md">
           <q-item-section avatar top>
             <q-avatar color="primary" text-color="white" :icon="variable.secret ? 'lock' : 'data_object'" />
           </q-item-section>
@@ -37,7 +37,7 @@
           <q-item-section side top>
             <div class="row items-center no-wrap q-gutter-xs">
               <q-btn flat round dense icon="edit" :aria-label="`${variable.name} bearbeiten`" @click="openEdit(variable)" />
-              <q-btn flat round dense color="negative" icon="delete" :aria-label="`${variable.name} löschen`" :loading="removingId === variable.id" :disable="removingId !== null" @click="remove(variable)" />
+              <q-btn flat round dense color="negative" icon="delete" :aria-label="`${variable.name} löschen`" :disable="removingId !== null" @click="remove(variable)" />
             </div>
           </q-item-section>
         </q-item>
@@ -92,10 +92,11 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import AppPage from 'src/shared/ui/AppPage.vue'
 import { useConfirm } from 'src/composables/confirm'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { usePersonalVariableStore } from 'stores/personal-variables'
 
 defineOptions({ name: 'PersonalVariablesPage' })
@@ -107,6 +108,7 @@ const dialogOpen = ref(false)
 const selected = ref(null)
 const saving = ref(false)
 const removingId = ref(null)
+const visibleVariables = computed(() => variables.variables.filter((variable) => variable.id !== removingId.value))
 const form = reactive({ name: '', description: '', value: '', secret: false })
 const requiredRule = (value) => String(value || '').length > 0 || 'Pflichtfeld'
 
@@ -148,11 +150,12 @@ async function save() {
 }
 
 async function remove(variable) {
+  if (removingId.value !== null) return
   if (!await confirm(`„${variable.name}“ dauerhaft löschen?`, 'Variable löschen?', { okLabel: 'Löschen', okColor: 'negative' })) return
+  if (removingId.value !== null || !variables.variables.some((item) => item.id === variable.id)) return
   removingId.value = variable.id
   try {
-    await variables.removeVariable(variable.id)
-    $q.notify({ type: 'positive', message: 'Variable gelöscht' })
+    await withRemovalNotice(() => variables.removeVariable(variable.id), { success: 'Variable gelöscht' })
   } catch {
     // The central Axios interceptor displays the error.
   } finally {

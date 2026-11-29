@@ -45,3 +45,19 @@ export function notifyError(error, fallback) {
     message: apiErrorMessage(error, fallback)
   })
 }
+
+export async function withRemovalNotice(operation, { pending = 'Wird entfernt …', success } = {}) {
+  let dismiss
+  const timer = setTimeout(() => {
+    dismiss = Notify.create({ message: pending, spinner: true, timeout: 0, group: false })
+  }, 400)
+  let result
+  try {
+    result = await operation()
+  } finally {
+    clearTimeout(timer)
+    dismiss?.()
+  }
+  if (result !== false && success) Notify.create({ type: 'positive', message: success })
+  return result
+}

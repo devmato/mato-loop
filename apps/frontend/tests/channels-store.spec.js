@@ -57,20 +57,22 @@ describe('channel store', () => {
   })
 
   it('updates global enablement separately from provider allowance', async () => {
-    mockChannelReads()
+    const blocked = { ...providers[0], allowed: false }
+    api.put.mockResolvedValueOnce({ data: blocked })
     api.put.mockResolvedValue({ data: { enabled: false } })
     const store = useChannelStore()
+    store.providers = providers
 
     await store.setProviderAllowed('telegram', false)
     await store.setEnabled(false)
 
     expect(api.put).toHaveBeenCalledWith('/channels/providers/telegram', { allowed: false })
-    expect(api.get).toHaveBeenCalledWith('/channels/providers')
     expect(api.put).toHaveBeenCalledWith('/channels/settings', { enabled: false })
+    expect(store.providers).toEqual([blocked])
     expect(store.enabled).toBe(false)
   })
 
-  it('dispatches Telegram mutations and refreshes personal endpoints', async () => {
+  it('refreshes Telegram changes and applies deletion directly', async () => {
     mockChannelReads()
     api.post.mockResolvedValue({ data: endpoint })
     api.put.mockResolvedValue({ data: endpoint })
@@ -91,7 +93,7 @@ describe('channel store', () => {
     expect(api.post).toHaveBeenCalledWith('/channels/telegram/endpoints/telegram-1/test')
     expect(api.post).toHaveBeenCalledWith('/channels/telegram/endpoints/telegram-1/pairing')
     expect(api.delete).toHaveBeenCalledWith('/channels/telegram/endpoints/telegram-1')
-    expect(api.get).toHaveBeenCalledTimes(5)
-    expect(store.endpoints).toEqual([endpoint])
+    expect(api.get).toHaveBeenCalledTimes(4)
+    expect(store.endpoints).toEqual([])
   })
 })

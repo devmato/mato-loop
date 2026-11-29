@@ -75,7 +75,7 @@ import { useQuasar } from 'quasar'
 import { useRoute, useRouter } from 'vue-router'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { useConfirm } from 'src/composables/confirm'
-import { notifyError } from 'src/utils/notifications'
+import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import { useAppearanceStore } from './appearance-store'
 
 defineOptions({ name: 'AppearanceSettingsPage' })
@@ -134,8 +134,9 @@ function rejectLogo(entries) {
 async function resetLogo() {
   if (!await confirm('Soll das eigene Logo durch das Standardlogo ersetzt werden?', 'Logo zurücksetzen?', { okLabel: 'Zurücksetzen' })) return
   try {
-    await appearance.resetLogo()
-    $q.notify({ type: 'positive', message: 'Standardlogo wiederhergestellt.' })
+    await withRemovalNotice(() => appearance.resetLogo(), {
+      pending: 'Logo wird zurückgesetzt …', success: 'Standardlogo wiederhergestellt.'
+    })
   } catch { /* Central API toast. */ }
 }
 onMounted(load)

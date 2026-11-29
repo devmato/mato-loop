@@ -26,6 +26,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     rootIdentity: null,
     projectFolders: null,
     entries: {},
+    pendingRemovals: new Map(),
     hasMore: {},
     loading: {},
     loadVersions: {},
@@ -58,11 +59,21 @@ export const useWorkspaceStore = defineStore('workspace', {
     contextVersion: 0
   }),
   getters: {
+    removalRoot: (state) => JSON.stringify([state.scope, state.scope === 'session'
+      ? state.rootIdentity || state.sessionId : state.workspaceContext?.executionAgentId]),
+    entryRemovalPending() {
+      return (path) => [...(this.pendingRemovals.get(this.removalRoot) || [])]
+        .some((pending) => path === pending || path.startsWith(`${pending}/`))
+    },
     hasDirtyEditors: (state) => state.editorDirty
       || Object.values(state.fileTabStates).some((value) => value.editorDirty),
     fileTabDirty: (state) => (tabId) => state.activeFileTabId === tabId
       ? state.editorDirty
       : state.fileTabStates[tabId]?.editorDirty === true,
+    fileRemovalDraft: (state) => (tabId) => {
+      const editor = tabId === state.activeFileTabId ? state : state.fileTabStates[tabId]
+      return editor?.editorDirty ? editor.editorDraft : undefined
+    },
     hasDirtyFiles() {
       return (agentId, directory) => {
         if (!agentId || !directory) return false
@@ -577,27 +588,47 @@ export const useWorkspaceStore = defineStore('workspace', {
       await this.load(parent)
       if (storageSessionId) void this.refreshStorageUsage(storageSessionId)
     },
-    async deleteEntry(path) {
+    async deleteEntry(path, { mayDiscardDraft = () => false, onRemoved } = {}) {
       requireWritableContext(this)
       if (!this.operationAvailable('filesystem.delete')) throw new Error('Filesystem operation is unavailable')
+      const root = this.removalRoot
+      const pending = this.pendingRemovals.get(root) || new Set()
+      if ([...pending].some((other) => other === path || other.startsWith(`${path}/`) || path.startsWith(`${other}/`))) return false
+      if (!this.pendingRemovals.has(root)) this.pendingRemovals.set(root, pending)
+      this.pendingRemovals.get(root).add(path)
       const storageSessionId = this.managedStorageSessionId()
-      const version = this.contextVersion
-      await api.delete('/workspace/entries', {
-        params: this.requestParams({ path })
-      })
-      if (version !== this.contextVersion) return
-      this.contextVersion += 1
-      this.loading = {}
-      clearCachedSubtree(this, path)
-      if (this.viewedEntry?.path === path || this.viewedEntry?.path.startsWith(`${path}/`)) {
-        this.discardEdit()
-        this.viewedEntry = null
+      try {
+        await api.delete('/workspace/entries', { params: this.requestParams({ path }) })
+        if (root !== this.removalRoot) {
+          await onRemoved?.()
+          return true
+        }
+        this.contextVersion += 1
+        this.loading = {}
+        const deleted = (candidate) => candidate === path || candidate?.startsWith(`${path}/`)
+        const parent = parentPath(path)
+        clearCachedSubtree(this, path)
+        if (this.entries[parent]) this.entries[parent] = this.entries[parent].filter((entry) => !deleted(entry.path))
+        const viewedPath = this.viewedEntry?.path
+        const preserveDraft = deleted(viewedPath) && this.editorDirty
+          && !mayDiscardDraft(this.activeFileTabId, viewedPath, this.editorDraft)
+        if (preserveDraft) this.noteFileMutation(viewedPath)
+        else if (deleted(viewedPath)) {
+          this.discardEdit()
+          this.viewedEntry = null
+        }
+        if (deleted(this.directoryPath)) this.directoryPath = parent
+        if (!preserveDraft && deleted(this.selectedPath)) this.selectPath(parent)
+        else this.persistView()
+        void this.load(parent)
+        if (storageSessionId) void this.refreshStorageUsage(storageSessionId)
+        await onRemoved?.()
+        return true
+      } finally {
+        const paths = this.pendingRemovals.get(root)
+        paths?.delete(path)
+        if (!paths?.size) this.pendingRemovals.delete(root)
       }
-      this.selectedPath = parentPath(path)
-      this.selectedKind = 'directory'
-      this.persistView()
-      await this.load(this.selectedPath)
-      if (storageSessionId) void this.refreshStorageUsage(storageSessionId)
     },
     async renameEntry(path, name) {
       requireWritableContext(this)

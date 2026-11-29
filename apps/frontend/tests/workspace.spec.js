@@ -694,25 +694,34 @@ describe('workspace store', () => {
     expect(workspace.entries['.']).toEqual([{ path: 'renamed.txt' }])
   })
 
-  it('ignores a stale directory response after deleting', async () => {
+  it('preserves a draft changed after delete confirmation and ignores a stale directory response', async () => {
     let resolveStale
+    let resolveDelete
     api.get
       .mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve }))
       .mockResolvedValueOnce({ data: { entries: [] } })
-    api.delete.mockResolvedValue({})
+    api.delete.mockImplementationOnce(() => new Promise((resolve) => { resolveDelete = resolve }))
     const workspace = useWorkspaceStore()
     workspace.configure({ workspaceContext: liveContext(['filesystem.delete', 'filesystem.list']) })
     workspace.entries.folder = [{ path: 'folder/file.txt' }]
     workspace.viewedEntry = { kind: 'file', path: 'folder/file.txt' }
+    workspace.startEdit('original')
+    workspace.updateEditorDraft('approved', 'original')
 
     const staleLoad = workspace.load('.')
-    await workspace.deleteEntry('folder')
+    const removing = workspace.deleteEntry('folder', { mayDiscardDraft: (_tabId, _path, draft) => draft === 'approved' })
+    expect(workspace.entryRemovalPending('folder')).toBe(true)
+    expect(workspace.viewedEntry.path).toBe('folder/file.txt')
+    workspace.updateEditorDraft('not approved', 'original')
+    resolveDelete({})
+    await removing
     resolveStale({ data: { entries: [{ path: 'folder' }] } })
     await staleLoad
 
     expect(workspace.entries['.']).toEqual([])
     expect(workspace.entries.folder).toBeUndefined()
-    expect(workspace.viewedEntry).toBeNull()
+    expect([workspace.viewedEntry.path, workspace.editorDraft, workspace.editorExternalChange])
+      .toEqual(['folder/file.txt', 'not approved', true])
   })
 
   it('ignores a stale directory error after the workspace context changes', async () => {

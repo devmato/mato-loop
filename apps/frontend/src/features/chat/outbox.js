@@ -6,7 +6,7 @@ import { buildAttachmentFormData, releaseAttachmentDrafts } from 'src/features/c
 import { newSessionQueueKey, queueKeyForEntry, sanitizedSessionOptions, sessionCreatePayload, sessionScopeKey, sortSessions } from 'src/features/chat/state'
 import { errorDescriptor } from 'src/utils/api-errors'
 import { compareChatOutboxEntries, deleteChatOutboxEntry, deleteChatOutboxEntries, pauseChatOutboxEntries, saveChatOutboxEntry } from 'src/features/chat/outbox-storage'
-import { notifyError } from 'src/utils/notifications'
+import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import { randomUuid } from 'src/utils/random-id'
 import { OUTBOX_RETRY_MS } from 'src/features/chat/model'
 import { equalJson, reuseList } from 'src/utils/api-snapshot'
@@ -269,7 +269,15 @@ export const outboxActions = {
             }))
           }
           if (!stillOwned()) return null
-          if (!await this.removeQueuedMessage(id, sessionId || key, { undoEntry: entry, stillOwned })) return null
+          this.removingQueuedId = id
+          try {
+            const removed = await withRemovalNotice(() => this.removeQueuedMessage(id, sessionId || key, { undoEntry: entry, stillOwned }), {
+              pending: 'Nachricht wird aus der Warteschlange entfernt …'
+            })
+            if (!removed) return null
+          } finally {
+            if (this.removingQueuedId === id) this.removingQueuedId = null
+          }
         } catch (error) {
           const descriptor = errorDescriptor(error)
           if (descriptor?.code !== 'session.runAlreadyActive' || !descriptor.params?.messageId) throw error

@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { api } from 'src/boot/axios'
 import { queueRefresh } from 'src/utils/queued-refresh'
-import { notifyError } from 'src/utils/notifications'
+import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import { randomUuid } from 'src/utils/random-id'
 import { applicationServerKey } from 'src/features/notifications/push'
 import {
@@ -90,6 +90,9 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
     pushLoading: false,
     revision: 0
   }),
+  getters: {
+    visibleItems: ({ items, deletingId }) => deletingId ? items.filter(({ id }) => id !== deletingId) : items
+  },
   actions: {
     setSoundEnabled(enabled) {
       this.soundEnabled = enabled
@@ -191,7 +194,9 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
       if (this.deletingId || this.markingId || this.markingAll) return
       this.deletingId = id
       try {
-        const { data } = await api.delete(`/notifications/${id}`)
+        const { data } = await withRemovalNotice(() => api.delete(`/notifications/${id}`), {
+          pending: 'Benachrichtigung wird entfernt …'
+        })
         this.revision += 1
         this.loading = false
         this.items = this.items.filter((item) => item.id !== id)

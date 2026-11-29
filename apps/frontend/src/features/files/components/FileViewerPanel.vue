@@ -133,7 +133,7 @@
       :show-toolbar="!$slots.toolbar"
       v-model:diff-active="diffActive"
       :comparison="comparison"
-      :readonly="comparison?.deleted || false"
+      :readonly="removalPending || comparison?.deleted || false"
       @retry-diff="loadDiff"
       @save="save"
       @cancel="cancel"
@@ -455,9 +455,10 @@ const directModel = computed(() => props.model?.url ? props.model : null)
 const directPdf = computed(() => props.pdf?.url ? props.pdf : null)
 const viewerName = computed(() => (props.entry?.name || directModel.value?.name || directPdf.value?.name || '')
   + (historical.value ? ` · Version ${props.entry.revision}` : ''))
+const removalPending = computed(() => workspace.entryRemovalPending(props.entry?.path))
 const draft = computed({
   get: () => workspace.editorDraft ?? '',
-  set: (value) => workspace.updateEditorDraft(value, preview.value.content)
+  set: (value) => { if (!removalPending.value) workspace.updateEditorDraft(value, preview.value.content) }
 })
 const contentUrl = computed(() => props.entry?.path
   ? historical.value
@@ -822,7 +823,7 @@ async function cancel() {
 }
 
 async function save() {
-  if (saving.value || !workspace.editorDirty) return
+  if (saving.value || removalPending.value || !workspace.editorDirty) return
   const version = previewVersion
   saveError.value = null
   conflictLoadError.value = null

@@ -3,7 +3,7 @@ import { createApp, h, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { Quasar } from 'quasar'
+import { Notify, Quasar } from 'quasar'
 import { quasarOptions } from './quasar-options'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
@@ -45,7 +45,7 @@ async function mount(component, server = null) {
   root = document.createElement('div')
   document.body.append(root)
   app = createApp({ render: () => h(component, { modelValue: true, server, ref: (value) => { page = value?.$?.setupState } }) })
-    .use(pinia).use(router).use(Quasar, quasarOptions)
+    .use(pinia).use(router).use(Quasar, { ...quasarOptions, plugins: { Notify } })
   app.config.globalProperties.$q.notify = vi.fn()
   app.mount(root)
   await vi.waitUntil(() => document.querySelector(component === Settings ? '.settings-list-item' : '.integration-dialog'))
@@ -143,7 +143,8 @@ it('allows only scoped deletion after a local server computer was removed', asyn
   api.get.mockImplementation(async (url) => ({ data: url === '/mcp/settings'
     ? { personalAllowed: true }
     : url === '/mcp/servers/visible' ? { servers: [revoked] } : { items: [] } }))
-  api.delete.mockResolvedValue({})
+  let rejectDeletion
+  api.delete.mockReturnValue(new Promise((_, reject) => { rejectDeletion = reject }))
   confirm.mockResolvedValue(true)
   await mount(Settings)
   document.querySelector('[aria-label="Aktionen für Lokale Tools"]').click()
@@ -166,4 +167,7 @@ it('allows only scoped deletion after a local server computer was removed', asyn
   }).toEqual({ hint: true, toggle: 'true', permissions: 'true', sessions: 'true', refresh: 'true', edit: 'true', remove: null })
   action('Löschen').click()
   await vi.waitFor(() => expect(api.delete).toHaveBeenCalledWith('/mcp/servers/local-1', { params: { scope: 'personal' } }))
+  expect(root.textContent).not.toContain('Lokale Tools')
+  rejectDeletion(new Error('Delete failed'))
+  await vi.waitFor(() => expect(root.textContent).toContain('Lokale Tools'))
 })

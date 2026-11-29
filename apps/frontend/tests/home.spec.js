@@ -24,22 +24,21 @@ import { useSessionTabsStore } from '../src/features/chat/session-tabs-store'
 let app, root
 afterEach(() => { app?.unmount(); root?.remove(); vi.resetAllMocks() })
 
-it('reloads after a change received during the initial Home request', async () => {
+it('reloads after a session is removed during the initial Home request', async () => {
   setActivePinia(createPinia())
   let finishLoad
   mocks.get.mockReturnValueOnce(new Promise((resolve) => { finishLoad = resolve }))
     .mockResolvedValue({ data: { items: [{ id: 'new' }] } })
   const home = useHomeStore()
-  home.sessions = [{ id: 'cached' }]
+  home.sessions = [{ id: 'removed' }, { id: 'cached' }]
   const displayed = []
   const stop = watch(() => home.sessions, items => displayed.push(items.map(item => item.id)), { flush: 'sync' })
-  const loading = home.load()
-  home.invalidate()
-  const refreshing = home.ensureLoaded()
-  finishLoad({ data: { items: [] } })
-  await Promise.all([loading, refreshing])
+  const loading = home.beginVisit()
+  home.removeSessions({ id: 'removed' })
+  finishLoad({ data: { items: [{ id: 'removed' }] } })
+  await loading
   stop()
-  expect(displayed).toEqual([['new']])
+  expect(displayed).toEqual([['cached'], ['new']])
 })
 
 it.each([false, true])('keeps positions after recovery=%s until the next Home visit', async (recover) => {

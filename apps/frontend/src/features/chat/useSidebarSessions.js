@@ -1,7 +1,9 @@
 import { computed, ref } from 'vue'
 import { isNavigationFailure, NavigationFailureType } from 'vue-router'
 import { sessionSidebarStatus } from 'src/features/chat/session-groups'
-import { notifyError } from 'src/utils/notifications'
+import { notifyError, withRemovalNotice } from 'src/utils/notifications'
+import { useHomeStore } from 'src/features/home/store'
+import { useArchiveStore } from 'src/features/archive/store'
 import { chooseDeletion } from 'src/features/archive/deletion-choice'
 import { useSessionTabsStore } from './session-tabs-store'
 
@@ -21,7 +23,7 @@ export function useSidebarSessions({
 }) {
   const projectOptions = computed(() => [
     { label: 'Ohne Projekt', value: null },
-    ...projects.items.map((project) => ({ label: project.name, value: project.id, project }))
+    ...projects.visibleItems.map((project) => ({ label: project.name, value: project.id, project }))
   ])
   const standaloneSessionList = computed(() => projectSessionList(null))
   const sidebarLists = new WeakMap()
@@ -65,8 +67,9 @@ export function useSidebarSessions({
     if (!sidebarLists.has(list)) {
       const items = computed(() => {
         const excluded = chat.personalChatSessionId
-        return excluded && list.items.some(session => session.id === excluded)
-          ? list.items.filter(session => session.id !== excluded) : list.items
+        return excluded || chat.removingSessionIds.size
+          ? list.items.filter(session => session.id !== excluded && !chat.removingSessionIds.has(session.id))
+          : list.items
       })
       sidebarLists.set(list, { get items() { return items.value },
         get loaded() { return list.loaded }, get loading() { return list.loading },
@@ -274,8 +277,9 @@ export function useSidebarSessions({
     await loadMoreSessions(projectId)
   }
 
-  async function removeSession(session, { permanent = false } = {}) {
+  async function removeSession(session, { permanent = false, source = null } = {}) {
     const id = typeof session === 'string' ? session : session.id
+    if (chat.removingSessionIds.has(id)) return false
     const sourceProjectId = typeof session === 'string'
       ? chat.findCachedSession(id)?.projectId || null
       : session.projectId || null
@@ -324,40 +328,57 @@ export function useSidebarSessions({
       affectedTabs.some((tab) => workspace.fileTabDirty(tab.tabId))
       && !await confirmDiscardedEdit({ discard: false })
     ) return false
+    if (chat.removingSessionIds.has(id)) return false
+    chat.removingSessionIds.add(id)
     try {
-      await chat.deleteSession(id, {
-        permanent, worktreeImpact, keepWorktree,
-        ...(deleteBrowserData ? { deleteBrowserData } : {}),
-        ...(permanent ? { automationMode,
-          automationImpact: automationMode ? impact.automationImpact : null } : {})
+      await withRemovalNotice(async () => {
+        await chat.deleteSession(id, {
+          permanent, worktreeImpact, keepWorktree,
+          ...(deleteBrowserData ? { deleteBrowserData } : {}),
+          ...(permanent ? { automationMode,
+            automationImpact: automationMode ? impact.automationImpact : null } : {})
+        })
+        useHomeStore().removeSessions({ id })
+        if (source) useArchiveStore().removeEntry(source, 'sessions', id)
+      }, {
+        pending: permanent ? 'Session wird endgültig gelöscht …' : 'Session wird in den Papierkorb verschoben …',
+        success: permanent ? 'Session endgültig gelöscht.' : 'Session in den Papierkorb verschoben.'
       })
-      if (sourceProjectId) void projects.fetchAll().catch(() => {})
     } catch {
       return false
+    } finally {
+      chat.removingSessionIds.delete(id)
     }
+    if (sourceProjectId) void projects.fetchAll({ suppressErrorToast: true }).catch(() => {})
     if (workspace.sessionId !== id && affectedTabs.length) {
       void controlCenter.removeFileTabs(affectedTabs.map((tab) => tab.tabId)).catch(() => {})
     }
     affectedTabs.forEach((tab) => workspace.discardFileTab(tab.tabId))
     if (removingWorktree && impact.worktree?.sessions?.some(item => item.id === chat.current?.id)) {
-      void chat.refreshSession(chat.current.id).catch(() => {})
+      void chat.refreshSession(chat.current.id, { suppressErrorToast: true }).catch(() => {})
     }
-    if (automationMode || !permanent) void automations.fetchAutomations().catch(() => {})
+    if (automationMode || !permanent) void automations.fetchAutomations({ suppressErrorToast: true }).catch(() => {})
     if (route.query.session === id) {
-      await router.push({ name: 'chat', query: chatQuery(null, sourceProjectId) })
+      void router.push({ name: 'chat', query: chatQuery(null, sourceProjectId) }).catch(() => {})
     }
-    $q.notify({ type: 'positive', message: permanent ? 'Session endgültig gelöscht.' : 'Session in den Papierkorb verschoben.' })
     return true
   }
 
   async function archiveSession(session) {
-    if (!await confirmDiscardedEdit()) return
+    if (chat.removingSessionIds.has(session.id)) return
+    if (!await confirm(`„${session.title || 'Ohne Titel'}“ ins Archiv verschieben?`, 'Session archivieren?', { okLabel: 'Archivieren', okColor: 'primary' })
+      || chat.removingSessionIds.has(session.id)) return
+    chat.removingSessionIds.add(session.id)
     try {
-      await chat.setArchived(session.id, true)
-      await automations.fetchAutomations()
-      $q.notify({ type: 'positive', message: 'Session archiviert' })
+      await withRemovalNotice(async () => {
+        await chat.setArchived(session.id, true)
+        useHomeStore().removeSessions({ id: session.id })
+      }, { pending: 'Session wird archiviert …', success: 'Session archiviert' })
+      void automations.fetchAutomations({ suppressErrorToast: true }).catch(() => {})
     } catch {
       // The Axios interceptor displays the error.
+    } finally {
+      chat.removingSessionIds.delete(session.id)
     }
   }
 

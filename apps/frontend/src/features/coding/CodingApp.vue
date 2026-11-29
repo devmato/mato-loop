@@ -320,6 +320,7 @@ import { useConfirm } from 'src/composables/confirm'
 import { parentPath } from 'src/features/files/state'
 import { apiErrorMessage } from 'src/utils/api-errors'
 import { formatAbsoluteDateTime } from 'src/utils/date-time'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
 import { useIntegrationStore } from 'stores/integrations'
@@ -522,15 +523,17 @@ async function saveBinding() {
 }
 
 async function clearBinding() {
-  if (!project.value || !await confirm(
+  const id = project.value?.id, key = bindingKey.value
+  if (!id || !key || bindingSaving.value || !await confirm(
     'OpenCode wird von diesem Projekt getrennt. Die gespeicherte Modellauswahl wird entfernt.',
     'OpenCode-Verbindung trennen?',
     { okLabel: 'Trennen', okColor: 'negative' }
-  )) return
+  ) || project.value?.id !== id || bindingKey.value !== key || bindingSaving.value) return
   bindingSaving.value = true
   try {
-    await projects.clearCodingBinding(project.value.id)
-    $q.notify({ type: 'positive', message: 'OpenCode-Verbindung getrennt.' })
+    await withRemovalNotice(() => projects.clearCodingBinding(id), {
+      pending: 'OpenCode-Verbindung wird getrennt …', success: 'OpenCode-Verbindung getrennt.'
+    })
   } catch {
     // The central API interceptor displays the error.
   } finally {

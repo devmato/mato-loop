@@ -81,15 +81,15 @@
           <template #action><q-btn flat no-caps color="white" label="Erneut laden" @click="refresh" /></template>
         </q-banner>
         <AppStateMessage
-          v-if="notifications.loaded && !notifications.loadFailed && !notifications.items.length"
+          v-if="notifications.loaded && !notifications.loadFailed && !notifications.visibleItems.length"
           class="q-pa-xl"
           icon="notifications_none"
           title="Keine Benachrichtigungen"
           description="Neue Antworten, Hinweise, Freigaben und Rückfragen erscheinen hier."
         />
-        <q-list v-if="notifications.items.length" bordered separator class="rounded-borders app-surface" aria-label="Benachrichtigungen">
+        <q-list v-if="notifications.visibleItems.length" bordered separator class="rounded-borders app-surface" aria-label="Benachrichtigungen">
             <q-item
-              v-for="notification in notifications.items"
+              v-for="notification in notifications.visibleItems"
               :key="notification.id"
               :clickable="!notification.readAt || Boolean(notificationTargetRoute(notification.target))"
               :disable="Boolean(notifications.markingId || notifications.markingAll || notifications.deletingId)"

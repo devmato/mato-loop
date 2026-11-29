@@ -1,6 +1,8 @@
 import { reactive, ref } from 'vue'
-import { notifyError } from 'src/utils/notifications'
+import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import { chooseDeletion } from 'src/features/archive/deletion-choice'
+import { useArchiveStore } from 'src/features/archive/store'
+import { useHomeStore } from 'src/features/home/store'
 
 export function useProjectNavigation({
   projects, chat, controlCenter, workspace, automations,
@@ -40,8 +42,8 @@ export function useProjectNavigation({
     else if (openProjectActionMenuId.value === id) openProjectActionMenuId.value = null
   }
 
-  async function deleteProject(project, { permanent = false } = {}) {
-    if (!project) return false
+  async function deleteProject(project, { permanent = false, source = null } = {}) {
+    if (!project || projects.removingIds.has(project.id)) return false
     try {
       permanent = await chooseDeletion($q, 'Projekt', project.name, { permanent })
     } catch { return false }
@@ -76,19 +78,26 @@ export function useProjectNavigation({
     ))
     const dirtyAffectedTabs = affectedTabs.filter((tab) => workspace.fileTabDirty(tab.tabId))
     if (dirtyAffectedTabs.length && !await confirmDiscardedEdit({ discard: false })) return false
+    if (projects.removingIds.has(project.id)) return false
+    projects.removingIds.add(project.id)
     let outboxDeletion
     try {
-      outboxDeletion = await chat.prepareProjectOutboxDeletion(project.id, impact.sessionIds)
-    } catch {
-      return false
-    }
-    try {
-      await projects.remove(project.id, permanent
-        ? { permanent, automationMode, automationImpact: impact.automationImpact } : { permanent })
+      await withRemovalNotice(async () => {
+        outboxDeletion = await chat.prepareProjectOutboxDeletion(project.id, impact.sessionIds)
+        await projects.remove(project.id, permanent
+          ? { permanent, automationMode, automationImpact: impact.automationImpact } : { permanent })
+        useHomeStore().removeSessions({ projectId: project.id })
+        if (source) useArchiveStore().removeEntry(source, 'projects', project.id)
+      }, {
+        pending: permanent ? 'Projekt wird endgültig gelöscht …' : 'Projekt wird in den Papierkorb verschoben …',
+        success: permanent ? 'Projekt endgültig gelöscht.' : 'Projekt in den Papierkorb verschoben.'
+      })
     } catch {
       // The central API interceptor displays the error.
-      await chat.restoreProjectOutboxDeletion(outboxDeletion)
+      if (outboxDeletion) await chat.restoreProjectOutboxDeletion(outboxDeletion)
       return false
+    } finally {
+      projects.removingIds.delete(project.id)
     }
     affectedTabs.forEach((tab) => workspace.discardFileTab(tab.tabId))
     delete expandedProjects[project.id]
@@ -99,14 +108,13 @@ export function useProjectNavigation({
         // Navigation still leaves the deleted scope; the standalone list keeps its retry state.
       }
     }
-    await chat.removeProjectScope(project.id, impact.sessionIds, outboxDeletion)
+    await chat.removeProjectScope(project.id, impact.sessionIds, outboxDeletion).catch(() => {})
     if (!permanent) void automations.fetchAutomations({ suppressErrorToast: true }).catch(() => {})
     if (automationMode) {
       void automations.fetchAutomations({ suppressErrorToast: true }).catch(() => {})
       void notifications.fetchLatest({ suppressErrorToast: true }).catch(() => {})
     }
-    $q.notify({ type: 'positive', message: permanent ? 'Projekt endgültig gelöscht.' : 'Projekt in den Papierkorb verschoben.' })
-    if (selectedProjectId.value === project.id) await router.push({ name: 'chat' })
+    if (selectedProjectId.value === project.id) void router.push({ name: 'chat' }).catch(() => {})
     return true
   }
 

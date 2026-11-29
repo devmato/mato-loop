@@ -5,11 +5,11 @@ import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Quasar, QBanner, QBtn, QExpansionItem, QIcon, QItem, QItemLabel, QItemSection, QLayout, QList, QMenu, QPage, QPageContainer, QSpinner, Ripple, ClosePopup } from 'quasar'
 
-vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
+vi.mock('quasar', async () => ({ ...await import('quasar/dist/quasar.client.js'), Notify: { create: vi.fn() } }))
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), restore: vi.fn(), refresh: vi.fn() }))
 vi.mock('src/boot/axios', () => ({ api: { get: mocks.get, post: mocks.post } }))
-vi.mock('src/features/chat/store', () => ({ useChatStore: () => ({ setArchived: mocks.restore, refreshSessions: mocks.refresh }) }))
-vi.mock('stores/projects', () => ({ useProjectStore: () => ({ fetchAll: mocks.refresh }) }))
+vi.mock('src/features/chat/store', () => ({ useChatStore: () => ({ removingSessionIds: new Set(), setArchived: mocks.restore, refreshSessions: mocks.refresh }) }))
+vi.mock('stores/projects', () => ({ useProjectStore: () => ({ removingIds: new Set(), fetchAll: mocks.refresh }) }))
 vi.mock('stores/automations', () => ({ useAutomationStore: () => ({ fetchAutomations: mocks.refresh }) }))
 import ArchivePage from '../src/features/archive/ArchivePage.vue'
 
@@ -37,7 +37,7 @@ it('opens archived conversations and restores a session using its archive action
   root.querySelector('[aria-label="Aktionen für Archiviertes Gespräch"]').click()
   await vi.waitFor(() => expect(document.querySelector('.q-menu')).not.toBeNull())
   Array.from(document.querySelectorAll('.q-menu .q-item')).find(item => item.textContent.endsWith('Löschen')).click()
-  await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(items[0], { permanent: false }))
+  await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(items[0], { permanent: false, source: 'archive' }))
   expect(router.currentRoute.value.name).toBe('archive')
   await vi.waitFor(() => expect(root.querySelector('[aria-label="Session wiederherstellen"]').disabled).toBe(false))
   root.querySelector('[aria-label="Session wiederherstellen"]').click()
@@ -74,7 +74,7 @@ it('keeps trash closed to previews, disables expired restore and reuses permanen
   await vi.waitFor(() => expect(document.querySelector('.q-menu')).not.toBeNull())
   Array.from(document.querySelectorAll('.q-menu .q-item')).find(item => item.textContent.includes('Sofort löschen')).click()
   await vi.waitFor(() => expect(root.textContent).toContain('Keine einzeln gelöschten Sessions.'))
-  expect(remove).toHaveBeenCalledWith(expired, { permanent: true })
+  expect(remove).toHaveBeenCalledWith(expired, { permanent: true, source: 'trash' })
 })
 
 it('only offers permanent deletion for independently trashed sessions inside a trashed project', async () => {
@@ -98,5 +98,5 @@ it('only offers permanent deletion for independently trashed sessions inside a t
   root.querySelector('[aria-label="Aktionen für Einzeln gelöscht"]').click()
   await vi.waitFor(() => expect(document.querySelector('.q-menu .q-item')?.textContent).toContain('Sofort löschen'))
   document.querySelector('.q-menu .q-item').click()
-  await vi.waitFor(() => expect(remove).toHaveBeenCalledWith({ ...independent, projectId: 'project' }, { permanent: true }))
+  await vi.waitFor(() => expect(remove).toHaveBeenCalledWith({ ...independent, projectId: 'project' }, { permanent: true, source: 'trash' }))
 })

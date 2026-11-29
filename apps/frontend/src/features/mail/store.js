@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { api } from 'src/boot/axios'
 
+const removalKey = (accountId, token) => JSON.stringify([accountId, token])
+
 function list(value, key) {
   return Array.isArray(value) ? value : value?.[key] || value?.items || []
 }
@@ -68,6 +70,8 @@ export const useMailStore = defineStore('mail', {
     mailboxesLoading: false,
     mailboxesLoadFailed: false,
     messages: [],
+    pendingRemovals: new Set(),
+    removedDuringLoad: new Set(),
     nextCursor: null,
     messagesLoading: false,
     messagesLoadFailed: false,
@@ -80,6 +84,10 @@ export const useMailStore = defineStore('mail', {
     messagesVersion: 0,
     detailVersion: 0
   }),
+  getters: {
+    removalPending: (state) => (accountId, token) => state.pendingRemovals.has(removalKey(accountId, token)),
+    visibleMessages: (state) => state.messages.filter((message) => !state.pendingRemovals.has(removalKey(state.accountId, message.token)))
+  },
   actions: {
     async fetchAccounts() {
       const version = ++this.accountsVersion
@@ -148,6 +156,7 @@ export const useMailStore = defineStore('mail', {
       this.accountId = accountId
       this.mailboxKey = mailboxKey
       this.query = query
+      this.removedDuringLoad.clear()
       this.messagesLoading = true
       this.messagesLoadFailed = false
       try {
@@ -160,7 +169,7 @@ export const useMailStore = defineStore('mail', {
           || this.mailboxKey !== mailboxKey
           || this.query !== query
         ) return
-        const items = list(data, 'messages').map(normalizeMessage)
+        const items = list(data, 'messages').map(normalizeMessage).filter((item) => !this.removedDuringLoad.has(item.token))
         this.messages = append ? [...this.messages, ...items] : items
         this.nextCursor = data?.nextCursor ?? null
         return items
@@ -168,7 +177,10 @@ export const useMailStore = defineStore('mail', {
         if (version === this.messagesVersion) this.messagesLoadFailed = true
         throw error
       } finally {
-        if (version === this.messagesVersion) this.messagesLoading = false
+        if (version === this.messagesVersion) {
+          this.messagesLoading = false
+          this.removedDuringLoad.clear()
+        }
       }
     },
     async fetchMessage(accountId, token) {
@@ -219,10 +231,7 @@ export const useMailStore = defineStore('mail', {
       return draft
     },
     async deleteDraft(accountId, token, version = null) {
-      const path = `/mail/accounts/${accountId}/drafts/${encodeURIComponent(token)}`
-      if (version) await api.delete(path, { params: { expectedVersion: version } })
-      else await api.delete(path)
-      this.removeConfirmed(token)
+      return this.deleteMailItem('drafts', accountId, token, version)
     },
     async sendDraft(accountId, token, payload, idempotencyKey) {
       const { data } = await api.post(
@@ -230,7 +239,7 @@ export const useMailStore = defineStore('mail', {
         multipart(payload),
         { headers: { 'Idempotency-Key': idempotencyKey } }
       )
-      this.removeConfirmed(token)
+      this.removeConfirmed(accountId, token)
       return data
     },
     async sendMessage(accountId, payload, idempotencyKey) {
@@ -241,14 +250,27 @@ export const useMailStore = defineStore('mail', {
       )).data
     },
     async deleteMessage(accountId, token, version = null) {
-      const path = `/mail/accounts/${accountId}/messages/${encodeURIComponent(token)}`
-      if (version) await api.delete(path, { params: { expectedVersion: version } })
-      else await api.delete(path)
-      this.removeConfirmed(token)
+      return this.deleteMailItem('messages', accountId, token, version)
     },
-    removeConfirmed(token) {
+    async deleteMailItem(kind, accountId, token, version) {
+      const key = removalKey(accountId, token)
+      if (this.pendingRemovals.has(key)) return false
+      this.pendingRemovals.add(key)
+      try {
+        const path = `/mail/accounts/${accountId}/${kind}/${encodeURIComponent(token)}`
+        if (version) await api.delete(path, { params: { expectedVersion: version } })
+        else await api.delete(path)
+        this.removeConfirmed(accountId, token)
+        return true
+      } finally {
+        this.pendingRemovals.delete(key)
+      }
+    },
+    removeConfirmed(accountId, token) {
+      if (this.accountId !== accountId) return
+      if (this.messagesLoading) this.removedDuringLoad.add(token)
       this.messages = this.messages.filter((message) => message.token !== token)
-      if (this.detail?.token === token) this.detail = null
+      if (this.detail?.token === token) this.clearDetail()
     }
   }
 })

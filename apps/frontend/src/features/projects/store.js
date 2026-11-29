@@ -9,6 +9,7 @@ const fullRefreshRequests = new WeakMap()
 export const useProjectStore = defineStore('projects', {
   state: () => ({
     items: [],
+    removingIds: new Set(),
     loading: false,
     loaded: false,
     loadFailed: false,
@@ -16,6 +17,7 @@ export const useProjectStore = defineStore('projects', {
     revision: 0
   }),
   getters: {
+    visibleItems: ({ items, removingIds }) => items.filter(({ id }) => !removingIds.has(id)),
     iconOrder: ({ items }) => new Map([...items]
       .sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0) || a.id.localeCompare(b.id))
       .map(({ id }, index) => [id, index]))
@@ -114,7 +116,11 @@ export const useProjectStore = defineStore('projects', {
     },
     async setArchived(id, archived) {
       const { data } = await api.post(`/projects/${id}/archive`, { archived })
-      await this.fetchAll()
+      if (archived) {
+        this.revision += 1
+        this.loading = false
+        this.items = this.items.filter((project) => project.id !== id)
+      }
       return data
     },
     async remove(id, { permanent = false, automationMode = null, automationImpact, suppressErrorToast = false } = {}) {

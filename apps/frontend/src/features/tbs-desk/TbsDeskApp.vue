@@ -43,7 +43,7 @@
             no-caps
             color="primary"
             label="Kunden übernehmen"
-            :disable="!selectedLabel"
+            :disable="!selectedLabel || clearingCustomer"
             :loading="questions.submittingId === desk.state.questionId"
             @click="submitCustomer"
           />
@@ -63,7 +63,8 @@
           color="primary"
           label="Ändern / aufheben"
           aria-label="Kundenauswahl ändern oder aufheben"
-          :loading="desk.loading"
+          :disable="desk.loading"
+          :loading="clearingCustomer"
           @click="clearCustomer"
         />
       </div>
@@ -132,6 +133,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import { formatAbsoluteDateTime } from 'src/utils/date-time'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
 import { useIntegrationStore } from 'stores/integrations'
@@ -148,6 +150,7 @@ const questions = useQuestionStore()
 const desk = useTbsDeskStore()
 const selectedLabel = ref(null)
 const selectedTicketId = ref(null)
+const clearingCustomer = ref(false)
 const sessionId = computed(() => chat.current?.id || null)
 const active = computed(() => controlCenter.activeContentId === 'tbs-desk')
 const available = computed(() => Boolean(sessionId.value && integrations.tbsDesk.accounts.some((account) => account.enabled)))
@@ -165,7 +168,7 @@ async function load() {
 }
 
 async function submitCustomer() {
-  if (!desk.state?.questionId || !selectedLabel.value) return
+  if (!desk.state?.questionId || !selectedLabel.value || clearingCustomer.value) return
   try {
     await questions.answer(desk.state.questionId, { tbs_customer: [selectedLabel.value] })
     selectedLabel.value = null
@@ -176,13 +179,21 @@ async function submitCustomer() {
 }
 
 async function clearCustomer() {
-  if (!sessionId.value) return
+  const id = sessionId.value
+  if (!id || desk.sessionId !== id || !desk.state?.selectedCustomer || desk.loading || clearingCustomer.value) return
+  clearingCustomer.value = true
   try {
-    await desk.clearCustomer(sessionId.value)
-    selectedLabel.value = null
-    selectedTicketId.value = null
+    await withRemovalNotice(async () => {
+      const state = await desk.clearCustomer(id)
+      if (!state || sessionId.value !== id) return false
+      selectedLabel.value = null
+      selectedTicketId.value = null
+    }, { pending: 'Kundenzuordnung wird aufgehoben …', success: 'Kundenzuordnung aufgehoben' })
   } catch {
     // Confirmed state remains visible after a failed request.
+  } finally {
+    clearingCustomer.value = false
+    if (sessionId.value !== id) void load()
   }
 }
 

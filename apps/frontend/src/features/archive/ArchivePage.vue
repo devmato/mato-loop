@@ -1,10 +1,10 @@
 <template>
   <AppPage :title="isTrash ? 'Papierkorb' : 'Archiv'" :subtitle="isTrash ? 'Gelöschte Projekte und Sessions bis zur angezeigten Frist wiederherstellen oder endgültig löschen.' : 'Archivierte Gespräche bleiben erhalten. Zum Weiterarbeiten wiederherstellen.'">
-    <q-banner v-if="archive.failed" rounded class="app-surface-tonal q-mb-md">
-      {{ isTrash ? 'Der Papierkorb' : 'Das Archiv' }} konnte nicht geladen werden.
-      <template #action><q-btn flat no-caps label="Erneut laden" @click="load" /></template>
+    <q-banner v-if="loadState.failed" rounded class="app-surface-tonal q-mb-md">
+      {{ isTrash ? 'Der Papierkorb' : 'Das Archiv' }} konnte nicht {{ loadState.loaded ? 'aktualisiert' : 'geladen' }} werden.
+      <template #action><q-btn flat no-caps label="Erneut laden" @click="reload" /></template>
     </q-banner>
-    <q-spinner v-if="archive.loading" color="primary" size="24px" :aria-label="isTrash ? 'Papierkorb wird geladen' : 'Archiv wird geladen'" />
+    <q-spinner v-if="loadState.loading && !loadState.loaded" color="primary" size="24px" :aria-label="isTrash ? 'Papierkorb wird geladen' : 'Archiv wird geladen'" />
     <template v-else>
       <h2 class="text-subtitle2 app-muted q-mb-sm">Projekte</h2>
       <q-list v-if="projectItems.length" class="archive-list app-surface q-pa-xs q-mb-lg">
@@ -32,7 +32,7 @@
                 </q-item-section>
               </q-item>
               <q-item v-if="!projectSessions(project.id).length"><q-item-section class="text-caption app-muted">Keine Sessions.</q-item-section></q-item>
-              <q-btn v-if="projectNextCursor(project.id)" flat no-caps label="Weitere Sessions" @click="loadSessions(project.id, true)" />
+              <q-btn v-if="projectNextCursor(project.id)" flat no-caps label="Weitere Sessions" :disable="loadState.loading" @click="loadSessions(project.id, true)" />
             </q-list>
           </div>
         </q-expansion-item>
@@ -53,7 +53,7 @@
         </q-item>
       </q-list>
       <p v-else class="app-muted">{{ isTrash ? 'Keine einzeln gelöschten Sessions.' : 'Keine einzeln archivierten Sessions.' }}</p>
-      <q-btn v-if="!isTrash && archive.sessionLists.sessions?.nextCursor" flat no-caps label="Weitere Sessions" @click="loadSessions(null, true)" />
+      <q-btn v-if="!isTrash && archive.sessionLists.sessions?.nextCursor" flat no-caps label="Weitere Sessions" :disable="loadState.loading" @click="loadSessions(null, true)" />
     </template>
   </AppPage>
 </template>
@@ -68,6 +68,7 @@ import { useArchiveStore } from './store'
 import { useChatStore } from 'src/features/chat/store'
 import { useProjectStore } from 'stores/projects'
 import { useAutomationStore } from 'stores/automations'
+import { withRemovalNotice } from 'src/utils/notifications'
 
 const props = defineProps({ mode: { type: String, default: 'archive' } })
 const isTrash = computed(() => props.mode === 'trash')
@@ -78,14 +79,16 @@ const projects = useProjectStore()
 const automations = useAutomationStore()
 const $q = useQuasar()
 const router = useRouter()
+const loadState = computed(() => archive.loads[props.mode])
 const restoring = ref(null)
 const deleting = ref(null)
 const loadingProject = ref(null)
 const busy = computed(() => restoring.value || deleting.value)
-const projectItems = computed(() => isTrash.value ? archive.trash.projects : archive.projects)
-const sessionItems = computed(() => isTrash.value ? archive.trash.sessions : archive.sessionLists.sessions?.items || [])
+const visible = (items, removing) => items.filter(({ id }) => id !== restoring.value && !removing.has(id))
+const projectItems = computed(() => visible(isTrash.value ? archive.trash.projects : archive.projects, projects.removingIds))
+const sessionItems = computed(() => visible(isTrash.value ? archive.trash.sessions : archive.sessionLists.sessions?.items || [], chat.removingSessionIds))
 const projectList = (id) => isTrash.value ? archive.trashSessionLists[id] : archive.sessionLists[id]
-const projectSessions = (id) => projectList(id)?.items || []
+const projectSessions = (id) => visible(projectList(id)?.items || [], chat.removingSessionIds)
 const projectNextCursor = (id) => projectList(id)?.nextCursor
 const now = ref(Date.now())
 const clock = window.setInterval(() => { now.value = Date.now() }, 1000)
@@ -94,19 +97,21 @@ const expired = (item) => Date.parse(item.deleteAt) <= now.value
 const expiryLabel = (item) => `${expired(item) ? 'Frist abgelaufen' : 'Wiederherstellbar bis'}: ${new Date(item.deleteAt).toLocaleString('de-DE')}`
 const sessionRoute = (session) => ({ name: 'chat', query: { session: session.id, ...(session.projectId ? { project: session.projectId } : {}) } })
 const openSession = (session) => router.push(sessionRoute(session))
-const load = () => archive.load(props.mode)
+const quiet = { suppressErrorToast: true }
+const reload = () => archive.load(props.mode, { ...quiet, refreshProjects: true })
 
 async function restoreTrash(kind, item) {
   if (busy.value || expired(item)) return
   restoring.value = item.id
   try {
-    const result = await archive.restoreTrash(kind, item.id)
-    await Promise.all([load(), projects.fetchAll(), chat.refreshSessions(null, kind === 'sessions' ? item.projectId || null : item.id), automations.fetchAutomations()])
+    const result = await withRemovalNotice(() => archive.restoreTrash(kind, item.id), { pending: 'Wird wiederhergestellt …' })
+    archive.removeEntry('trash', kind, item.id)
     if (result?.worktreeRestored === false) {
       $q.notify({ type: 'warning', message: 'Session wiederhergestellt. Der Worktree konnte nicht neu angelegt werden. Öffne die Git-App, um es erneut zu versuchen.' })
     } else {
       $q.notify({ type: 'positive', message: kind === 'projects' ? 'Projekt wiederhergestellt.' : 'Session wiederhergestellt.' })
     }
+    refreshAfterRestore(kind === 'sessions' ? item.projectId || null : item.id)
   } catch { /* Axios displays errors. */ } finally { restoring.value = null }
 }
 
@@ -114,11 +119,7 @@ async function deleteEntry(kind, item) {
   if (busy.value) return
   deleting.value = item.id
   try {
-    if (await deleteActions[kind](item, { permanent: isTrash.value })) {
-      const expanded = Object.keys(archive.sessionLists).filter(id => id !== 'sessions' && id !== item.id)
-      await load()
-      if (!isTrash.value) await Promise.all(expanded.map(id => archive.loadSessions(id)))
-    }
+    if (await deleteActions[kind](item, { permanent: isTrash.value, source: props.mode })) void reload()
   } catch { /* Axios displays errors. */ } finally { deleting.value = null }
 }
 
@@ -134,10 +135,11 @@ async function restoreSession(session) {
   if (busy.value) return
   restoring.value = session.id
   try {
-    await chat.setArchived(session.id, false)
-    const expanded = Object.keys(archive.sessionLists).filter(id => id !== 'sessions')
-    await Promise.all([load(), automations.fetchAutomations(), ...expanded.map(id => archive.loadSessions(id))])
-    $q.notify({ type: 'positive', message: 'Session wiederhergestellt' })
+    await withRemovalNotice(() => chat.setArchived(session.id, false), {
+      pending: 'Session wird wiederhergestellt …', success: 'Session wiederhergestellt'
+    })
+    archive.removeEntry('archive', 'sessions', session.id)
+    refreshAfterRestore(session.projectId || null)
   } catch { /* Axios displays errors. */ } finally { restoring.value = null }
 }
 
@@ -145,13 +147,22 @@ async function restoreProject(project) {
   if (busy.value) return
   restoring.value = project.id
   try {
-    await projects.setArchived(project.id, false)
-    await Promise.all([load(), automations.fetchAutomations(), chat.refreshSessions(null, project.id)])
-    if (chat.current?.projectId === project.id) await chat.refreshSession(chat.current.id)
-    $q.notify({ type: 'positive', message: 'Projekt wiederhergestellt' })
+    await withRemovalNotice(() => projects.setArchived(project.id, false), {
+      pending: 'Projekt wird wiederhergestellt …', success: 'Projekt wiederhergestellt'
+    })
+    archive.removeEntry('archive', 'projects', project.id)
+    refreshAfterRestore(project.id)
+    if (chat.current?.projectId === project.id) {
+      void chat.refreshSession(chat.current.id, { suppressErrorToast: true }).catch(() => {})
+    }
   } catch { /* Axios displays errors. */ } finally { restoring.value = null }
 }
-watch(() => props.mode, load, { immediate: true })
+function refreshAfterRestore(projectId) {
+  void Promise.allSettled([
+    reload(), projects.fetchAll(quiet), chat.refreshSessions(quiet, projectId), automations.fetchAutomations(quiet)
+  ])
+}
+watch(() => props.mode, mode => archive.load(mode), { immediate: true })
 </script>
 
 <style scoped>

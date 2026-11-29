@@ -5,6 +5,8 @@ export const useAutomationStore = defineStore('automations', {
   state: () => ({
     items: [],
     sessionItems: [],
+    pendingRemovals: new Set(),
+    removeSelectedFromMenu: null,
     sessionItemsRevision: 0,
     loading: false,
     loaded: false,
@@ -12,6 +14,10 @@ export const useAutomationStore = defineStore('automations', {
     dirty: false,
     listRevision: 0
   }),
+  getters: {
+    visibleItems: (state) => state.items.filter((item) => !state.pendingRemovals.has(item.id)),
+    visibleSessionItems: (state) => state.sessionItems.filter((item) => !state.pendingRemovals.has(item.id))
+  },
   actions: {
     async fetchForSession(sessionId) {
       const revision = ++this.sessionItemsRevision
@@ -67,12 +73,19 @@ export const useAutomationStore = defineStore('automations', {
       return data
     },
     async deleteAutomation(id, expectedRevision) {
-      await api.delete(`/automations/${id}`, { params: { expectedRevision } })
-      this.listRevision += 1
-      this.loading = false
-      this.items = this.items.filter((item) => item.id !== id)
-      this.sessionItemsRevision += 1
-      this.sessionItems = this.sessionItems.filter((item) => item.id !== id)
+      if (this.pendingRemovals.has(id)) return false
+      this.pendingRemovals.add(id)
+      try {
+        await api.delete(`/automations/${id}`, { params: { expectedRevision } })
+        this.listRevision += 1
+        this.loading = false
+        this.items = this.items.filter((item) => item.id !== id)
+        this.sessionItemsRevision += 1
+        this.sessionItems = this.sessionItems.filter((item) => item.id !== id)
+        return true
+      } finally {
+        this.pendingRemovals.delete(id)
+      }
     },
     async fetchRun(automationId, runId, { suppressErrorToast = false } = {}) {
       const url = `/automations/${automationId}/runs/${runId}`

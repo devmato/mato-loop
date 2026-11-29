@@ -288,11 +288,12 @@ const permanentCheckbox = () => deletionDialog().querySelector('[aria-label="Sof
 
 it.each([
   { name: 'keep by default' }, { name: 'remove', select: true }, { name: 'blocked', blocked: true },
+  { name: 'restore visibility after a rejection', reject: true },
   { name: 'cancel from trash', trash: true, fromTrash: true, cancel: true },
   { name: 'keep despite scheduling', trash: true, fromTrash: true, scheduled: true },
   { name: 'move and keep worktree', trash: true }, { name: 'move and remove worktree', trash: true, select: true },
   { name: 'cancel move', trash: true, cancel: true }, { name: 'delete immediately', trash: true, select: true, toggle: true }
-])('confirms deletion of an unopened session: $name', async ({ trash = false, fromTrash = false, select, blocked, scheduled, cancel, toggle }) => {
+])('confirms deletion of an unopened session: $name', async ({ trash = false, fromTrash = false, select, blocked, scheduled, cancel, toggle, reject }) => {
   setActivePinia(createPinia())
   const chat = useChatStore()
   const impact = 'a'.repeat(64)
@@ -303,10 +304,19 @@ it.each([
       removalError: blocked ? { code: 'git.worktreePermissionDenied', params: { path: '/worktree/cache' } } : null }
   })
   const deleted = vi.spyOn(chat, 'deleteSession').mockResolvedValue()
-  const removal = openDeletionDialog($q => useSidebarSessions({ chat, projects: useProjectStore(),
-    controlCenter: useControlCenterStore(), workspace: {}, automations: { fetchAutomations: vi.fn().mockResolvedValue() },
-    route: { query: {} }, $q: { dialog: $q.dialog, notify: vi.fn() }
-  }).removeSession({ id: 'other', title: 'Auftrag' }, { permanent: fromTrash }), trash)
+  const session = { id: 'other', title: 'Auftrag' }
+  let rejectDelete, sidebar
+  if (reject) {
+    chat.ensureSessionList().items = [session]
+    deleted.mockReturnValueOnce(new Promise((resolve, reject) => { rejectDelete = reject }))
+  }
+  const removal = openDeletionDialog($q => {
+    sidebar = useSidebarSessions({ chat, projects: useProjectStore(),
+      controlCenter: useControlCenterStore(), workspace: {}, automations: { fetchAutomations: vi.fn().mockResolvedValue() },
+      route: { query: {} }, $q: { dialog: $q.dialog, notify: vi.fn() }
+    })
+    return sidebar.removeSession(session, { permanent: fromTrash })
+  }, trash)
   await vi.waitFor(() => expect(deletionHeading()).toBe('Session löschen?'))
   expect(deletionAction()).toBe(startsInTrashMode ? 'In den Papierkorb' : 'Sofort löschen')
   expect(Boolean(permanentCheckbox())).toBe(startsInTrashMode)
@@ -329,6 +339,13 @@ it.each([
   expect(deletionHeading()).toBe('Session löschen?')
   expect(deletionAction()).toBe(startsInTrashMode && !toggle ? 'In den Papierkorb' : 'Sofort löschen')
   deletionButtons()[cancel ? 0 : 1].click()
+  if (reject) {
+    await vi.waitFor(() => expect(deleted).toHaveBeenCalledOnce())
+    const pendingItems = sidebar.standaloneSessionList.value.items
+    rejectDelete(new Error('deletion failed'))
+    await removal
+    expect([pendingItems, sidebar.standaloneSessionList.value.items]).toEqual([[], [session]])
+  }
   await removal
   const permanent = !startsInTrashMode || Boolean(toggle)
   expect(deleted.mock.calls).toEqual(cancel ? [] : [['other', {
@@ -663,13 +680,14 @@ it('edits the target separately from branch switching', async () => {
   ]))
 })
 
-it('removes an inactive worktree from the workspace dialog without selecting it', async () => {
+it('hides a pending inactive worktree and restores it if removal fails', async () => {
   const chat = mountPanel({ project: { defaultExecutionAgentId: 'other-agent', defaultCurrentDirectory: '/other' },
     repository: { repository: '/repo', branch: 'main', localBranches: ['main'],
     worktrees: [{ path: '/repo', branch: 'main', main: true, locked: false },
       { path: '/worktrees/task', branch: null, main: false, locked: false }] } })
   vi.spyOn(chat, 'refreshSession').mockResolvedValue()
-  api.post.mockResolvedValue({ data: { ok: true } })
+  let rejectDelete
+  api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectDelete = reject }))
   root.querySelector('[aria-label="Arbeitsbereich bearbeiten"]').click()
   await vi.waitFor(() => expect(document.querySelector('[aria-label="Aktionen für Worktree task"]')).not.toBeNull())
   document.querySelector('[aria-label="Aktionen für Worktree task"]').click()
@@ -678,7 +696,24 @@ it('removes an inactive worktree from the workspace dialog without selecting it'
   await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/coding/sessions/session/git', {
     action: 'remove', directory: '/worktrees/task', force: true
   }))
+  expect(document.querySelector('[aria-label="Arbeitsbereich /worktrees/task markieren"]')).toBeNull()
+  rejectDelete(new Error('failed'))
+  await vi.waitFor(() => expect(document.querySelector('[aria-label="Arbeitsbereich /worktrees/task markieren"]')).not.toBeNull())
   expect(chat.current.currentDirectory).toBe('/repo')
+})
+
+it('keeps the workspace unavailable after confirmed active removal until a quiet refresh succeeds', async () => {
+  const chat = mountPanel({}, { currentDirectory: '/worktrees/task/subdir' })
+  const actions = useGitActionStore()
+  const refresh = vi.spyOn(chat, 'refreshSession').mockRejectedValueOnce(new Error('refresh failed'))
+    .mockImplementationOnce(async () => { chat.current.currentDirectory = '/repo' })
+  api.post.mockResolvedValue({ data: { ok: true } })
+
+  await expect(actions.workspaceAction('remove', { directory: '/worktrees/task', force: true }, '/worktrees/task')).resolves.toBe(true)
+  expect(refresh).toHaveBeenCalledWith('session', { suppressErrorToast: true })
+  expect([actions.workspaceUnavailable, actions.messageDisabled, chat.current.currentDirectory]).toEqual([true, true, '/worktrees/task/subdir'])
+  await actions.refreshWorkspace()
+  expect([actions.workspaceUnavailable, actions.messageDisabled]).toEqual([false, false])
 })
 
 it('opens a worktree session chip without changing the selected directory', async () => {

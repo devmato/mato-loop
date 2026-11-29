@@ -66,7 +66,7 @@
       <template #body-cell-actions="props">
         <q-td :props="props">
           <q-btn flat round icon="settings" color="primary" :aria-label="`${agentDisplayName(props.row)} verwalten`" @click="openManage(props.row)" />
-          <q-btn flat round icon="delete_outline" color="negative" :aria-label="`${agentDisplayName(props.row)} entfernen`" :disable="actionBusy.has(props.row.id)" @click="revoke(props.row)" />
+          <q-btn flat round icon="delete_outline" color="negative" :aria-label="`${agentDisplayName(props.row)} entfernen`" :loading="revoking.has(props.row.id)" :disable="actionBusy.has(props.row.id)" @click="revoke(props.row)" />
         </q-td>
       </template>
     </q-table>
@@ -118,16 +118,16 @@
             <q-item-section>Neuen Kopplungstoken erstellen</q-item-section>
           </q-item>
           <q-item v-else clickable :disable="actionBusy.has(managedAgentId)" @click="unpair(managedAgent)">
-            <q-item-section avatar><q-icon name="link_off" color="negative" /></q-item-section>
-            <q-item-section>Computer entkoppeln</q-item-section>
+            <q-item-section avatar><q-spinner v-if="unpairing.has(managedAgentId)" color="negative" /><q-icon v-else name="link_off" color="negative" /></q-item-section>
+            <q-item-section>{{ unpairing.has(managedAgentId) ? 'Computer wird entkoppelt …' : 'Computer entkoppeln' }}</q-item-section>
           </q-item>
           <q-item v-if="managedAgent.operations?.includes('maintenance.start')" clickable :disable="maintenanceDisabled" @click="maintain(managedAgent, 'uninstall')">
             <q-item-section avatar><q-icon name="delete_sweep" color="negative" /></q-item-section>
             <q-item-section>Agent deinstallieren</q-item-section>
           </q-item>
           <q-item clickable :disable="actionBusy.has(managedAgentId)" @click="revoke(managedAgent)">
-            <q-item-section avatar><q-icon name="delete_outline" color="negative" /></q-item-section>
-            <q-item-section>Computer entfernen</q-item-section>
+            <q-item-section avatar><q-spinner v-if="revoking.has(managedAgentId)" color="negative" /><q-icon v-else name="delete_outline" color="negative" /></q-item-section>
+            <q-item-section>{{ revoking.has(managedAgentId) ? 'Computer wird entfernt …' : 'Computer entfernen' }}</q-item-section>
           </q-item>
         </q-list>
       </template>
@@ -204,7 +204,7 @@ import { agentVersionLabel } from 'src/features/computers/version'
 import { useConfirm } from 'src/composables/confirm'
 import { formatAbsoluteDateTime } from 'src/utils/date-time'
 import { apiErrorMessage, errorDescriptor } from 'src/utils/api-errors'
-import { notifyError } from 'src/utils/notifications'
+import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 
 defineOptions({ name: 'ExecutionAgentSettingsPage' })
@@ -230,7 +230,9 @@ const pairingResult = ref(null)
 const pairingDurationSeconds = ref(null)
 const saving = ref(false)
 const maintenanceBusy = ref(false)
-const actionBusy = ref(new Set())
+const revoking = ref(new Set())
+const unpairing = ref(new Set())
+const actionBusy = computed(() => new Set([...revoking.value, ...unpairing.value]))
 const managedAgentId = ref(null)
 const managedAgent = computed(() => agents.byId(managedAgentId.value))
 const maintenanceDisabled = computed(() => (
@@ -310,38 +312,46 @@ async function createPairingToken() {
 }
 
 async function unpair(agent) {
+  if (actionBusy.value.has(agent.id)) return
   const accepted = await confirm(
     `„${agentDisplayName(agent)}“ entkoppeln? Der Computer wird sofort getrennt und muss für eine neue Verbindung erneut gekoppelt werden.`,
     'Computer entkoppeln',
     { okLabel: 'Entkoppeln', okColor: 'negative' }
   )
-  if (!accepted) return
-  actionBusy.value.add(agent.id)
+  if (!accepted || actionBusy.value.has(agent.id)) return
+  unpairing.value.add(agent.id)
   try {
-    await agents.unpair(agent.id)
-    $q.notify({ type: 'positive', message: 'Computer entkoppelt' })
+    await withRemovalNotice(() => agents.unpair(agent.id), {
+      pending: 'Computer wird entkoppelt …', success: 'Computer entkoppelt'
+    })
+  } catch {
+    // The central API interceptor displays the error.
   } finally {
-    actionBusy.value.delete(agent.id)
+    unpairing.value.delete(agent.id)
   }
 }
 
 async function revoke(agent) {
+  if (actionBusy.value.has(agent.id)) return
   const accepted = await confirm(
     `„${agentDisplayName(agent)}“ entfernen? Der Zugriff wird sofort widerrufen und der Computer aus der Liste entfernt.`,
     'Computer entfernen',
     { okLabel: 'Entfernen', okColor: 'negative' }
   )
-  if (!accepted) return
-  actionBusy.value.add(agent.id)
+  if (!accepted || actionBusy.value.has(agent.id)) return
+  revoking.value.add(agent.id)
   try {
-    await agents.revoke(agent.id)
-    if (managedAgentId.value === agent.id) {
-      configDialogOpen.value = false
-      managedAgentId.value = null
-    }
-    $q.notify({ type: 'positive', message: 'Computer entfernt' })
+    await withRemovalNotice(async () => {
+      await agents.revoke(agent.id)
+      if (managedAgentId.value === agent.id) {
+        configDialogOpen.value = false
+        managedAgentId.value = null
+      }
+    }, { pending: 'Computer wird entfernt …', success: 'Computer entfernt' })
+  } catch {
+    // The central API interceptor displays the error.
   } finally {
-    actionBusy.value.delete(agent.id)
+    revoking.value.delete(agent.id)
   }
 }
 

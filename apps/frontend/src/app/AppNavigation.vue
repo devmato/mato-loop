@@ -43,9 +43,9 @@
               @click="automationsSectionOpen = !automationsSectionOpen"
             >
               <template #label-suffix>
-                <span class="q-ml-sm" :aria-label="automations.loadFailed ? 'Automationen konnten nicht geladen werden' : `${automations.items.length} Automationen`">
+                <span class="q-ml-sm" :aria-label="automations.loadFailed ? 'Automationen konnten nicht geladen werden' : `${automations.visibleItems.length} Automationen`">
                   <q-icon v-if="automations.loadFailed" name="error_outline" color="warning" size="16px" />
-                  <q-badge v-else-if="automations.loaded" :color="$q.dark.isActive ? 'grey-9' : 'grey-3'" :text-color="$q.dark.isActive ? 'grey-4' : 'grey-8'" :label="automations.items.length" />
+                  <q-badge v-else-if="automations.loaded" :color="$q.dark.isActive ? 'grey-9' : 'grey-3'" :text-color="$q.dark.isActive ? 'grey-4' : 'grey-8'" :label="automations.visibleItems.length" />
                 </span>
               </template>
               <template #actions>
@@ -56,7 +56,7 @@
               <SidebarNavItem v-if="automations.loadFailed" icon="refresh" label="Automationen erneut laden" @click="automations.fetchAutomations().catch(() => {})" />
               <q-item v-else-if="automations.loading && !automations.loaded" dense><q-item-section><q-skeleton type="text" /></q-item-section></q-item>
               <SidebarSessionItem
-                v-for="automation in automations.items"
+                v-for="automation in automations.visibleItems"
                 :key="automation.id"
                 :session="automationSession(automation)"
                 :now="sidebarNow"
@@ -74,7 +74,7 @@
                   <AutomationMenuItems :automation="automation" @edit="openAutomation" />
                 </template>
               </SidebarSessionItem>
-              <q-item v-if="automations.loaded && !automations.items.length" dense class="q-px-sm"><q-item-section><q-item-label caption>Noch keine Automationen</q-item-label></q-item-section></q-item>
+              <q-item v-if="automations.loaded && !automations.visibleItems.length" dense class="q-px-sm"><q-item-section><q-item-label caption>Noch keine Automationen</q-item-label></q-item-section></q-item>
             </q-list>
           </section>
           <div v-for="section in sidebarSections" :key="section">
@@ -98,7 +98,7 @@
               </div>
               <SidebarNavItem v-else-if="projects.loadFailed && !projects.loaded" icon="refresh" label="Projekte erneut laden" @click="loadProjects" />
               <q-expansion-item
-                v-for="project in projects.items"
+                v-for="project in projects.visibleItems"
                 :key="project.id"
                 :data-project-id="project.id"
                 v-model="expandedProjects[project.id]"
@@ -172,7 +172,7 @@
                   @retry="loadProjectSessions(project.id, true)"
                 />
               </q-expansion-item>
-              <q-item v-if="projects.loaded && !projects.items.length" dense class="q-px-sm">
+              <q-item v-if="projects.loaded && !projects.visibleItems.length" dense class="q-px-sm">
                 <q-item-section><q-item-label caption>Noch keine Projekte</q-item-label></q-item-section>
               </q-item>
             </q-list>
@@ -313,6 +313,8 @@ import SidebarSessionList from 'src/features/chat/components/SidebarSessionList.
 import SidebarSessionItem from 'src/features/chat/components/SidebarSessionItem.vue'
 import SessionDialogs from 'src/features/chat/components/SessionDialogs.vue'
 import { useProjectNavigation } from 'src/features/projects/useProjectNavigation'
+import { useHomeStore } from 'src/features/home/store'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { useProjectReorder } from 'src/features/projects/useProjectReorder'
 import { useSidebarSessions } from 'src/features/chat/useSidebarSessions'
 import { useApprovalStore } from 'stores/approvals'
@@ -444,14 +446,23 @@ async function createAutomation() {
 }
 
 async function archiveProject(project) {
-  if (!await props.confirmDiscardedEdit()) return
+  if (projects.removingIds.has(project.id)) return
+  if (!await confirm(`„${project.name}“ ins Archiv verschieben?`, 'Projekt archivieren?', { okLabel: 'Archivieren', okColor: 'primary' })
+    || projects.removingIds.has(project.id)) return
+  projects.removingIds.add(project.id)
   try {
-    await projects.setArchived(project.id, true)
-    await automations.fetchAutomations()
-    if (chat.current?.projectId === project.id) await chat.refreshSession(chat.current.id)
-    $q.notify({ type: 'positive', message: 'Projekt archiviert' })
+    await withRemovalNotice(async () => {
+      await projects.setArchived(project.id, true)
+      useHomeStore().removeSessions({ projectId: project.id })
+    }, { pending: 'Projekt wird archiviert …', success: 'Projekt archiviert' })
+    void automations.fetchAutomations({ suppressErrorToast: true }).catch(() => {})
+    if (chat.current?.projectId === project.id) {
+      void chat.refreshSession(chat.current.id, { suppressErrorToast: true }).catch(() => {})
+    }
   } catch {
     // The Axios interceptor displays the error.
+  } finally {
+    projects.removingIds.delete(project.id)
   }
 }
 

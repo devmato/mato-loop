@@ -535,7 +535,10 @@ const unmatchedChildren = computed(() => {
   return subagents.children.filter((child) => isActiveSubagent(child) && !matched.has(child.id))
 })
 const displayMessages = computed(() => withQueuedTranscriptMessages(
-  transcript.value.messages, chat.activeQueuedMessages, chat.queueSendingEntryId, chat.activePendingMessage?.id
+  transcript.value.messages,
+  chat.activeQueuedMessages.filter(({ id, afterRunId }) => !chat.removingQueuedId
+    || (id !== chat.removingQueuedId && afterRunId !== chat.removingQueuedId)),
+  chat.queueSendingEntryId, chat.activePendingMessage?.id
 ))
 const runPresentation = computed(() => agentRunPresentation({
   runId: chat.runId || chat.current?.activeRun?.id,

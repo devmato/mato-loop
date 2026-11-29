@@ -129,6 +129,7 @@ import { useConfirm } from 'src/composables/confirm'
 import { scheduleDraft, scheduleError, schedulePayload, scheduleSummary } from 'src/features/automations/schedules'
 import { automationLastRunLabel, automationRunStatus, automationStatus, automationTiming } from 'src/features/automations/status'
 import { isPwaUpdateReload } from 'src/app/pwa-update'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { useAutomationStore } from 'stores/automations'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
@@ -170,7 +171,7 @@ const modelOptions = computed(() => {
 })
 const triggerOptions = [{ value: 'agent_response', label: 'Agent hat geantwortet' }, { value: 'agent_error', label: 'Agent-Auftrag fehlgeschlagen' }]
 const summaries = computed(() => new Map(automations.items.map((item) => [item.id, item])))
-const entries = computed(() => automations.sessionItems
+const entries = computed(() => automations.visibleSessionItems
   .filter((item) => item.executionSessionId === sessionId.value)
   .map((item) => ({ ...item, ...summaries.value.get(item.id) })))
 const summary = computed(() => summaries.value.get(definition.value?.id))
@@ -261,7 +262,7 @@ function payload() {
 }
 
 async function save() {
-  if (saving.value || loading.value || archived.value || conflict.value || !selectedId.value) return
+  if (saving.value || loading.value || archived.value || conflict.value || !selectedId.value || automations.pendingRemovals.has(selectedId.value)) return
   const current = version
   saving.value = true
   validationAttempted.value = true
@@ -288,7 +289,7 @@ async function save() {
 }
 
 async function runNow(item = definition.value) {
-  if (!item || item.effectiveState?.activeRunStatus || dirty.value || archived.value || starting.value || saving.value || conflict.value) return
+  if (!item || item.effectiveState?.activeRunStatus || dirty.value || archived.value || starting.value || saving.value || conflict.value || automations.pendingRemovals.has(item.id)) return
   const current = version
   starting.value = true
   try { await automations.runNow(item.id, item.revision) } catch {
@@ -297,7 +298,7 @@ async function runNow(item = definition.value) {
 }
 
 async function toggleEnabled(item = definition.value) {
-  if (!item || saving.value || dirty.value || conflict.value) return
+  if (!item || saving.value || dirty.value || conflict.value || automations.pendingRemovals.has(item.id)) return
   const current = version
   saving.value = true
   try {
@@ -317,13 +318,20 @@ async function toggleEnabled(item = definition.value) {
 
 async function remove(item = definition.value) {
   const current = version
-  if (!item || !await confirm(`„${item.name}“ mit allen Zeitplänen entfernen? Das Gespräch bleibt erhalten.`, 'Automation entfernen?', { okLabel: 'Entfernen' }) || current !== version) return
+  if (!item || saving.value || starting.value || automations.pendingRemovals.has(item.id)) return
+  if (!await confirm(`„${item.name}“ mit allen Zeitplänen entfernen? Das Gespräch bleibt erhalten.`, 'Automation entfernen?', { okLabel: 'Entfernen' })
+    || current !== version) return
+  await removeConfirmed(item, 'Automation entfernt')
+}
+
+async function removeConfirmed(item, success) {
+  const current = version
+  if (saving.value || starting.value || automations.pendingRemovals.has(item.id)) return
   saving.value = true
   try {
-    await automations.deleteAutomation(item.id, item.revision)
-    if (current !== version) return
-    if (definition.value?.id === item.id) { assign(null); saving.value = false; await select(null) }
-    $q.notify({ type: 'positive', message: 'Automation entfernt' })
+    const removed = await withRemovalNotice(() => automations.deleteAutomation(item.id, item.revision), { success })
+    if (!removed || current !== version) return
+    if (selectedId.value === item.id) { assign(null); saving.value = false; await select(null) }
   } catch {
     // The Axios interceptor displays the error.
   } finally { if (current === version) saving.value = false }
@@ -343,8 +351,18 @@ async function removeSchedule(index) {
 }
 
 async function confirmDiscard() {
-  if (saving.value) return false
+  if (saving.value || automations.pendingRemovals.has(selectedId.value)) return false
   return !dirty.value || await confirm('Ungespeicherte Änderungen verwerfen?', 'Änderungen verwerfen?', { okLabel: 'Verwerfen' })
+}
+
+async function removeSelectedFromMenu(item) {
+  if (selectedId.value !== item.id || sessionId.value !== item.executionSessionId) return false
+  const current = version
+  const draft = draftSignature()
+  if (await confirmDiscard() && current === version && draft === draftSignature()) {
+    await removeConfirmed(item, 'Automation gelöscht')
+  }
+  return true
 }
 
 async function reload() {
@@ -377,5 +395,11 @@ watch(() => automations.items.filter((item) => item.executionSessionId === sessi
   if (visible.value && !chat.loading && sessionId.value && !selectedId.value && !loading.value && !saving.value) void load()
 })
 window.addEventListener('beforeunload', beforeUnload)
-onBeforeUnmount(() => { version += 1; automations.dirty = false; window.removeEventListener('beforeunload', beforeUnload) })
+automations.removeSelectedFromMenu = removeSelectedFromMenu
+onBeforeUnmount(() => {
+  version += 1
+  if (automations.removeSelectedFromMenu === removeSelectedFromMenu) automations.removeSelectedFromMenu = null
+  automations.dirty = false
+  window.removeEventListener('beforeunload', beforeUnload)
+})
 </script>

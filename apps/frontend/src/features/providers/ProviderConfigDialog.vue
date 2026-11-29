@@ -225,7 +225,7 @@ import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useConfirm } from 'src/composables/confirm'
-import { notifyError } from 'src/utils/notifications'
+import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import { useProviderStore } from 'stores/providers'
 import { useAuthStore } from 'stores/auth'
 
@@ -235,7 +235,7 @@ const props = defineProps({
   modelValue: { type: Boolean, required: true },
   provider: { type: Object, default: null }
 })
-const emit = defineEmits(['update:modelValue', 'provider-created', 'provider-updated'])
+const emit = defineEmits(['update:modelValue', 'provider-created', 'provider-updated', 'codex-disconnected'])
 
 const $q = useQuasar()
 const { confirm } = useConfirm()
@@ -526,16 +526,21 @@ async function pollCodex() {
 }
 
 async function logoutCodex() {
+  const scope = providers.scope
   const confirmed = await confirm(
     'Die gespeicherte ChatGPT-Verbindung trennen?',
     'Verbindung trennen',
     { okLabel: 'Trennen' }
   )
-  if (!confirmed) return
+  if (!confirmed || codexLoading.value || !props.modelValue || providers.scope !== scope) return
   codexLoading.value = true
   try {
-    await providers.logoutCodex()
-    $q.notify({ type: 'positive', message: 'ChatGPT Codex getrennt' })
+    await withRemovalNotice(() => providers.logoutCodex(), {
+      pending: 'ChatGPT Codex wird getrennt …', success: 'ChatGPT Codex getrennt'
+    })
+    emit('codex-disconnected', scope)
+  } catch {
+    // The central Axios interceptor displays the error.
   } finally {
     codexLoading.value = false
   }

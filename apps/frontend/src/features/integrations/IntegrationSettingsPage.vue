@@ -128,7 +128,7 @@
 
     <q-card v-show="showInstances" flat class="app-surface integration-list-card">
       <q-list separator>
-        <q-item v-if="integrations.loaded && !configuredIntegrations.length && !integrations.loading" class="q-py-lg">
+        <q-item v-if="integrations.loaded && removingId === null && !configuredIntegrations.length && !integrations.loading" class="q-py-lg">
           <q-item-section avatar>
             <q-avatar color="grey-7" text-color="white" icon="extension" />
           </q-item-section>
@@ -179,12 +179,12 @@
                 dense
                 :model-value="integration.enabled"
                 :aria-label="`${integration.name} ${integration.enabled ? 'deaktivieren' : 'aktivieren'}`"
-                :disable="!canEditIntegration(integration) || togglingId !== null"
+                :disable="!canEditIntegration(integration) || togglingId !== null || removingId !== null"
                 @update:model-value="toggleIntegration(integration, $event)"
               />
               <div class="row items-center no-wrap q-gutter-xs">
                 <q-btn flat round dense icon="edit" :aria-label="`${integration.name} bearbeiten`" :disable="!canEditIntegration(integration)" :to="{ name: admin ? 'admin-integration-edit' : 'settings-integration-edit', params: { integrationId: integration.id } }" />
-                <q-btn flat round dense icon="delete_outline" color="negative" :aria-label="`${integration.name} löschen`" :loading="removingId === integration.id" :disable="removingId !== null || (integration.scope === 'instance' && !auth.isAdmin)" @click="removeIntegration(integration)" />
+                <q-btn flat round dense icon="delete_outline" color="negative" :aria-label="`${integration.name} löschen`" :disable="removingId !== null || togglingId !== null || (integration.scope === 'instance' && !auth.isAdmin)" @click="removeIntegration(integration)" />
               </div>
             </div>
           </q-item-section>
@@ -207,6 +207,7 @@ import { api } from 'src/boot/axios'
 import IntegrationCreateDialog from 'src/features/integrations/IntegrationCreateDialog.vue'
 import { browserStatusLabel } from 'src/features/browser/helpers'
 import { useConfirm } from 'src/composables/confirm'
+import { withRemovalNotice } from 'src/utils/notifications'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useIntegrationStore } from 'stores/integrations'
 import { useAuthStore } from 'stores/auth'
@@ -232,6 +233,7 @@ const instanceIntegrations = computed(() => [
   ...integrations.recipes.accounts, ...integrations.arcane.instances, ...integrations.music.instances
 ])
 const storedPersonalIntegrations = ref([])
+let storedPersonalRevision = 0
 const showDetailPage = computed(() => route.name !== (admin ? 'admin-integrations' : 'settings-integrations'))
 const showInstances = computed(() => section.value === 'management')
 const personalIntegrations = computed(
@@ -247,7 +249,7 @@ const personalIntegrations = computed(
 const configuredIntegrations = computed(() => (admin ? instanceIntegrations.value.map((item) => ({ ...item, scope: 'instance' })) : [
   ...personalIntegrations.value.map((item) => ({ ...item, scope: 'personal' })),
   ...storedPersonalIntegrations.value.filter((item) => !personalIntegrations.value.some((own) => own.id === item.id)),
-]))
+]).filter((item) => item.id !== removingId.value))
 const backendAvailabilityOptions = [
   { label: 'Global und persönlich', value: 'full' },
   { label: 'Nur global', value: 'instance_only' },
@@ -350,34 +352,39 @@ function executionAgentName(integration) {
 }
 
 async function removeIntegration(integration) {
+  if (removingId.value !== null) return
   const confirmed = await confirm(
     `Integration „${integration.name}“ vollständig löschen?`,
     'Integration löschen',
     { okLabel: 'Löschen' }
   )
-  if (!confirmed) return
+  if (!confirmed || removingId.value !== null || togglingId.value !== null) return
   integrations.selectScope(integration.scope)
   removingId.value = integration.id
   try {
-    if (['webiq', 'webiq_search'].includes(integration.providerType)) await integrations.removeWebIq(integration.id)
-    else if (integration.integrationType === 'calendar') await integrations.removeCalendar(integration.id)
-    else if (integration.integrationType === 'webfetch') await integrations.removeWebfetch(integration.id)
-    else if (integration.integrationType === 'mail') await integrations.removeMail(integration.id)
-    else if (integration.integrationType === 'microsoft365') await integrations.removeMicrosoft365(integration.id)
-    else if (integration.integrationType === 'support') await integrations.removeTbsDesk(integration.id)
-    else if (integration.integrationType === 'knowledge') await integrations.removeKnowledge(integration.id)
-    else if (integration.integrationType === 'recipes') await integrations.removeRecipes(integration.id)
-    else if (integration.integrationType === 'documents') await integrations.removeDocuments(integration.id)
-    else if (integration.integrationType === 'infrastructure') await integrations.removeArcane(integration.id)
-    else if (integration.integrationType === 'music') await integrations.removeSonoBin(integration.id)
-    else if (integration.integrationType === 'openscad') await integrations.removeOpenScad(integration.id)
-    else if (integration.integrationType === 'coding') await integrations.removeOpenCode(integration.id)
-    else if (integration.integrationType === 'browser') await integrations.removeBrowser(integration.id)
-    else await integrations.removeSearch(integration.id)
-    $q.notify({ type: 'positive', message: 'Integration gelöscht' })
+    await withRemovalNotice(async () => {
+      if (['webiq', 'webiq_search'].includes(integration.providerType)) await integrations.removeWebIq(integration.id)
+      else if (integration.integrationType === 'calendar') await integrations.removeCalendar(integration.id)
+      else if (integration.integrationType === 'webfetch') await integrations.removeWebfetch(integration.id)
+      else if (integration.integrationType === 'mail') await integrations.removeMail(integration.id)
+      else if (integration.integrationType === 'microsoft365') await integrations.removeMicrosoft365(integration.id)
+      else if (integration.integrationType === 'support') await integrations.removeTbsDesk(integration.id)
+      else if (integration.integrationType === 'knowledge') await integrations.removeKnowledge(integration.id)
+      else if (integration.integrationType === 'recipes') await integrations.removeRecipes(integration.id)
+      else if (integration.integrationType === 'documents') await integrations.removeDocuments(integration.id)
+      else if (integration.integrationType === 'infrastructure') await integrations.removeArcane(integration.id)
+      else if (integration.integrationType === 'music') await integrations.removeSonoBin(integration.id)
+      else if (integration.integrationType === 'openscad') await integrations.removeOpenScad(integration.id)
+      else if (integration.integrationType === 'coding') await integrations.removeOpenCode(integration.id)
+      else if (integration.integrationType === 'browser') await integrations.removeBrowser(integration.id)
+      else await integrations.removeSearch(integration.id)
+      storedPersonalRevision += 1
+      storedPersonalIntegrations.value = storedPersonalIntegrations.value.filter((item) => item.id !== integration.id)
+    }, { pending: 'Integration wird gelöscht …', success: 'Integration gelöscht' })
+  } catch {
+    // The central API interceptor displays the error.
   } finally {
     removingId.value = null
-    await reload()
   }
 }
 
@@ -389,8 +396,9 @@ async function reload() {
       integrations.fetchAll(),
       executionAgents.fetchAll()
     ])
+    const revision = storedPersonalRevision
     const visible = (await api.get('/integrations/visible')).data
-    storedPersonalIntegrations.value = visible.filter((item) => item.scope === 'personal')
+    if (revision === storedPersonalRevision) storedPersonalIntegrations.value = visible.filter((item) => item.scope === 'personal')
   } catch {
     // The central API interceptor displays the error as a toast.
   }

@@ -31,13 +31,12 @@
 
 <script setup>
 import { ref, watch } from 'vue'
-import { useQuasar } from 'quasar'
 import { useMcpServerStore } from 'stores/mcp-servers'
 import { useConfirm } from 'src/composables/confirm'
+import { withRemovalNotice } from 'src/utils/notifications'
 
 const props = defineProps({ modelValue: Boolean, server: { type: Object, default: null } })
 const emit = defineEmits(['update:modelValue'])
-const $q = useQuasar()
 const servers = useMcpServerStore()
 const { confirm } = useConfirm()
 const sessions = ref([])
@@ -74,9 +73,9 @@ async function endSession(session) {
   if (!props.modelValue || props.server !== server || closingId.value) return
   closingId.value = session.id
   try {
-    if (await servers.closeSession(server, session.sessionId, session.id)) {
-      $q.notify({ type: 'positive', message: 'MCP-Sitzung beendet' })
-    }
+    await withRemovalNotice(() => servers.closeSession(server, session.sessionId, session.id), {
+      pending: 'MCP-Sitzung wird beendet …', success: 'MCP-Sitzung beendet'
+    })
   } catch { /* Central API toast. */ } finally {
     if (props.modelValue && props.server === server) await load()
     closingId.value = null
