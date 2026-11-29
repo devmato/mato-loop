@@ -9,8 +9,11 @@
   transition: padding-top 150ms ease;
 }
 
-.app-shell--floating-chat-controls .chat-page__scroll-content {
+.app-shell--floating-chat-controls .chat-page__pane {
   --chat-content-top-inset: 60px;
+}
+
+.app-shell--floating-chat-controls .chat-page__scroll-content {
   padding-top: calc(var(--chat-content-top-inset) + env(safe-area-inset-top));
 }
 
@@ -230,6 +233,20 @@
 
 .chat-session-skeleton {
   margin-bottom: 32px;
+}
+
+.chat-page__session-loading {
+  // Keep the placeholder out of the measured scroll content while it is positioned.
+  position: absolute;
+  inset: 0 0 auto;
+  max-height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.app-shell--floating-chat-controls .chat-page__session-loading {
+  inset-block-start: calc(var(--chat-content-top-inset) + env(safe-area-inset-top));
+  max-height: calc(100% - var(--chat-content-top-inset) - env(safe-area-inset-top));
 }
 
 .chat-history-loading {

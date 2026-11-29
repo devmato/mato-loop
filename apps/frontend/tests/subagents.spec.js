@@ -418,7 +418,7 @@ describe('read-only subagents', () => {
     await store.open('parent', 'child')
     const page = deferred()
     api.get.mockReturnValueOnce(page.promise)
-    const older = store.loadOlder()
+    const older = store.loadOlderMessages()
     session.messages = [{ id: 'new-head', role: 'assistant', content: 'Neu' }]
     session.nextMessageCursor = 'gap-cursor'
     EventSourceMock.instances[0].onerror()
@@ -442,13 +442,13 @@ describe('read-only subagents', () => {
 
   it('loads older messages once, keeps newer results and ignores stale pages', async () => {
     await store.open('parent', 'child')
-    await store.loadOlder()
+    await store.loadOlderMessages()
     expect(store.current.messages.map((message) => message.id)).toEqual(['old'])
     expect(store.current.nextMessageCursor).toBeNull()
     const pending = deferred()
     store.current.nextMessageCursor = 'more'
     api.get.mockReturnValueOnce(pending.promise)
-    const page = store.loadOlder()
+    const page = store.loadOlderMessages()
     store.close()
     pending.resolve({ data: { items: [{ id: 'stale' }] } })
     await page

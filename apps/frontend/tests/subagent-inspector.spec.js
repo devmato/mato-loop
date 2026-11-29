@@ -516,13 +516,13 @@ describe('subagent inspector navigation and presentation', () => {
     const child = { id: 'child', parentSessionId: 'parent', title: 'Dateien untersuchen', run: { id: 'run', status: 'waiting_approval' } }
     api.get.mockImplementation(async (url) => ({ data: url.endsWith('/children') ? [child]
       : url.includes('/runs/') ? child.run
-        : url.endsWith('/messages') ? { items: [{ id: 'old', role: 'user', content: 'Alter Auftrag' }], nextCursor: null }
+        : url.endsWith('/messages') ? { items: [{ id: 'old', role: 'user', content: 'Alter Auftrag', createdAt: '2026-01-01T00:00:00Z' }], nextCursor: null }
           : { ...child, readOnly: true, nextMessageCursor: 'older', messages: [
             { id: 'task', role: 'user', content: 'Auftrag lesen' },
             { id: 'note', role: 'assistant', agentProfileId: 'agent', content: 'Ich prüfe die Datei.', toolCalls: [] },
             { id: 'tool', role: 'assistant', agentProfileId: 'agent', toolCalls: [{ id: 'read', name: 'read', arguments: {} }] },
             { id: 'answer', role: 'assistant', agentProfileId: 'agent', content: 'Ergebnis lesen', activeDurationMs: 57_000 }
-          ] } }))
+          ].map((message, index) => ({ ...message, createdAt: `2026-01-01T00:0${index + 1}:00Z` })) } }))
     await store.loadChildren('parent')
     const request = { id: 'request', sessionId: 'parent', runId: 'run', title: 'Datei freigeben', details: { toolCallId: 'read' }, availableDecisions: ['allow_once', 'deny'], payload: { subagentSessionId: 'child', subagentTitle: child.title } }
     useApprovalStore().add(request)
@@ -547,6 +547,15 @@ describe('subagent inspector navigation and presentation', () => {
     app.use(pinia)
     app.use(router)
     app.use(Quasar, { config: { dark }, components })
+    // The viewport controller runs against a laid-out slice; jsdom cannot size Quasar's virtual rows.
+    app.component('QVirtualScroll', {
+      props: ['items'],
+      emits: ['virtual-scroll'],
+      methods: { reset() {}, refresh() {}, scrollTo() {} },
+      render() {
+        return h('div', [this.$slots.before?.(), ...this.items.map(item => this.$slots.default?.({ item })), this.$slots.after?.()])
+      }
+    })
     app.config.globalProperties.$q.dark.set(dark)
     mountApp()
     const parentScroll = document.getElementById('parent-scroll')
@@ -558,7 +567,7 @@ describe('subagent inspector navigation and presentation', () => {
     expect(row.getAttribute('href')).toContain('subagent=child')
     row.focus()
     row.click()
-    await vi.waitFor(() => expect(store.current?.id).toBe('child'))
+    await vi.waitFor(() => expect(root.querySelector('.subagent-inspector .chat-transcript:not(.invisible) [data-message-id="answer"]')).not.toBeNull())
     await nextTick()
     const inspector = document.querySelector('.subagent-inspector')
     expect(inspector).not.toBeNull()
@@ -569,8 +578,15 @@ describe('subagent inspector navigation and presentation', () => {
     expect(historyHeader).not.toBeNull()
     expect(inspector.querySelector('.work-history__agent-header, .chat-message--assistant .chat-message__label')).toBeNull()
     expect(inspector.querySelector('.chat-message--assistant .app-sr-only')?.textContent).toBe('Assistentenantwort')
+    const transcript = inspector.querySelector('[aria-label="Subagentenverlauf"]')
+    const target = transcript.closest('.q-scrollarea__container')
+    Object.defineProperty(target, 'clientHeight', { value: 400 })
+    const height = vi.spyOn(target, 'scrollHeight', 'get').mockImplementation(() =>
+      historyHeader.getAttribute('aria-expanded') === 'true' ? 475 : 400)
     historyHeader.click()
-    await nextTick()
+    await vi.waitFor(() => expect(target.scrollTop).toBe(75))
+    height.mockRestore()
+    target.scrollTop = 0
     expect(inspector.textContent).toContain('Ich prüfe die Datei.')
     expect(inspector.textContent).toContain('Datei freigeben')
     expect(inspector.textContent).toContain('Welche Datei?')
@@ -578,9 +594,40 @@ describe('subagent inspector navigation and presentation', () => {
     expect(inspector.querySelector('.approval-card, .question-dock')).toBeNull()
     expect(inspector.querySelector('textarea, input, [contenteditable="true"]')).toBeNull()
     expect(inspector.textContent).not.toMatch(/Für diesen Lauf erlauben|Fertig|Ablehnen|Erneut versuchen|Einstellungen/)
-    const olderButton = [...inspector.querySelectorAll('button')].find((button) => button.textContent.includes('Ältere Nachrichten laden'))
-    olderButton.click()
-    await vi.waitFor(() => expect(inspector.textContent).toContain('Alter Auftrag'))
+    expect(api.get.mock.calls.filter(([url]) => url.endsWith('/messages'))).toHaveLength(0)
+    expect(inspector.textContent).not.toContain('Ältere Nachrichten laden')
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    const bounds = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      if (this.dataset.messageId !== 'answer' || !transcript.contains(this)) return bounds.call(this)
+      const top = (transcript.querySelector('[data-message-id="old"]') ? 120 : 20) - target.scrollTop
+      return { top, bottom: top + 100 }
+    })
+    const browseOlder = () => {
+      if (width === 390) {
+        for (const [type, clientY] of [['touchstart', 20], ['touchmove', 40]]) {
+          const event = new Event(type, { bubbles: true })
+          Object.defineProperty(event, 'touches', { value: [{ clientY }] })
+          transcript.dispatchEvent(event)
+        }
+      } else if (dark) {
+        transcript.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -40 }))
+      } else {
+        transcript.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'PageUp' }))
+      }
+    }
+    if (finishes) {
+      api.get.mockResolvedValueOnce({ data: { items: [], nextCursor: 'older' } })
+      browseOlder()
+      await vi.waitFor(() => expect(inspector.textContent).toContain('Ältere Nachrichten konnten nicht geladen werden.'))
+      browseOlder()
+      expect(api.get.mock.calls.filter(([url]) => url.endsWith('/messages'))).toHaveLength(1)
+      ;[...inspector.querySelectorAll('button')].find(button => button.textContent.includes('Erneut versuchen')).click()
+    } else browseOlder()
+    await vi.waitFor(() => {
+      expect(inspector.textContent).toContain('Alter Auftrag')
+      expect(transcript.querySelector('[data-message-id="answer"]')?.getBoundingClientRect().top).toBe(20)
+    })
     expect(api.post).not.toHaveBeenCalled()
     expect(api.patch).not.toHaveBeenCalled()
     expect(api.delete).not.toHaveBeenCalled()

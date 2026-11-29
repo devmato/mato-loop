@@ -36,3 +36,29 @@ export function restoreChatReadingAnchor(target, element, anchor) {
   const viewportTop = target.getBoundingClientRect().top
   target.scrollTop += element.getBoundingClientRect().top - viewportTop - anchor.offsetTop
 }
+
+export function chatHistoryNearTop(target) {
+  return target?.clientHeight > 0 && target.scrollTop <= target.clientHeight
+}
+
+export function chatHistoryBottomSpace(target, content) {
+  // Keep a short preview at the same offset when older rows are inserted above it.
+  if (!target || !content || target.scrollHeight > target.clientHeight) return 0
+  return Math.max(0, target.clientHeight - content.getBoundingClientRect().height)
+}
+
+export function chatScrollWheel(event) {
+  return event.ctrlKey ? 0 : Math.sign(event.deltaY)
+}
+
+export function chatScrollKey(event) {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey
+    || event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return 0
+  if (event.key === ' ') return event.shiftKey ? -1 : 1
+  if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) return -1
+  return ['ArrowDown', 'PageDown', 'End'].includes(event.key) ? 1 : 0
+}
+
+export function chatTouchTowardHistory(event, startY) {
+  return startY != null && event.touches?.[0]?.clientY - startY > 8
+}

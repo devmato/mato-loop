@@ -391,15 +391,22 @@ describe('voice attachment composer', () => {
     expect(root.querySelector('.chat-composer__dropzone')).toBeNull()
   })
 
-  it('reveals a switched session only after its transcript has been positioned', async () => {
+  it('keeps the session skeleton until the switched transcript has been positioned', async () => {
+    let resolveSession
+    const nextSession = new Promise(resolve => { resolveSession = resolve })
     mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
       ? { id: 'session-1', messages: [{ id: 'answer', role: 'assistant', content: 'Answer' }] }
-      : url === '/sessions/session-2' ? { id: 'session-2', messages: [{ id: 'next', role: 'user', content: 'Next' }] } : { items: [] } }))
+      : url === '/sessions/session-2' ? await nextSession : { items: [] } }))
     showPage.value = true
     await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) [data-message-id="answer"]')).not.toBeNull())
     await router.push('/?session=session-2')
+    await vi.waitFor(() => expect(root.querySelector('[aria-label="Session wird geladen"]')).not.toBeNull())
+    const skeleton = root.querySelector('[aria-label="Session wird geladen"]')
+    resolveSession({ id: 'session-2', messages: [{ id: 'next', role: 'assistant', content: 'Next' }] })
     await vi.waitFor(() => expect(root.querySelector('.chat-transcript.invisible [data-message-id="next"]')).not.toBeNull(), { interval: 1 })
+    expect(root.querySelector('[aria-label="Session wird geladen"]')).toBe(skeleton)
     await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) [data-message-id="next"]')).not.toBeNull())
+    expect(skeleton.isConnected).toBe(false)
   })
 
   it('reveals a warm reading position before REST and preserves it as the preview reconciles', async () => {

@@ -1,10 +1,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useSessionTabsStore } from './session-tabs-store'
 import { mergeMessages } from './model'
 import {
   chatBottomDistance,
+  chatHistoryBottomSpace,
+  chatHistoryNearTop,
   chatReadingAnchor,
+  chatScrollKey,
+  chatScrollWheel,
   chatShouldFollowBottom,
+  chatTouchTowardHistory,
   restoreChatReadingAnchor,
   scrollChatToBottom
 } from './scroll'
@@ -15,10 +19,10 @@ const SCROLL_HISTORY_PAGE_SIZE = 8
 const HISTORY_PROGRESS_DELAY = 250
 const STORED_MESSAGE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
-export function useChatViewport({ chat, route, scrollArea, scrollContent, virtualScroll, displayMessages, historyWindow, setWorkHistoryExpanded }) {
-  const tabs = useSessionTabsStore()
-  const routeSessionId = computed(() => typeof route.query.session === 'string' ? route.query.session : null)
-  const routeMessageId = computed(() => typeof route.query.message === 'string' ? route.query.message : null)
+export function useChatViewport({
+  chat, tabs, routeSessionId, routeMessageId, active, messageSize, historyPaused,
+  scrollArea, scrollContent, virtualScroll, displayMessages, historyWindow, setWorkHistoryExpanded
+}) {
   const followingBottom = ref(true)
   const transcriptPreparing = ref(Boolean(chat.current))
   const positionLoadFailed = ref(false)
@@ -49,7 +53,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
   let positionSessionId = chat.current?.id || null
 
   function savePosition() {
-    if (tabs.items.some(tab => tab.key === positionSessionId) && !transcriptPreparing.value) {
+    if (tabs?.items.some(tab => tab.key === positionSessionId) && !transcriptPreparing.value) {
       const anchor = !followingBottom.value && (operation ? readingAnchor : captureAnchor() || readingAnchor)
       if (anchor) tabs.readingPositions[positionSessionId] = anchor
       else delete tabs.readingPositions[positionSessionId]
@@ -66,7 +70,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
     const index = displayMessages.value.findIndex(message => rowId(message) === anchor.id)
     return index >= 0 ? index : displayMessages.value.findIndex(message => message.id === anchor.messageId)
   }
-  const isCurrent = request => !disposed && operation === request
+  const isCurrent = request => !disposed && active.value && operation === request
     && virtualScroll.value === request.view && chat.current?.id === request.sessionId
     && routeSessionId.value === request.routeId
 
@@ -104,7 +108,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
     if (disposed) return
     pending = true
     resetSizes ||= reset
-    if (userScrolling || operation || scheduledFrame != null) return
+    if (!active.value || userScrolling || operation || scheduledFrame != null) return
     scheduledFrame = window.requestAnimationFrame(() => {
       scheduledFrame = null
       void layoutTranscript()
@@ -134,7 +138,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
 
   async function jumpToMessageWindow(id, request) {
     // Local transcript rows (e.g. context summaries) have no stored message ID.
-    if (!STORED_MESSAGE_ID.test(id)) return 'fallback'
+    if (!chat.fetchMessageWindow || !STORED_MESSAGE_ID.test(id)) return 'fallback'
     request.controller = new AbortController()
     const result = await chat.fetchMessageWindow(request.sessionId, id, request.controller.signal)
     if (!isCurrent(request) || !result) return 'missing'
@@ -191,7 +195,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
 
   // Virtual-scroll events are notifications, not completion promises: reset may emit none.
   async function layoutTranscript() {
-    if (disposed || userScrolling || operation || positionLoadFailed.value || chat.olderMessagesLoading || !virtualScroll.value
+    if (disposed || !active.value || userScrolling || operation || positionLoadFailed.value || chat.olderMessagesLoading || !virtualScroll.value
       || routeSessionId.value && chat.current?.id !== routeSessionId.value) return
     const request = beginLayout(virtualScroll.value)
     pending = false
@@ -230,7 +234,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
           if (index < 0) {
             // Do not reveal the incoming transcript at an inherited offset.
             anchor = readingAnchor = null
-            delete tabs.readingPositions[request.sessionId]
+            if (tabs) delete tabs.readingPositions[request.sessionId]
             followingBottom.value = true
             historyBottomSpace.value = 0
             historyWindow.value = null
@@ -289,7 +293,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
   function maybeLoadOlderHistory() {
     const cursor = historyCursor.value
     if (browsingHistory && !followingBottom.value && !transcriptPreparing.value && !revealMessageId
-      && !positionLoadFailed.value && target?.clientHeight > 0 && target.scrollTop <= target.clientHeight
+      && !positionLoadFailed.value && chatHistoryNearTop(target)
       && cursor && !olderHistoryFailed.value) {
       void loadOlderHistory()
     }
@@ -301,7 +305,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
   }
 
   async function loadOlderHistory() {
-    if (disposed || chat.loading || historyRequest || !historyCursor.value || chat.olderMessagesLoading
+    if (disposed || !active.value || historyPaused.value || chat.loading || historyRequest || !historyCursor.value || chat.olderMessagesLoading
       || chat.current.id !== routeSessionId.value) return
     const sessionId = chat.current.id
     const cursor = historyCursor.value
@@ -313,10 +317,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
     followingBottom.value = false
     readingAnchor = request.anchor
     historyRequest = request
-    if (target && scrollContent.value && !historyBottomSpace.value && target.scrollHeight === target.clientHeight) {
-      // Keep the empty space below a short preview so prepends can restore its anchor.
-      historyBottomSpace.value = Math.max(0, Math.floor(target.clientHeight - scrollContent.value.getBoundingClientRect().height))
-    }
+    if (!historyBottomSpace.value) historyBottomSpace.value = Math.floor(chatHistoryBottomSpace(target, scrollContent.value))
     stalledHistoryCursor.value = null
     windowPageFailed.value = false
     clearTimeout(historyProgressTimer)
@@ -339,7 +340,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
       } else await chat.loadOlderMessages(sessionId, pageSize)
       await request.positioned
       if (disposed || historyRequest !== request || chat.current?.id !== sessionId) return
-      if (historyCursor.value === cursor) stalledHistoryCursor.value = cursor
+      if (!historyPaused.value && historyCursor.value === cursor) stalledHistoryCursor.value = cursor
     } catch {
       if (currentWindow && historyRequest === request) windowPageFailed.value = true
     }
@@ -393,6 +394,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
   }
 
   function updateFollowState() {
+    if (!active.value) return
     const movedUp = target.scrollTop < lastScrollTop
     const movedDown = target.scrollTop > lastScrollTop
     lastScrollTop = target.scrollTop
@@ -461,7 +463,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
   function handleTouchMove(event) {
     if (transcriptPreparing.value) return
     if (!userScrolling) beginUserScroll()
-    if (touchStartY != null && event.touches?.[0]?.clientY - touchStartY > 8) browseFromTop()
+    if (chatTouchTowardHistory(event, touchStartY)) browseFromTop()
   }
   function handleTouchEnd() {
     touching = false
@@ -469,17 +471,19 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
     if (userScrolling) scheduleUserScrollEnd()
   }
   function handleWheel(event) {
-    if (transcriptPreparing.value || event.ctrlKey || !event.deltaY) return
+    if (transcriptPreparing.value) return
+    const direction = chatScrollWheel(event)
+    if (!direction) return
     beginUserScroll()
-    if (event.deltaY < 0) browseFromTop()
+    if (direction < 0) browseFromTop()
     scheduleUserScrollEnd()
   }
   function handleScrollKey(event) {
-    if (transcriptPreparing.value || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey
-      || event.target?.closest?.('input, textarea, select, [contenteditable="true"]')
-      || !['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) return
+    if (transcriptPreparing.value) return
+    const direction = chatScrollKey(event)
+    if (!direction) return
     beginUserScroll()
-    if (['ArrowUp', 'PageUp', 'Home'].includes(event.key) || (event.key === ' ' && event.shiftKey)) browseFromTop()
+    if (direction < 0) browseFromTop()
     scheduleUserScrollEnd()
   }
   function handleScrollAreaMouseDown(event) {
@@ -511,7 +515,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
     scheduleTranscriptLayout(true)
   }
 
-  watch(() => tabs.followLatestRequest, request => {
+  watch(() => tabs?.followLatestRequest, request => {
     if (request && request.sessionId === routeSessionId.value && request.sessionId === chat.current?.id) {
       enableFollowMode()
     }
@@ -545,7 +549,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
       window.removeEventListener('mouseup', scheduleUserScrollEnd)
       touching = userScrolling = false
       touchStartY = null
-      readingAnchor = sessionId ? tabs.readingPositions[sessionId] || null : null
+      readingAnchor = tabs?.readingPositions[sessionId] || null
       followingBottom.value = !readingAnchor
       transcriptPreparing.value = Boolean(sessionId)
       resetSizes = true
@@ -557,7 +561,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
     if (followingBottom.value || revealMessageId || !virtualScroll.value) return
     let anchor = readingAnchor
     if (anchor && findAnchorIndex(anchor) < 0) {
-      if (historyCursor.value && STORED_MESSAGE_ID.test(anchor.messageId)) {
+      if (chat.fetchMessageWindow && historyCursor.value && STORED_MESSAGE_ID.test(anchor.messageId)) {
         // A bounded reopen may not reach this row. Reopen its section directly
         // instead of paging the gap or discarding the saved position.
         restoreReconciledAnchor = true
@@ -579,7 +583,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
 
   watch([displayMessages, () => chat.current], ([, session], [previous, oldSession]) => {
     const request = historyRequest
-    if (request && !request.positioned && !followingBottom.value && virtualScroll.value
+    if (active.value && request && !request.positioned && !followingBottom.value && virtualScroll.value
       && !revealMessageId && routeSessionId.value === request.sessionId
       && chat.current?.id === request.sessionId && historyItems.value[0]?.id !== request.firstMessage) {
       const anchor = captureAnchor() || request.anchor || readingAnchor
@@ -591,7 +595,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
     const reconciled = !historyWindow.value && session && session !== oldSession && session.id === oldSession?.id && !chat.loading
     if (reconciled && transcriptPreparing.value) cancelLayout()
     if (reconciled && !transcriptPreparing.value && !followingBottom.value) {
-      readingAnchor = captureAnchor() || readingAnchor
+      if (active.value) readingAnchor = captureAnchor() || readingAnchor
       if (userScrolling) deferredReconciliation = previous
       else {
         cancelLayout()
@@ -607,7 +611,22 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
   watch(() => chat.olderMessagesLoading, loading => {
     if (!loading) scheduleTranscriptLayout()
   })
-  watch(() => chat.activeContext.sessionProfile?.messageSize || 'standard', () => scheduleTranscriptLayout(true), { flush: 'pre' })
+  watch(messageSize, () => scheduleTranscriptLayout(true), { flush: 'pre' })
+  watch(active, shown => {
+    if (shown) {
+      scheduleTranscriptLayout()
+    } else {
+      // Preserve the last visible row before pausing the viewport.
+      if (!followingBottom.value && !transcriptPreparing.value && !operation) {
+        readingAnchor = captureAnchor() || readingAnchor
+      }
+      cancelLayout()
+      browsingHistory = touching = userScrolling = false
+      touchStartY = null
+      clearTimeout(userScrollTimer)
+      window.removeEventListener('mouseup', scheduleUserScrollEnd)
+    }
+  }, { flush: 'sync' })
   watch(virtualScroll, () => {
     cancelLayout()
     scheduleTranscriptLayout()
@@ -644,8 +663,7 @@ export function useChatViewport({ chat, route, scrollArea, scrollContent, virtua
   return {
     followingBottom, transcriptPreparing, highlightedMessageId, positionLoadFailed, retryPositionLoad,
     scheduleTranscriptLayout, loadOlderHistory, olderHistoryFailed, showHistoryProgress, historyBottomSpace, enableFollowMode,
-    beginActivityResize, finishActivityResize: () => scheduleTranscriptLayout(),
-    handleMessageRendered: () => scheduleTranscriptLayout(), handleVirtualScroll,
+    beginActivityResize, handleVirtualScroll,
     handleScrollKey, handleScrollAreaMouseDown,
     scrollToTop: () => { if (target) target.scrollTop = 0 }
   }

@@ -12,12 +12,14 @@
         : { display: 'none' }"
     >
       <template #before>
-        <div class="chat-page__pane column no-wrap full-height" :inert="controlCenterMaximized">
+        <div class="chat-page__pane relative-position full-height" :inert="controlCenterMaximized">
           <SubagentInspector
             v-if="routeSessionId && routeSubagentId"
+            class="absolute-full"
             :parent-id="routeSessionId"
             :child-id="routeSubagentId"
           />
+          <div class="chat-page__pane column no-wrap full-height" :class="{ invisible: routeSubagentId }" :inert="Boolean(routeSubagentId)">
     <q-banner v-if="!routeSubagentId && chat.current?.archived" class="app-surface-tonal" dense>
       Diese Session ist archiviert. Zum Weiterarbeiten bitte wiederherstellen.
       <template #action>
@@ -31,26 +33,25 @@
         <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="retryPositionLoad" />
       </template>
     </q-banner>
-    <q-scroll-area
-      v-show="!routeSubagentId"
-      id="chat-scroll-area"
-      ref="scrollArea"
-      class="chat-page__content col"
-      :aria-busy="!positionLoadFailed && (transcriptPreparing || chat.loading && !chat.current) ? 'true' : 'false'"
-      @keydown="handleScrollKey"
-      @mousedown="handleScrollAreaMouseDown"
+    <ChatTranscript
+      ref="transcriptView"
+      :active="!routeSubagentId"
+      :source="chat"
+      :session-id="routeSessionId"
+      :message-id="routeMessageId"
+      :messages="displayMessages"
+      :message-props="transcriptMessageProps"
+      :message-actions="transcriptMessageActions"
+      :show-messages="showTranscript"
+      :load-error="Boolean(chat.loadError)"
+      :message-size="chat.activeContext.sessionProfile?.messageSize"
+      :sending-message-id="sendingMessageId"
+      :content-class="$q.screen.lt.md && showHome && !runPresentation.showActivity && !chat.loading && !chat.loadError
+        ? 'chat-page__scroll-content chat-page__scroll-content--mobile-home' : 'chat-page__scroll-content'"
     >
-      <div ref="scrollContent" class="chat-page__scroll-content" :style="{ paddingBottom: historyBottomSpace ? `${historyBottomSpace}px` : undefined }" :class="{ 'chat-messages--small': chat.activeContext.sessionProfile?.messageSize === 'small', 'chat-page__scroll-content--mobile-home': $q.screen.lt.md && showHome && !runPresentation.showActivity && !chat.loading && !chat.loadError }">
-        <div v-if="chat.loading && !chat.current" class="chat-transcript chat-history-loading q-pa-md" role="status" aria-label="Session wird geladen">
-          <div v-for="width in ['42%', '86%', '64%']" :key="width" class="chat-session-skeleton">
-            <q-skeleton type="text" width="88px" />
-            <q-skeleton type="text" :width="width" height="24px" />
-            <q-skeleton type="text" width="72%" />
-          </div>
-        </div>
-
+      <template #default="{ resizeStart, resized }">
         <div
-          v-else-if="chat.loadError"
+          v-if="chat.loadError"
           class="chat-session-state text-center q-pa-lg"
           role="alert"
         >
@@ -85,112 +86,34 @@
             :trusted-image-origins="trustedImageOrigins"
             class="text-left"
             running
-            @resize-start="beginActivityResize"
-            @resized="finishActivityResize"
+            @resize-start="resizeStart"
+            @resized="resized()"
           />
         </div>
-
-        <q-virtual-scroll
-          v-else-if="routeSessionId ? chat.current?.id === routeSessionId : chat.current || chat.activeQueuedMessages.length"
-          ref="virtualScroll"
-          class="chat-transcript q-pa-md relative-position"
-          :class="{ invisible: transcriptPreparing }"
-          :inert="transcriptPreparing"
-          tabindex="0"
-          role="region"
-          aria-label="Chatverlauf"
-          :items="displayMessages"
-          scroll-target="#chat-scroll-area > .scroll"
-          :virtual-scroll-item-size="96"
-          @virtual-scroll="handleVirtualScroll"
-        >
-          <template #before>
-            <q-banner
-              v-if="olderHistoryFailed && !positionLoadFailed"
-              dense
-              rounded
-              class="app-surface-tonal q-mb-md"
-              role="alert"
-            >
-              Ältere Nachrichten konnten nicht geladen werden.
-              <template #action>
-                <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="loadOlderHistory" />
-              </template>
-            </q-banner>
-            <div v-else-if="showHistoryProgress" class="chat-transcript__history-progress" role="status">
-              <q-spinner size="16px" aria-hidden="true" />
-              <span class="app-sr-only">Ältere Nachrichten werden geladen</span>
-            </div>
+      </template>
+      <template #after="{ historyWindow, rendered }">
+        <q-banner v-if="subagents.childrenError" rounded class="app-surface-tonal q-mt-md" role="alert">
+          {{ apiErrorMessage(subagents.childrenError) }}
+          <template #action>
+            <q-btn flat no-caps color="primary" label="Subagenten laden" @click="subagents.loadChildren()" />
           </template>
-          <template #default="{ item: message }">
-            <div
-              :key="message.renderId || message.id"
-              class="chat-transcript__item"
-              :class="{
-                'chat-transcript__item--sending': message.reserveResponseSpace
-                  || (message.deliveryStatus === 'sending' && message.outboxId === sendingMessageId)
-              }"
-            >
-              <ChatMessage
-                :message="message"
-                :subagents="childrenByMessage.get(message.id) || emptyItems"
-                :show-active-subagents="message.id === latestAssistantMessageId"
-                :run-presentation="message.currentTurn ? runPresentation : null"
-                :trusted-image-origins="trustedImageOrigins"
-                :history-only="Boolean(historyWindow)"
-                :work-history-expanded="expandedWorkHistoryIds.has(message.workHistory?.id || message.id)"
-                :highlighted="highlightedMessageId === message.id"
-                :can-quote="canQuote"
-                :git="currentGit"
-                :message-action-id="messageActionId"
-                :timestamp-now="messageTimestampNow"
-                @undo="undoMessage"
-                @undo-queued="undoQueuedMessage"
-                @retry="retryMessage"
-                @recover="chat.resumeQueuedSend()"
-                @open-file="openToolFile"
-                @open-diff="openGitDiff"
-                @quote="addQuote"
-                @prepared-reply="sendPreparedAnswer"
-                @history-expanded="setWorkHistoryExpanded"
-                @rendered="handleMessageRendered"
-                @resize-start="beginActivityResize"
-                @resized="finishActivityResize"
-                @trust-image-origin="trustImageOrigin"
-              />
-            </div>
-          </template>
-          <template #after>
-            <q-banner v-if="subagents.childrenError" rounded class="app-surface-tonal q-mt-md" role="alert">
-              {{ apiErrorMessage(subagents.childrenError) }}
-              <template #action>
-                <q-btn flat no-caps color="primary" label="Subagenten laden" @click="subagents.loadChildren()" />
-              </template>
-            </q-banner>
-            <q-btn
-              v-if="historyWindow"
-              flat no-caps color="primary" icon="keyboard_arrow_down"
-              :label="historyWindow.hasNewer ? 'Zu den neuesten Nachrichten' : 'Zum aktuellen Chat'"
-              @click="enableFollowMode"
-            />
-            <SubagentRows v-if="!historyWindow" :children="unmatchedChildren" />
-            <RequestDock
-              v-if="!historyWindow"
-              :key="chat.current?.id"
-              :approvals="sessionApprovals"
-              :questions="sessionQuestions"
-              class="q-mt-md"
-              @open-approval-draft="openApprovalDraft"
-              @rendered="handleMessageRendered"
-            />
-          </template>
-        </q-virtual-scroll>
-      </div>
-    </q-scroll-area>
+        </q-banner>
+        <SubagentRows v-if="!historyWindow" :children="unmatchedChildren" />
+        <RequestDock
+          v-if="!historyWindow"
+          :key="chat.current?.id"
+          :approvals="sessionApprovals"
+          :questions="sessionQuestions"
+          class="q-mt-md"
+          @open-approval-draft="openApprovalDraft"
+          @rendered="rendered()"
+        />
+      </template>
+    </ChatTranscript>
 
     <div
       v-if="!chat.loadError && (audioNavigationPending || (!composerReadOnly && (chat.loading || !routeSessionId || routeSession || chat.current)))"
-      v-show="!routeSubagentId && !composerReadOnly"
+      v-show="!composerReadOnly"
       class="chat-composer-region"
     >
       <transition name="chat-scroll-jump">
@@ -303,6 +226,7 @@
     <span v-show="!routeSubagentId" class="app-sr-only" role="status" aria-live="polite" aria-atomic="true">
       {{ announcedRunStatus }}
     </span>
+          </div>
         </div>
       </template>
 
@@ -360,20 +284,18 @@
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { useRoute, useRouter } from 'vue-router'
 import RequestDock from 'src/features/chat/components/RequestDock.vue'
 import SkillDraftPreview from 'src/features/approvals/SkillDraftPreview.vue'
 import AgentActivityPanel from 'src/features/chat/components/AgentActivityPanel.vue'
-import ChatMessage from 'src/features/chat/components/ChatMessage.vue'
+import ChatTranscript from 'src/features/chat/components/ChatTranscript.vue'
 import HomeContent from 'src/features/home/HomeContent.vue'
 import ComputerChoiceStrip from 'src/features/chat/components/ComputerChoiceStrip.vue'
 import ProjectDialog from 'src/features/projects/ProjectDialog.vue'
 import ChatComposer from 'src/features/chat/components/ChatComposer.vue'
 import { newSessionQueueKey, queueKeyForEntry, sessionScopeKey } from './state'
-import { parseQuotedMessage } from './quote-drafts'
-import { useChatViewport } from './useChatViewport'
 import { useChatNavigation } from './useChatNavigation'
 import { useSessionTabs } from './useSessionTabs'
 import SessionTabs from './components/SessionTabs.vue'
@@ -472,10 +394,7 @@ async function openGitDiff(path) {
     await git.openChanges()
   } catch { /* Central API toast. */ }
 }
-const scrollArea = ref(null)
-const scrollContent = ref(null)
-const virtualScroll = ref(null)
-const historyWindow = shallowRef(null)
+const transcriptView = ref(null)
 const composer = ref(null)
 const savingTodos = ref(false)
 async function setTodosCollapsed(collapsed) {
@@ -490,7 +409,6 @@ async function setTodosCollapsed(collapsed) {
   }
 }
 const trustedImageOriginsBySession = ref(new Map())
-const expandedWorkHistoryIds = ref(new Set())
 const sendingMessageId = computed(() => chat.queueSendingEntryId || (
   chat.activity.phase === 'submitting' || chat.activePendingMessage?.continuationRunId
     ? chat.activePendingMessage?.id : null
@@ -506,12 +424,6 @@ const liveWorkHistory = computed(() => ({
   activeDurationMs: chat.activity.activeDurationMs,
   activeDurationUpdatedAt: chat.activity.activeDurationUpdatedAt
 }))
-function setWorkHistoryExpanded(messageId, expanded) {
-  const next = new Set(expandedWorkHistoryIds.value)
-  if (expanded) next.add(messageId)
-  else next.delete(messageId)
-  expandedWorkHistoryIds.value = next
-}
 const { routeSessionId, routeProjectId, routeMessageId, routeSubagentId, routeSession,
   destination, personalRequested, newSessionRequested, audioNavigationPending, loadRouteSession } = useChatNavigation({
   chat, route, router, composer, controlCenter, subagents, projects
@@ -622,15 +534,9 @@ const unmatchedChildren = computed(() => {
   const matched = new Set([...childrenByMessage.value.values()].flat().map((child) => child.id))
   return subagents.children.filter((child) => isActiveSubagent(child) && !matched.has(child.id))
 })
-const displayMessages = computed(() => (historyWindow.value
-  ? buildChatTranscript(historyWindow.value.items, [], { contextSummaries: historyWindow.value.contextSummaries }).messages
-  : withQueuedTranscriptMessages(
-    transcript.value.messages, chat.activeQueuedMessages, chat.queueSendingEntryId, chat.activePendingMessage?.id
-  )).map(message => {
-  if (message.role !== 'user') return message
-  const blocks = parseQuotedMessage(message.commandPrompt || message.content || '')
-  return blocks.some(block => block.type === 'quote') ? { ...message, quotedContent: blocks } : message
-}))
+const displayMessages = computed(() => withQueuedTranscriptMessages(
+  transcript.value.messages, chat.activeQueuedMessages, chat.queueSendingEntryId, chat.activePendingMessage?.id
+))
 const runPresentation = computed(() => agentRunPresentation({
   runId: chat.runId || chat.current?.activeRun?.id,
   running: chat.running,
@@ -644,16 +550,28 @@ const runPresentation = computed(() => agentRunPresentation({
 const trustedImageOrigins = computed(() => (
   trustedImageOriginsBySession.value.get(chat.current?.id) || emptyItems
 ))
-const {
-  followingBottom, transcriptPreparing, highlightedMessageId, positionLoadFailed, retryPositionLoad,
-  scheduleTranscriptLayout, loadOlderHistory, olderHistoryFailed, showHistoryProgress, historyBottomSpace, enableFollowMode,
-  beginActivityResize, finishActivityResize, handleMessageRendered,
-  handleVirtualScroll, handleScrollKey, handleScrollAreaMouseDown, scrollToTop
-} = useChatViewport({
-  chat, route, scrollArea, scrollContent, virtualScroll,
-  displayMessages, historyWindow, setWorkHistoryExpanded
+const showTranscript = computed(() => !chat.loadError && Boolean(routeSessionId.value
+  ? chat.current?.id === routeSessionId.value : chat.current || chat.activeQueuedMessages.length))
+const followingBottom = computed(() => transcriptView.value?.followingBottom ?? true)
+const positionLoadFailed = computed(() => transcriptView.value?.positionLoadFailed)
+const retryPositionLoad = () => transcriptView.value?.retryPositionLoad()
+const enableFollowMode = () => transcriptView.value?.enableFollowMode()
+const transcriptMessageProps = message => ({
+  subagents: childrenByMessage.value.get(message.id) || emptyItems,
+  showActiveSubagents: message.id === latestAssistantMessageId.value,
+  runPresentation: message.currentTurn ? runPresentation.value : null,
+  trustedImageOrigins: trustedImageOrigins.value,
+  canQuote: canQuote.value,
+  git: currentGit.value,
+  messageActionId: messageActionId.value,
+  timestampNow: messageTimestampNow.value
 })
-watch(() => !transcriptPreparing.value && !historyWindow.value && followingBottom.value
+const transcriptMessageActions = {
+  undo: undoMessage, 'undo-queued': undoQueuedMessage, retry: retryMessage,
+  recover: () => chat.resumeQueuedSend(), 'open-file': openToolFile, 'open-diff': openGitDiff,
+  quote: addQuote, 'prepared-reply': sendPreparedAnswer, 'trust-image-origin': trustImageOrigin
+}
+watch(() => transcriptView.value && !transcriptView.value.transcriptPreparing && !transcriptView.value.historyWindow && followingBottom.value
   && !chat.loadError && chat.current?.id === routeSessionId.value ? routeSessionId.value : null,
 id => { chat.liveTranscriptSessionId = id }, { immediate: true, flush: 'post' })
 const sessionLoadErrorMessage = computed(() => (
@@ -788,7 +706,7 @@ async function retryMessage(message) {
     const result = await chat.retryFailedMessage(message)
     if (!result || chat.current?.id !== sessionId) return
     await nextTick()
-    scheduleTranscriptLayout()
+    transcriptView.value?.scheduleTranscriptLayout()
   } finally {
     messageActionId.value = null
   }
@@ -920,7 +838,7 @@ watch([destination, composerDraftDisabled, routeMessageId, composer], ([target, 
 watch(showHome, async (shown) => {
   if (!shown) return
   await nextTick()
-  scrollToTop()
+  transcriptView.value?.scrollToTop()
 })
 watch(
   () => runPresentation.value.announcement,

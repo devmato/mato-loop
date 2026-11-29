@@ -12,21 +12,26 @@
     :data-render-id="message.renderId || message.id"
     tabindex="-1"
   >
-    <span v-if="message.role === 'user'" class="app-sr-only">Benutzernachricht</span>
+    <div v-if="readOnly && message.role === 'user'" class="chat-message__label row items-center wrap q-gutter-x-sm">Auftrag</div>
+    <span v-else-if="message.role === 'user'" class="app-sr-only">Benutzernachricht</span>
     <span v-else-if="message.showAgentLabel" class="app-sr-only">Assistentenantwort</span>
+    <q-banner v-if="readOnly && message.kind === 'runtime_error' && message.error" rounded class="app-surface-tonal" role="alert">
+      {{ apiErrorMessage(message.error) }}
+    </q-banner>
     <AgentActivityPanel
-      v-if="content || message.workHistory || message.generationStatus === 'interrupted'"
-      hide-provided-files
+      v-else-if="content || message.workHistory || message.generationStatus === 'interrupted'"
+      :hide-provided-files="!readOnly"
+      :read-only="readOnly"
       :history="message.workHistory"
       :subagents="subagents"
       :show-active-subagents="showActiveSubagents"
-      :activity="message.currentTurn ? chat.activity : null"
+      :activity="message.currentTurn ? live.activity : null"
       :presentation="message.currentTurn ? runPresentation : null"
-      :reasoning="message.currentTurn ? chat.streamReasoning : null"
-      :context-summary="message.currentTurn ? chat.streamContextSummary : null"
-      :warnings="message.currentTurn ? chat.runWarnings : emptyItems"
+      :reasoning="message.currentTurn ? live.streamReasoning : null"
+      :context-summary="message.currentTurn ? live.streamContextSummary : null"
+      :warnings="message.currentTurn ? (readOnly ? live.warnings : live.runWarnings) : emptyItems"
       :trusted-image-origins="trustedImageOrigins"
-      :running="chat.running && message.currentTurn"
+      :running="live.running && message.currentTurn"
       :expanded="workHistoryExpanded"
       @open-file="emit('open-file', $event)"
       @history-expanded="emit('history-expanded', message.workHistory?.id || message.id, $event)"
@@ -36,7 +41,7 @@
       @trust-image-origin="emit('trust-image-origin', $event)"
     >
       <MessageContent
-        v-if="message.preparedReply"
+        v-if="!readOnly && message.preparedReply"
         :content="message.preparedReply.markdown"
         :prepared-replies="historyOnly || chat.loading ? [] : message.preparedReply.options"
         class="q-mb-sm"
@@ -47,10 +52,10 @@
         class="chat-message__content"
         :content="content"
         :role="message.error ? 'alert' : undefined"
-        :file-actions="message.fileActions"
+        :file-actions="readOnly ? emptyItems : message.fileActions"
         :research-sources="message.research?.linkedSources || emptyItems"
         :streaming="message.streaming"
-        :quotable="canQuote"
+        :quotable="!readOnly && canQuote"
         :message-size="messageSize"
         :trusted-image-origins="trustedImageOrigins"
         @open-file="emit('open-file', $event)"
@@ -76,6 +81,7 @@
       v-if="message.attachments?.length"
       class="q-mt-sm"
       :attachments="message.attachments"
+      :read-only="readOnly"
     />
     <div v-if="message.voice" class="text-caption app-muted row items-center q-gutter-xs">
       <q-icon name="record_voice_over" size="14px" /><span>Sprachgespräch</span>
@@ -83,12 +89,14 @@
     <FileChanges
       :actions="message.fileChanges"
       :git="git"
+      :read-only="readOnly"
       @open-file="emit('open-file', $event)"
       @open-diff="emit('open-diff', $event)"
       @resize-start="emit('resize-start')"
       @resized="emit('resized')"
     />
     <ChatFiles
+      v-if="!readOnly"
       :actions="message.providedFiles"
       class="q-my-sm"
       @open-file="emit('open-file', $event)"
@@ -122,15 +130,15 @@
         <span v-if="index < metadata.labels.length - 1 || message.createdAt" aria-hidden="true">·</span>
       </template>
       <time
-        v-if="message.createdAt && !message.deliveryStatus"
+        v-if="message.createdAt && (readOnly || !message.deliveryStatus)"
         :datetime="message.createdAt"
         :title="metadata.absoluteTime"
         :aria-label="`Gesendet am ${metadata.absoluteTime}`"
       >
-        {{ metadata.relativeTime }}
+        {{ readOnly ? metadata.absoluteTime : metadata.relativeTime }}
       </time>
       <span
-        v-if="message.deliveryStatus"
+        v-if="!readOnly && message.deliveryStatus"
         class="row inline items-center q-gutter-x-xs"
         :class="{ 'text-negative': message.deliveryStatus === 'failed' }"
         role="status"
@@ -138,7 +146,7 @@
         <q-icon :name="metadata.deliveryIcon" size="1em" aria-hidden="true" />
         <span>{{ metadata.deliveryLabel }}</span>
       </span>
-      <span v-if="message.queueRecoveryId" class="text-negative" role="status">Lokaler Versand pausiert</span>
+      <span v-if="!readOnly && message.queueRecoveryId" class="text-negative" role="status">Lokaler Versand pausiert</span>
       <q-btn
         v-if="metadata.canRecover"
         flat
@@ -168,7 +176,7 @@
         <q-tooltip>Erneut versuchen</q-tooltip>
       </q-btn>
       <q-btn
-        v-if="message.role === 'assistant' && content"
+        v-if="!readOnly && message.role === 'assistant' && content"
         flat round dense size="xs" :icon="copied ? 'check' : 'content_copy'"
         class="chat-message__meta-action chat-message__meta-action--hover q-ml-auto"
         :aria-label="copied ? 'Antwort kopiert' : 'Antwort kopieren'"
@@ -185,6 +193,7 @@ import { useAgentProfileStore } from 'stores/agent-profiles'
 import { useChatStore } from 'src/features/chat/store'
 import { chatMessageText, retryAvailableForMessage } from 'src/features/chat/transcript'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from 'src/utils/date-time'
+import { apiErrorMessage } from 'src/utils/api-errors'
 import AgentActivityPanel from './AgentActivityPanel.vue'
 import ChatFiles from './ChatFiles.vue'
 import ComposerQuote from './ComposerQuote.vue'
@@ -197,13 +206,15 @@ const props = defineProps({
   showActiveSubagents: Boolean,
   runPresentation: { type: Object, default: null },
   trustedImageOrigins: { type: Array, default: () => [] },
-  workHistoryExpanded: Boolean,
+  workHistoryExpanded: { type: Boolean, default: null },
   highlighted: Boolean,
   historyOnly: Boolean,
+  readOnly: Boolean,
+  readOnlyRun: { type: Object, default: null },
   canQuote: Boolean,
   git: { type: Object, default: null },
   messageActionId: { type: String, default: null },
-  timestampNow: { type: Number, required: true }
+  timestampNow: { type: Number, default: undefined }
 })
 const emit = defineEmits([
   'undo', 'undo-queued', 'retry', 'recover', 'open-file', 'open-diff',
@@ -211,10 +222,12 @@ const emit = defineEmits([
   'resize-start', 'resized', 'trust-image-origin'
 ])
 const emptyItems = Object.freeze([])
+const emptyRun = Object.freeze({ running: false, warnings: emptyItems })
 const chat = useChatStore()
 const agentProfiles = useAgentProfileStore()
 const $q = useQuasar()
-const messageSize = computed(() => chat.activeContext.sessionProfile?.messageSize)
+const live = computed(() => props.readOnly ? props.readOnlyRun || emptyRun : chat)
+const messageSize = computed(() => props.readOnly ? undefined : chat.activeContext.sessionProfile?.messageSize)
 const content = computed(() => chatMessageText(props.message))
 const copied = ref(false)
 let copyTimer
@@ -226,6 +239,7 @@ onBeforeUnmount(() => {
 const metadata = computed(() => {
   const message = props.message
   const labels = []
+  if (props.readOnly) return { labels, visible: Boolean(message.createdAt), absoluteTime: formatAbsoluteDateTime(message.createdAt) }
   if (message.role === 'assistant' && !message.continuesAssistantTurn && message.origin !== 'host'
     && !(chat.running && message.currentTurn)) {
     labels.push({ kind: 'agent', text: agentProfiles.byId(message.agentProfileId)?.name || 'Allgemein' })

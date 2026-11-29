@@ -32,6 +32,7 @@ export const useSubagentStore = defineStore('subagents', () => {
   const loading = ref(false)
   const error = ref(null)
   const olderLoading = ref(false)
+  const olderLoadFailed = ref(false)
   const streamContent = ref('')
   const streamUserMessageId = ref(null)
   const streamResearchSources = ref([])
@@ -124,6 +125,7 @@ export const useSubagentStore = defineStore('subagents', () => {
     run.value = null
     loading.value = false
     olderLoading.value = false
+    olderLoadFailed.value = false
     error.value = null
     reconnecting.value = false
     clearStream()
@@ -214,6 +216,7 @@ export const useSubagentStore = defineStore('subagents', () => {
               delete processOutputs.value[message.toolCallId]
             }
           }
+          if (resetHistory) olderLoadFailed.value = false
           resetHistory = false
           error.value = null
           if (!source) activity.value = mergeAgentActivity(emptyActivity(), {
@@ -232,21 +235,28 @@ export const useSubagentStore = defineStore('subagents', () => {
     }
   }
 
-  async function loadOlder() {
+  async function loadOlderMessages(id = selectedId, pageSize = 20) {
     const cursor = current.value?.nextMessageCursor
-    if (!cursor || olderLoading.value || reconnecting.value) return
+    if (id !== selectedId || !cursor || loading.value || olderLoading.value || reconnecting.value) return false
     const version = selectionVersion
     olderLoading.value = true
+    olderLoadFailed.value = false
     try {
-      const { data } = await api.get(`/sessions/${selectedId}/messages`, {
-        params: { cursor, pageSize: 20 }, signal: controller.signal
+      const { data } = await api.get(`/sessions/${id}/messages`, {
+        params: { cursor, pageSize }, signal: controller.signal, suppressErrorToast: true
       })
-      if (version !== selectionVersion || resetHistory || current.value?.nextMessageCursor !== cursor) return
+      if (version !== selectionVersion || resetHistory || current.value?.nextMessageCursor !== cursor) return false
+      if (data.nextCursor === cursor) {
+        olderLoadFailed.value = true
+        return false
+      }
       current.value.messages = mergeMessages(data.items, current.value.messages)
       current.value.contextSummaries = mergeMessages(data.contextSummaries, current.value.contextSummaries)
       current.value.nextMessageCursor = data.nextCursor || null
+      return true
     } catch {
-      // The Axios interceptor displays the error; the cursor remains available.
+      if (version === selectionVersion && !resetHistory && current.value?.nextMessageCursor === cursor) olderLoadFailed.value = true
+      return false
     } finally {
       if (version === selectionVersion) olderLoading.value = false
     }
@@ -430,7 +440,8 @@ export const useSubagentStore = defineStore('subagents', () => {
 
   return {
     parentId, children, childrenLoading, childrenError, current, run, running,
-    loading, error, olderLoading, streamContent, streamUserMessageId, streamResearchSources, streamReasoning, streamContextSummary,
-    processOutputs, completedToolCallId, warnings, activity, reconnecting, loadChildren, open, close, loadOlder
+    loading, error, olderMessagesLoading: olderLoading, olderMessagesLoadFailed: olderLoadFailed,
+    streamContent, streamUserMessageId, streamResearchSources, streamReasoning, streamContextSummary,
+    processOutputs, completedToolCallId, warnings, activity, reconnecting, loadChildren, open, close, loadOlderMessages
   }
 })
