@@ -580,6 +580,7 @@ const messages = {
   'privacy.pseudonymizationFailed': () => 'Die lokale Pseudonymisierung ist fehlgeschlagen.',
   'privacy.pseudonymizationUnavailable': () => 'Die lokale Pseudonymisierung ist derzeit nicht verfügbar.',
   'privacy.privateContentBlocked': () => 'Private Bildinhalte dürfen nicht an das ausgewählte öffentliche Modell gesendet werden.',
+  'privacy.toolCallPlaceholderUnresolved': () => 'Der Tool-Aufruf wurde nicht ausgeführt: Ein Datenschutz-Platzhalter ließ sich auch nach einem Korrekturversuch nicht auflösen.',
   'process.interrupted': () => 'Der Prozess wurde unterbrochen.',
   'process.cancelled': () => 'Der Prozess wurde abgebrochen.',
   'process.failed': () => 'Der Prozess ist fehlgeschlagen.',

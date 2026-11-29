@@ -36,7 +36,9 @@ from mato_loop_backend.web.fetch import WebFetchError, canonicalize_url
 
 LAST_MESSAGE_AT_UNSET = object()
 _TOOL_PREVIEW_BYTES = 2_000
-_PUBLIC_WARNING_CODES = {"privacy.placeholderRestorationIncomplete", "agent.toolCallLimitReached"}
+_PUBLIC_WARNING_CODES = {
+    "privacy.placeholderRestorationIncomplete", "privacy.toolCallRepairing", "agent.toolCallLimitReached",
+}
 
 
 class _StoredFileAction(BaseModel):

@@ -2260,13 +2260,16 @@ async def test_empty_response_after_search_is_repaired(monkeypatch) -> None:
             ProviderResult(content="", finish_reason="stop"),
             ProviderResult(content=answer, finish_reason="stop"),
         ],
+        streamed_contents=["", " ", answer],
     )
 
     await AgentRuntime._execute_loop(db, run)
 
     assert len(requests) == 3
-    assert "previous model turn returned neither" not in projections[1]["system_prompt"]
-    assert "previous model turn returned neither" in projections[2]["system_prompt"]
+    assert projections[2]["system_prompt"] == projections[1]["system_prompt"]
+    assert "previous model turn returned neither" not in (projections[1]["runtime_context"] or "")
+    assert "previous model turn returned neither" in projections[2]["runtime_context"]
+    assert sum(event["type"] == "message.continued" for event in events) == 1
     final_messages = [message for message in _assistant_messages(db) if not message.tool_calls]
     assert [message.content for message in final_messages] == [answer]
     assert any(event.get("delta") == answer for event in events)

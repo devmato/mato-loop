@@ -295,6 +295,7 @@ describe('agent activity', () => {
   it('maps only known runtime warnings to German activity entries', () => {
     expect(runWarningEntries([
       { code: 'privacy.placeholderRestorationIncomplete', modelRequest: 2 },
+      { code: 'privacy.toolCallRepairing', modelRequest: 2 },
       { code: 'provider.unknown', modelRequest: 2 }
     ], 'live', true)).toEqual([{
       key: 'live-2-privacy.placeholderRestorationIncomplete',
@@ -304,6 +305,15 @@ describe('agent activity', () => {
       presentation: {
         title: 'Geschützter Wert nicht verfügbar',
         summary: 'Ein Datenschutz-Platzhalter konnte nicht wiederhergestellt werden.'
+      }
+    }, {
+      key: 'live-2-privacy.toolCallRepairing',
+      type: 'warning',
+      warning: true,
+      live: true,
+      presentation: {
+        title: 'Tool-Aufruf wird erneut angefragt',
+        summary: 'Ein Datenschutz-Platzhalter konnte nicht aufgelöst werden. MatoLoop lässt den Aufruf einmal neu erzeugen.'
       }
     }])
   })

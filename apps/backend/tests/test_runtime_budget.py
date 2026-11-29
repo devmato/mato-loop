@@ -14,7 +14,7 @@ from runtime_helpers import (
 import mato_loop_backend.agent.loop as mock_agent_loop
 import mato_loop_backend.agent.run_support as mock_agent_run_support
 import mato_loop_backend.agent.runtime as mock_agent_runtime
-from mato_loop_backend.agent.run_contracts import AgentRunError
+from mato_loop_backend.agent.run_contracts import AgentRunError, _VisibleResponse
 from mato_loop_backend.agent.run_support import (
     _has_simulated_tool_call,
     _retryable_transient_read,
@@ -30,7 +30,7 @@ from mato_loop_backend.integrations.caldav.adapter import CALDAV_SHARED_TOOLS
 from mato_loop_backend.models import AgentRun, ExecutionAgent, Message, WebSearchPolicy
 from mato_loop_backend.permissions.policy import PermissionDecision
 from mato_loop_backend.providers.base import ProviderResult, ToolCall
-from mato_loop_backend.providers.service import ProviderService
+from mato_loop_backend.providers.service import ProviderService, UnresolvedToolPlaceholder
 from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.settings import IntegrationInstance, IntegrationSettings, ToolSettings
 from mato_loop_backend.settings.effective import filter_agent_profile_integrations
@@ -43,6 +43,51 @@ from mato_loop_backend.tools.secrets import resolve_sudo_password
 from mato_loop_backend.tools.validation import argument_error
 
 pytestmark = pytest.mark.usefixtures("skill_library")
+
+
+@pytest.mark.parametrize("repair_fails", [False, True])
+async def test_unresolved_tool_placeholder_repair(monkeypatch, repair_fails) -> None:
+    corrected = ToolCall("corrected", "read", {"root": "files", "path": "facts.txt"})
+    db, run, requests, projections, events = await _runtime_setup(
+        monkeypatch, [ProviderResult(tool_calls=[corrected]), ProviderResult(content="Done.")],
+        search_policy=WebSearchPolicy.DISABLED, input_budget_tokens=100_000,
+    )
+    complete = ProviderService.complete
+    attempts = 0
+
+    async def complete_with_rejection(db, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1 or repair_fails:
+            await kwargs["on_delta"]("Rejected draft")
+            raise UnresolvedToolPlaceholder()
+        return await complete(db, **kwargs)
+
+    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete_with_rejection))
+    visible = _VisibleResponse()
+    if repair_fails:
+        with pytest.raises(AgentRunError, match="privacy.toolCallPlaceholderUnresolved"):
+            await AgentRuntime._execute_loop(db, run, visible)
+    else:
+        await AgentRuntime._execute_loop(db, run, visible)
+
+    assert (
+        attempts,
+        ["Regenerate the needed calls" in (item["runtime_context"] or "") for item in projections],
+        [event["code"] for event in events if event["type"] == "run.warning"],
+        [event["type"] for event in events if event["type"] == "message.continued"],
+        [call.args[0].id for call in tool_registry._execute_definition.await_args_list],
+        [(message.content, message_payload(message)["warnings"]) for message in _assistant_messages(db)],
+        visible.content,
+    ) == (
+        2 if repair_fails else 3,
+        [False, True] if repair_fails else [False, True, False],
+        ["privacy.toolCallRepairing"],
+        ["message.continued"] * (2 if repair_fails else 1),
+        [] if repair_fails else ["corrected"],
+        [] if repair_fails else [("", ["privacy.toolCallRepairing"]), ("Done.", [])],
+        "",
+    )
 
 
 @pytest.mark.parametrize("failure", ["empty", "javascript", "continuation", "steps"])

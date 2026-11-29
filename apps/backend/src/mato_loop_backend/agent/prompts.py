@@ -221,7 +221,6 @@ def general_system_prompt(
     web_search_required: bool = False,
     web_search_completed: bool = False,
     web_search_retry: int = 0,
-    response_repair_required: bool = False,
     openscad_render_pending: bool = False,
     openscad_source_review_pending: tuple[str, str] | None = None,
     memory_write_pending: bool = False,
@@ -886,11 +885,6 @@ def general_system_prompt(
         )
     if include_local_time:
         runtime_parts.append(_local_time_prompt(current_datetime))
-    if response_repair_required:
-        runtime_parts.append(
-            "The previous model turn returned neither assistant text nor a tool call. Continue the "
-            "latest user request now with either a valid tool call or a non-empty final answer."
-        )
     if web_search_required and not web_search_completed:
         instruction = "Mandatory web research is active and pending. "
         instruction += (

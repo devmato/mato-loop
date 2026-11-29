@@ -932,18 +932,22 @@ def test_ephemeral_projection_keeps_user_references_and_newest_images(persisted_
 
 
 @pytest.mark.parametrize("serialize,history_key", [(provider_service._chat_body, "messages"), (provider_service._responses_body, "input")])
-@pytest.mark.parametrize("source", ["pdf", "tool"])
+@pytest.mark.parametrize("source", ["pdf", "pdf_with_repair", "tool"])
 async def test_ephemeral_images_preserve_the_provider_prefix_across_tool_rounds(serialize, history_key, source):
     provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False)
     model = ModelConfig(provider_id=provider.id, model_id="vision", supports_image_input=True)
-    messages = [{"role": "system", "content": "Stable instructions"}, {"role": "user", "content": "Inspect the PDF"}]
-    assistant_id = uuid4()
+    source_id = uuid4()
+    messages = [
+        {"role": "system", "content": "Stable instructions"},
+        {"role": "user", "source_message_id": str(source_id), "content": "Inspect the PDF"},
+    ]
     if source == "tool":
+        source_id = uuid4()
         messages.extend([
-            {"role": "assistant", "source_message_id": str(assistant_id), "content": "", "tool_calls": [{"id": "capture", "name": "browser_take_screenshot", "arguments": {}}]},
+            {"role": "assistant", "source_message_id": str(source_id), "content": "", "tool_calls": [{"id": "capture", "name": "browser_take_screenshot", "arguments": {}}]},
             {"role": "tool", "tool_call_id": "capture", "content": "Screenshot captured"},
         ])
-    images = {(assistant_id, 0, "pdf-upload:test" if source == "pdf" else "capture", 1): ProviderImageInput(0, png("red"), "private", "image/png")}
+    images = {(source_id, 0, "capture" if source == "tool" else "pdf-upload:test", 1): ProviderImageInput(0, png("red"), "private", "image/png")}
     bodies = []
     for index in range(2):
         projected, direct = mock_agent_run_support._project_ephemeral_images(messages, images, model=model, target_trust_level=TrustLevel.PRIVATE)
@@ -951,10 +955,14 @@ async def test_ephemeral_images_preserve_the_provider_prefix_across_tool_rounds(
             provider=provider, model=model, messages=projected, image_inputs=direct, tools=[],
         )
         bodies.append(serialize(prepared.request))
+        if source == "pdf_with_repair":
+            messages.append({"role": "user", "content": "<system-reminder>\nRetry the empty response.\n</system-reminder>"})
+            continue
         messages.extend([
             {"role": "assistant", "content": "", "tool_calls": [{"id": str(index), "name": "read", "arguments": {"path": "notes.txt"}}]},
             {"role": "tool", "tool_call_id": str(index), "content": "Notes"},
         ])
+    assert "data:image/png;base64," in json.dumps(bodies[0][history_key])
     assert {**bodies[1], history_key: bodies[1][history_key][:len(bodies[0][history_key])]} == bodies[0]
 
 

@@ -20,6 +20,10 @@ const WARNING_PRESENTATIONS = {
   'privacy.placeholderRestorationIncomplete': {
     title: 'Geschützter Wert nicht verfügbar',
     summary: 'Ein Datenschutz-Platzhalter konnte nicht wiederhergestellt werden.'
+  },
+  'privacy.toolCallRepairing': {
+    title: 'Tool-Aufruf wird erneut angefragt',
+    summary: 'Ein Datenschutz-Platzhalter konnte nicht aufgelöst werden. MatoLoop lässt den Aufruf einmal neu erzeugen.'
   }
 }
 

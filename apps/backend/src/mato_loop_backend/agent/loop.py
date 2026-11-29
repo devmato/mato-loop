@@ -76,6 +76,7 @@ from mato_loop_backend.models import (
 from mato_loop_backend.privacy import shared_protection_cache
 from mato_loop_backend.providers.base import ProviderImageInput, ProviderTurnState, ToolCall
 from mato_loop_backend.providers.reasoning import reasoning_profile
+from mato_loop_backend.providers.service import UnresolvedToolPlaceholder
 from mato_loop_backend.sessions.state import is_session_deleted
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
@@ -103,6 +104,17 @@ from mato_loop_backend.tools.secrets import available_secret_references
 from mato_loop_backend.tools.snapshots import collect_tool_snapshots
 from mato_loop_backend.user_profile import user_profile_content_hashes, user_profile_runtime_payload
 from mato_loop_backend.web.access import webfetch_available
+
+_EMPTY_RESPONSE_REPAIR_HINT = (
+    "The previous model turn returned neither assistant text nor a tool call. Continue the "
+    "latest user request now with either a valid tool call or a non-empty final answer."
+)
+_PRIVACY_TOOL_REPAIR_NOTICE = "privacy.toolCallRepairing"
+_PRIVACY_TOOL_REPAIR_HINT = (
+    "Your last tool-call batch was not executed because a privacy placeholder could not be resolved. "
+    "Regenerate the needed calls using only values or unchanged placeholders from the current context. "
+    "Do not guess missing values."
+)
 
 
 async def execute_loop_body(
@@ -238,6 +250,9 @@ async def execute_loop_body(
     required_search_completed = False
     required_search_retries = 0
     empty_response_retries = 0
+    privacy_repair_used = False
+    model_repair_hint: str | None = None
+    privacy_repair_notice_pending = False
     openscad_render_pending = False
     openscad_render_retries = 0
     openscad_pending_paths: set[tuple[str, str]] = set()
@@ -278,6 +293,14 @@ async def execute_loop_body(
     provider_turn_state = ProviderTurnState()
     provider_turn_message_id = None
 
+    async def discard_model_response(*, retry_hint: str | None = None) -> None:
+        nonlocal model_repair_hint
+        model_repair_hint = retry_hint
+        had_draft = bool(visible_response.content_parts or visible_response.reasoning or visible_response.warnings)
+        visible_response.reset()
+        if had_draft:
+            await run_events.publish(run.id, {"type": "message.continued"})
+
     while True:
         continuation_received = await cls._await_continuations(run.id)
         if continuation_received:
@@ -287,6 +310,8 @@ async def execute_loop_body(
                 await run_events.publish(run.id, {"type": "run.timing", "runId": str(run.id), **run_timing_payload(run)})
             await cls._transcribe_continuation_messages(db, run)
         if continuation_received or continuation_context_stale:
+            model_repair_hint = None
+            privacy_repair_notice_pending = False
             empty_script_rounds = 0
             script_finalization = False
             read_evidence_available = False
@@ -577,7 +602,6 @@ async def execute_loop_body(
             web_search_required=required_search and not tool_budget_exhausted,
             web_search_completed=required_search_completed,
             web_search_retry=required_search_retries,
-            response_repair_required=empty_response_retries > 0,
             openscad_render_pending=openscad_render_pending,
             openscad_source_review_pending=openscad_source_review_pending,
             memory_write_pending=memory_write_pending,
@@ -691,7 +715,7 @@ async def execute_loop_body(
                 load_skill_results=load_skill_results,
                 runtime_context="\n\n".join(part for part in (review_context, tool_budget_prompt(
                     None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),
-                ), finalization_context) if part) or None,
+                ), finalization_context, model_repair_hint) if part) or None,
                 schemas=schemas,
                 offered_tool_names=frozenset(effective_toolset.tools if effective_toolset else ()),
                 tool_snapshots=collect_tool_snapshots(
@@ -730,23 +754,37 @@ async def execute_loop_body(
         model_request = model_requests + 1
         if await is_session_deleted(db, chat_session):
             raise AgentRunError("session.inTrash")
-        model_turn = await complete_model_turn(
-            cls, db, run, chat_session, visible_response,
-            projection=projection,
-            ephemeral_images=ephemeral_images,
-            model=model,
-            trust_level=model_trust_level,
-            request_options=request_options,
-            settings=runtime_settings,
-            schemas=schemas,
-            model_request=model_request,
-            user_message=next((message for message in reversed(records) if message.role == "user"), None),
-            hold_response=hold_response,
-            provider_turn_state=provider_turn_state,
-        )
+        try:
+            model_turn = await complete_model_turn(
+                cls, db, run, chat_session, visible_response,
+                projection=projection,
+                ephemeral_images=ephemeral_images,
+                model=model,
+                trust_level=model_trust_level,
+                request_options=request_options,
+                settings=runtime_settings,
+                schemas=schemas,
+                model_request=model_request,
+                user_message=next((message for message in reversed(records) if message.role == "user"), None),
+                hold_response=hold_response,
+                provider_turn_state=provider_turn_state,
+            )
+        except UnresolvedToolPlaceholder as exc:
+            if privacy_repair_used:
+                await discard_model_response()
+                raise AgentRunError("privacy.toolCallPlaceholderUnresolved") from exc
+            await discard_model_response(retry_hint=_PRIVACY_TOOL_REPAIR_HINT)
+            model_requests += 1
+            privacy_repair_used = True
+            privacy_repair_notice_pending = True
+            await run_events.publish(run.id, {
+                "type": "run.warning", "code": _PRIVACY_TOOL_REPAIR_NOTICE, "modelRequest": model_request,
+            })
+            continue
         if model_turn is None:
             continuation_context_stale = True
             continue
+        model_repair_hint = None
         if record_tool_previews(records, projection):
             await db.commit()
         result = model_turn.result
@@ -925,6 +963,7 @@ async def execute_loop_body(
             if tool_budget_exhausted or empty_response_retries >= EMPTY_RESPONSE_RETRIES:
                 raise AgentRunError("agent.emptyResponse")
             empty_response_retries += 1
+            await discard_model_response(retry_hint=_EMPTY_RESPONSE_REPAIR_HINT)
             logger.warning("Agent run %s received an empty model response; retrying", run.id)
             continue
         empty_response_retries = 0
@@ -932,6 +971,9 @@ async def execute_loop_body(
             tool_budget_exhausted and not normalized_calls
             and agent_run_support._has_simulated_tool_call(assistant_content)
         )
+        if privacy_repair_notice_pending:
+            visible_response.warnings.append(_PRIVACY_TOOL_REPAIR_NOTICE)
+            privacy_repair_notice_pending = False
         assistant, continued = await persist_model_response(
             cls, db, run, chat_session, visible_response,
             result=result,

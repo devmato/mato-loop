@@ -125,6 +125,11 @@ def _pseudonymization_provider_error(exc: PseudonymizationError) -> ProviderErro
     return ProviderError("Local pseudonymization failed", code=str(exc))
 
 
+class UnresolvedToolPlaceholder(ProviderError):
+    def __init__(self) -> None:
+        super().__init__("A tool argument has an unresolved privacy placeholder", code="privacy.pseudonymizationFailed")
+
+
 def _temperature_option(config: dict[str, Any]) -> float | None:
     value = config.get("temperature")
     if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
@@ -934,7 +939,10 @@ class ProviderService:
                         if call.name == "run_tool_script":
                             result.restore_script_arguments = pseudonymizer.restore_value
                         else:
-                            call.arguments = pseudonymizer.restore_value(call.arguments)
+                            try:
+                                call.arguments = pseudonymizer.restore_value(call.arguments)
+                            except PseudonymizationError as exc:
+                                raise UnresolvedToolPlaceholder() from exc
                     if result.reasoning is not None:
                         result.reasoning.text = pseudonymizer.restore_text(
                             result.reasoning.text,

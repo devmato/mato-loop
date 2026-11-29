@@ -614,7 +614,7 @@ async def test_public_complete_rejects_unknown_pseudonym_marker(monkeypatch) -> 
 
     monkeypatch.setattr(service_module, "chat_completions", fake_chat_completions)
 
-    with pytest.raises(ProviderError) as exc_info:
+    with pytest.raises(service_module.UnresolvedToolPlaceholder) as exc_info:
         await ProviderService.complete(
             AsyncMock(spec=AsyncSession),
             provider=provider,

@@ -374,6 +374,7 @@ _MESSAGES = {
     "provider.requestFailed": "The model provider request failed.",
     "provider.unavailable": "The model provider is unavailable.",
     "privacy.privateContentBlocked": "Private image content cannot be sent to the selected public model.",
+    "privacy.toolCallPlaceholderUnresolved": "A tool call was not executed because a privacy placeholder could not be resolved after one automatic repair attempt.",
     "permission.userDenied": "The user explicitly denied this action.",
     "personaProfile.defaultProtected": "The default persona cannot be deleted.",
     "personaProfile.duplicate": "A persona with this name already exists.",

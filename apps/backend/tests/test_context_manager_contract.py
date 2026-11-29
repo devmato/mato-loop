@@ -2963,7 +2963,6 @@ def test_dynamic_memory_is_separate_from_runtime_prompt() -> None:
         current_datetime=datetime(2026, 7, 27, 8, 31, tzinfo=UTC),
         web_search_required=True,
         memory_write_pending=True,
-        response_repair_required=True,
         tool_call_limit=8,
         research_tool_calls_used=1,
         research_tool_call_limit=4,
@@ -2982,7 +2981,6 @@ def test_dynamic_memory_is_separate_from_runtime_prompt() -> None:
         "Tool budget: 8 calls",
         "Required memory mutation remains unresolved.",
         "Local time:",
-        "The previous model turn returned neither assistant text nor a tool call.",
         "Mandatory web research is active and pending.",
     )
     positions = [prompt.index(prefix) for prefix in runtime_prefixes]
