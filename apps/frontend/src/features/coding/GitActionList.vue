@@ -19,7 +19,7 @@
     <q-expansion-item v-if="individual.length" dense label="Einzelaktionen">
       <q-item v-for="command in individual" :key="command.name" dense clickable :disable="busy" @click="run(command)">
         <q-item-section avatar><q-icon :name="command.icon" color="primary" /></q-item-section>
-        <q-item-section><q-item-label>{{ labels[command.name] || command.label }}</q-item-label></q-item-section>
+        <q-item-section><q-item-label>{{ command.label }}</q-item-label></q-item-section>
         <q-item-section side><q-icon name="play_arrow" /></q-item-section>
       </q-item>
     </q-expansion-item>
@@ -36,16 +36,15 @@ defineEmits(['refresh'])
 const catalog = useCommandStore(), actions = useGitActionStore()
 const items = computed(() => catalog.items.filter(command => command.source === 'git'))
 const commands = names => names.map(name => items.value.find(command => command.name === name)).filter(Boolean)
-const labels = { 'git-review': 'Nur prüfen', 'git-push': 'Nur pushen' }
 const groups = computed(() => [
   { title: '', items: commands(['git-implement', 'git-check', 'git-complete']) },
-  { title: 'Veröffentlichen', items: commands(['git-publish', 'git-open-pr']) }
+  { title: 'Veröffentlichen', items: commands(['git-publish', 'git-publish-pr']) }
 ].filter(group => group.items.length))
 const individual = computed(() => commands(['git-review', 'git-commit', 'git-merge', 'git-push', 'git-sync']))
 const busy = computed(() => props.disabled || (catalog.loading && !catalog.loaded) || actions.messageDisabled)
 function description(command) {
-  if (command.name === 'git-complete' && props.targetBranch) return `Bei Bedarf committen und in ${props.targetBranch} übernehmen.`
-  if (command.name === 'git-publish' && props.remote && props.targetBranch) return `Zielbranch nach ${props.remote}/${props.targetBranch} pushen.`
+  if (command.name === 'git-complete' && props.targetBranch) return `${command.description} Zielbranch: ${props.targetBranch}.`
+  if (command.name === 'git-publish' && props.remote && props.targetBranch) return `${command.description} Remote-Ziel: ${props.remote}/${props.targetBranch}.`
   return command.description
 }
 async function run(command) {

@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.models import ChatSession
 
+CommandGroup = Literal["chat", "git-workflows", "git-actions"]
+
 
 @dataclass(frozen=True)
 class Command:
@@ -19,6 +21,8 @@ class Command:
     icon: str = "terminal"
     mutates_workspace: bool = False
     initial_workspace_mode: Literal["local", "worktree"] | None = None
+    group: CommandGroup = "chat"
+    aliases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

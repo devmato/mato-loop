@@ -162,7 +162,9 @@ def build_approval_actions(approval: ApprovalRequest) -> list[MessagingApprovalA
     if approval.request_type != "agent_action":
         return []
     decisions: Iterable[ApprovalDecision]
-    if approval.capability == "skills.write" and approval.action_kind in {"build_skill", "edit_skill"}:
+    if approval.capability == "session.handoff" or (
+        approval.capability == "skills.write" and approval.action_kind in {"build_skill", "edit_skill"}
+    ):
         decisions = ("deny",)
     else:
         available = set(approval.available_decisions)
@@ -204,6 +206,8 @@ def build_approval_prompt_text(approval: ApprovalRequest) -> str:
         "edit_skill",
     }:
         lines.extend(("", "Prüfe diese Skill-Freigabe in MatoLoop."))
+    if approval.capability == "session.handoff":
+        lines.extend(("", "Prüfe und erlaube die Übergabe mit dem vollständigen Startauftrag in MatoLoop."))
     if summary:
         lines.extend(("", summary))
     if reason:
@@ -327,6 +331,7 @@ async def resolve_approval_action(
         or approval.run_id is None
         or not _valid_endpoint(endpoint, approval)
         or decision not in _ACTION_LABELS
+        or (approval.capability == "session.handoff" and decision != "deny")
     ):
         raise MessagingApprovalError
 

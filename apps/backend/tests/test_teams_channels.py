@@ -11,7 +11,7 @@ from zipfile import ZipFile
 import httpx
 import pytest
 from fastapi import FastAPI
-from matoloop_teams_protocol import Delivery, Event, Identity
+from matoloop_teams_protocol import Blob, Delivery, Event, Identity
 from matoloop_teams_protocol.app_package import icon
 from PIL import Image, ImageDraw
 from sqlalchemy.exc import SQLAlchemyError
@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.api.errors import ApiError, register_error_handlers
 from mato_loop_backend.api.routes import teams_channels
 from mato_loop_backend.appearance import AppearanceSettings, normalize_logo
-from mato_loop_backend.messaging import teams
+from mato_loop_backend.messaging import sessions, teams, telegram
 from mato_loop_backend.messaging.formatting import render_channel_text
 from mato_loop_backend.messaging.questions import (
     MessagingQuestionEnvelope,
@@ -236,6 +236,8 @@ async def test_teams_package_uses_saved_instance_branding(monkeypatch, custom_lo
         assert manifest["version"] == payload["version"]
         assert manifest["name"] == {"short": name[:30].rstrip(), "full": name}
         assert manifest["developer"]["termsOfUseUrl"] == payload["termsUrl"]
+        menu = manifest["bots"][0]["commandLists"][0]["commands"]
+        assert {item["title"] for item in menu} == {"/new", "/sessions", "/current", "/help"}
         for private in (who.tenant_id, settings[TeamsChannelSettings].credential_id, "relay.example"):
             assert str(private).encode() not in raw_manifest
         outline_png, color_png = archive.read("outline.png"), archive.read("color.png")
@@ -487,7 +489,66 @@ async def test_teams_help_queues_a_readable_command_card(monkeypatch):
     command_rows = {
         row["inlines"][0]["text"] for row in card["body"] if row["type"] == "RichTextBlock"
     }
-    assert {"/new", "/use <ID>", "/git-review"} <= command_rows
+    assert {"/new", "/use <ID>", "/git-review", "/git-publish-pr", "/assistant-init", "/unlink", "/fork"} <= command_rows
+    assert "/git-open-pr" not in command_rows
+
+
+@pytest.mark.parametrize("adapter", [teams, telegram])
+@pytest.mark.parametrize("invalid", [None, "argument", "attachment", "unowned"])
+async def test_channel_fork_selects_the_copy_once_without_starting_an_agent(monkeypatch, adapter, invalid):
+    who = identity()
+    source_id, user_id, inbox_id = uuid4(), uuid4(), uuid4()
+    endpoint = MessagingEndpoint(
+        id=uuid4(), user_id=user_id, provider=adapter.__name__.split(".")[-1], enabled=True,
+        current_session_id=source_id, paired_user_id=str(who.user_id), paired_chat_id=who.conversation_id,
+        channel_state={"bindingId": "paired"},
+    )
+    user = UserAccount(id=user_id, is_active=True)
+    copy = ChatSession(id=uuid4(), user_id=user_id, title="Kopie: Ausgangssession")
+    db = AsyncMock(spec=AsyncSession)
+    text = ("/FORK@bot" if adapter is telegram else "/fork") + (" extra" if invalid == "argument" else "")
+    payload = {"chatId": who.conversation_id, "userId": str(who.user_id), "text": text, "bindingId": "paired"}
+    lookup = [source_id if invalid is None else None] if invalid in {None, "unowned"} else []
+    if adapter is teams:
+        now = datetime.now(UTC)
+        event = Event(id=inbox_id, identity=who, generation=uuid4(), kind="message", text=text,
+                      message_id="fork", received_at=now, expires_at=now + timedelta(seconds=30),
+                      blobs=[Blob(id=uuid4(), filename="test.txt", mime_type="text/plain", size=1)]
+                      if invalid == "attachment" else [])
+        payload["envelope"] = event.model_dump(mode="json")
+        db.scalar.side_effect = lookup
+        monkeypatch.setattr(teams, "available_endpoint", AsyncMock(return_value=endpoint))
+    else:
+        payload["media"] = [{"fileId": "attachment"}] if invalid == "attachment" else []
+        payload["replyToMessageId"] = "existing-question"
+        db.scalar.side_effect = [user, endpoint, *lookup, user, endpoint]
+        monkeypatch.setattr(telegram, "channel_provider_allowed", AsyncMock(return_value=True))
+        monkeypatch.setattr(telegram, "_download_media", AsyncMock(side_effect=AssertionError("No media downloads")))
+    inbox = MessagingInbox(id=inbox_id, endpoint_id=endpoint.id, status="processing", payload=payload)
+    db.get.side_effect = lambda model, *_args, **_kwargs: inbox if model is MessagingInbox else endpoint
+    monkeypatch.setattr(adapter, "AsyncSessionFactory", lambda: nullcontext(db))
+    start = AsyncMock()
+    monkeypatch.setattr(adapter, "start_message", start)
+
+    async def commit_copy(transaction, session_id, owner_id, *, before_commit):
+        assert (transaction, session_id, owner_id) == (db, source_id, user_id)
+        before_commit(copy)
+        assert (endpoint.current_session_id, inbox.session_id, inbox.status) == (copy.id, copy.id, "completed")
+        assert db.add.call_args.args[0].inbox_id == inbox.id
+        await transaction.commit()
+
+    fork = AsyncMock(side_effect=commit_copy)
+    monkeypatch.setattr(sessions, "fork_session", fork)
+    args = (inbox_id, TeamsChannelSettings(), AsyncMock()) if adapter is teams else (inbox_id,)
+    await adapter.process_inbox(*args)
+    await adapter.process_inbox(*args)  # Delivery retry must not copy the new target again.
+
+    assert endpoint.current_session_id == (source_id if invalid else copy.id)
+    assert (inbox.status, inbox.agent_run_id) == ("completed", None)
+    assert fork.await_count == int(invalid is None)
+    assert db.add.call_args.args[0].destination == who.conversation_id
+    db.commit.assert_awaited_once()
+    start.assert_not_awaited()
 
 
 @pytest.mark.parametrize("question_type", ["single_choice", "multiple_choice"])

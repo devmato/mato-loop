@@ -18,6 +18,7 @@ import { useGitActionStore } from '../src/features/coding/git-actions-store'
 import { sessionCreatePayload } from '../src/features/chat/state'
 import { useCommandStore } from '../src/features/commands/store'
 import CommandList from '../src/features/commands/CommandList.vue'
+import { parseWebSessionCommand, runWebSessionCommand } from '../src/features/commands/web-session'
 import { useChatStore } from '../src/features/chat/store'
 import { useExecutionAgentStore } from '../src/features/computers/store'
 import { useProjectStore } from '../src/features/projects/store'
@@ -33,6 +34,28 @@ import { useConfirm } from 'src/composables/confirm'
 
 let app, root
 afterEach(() => { app?.unmount(); root?.remove(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.useRealTimers() })
+
+it('dispatches local navigation and help without a chat send and validates IDs', async () => {
+  const id = '8b11bde4-5fbb-4bb5-84c4-8da642a162a6'
+  const context = {
+    projectId: 'p', router: { push: vi.fn() }, search: { openDialog: vi.fn() },
+    chat: { current: { id, title: 'Titel' } }, showHelp: vi.fn(), notify: vi.fn()
+  }
+  const run = text => runWebSessionCommand(parseWebSessionCommand(text), context)
+  await run('/new')
+  await run('/sessions')
+  await run(`/USE\t${id.toUpperCase()}`)
+  await run('/current')
+  await run('/help')
+  expect(await run('/use')).toBe(false)
+  expect(context.router.push.mock.calls.map(([route]) => route.query)).toEqual([{ project: 'p', new: '1' }, { session: id }])
+  expect(context.search.openDialog).toHaveBeenCalledOnce()
+  expect(context.showHelp).toHaveBeenCalledOnce()
+  expect(context.notify.mock.calls.map(([message]) => message)).toEqual([
+    `Aktuelle Session: Titel (${id})`, 'Nutze /use <vollständige Session-ID>.'
+  ])
+  expect(parseWebSessionCommand('/git_publish_pr')).toBeNull()
+})
 
 it('hides a directly opened personal chat after restoring its binding', async () => {
   setActivePinia(createPinia())
@@ -164,7 +187,7 @@ it('queues publication without a remote or a connected computer in the Git app',
   expect(send).toHaveBeenCalledWith('/git-sync', { preserveDraft: true, activeFile: null })
 })
 
-it.each(['git-complete', 'git-publish', 'git-open-pr', 'git-merge'])('submits the requested route without an extra dialog (%s)', async name => {
+it.each(['git-complete', 'git-publish', 'git-publish-pr', 'git-merge'])('submits the requested route without an extra dialog (%s)', async name => {
   const pinia = createPinia()
   setActivePinia(pinia)
   useCommandStore().items = [{ name, label: name, source: 'git' }]
@@ -188,19 +211,19 @@ it('shows the workflow and both publication routes above one shared hint and col
   const pinia = createPinia()
   setActivePinia(pinia)
   useChatStore().outboxLoaded = true
-  useCommandStore().items = ['git-init', 'git-implement', 'git-check', 'git-complete', 'git-publish', 'git-open-pr',
+  useCommandStore().items = ['git-init', 'git-implement', 'git-check', 'git-complete', 'git-publish', 'git-publish-pr',
     'git-review', 'git-commit', 'git-merge', 'git-push', 'git-sync']
-    .map(name => ({ name, label: name, source: 'git' }))
+    .map(name => ({ name, label: { 'git-review': 'Nur prüfen', 'git-push': 'Nur pushen' }[name] || name, description: name, source: 'git' }))
   root = document.createElement('div')
   app = createApp({ render: () => h(GitActionList, { targetBranch: 'develop', remote: 'origin' }) })
   app.use(pinia).use(Quasar, quasarOptions).mount(root)
   expect([...root.querySelector('.q-list').children].map(item => item.querySelector('.q-item__label')?.textContent || item.textContent)
     .filter(Boolean)).toEqual([
-    'git-implement', 'git-check', 'git-complete', 'Veröffentlichen', 'git-publish', 'git-open-pr',
+    'git-implement', 'git-check', 'git-complete', 'Veröffentlichen', 'git-publish', 'git-publish-pr',
     'Jeder Schritt schließt seine noch offenen Vorstufen ein.',
     'Einzelaktionen'
   ])
-  expect(root.textContent).toContain('Zielbranch nach origin/develop pushen.')
+  expect(root.textContent).toContain('Remote-Ziel: origin/develop.')
   const toggle = root.querySelector('.q-expansion-item [aria-expanded="false"]')
   toggle.click()
   await nextTick()

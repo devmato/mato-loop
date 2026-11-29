@@ -21,7 +21,7 @@ kannst du Telegrams Funktion **Antworten** an der Fragen-Nachricht verwenden. Da
 Texteingabe wechselt direkt zur nächsten Frage. Mit
 **Antworten senden** schließt du die Rückfrage ab; **Ablehnen** beendet sie ohne Antworten.
 
-Die endgültige Antwort wird als normale Nachricht zugestellt und zusammen mit der Anfrage vollständig in der zugehörigen MatoLoop-Session gespeichert. Telegram stellt Überschriften, Hervorhebungen, Listen, Links, Zitate und Code passend dar; komplexere Inhalte wie Tabellen, Mathematik oder Mermaid-Diagramme erscheinen in einer lesbaren Text- oder Codeform. Mit `/new` beginnst du eine neue Session, `/sessions` zeigt zuletzt verwendete Sessions und `/use <ID>` wechselt die Session. `/current`, `/stop`, `/unlink` und `/help` stehen ebenfalls zur Verfügung.
+Die endgültige Antwort wird als normale Nachricht zugestellt und zusammen mit der Anfrage vollständig in der zugehörigen MatoLoop-Session gespeichert. Telegram stellt Überschriften, Hervorhebungen, Listen, Links, Zitate und Code passend dar; komplexere Inhalte wie Tabellen, Mathematik oder Mermaid-Diagramme erscheinen in einer lesbaren Text- oder Codeform. Mit `/new` beginnst du eine neue Session, `/sessions` zeigt zuletzt verwendete Sessions und `/use <ID>` wechselt die Session. `/current`, `/stop`, `/fork`, `/unlink` und `/help` stehen ebenfalls zur Verfügung.
 
 ## Teams verbinden
 
@@ -191,15 +191,21 @@ Hostport frei. Verbinde nur vertrauenswürdige Container mit diesem Netz.
    Der Teams-Chat bleibt derselbe. Falls die Karte nicht ankommt, kannst du
    nach erfolgreicher Bestätigung trotzdem eine Nachricht senden.
 
-Mit `/new`, `/sessions`, `/use <ID>`, `/current`, `/stop`, `/unlink` und `/help`
+Mit `/new`, `/sessions`, `/use <ID>`, `/current`, `/stop`, `/fork`, `/unlink` und `/help`
 steuerst du deine Sessions. `/sessions` zeigt die letzten acht verwendeten Chats
 untereinander als Karte. Wähle einen Chat, um direkt zu wechseln. Die nächste
 Nachricht geht an diesen Chat. `/use <ID>` funktioniert weiterhin.
 Über das Befehlsmenü am Eingabefeld kannst du `/sessions`, `/new`, `/current`
 und `/help` auswählen. Teams trägt den Befehl ins Eingabefeld ein; sende ihn
 danach wie eine Nachricht ab.
-`/help` zeigt eine Übersicht mit je einer
-Zeile pro Befehl, getrennt nach **Chat und Sessions** und **Coding**.
+`/help` gruppiert die Befehle nach **Chat & Session**, **Git-Workflows** und
+**Weitere Git-Aktionen**.
+
+Mit `/fork` wechselst du in Telegram und Teams in eine unabhängige Kopie der
+gewählten Session. Sende den Befehl ohne Argumente oder neue Anhänge. Eine
+laufende Antwort bleibt in der ursprünglichen Session und läuft dort weiter;
+in die Kopie kommt nur der bereits abgeschlossene Verlauf.
+
 Coding-Befehle behalten in Teams ihre normale Schreibweise, beispielsweise
 `/git-review`; wähle vorher eine Session
 mit Computer und Workspace. Mit einem Relay, der Antwort-Streaming unterstützt,
@@ -273,7 +279,7 @@ ordnet diese Schreibweise automatisch demselben Befehl zu. In Telegram stehen
 folgende Befehle zur Verfügung:
 
 - `/git_init`: Git im gewählten Workspace anlegen, ohne Commit oder Veröffentlichung.
-- `/git_implement`, `/git_check`, `/git_complete`, `/git_publish` und `/git_open_pr`: [Schritte für den besprochenen Plan](git-und-worktrees.md#nach-einer-umsetzung-automatisch-abschlieen), vom Umsetzen bis zur Veröffentlichung. Der PR ist die Alternative zum lokalen Merge und Push.
+- `/git_implement`, `/git_check`, `/git_complete`, `/git_publish` und `/git_publish_pr`: [Schritte für den besprochenen Plan](git-und-worktrees.md#nach-einer-umsetzung-automatisch-abschlieen), vom Umsetzen bis zur Veröffentlichung. Der PR ist die Alternative zum lokalen Merge und Push. `/git_open_pr` funktioniert weiterhin als Alias.
 - `/git_review` (**Prüfen**): Änderungen einschließlich noch nicht übernommener Commits prüfen, ohne Projektdateien zu ändern.
 - `/git_finish` (**Abschließen**): Fehlende oder veraltete Reviews und betroffene Checks ergänzen, sichere Korrekturen innerhalb der Aufgabe und nötige Aufgabencommits erledigen. Auf dem konfigurierten Zielbranch endet der Auftrag lokal; sonst folgt die getrennte Worktree-Integration per Rebase nur bei Bedarf und Fast-forward. Kein Push.
 - `/git_commit`: Ausgewählte Arbeitsänderungen ausdrücklich committen, ohne Push.

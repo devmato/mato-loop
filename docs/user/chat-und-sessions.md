@@ -47,7 +47,9 @@ Modellvorgaben gehören zu [Standardmodellen und Sessionvorlagen](provider-und-m
 
 Gib `/` ins Eingabefeld ein. Tippen filtert die Befehlspalette; mit den Pfeiltasten wechselst du zwischen Treffern. Mit Klick, Tab oder Enter übernimmst du einen Vorschlag. Hast du einen verfügbaren Befehl schon vollständig getippt, sendet Enter ihn direkt. Escape schließt die Palette. Vorhandene Argumente und Anhänge bleiben beim Auswählen erhalten.
 
-Die Benutzernachricht zeigt den aufgelösten Auftrag. Rückgängig stellt den ursprünglichen Befehlsaufruf wieder her. Nicht verfügbare Aktionen nennen ihre Voraussetzungen.
+Bei Agentenaufträgen zeigt die Benutzernachricht den aufgelösten Auftrag. Rückgängig stellt den ursprünglichen Befehlsaufruf wieder her. Nicht verfügbare Aktionen nennen ihre Voraussetzungen.
+
+Im Webchat öffnet `/new` einen neuen Chat, `/sessions` die Session-Suche und `/use <ID>` eine Session anhand ihrer vollständigen ID. `/current` zeigt Titel und ID, `/stop` stoppt die laufende Antwort und `/help` öffnet die Befehlsübersicht. Diese Befehle werden nicht an das Modell gesendet.
 
 ### Planen, recherchieren und vergleichen
 
@@ -56,6 +58,12 @@ Die Benutzernachricht zeigt den aufgelösten Auftrag. Rückgängig stellt den ur
 - `/compare [Optionen]` wägt konkrete Optionen nach passenden Kriterien ab. Gib Namen, URLs oder beides an, etwa `/compare https://www.bookstackapp.com/ vs. Wiki.js für unsere interne Doku`. Der Agent kennzeichnet Fakten, die er nicht überprüfen kann.
 
 Der Zusatz ist optional: `/plan` allein greift das besprochene Vorhaben auf, `/compare` kann Links aus dem Chat verwenden. Ist der Bezug nicht eindeutig, fragt der Agent nach. Antworte darauf normal im Chat, ohne den Befehl zu wiederholen. Die Befehle wechseln weder Profil noch Rechte und starten keine Umsetzung. Gib sie erst mit einem separaten Auftrag frei. Git und OpenSpec sind für die Planung nicht erforderlich.
+
+### Ein Vorhaben an ein Projekt übergeben
+
+Sag zum Beispiel „Setz diese Idee in einer neuen Session im Projekt MatoLoop um“. Der Agent formuliert Titel und Startauftrag aus dem Chat. In der Web-UI siehst du in der Freigabe Zielprojekt, Titel und den genauen Auftrag. Nach deiner Freigabe erstellt MatoLoop die Session nach den Projektvorgaben und startet den Auftrag. Du bekommst einen Link. Chatverlauf, Anhänge und Freigaben werden nicht übernommen.
+
+Mit „Bereite die Übergabe vor“ bekommst du nur einen Entwurf im bisherigen Chat. „Leg dafür eine Session an“ startet keinen Auftrag. Im Plan-Profil bleibt es beim Entwurf.
 
 ### Eine Unterhaltung kopieren
 

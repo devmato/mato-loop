@@ -3,19 +3,20 @@
     <q-item v-if="commands.loading && !commands.loaded"><q-item-section>Wird geladen …</q-item-section></q-item>
     <q-item v-else-if="commands.failed" clickable @click="refresh"><q-item-section>Befehle erneut laden</q-item-section></q-item>
     <q-item v-else-if="!filtered.length"><q-item-section class="app-muted">Keine passenden Befehle verfügbar.</q-item-section></q-item>
-    <q-item
-      v-for="(command, index) in filtered" :id="`${id}-${index}`" :key="command.name"
-      dense clickable role="option" :aria-selected="index === activeIndex" :active="index === activeIndex"
-      :disable="disabled || Boolean(command.disabledReason)" class="rounded-borders"
-      @mouseenter="activeIndex = index" @click="select(command)"
-    >
-      <q-item-section>
-        <div class="row items-center no-wrap full-width">
-          <span class="col-shrink ellipsis q-mr-sm">/{{ command.name }}</span>
-          <span class="col ellipsis app-muted">{{ command.disabledReason || command.description }}</span>
-        </div>
-      </q-item-section>
-    </q-item>
+    <div v-for="group in groups" :key="group.id" role="group" :aria-label="group.label">
+      <q-item-label v-if="group.label" header class="q-py-sm">{{ group.label }}</q-item-label>
+      <q-item
+        v-for="{ command, index } in group.items" :id="`${id}-${index}`" :key="command.name"
+        dense clickable role="option" :aria-selected="index === activeIndex" :active="index === activeIndex"
+        :disable="disabled || Boolean(command.disabledReason)" class="rounded-borders"
+        @mouseenter="activeIndex = index" @click="select(command)"
+      >
+        <q-item-section>
+          <q-item-label>/{{ command.name }}{{ command.argument ? ` ${command.argument}` : '' }}</q-item-label>
+          <q-item-label caption>{{ command.disabledReason || command.description }}</q-item-label>
+        </q-item-section>
+      </q-item>
+    </div>
   </q-list>
 </template>
 
@@ -26,7 +27,17 @@ import { useCommandCatalog } from './catalog'
 const props = defineProps({ id: { type: String, required: true }, filter: { type: String, default: '' }, disabled: Boolean })
 const emit = defineEmits(['selected', 'resize'])
 const { commands, refresh } = useCommandCatalog()
-const filtered = computed(() => commands.items.filter(command => command.name.includes(props.filter.replace(/^\//u, '').toLowerCase())))
+const query = computed(() => props.filter.replace(/^\//u, '').toLowerCase().replaceAll('_', '-'))
+const spellings = command => [command.name, ...(command.aliases || [])]
+const filtered = computed(() => commands.items.filter(command => spellings(command).some(name => name.includes(query.value))))
+const groups = computed(() => {
+  const result = new Map()
+  filtered.value.forEach((command, index) => {
+    if (!result.has(command.group)) result.set(command.group, { id: command.group, label: command.groupLabel, items: [] })
+    result.get(command.group).items.push({ command, index })
+  })
+  return [...result.values()]
+})
 const activeIndex = ref(0)
 const activeId = computed(() => filtered.value.length ? `${props.id}-${activeIndex.value}` : undefined)
 watch(filtered, (items, previous) => {
@@ -41,8 +52,7 @@ function select(command = filtered.value[activeIndex.value]) {
   return true
 }
 function selectSuggestion() {
-  const name = props.filter.slice(1).toLowerCase()
-  if (filtered.value.some(command => command.name === name && !command.disabledReason)) return false
+  if (filtered.value.some(command => spellings(command).includes(query.value) && !command.disabledReason)) return false
   return select()
 }
 function move(delta) {

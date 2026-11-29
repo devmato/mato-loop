@@ -217,6 +217,7 @@
           @add-attachments="addAttachmentFiles"
           @remove-attachment="!composerActionsDisabled && chat.removeAttachmentFile($event)"
           @send="send"
+          @session-command="runSessionCommand"
           @stop="chat.stop"
           @update="!composerActionsDisabled && chat.updateActive($event)"
           @update:draft="updateComposerDraft"
@@ -295,7 +296,9 @@ import HomeContent from 'src/features/home/HomeContent.vue'
 import ComputerChoiceStrip from 'src/features/chat/components/ComputerChoiceStrip.vue'
 import ProjectDialog from 'src/features/projects/ProjectDialog.vue'
 import ChatComposer from 'src/features/chat/components/ChatComposer.vue'
+import { runWebSessionCommand } from 'src/features/commands/web-session'
 import { newSessionQueueKey, queueKeyForEntry, sessionScopeKey } from './state'
+import { readComposerDraft as parseComposerDraft } from './quote-drafts'
 import { useChatNavigation } from './useChatNavigation'
 import { useSessionTabs } from './useSessionTabs'
 import SessionTabs from './components/SessionTabs.vue'
@@ -320,6 +323,7 @@ import { useProviderStore } from 'stores/providers'
 import { useProjectStore } from 'stores/projects'
 import { useSessionTemplateStore } from 'src/features/settings/session-templates-store'
 import { useQuestionStore } from 'stores/questions'
+import { useSearchStore } from 'stores/search'
 import { useToolSettingsStore } from 'stores/tool-settings'
 import { useInstanceLimitsStore } from 'stores/instance-limits'
 import { useWorkspaceStore } from 'stores/workspace'
@@ -342,6 +346,7 @@ const router = useRouter()
 const $q = useQuasar()
 const { confirm } = useConfirm()
 const chat = useChatStore()
+const search = useSearchStore()
 const { enabled: sessionTabsEnabled, tabs: sessionTabs, position: sessionTabsPosition, activeKey: activeSessionTabKey } = useSessionTabs({ chat, route })
 const subagents = useSubagentStore()
 const agentProfiles = useAgentProfileStore()
@@ -816,6 +821,25 @@ async function send(content, options) {
 async function sendPreparedAnswer(content) {
   enableFollowMode()
   await chat.send(content, { preserveDraft: true })
+}
+
+async function runSessionCommand(command) {
+  if (composerActionsDisabled.value) return
+  const sessionId = routeSessionId.value, projectId = routeProjectId.value, owner = chat.draftOwnerUserId
+  const draftAtSource = () => sessionId ? chat.drafts.sessionMessages[sessionId] || ''
+    : chat.drafts.newSessions[sessionScopeKey(projectId)]?.message || ''
+  const initialDraft = draftAtSource()
+  try {
+    const handled = await runWebSessionCommand(command, {
+      chat, router, projectId, search, showHelp: () => composer.value?.showCommandHelp(),
+      notify: (message, type = 'info') => $q.notify({ type, message })
+    })
+    if (handled && chat.draftOwnerUserId === owner && draftAtSource() === initialDraft) {
+      chat.setDraft(parseComposerDraft(initialDraft).quoteMarkdown, { sessionId, projectId })
+    }
+  } catch (error) {
+    notifyError(error)
+  }
 }
 
 function addAttachmentFiles(files, done, options) {

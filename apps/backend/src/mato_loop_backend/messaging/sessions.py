@@ -14,6 +14,7 @@ from mato_loop_backend.automations import AutomationError
 from mato_loop_backend.files.storage import SessionStorage, SessionStorageError
 from mato_loop_backend.media.attachments import AttachmentInput
 from mato_loop_backend.messaging.endpoints import stop_endpoint_work
+from mato_loop_backend.messaging.outbox import enqueue_text
 from mato_loop_backend.models import (
     AgentRun,
     ChatSession,
@@ -22,7 +23,19 @@ from mato_loop_backend.models import (
     MessagingInbox,
     TitleGenerationStatus,
 )
-from mato_loop_backend.sessions.commands import parse_command, registered_commands
+from mato_loop_backend.sessions.commands import (
+    CHANNEL_COMMANDS,
+    FORK_COMMAND,
+    GROUP_LABELS,
+    UNLINK_COMMAND,
+    channel_command_name,
+    parse_command,
+    split_command,
+)
+from mato_loop_backend.sessions.commands import (
+    channel_menu as registered_channel_menu,
+)
+from mato_loop_backend.sessions.fork import fork_session
 from mato_loop_backend.sessions.service import SessionServiceError, get_owned_session
 from mato_loop_backend.sessions.workflow_commands import WORKFLOW_COMMANDS
 from mato_loop_backend.settings.effective import default_agent_profile_id
@@ -59,31 +72,59 @@ async def new_session(db: AsyncSession, endpoint: MessagingEndpoint) -> ChatSess
         raise
 
 
-def session_command_parts(text: str) -> tuple[str, str]:
-    command, _, argument = text.strip().partition(" ")
-    return command.split("@", 1)[0].casefold(), argument
+def channel_menu():
+    return [
+        (heading, [*items, FORK_COMMAND] if heading == GROUP_LABELS["chat"] else items)
+        for heading, items in registered_channel_menu()
+    ]
 
 
-def session_help_sections(provider: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    provider_name = "Telegram" if provider == "telegram" else "Teams"
-    return (
-        [
-            ("/new", "nächste Nachricht in einer neuen Session"),
-            ("/sessions", "aus den letzten Chats wählen" if provider == "teams" else "letzte Sessions anzeigen"),
-            ("/use <ID>", "Session auswählen"),
-            ("/current", "aktuelle Session anzeigen"),
-            ("/stop", "laufende Antwort stoppen"),
-            ("/unlink", f"{provider_name}-Verknüpfung lösen"),
-            *((f"/{item.name}", item.description) for item in WORKFLOW_COMMANDS),
-        ],
-        [
-            (
-                "/" + (item.name.replace("-", "_") if provider == "telegram" else item.name),
-                item.description,
+def session_help_sections(provider: str) -> list[tuple[str, list[tuple[str, str]]]]:
+    return [
+        (heading, [
+            (f"/{channel_command_name(item, provider)} {getattr(item, 'argument', '')}".rstrip(), item.description)
+            for item in items
+        ])
+        for heading, items in channel_menu()
+    ]
+
+
+async def fork_channel_session(
+    db: AsyncSession, inbox: MessagingInbox, endpoint: MessagingEndpoint, *,
+    argument: str, has_attachments: bool, destination: str,
+) -> None:
+    # The adapters hold the paired endpoint and inbox locks through the fork commit.
+    def finish(text: str, target: ChatSession | None = None) -> None:
+        if target is not None:
+            endpoint.current_session_id = inbox.session_id = target.id
+        enqueue_text(db, endpoint, destination=destination, key=f"command:{inbox.id}",
+                     text=text, inbox_id=inbox.id)
+        inbox.status = "completed"
+        inbox.processing_at = inbox.next_attempt_at = inbox.error_code = None
+
+    if argument.strip() or has_attachments:
+        finish("/fork wird ohne Argumente oder neue Anhänge ausgeführt.")
+    elif endpoint.current_session_id is None:
+        finish("Wähle zuerst mit /sessions und /use <ID> eine Session aus.")
+    elif await db.scalar(select(ChatSession.id).where(
+        ChatSession.id == endpoint.current_session_id,
+        ChatSession.user_id == endpoint.user_id,
+        ChatSession.session_type == "chat",
+        ChatSession.parent_session_id.is_(None),
+    )) is None:
+        finish("Session nicht gefunden. Nutze /sessions für gültige IDs.")
+    else:
+        try:
+            await fork_session(
+                db, endpoint.current_session_id, endpoint.user_id,
+                before_commit=lambda target: finish(
+                    f"Aktuelle Session: {target.title} ({str(target.id)[:8]})", target,
+                ),
             )
-            for item in registered_commands() if item not in WORKFLOW_COMMANDS
-        ],
-    )
+        except SessionServiceError as exc:
+            raise ChannelMessageError(exc.code) from exc
+        return
+    await db.commit()
 
 
 async def recent_chat_sessions(
@@ -120,22 +161,21 @@ async def session_command(
         [AsyncSession, MessagingEndpoint], Awaitable[ChatSession]
     ] = new_session,
 ) -> tuple[str, bool] | None:
-    command, argument = session_command_parts(text)
-    if command not in {"/new", "/sessions", "/use", "/current", "/stop", "/unlink", "/help"}:
+    command, argument = split_command(text)
+    if not any(command == item.name for item in CHANNEL_COMMANDS):
         return None
     provider = "Telegram" if endpoint.provider == "telegram" else "Teams"
-    if command == "/help":
-        sessions, coding = session_help_sections(endpoint.provider)
-        response = (
-            "\n".join(f"{name} - {description}" for name, description in sessions)
-            + "\n\nCoding (zuerst eine Session mit Computer und Workspace über /use <ID> auswählen):\n"
-            + "\n".join(f"{name} - {description}" for name, description in coding)
+    if command == "help":
+        response = "\n\n".join(
+            "\n".join([heading, *(f"{name} – {description}" for name, description in commands)])
+            for heading, commands in session_help_sections(endpoint.provider)
         )
-    elif command == "/new":
+        response += "\n\nWähle für Git zuerst eine Session mit Computer und Workspace über /use <ID>."
+    elif command == "new":
         session = await create_session(db, endpoint)
         endpoint.current_session_id = session.id
         response = "Die nächste Nachricht startet eine neue Session."
-    elif command == "/sessions":
+    elif command == "sessions":
         sessions = await recent_chat_sessions(
             db, endpoint, limit=10, since=datetime.now(UTC) - timedelta(days=7),
         )
@@ -145,7 +185,7 @@ async def session_command(
             if sessions
             else "Keine Session aus den letzten sieben Tagen gefunden."
         )
-    elif command == "/use":
+    elif command == "use":
         short_id = argument.strip().casefold()
         session = None
         if 4 <= len(short_id) <= 36 and all(c in "0123456789abcdef-" for c in short_id):
@@ -167,7 +207,7 @@ async def session_command(
         else:
             endpoint.current_session_id = session.id
             response = f"Aktuelle Session: {session.title} ({str(session.id)[:8]})"
-    elif command == "/current":
+    elif command == "current":
         session = (
             await db.get(ChatSession, endpoint.current_session_id)
             if endpoint.current_session_id
@@ -178,7 +218,7 @@ async def session_command(
             if session is not None and session.user_id == endpoint.user_id
             else "Keine Session ausgewählt. Die nächste Nachricht öffnet deinen persönlichen Chat."
         )
-    elif command == "/stop":
+    elif command == "stop":
         run_id = (
             (
                 await db.scalar(
@@ -203,7 +243,7 @@ async def session_command(
             if run_id and AgentRuntime.cancel(run_id)
             else "Keine laufende Antwort."
         )
-    else:
+    elif command == UNLINK_COMMAND.name:
         await stop_endpoint_work(db, endpoint.id, exclude_inbox_id=inbox.id)
         endpoint.paired_user_id = None
         endpoint.paired_chat_id = None
@@ -214,7 +254,9 @@ async def session_command(
             endpoint.pairing_code_hash = endpoint.pairing_expires_at = None
             endpoint.channel_state = {"unlinkedBy": str(inbox.id)}
         response = f"{provider} wurde von MatoLoop getrennt."
-    return response, command == "/unlink"
+    else:
+        return None
+    return response, command == UNLINK_COMMAND.name
 
 
 async def start_message(

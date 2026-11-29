@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Callable
 from copy import deepcopy
 from uuid import UUID, uuid4
 
@@ -55,9 +56,12 @@ def _remap_tool_call_references(calls: list[dict], references: dict[str, str]) -
         call["arguments"] = json.dumps(arguments, ensure_ascii=True) if encoded else arguments
 
 
-async def fork_session(db: AsyncSession, session_id: UUID, user_id: UUID) -> ChatSession:
+async def fork_session(
+    db: AsyncSession, session_id: UUID, user_id: UUID, *,
+    before_commit: Callable[[ChatSession], None] | None = None,
+) -> ChatSession:
     # Finish the transaction and file cleanup even when the HTTP request disconnects.
-    task = asyncio.create_task(_fork_session(db, session_id, user_id))
+    task = asyncio.create_task(_fork_session(db, session_id, user_id, before_commit=before_commit))
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
@@ -65,7 +69,10 @@ async def fork_session(db: AsyncSession, session_id: UUID, user_id: UUID) -> Cha
         raise
 
 
-async def _fork_session(db: AsyncSession, session_id: UUID, user_id: UUID) -> ChatSession:
+async def _fork_session(
+    db: AsyncSession, session_id: UUID, user_id: UUID, *,
+    before_commit: Callable[[ChatSession], None] | None = None,
+) -> ChatSession:
     await db.execute(select(UserAccount.id).where(UserAccount.id == user_id).with_for_update(key_share=True))
     source = await get_owned_session(db, session_id, user_id, for_update=True)
     if source is None:
@@ -184,6 +191,10 @@ async def _fork_session(db: AsyncSession, session_id: UUID, user_id: UUID) -> Ch
         await db.flush()
         for summary, previous_id in copied_summaries:
             summary.previous_summary_id = previous_id
+        if before_commit is not None:
+            # Stage caller-owned state in the same transaction as the snapshot.
+            before_commit(target)
+            await db.flush()
         commit_attempted = True
         await db.commit()
     except BaseException as exc:

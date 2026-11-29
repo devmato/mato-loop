@@ -8,6 +8,18 @@
     >
       <CommandList :id="paletteId" ref="commandList" :filter="slashQuery || ''" :disabled="inputDisabled" @selected="selectCommand" @resize="commandMenu?.updatePosition()" />
     </AppMenu>
+    <q-dialog v-model="commandHelpOpen" :aria-labelledby="`${paletteId}-help-title`">
+      <q-card class="full-width">
+        <q-card-section class="row items-center justify-between">
+          <div :id="`${paletteId}-help-title`" class="text-h6">MatoLoop-Befehle</div>
+          <q-btn v-close-popup flat round dense icon="close" aria-label="Befehlshilfe schließen" />
+        </q-card-section>
+        <q-separator />
+        <q-card-section class="scroll" style="max-height: 65dvh">
+          <CommandList :id="`${paletteId}-help`" :disabled="inputDisabled" @selected="selectCommand" />
+        </q-card-section>
+      </q-card>
+    </q-dialog>
     <q-card
       flat
       class="app-surface chat-composer__card"
@@ -168,16 +180,16 @@
               round
               dense
               class="composer-action"
-              :color="queueSend ? 'secondary' : 'primary'"
-              :icon="queueSend ? 'schedule_send' : 'arrow_upward'"
-              :aria-label="voiceActivity ? voiceSendLabel : queueSend ? 'Nachricht vormerken' : 'Nachricht jetzt senden'"
+              :color="queueSend && !webSessionCommand ? 'secondary' : 'primary'"
+              :icon="queueSend && !webSessionCommand ? 'schedule_send' : 'arrow_upward'"
+              :aria-label="webSessionCommand ? 'Befehl ausführen' : voiceActivity ? voiceSendLabel : queueSend ? 'Nachricht vormerken' : 'Nachricht jetzt senden'"
               type="button"
               :loading="sendingRecording || starting || finalizing"
               :disable="stopping || (voiceActivity && !canFinishAndSend)"
               @click="submit()"
             />
             <q-btn
-              v-if="canSendDuringRun && (!voiceActivity || canFinishAndSend)"
+              v-if="canSendDuringRun && !webSessionCommand && (!voiceActivity || canFinishAndSend)"
               flat
               round
               dense
@@ -214,9 +226,9 @@
               round
               dense
               class="composer-action"
-              :color="queueSend ? 'secondary' : 'primary'"
-              :icon="queueSend ? 'schedule_send' : 'arrow_upward'"
-              :aria-label="voiceActivity ? voiceSendLabel : queueSend ? 'Nachricht vormerken' : 'Nachricht senden'"
+              :color="queueSend && !webSessionCommand ? 'secondary' : 'primary'"
+              :icon="queueSend && !webSessionCommand ? 'schedule_send' : 'arrow_upward'"
+              :aria-label="webSessionCommand ? 'Befehl ausführen' : voiceActivity ? voiceSendLabel : queueSend ? 'Nachricht vormerken' : 'Nachricht senden'"
               type="button"
               :loading="sendingRecording || starting || finalizing"
               :disable="voiceActivity ? !canFinishAndSend : sendDisabled"
@@ -249,6 +261,7 @@ import { clipboardAttachmentFiles } from 'src/features/chat/attachment-drafts'
 import { formatAttachmentDuration } from 'src/features/files/attachments'
 import { sessionModel } from '../session-model'
 import CommandList from 'src/features/commands/CommandList.vue'
+import { parseWebSessionCommand } from 'src/features/commands/web-session'
 import VoicePanel from 'src/features/voice/VoicePanel.vue'
 import { useVoiceStore } from 'src/features/voice/store'
 
@@ -267,7 +280,7 @@ const props = defineProps({
   queueMode: Boolean,
   attachments: { type: Array, default: () => [] }
 })
-const emit = defineEmits(['add-attachments', 'remove-attachment', 'send', 'stop', 'update', 'update:draft'])
+const emit = defineEmits(['add-attachments', 'remove-attachment', 'send', 'session-command', 'stop', 'update', 'update:draft'])
 const stopLocked = ref(false)
 let stopLockTimer
 const $q = useQuasar()
@@ -294,6 +307,7 @@ const queueModifier = ref(false)
 const queueSend = computed(() => queueModifier.value || (props.running ? sendMode.value === 'queue' : props.queueMode))
 const commandList = ref(null)
 const commandMenu = ref(null)
+const commandHelpOpen = ref(false)
 const composerWidth = ref(0)
 const paletteId = useId()
 const draft = computed(() => props.readDraft ? props.readDraft() : props.draft)
@@ -314,6 +328,7 @@ const draftQuotes = computed(() => composerDraft.value.quotes)
 watch(draftScope, () => { editingQuote.value = null })
 const slashDismissed = ref(false)
 const slashQuery = computed(() => /^\/[a-z0-9_-]*$/iu.test(draftText.value) ? draftText.value : null)
+const webSessionCommand = computed(() => parseWebSessionCommand(draftText.value))
 const paletteOpen = computed(() => !inputDisabled.value && !voiceActivity.value
   && !slashDismissed.value && slashQuery.value !== null)
 watch(draft, () => { slashDismissed.value = false })
@@ -390,16 +405,16 @@ const canFinishAndSend = computed(() => (
 const sendDisabled = computed(() => (
   inputDisabled.value
   || editingQuote.value !== null
-  || (props.running && !props.queueMode)
+  || (props.running && !props.queueMode && !webSessionCommand.value)
   || starting.value
   || recording.value
   || finalizing.value
   || sendingRecording.value
-  || !modelSupportsTools.value
+  || (!modelSupportsTools.value && !webSessionCommand.value)
   || !draftHasContent.value
 ))
 const canSendDuringRun = computed(() => props.running && (voiceActivity.value || (
-  props.queueMode && draftHasContent.value && !sendDisabled.value
+  (props.queueMode || webSessionCommand.value) && draftHasContent.value && !sendDisabled.value
 )))
 const sessionSettingsWarning = computed(() => settingsFields.value?.warning || '')
 
@@ -414,6 +429,7 @@ function resizeComposer({ width }) {
 
 function selectCommand(command) {
   const argumentsText = draftText.value.replace(/^\/[a-z0-9_-]*(?:\s+|$)/iu, '')
+  commandHelpOpen.value = false
   dismissCommands()
   updateDraft(`/${command.name} ${argumentsText}`)
   void nextTick(() => focusInput())
@@ -468,12 +484,17 @@ function outgoingContent() {
 
 function submit(event, fromSendButton = false) {
   if (event?.isComposing) return
-  if (paletteOpen.value && (commandList.value?.pending || commandList.value?.selectSuggestion())) return
+  if (!webSessionCommand.value && paletteOpen.value && (commandList.value?.pending || commandList.value?.selectSuggestion())) return
   if (recording.value) {
     void finishAndSendRecording(fromSendButton)
     return
   }
   if (sendDisabled.value) return
+  if (webSessionCommand.value) {
+    dismissCommands()
+    emit('session-command', webSessionCommand.value)
+    return
+  }
   if (fromSendButton) lockStopAfterSend()
   emit('send', outgoingContent(), { interrupt: props.running && !queueSend.value })
 }
@@ -704,6 +725,7 @@ onBeforeUnmount(() => {
 
 defineExpose({
   focus: focusInput,
+  showCommandHelp: () => { commandHelpOpen.value = true },
   insertQuote,
   quoteEditing: computed(() => editingQuote.value !== null),
   cancelAudioActivity,

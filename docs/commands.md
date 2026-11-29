@@ -6,8 +6,10 @@
 Providers register one `CommandProvider` from `sessions/command_contracts.py` with a
 unique source, one or more commands, an availability callback and a preparation
 callback. Command names use lowercase letters, digits and hyphens. The parser maps
-underscores to hyphens in invocations without changing arguments. Duplicate
-sources or names are rejected instead of silently replacing another command.
+underscores to hyphens in invocations without changing arguments. Providers can
+declare invocation aliases; names and aliases cannot conflict with each other or
+reserved session commands. `/git-open-pr` resolves to `/git-publish-pr` for both
+new invocations and saved-command retries. Existing transcript text is retained.
 The Git provider lives in `sessions/git_commands.py`; the generic menu has no Git
 dependency. `sessions/workflow_commands.py` defines `/plan`, `/research` and `/compare`
 as turn-local instructions for the selected profile without new tools or permission grants.
@@ -27,6 +29,18 @@ Choosing a suggestion by click, Enter or Tab inserts `/name `, retaining existin
 text and attachments. The palette closes and focus stays in the input. A fully typed,
 enabled command can be submitted directly with Enter. Arrow keys navigate enabled entries; Escape dismisses
 the palette. Git app action buttons remain direct, explicit agent requests.
+
+The web palette and channel help group commands as Chat & Session, Git Workflows,
+and Further Git Actions. Telegram uses underscore names in its native menu and help;
+Teams uses hyphens and advertises a curated session-menu subset in the app package.
+Core session menu entries are shared with the standalone package generator in
+`matoloop_teams_protocol/session_commands.py`. Browser session commands execute UI
+actions without submitting an agent turn. `/use` takes a full session UUID in the
+browser; channels also accept unique ID prefixes. `/fork` snapshots completed
+history without an agent turn. On Telegram or Teams it selects the copy for the
+calling endpoint in the same transaction that completes the command. The original
+run is unaffected. Arguments and new attachments are not accepted. Unlink and
+pairing stay channel-specific.
 
 ## Ownership and configuration
 

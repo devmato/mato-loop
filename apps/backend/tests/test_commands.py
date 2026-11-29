@@ -5,6 +5,7 @@ import pytest
 
 from mato_loop_backend.agent.projection import _summary_source, message_dict
 from mato_loop_backend.api.routes.projects import ProjectRequest
+from mato_loop_backend.messaging.sessions import session_help_sections
 from mato_loop_backend.messaging.telegram import telegram_commands
 from mato_loop_backend.models import (
     ChatSession,
@@ -62,6 +63,31 @@ async def test_browser_and_telegram_share_portable_coding_commands(monkeypatch):
     monkeypatch.setattr("mato_loop_backend.sessions.git_commands.inspect_repository", AsyncMock(side_effect=AssertionError("Catalog must not probe Git")))
     catalog = await command_catalog(AsyncMock(), ChatSession(user_id=uuid4()))
     assert {item["name"]: item["disabledReason"] for item in catalog if item["source"] == "git"} == dict.fromkeys(OUTPUT_FORMATS)
+    web = {item["name"]: item for item in catalog}
+    telegram = {item.command: item.description for item in telegram_commands()}
+    help_sections = session_help_sections("telegram")
+    assert [title for title, _ in help_sections] == ["Chat & Session", "Git-Workflows", "Weitere Git-Aktionen"]
+    assert set(telegram) - set(name.replace("-", "_") for name in web) == {"unlink", "fork"}
+    assert dict(help_sections[0][1])["/fork"] == telegram["fork"]
+    assert set(web) >= {"new", "sessions", "use", "current", "stop", "help", "assistant-init"}
+    assert dict(row for _, rows in help_sections for row in rows)["/use <ID>"] == web["use"]["description"] == telegram["use"]
+    assert web["git-publish-pr"]["group"] == "git-workflows"
+    assert web["git-review"]["group"] == web["git-push"]["group"] == "git-actions"
+    assert "git-open-pr" not in web and "git_open_pr" not in telegram
+
+
+async def test_publish_pr_alias_resolves_saved_commands_and_preserves_arguments_and_history():
+    invocation = "/GIT_OPEN_PR@my_bot --commit only these changes"
+    canonical = parse_command("/git-publish-pr")
+    assert parse_command(invocation) is parse_command("/git-open-pr") is canonical
+    session = ChatSession(id=uuid4(), user_id=uuid4())
+    command = await prepare_command(AsyncMock(), session, canonical, invocation)
+    assert command["name"] == "git-publish-pr"
+    assert command["context"]["arguments"] == "--commit only these changes"
+    message = Message(id=uuid4(), role="user", content=invocation,
+                      provider_data={"_matoloop": {"codingCommand": {**command, "name": "git-open-pr"}}})
+    assert message_payload(message)["content"] == invocation
+    assert "Never push to the PR target" in message_dict(message)["content"]
 
 
 @pytest.mark.parametrize("content", ["/plan", "/research lokale KI", "/compare https://example.com/ vs. Wiki.js"])
@@ -517,7 +543,7 @@ async def test_git_commands_are_prepared_without_git_prerequisites(monkeypatch, 
     ))
     assert ((
         "This integration/PR needs a separate worktree; an attached source branch must differ from the target. "
-    ) in task["instructions"]) == (name in {"git-merge", "git-pr", "git-open-pr"})
+    ) in task["instructions"]) == (name in {"git-merge", "git-pr", "git-publish-pr"})
 
 
 def test_existing_session_cannot_change_workspace_mode():

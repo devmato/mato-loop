@@ -28,16 +28,9 @@ def adaptive_card(body: list[dict], actions: list[dict]) -> dict:
 
 
 def help_card() -> dict:
-    sessions, coding = session_help_sections("teams")
     body = [text_block("MatoLoop-Befehle", size="Medium", weight="Bolder")]
-    for heading, commands in (("Chat und Sessions", sessions), ("Coding", coding)):
+    for heading, commands in session_help_sections("teams"):
         body.append(text_block(heading, weight="Bolder", spacing="Medium"))
-        if heading == "Coding":
-            body.append(text_block(
-                "Wähle zuerst unter /sessions einen Chat mit Computer und Workspace.",
-                size="Small",
-                spacing="Small",
-            ))
         body.extend({
             "type": "RichTextBlock",
             "spacing": "Small",
@@ -46,6 +39,7 @@ def help_card() -> dict:
                 {"type": "TextRun", "text": f" – {description}"},
             ],
         } for name, description in commands)
+    body.append(text_block("Wähle für Git zuerst unter /sessions einen Chat mit Computer und Workspace.", size="Small"))
     return adaptive_card(body, [])
 
 

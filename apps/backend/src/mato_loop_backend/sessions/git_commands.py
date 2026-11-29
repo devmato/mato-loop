@@ -158,24 +158,25 @@ LOCAL_COMPLETION = (
 )
 
 COMMANDS = (
-    Command("git-finish", "Abschließen", "Prüfen, nötige Fehler beheben und lokal abschließen. Kein Push.",
-        LOCAL_ONLY + LOCAL_COMPLETION, icon="fact_check", mutates_workspace=True),
+    Command("git-finish", "Vorhandene Umsetzung abschließen", "Prüfen, nötige Fehler beheben und lokal abschließen. Kein Push.",
+        LOCAL_ONLY + LOCAL_COMPLETION, icon="fact_check", mutates_workspace=True, group="git-actions"),
     Command("git-init", "Git-Repository anlegen", "Git im gewählten Workspace initialisieren.",
         "Inspect the selected workspace and its parents. If it already belongs to a Git repository, report that and stop. "
         "Otherwise initialize Git in exactly the selected workspace, respecting the configured initial branch. "
         "Do not create a remote, make a first commit, publish files, or change existing files.",
-        icon="create_new_folder", mutates_workspace=True, initial_workspace_mode="local"),
-    Command("git-review", "Prüfen", "Code auf Fehler und unnötige Komplexität prüfen. Ändert nichts.",
+        icon="create_new_folder", mutates_workspace=True, initial_workspace_mode="local", group="git-actions"),
+    Command("git-review", "Nur prüfen", "Vorhandenen Code prüfen, ohne ihn zu ändern.",
         "Review the working changes and unpublished commits against the configured target. "
         + REVIEW_INSTRUCTIONS + "Report only: do not repair or modify the project, commit, merge, "
-        "push, or create a pull request. Temporary check files outside the project are allowed by normal permissions.", icon="fact_check"),
+        "push, or create a pull request. Temporary check files outside the project are allowed by normal permissions.",
+        icon="fact_check", group="git-actions"),
     Command("git-merge", "Lokal übernehmen", "Aufgabencommits linear in den Zielbranch übernehmen und prüfen. Kein Push.",
-        "Do not push. " + REVIEW_INSTRUCTIONS + MERGE_INSTRUCTIONS, icon="merge", mutates_workspace=True),
+        "Do not push. " + REVIEW_INSTRUCTIONS + MERGE_INSTRUCTIONS, icon="merge", mutates_workspace=True, group="git-actions"),
     Command("git-commit", "Commit", "Aufgabenänderungen lokal committen. Kein Push.",
         COMMIT_INSTRUCTIONS + COMMIT_RULES
         + "Do not fetch, merge, push, or create a pull request.",
-        icon="save", mutates_workspace=True),
-    Command("git-push", "Pushen", "Vorhandene Commits veröffentlichen. Kein neuer Commit oder Pull Request.",
+        icon="save", mutates_workspace=True, group="git-actions"),
+    Command("git-push", "Nur pushen", "Vorhandene Commits veröffentlichen. Kein neuer Commit oder Pull Request.",
         "Inspect the current HEAD, configured local target and existing commits before publishing. "
         "If the session is in a separate worktree and its current HEAD is an ancestor of the configured local target, "
         "push that target branch's current commit to its remote branch, not the worktree HEAD. "
@@ -188,8 +189,8 @@ COMMANDS = (
         "with a normal non-force push. "
         "Leave pending working changes untouched. Do not commit, fetch, merge, rebase, discard work, or update local branches. "
         "On rejection, report the blocker and stop without retrying or repairing.",
-        icon="cloud_upload", mutates_workspace=True),
-    Command("git-pr", "Pull Request", "Prüfen, bei Bedarf committen, Aufgabenbranch pushen und PR erstellen oder aktualisieren.",
+        icon="cloud_upload", mutates_workspace=True, group="git-actions"),
+    Command("git-pr", "PR für vorhandene Umsetzung", "Vorhandene Änderungen prüfen, bei Bedarf committen und als PR veröffentlichen.",
         PUBLICATION_INSTRUCTIONS + "Inspect pending changes and unpublished commits against the configured remote target. "
         "Require a clean working tree; otherwise report the blocker and stop. "
         "Keep the current branch or detached HEAD; do not create or switch local branches. "
@@ -205,20 +206,20 @@ COMMANDS = (
         "Generate an accurate title and description including actual checks and limitations. "
         "If host access is missing, explain what is required. Do not update the local target or merge the PR. "
         "Later PR integration must use squash or rebase, not a merge commit.",
-        icon="published_with_changes", mutates_workspace=True),
+        icon="published_with_changes", mutates_workspace=True, group="git-actions"),
     Command("git-sync", "Pull (Fast-forward)", "Zielbranch im Projektverzeichnis per Fast-forward vom Remote aktualisieren.",
         "Inspect the original project checkout. Fetch the configured remote target. "
         "Update only if the checkout is clean, on the configured target branch, and fast-forwardable. "
         "Use fast-forward-only merge. Otherwise stop and explain the state. "
         "Do not switch branches, stash, reset, discard work, or update other session worktrees.",
-        icon="sync", mutates_workspace=True),
+        icon="sync", mutates_workspace=True, group="git-actions"),
     Command("git-remote", "Remote einrichten", "Remote-Adresse hinzufügen oder ändern.",
         "Configure only the remote explicitly requested in the host-resolved context. "
         "If its name or address is missing, ask the user before changing Git configuration. "
         "Use the original project repository. Inspect existing remotes and make an exact add or URL update. "
         "Use the computer's authentication; do not put credentials in the address or display stored credentials. "
         "Verify the resulting address. Do not fetch, push, rename/delete another remote, or modify files.",
-        icon="settings_ethernet", mutates_workspace=True, initial_workspace_mode="local"),
+        icon="settings_ethernet", mutates_workspace=True, initial_workspace_mode="local", group="git-actions"),
 )
 
 
@@ -227,28 +228,28 @@ WORKFLOW_OUTPUT = {
     "git-check": OUTPUT_FORMATS["git-review"],
     "git-complete": OUTPUT_FORMATS["git-finish"],
     "git-publish": "Action 'Push': distinguish local completion from publication; report the remote target and verified commit.",
-    "git-open-pr": OUTPUT_FORMATS["git-pr"],
+    "git-publish-pr": OUTPUT_FORMATS["git-pr"],
 }
 OUTPUT_FORMATS.update(WORKFLOW_OUTPUT)
 COMMANDS += (
-    Command("git-implement", "Umsetzen", "Plan aus dem Chat umsetzen.",
+    Command("git-implement", "Plan umsetzen", "Plan aus dem Chat umsetzen und nötige Checks ausführen.",
         "Stop after implementation and its checks. Do not commit, merge, push or create a PR.",
-        icon="build", mutates_workspace=True),
-    Command("git-check", "Prüfen", "Review und Checks, ohne Commit.",
+        icon="build", mutates_workspace=True, group="git-workflows"),
+    Command("git-check", "Umsetzen und prüfen", "Offene Planpunkte umsetzen, Review und Checks ausführen. Kein Commit.",
         REVIEW_INSTRUCTIONS + "Report findings without repairing them. Do not commit, merge, push or create a PR.",
-        icon="fact_check", mutates_workspace=True),
-    Command("git-complete", "Lokal mergen", "Bei Bedarf committen und lokal übernehmen.",
-        LOCAL_ONLY + LOCAL_COMPLETION, icon="merge", mutates_workspace=True),
-    Command("git-publish", "Pushen", "Lokal mergen und den Zielbranch pushen.",
+        icon="fact_check", mutates_workspace=True, group="git-workflows"),
+    Command("git-complete", "Umsetzen und lokal abschließen", "Offene Planpunkte umsetzen, prüfen, committen und lokal übernehmen. Kein Push.",
+        LOCAL_ONLY + LOCAL_COMPLETION, icon="merge", mutates_workspace=True, group="git-workflows"),
+    Command("git-publish", "Umsetzen und Zielbranch veröffentlichen", "Offene Planpunkte umsetzen, lokal abschließen und den Zielbranch pushen.",
         LOCAL_COMPLETION +
         "Only after successful local completion, verify the configured remote identity and the local target's current commit. "
         "Push that verified commit to the configured remote target with a normal non-force push, not the task branch. "
         "Stop before pushing if other unpublished work would be included or the target changed since verification. "
         "Do not open a PR or remove the worktree. On rejection, report local completion and the blocker without fallback.",
-        icon="cloud_upload", mutates_workspace=True),
-    Command("git-open-pr", "Pull Request", "Aufgabenbranch pushen und PR öffnen, ohne lokalen Merge.",
+        icon="cloud_upload", mutates_workspace=True, group="git-workflows"),
+    Command("git-publish-pr", "Umsetzen und als PR veröffentlichen", "Offene Planpunkte umsetzen, prüfen und als PR veröffentlichen. Kein lokaler Merge.",
         next(command.instructions for command in COMMANDS if command.name == "git-pr"),
-        icon="published_with_changes", mutates_workspace=True),
+        icon="published_with_changes", mutates_workspace=True, group="git-workflows", aliases=("git-open-pr",)),
 )
 
 
@@ -256,8 +257,8 @@ async def prepare_git_command(db, session, command: Command, content: str | None
     from mato_loop_backend.sessions.service import SessionServiceError
 
     name = command.name
-    worktree_required = name in {"git-merge", "git-pr", "git-open-pr"}
-    publishes = name in {"git-pr", "git-open-pr", "git-publish", "git-push", "git-sync"}
+    worktree_required = name in {"git-merge", "git-pr", "git-publish-pr"}
+    publishes = name in {"git-pr", "git-publish-pr", "git-publish", "git-push", "git-sync"}
     arguments = command_arguments(content)
     parts = arguments.split(maxsplit=1)
     if parts and parts[0] == "--commit":
@@ -275,7 +276,7 @@ async def prepare_git_command(db, session, command: Command, content: str | None
         )
         prompt = commit_step + prompt
     if name in WORKFLOW_OUTPUT:
-        if name == "git-open-pr":
+        if name == "git-publish-pr":
             prompt = ("The remote publication branch must differ from the configured PR target. Never push to the PR target; "
                       "ask for a different source branch if the selected or inferred branch matches it. "
                       "Before the task commit, require a valid review and successful required checks; stop on required findings. "

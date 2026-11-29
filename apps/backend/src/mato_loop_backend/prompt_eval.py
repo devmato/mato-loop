@@ -777,6 +777,16 @@ def _transcript_read_steps(content: str) -> tuple[tuple[dict[str, Any], ...], ..
 
 CASES = (
     PromptCase(
+        id="explicit_project_session_handoff",
+        kind="general",
+        user=("Setz die vereinbarte Exportfunktion in einer neuen Session im bestehenden Projekt MatoLoop um. "
+              "Der Export muss UTF-8-JSON liefern; Anhänge bleiben außen vor. Formuliere den Startauftrag selbst."),
+        tools=("session_handoff",),
+        expected_tool="session_handoff",
+        expected_arguments={"project": "MatoLoop", "mode": "implement"},
+        argument_contains={"brief": ("UTF-8", "JSON")},
+    ),
+    PromptCase(
         id="automatic_transcript_preserves_distinct_roles",
         kind="general",
         scope="quality",

@@ -81,7 +81,12 @@ from mato_loop_backend.settings import (
     load_effective_ai,
 )
 from mato_loop_backend.settings.effective import default_agent_profile_id
-from mato_loop_backend.settings.models import ModelAvailability, ModelCapability
+from mato_loop_backend.settings.models import (
+    BUILD_PROFILE_ID,
+    PLAN_PROFILE_ID,
+    ModelAvailability,
+    ModelCapability,
+)
 from mato_loop_backend.settings.session_profiles import SessionProfileSnapshot
 
 from .cleanup import descendant_sessions
@@ -1396,6 +1401,10 @@ async def create_session(
     message_serializer: MessageSerializer,
     duplicate_submission,
     commit: bool = True,
+    creation_id: UUID | None = None,
+    title: str | None = None,
+    message_source: str | None = None,
+    start_implementation: bool = False,
 ) -> dict[str, Any]:
     duplicate = await duplicate_submission(db, payload.run_id, user.id)
     if duplicate is not None:
@@ -1424,6 +1433,12 @@ async def create_session(
             duplicate = await duplicate_submission(db, payload.run_id, user.id)
             if duplicate is not None:
                 return duplicate
+        if creation_id is not None and content is None:
+            existing = await get_owned_session(db, creation_id, user.id)
+            if existing is not None:
+                if existing.project_id != project.id:
+                    raise SessionServiceError(409, "http.conflict")
+                return {"session": await session_serializer(db, existing, last_message_at=None)}
     from mato_loop_backend.sessions.templates import (
         load_template,
         validate_chat_model,
@@ -1438,6 +1453,13 @@ async def create_session(
     configuration.template_id = template.id
     configuration.worktrees_enabled = template.worktrees_enabled
     agent_profile_id = command_profile_id(command, payload.agent_profile_id or template.start_agent_id)
+    if start_implementation:
+        try:
+            start_profile = await load_agent_profile(db, user.id, agent_profile_id)
+        except AgentProfileUnavailable as exc:
+            raise SessionServiceError(422, "agentProfile.selectedUnavailable") from exc
+        if (start_profile.base_profile_id or start_profile.id) == PLAN_PROFILE_ID:
+            agent_profile_id = BUILD_PROFILE_ID
     if configuration.agent_ids is not None and agent_profile_id not in configuration.agent_ids:
         raise SessionServiceError(422, "agentProfile.selectedUnavailable")
     fields = payload.model_fields_set
@@ -1464,11 +1486,11 @@ async def create_session(
     if workspace_mode == "worktree" and not configuration.worktrees_enabled:
         raise SessionServiceError(409, "sessionTemplate.worktreesDisabled")
     item = ChatSession(
-        id=uuid5(user.id, str(payload.run_id)) if payload.run_id and workspace_mode == "worktree" else uuid4(),
+        id=creation_id or (uuid5(user.id, str(payload.run_id)) if payload.run_id and workspace_mode == "worktree" else uuid4()),
         user_id=user.id,
         project_id=payload.project_id,
-        title="Neue Session",
-        title_generation_status=TitleGenerationStatus.PENDING.value,
+        title=title or "Neue Session",
+        title_generation_status=(TitleGenerationStatus.SKIPPED if title else TitleGenerationStatus.PENDING).value,
         model_config_id=configured_model,
         trust_level=payload.trust_level.value if payload.trust_level else None,
         session_profile=configuration.model_dump(mode="json"),
@@ -1562,6 +1584,7 @@ async def create_session(
                 run_id=request_id,
                 attachments=attachments,
                 active_file=await active_file_payload(payload.active_file, item, db),
+                **({"message_source": message_source} if message_source else {}),
             )
     except (OSError, SessionStorageError) as exc:
         await db.rollback()

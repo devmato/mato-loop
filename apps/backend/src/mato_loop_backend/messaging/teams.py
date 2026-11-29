@@ -58,9 +58,9 @@ from mato_loop_backend.messaging.questions import (
 )
 from mato_loop_backend.messaging.sessions import (
     ChannelMessageError,
+    fork_channel_session,
     recent_chat_sessions,
     session_command,
-    session_command_parts,
     start_message,
 )
 from mato_loop_backend.messaging.teams_cards import (
@@ -89,6 +89,7 @@ from mato_loop_backend.notifications import NotificationDraft, NotificationServi
 from mato_loop_backend.permissions.decisions import ApprovalDecisionError
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.public_url import normalize_public_base_url
+from mato_loop_backend.sessions.commands import FORK_COMMAND, split_command
 from mato_loop_backend.settings import InstanceLimits, SettingsStore
 from mato_loop_backend.settings.models import TeamsChannelSettings
 
@@ -131,12 +132,22 @@ async def available_endpoint(
     settings: TeamsChannelSettings,
     *,
     require_bound: bool = True,
+    lock_owner: bool = False,
 ) -> MessagingEndpoint:
     if not await channel_provider_allowed(db, "teams", lock=True):
         raise TeamsServiceError("channel.providerDisabled")
     current = await SettingsStore.load(db, TeamsChannelSettings)
     if current.revision != settings.revision:
         raise TeamsServiceError("channel.pairingChanged")
+    if lock_owner:
+        # Fork takes the owner lock too. Acquire it before the endpoint and inbox locks.
+        owner = await db.scalar(
+            select(UserAccount.id).join(MessagingEndpoint, MessagingEndpoint.user_id == UserAccount.id)
+            .where(MessagingEndpoint.id == endpoint_id, UserAccount.is_active.is_(True))
+            .with_for_update(of=UserAccount, key_share=True)
+        )
+        if owner is None:
+            raise TeamsServiceError("channel.pairingChanged")
     endpoint = await db.scalar(
         select(MessagingEndpoint)
         .join(
@@ -416,17 +427,25 @@ async def process_inbox(
             return
         endpoint_id = inbox.endpoint_id
         try:
-            endpoint = await available_endpoint(db, endpoint_id, settings)
+            event = Event.model_validate(inbox.payload["envelope"])
+            command_name, argument = split_command(event.text)
+            endpoint = await available_endpoint(
+                db, endpoint_id, settings, lock_owner=event.kind == "message" and command_name == FORK_COMMAND.name,
+            )
             inbox = await db.get(MessagingInbox, inbox_id, with_for_update=True, populate_existing=True)
             if inbox is None or inbox.status != "processing":
                 return
-            event = Event.model_validate(inbox.payload["envelope"])
             if inbox.payload.get("bindingId") != endpoint.channel_state.get("bindingId"):
                 raise TeamsServiceError("channel.pairingChanged")
-            command_name = session_command_parts(event.text)[0]
             if event.kind == "action":
                 await process_action(db, endpoint, inbox, event)
-            elif command_name == "/help":
+            elif command_name == FORK_COMMAND.name:
+                await fork_channel_session(
+                    db, inbox, endpoint, argument=argument, has_attachments=bool(event.blobs),
+                    destination=event.identity.conversation_id,
+                )
+                return
+            elif command_name == "help":
                 db.add(MessagingOutbox(
                     endpoint_id=endpoint.id,
                     inbox_id=inbox.id,
@@ -434,7 +453,7 @@ async def process_inbox(
                     deduplication_key=f"command:{inbox.id}",
                     payload={"kind": "teamsHelp", "card": help_card()},
                 ))
-            elif command_name == "/sessions":
+            elif command_name == "sessions":
                 await enqueue_session_picker(db, endpoint, inbox, event)
             else:
                 command = await session_command(db, inbox, endpoint, event.text)
@@ -581,7 +600,7 @@ async def deliver_outbox(
                 if (
                     event is None
                     or event.kind != "message"
-                    or session_command_parts(event.text)[0] != "/unlink"
+                    or split_command(event.text)[0] != "unlink"
                     or origin.status != "completed"
                     or endpoint.paired_chat_id is not None
                     or endpoint.channel_state.get("unlinkedBy") != str(origin.id)

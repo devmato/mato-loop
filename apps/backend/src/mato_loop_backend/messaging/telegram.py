@@ -58,7 +58,13 @@ from mato_loop_backend.messaging.questions import (
     parse_question_envelope,
     resolve_question_interaction,
 )
-from mato_loop_backend.messaging.sessions import ChannelMessageError, session_command, start_message
+from mato_loop_backend.messaging.sessions import (
+    ChannelMessageError,
+    channel_menu,
+    fork_channel_session,
+    session_command,
+    start_message,
+)
 from mato_loop_backend.messaging.sessions import new_session as _new_session
 from mato_loop_backend.messaging.telegram_formatting import TELEGRAM_HTML
 from mato_loop_backend.models import (
@@ -76,7 +82,12 @@ from mato_loop_backend.models import (
 from mato_loop_backend.permissions.decisions import ApprovalDecisionError
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.security import load_credential, read_credential
-from mato_loop_backend.sessions.commands import parse_command, registered_commands
+from mato_loop_backend.sessions.commands import (
+    FORK_COMMAND,
+    channel_command_name,
+    parse_command,
+    split_command,
+)
 from mato_loop_backend.settings import (
     InstanceLimits,
     SettingsStore,
@@ -102,15 +113,9 @@ _command_menus: dict[UUID, str] = {}
 
 def telegram_commands() -> list[BotCommand]:
     return [
-        BotCommand("new", "Neue Session beginnen"),
-        BotCommand("sessions", "Letzte Sessions anzeigen"),
-        BotCommand("use", "Session anhand ihrer ID auswählen"),
-        BotCommand("current", "Aktuelle Session anzeigen"),
-        BotCommand("stop", "Laufende Antwort stoppen"),
-        BotCommand("help", "Befehle anzeigen"),
-        BotCommand("unlink", "Telegram-Verknüpfung lösen"),
-        *(BotCommand(item.name.replace("-", "_"), item.description[:256]) for item in registered_commands()
-          if re.fullmatch(r"[a-z0-9_]{1,32}", item.name.replace("-", "_"))),
+        BotCommand(name, item.description[:256])
+        for _, items in channel_menu() for item in items
+        if re.fullmatch(r"[a-z0-9_]{1,32}", name := channel_command_name(item, "telegram"))
     ]
 
 
@@ -1014,8 +1019,10 @@ async def process_inbox(inbox_id: UUID) -> UUID | None:
                     remove_buttons=resolved_decision is not None,
                 )
             return None
+        command_name, fork_argument = split_command(text)
+        is_fork = command_name == FORK_COMMAND.name
         reply_to_message_id = str(inbox.payload.get("replyToMessageId") or "")
-        if text.strip() and reply_to_message_id:
+        if not is_fork and text.strip() and reply_to_message_id:
             question_outbox = await db.scalar(
                 select(MessagingOutbox)
                 .where(
@@ -1095,7 +1102,7 @@ async def process_inbox(inbox_id: UUID) -> UUID | None:
             inbox.processing_at = None
             await db.commit()
             return None
-        if await _command(db, inbox, endpoint, text):
+        if not is_fork and await _command(db, inbox, endpoint, text):
             inbox.status = "completed"
             inbox.processing_at = None
             await db.commit()
@@ -1111,7 +1118,7 @@ async def process_inbox(inbox_id: UUID) -> UUID | None:
                 )
                 .limit(1)
             )
-            if endpoint.current_session_id is not None
+            if not is_fork and endpoint.current_session_id is not None
             else None
         )
         if waiting_for_answer is not None:
@@ -1131,7 +1138,7 @@ async def process_inbox(inbox_id: UUID) -> UUID | None:
             inbox.error_code = None
             await db.commit()
             return None
-        existing_run = await db.get(AgentRun, inbox.id)
+        existing_run = None if is_fork else await db.get(AgentRun, inbox.id)
         if existing_run is not None:
             endpoint.current_session_id = existing_run.session_id
             inbox.session_id = existing_run.session_id
@@ -1141,7 +1148,17 @@ async def process_inbox(inbox_id: UUID) -> UUID | None:
             inbox.processing_at = None
             await db.commit()
             return existing_run.id
+        endpoint_id = endpoint.id
         try:
+            if is_fork:
+                inbox = await db.get(MessagingInbox, inbox_id, with_for_update=True, populate_existing=True)
+                if inbox is not None and inbox.status == "processing":
+                    await fork_channel_session(
+                        db, inbox, endpoint, argument=fork_argument,
+                        has_attachments=bool(inbox.payload.get("media")),
+                        destination=str(inbox.payload["chatId"]),
+                    )
+                return None
             attachments = await _download_media(
                 db, endpoint, list(inbox.payload.get("media") or [])
             )
@@ -1199,8 +1216,17 @@ async def process_inbox(inbox_id: UUID) -> UUID | None:
             TimedOut,
         ) as exc:
             await db.rollback()
-            inbox = await db.get(MessagingInbox, inbox_id)
-            endpoint = await db.get(MessagingEndpoint, inbox.endpoint_id) if inbox else None
+            if is_fork:
+                endpoint = await db.get(MessagingEndpoint, endpoint_id, with_for_update=True)
+                inbox = await db.get(MessagingInbox, inbox_id, with_for_update=True)
+                if (endpoint is None or inbox is None or inbox.status != "processing"
+                        or not endpoint.enabled or endpoint.deleted_at is not None
+                        or endpoint.paired_chat_id != inbox.payload.get("chatId")
+                        or endpoint.paired_user_id != inbox.payload.get("userId")):
+                    return None
+            else:
+                inbox = await db.get(MessagingInbox, inbox_id)
+                endpoint = await db.get(MessagingEndpoint, inbox.endpoint_id) if inbox else None
             if inbox is None or endpoint is None:
                 return None
             code = getattr(exc, "code", None) or getattr(exc, "public_code", None) or "channel.unavailable"
@@ -1217,7 +1243,8 @@ async def process_inbox(inbox_id: UUID) -> UUID | None:
                     destination=inbox.payload["chatId"],
                     key=f"inbox-error:{inbox.id}",
                     text=(
-                        command_error(code, getattr(exc, "params", None)) if parse_command(text) is not None
+                        "Die Session konnte nicht kopiert werden. Prüfe die Session in MatoLoop." if is_fork
+                        else command_error(code, getattr(exc, "params", None)) if parse_command(text) is not None
                         else "Die Nachricht konnte nicht verarbeitet werden. Prüfe die Session in MatoLoop."
                     ),
                     inbox_id=inbox.id,

@@ -716,6 +716,30 @@ describe('voice attachment composer', () => {
     await nextTick()
     expect(root.querySelector('[data-message-id="command"] .chat-message__content')?.textContent).toBe(prompt)
   })
+
+  it('runs /stop during a non-queued response without sending or consuming attached draft material', async () => {
+    chat.outboxLoaded = true
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
+      ? { id: 'session-1', messages: [] } : url.endsWith('/children') ? [] : { items: [] } }))
+    showPage.value = true
+    await vi.waitFor(() => expect(chat.selectedSessionId).toBe('session-1'))
+    await chat.sessionLoadPromise
+    const stop = vi.spyOn(chat, 'stop').mockResolvedValue()
+    const send = vi.spyOn(chat, 'send').mockResolvedValue()
+    const quote = { type: 'quote', text: 'Keep this quote' }
+    chat.addAttachmentFiles([file()])
+    chat.setDraft(quotedMessage([{ type: 'text', text: '/stop' }, quote]))
+    await vi.waitFor(() => expect(root.querySelector('.chat-composer__input')?.value).toBe('/stop'))
+    chat.running = true
+    await nextTick()
+    expect(root.querySelector('button[aria-label="Befehl ausführen"]')?.disabled).toBe(false)
+    await click('Befehl ausführen')
+    expect(stop).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(chat.activeDraft).toBe(quotedMessage([quote])))
+    expect(send).not.toHaveBeenCalled()
+    expect(chat.activeAttachmentDraft).toHaveLength(1)
+  })
+
   it.each([false, true])('selects a command with the keyboard, keeps attached quotes (%s), and sends it after arguments are entered', async withQuote => {
     const quotes = withQuote ? [{ type: 'quote', text: 'Selected answer', comment: '' }] : []
     mocks.api.post.mockResolvedValue({ data: { items: [

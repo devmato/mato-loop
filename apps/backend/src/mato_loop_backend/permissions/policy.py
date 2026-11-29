@@ -1592,6 +1592,10 @@ class PermissionPolicy:
             ):
                 return PermissionDecision.DENY
 
+        # Starting an independent session can change the acting profile and workspace.
+        if request.capability == "session.handoff":
+            return PermissionDecision.DENY if policy == ToolExecutionPolicy.DISABLED else PermissionDecision.ASK
+
         if request.resource_type == "personal_settings":
             try:
                 scope = json.loads(request.resource_scope)

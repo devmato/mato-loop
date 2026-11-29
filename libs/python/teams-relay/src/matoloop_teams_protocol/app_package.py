@@ -7,6 +7,8 @@ from io import BytesIO
 from uuid import UUID
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from matoloop_teams_protocol.session_commands import SESSION_COMMANDS
+
 DEFAULT_PACKAGE_VERSION = "1.1.0"
 PACKAGE_VERSION_PATTERN = r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
 
@@ -84,10 +86,8 @@ def build_app_package(
                     {
                         "scopes": ["personal"],
                         "commands": [
-                            {"title": "/sessions", "description": "Chat auswählen"},
-                            {"title": "/new", "description": "Neuen Chat starten"},
-                            {"title": "/current", "description": "Aktuellen Chat anzeigen"},
-                            {"title": "/help", "description": "Alle Befehle anzeigen"},
+                            {"title": f"/{item.name}", "description": item.description}
+                            for item in SESSION_COMMANDS if item.teams_menu
                         ],
                     }
                 ],

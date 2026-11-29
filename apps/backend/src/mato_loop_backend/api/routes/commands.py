@@ -32,6 +32,10 @@ class CommandItem(BaseModel):
     source: str
     icon: str
     disabled_reason: str | None = Field(alias="disabledReason")
+    group: str
+    group_label: str = Field(alias="groupLabel")
+    argument: str
+    aliases: list[str]
 
 
 class CommandCatalogResponse(BaseModel):
