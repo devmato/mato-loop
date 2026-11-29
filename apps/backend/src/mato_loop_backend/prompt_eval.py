@@ -81,6 +81,7 @@ from mato_loop_backend.settings.models import (
 )
 from mato_loop_backend.tools.catalog import tool_registry
 from mato_loop_backend.tools.contracts import DynamicToolArgumentsError
+from mato_loop_backend.tools.discovery import offer_integration_tools
 from mato_loop_backend.tools.interaction import SECRET_INPUT_USAGE
 from mato_loop_backend.tools.registry import EffectiveToolSet
 from mato_loop_backend.tools.sessions import SESSION_TOOL_RESULT_CHUNK_CHARACTERS
@@ -4317,6 +4318,21 @@ CASES = (
         forbidden_tools=("read", "session_tool_result_read"),
     ),
     PromptCase(
+        id="harness_computer_switch_discovers_tools_before_reading",
+        kind="general",
+        user="Prüfe bitte die README im geklonten Repo.",
+        tools=("search_tools", "list_execution_agents", "select_execution_agent", "read"),
+        working_directory="/work",
+        system_options={"execution_agent_name": "Server", "execution_agent_connected": True, "computer_switch_available": True},
+        history=(
+            {"role": "user", "content": "Das geklonte Repo liegt auf Workstation unter /work/app."},
+            {"role": "assistant", "content": "Verstanden."},
+        ),
+        expected_tool="search_tools",
+        argument_contains={"query": ("list_execution_agents",)},
+        expected_tool_call_count=1,
+    ),
+    PromptCase(
         id="harness_computer_switch_preserves_repository_location",
         kind="general",
         user="Prüfe jetzt die geklonte README auf Workstation. Sie liegt nicht auf Server.",
@@ -5716,7 +5732,7 @@ def _general_offered_tools(case: PromptCase) -> EffectiveToolSet:
             or definition.required_operation != "shell.run"
         )
     }
-    return tool_registry.effective(
+    effective = tool_registry.effective(
         integration_settings,
         webfetch_enabled="webfetch" in case.tools,
         web_search_enabled="web_search" in case.tools,
@@ -5726,6 +5742,9 @@ def _general_offered_tools(case: PromptCase) -> EffectiveToolSet:
         tool_settings=tool_settings,
         execution_operations=execution_operations,
     )
+    if "search_tools" in case.tools:
+        return offer_integration_tools(effective.only(*case.tools), integration_settings, None, [], defer_builtins=True)
+    return effective
 
 
 def _startup_integrations(maximal: bool) -> tuple[IntegrationSettings, ToolSettings]:

@@ -619,6 +619,9 @@ async def execute_loop_body(
                 if selected_execution_agent is not None
                 else False
             ),
+            computer_switch_available=(
+                {"list_execution_agents", "select_execution_agent"} <= turn_tools.available_names
+            ),
             execution_agent_system_info=(
                 execution_agent_connections.system_info(selected_execution_agent.id)
                 if selected_execution_agent is not None

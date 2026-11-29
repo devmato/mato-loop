@@ -355,6 +355,8 @@ Plan, Build and Interactive require a source check before answering questions ab
 
 The selected-computer context identifies an assigned worktree as the default for repository work, separately from the active directory and the scratch directory. It uses the existing session binding on the connected computer and does not grant access or move the shell. Adding this hint intentionally changes older system prefixes only for sessions that receive it; unchanged context retains the same prefix across tool rounds and follow-ups.
 
+When computer selection is eligible through tool discovery, the computer context also tells the model to check for a suitable computer before using paths known to be on another machine. This intentionally changes the system prefix once for eligible requests; loading the tools does not remove the hint or change permissions.
+
 The question schema shares one branch for single and multiple choice while retaining a separate free-text branch. Tool names, accepted question shapes, and runtime validation stay the same. The new schema and shorter shell-progress guidance change the affected cache prefix once; their order remains stable in later requests.
 
 Inactive capability hints summarize settings/profile locations or workflow prerequisites by category, without listing tool names. Selected-computer context includes platform and workspace paths; use `get_system_info` for hardware details. Shorter host text and field descriptions change the affected provider prefix once; tool order and history serialization stay unchanged.

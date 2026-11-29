@@ -235,6 +235,7 @@ def general_system_prompt(
     execution_agent_id: UUID | None = None,
     execution_agent_platform: str | None = None,
     execution_agent_connected: bool = False,
+    computer_switch_available: bool = False,
     execution_agent_system_info: SystemInfo | None = None,
     temporary_files_enabled: bool = False,
     current_directory: str | None = None,
@@ -568,6 +569,12 @@ def general_system_prompt(
         )
     else:
         dynamic_parts.append("No MatoLoop Agent is selected for this session.")
+    if computer_switch_available and "search_tools" in offered_tool_names:
+        dynamic_parts.append(
+            "If the task clearly needs another computer, use list_execution_agents first "
+            "(find it with search_tools if needed). Offer a connected alternative if the target is unclear. "
+            "Switch before using paths on that computer. A missing file alone is not a reason to switch."
+        )
     if "save_skill" in offered_tool_names:
         parts.append(
             "On explicit user requests, author skills with normal tools. Keep SKILL.md concise and link supporting files. "
