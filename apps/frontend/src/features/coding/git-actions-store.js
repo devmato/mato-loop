@@ -91,15 +91,6 @@ export const useGitActionStore = defineStore('git-actions', {
       })
       return sessionId || result?.sessionId || null
     },
-    async setFetchBeforeActions(fetchBeforeActions) {
-      const chat = useChatStore()
-      if (this.busy) return null
-      if (!chat.current) return chat.updateActive({ git_fetch_before_actions: fetchBeforeActions })
-      chat.sessionSettingsPending += 1
-      try {
-        return await this.updateTarget({ fetchBeforeActions })
-      } finally { chat.sessionSettingsPending -= 1 }
-    },
     async updateTarget(values) {
       const chat = useChatStore()
       if (!chat.current) return null

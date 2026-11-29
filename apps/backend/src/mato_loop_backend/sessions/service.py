@@ -1483,11 +1483,6 @@ async def create_session(
     )
     item.current_directory = current_directory
     if item.workspace_mode == "worktree":
-        if payload.git_fetch_before_actions is not None:
-            item.coding_workspace = {
-                "executionAgentId": str(agent_id), "repository": current_directory, "path": current_directory,
-                "fetchBeforeActions": payload.git_fetch_before_actions,
-            }
         from mato_loop_backend.sessions.coding import select_session_workspace
 
         if payload.workspace_path is None and project and current_directory != project.default_current_directory:
@@ -1501,13 +1496,6 @@ async def create_session(
             "mode": "local", "repository": current_directory, "path": current_directory,
             "remote": project.git_remote, "targetBranch": project.git_target_branch,
             "executionAgentId": str(agent_id),
-        }
-    if payload.git_fetch_before_actions is not None:
-        item.coding_workspace = {
-            **(item.coding_workspace or {
-                "executionAgentId": str(agent_id), "repository": current_directory, "path": current_directory,
-            }),
-            "fetchBeforeActions": payload.git_fetch_before_actions,
         }
     try:
         db.add(item)

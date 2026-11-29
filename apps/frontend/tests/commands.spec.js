@@ -34,18 +34,6 @@ import { useConfirm } from 'src/composables/confirm'
 let app, root
 afterEach(() => { app?.unmount(); root?.remove(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.useRealTimers() })
 
-it.each([false, null])('persists the Git fetch override without losing false or inheritance (%s)', async fetchBeforeActions => {
-  setActivePinia(createPinia())
-  const chat = useChatStore()
-  chat.outboxLoaded = true
-  chat.current = { id: 'session', codingWorkspace: { fetchBeforeActions: true } }
-  api.put.mockResolvedValue({ data: { codingWorkspace: { fetchBeforeActions } } })
-  await useGitActionStore().setFetchBeforeActions(fetchBeforeActions)
-  expect([api.put.mock.calls, chat.current.codingWorkspace.fetchBeforeActions]).toEqual([
-    [['/coding/sessions/session/target', { fetchBeforeActions }]], fetchBeforeActions
-  ])
-})
-
 it('hides a directly opened personal chat after restoring its binding', async () => {
   setActivePinia(createPinia())
   const chat = useChatStore()
@@ -137,7 +125,7 @@ it('queues a selected command during a run without consuming its draft', async (
   expect(send).toHaveBeenCalledWith('/git-check', { preserveDraft: true, activeFile: null })
 })
 
-it('keeps project settings without the obsolete finish checkbox', async () => {
+it('keeps the project defaults entry without session fetch or finish controls', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
   const chat = useChatStore()
@@ -150,7 +138,9 @@ it('keeps project settings without the obsolete finish checkbox', async () => {
   app = createApp({ render: () => h(GitApp) })
   app.use(pinia).use(Quasar, quasarOptions).mount(root)
   ;[...root.querySelectorAll('[role="tab"]')].find(tab => tab.textContent === 'Repository').click()
-  await vi.waitFor(() => expect(root.querySelector('[aria-labelledby="git-settings-title"]').textContent).toContain('Projektvorgaben'))
+  const settings = () => root.querySelector('[aria-labelledby="git-settings-title"]')
+  await vi.waitFor(() => expect(settings()?.textContent).toContain('Projektvorgaben'))
+  expect(settings().querySelector('[role="combobox"]')).toBeNull()
   expect(root.querySelector('[aria-label="Abschluss einplanen"]')).toBeNull()
 })
 
@@ -506,7 +496,8 @@ it('uses an existing worktree at session creation without requesting another wor
   const chat = useChatStore()
   const options = { ...chat.activeContext, preferredExecutionAgentId: 'agent', currentDirectory: '/repo', workspaceMode: 'worktree', workspacePath: '/existing', gitFetchBeforeActions: false }
   const payload = sessionCreatePayload(options, 'project', {})
-  expect([payload.workspace_path, payload.git_fetch_before_actions]).toEqual(['/existing', false])
+  expect(payload.workspace_path).toBe('/existing')
+  expect(payload).not.toHaveProperty('git_fetch_before_actions')
 })
 
 it('keeps the selected workspace unchanged after a failed switch', async () => {

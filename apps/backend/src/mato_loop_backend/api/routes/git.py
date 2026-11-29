@@ -2,7 +2,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import AliasChoices, BaseModel, Field, StrictBool, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -57,9 +57,6 @@ class GitTargetRequest(BaseModel):
     remote: str | None = Field(default=None, min_length=1, max_length=200)
     remote_identity: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     target_branch: str | None = Field(default=None, min_length=1, max_length=300)
-    fetch_before_actions: StrictBool | None = Field(
-        default=None, validation_alias=AliasChoices("fetchBeforeActions", "fetch_before_actions")
-    )
 
     _remote = field_validator("remote")(validate_git_remote)
     _target = field_validator("target_branch")(validate_git_branch)
@@ -107,11 +104,6 @@ async def set_target(
                        "executionAgentId": str(session.preferred_execution_agent_id)}
         if payload.remote is not None:
             binding.update(remote=payload.remote, remoteIdentity=info.remote_identities[payload.remote])
-        if "fetch_before_actions" in payload.model_fields_set:
-            if payload.fetch_before_actions is None:
-                binding.pop("fetchBeforeActions", None)
-            else:
-                binding["fetchBeforeActions"] = payload.fetch_before_actions
         binding.update(targetBranch=payload.target_branch or binding.get("targetBranch") or (project.git_target_branch if configured else None) or info.default_branch,
                        commonDirectory=info.common_directory)
         session.coding_workspace = binding

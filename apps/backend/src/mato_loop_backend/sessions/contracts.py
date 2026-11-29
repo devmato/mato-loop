@@ -8,7 +8,6 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    StrictBool,
     StrictInt,
     model_validator,
 )
@@ -263,9 +262,6 @@ class SessionCreateRequest(SessionOptionsRequest):
     current_directory: str | None = Field(default=None, max_length=4_096)
     workspace_mode: Literal["local", "worktree"] | None = None
     workspace_path: str | None = Field(default=None, max_length=4096)
-    git_fetch_before_actions: StrictBool | None = Field(
-        default=None, validation_alias=AliasChoices("gitFetchBeforeActions", "git_fetch_before_actions")
-    )
     control_center: ControlCenterState = Field(default_factory=default_control_center_state)
     active_file: ActiveFileRequest | None = Field(
         default=None, validation_alias=AliasChoices("active_file", "activeFile")

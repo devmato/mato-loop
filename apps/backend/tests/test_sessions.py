@@ -1077,7 +1077,6 @@ async def test_opening_an_app_creates_an_empty_session_with_storage(monkeypatch,
 
     result = await create_session(SessionCreateRequest(
         content=None,
-        gitFetchBeforeActions=False,
         control_center={
             "tabs": [{"app_id": "session", "pinned": False}, {"app_id": "browser", "pinned": False}],
             "active_app_id": "browser",
@@ -1094,10 +1093,9 @@ async def test_opening_an_app_creates_an_empty_session_with_storage(monkeypatch,
     assert result["session"]["titleGenerationStatus"] == "pending"
     assert result["session"]["lastMessageAt"] is None
     assert "message" not in result and "runId" not in result
-    assert session.coding_workspace["fetchBeforeActions"] is False
 
 
-async def test_initial_worktree_receives_fetch_override_and_persists_warning_before_run(monkeypatch):
+async def test_initial_worktree_persists_warning_before_run(monkeypatch):
     from mato_loop_backend.api.routes import sessions as sessions_route
     from mato_loop_backend.settings.session_profiles import CODING_TEMPLATE_ID
 
@@ -1110,9 +1108,9 @@ async def test_initial_worktree_receives_fetch_override_and_persists_warning_bef
                         AsyncMock(return_value=("/project", "auto")))
 
     async def select_workspace(db, session, *_args, **_kwargs):
-        assert session.coding_workspace["fetchBeforeActions"] is False
         session.current_directory = "/worktree"
-        session.coding_workspace = {**session.coding_workspace, "mode": "worktree", "path": "/worktree",
+        session.coding_workspace = {"mode": "worktree", "path": "/worktree",
+                                    "executionAgentId": str(session.preferred_execution_agent_id),
                                     "baseCommit": "a" * 40, "warningCode": "git.fetchFailed"}
         return "auto"
 
@@ -1127,7 +1125,7 @@ async def test_initial_worktree_receives_fetch_override_and_persists_warning_bef
     monkeypatch.setattr(AgentRuntime, "start", start)
     with pytest.raises(RuntimeError, match="Run boundary reached"):
         await create_session(SessionCreateRequest(content="Task", project_id=project.id,
-            workspace_mode="worktree", gitFetchBeforeActions=False), user, db)
+            workspace_mode="worktree"), user, db)
 
 
 async def test_first_session_retry_returns_canonical_session_and_attachment() -> None:

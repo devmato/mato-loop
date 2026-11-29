@@ -142,10 +142,7 @@ def resolve_git_target(
     )
 
 
-def effective_git_fetch(binding: dict, project: Project | None) -> bool:
-    override = binding.get("fetchBeforeActions")
-    if isinstance(override, bool):
-        return override
+def effective_git_fetch(project: Project | None) -> bool:
     configured = project.git_fetch_before_actions if project is not None else None
     return configured if configured is not None else True
 
@@ -294,7 +291,7 @@ async def select_session_workspace(db, session, project, directory=None, *, crea
             created = await client.request("git.worktree", {
                 "path": root, "commonDirectory": original.common_directory,
                 "ownerId": str(session.user_id), "projectId": str(project.id), "sessionId": identity,
-                "targetBranch": target, "remote": remote if not recovery and effective_git_fetch(previous, project) else None,
+                "targetBranch": target, "remote": remote if not recovery and effective_git_fetch(project) else None,
                 "destinations": paths,
                 **({"restoreCommit": recovery["commit"]} if recovery else {}),
             }, WorktreeResult, timeout=300)
@@ -323,7 +320,6 @@ async def select_session_workspace(db, session, project, directory=None, *, crea
         "mode": session.workspace_mode, "executionAgentId": str(agent_id), "repository": root,
         "path": directory, "targetBranch": target, "remote": remote, "commonDirectory": info.common_directory,
         "remoteIdentity": previous.get("remoteIdentity") if previous.get("remote") == remote else info.remote_identities.get(remote),
-        **({"fetchBeforeActions": previous["fetchBeforeActions"]} if "fetchBeforeActions" in previous else {}),
         **({"baseCommit": recovery.get("baseCommit") if recovery else created.base_commit,
             "warningCode": created.warning_code} if create else {
             key: previous[key] for key in ("baseCommit", "warningCode")

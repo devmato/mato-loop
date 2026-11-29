@@ -38,11 +38,11 @@ Worktrees stehen für Projekt-Sessions mit konfiguriertem Computer, Repository u
 
 1. Wähle vor dem Sessionstart unter **Arbeitsbereich** **Neuer Worktree**.
 2. Prüfe den lokalen Zielbranch. Er muss einen Commit besitzen.
-3. Starte die Session. Bei aktiviertem **Remote vor Git-Aktionen abrufen** versucht MatoLoop, den Zielbranch vom ausgewählten Remote abzurufen. Der neuere, linear passende lokale oder Remote-Commit wird zur Basis der getrennten Arbeitskopie, zunächst ohne eigenen Branch (**Losgelöster Stand**, technisch Detached HEAD).
+3. Starte die Session. Ist **Remote vor Git-Aktionen abrufen** eingeschaltet, versucht MatoLoop, den Zielbranch vom ausgewählten Remote abzurufen. Der neuere, linear passende lokale oder Remote-Commit wird zur Basis der getrennten Arbeitskopie, zunächst ohne eigenen Branch (**Losgelöster Stand**, technisch Detached HEAD).
 
 Der ursprüngliche Checkout und der lokale Zielbranch bleiben unverändert, auch bei uncommitteten Änderungen oder einem anderswo ausgecheckten Zielbranch. Ist der Abruf nicht möglich, fehlt der Remote-Branch oder sind die Stände auseinander gelaufen, verwendet MatoLoop den lokalen Commit und speichert einen Host-Hinweis im Chat. Ohne ausgewählten Remote oder bei ausgeschaltetem Abruf wird direkt der lokale Stand verwendet. Bereits erstellte Worktrees und eingefrorene Vorbereitungsstände werden nicht erneut aktualisiert.
 
-**Remote vor Git-Aktionen abrufen** ist im Projekt standardmäßig eingeschaltet. Unter **Control Center > Git > Repository > Einstellungen** kannst du vor und nach dem Sessionstart **Projektvorgabe**, **An** oder **Aus** wählen; ohne passendes Projekt gilt **Standard (An)**. Die Auswahl ändert nur diese Session. Sie startet keine Aktion und aktualisiert keinen bestehenden Worktree.
+**Remote vor Git-Aktionen abrufen** stellst du in den Projekt-Einstellungen ein. Im **Control Center > Git > Repository** öffnet **Projektvorgaben** diesen Dialog. Die Einstellung gilt für alle Sessions des Projekts: beim Anlegen neuer Worktrees und beim lokalen Übernehmen. Ohne Projekt bleibt der Abruf eingeschaltet. Das Speichern startet keinen Abruf und aktualisiert keinen vorhandenen Worktree.
 
 Du und der Agent können in diesem Worktree normal arbeiten und committen. Für eine Veröffentlichung wählt der Agent einen passenden Remote-Branch; ein lokaler Branch ist auch für Pull Requests und lokale Merges nicht nötig. Uncommittete Änderungen bleiben im ursprünglichen Verzeichnis. Laufende Sessions desselben Projekts verhindern das Anlegen nicht. Bestehende Worktrees behalten ihre Branches. **Lokal** und die Auswahl eines bestehenden Worktrees erstellen keinen Branch.
 

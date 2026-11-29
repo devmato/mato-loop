@@ -63,9 +63,8 @@ An occupied destination selects another short ID, with at most ten candidates.
 Candidates derive from the independent creation UUID so repeated requests authorize
 the same paths; the Agent records its choice before preparation. It never adopts or
 overwrites an occupied destination. Existing worktrees retain their paths and branches.
-Preparation requires a committed local target branch. `gitFetchBeforeActions` defaults
-to true per project; `codingWorkspace.fetchBeforeActions` is a nullable session override.
-The Git app exposes inheritance, on and off, including before initial session creation.
+Preparation requires a committed local target branch. `gitFetchBeforeActions` is a
+project setting and defaults to true, including for commands without a project.
 When enabled, preparation makes one bounded attempt to query and fetch the selected
 remote target (20 seconds per network command). It freezes the descendant of the local
 and remote commits without moving the local target or changing any existing checkout.

@@ -195,17 +195,20 @@ async def test_catalog_rejects_an_unowned_session_before_provider_discovery(monk
     assert (error.value.code, discover.await_count) == ("session.notFound", 0)
 
 
-async def test_command_binds_worktree_target_and_displays_its_prompt_without_runtime_instructions(monkeypatch):
+@pytest.mark.parametrize("project_fetch", [None, False, True])
+async def test_command_binds_worktree_target_and_displays_its_prompt_without_runtime_instructions(monkeypatch, project_fetch):
     agent_id = uuid4()
     session = ChatSession(id=uuid4(), user_id=uuid4(), preferred_execution_agent_id=agent_id, current_directory="/worktree", workspace_mode="worktree", coding_workspace={
         "mode": "worktree", "executionAgentId": str(agent_id), "repository": "/project", "path": "/worktree", "branch": "session",
-        "remote": None, "targetBranch": "develop", "fetchBeforeActions": False, "baseCommit": "a" * 40,
+        "remote": None, "targetBranch": "develop", "fetchBeforeActions": project_fetch is False, "baseCommit": "a" * 40,
     })
     monkeypatch.setattr("mato_loop_backend.sessions.git_commands.inspect_repository", AsyncMock(return_value=RepositoryResult(
         repository="/worktree", remotes=["origin"], defaultRemote="origin", defaultBranch="main", branch="session",
     )))
     db = AsyncMock()
-    db.scalar.return_value = None
+    if project_fetch is not None:
+        session.project_id = uuid4()
+        db.scalar.return_value = Project(id=session.project_id, user_id=session.user_id, git_fetch_before_actions=project_fetch)
     definition = parse_command("/git-review")
     command = await prepare_command(db, session, definition, "/git-review only parser changes")
     message = Message(id=uuid4(), role="user", content="/git-review only parser changes", provider_data={"_matoloop": {"codingCommand": command}})
@@ -213,7 +216,7 @@ async def test_command_binds_worktree_target_and_displays_its_prompt_without_run
     assert '"targetBranch": "develop"' in result["content"]
     assert command["context"]["remote"] is None
     finish = await prepare_command(db, session, parse_command("/git-finish"))
-    assert (finish["context"]["fetchBeforeActions"], finish["context"]["baseCommit"]) == (False, "a" * 40)
+    assert (finish["context"]["fetchBeforeActions"], finish["context"]["baseCommit"]) == (project_fetch is not False, "a" * 40)
     assert message.content == "/git-review only parser changes"
     assert message_payload(message)["commandPrompt"] == (
         definition.instructions + "\n\n" + OUTPUT_RULES + OUTPUT_FORMATS[definition.name] + "\n\nonly parser changes"
@@ -322,8 +325,9 @@ async def test_worktree_creation_binds_an_independent_identity(monkeypatch, outs
 
     agent_id = uuid4()
     session = ChatSession(id=uuid4(), user_id=uuid4(), preferred_execution_agent_id=agent_id, session_profile={"worktrees_enabled": True})
-    project = Project(id=uuid4(), user_id=session.user_id, default_execution_agent_id=agent_id, default_current_directory="/project", git_target_branch="develop", git_remote=remote)
-    session.coding_workspace = {"executionAgentId": str(agent_id), "path": "/project", "repository": "/project", "fetchBeforeActions": fetch}
+    project = Project(id=uuid4(), user_id=session.user_id, default_execution_agent_id=agent_id, default_current_directory="/project", git_target_branch="develop", git_remote=remote,
+                      git_fetch_before_actions=fetch)
+    session.coding_workspace = {"executionAgentId": str(agent_id), "path": "/project", "repository": "/project", "fetchBeforeActions": not fetch}
     identity = uuid4()
     name = uuid5(identity, "1").hex[:8]
     destination = f"/data/worktrees/{str(project.id)[:8]}/{name}"
@@ -353,8 +357,8 @@ async def test_worktree_creation_binds_an_independent_identity(monkeypatch, outs
     await select_session_workspace(db, session, project, create=True, worktree_id=identity)
     assert (session.current_directory, client.request.await_args.args[1]["sessionId"],
             client.request.await_args.args[1]["remote"], session.coding_workspace["baseCommit"],
-            session.coding_workspace["warningCode"], session.coding_workspace["fetchBeforeActions"]) == (
-                destination, str(identity), remote if fetch else None, "a" * 40, "git.fetchFailed" if fetch else None, fetch)
+            session.coding_workspace["warningCode"]) == (
+                destination, str(identity), remote if fetch else None, "a" * 40, "git.fetchFailed" if fetch else None)
 
 
 @pytest.mark.parametrize("registered", [True, False])
@@ -568,32 +572,6 @@ async def test_target_adoption_does_not_change_an_unrelated_project_default(monk
     db.scalar.return_value = project
     result = await set_target(session.id, GitTargetRequest(remote="origin", remote_identity="a" * 64), user, db)
     assert (result["projectId"], project.git_remote, session.coding_workspace["remote"]) == (None, "upstream", "origin")
-
-
-@pytest.mark.parametrize("override", [False, True, None])
-async def test_fetch_override_updates_only_the_bound_session(monkeypatch, override):
-    from mato_loop_backend.api.routes.git import GitTargetRequest, set_target
-    from mato_loop_backend.sessions.coding import effective_git_fetch
-
-    user = UserAccount(id=uuid4())
-    agent_id = uuid4()
-    project = Project(id=uuid4(), user_id=user.id, default_execution_agent_id=agent_id,
-                      default_current_directory="/project", git_fetch_before_actions=False)
-    binding = {"executionAgentId": str(agent_id), "repository": "/project", "path": "/worktree",
-               "commonDirectory": "/project/.git", "baseCommit": "a" * 40, "fetchBeforeActions": True}
-    session = ChatSession(id=uuid4(), user_id=user.id, project_id=project.id,
-                          preferred_execution_agent_id=agent_id, current_directory="/worktree", coding_workspace=binding)
-    monkeypatch.setattr("mato_loop_backend.api.routes.git.get_owned_session", AsyncMock(return_value=session))
-    monkeypatch.setattr("mato_loop_backend.sessions.archive.is_session_archived", AsyncMock(return_value=False))
-    monkeypatch.setattr("mato_loop_backend.api.routes.git.inspect_repository", AsyncMock(return_value=RepositoryResult(
-        repository="/worktree", commonDirectory="/project/.git", remotes=[], defaultRemote=None,
-        defaultBranch="main", branch="task")))
-    db = AsyncMock()
-    db.scalar.return_value = project
-    await set_target(session.id, GitTargetRequest(fetchBeforeActions=override), user, db)
-    assert (session.coding_workspace.get("fetchBeforeActions"), session.coding_workspace["baseCommit"],
-            project.git_fetch_before_actions, effective_git_fetch(session.coding_workspace, project)) == (
-                override, "a" * 40, False, override if override is not None else False)
 
 
 async def test_worktree_warning_is_a_normal_host_message_visible_to_the_model_once():

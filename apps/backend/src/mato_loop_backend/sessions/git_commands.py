@@ -307,7 +307,7 @@ async def prepare_git_command(db, session, command: Command, content: str | None
                  "arguments": command_arguments(content)}
     if name in {"git-finish", "git-merge", "git-complete", "git-publish"}:
         context["commonDirectory"] = info.common_directory
-        context["fetchBeforeActions"] = effective_git_fetch(binding, project)
+        context["fetchBeforeActions"] = effective_git_fetch(project)
         context["baseCommit"] = binding.get("baseCommit")
     if command.name == "git-remote":
         try:

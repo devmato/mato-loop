@@ -123,7 +123,7 @@
               </template>
             </AppSelect>
             <AppSelect v-model="gitWorkspaceMode" dense outlined emit-value map-options label="Standard-Arbeitsbereich" :options="[{ label: 'Lokal', value: 'local' }, { label: 'Worktree', value: 'worktree' }]" hint="Vorgabe für neue Sessions; vor dem Sessionstart änderbar." />
-            <AppSelect v-model="gitFetchBeforeActions" dense outlined emit-value map-options class="q-mt-md" label="Remote vor Git-Aktionen abrufen" :options="[{ label: 'An', value: true }, { label: 'Aus', value: false }]" hint="Projektvorgabe; in der Git-App der Session änderbar." />
+            <AppSelect v-model="gitFetchBeforeActions" dense outlined emit-value map-options class="q-mt-md" label="Remote vor Git-Aktionen abrufen" :options="[{ label: 'An', value: true }, { label: 'Aus', value: false }]" hint="Vor neuen Worktrees und dem lokalen Übernehmen. Kein automatischer Push." />
           </template>
         </q-card-section>
         <q-banner v-if="saveError" dense rounded class="app-surface-tonal q-mx-md q-mb-sm" role="alert">{{ saveError }}</q-banner>
