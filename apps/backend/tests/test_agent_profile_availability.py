@@ -71,7 +71,8 @@ def test_todo_tool_follows_profile_availability(profile, enabled):
 @pytest.mark.parametrize("profile", [plan_profile(), build_profile(), interactive_profile()])
 def test_coding_profiles_share_slim_overridable_tool_baseline(profile):
     assert profile.tool_availability == plan_profile().tool_availability == build_profile().tool_availability
-    for name in ("task", "web_search", "webfetch", "search_tools", "memory_retrieve", "update_agent_identity"):
+    for name in ("task", "web_search", "webfetch", "search_tools", "memory_retrieve", "update_agent_identity",
+                 "list_execution_agents", "select_execution_agent"):
         assert profile.tool_availability.get(name) is not False
     assert source_available(ToolSettings(tool_availability=profile.tool_availability), "memories")
     settings = ToolSettings(tool_availability=profile.tool_availability)
@@ -79,7 +80,7 @@ def test_coding_profiles_share_slim_overridable_tool_baseline(profile):
     assert {"secret_input", "variable_read", "variable_write"} <= tool_registry.effective(
         IntegrationSettings(), tool_settings=settings,
     ).tools.keys()
-    for name in ("memory_write", "list_automations", "select_execution_agent", "save_skill"):
+    for name in ("memory_write", "list_automations", "save_skill"):
         assert profile.tool_availability[name] is False
     overridden = apply_profile_overrides(profile, AgentProfileAccessOverrides(
         tool_availability={"memory_write": True},

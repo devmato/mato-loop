@@ -65,6 +65,7 @@ from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.settings import (
     BUILD_PROFILE_ID,
     GENERAL_PROFILE_ID,
+    PLAN_PROFILE_ID,
     AiProviderSettings,
     IntegrationInstance,
     IntegrationSettings,
@@ -307,25 +308,41 @@ async def test_runtime_projects_only_selected_connected_computer_system_info(
             assert "Selected computer context:" not in prompt
 
 
-async def test_runtime_rebinds_computer_after_exclusive_switch_without_new_run(monkeypatch) -> None:
+@pytest.mark.parametrize("profile_id", [PLAN_PROFILE_ID, BUILD_PROFILE_ID])
+async def test_runtime_rebinds_computer_after_exclusive_switch_without_new_run(monkeypatch, profile_id) -> None:
     new_id = uuid4()
+    computer_tools = ("list_execution_agents", "select_execution_agent")
     call = ToolCall("switch", "select_execution_agent", {
         "agent_id": str(new_id), "_reason": "Den ausgewählten Computer wechseln.",
     })
+    execute = tool_registry._execute_definition
     db, run, requests, _projections, events = await _runtime_setup(
-        monkeypatch, [ProviderResult(tool_calls=[call]),
+        monkeypatch, [ProviderResult(tool_calls=[
+                          ToolCall(name, "search_tools", {"query": name}) for name in computer_tools
+                      ]), ProviderResult(tool_calls=[call]),
                       ProviderResult(tool_calls=[ToolCall("inspect", "shell_run", {"command": "pwd"})]),
                       ProviderResult(content="Fertig", finish_reason="stop")],
         search_policy=WebSearchPolicy.AVAILABLE,
     )
     session = db.get.return_value
     session.session_type = "chat"
+    session.agent_profile_id = run.agent_profile_id = profile_id
+    records = await AgentRuntime._records(db, session.id)
+
+    def add(item):
+        if isinstance(item, Message):
+            item.id, item.created_at = uuid4(), datetime.now(UTC)
+            records.append(item)
+
+    db.add.side_effect = add
     agent = ExecutionAgent(id=new_id, user_id=session.user_id, alias="Other computer", platform="linux")
     db.get.side_effect = lambda model, _id, **_: agent if model is ExecutionAgent else session
     monkeypatch.setattr(mock_agent_runtime.execution_agent_connections, "snapshot", lambda _id: frozenset({"shell.run"}))
     monkeypatch.setattr(mock_agent_runtime.execution_agent_connections, "is_connected", lambda _id: True)
 
     async def switch(_tool, _context, _bound):
+        if _tool.name == "search_tools":
+            return await execute(_tool, _context, _bound)
         if _tool.name != "select_execution_agent":
             return ToolResult.json({"exitCode": 0})
         session.preferred_execution_agent_id = new_id
@@ -339,16 +356,20 @@ async def test_runtime_rebinds_computer_after_exclusive_switch_without_new_run(m
 
     await AgentRuntime._execute_loop(db, run)
 
-    assert len(requests) == 3
-    assert "No MatoLoop Agent is selected" in requests[0]["messages"][0]["content"]
-    assert (
-        "When a step needs computer tools, such as browser interaction or shell, use the selected computer. "
-        "If none is selected, list_execution_agents, then select_execution_agent."
-    ) in requests[0]["messages"][0]["content"]
-    second = requests[1]["messages"][0]["content"]
-    assert f'"id": "{new_id}"' in second
-    assert '"currentDirectory": "/srv/new"' in second
-    assert any(tool["name"] == "shell_run" for tool in requests[1]["tools"])
+    assert len(requests) == 4
+    initial_prompt = requests[0]["messages"][0]["content"]
+    assert "No MatoLoop Agent is selected" in initial_prompt
+    assert initial_prompt == requests[1]["messages"][0]["content"]
+    before, after = ({tool["name"]: tool for tool in request["tools"]} for request in requests[:2])
+    assert set(computer_tools).isdisjoint(before) and set(computer_tools) <= after.keys(), [
+        item.content for item in _tool_messages(db) if item.tool_call_id in computer_tools
+    ]
+    assert before["search_tools"] == after["search_tools"]
+    assert all(name in before["search_tools"]["description"] for name in computer_tools)
+    switched = requests[2]["messages"][0]["content"]
+    assert f'"id": "{new_id}"' in switched
+    assert '"currentDirectory": "/srv/new"' in switched
+    assert any(tool["name"] == "shell_run" for tool in requests[2]["tools"])
     assert any(event["type"] == "session.executionAgentChanged" for event in events)
     binding = _tool_messages(db)[-1].provider_data["_matoloop"]
     assert (binding["executionAgentId"], binding["executionAgentAlias"]) == (str(new_id), "Other computer")

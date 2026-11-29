@@ -568,17 +568,6 @@ def general_system_prompt(
         )
     else:
         dynamic_parts.append("No MatoLoop Agent is selected for this session.")
-    if {"list_execution_agents", "select_execution_agent"} <= offered_tool_names:
-        parts.append(
-            "When a step needs computer tools, such as browser interaction or shell, use the selected computer. "
-            "If none is selected, list_execution_agents, then select_execution_agent."
-        )
-    if "select_execution_agent" in offered_tool_names:
-        parts.append(
-            "Call select_execution_agent alone. After success, check tools and use its computer and directory. "
-            "Previous results keep their computer binding. File/shell calls cannot select computers or sessions. "
-            "Switch first for paths on another computer."
-        )
     if "save_skill" in offered_tool_names:
         parts.append(
             "On explicit user requests, author skills with normal tools. Keep SKILL.md concise and link supporting files. "

@@ -421,7 +421,6 @@ def general_profile() -> AgentProfile:
 CODING_PROFILE_TOOL_AVAILABILITY = dict.fromkeys(
     (
         "notify", "silence",
-        "list_execution_agents", "select_execution_agent",
         "download_file", "fetch_transcript",
         "generate_qr_code", "read_qr_code",
         "generate_image", "edit_image", "generate_speech", "generate_audio",
@@ -512,8 +511,9 @@ def plan_profile() -> AgentProfile:
         runtime_instructions=(
             "Plan mode is active. Inspect, analyze, ask questions, and plan only. Available tools, user requests, "
             "and tool approvals do not authorize implementation. Do not modify project files or external state, "
-            "install software, start or stop services, or delegate implementation. One exception: on an explicit "
-            "request in the latest user message, use customize_matoloop to enable or disable a personal skill "
+            "install software, start or stop services, or delegate implementation. You may use the computer "
+            "selection tool, subject to its permission checks, when needed for read-only investigation. "
+            "On an explicit request in the latest user message, use customize_matoloop to enable or disable a personal skill "
             "after approval, then load it separately if needed. This does not authorize project changes. Permitted temporary files "
             "are for analysis checks in the reported temporary directory only. Memory reads and writes follow "
             "the normal memory permissions. These limits apply to actual effects through tools, shell commands, "

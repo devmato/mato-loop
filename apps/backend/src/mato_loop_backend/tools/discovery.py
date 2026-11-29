@@ -21,6 +21,7 @@ from mato_loop_backend.tools.contracts import ToolDefinition, ToolResult
 from mato_loop_backend.tools.registry import BoundTool, EffectiveToolSet
 
 DEFERRED_BUILTINS = frozenset({
+    "list_execution_agents", "select_execution_agent",
     "customize_matoloop",
     "download_file", "fetch_transcript", "generate_qr_code", "read_qr_code",
     "generate_image", "edit_image", "generate_speech", "generate_audio",
@@ -218,5 +219,12 @@ def offer_integration_tools(
         ))[:5]
         return result_for(matches, sources)
 
-    selected["search_tools"] = replace(selected["search_tools"], definition=replace(SEARCH_TOOLS, handler=search))
+    description = SEARCH_TOOLS.description
+    if "list_execution_agents" in builtins:
+        description += " Search for list_execution_agents to find a computer ID."
+    if "select_execution_agent" in builtins:
+        description += " Search for select_execution_agent if a computer is needed and none is selected, or the task needs another computer."
+    selected["search_tools"] = replace(
+        selected["search_tools"], definition=replace(SEARCH_TOOLS, description=description, handler=search),
+    )
     return replace(offered, tools=selected)
