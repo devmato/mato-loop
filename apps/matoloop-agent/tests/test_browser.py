@@ -71,6 +71,11 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(self.manager.close)
 
+    def mock_browser_service_account(self):
+        # Native Linux CI runs as root without the container's browser account.
+        user = SimpleNamespace(pw_name="matoloop-browser", pw_uid=10001, pw_gid=10001)
+        self.enterContext(patch("pwd.getpwnam", return_value=user))
+
     def test_only_legacy_tab_checkpoint_expires_without_a_worker(self):
         root = self.manager.storage(self.owner_id) / "browser"
         root.mkdir()
@@ -95,6 +100,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(interrupted.exists())
 
     async def test_profile_operations_validate_binding_and_only_touch_the_requested_chat(self):
+        self.mock_browser_service_account()
         session_id, other_session = str(uuid4()), str(uuid4())
 
         async def profile(action, owner=self.owner_id):
@@ -137,6 +143,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(other.is_dir())
 
     async def test_profile_delete_waits_for_start_and_worker_shutdown(self):
+        self.mock_browser_service_account()
         session_id = str(uuid4())
         start_entered, allow_start = asyncio.Event(), asyncio.Event()
         stop_entered, allow_stop = asyncio.Event(), asyncio.Event()
