@@ -1898,13 +1898,14 @@ class ProcessRunner:
     def _inspection_revision(result: dict) -> str:
         targets = []
         for target in result["targets"]:
-            if target.get("kind") == "directory":
-                # Directory entry churn does not change the inspected path binding.
-                target = {
-                    key: value
-                    for key, value in target.items()
-                    if key not in {"size", "modifiedNs", "changedNs"}
-                }
+            kind = target.get("kind")
+            if kind in {"directory", "discard"}:
+                # Directory entry changes and writes to the verified null device don't
+                # change the inspected path binding.
+                ignored = {"modifiedNs", "changedNs"}
+                if kind == "directory":
+                    ignored.add("size")
+                target = {key: value for key, value in target.items() if key not in ignored}
             targets.append(target)
         return hashlib.sha256(
             json.dumps(

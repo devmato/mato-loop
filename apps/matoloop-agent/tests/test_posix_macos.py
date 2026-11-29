@@ -67,6 +67,30 @@ class MacOSPosixTests(unittest.IsolatedAsyncioTestCase):
                 "discard",
             )
 
+    def test_darwin_null_redirect_ignores_timestamp_changes_at_startup(self) -> None:
+        target = {
+            "path": "/dev/null",
+            "mode": stat.S_IFCHR,
+            "rdev": os.makedev(3, 2),
+            "modifiedNs": 1,
+            "changedNs": 1,
+        }
+        command, cwd = "printf ok 2>/dev/null", str(self.root)
+        with (
+            patch("sys.platform", "darwin"),
+            patch.object(
+                self.filesystem, "resolve_path_target", side_effect=lambda *_, **__: dict(target)
+            ),
+        ):
+            before = self.runner.inspect_shell(command, cwd)
+            target.update(modifiedNs=2, changedNs=2)
+            _, after = self.runner.execution_argv(
+                current_directory=cwd,
+                command=command,
+                expected_inspection_revision=before["inspectionRevision"],
+            )
+        self.assertEqual(after["inspectionRevision"], before["inspectionRevision"])
+
     def test_darwin_toolchain_listing_uses_installed_ls(self) -> None:
         native = sys.platform == "darwin"
 
