@@ -435,6 +435,7 @@ LIST_EXECUTION_AGENTS = ToolDefinition(
             ListExecutionAgentsArguments, _list_execution_agents,
             group="agent", label="Computer anzeigen", icon="computer",
             actions=(_EXECUTION_AGENTS_LIST,),
+            discovery_hint="Find a computer ID.",
         )
 
 SELECT_EXECUTION_AGENT = ToolDefinition(
@@ -445,6 +446,7 @@ SELECT_EXECUTION_AGENT = ToolDefinition(
             SelectExecutionAgentArguments, _select_execution_agent,
             group="agent", label="Computer übernehmen", icon="computer",
             actions=(_EXECUTION_AGENT_SELECT,),
+            discovery_hint="Select a computer if none is selected or the task needs another computer.",
         )
 
 GET_SYSTEM_INFO = ToolDefinition(

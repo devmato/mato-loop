@@ -219,11 +219,12 @@ def offer_integration_tools(
         ))[:5]
         return result_for(matches, sources)
 
-    description = SEARCH_TOOLS.description
-    if "list_execution_agents" in builtins:
-        description += " Search for list_execution_agents to find a computer ID."
-    if "select_execution_agent" in builtins:
-        description += " Search for select_execution_agent if a computer is needed and none is selected, or the task needs another computer."
+    hints = [
+        f"To load {name}: {hint}"
+        for name, tool in candidates.items()
+        if name in builtins and (hint := tool.definition.discovery_hint)
+    ]
+    description = " ".join([SEARCH_TOOLS.description, *hints])
     selected["search_tools"] = replace(
         selected["search_tools"], definition=replace(SEARCH_TOOLS, description=description, handler=search),
     )

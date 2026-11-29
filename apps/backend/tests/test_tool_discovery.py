@@ -356,3 +356,42 @@ async def test_runtime_persists_search_results_before_offering_discovered_tools(
     monkeypatch.setattr(tool_registry, "_execute_definition", execute_call)
     await AgentRuntime._execute_loop(db, run)
     assert [name in {tool["name"] for tool in request["tools"]} for request in requests] == [False, True, True]
+
+
+async def test_youtube_research_discovers_transcript_tool(monkeypatch, skill_library):
+    from runtime_helpers import _runtime_setup
+
+    execute = tool_registry._execute_definition
+    url = "https://www.youtube.com/watch?v=evalRoles01"
+    db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[ToolCall("video", "web_search", {"query": "Waldkompass neue Folge"})]),
+        ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "fetch_transcript"})]),
+        ProviderResult(tool_calls=[ToolCall("captions", "fetch_transcript", {"url": url})]),
+        ProviderResult(content="Fertig", finish_reason="stop"),
+    ], user_content="Finde die neueste YouTube-Folge von Waldkompass und kläre, welchen Ort sie erwähnen.")
+    db.get.return_value.session_type = "chat"
+    records = await AgentRuntime._records(db, run.session_id)
+
+    def add(item):
+        if isinstance(item, Message):
+            item.id, item.created_at = uuid4(), datetime.now(UTC)
+            records.append(item)
+
+    async def execute_call(call, context, tool):
+        if call.name == "web_search":
+            return ToolResult.json([{"title": "Waldkompass – Neue Folge", "url": url}])
+        if call.name == "fetch_transcript":
+            return ToolResult.json({"sourceUrl": call.arguments["url"], "content": "Wir sind am Erlenpfad."})
+        return await execute(call, context, tool)
+
+    db.add.side_effect = add
+    monkeypatch.setattr(tool_registry, "_execute_definition", execute_call)
+    await AgentRuntime._execute_loop(db, run)
+
+    before, found_video, after, _ = [{tool["name"]: tool for tool in req["tools"]} for req in requests]
+    assert (
+        ["fetch_transcript" in tools for tools in (before, found_video, after)],
+        "To load fetch_transcript:" in found_video["search_tools"]["description"],
+        before["search_tools"] == found_video["search_tools"] == after["search_tools"],
+        "Erlenpfad" in requests[-1]["messages"][-1]["content"],
+    ) == ([False, False, True], True, True, True)
