@@ -213,6 +213,7 @@ describe('read-only subagents', () => {
     expect(store.children).toEqual([child])
     expect(EventSourceMock.instances).toHaveLength(0)
     await store.open('parent', 'child')
+    expect(api.get).toHaveBeenCalledWith('/sessions/child', expect.objectContaining({ params: { historyPreview: true } }))
     expect(EventSourceMock.instances[0].url).toBe('/api/sessions/child/runs/child-run/events')
     await store.open('parent', 'child')
     expect(EventSourceMock.instances[0].close).toHaveBeenCalled()

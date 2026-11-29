@@ -187,7 +187,9 @@ export const useSubagentStore = defineStore('subagents', () => {
         refreshDirty = false
         const revision = messageRevision
         try {
-          const { data } = await api.get(`/sessions/${id}`, { signal })
+          const { data } = await api.get(`/sessions/${id}`, {
+            signal, params: { historyPreview: !current.value || resetHistory }
+          })
           if (version !== selectionVersion) return
           if (data.id !== id || data.parentSessionId !== parent || data.readOnly !== true) {
             error.value = { code: 'session.notFound' }
@@ -413,6 +415,7 @@ export const useSubagentStore = defineStore('subagents', () => {
       // A disconnect can span more than one page. Restart pagination from the
       // canonical head instead of retaining a cursor that skips the missing gap.
       resetHistory = true
+      messageRevision += 1
       reconnecting.value = true
       const recover = async () => {
         if (version !== selectionVersion) return
