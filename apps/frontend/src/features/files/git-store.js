@@ -37,7 +37,7 @@ function contextState(context) {
 }
 
 export const useGitChangesStore = defineStore('git-changes', {
-  state: () => ({ current: null, overview: null, view: 'changes' }),
+  state: () => ({ current: null, overview: null, view: 'repository' }),
   actions: {
     async openChanges() {
       this.view = 'changes'

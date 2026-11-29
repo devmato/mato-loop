@@ -118,7 +118,7 @@ it('queues a selected command during a run without consuming its draft', async (
   setActivePinia(pinia)
   const commands = useCommandStore()
   commands.loaded = true
-  commands.items = [{ source: 'git', name: 'git-review', label: 'Code-Review', description: 'Review' }]
+  commands.items = [{ source: 'git', name: 'git-check', label: 'Prüfen', description: 'Review' }]
   const chat = useChatStore()
   chat.outboxLoaded = true
   chat.current = { id: 'session', messages: [], agentProfileId: 'stored', preferredExecutionAgentId: 'agent', currentDirectory: '/repo' }
@@ -134,30 +134,24 @@ it('queues a selected command during a run without consuming its draft', async (
   app.use(pinia).use(Quasar, quasarOptions).mount(root)
   await nextTick()
   root.querySelector('.q-item--clickable').click()
-  expect(send).toHaveBeenCalledWith('/git-review', { preserveDraft: true, activeFile: null })
+  expect(send).toHaveBeenCalledWith('/git-check', { preserveDraft: true, activeFile: null })
 })
 
-it('allows removing a queued finish command without a connected computer or repository catalog', async () => {
+it('keeps project settings without the obsolete finish checkbox', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
   const chat = useChatStore()
   chat.outboxLoaded = true
   chat.current = { id: 'session', projectId: 'project', preferredExecutionAgentId: 'agent', currentDirectory: '/repo' }
-  chat.queuedMessages.session = [{ id: 'finish', content: '/git-finish' }]
   useProjectStore().items = [{ id: 'project', name: 'Projekt' }]
   useExecutionAgentStore().items = [{ id: 'agent', connected: false }]
-  const remove = vi.spyOn(chat, 'removeQueuedMessage').mockImplementation(async () => {
-    chat.queuedMessages.session = []
-  })
   root = document.createElement('div')
   document.body.append(root)
   app = createApp({ render: () => h(GitApp) })
   app.use(pinia).use(Quasar, quasarOptions).mount(root)
   ;[...root.querySelectorAll('[role="tab"]')].find(tab => tab.textContent === 'Repository').click()
-  await vi.waitFor(() => expect(root.querySelector('[aria-labelledby="git-settings-title"] [aria-label="Abschluss einplanen"]')
-    ?.closest('.git-workspace-footer')?.textContent).toContain('Projektvorgaben'))
-  root.querySelector('[aria-label="Abschluss einplanen"]').click()
-  await vi.waitFor(() => expect(remove.mock.calls).toEqual([['finish']]))
+  await vi.waitFor(() => expect(root.querySelector('[aria-labelledby="git-settings-title"]').textContent).toContain('Projektvorgaben'))
+  expect(root.querySelector('[aria-label="Abschluss einplanen"]')).toBeNull()
 })
 
 it('queues publication without a remote or a connected computer in the Git app', async () => {
@@ -174,19 +168,16 @@ it('queues publication without a remote or a connected computer in the Git app',
   document.body.append(root)
   app = createApp({ render: () => h(GitApp) })
   app.use(pinia).use(Quasar, quasarOptions).mount(root)
-  ;[...root.querySelectorAll('[role="tab"]')].find(tab => tab.textContent === 'Repository').click()
-  await nextTick()
-  root.querySelector('.q-expansion-item > .q-expansion-item__container > .q-item').click()
+  root.querySelector('[aria-expanded="false"].q-item--clickable').click()
   await nextTick()
   ;[...root.querySelectorAll('.q-item--clickable')].find(item => item.textContent.includes('Pull (Fast-forward)')).click()
   expect(send).toHaveBeenCalledWith('/git-sync', { preserveDraft: true, activeFile: null })
 })
 
-it.each(['git-merge', 'git-pr'])('submits the default integration action without commit options (%s)', async name => {
+it.each(['git-complete', 'git-publish', 'git-open-pr', 'git-merge'])('submits the requested route without an extra dialog (%s)', async name => {
   const pinia = createPinia()
   setActivePinia(pinia)
-  useCommandStore().items = ['git-review', 'git-commit', 'git-merge', 'git-finish', 'git-pr', 'git-push', 'git-sync']
-    .map(name => ({ name, label: name, source: 'git' }))
+  useCommandStore().items = [{ name, label: name, source: 'git' }]
   const chat = useChatStore()
   chat.outboxLoaded = true
   chat.current = { id: 'session', messages: [], preferredExecutionAgentId: 'agent', currentDirectory: '/repo' }
@@ -195,7 +186,7 @@ it.each(['git-merge', 'git-pr'])('submits the default integration action without
   app = createApp({ render: () => h(GitActionList) })
   app.use(pinia).use(Quasar, quasarOptions).mount(root)
   if (name === 'git-merge') {
-    root.querySelector('.q-expansion-item > .q-expansion-item__container > .q-item').click()
+    root.querySelector('[aria-expanded="false"].q-item--clickable').click()
     await nextTick()
   }
   const action = [...root.querySelectorAll('.q-item--clickable')].find(item => item.querySelector('.q-item__label').textContent === name)
@@ -203,27 +194,28 @@ it.each(['git-merge', 'git-pr'])('submits the default integration action without
   expect(send).toHaveBeenCalledWith(`/${name}`, { preserveDraft: true, activeFile: null })
 })
 
-it('shows four primary Git actions and expands the individual actions', async () => {
+it('shows the workflow and both publication routes above one shared hint and collapsed individual actions', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
   useChatStore().outboxLoaded = true
-  useCommandStore().items = ['git-init', 'git-review', 'git-commit', 'git-merge', 'git-finish', 'git-pr', 'git-push', 'git-sync']
+  useCommandStore().items = ['git-init', 'git-implement', 'git-check', 'git-complete', 'git-publish', 'git-open-pr',
+    'git-review', 'git-commit', 'git-merge', 'git-push', 'git-sync']
     .map(name => ({ name, label: name, source: 'git' }))
   root = document.createElement('div')
-  app = createApp({ render: () => h(GitActionList) })
+  app = createApp({ render: () => h(GitActionList, { targetBranch: 'develop', remote: 'origin' }) })
   app.use(pinia).use(Quasar, quasarOptions).mount(root)
-  expect([...root.querySelectorAll('.q-list > .q-item--clickable')].map(item => item.querySelector('.q-item__label').textContent))
-    .toEqual(['git-review', 'git-finish', 'git-push', 'git-pr'])
-  expect(root.querySelector('.q-expansion-item > .q-expansion-item__container > .q-item').getAttribute('aria-expanded')).toBe('false')
-  root.querySelector('.q-expansion-item > .q-expansion-item__container > .q-item').click()
-  await nextTick()
-  expect([
-    [...root.querySelectorAll('.q-item--clickable:not(label)')].map(item => item.querySelector('.q-item__label').textContent),
-    [...root.querySelectorAll('[role="checkbox"]')].map(item => item.getAttribute('aria-label'))
-  ]).toEqual([
-    ['git-review', 'git-finish', 'git-push', 'git-pr', 'Weitere Git-Aktionen', 'git-commit', 'git-merge', 'git-sync'],
-    []
+  expect([...root.querySelector('.q-list').children].map(item => item.querySelector('.q-item__label')?.textContent || item.textContent)
+    .filter(Boolean)).toEqual([
+    'git-implement', 'git-check', 'git-complete', 'Veröffentlichen', 'git-publish', 'git-open-pr',
+    'Jeder Schritt schließt seine noch offenen Vorstufen ein.',
+    'Einzelaktionen'
   ])
+  expect(root.textContent).toContain('Zielbranch nach origin/develop pushen.')
+  const toggle = root.querySelector('.q-expansion-item [aria-expanded="false"]')
+  toggle.click()
+  await nextTick()
+  expect([...root.querySelectorAll('.q-expansion-item__content .q-item__label')].map(item => item.textContent))
+    .toEqual(['Nur prüfen', 'git-commit', 'git-merge', 'Nur pushen', 'git-sync'])
 })
 
 it('offers repository initialization in settings rather than daily actions', async () => {
@@ -529,8 +521,9 @@ it('creates a branch from the workspace panel using the standard prompt', async 
   app = createApp({ render: () => h(GitApp) })
   app.use(pinia).use(Quasar, { ...quasarOptions, plugins: { Dialog, Notify } }).mount(root)
   const tabs = [...root.querySelectorAll('[role="tab"]')]
-  expect(tabs.map(tab => tab.textContent)).toEqual(['Änderungen', 'Repository'])
-  tabs[1].click()
+  expect(tabs.map(tab => [tab.textContent, tab.getAttribute('aria-selected')])).toEqual([
+    ['Repository', 'true'], ['Änderungen', 'false']
+  ])
   await vi.waitFor(() => expect(root.querySelector('[aria-label="Branch bearbeiten"]')?.disabled).toBe(false))
   expect([...root.querySelectorAll('h2')].map(heading => heading.textContent)).toEqual(['Aktionen', 'Einstellungen'])
   root.querySelector('[aria-label="Branch bearbeiten"]').click()
@@ -697,6 +690,7 @@ it('opens a deleted session-workspace file from Git even when the editor inspect
   document.body.append(root)
   app = createApp({ render: () => h(GitApp) })
   app.use(pinia).use(Quasar, quasarOptions).mount(root)
+  ;[...root.querySelectorAll('[role="tab"]')].find(tab => tab.textContent.startsWith('Änderungen')).click()
   await vi.waitFor(() => expect(root.querySelector('[aria-label="Diff öffnen: deleted.txt"]')).not.toBeNull())
   expect([...root.querySelectorAll('[role="tab"] .text-positive, [role="tab"] .text-negative')].map(item => item.textContent)).toEqual(['−2'])
   git.setContext({ sessionId: 'session', executionAgentId: 'agent', currentDirectory: '/other' })

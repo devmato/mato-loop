@@ -129,7 +129,7 @@ describe('chat message queue', () => {
     expect(chat.queuedSendReady).toBe(true)
   })
 
-  it('adds and removes the ordinary queued finish command without consuming the draft', async () => {
+  it('adds and removes a queued workflow command without consuming the draft', async () => {
     const chat = useChatStore()
     activeSession(chat)
     chat.running = true
@@ -143,14 +143,14 @@ describe('chat message queue', () => {
     })
     api.get.mockImplementation(async () => ({ data: { items: queued } }))
     const git = useGitActionStore()
-    await git.setFinishQueued(true)
-    const entry = git.finishEntry
+    await git.run('git-complete')
+    const [entry] = chat.activeQueuedMessages
     const displayed = withQueuedTranscriptMessages([], chat.activeQueuedMessages)
-    await git.setFinishQueued(false)
+    await chat.removeQueuedMessage(entry.id)
     expect([displayed.map(message => message.commandPrompt || message.content),
-      api.delete.mock.calls.map(([url]) => url), Boolean(git.finishEntry), chat.activeQueuedMessages,
+      api.delete.mock.calls.map(([url]) => url), chat.activeQueuedMessages,
       chat.activeDraft, chat.activeAttachmentDraft.length]).toEqual([
-      ['/git-finish'], [`/sessions/session-1/queue/${entry.id}`], false, [], 'Mein nächster Auftrag', 1
+      ['/git-complete'], [`/sessions/session-1/queue/${entry.id}`], [], 'Mein nächster Auftrag', 1
     ])
   })
 

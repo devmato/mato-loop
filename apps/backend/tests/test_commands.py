@@ -114,7 +114,7 @@ def test_push_resolves_integrated_detached_and_named_work_without_requiring_a_pr
     ))
 
 
-@pytest.mark.parametrize("name", ["git-review", "git-finish", "git-merge", "git-pr"])
+@pytest.mark.parametrize("name", ["git-review", "git-finish", "git-merge", "git-pr", "git-check", "git-complete", "git-publish", "git-open-pr"])
 def test_git_reviews_share_risk_and_simplicity_criteria_without_optional_blockers(name):
     instructions = parse_command(f"/{name}").instructions
     assert instructions.count(REVIEW_INSTRUCTIONS) == 1
@@ -220,11 +220,11 @@ async def test_command_binds_worktree_target_and_displays_its_prompt_without_run
     )
 
 
-@pytest.mark.parametrize("name", ["git-merge", "git-pr"])
+@pytest.mark.parametrize("name", ["git-merge", "git-pr", "git-open-pr"])
 @pytest.mark.parametrize("legacy_commit_flag", [False, True])
 async def test_worktree_command_uses_the_current_branch_and_commits_task_changes_by_default(monkeypatch, name, legacy_commit_flag):
     agent_id = uuid4()
-    remote = "origin" if name == "git-pr" else None
+    remote = "origin" if name != "git-merge" else None
     session = ChatSession(id=uuid4(), user_id=uuid4(), preferred_execution_agent_id=agent_id,
         current_directory="/worktree/subdirectory", workspace_mode="local", coding_workspace={
             "mode": "worktree", "executionAgentId": str(agent_id), "repository": "/project", "path": "/worktree",
@@ -244,6 +244,10 @@ async def test_worktree_command_uses_the_current_branch_and_commits_task_changes
         "only after the session checkout is clean", "never commit or discard unrelated changes",
     ))
     assert command["prompt"].count(COMMIT_RULES) == command["prompt"].count(REVIEW_INSTRUCTIONS) == 1
+    if name == "git-open-pr":
+        assert command["prompt"].index("Use the agreed plan") < command["prompt"].index("Before the task commit")
+        assert "Do not update the local target or merge the PR" in command["prompt"]
+        assert "Never push to the PR target" in command["prompt"]
     message = Message(id=uuid4(), role="user", content=content, provider_data={"_matoloop": {"codingCommand": command}})
     assert message_payload(message)["commandPrompt"] in message_dict(message)["content"]
 
@@ -267,7 +271,8 @@ async def test_command_ignores_a_git_target_from_another_computer(monkeypatch):
     assert command["context"]["targetBranch"] == "main"
 
 
-async def test_local_command_rejects_a_changed_publication_target(monkeypatch):
+@pytest.mark.parametrize("name", ["git-sync", "git-publish", "git-open-pr"])
+async def test_local_command_rejects_a_changed_publication_target(monkeypatch, name):
     session = ChatSession(id=uuid4(), user_id=uuid4(), preferred_execution_agent_id=uuid4(), current_directory="/project", workspace_mode="local")
     info = RepositoryResult(
         repository="/project", remotes=["origin"], defaultRemote="origin", defaultBranch="main", branch="main",
@@ -277,7 +282,15 @@ async def test_local_command_rejects_a_changed_publication_target(monkeypatch):
     await prepare_command(AsyncMock(), session, parse_command("/git-remote"), "/git-remote origin https://example.com/new.git")
     info.remote_identities["origin"] = "b" * 64
     with pytest.raises(SessionServiceError, match="git.worktreeChanged"):
-        await prepare_command(AsyncMock(), session, parse_command("/git-sync"))
+        await prepare_command(AsyncMock(), session, parse_command(f"/{name}"))
+
+
+async def test_workflow_push_validates_local_completion_before_publishing_the_target():
+    command = await prepare_command(AsyncMock(), ChatSession(id=uuid4()), parse_command("/git-publish"))
+    prompt = command["prompt"]
+    assert prompt.index("Use the agreed plan") < prompt.index(REVIEW_INSTRUCTIONS) < prompt.index("Only after successful local completion")
+    assert "not the task branch" in prompt
+    assert command["context"]["fetchBeforeActions"] is True
 
 
 async def test_worktree_checks_destination_policy_before_creating_files(monkeypatch):
@@ -499,7 +512,7 @@ async def test_git_commands_are_prepared_without_git_prerequisites(monkeypatch, 
     ))
     assert ((
         "This integration/PR needs a separate worktree; an attached source branch must differ from the target. "
-    ) in task["instructions"]) == (name in {"git-merge", "git-pr"})
+    ) in task["instructions"]) == (name in {"git-merge", "git-pr", "git-open-pr"})
 
 
 def test_existing_session_cannot_change_workspace_mode():

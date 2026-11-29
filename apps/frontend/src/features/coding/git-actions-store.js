@@ -20,9 +20,6 @@ export function gitFinishEntry(entry) {
 export const useGitActionStore = defineStore('git-actions', {
   state: () => ({ managing: false }),
   getters: {
-    finishEntry() {
-      return useChatStore().activeQueuedMessages.find(entry => entry.content.trim() === '/git-finish')
-    },
     busy() {
       const chat = useChatStore()
       return Boolean(this.messageDisabled || chat.running || chat.runId || chat.current?.activeRun)
@@ -35,16 +32,6 @@ export const useGitActionStore = defineStore('git-actions', {
     }
   },
   actions: {
-    async setFinishQueued(enabled) {
-      if (this.messageDisabled) return
-      if (enabled) {
-        if (!this.finishEntry) await this.run('git-finish')
-      } else if (this.finishEntry) {
-        this.managing = true
-        try { await useChatStore().removeQueuedMessage(this.finishEntry.id) }
-        finally { this.managing = false }
-      }
-    },
     async workspaceAction(action, values = {}, repository = null) {
       const chat = useChatStore(), session = chat.current
       if (!session || this.messageDisabled || (!['branch-create', 'branch-delete', 'remove'].includes(action) && this.busy)) return false

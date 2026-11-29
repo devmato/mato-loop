@@ -2,6 +2,7 @@
   <section class="column full-height no-wrap" aria-label="Git">
     <div class="row items-center no-wrap q-pr-sm">
       <q-tabs v-model="changes.view" dense no-caps align="left" class="col" aria-label="Git-Ansicht">
+        <q-tab name="repository" label="Repository" />
         <q-tab name="changes">
           <div class="row items-center no-wrap q-gutter-x-xs">
             <span>Änderungen</span>
@@ -11,7 +12,6 @@
             </template>
           </div>
         </q-tab>
-        <q-tab name="repository" label="Repository" />
       </q-tabs>
       <q-btn flat dense no-caps icon="refresh" label="Aktualisieren" :loading="loading || gitState?.loading" :disable="!online || saving" @click="refresh" />
     </div>
@@ -53,14 +53,13 @@
             <section aria-labelledby="git-actions-title">
               <h2 id="git-actions-title" class="text-subtitle2 q-mt-none q-mb-sm">Aktionen</h2>
               <q-card flat bordered class="app-surface overflow-hidden">
-                <GitActionList :disabled="saving" @refresh="refreshCommands" />
+                <GitActionList :disabled="saving" :target-branch="targetBranch" :remote="remote" @refresh="refreshCommands" />
               </q-card>
             </section>
-            <section v-if="chat.current || project || repository?.repository || initCommand || finishAvailable" aria-labelledby="git-settings-title">
+            <section v-if="chat.current || project || repository?.repository || initCommand" aria-labelledby="git-settings-title">
               <h2 id="git-settings-title" class="text-subtitle2 q-mt-none q-mb-sm">Einstellungen</h2>
-              <GitWorkspacePanel v-if="repository?.repository || finishAvailable" :project="project" :repository="repository" :loading="loading" :target-branch="targetBranch"
+              <GitWorkspacePanel v-if="repository?.repository || project" :project="project" :repository="repository" :loading="loading" :target-branch="targetBranch"
                 :remote="remote" :remote-disabled="busy || !online" @changed="refresh" @edit-remote="openRemote"
-                :finish-available="finishAvailable" :finish-disabled="finishDisabled" @finish-queued="setFinishQueued"
                 @inspect-worktrees="refreshRepository({ worktreeDetails: true })"
                 @project-defaults="projectOpen = true" />
               <AppSelect :model-value="fetchBeforeActions" dense outlined emit-value map-options class="q-mt-md"
@@ -130,7 +129,6 @@ defineOptions({ name: 'GitApp' })
 const $q = useQuasar()
 const chat = useChatStore(), controlCenter = useControlCenterStore(), agents = useExecutionAgentStore()
 const projects = useProjectStore(), commands = useGitActionStore(), changes = useGitChangesStore()
-if (changes.view !== 'changes') changes.view = 'repository'
 const context = computed(() => chat.activeContext)
 const project = computed(() => projects.items.find(item => item.id === (chat.current?.projectId || chat.sessionsProjectId)))
 const visible = computed(() => controlCenter.open && controlCenter.activeContentId === 'git')
@@ -176,11 +174,6 @@ const projectDefaults = computed(() => project.value?.defaultExecutionAgentId ==
 const remote = computed(() => boundContext.value && Object.hasOwn(binding.value, 'remote')
   ? binding.value.remote : projectDefaults.value?.gitRemote || repository.value?.defaultRemote)
 const targetBranch = computed(() => (boundContext.value ? binding.value.targetBranch : null) || projectDefaults.value?.gitTargetBranch || repository.value?.defaultBranch)
-const finishAvailable = computed(() => Boolean(commands.finishEntry || (catalog.items.some(command => command.source === 'git' && command.name === 'git-finish')
-  && repository.value?.repository)))
-const finishDisabled = computed(() => commands.finishEntry
-  ? commands.messageDisabled || commands.finishEntry.id === chat.queueSendingEntryId
-  : saving.value || (catalog.loading && !catalog.loaded) || commands.messageDisabled)
 const activeRun = computed(() => Boolean(chat.running || chat.runId || chat.current?.activeRun))
 const busy = computed(() => saving.value || savingFetch.value || commands.busy)
 const remoteChanged = computed(() => boundContext.value && binding.value.remoteIdentity
@@ -206,7 +199,7 @@ watch([visible, () => gitContextKey(overviewContext.value), () => chat.running],
 }, { immediate: true })
 watch(repository, info => { if (info && !info.repository) changes.view = 'repository' })
 watch(() => chat.current?.id, (id, previous) => {
-  if (previous && id !== previous) { remoteOpen.value = false; projectOpen.value = false; changes.view = 'changes'; fileFilter.value = '' }
+  if (previous && id !== previous) { remoteOpen.value = false; projectOpen.value = false; fileFilter.value = '' }
 })
 watch(scopeKey, () => { remoteOpen.value = false; projectOpen.value = false })
 
@@ -219,9 +212,6 @@ async function setFetchBeforeActions(value) {
     $q.notify({ type: 'positive', message: 'Git-Einstellung gespeichert.' })
   } catch { /* Central API toast; keep the persisted value. */ }
   finally { savingFetch.value = false }
-}
-async function setFinishQueued(enabled) {
-  try { await commands.setFinishQueued(enabled) } catch { /* Central API toast. */ }
 }
 async function initRepository() {
   try { await commands.run('git-init') } catch { /* Central API toast. */ }

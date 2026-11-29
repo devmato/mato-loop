@@ -21,19 +21,8 @@
         </div>
       </div>
     </q-card-section>
-    <q-card-section v-if="finishAvailable || project" class="git-workspace-footer items-start q-pa-sm">
-      <q-item v-if="finishAvailable" tag="label" :disable="finishDisabled" class="q-px-sm">
-        <q-item-section side top class="q-pr-sm">
-          <q-checkbox :model-value="Boolean(actions.finishEntry)" dense :disable="finishDisabled" aria-label="Abschluss einplanen" @update:model-value="emit('finish-queued', $event)" />
-        </q-item-section>
-        <q-item-section>
-          <q-item-label>Abschluss einplanen</q-item-label>
-          <q-item-label caption>{{ actions.finishEntry ? 'Eingeplant. Abwählen entfernt den Auftrag.' : 'Prüfen und lokal abschließen, ohne Push. Startet ohne laufende Antwort sofort.' }}</q-item-label>
-        </q-item-section>
-      </q-item>
-      <div v-if="project">
-        <q-btn flat no-caps icon="tune" label="Projektvorgaben" @click="emit('project-defaults')" />
-      </div>
+    <q-card-section v-if="project" class="q-pa-sm">
+      <q-btn flat no-caps icon="tune" label="Projektvorgaben" @click="emit('project-defaults')" />
     </q-card-section>
   </q-card>
 
@@ -179,10 +168,9 @@ import { useGitActionStore } from './git-actions-store'
 
 const props = defineProps({
   project: { type: Object, default: null }, repository: { type: Object, default: null }, loading: Boolean,
-  targetBranch: { type: String, default: null }, remote: { type: String, default: null }, remoteDisabled: Boolean,
-  finishAvailable: Boolean, finishDisabled: Boolean
+  targetBranch: { type: String, default: null }, remote: { type: String, default: null }, remoteDisabled: Boolean
 })
-const emit = defineEmits(['changed', 'edit-remote', 'project-defaults', 'inspect-worktrees', 'finish-queued'])
+const emit = defineEmits(['changed', 'edit-remote', 'project-defaults', 'inspect-worktrees'])
 const $q = useQuasar(), { confirm } = useConfirm()
 const router = useRouter()
 const chat = useChatStore(), agents = useExecutionAgentStore(), actions = useGitActionStore()
@@ -287,8 +275,7 @@ async function setTarget(target) {
   container-type: inline-size;
 }
 
-.git-workspace-status,
-.git-workspace-footer {
+.git-workspace-status {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px 16px;
@@ -299,9 +286,6 @@ async function setTarget(target) {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .git-workspace-footer {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 .git-workspace-path {

@@ -273,6 +273,7 @@ ordnet diese Schreibweise automatisch demselben Befehl zu. In Telegram stehen
 folgende Befehle zur Verfügung:
 
 - `/git_init`: Git im gewählten Workspace anlegen, ohne Commit oder Veröffentlichung.
+- `/git_implement`, `/git_check`, `/git_complete`, `/git_publish` und `/git_open_pr`: [Schritte für den besprochenen Plan](git-und-worktrees.md#nach-einer-umsetzung-automatisch-abschlieen), vom Umsetzen bis zur Veröffentlichung. Der PR ist die Alternative zum lokalen Merge und Push.
 - `/git_review` (**Prüfen**): Änderungen einschließlich noch nicht übernommener Commits prüfen, ohne Projektdateien zu ändern.
 - `/git_finish` (**Abschließen**): Fehlende oder veraltete Reviews und betroffene Checks ergänzen, sichere Korrekturen innerhalb der Aufgabe und nötige Aufgabencommits erledigen. Auf dem konfigurierten Zielbranch endet der Auftrag lokal; sonst folgt die getrennte Worktree-Integration per Rebase nur bei Bedarf und Fast-forward. Kein Push.
 - `/git_commit`: Ausgewählte Arbeitsänderungen ausdrücklich committen, ohne Push.
@@ -290,11 +291,9 @@ folgende Befehle zur Verfügung:
 
 Wähle vorher mit `/sessions` und `/use <ID>` die gewünschte Coding-Session.
 Die Befehle starten normale Agentenläufe auf dem Computer dieser Session; die
-vorhandenen Tool-Rechte, Rückfragen und Freigaben gelten weiter. In der Git-App sind
-**Prüfen**, **Abschließen**, **Pushen** und **Pull Request** die Hauptaktionen;
-Commit, lokale Integration und Pull stehen unter dem eingeklappten **Weitere Git-Aktionen**.
-Init und Remote bleiben unter **Einstellungen**. Dort kannst du **Abschluss einplanen**
-lokal oder im Worktree verwenden; das plant die normale Nachricht `/git-finish` ein.
+vorhandenen Tool-Rechte, Rückfragen und Freigaben gelten weiter. Die Git-App trennt die
+Schritte für den besprochenen Plan von den **Einzelaktionen** für vorhandene Arbeit.
+Init und Remote bleiben unter **Einstellungen**.
 
 Merge und PR benötigen einen separaten Projekt-Worktree; ein vorhandener Quellbranch
 muss sich vom Zielbranch unterscheiden, ein losgelöster Stand ist erlaubt. Abschluss

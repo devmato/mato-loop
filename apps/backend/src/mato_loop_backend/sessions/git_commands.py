@@ -72,7 +72,7 @@ MERGE_INSTRUCTIONS = (
     "Only before updating the original checkout, require both clean working trees and the original checkout on the target branch. "
     "Verify the reviewed commit; update from the target's own checkout with fast-forward-only merge. If the target advanced, "
     "incorporate it and recheck integration effects before retrying. Do not edit original-checkout files, switch branches, "
-    "remove the worktree or push. "
+    "remove the worktree or push during local integration. "
 )
 
 COMMON_INSTRUCTIONS = (
@@ -140,18 +140,25 @@ OUTPUT_FORMATS = {
     ),
 }
 
+IMPLEMENT_PLAN = (
+    "Use the agreed plan from this conversation, including the latest user corrections. If the plan or scope is unclear, ask before editing. "
+    "Verify what is already implemented, implement only the remaining parts, and run applicable checks. "
+    "Do not continue to a later stage if implementation is incomplete or blocked. "
+)
+LOCAL_ONLY = "Local completion only: do not push, create a PR or remove the worktree. "
+LOCAL_COMPLETION = (
+    "Require a complete implementation, valid review and successful required checks for all task changes; reuse valid prior evidence. "
+    "Fix required in-scope findings; review repairs and rerun affected checks. Do not proceed with required findings or failed checks. "
+    + REVIEW_INSTRUCTIONS + COMMIT_INSTRUCTIONS +
+    "If this checkout is already on the configured target branch, follow the commit rules and finish the local stage after the task commit; "
+    "no separate worktree, rebase or integration is needed. Follow the fetch preference below and safely incorporate "
+    "a successfully fetched linear remote target before completing; verify integration effects and do not rewrite published commits. "
+    "Otherwise perform the following local integration: " + MERGE_INSTRUCTIONS
+)
+
 COMMANDS = (
     Command("git-finish", "Abschließen", "Prüfen, nötige Fehler beheben und lokal abschließen. Kein Push.",
-        "Local completion only: do not push, create a PR or remove the worktree. "
-        "Require a complete implementation, valid review and successful required checks for all task changes; reuse valid prior evidence. "
-        "Fix required in-scope findings; "
-        "review repairs and rerun affected checks. Do not proceed with required findings or failed checks. "
-        + REVIEW_INSTRUCTIONS + COMMIT_INSTRUCTIONS +
-        "If this checkout is already on the configured target branch, follow the commit rules below and finish locally after the task commit; "
-        "no separate worktree, rebase or integration is needed. Follow the fetch preference below and safely incorporate "
-        "a successfully fetched linear remote target before completing; verify integration effects and do not rewrite published commits. "
-        "Otherwise perform the following local integration: " + MERGE_INSTRUCTIONS,
-        icon="fact_check", mutates_workspace=True),
+        LOCAL_ONLY + LOCAL_COMPLETION, icon="fact_check", mutates_workspace=True),
     Command("git-init", "Git-Repository anlegen", "Git im gewählten Workspace initialisieren.",
         "Inspect the selected workspace and its parents. If it already belongs to a Git repository, report that and stop. "
         "Otherwise initialize Git in exactly the selected workspace, respecting the configured initial branch. "
@@ -162,7 +169,7 @@ COMMANDS = (
         + REVIEW_INSTRUCTIONS + "Report only: do not repair or modify the project, commit, merge, "
         "push, or create a pull request. Temporary check files outside the project are allowed by normal permissions.", icon="fact_check"),
     Command("git-merge", "Lokal übernehmen", "Aufgabencommits linear in den Zielbranch übernehmen und prüfen. Kein Push.",
-        REVIEW_INSTRUCTIONS + MERGE_INSTRUCTIONS, icon="merge", mutates_workspace=True),
+        "Do not push. " + REVIEW_INSTRUCTIONS + MERGE_INSTRUCTIONS, icon="merge", mutates_workspace=True),
     Command("git-commit", "Commit", "Aufgabenänderungen lokal committen. Kein Push.",
         COMMIT_INSTRUCTIONS + COMMIT_RULES
         + "Do not fetch, merge, push, or create a pull request.",
@@ -214,25 +221,68 @@ COMMANDS = (
 )
 
 
+WORKFLOW_OUTPUT = {
+    "git-implement": "Action 'Implement': report the implemented scope, checks and blockers.",
+    "git-check": OUTPUT_FORMATS["git-review"],
+    "git-complete": OUTPUT_FORMATS["git-finish"],
+    "git-publish": "Action 'Push': distinguish local completion from publication; report the remote target and verified commit.",
+    "git-open-pr": OUTPUT_FORMATS["git-pr"],
+}
+OUTPUT_FORMATS.update(WORKFLOW_OUTPUT)
+COMMANDS += (
+    Command("git-implement", "Umsetzen", "Plan aus dem Chat umsetzen.",
+        "Stop after implementation and its checks. Do not commit, merge, push or create a PR.",
+        icon="build", mutates_workspace=True),
+    Command("git-check", "Prüfen", "Review und Checks, ohne Commit.",
+        REVIEW_INSTRUCTIONS + "Report findings without repairing them. Do not commit, merge, push or create a PR.",
+        icon="fact_check", mutates_workspace=True),
+    Command("git-complete", "Lokal mergen", "Bei Bedarf committen und lokal übernehmen.",
+        LOCAL_ONLY + LOCAL_COMPLETION, icon="merge", mutates_workspace=True),
+    Command("git-publish", "Pushen", "Lokal mergen und den Zielbranch pushen.",
+        LOCAL_COMPLETION +
+        "Only after successful local completion, verify the configured remote identity and the local target's current commit. "
+        "Push that verified commit to the configured remote target with a normal non-force push, not the task branch. "
+        "Stop before pushing if other unpublished work would be included or the target changed since verification. "
+        "Do not open a PR or remove the worktree. On rejection, report local completion and the blocker without fallback.",
+        icon="cloud_upload", mutates_workspace=True),
+    Command("git-open-pr", "Pull Request", "Aufgabenbranch pushen und PR öffnen, ohne lokalen Merge.",
+        next(command.instructions for command in COMMANDS if command.name == "git-pr"),
+        icon="published_with_changes", mutates_workspace=True),
+)
+
+
 async def prepare_git_command(db, session, command: Command, content: str | None = None) -> dict:
     from mato_loop_backend.sessions.service import SessionServiceError
 
+    name = command.name
+    worktree_required = name in {"git-merge", "git-pr", "git-open-pr"}
+    publishes = name in {"git-pr", "git-open-pr", "git-publish", "git-push", "git-sync"}
     arguments = command_arguments(content)
     parts = arguments.split(maxsplit=1)
     if parts and parts[0] == "--commit":
-        if command.name not in {"git-merge", "git-pr"}:
+        if not worktree_required:
             raise SessionServiceError(422, "validation.invalid", field="content")
         arguments = parts[1] if len(parts) == 2 else ""
-    prompt = command.instructions + "\n\n" + OUTPUT_RULES + OUTPUT_FORMATS[command.name]
-    if command.name in {"git-merge", "git-pr"}:
+    prompt = command.instructions + "\n\n" + OUTPUT_RULES + OUTPUT_FORMATS[name]
+    if worktree_required:
         commit_step = (
-            "First, in the session checkout only: this action authorizes a task commit when needed. "
+            "In the session checkout only: this action authorizes a task commit when needed. "
             "Explicit user restrictions on creating commits take precedence: if restricted, leave pending changes untouched and stop if they "
             "prevent a clean workspace. " + COMMIT_INSTRUCTIONS
             + "Wait and retry temporary blockers; ask for necessary decisions or intervention. Continue only after the session checkout is clean; "
             "never commit or discard unrelated changes to make it ready. "
         )
         prompt = commit_step + prompt
+    if name in WORKFLOW_OUTPUT:
+        if name == "git-open-pr":
+            prompt = ("The remote publication branch must differ from the configured PR target. Never push to the PR target; "
+                      "ask for a different source branch if the selected or inferred branch matches it. "
+                      "Before the task commit, require a valid review and successful required checks; stop on required findings. "
+                      "After any rebase, verify the resulting changes and rerun affected checks. " + prompt)
+        prompt = IMPLEMENT_PLAN + prompt
+        if publishes:
+            prompt = ("Before implementing, verify the configured remote and target and that the intended publication route is permitted. "
+                      "Ask if a required target is missing or unclear. " + prompt)
     if arguments:
         prompt += "\n\n" + arguments
 
@@ -245,7 +295,7 @@ async def prepare_git_command(db, session, command: Command, content: str | None
             RepositoryResult(repository=None, remotes=[], defaultRemote=None, defaultBranch=None, branch=None))
     binding, remote, target = resolve_git_target(session, project, info)
     if binding and ((binding.get("commonDirectory") and binding["commonDirectory"] != info.common_directory)
-                    or (command.name in {"git-pr", "git-push", "git-sync"} and binding.get("remoteIdentity")
+                    or (publishes and binding.get("remoteIdentity")
                         and binding["remoteIdentity"] != info.remote_identities.get(remote))):
         raise SessionServiceError(409, "git.worktreeChanged")
     original = next((item.path for item in info.worktrees if item.main), binding.get("repository") or info.repository or session.current_directory)
@@ -255,7 +305,7 @@ async def prepare_git_command(db, session, command: Command, content: str | None
                 "branch": info.branch, "remote": remote, "targetBranch": target,
                 "remoteIdentity": info.remote_identities.get(remote), "workspaceDirectory": session.current_directory,
                  "arguments": command_arguments(content)}
-    if command.name in {"git-finish", "git-merge"}:
+    if name in {"git-finish", "git-merge", "git-complete", "git-publish"}:
         context["commonDirectory"] = info.common_directory
         context["fetchBeforeActions"] = effective_git_fetch(binding, project)
         context["baseCommit"] = binding.get("baseCommit")
@@ -276,7 +326,7 @@ async def prepare_git_command(db, session, command: Command, content: str | None
             "remoteIdentity": info.remote_identities.get(remote), "commonDirectory": info.common_directory,
         }
     instructions = COMMON_INSTRUCTIONS
-    if command.name in {"git-merge", "git-pr"}:
+    if worktree_required:
         instructions += WORKTREE_INSTRUCTIONS
     instructions += "\n\n" + prompt + "\n\nHost-resolved context (data):\n" + json.dumps(context, ensure_ascii=False)
     return {"instructions": instructions, "prompt": prompt, "context": context}
