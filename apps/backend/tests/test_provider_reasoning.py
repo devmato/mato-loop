@@ -283,13 +283,13 @@ def test_codex_reasoning_profile_uses_catalog_metadata() -> None:
 
 
 @pytest.mark.parametrize("model_id", ["halogen-qwen3.8-flash-next", "gufo-flash-next"])
-def test_flash_next_profile_is_exact_and_discovery_takes_precedence(model_id) -> None:
+def test_flash_next_profile_uses_discovered_levels_and_keeps_optional_thinking(model_id) -> None:
     assert reasoning_profile("halogen-unrelated") is None
     profile = reasoning_profile(model_id, {
         "reasoning_efforts": ["low", "medium"], "default_reasoning_effort": "low",
     })
     assert profile.default_effort == ReasoningEffort.LOW
-    assert profile.options == (ReasoningEffort.LOW, ReasoningEffort.MEDIUM)
+    assert profile.options == (ReasoningEffort.NONE, ReasoningEffort.LOW, ReasoningEffort.MEDIUM)
 
 
 @pytest.mark.parametrize("explicit", [False, True])

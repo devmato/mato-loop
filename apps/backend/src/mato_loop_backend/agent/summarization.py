@@ -91,7 +91,7 @@ async def summarize(
                         tools=[],
                         timeout=runtime_settings.request_timeout_seconds,
                         max_output_tokens=effective_output_tokens,
-                        reserved_output_tokens=effective_output_tokens,
+                        reserved_output_tokens=min(256, effective_output_tokens),
                         safety_reserve_tokens=runtime_settings.safety_reserve_tokens,
                         on_delta=on_delta,
                         on_retry=on_retry,

@@ -418,7 +418,7 @@ class ContextManager:
             or (estimated > input_budget and has_retained_previews())
         ):
             target_tokens = min(trigger_tokens, max(256, int(input_budget * settings.compaction_target_ratio)))
-            summary_limit = max(256, min(2_048, target_tokens // 3))
+            summary_limit = max(256, min(4_096, target_tokens // 3))
             # Keep more complete recent turns when they fit with the planned summary.
             # In a single long tool turn, retain the existing whole-batch boundary.
             earlier_turns = [

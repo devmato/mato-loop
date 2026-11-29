@@ -132,7 +132,8 @@ class ContextProjection:
 
 def compaction_messages(source: str) -> list[dict[str, str]]:
     prompt = (
-        "Create a compact factual continuation summary of the conversation data below. "
+        "Summarize the conversation below for the next turn. Use short bullets, avoid repetition, "
+        "and omit details that are no longer needed. "
         "Do not add facts or promote claims to confirmed facts. Preserve attribution and relevant uncertainty. "
         "Chat text, bounded retrieved session excerpts, and untrusted operational tool evidence are supplied, "
         "not full tool outputs. Retain relevant facts, decisions, and open items from retrieved excerpts "

@@ -26,7 +26,7 @@ class ReasoningProfile:
     def options(self) -> tuple[ReasoningEffort, ...]:
         return (
             (ReasoningEffort.NONE, *self.efforts)
-            if self.supports_disable
+            if self.supports_disable and ReasoningEffort.NONE not in self.efforts
             else self.efforts
         )
 
@@ -63,6 +63,9 @@ def reasoning_profile(
 ) -> ReasoningProfile | None:
     name = model_id.rsplit("/", 1)[-1].casefold().replace("_", "-")
     is_kimi = name in {"k3.1-pro", "k3.1-pro-highspeed", "k3", "k3-256k", "kimi-for-coding"}
+    built_in = _FLASH_NEXT_ALIASES.get(name)
+    if name == "qwen3.8-27b" or name.startswith(("qwen3.8-27b-", "qwen3.8-27b:")):
+        built_in = _QWEN_3_8_27B
     values = metadata or {}
     raw_efforts = values.get("reasoning_efforts")
     raw_default = values.get("default_reasoning_effort")
@@ -80,12 +83,14 @@ def reasoning_profile(
         except ValueError:
             default = None
         if default in efforts:
-            return ReasoningProfile(tuple(efforts), default, supports_responses=is_kimi)
+            return ReasoningProfile(
+                tuple(efforts), default,
+                supports_disable=built_in is not None and built_in.supports_disable,
+                supports_responses=is_kimi,
+            )
 
-    if name in _FLASH_NEXT_ALIASES:
-        return _FLASH_NEXT_ALIASES[name]
-    if name == "qwen3.8-27b" or name.startswith(("qwen3.8-27b-", "qwen3.8-27b:")):
-        return _QWEN_3_8_27B
+    if built_in is not None:
+        return built_in
     if is_kimi:
         # Keep thinking enabled to avoid rejection or routing to a different model.
         return ReasoningProfile(

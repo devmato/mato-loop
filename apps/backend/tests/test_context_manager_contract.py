@@ -3323,6 +3323,7 @@ async def test_auto_context_trigger_applies_slack_once_without_recompacting_fitt
     projection = await _build_context(db, **kwargs)
     assert projection.compacted is compacted
     if compacted:
+        assert summarize.await_args.args[1] == 4_096
         db.scalar.return_value = projection.context_summary
     else:
         assert projection.estimated_input_tokens > 40_000

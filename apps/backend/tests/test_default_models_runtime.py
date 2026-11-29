@@ -25,13 +25,13 @@ from mato_loop_backend.events import run_events
 from mato_loop_backend.models import ChatSession, Message, MessageAttachment, TitleGenerationStatus
 from mato_loop_backend.providers import service as service_module
 from mato_loop_backend.providers.base import ProviderError, ProviderResult, PublicReasoning
+from mato_loop_backend.providers.openai_compatible import _chat_body
 from mato_loop_backend.providers.output_budget import allocate_output_tokens, guarded_input_tokens
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.settings import (
     AgentRuntimeSettings,
     AiProviderSettings,
     AiSettings,
-    ReasoningEffort,
     SettingsStore,
 )
 from mato_loop_backend.settings.models import (
@@ -130,7 +130,7 @@ async def test_compaction_uses_global_model_before_session_model(
     assert complete.await_args.kwargs["model"] is compaction
     assert complete.await_args.kwargs["tools"] == []
     assert complete.await_args.kwargs["max_output_tokens"] == expected
-    assert complete.await_args.kwargs["reserved_output_tokens"] == expected
+    assert complete.await_args.kwargs["reserved_output_tokens"] == min(256, expected)
     assert "estimated_input_tokens" not in complete.await_args.kwargs
 
 
@@ -166,8 +166,7 @@ async def test_compaction_fit_includes_system_message_and_envelope(monkeypatch, 
     assert complete.await_args.kwargs["model"] is active
 
 
-@pytest.mark.parametrize("headroom", [-1, 0])
-@pytest.mark.parametrize("output_tokens", [7, 512])
+@pytest.mark.parametrize(("headroom", "output_tokens"), [(-1, 7), (0, 7), (-1, 4_096), (1_000, 4_096)])
 async def test_compaction_candidate_fit_includes_shared_slack(
     monkeypatch, compaction_db, headroom, output_tokens,
 ):
@@ -183,8 +182,9 @@ async def test_compaction_candidate_fit_includes_shared_slack(
         provider=provider, model=compaction, messages=compaction_messages(source), tools=[],
     )
     raw_estimate = prepared.estimated_input_tokens
+    reserve = min(256, output_tokens)
     compaction.context_window_tokens = (
-        guarded_input_tokens(raw_estimate) + output_tokens + 4096 + headroom
+        guarded_input_tokens(raw_estimate) + reserve + 4096 + headroom
     )
     active = ModelConfig(provider_id=provider.id, model_id="agent")
     complete = AsyncMock(wraps=ProviderService.complete)
@@ -198,8 +198,8 @@ async def test_compaction_candidate_fit_includes_shared_slack(
         ),
         active_model=active, runtime_settings=AgentRuntimeSettings(),
     )
-    assert result.model_config_id == (compaction.id if headroom == 0 else active.id)
-    assert complete.await_count == (1 if headroom == 0 else 2)
+    assert result.model_config_id == (compaction.id if headroom >= 0 else active.id)
+    assert complete.await_count == (1 if headroom >= 0 else 2)
     transport.assert_awaited_once()
     request = complete.await_args.kwargs
     assert "estimated_input_tokens" not in request
@@ -208,7 +208,7 @@ async def test_compaction_candidate_fit_includes_shared_slack(
         requested=request["max_output_tokens"],
         reserved_output_tokens=request["reserved_output_tokens"],
         safety_reserve_tokens=request["safety_reserve_tokens"],
-    ) == output_tokens
+    ) == (min(output_tokens, reserve + headroom) if headroom >= 0 else output_tokens)
 
 
 async def test_compaction_falls_back_to_active_model_after_specialist_failure(
@@ -290,11 +290,16 @@ async def test_compaction_streams_visible_output_and_resets_failed_candidate(
 
 
 async def test_compaction_disables_optional_reasoning(monkeypatch, compaction_db) -> None:
-    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
-    model = ModelConfig(provider_id=provider.id, model_id="Qwen3.8-27B-GGUF-UD-Q4_K_XL")
+    provider = LlmProviderConfig(
+        name="Local", adapter_type="openai-compatible", config={"base_url": "https://local.test/v1"},
+    )
+    model = ModelConfig(
+        provider_id=provider.id, model_id="halogen-qwen3.8-flash-next",
+        discovery_metadata={"reasoning_efforts": ["low", "high"], "default_reasoning_effort": "high"},
+    )
     settings = AiSettings(providers=[provider], models=[model])
-    complete = AsyncMock(return_value=ProviderResult(content=_VALID_SUMMARY))
-    monkeypatch.setattr(ProviderService, "complete", complete)
+    transport = AsyncMock(return_value=ProviderResult(content=_VALID_SUMMARY))
+    monkeypatch.setattr(service_module, "chat_completions", transport)
 
     await AgentRuntime._summarize(
         "USER: Test",
@@ -304,7 +309,8 @@ async def test_compaction_disables_optional_reasoning(monkeypatch, compaction_db
         runtime_settings=AgentRuntimeSettings(),
     )
 
-    assert complete.await_args.kwargs["reasoning_effort"] == ReasoningEffort.NONE
+    body = _chat_body(transport.await_args.kwargs["request"])
+    assert body["chat_template_kwargs"]["enable_thinking"] is False
 
 
 async def test_compaction_marks_host_fallback_after_empty_visible_output(
