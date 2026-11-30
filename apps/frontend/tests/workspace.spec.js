@@ -810,6 +810,13 @@ describe('workspace store', () => {
       expect(state.editorSession).toBeNull()
       expect(state.editorDraft).toBeNull()
     }
+
+    workspace.startEdit('A')
+    workspace.updateEditorDraft('A geändert', 'A')
+    workspace.activateFileTab(fileTab('file-b', 'b.md'))
+    workspace.activateFileTab(fileTab('file-a', 'a.md'))
+    workspace.updateEditorDraft('A', 'A')
+    expect(workspace.hasDirtyEditors).toBe(false)
   })
 
   it.each(['reset', 'openEntry', 'discardEdit', 'discardFileTab', 'configure'])(

@@ -292,6 +292,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         this.editorExternalChange = saved.editorExternalChange
         this.fileChangeVersions = saved.fileChangeVersions
         this.fileRevisions = saved.fileRevisions
+        delete this.fileTabStates[tab.tabId]
       }
       return true
     },
