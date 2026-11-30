@@ -1,6 +1,6 @@
 import { runWarningEntries } from 'src/features/chat/agent-activity'
 import { hiddenToolScript, TOOL_SCRIPT } from 'src/features/chat/tool-display'
-import { toolFileActions, toolOpenFileActions } from 'src/features/files/attachments'
+import { toolFileActions, toolFileAttachment, toolOpenFileActions } from 'src/features/files/attachments'
 import { apiErrorMessage } from 'src/utils/api-errors'
 
 // Read reactive text only in the rendered row, not during transcript projection.
@@ -10,6 +10,13 @@ export function chatMessageText(message) {
 
 function hasMessageText(message) {
   return Boolean(message.content || message.liveText)
+}
+
+function hasAssistantOutput(message) {
+  return hasMessageText(message) || message.kind === 'runtime_error' || message.sourceType === 'automationRun'
+    || (message.generationStatus === 'interrupted' && !message.redirected) || message.attachments?.length
+    || message.toolCalls.some(({ tool, result }) => result?.preparedReply || result?.attachments?.length
+      || toolFileActions(result).length || toolFileAttachment(tool, result))
 }
 
 export function retryAvailableForMessage(message, messages = [], running = false) {
@@ -106,10 +113,15 @@ export function buildChatTranscript(
     liveMessage = null
   } = {}
 ) {
+  const latestUser = messages.findLast((message) => message.role === 'user')
+  const continuingLatestUser = running && runId && latestUser?.continuationRunId === runId
   if (liveMessage) {
-    const originIndex = liveMessage.userMessageId
-      ? messages.findIndex((message) => message.id === liveMessage.userMessageId)
-      : messages.findIndex((message) => message.toolCalls?.some((tool) => tool.id === activeToolCallId))
+    // The status can follow a direct message immediately. Streamed text still belongs to its source.
+    const followDirectMessage = continuingLatestUser && !hasMessageText(liveMessage)
+    const originIndex = followDirectMessage ? messages.lastIndexOf(latestUser)
+      : liveMessage.userMessageId
+        ? messages.findIndex((message) => message.id === liveMessage.userMessageId)
+        : messages.findIndex((message) => message.toolCalls?.some((tool) => tool.id === activeToolCallId))
     const nextUserIndex = originIndex >= 0
       ? messages.findIndex((message, index) => index > originIndex && message.role === 'user') : -1
     if (!liveMessage.userMessageId || originIndex >= 0) {
@@ -148,6 +160,7 @@ export function buildChatTranscript(
   messages.forEach((message, index) => {
     if (message.role === 'user') lastUserIndex = index
   })
+  const liveContinuation = continuingLatestUser && liveMessage && messages.lastIndexOf(liveMessage) > lastUserIndex
 
   const matchedApprovalIds = new Set()
   const matchedQuestionIds = new Set()
@@ -245,6 +258,7 @@ export function buildChatTranscript(
   let assistantSection = []
   let turnStartedAt = null
   let turnRenderId = null
+  let continuedHistoryId = null
 
   function flushAssistantSection() {
     if (!assistantSection.length) return
@@ -302,13 +316,14 @@ export function buildChatTranscript(
       Number.isInteger(message.activeDurationMs) && message.activeDurationMs >= 0
     ))?.activeDurationMs ?? null
     const currentTurn = running && assistantSection.some((message) => (
-      message === live || message._sourceIndex > lastUserIndex || message.contextSummaryEntry?.current
-        || message.toolCalls.some((tool) => tool.active || tool.approval || tool.question)
+      message === live || message._sourceIndex > lastUserIndex || (!liveContinuation && (
+        message.contextSummaryEntry?.current || message.toolCalls.some((tool) => tool.active || tool.approval || tool.question)
+      ))
     ))
     if (workEntries.length || Number.isInteger(activeDurationMs) || liveHistory) {
       const durations = reasoningItems.map((item) => item.observedDurationMs).filter(Number.isFinite)
       carrier.workHistory = {
-        id: `work-history-${turnRenderId || historyCarrier.id}`,
+        id: continuedHistoryId || `work-history-${turnRenderId || historyCarrier.id}`,
         entries: workEntries,
         observedDurationMs: durations.length ? durations.reduce((total, value) => total + value, 0) : null,
         activeDurationMs: liveHistory?.activeDurationMs ?? activeDurationMs,
@@ -341,7 +356,7 @@ export function buildChatTranscript(
       message.trustLevel = null
       message.activeDurationMs = null
     }
-    const redirectedEmpty = assistantSection.some((message) => message.redirected)
+    const redirectedEmpty = !live && assistantSection.some((message) => message.redirected)
       && !hasContent
       && !assistantSection.some((message) => message.attachments?.length)
       && workEntries.every((entry) => entry.type === 'reasoning')
@@ -378,6 +393,7 @@ export function buildChatTranscript(
       delete message._timelineId
     }
     assistantSection = []
+    continuedHistoryId = null
   }
 
   for (const message of transcriptMessages) {
@@ -390,7 +406,17 @@ export function buildChatTranscript(
       assistantSection.push(message)
       continue
     }
-    flushAssistantSection()
+    const continuationRunId = message.role === 'user' && message.continuationRunId
+    // Keep the actual work entries, but do not leave a reply row containing only history above a direct message.
+    const continuesActivityOnly = continuationRunId && assistantSection.some((step) => step.runId === continuationRunId)
+      && assistantSection.every((step) => (
+        (step.runId === continuationRunId || step.contextSummaryEntry) && !hasAssistantOutput(step)
+      ))
+    if (continuesActivityOnly) {
+      continuedHistoryId ||= `work-history-${turnRenderId || (assistantSection.find((step) => step.agentProfileId) || assistantSection[0]).id}`
+    } else {
+      flushAssistantSection()
+    }
     delete message._sourceIndex
     delete message._timelineId
     groupedMessages.push(message)

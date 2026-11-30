@@ -67,16 +67,21 @@ describe('chat transcript', () => {
     }]).messages.map((message) => message.content)).toEqual(['Start', 'Before', 'Change', 'After'])
   })
 
-  it('keeps an unfinished tool active above the direct message', () => {
-    const transcript = buildChatTranscript([
+  it('shows the running work once below a direct message when there was no assistant output', () => {
+    const messages = [
       { id: 'start', role: 'user', content: 'Start' },
-      { id: 'tool', role: 'assistant', runId: 'run', toolCalls: [{ id: 'call', name: 'shell_run' }] },
-      { id: 'direct', role: 'user', content: 'Change', continuationRunId: 'run' }
-    ], [], { running: true, runId: 'run', activeToolCallId: 'call' })
-    expect({
-      active: transcript.messages.find((message) => message.id === 'tool').workHistory.entries[0].active,
-      reserved: transcript.messages.at(-1).reserveResponseSpace
-    }).toEqual({ active: true, reserved: true })
+      { id: 'tool', role: 'assistant', runId: 'run', toolCalls: [{ id: 'call', name: 'shell_run' }] }
+    ]
+    const options = { running: true, runId: 'run', activeToolCallId: 'call', liveMessage: {
+      id: 'live', role: 'assistant', userMessageId: 'start', workHistory: { entries: [] }
+    } }
+    const before = buildChatTranscript(messages, [], options)
+    const after = buildChatTranscript([
+      ...messages, { id: 'direct', role: 'user', content: 'Change', continuationRunId: 'run' }
+    ], [], options)
+    expect(after.messages.map(({ id, workHistory }) => [id, workHistory?.id, workHistory?.entries[0]?.active])).toEqual([
+      ['start', undefined, undefined], ['direct', undefined, undefined], ['tool', before.messages.at(-1).workHistory.id, true]
+    ])
   })
 
   it('keeps live output with its source message when multiple direct messages arrive', () => {
