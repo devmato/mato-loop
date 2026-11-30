@@ -425,7 +425,9 @@ class BrowserRuntime:
         try:
             root = self.runtime_root(self.storage())
             await self.spawn(root)
-            self.last_status = BrowserStatus.model_validate(await self.rpc("start"))
+            started = await self.rpc("start")
+            started.pop("viewEndpoint", None)
+            self.last_status = BrowserStatus.model_validate(started)
         except KeyError:
             self.last_status = BrowserStatus(
                 state="missing", missing=["runtimeUser"], errorCode="browser.dependenciesMissing"
