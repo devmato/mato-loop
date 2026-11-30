@@ -1009,6 +1009,7 @@ async def execute_loop_body(
                 cls, db, run, chat_session, assistant, normalized_calls, serialized_calls,
                 toolset=effective_toolset, offered_names=offered_tool_names,
                 dispatch_toolset=dispatch_toolset,
+                discoverable_dispatch_names=turn_tools.discoverable_dispatch_names,
                 script_names=turn_tools.script_names,
                 restore_script_arguments=result.restore_script_arguments,
                 delegation_tool_names=turn_tools.available_names,

@@ -121,6 +121,7 @@ def offer_integration_tools(
     *, required_names: frozenset[str] = frozenset(), defer_builtins: bool = False,
     run_id: UUID | None = None,
     dispatch_targets: dict[str, BoundTool] | None = None,
+    discoverable_dispatch_names: set[str] | None = None,
 ) -> EffectiveToolSet:
     instances = {str(item.id): item for item in settings.instances if item.enabled}
     builtins = {
@@ -146,6 +147,12 @@ def offer_integration_tools(
             legacy_names[mcp_model_tool_name(instance.id, original)] = name
             current_names[key, original] = name
     eager_ids = {key for key in eligible_ids & instances.keys() if integration_tool_loading(instances[key], profile) == "all"}
+    if discoverable_dispatch_names is not None:
+        discoverable_dispatch_names.update(
+            name for name, tool in candidates.items()
+            if name not in required_names and name not in NOTICE_TOOLS
+            and (name in builtins or set(_source_ids(tool)) - eager_ids)
+        )
     loaded: dict[str, set[str]] = {}
     described: dict[str, set[str]] = {}
     for record in records:

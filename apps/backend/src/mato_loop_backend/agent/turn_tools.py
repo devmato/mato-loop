@@ -50,6 +50,7 @@ class TurnTools:
     available_names: frozenset[str]
     script_names: frozenset[str]
     dispatch_toolset: EffectiveToolSet | None
+    discoverable_dispatch_names: set[str]
 
 
 def select_turn_tools(
@@ -153,6 +154,7 @@ def select_turn_tools(
     wrapper = toolset.tools.get(SCRIPT_TOOL) if toolset is not None else None
     available_names = frozenset(toolset.tools if toolset else ())
     dispatched: dict[str, BoundTool] = {}
+    discoverable_dispatch_names: set[str] = set()
     dispatch = main_chat and "search_tools" in available_names
     if toolset is not None:
         required_names = frozenset({"render_openscad"}) if render_pending else frozenset()
@@ -164,6 +166,7 @@ def select_turn_tools(
             toolset, integration_settings, active_profile, discovery_records or [],
             required_names=required_names, defer_builtins=main_chat, run_id=run.id,
             dispatch_targets=dispatched if dispatch else None,
+            discoverable_dispatch_names=discoverable_dispatch_names if dispatch else None,
         )
     if memory_write_pending and toolset is not None:
         toolset = toolset.only("context_search", "memory_browse", "memory_write")
@@ -232,4 +235,5 @@ def select_turn_tools(
         integration_settings, execution_client, toolset, schemas,
         {schema["name"] for schema in schemas}, effective_count,
         schema_tokens, inactive_groups, available_names, script_names, dispatch_toolset,
+        discoverable_dispatch_names,
     )

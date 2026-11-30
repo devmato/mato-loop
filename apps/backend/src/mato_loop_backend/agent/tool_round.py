@@ -79,6 +79,7 @@ from mato_loop_backend.tools.contracts import (
     ToolFileAction,
     ToolResult,
 )
+from mato_loop_backend.tools.discovery import CALL_TOOL
 from mato_loop_backend.tools.display import tool_display
 from mato_loop_backend.tools.registry import EffectiveToolSet
 from mato_loop_backend.tools.secrets import effective_sudo_reference
@@ -373,6 +374,7 @@ async def execute_tool_batch(
     toolset: EffectiveToolSet | None,
     offered_names: set[str],
     dispatch_toolset: EffectiveToolSet | None = None,
+    discoverable_dispatch_names: set[str] | frozenset[str] = frozenset(),
     script_names: frozenset[str] = frozenset(),
     restore_script_arguments: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     root_files: RootFileService,
@@ -544,8 +546,9 @@ async def execute_tool_batch(
         call_signature = run_support._tool_call_signature(call)
         call_signature += authentication_scope
         validation_signature = "arguments:" + run_support._tool_call_signature(call, include_reason=True)
-        if call.name in script_names and call.name not in offered_names and script_parent is None:
-            # An unavailable direct call must not mark the same catalog call as failed.
+        unoffered_direct = not call.via_dispatch and script_parent is None and call.name not in offered_names
+        if unoffered_direct:
+            # A rejected direct call must not block the same action via a valid route.
             call_signature = "not-offered-directly:" + call_signature
             validation_signature = "not-offered-directly:" + validation_signature
         if (call.arguments.get("root") in {"workspace", "computer"}
@@ -641,7 +644,18 @@ async def execute_tool_batch(
             or (not memory_available_now and call.name != "context_search")
             or (call.name == "memory_write" and not memory_write_available_now)
         ):
-            content = json.dumps(error_payload("tool.unavailable"), ensure_ascii=False)
+            unavailable = error_payload("tool.unavailable")
+            if unoffered_direct and CALL_TOOL in offered_names and call.name in discoverable_dispatch_names:
+                repair = (
+                    f'This tool was not executed. Call {CALL_TOOL} with name "{call.name}" '
+                    "and arguments matching its discovered schema."
+                    if dispatch_toolset is not None and call.name in dispatch_toolset.tools else
+                    f'This tool was not executed. Use search_tools with query "{call.name}", '
+                    f'then use {CALL_TOOL} with the returned name and schema.'
+                )
+                content = json.dumps({**unavailable, "repair": repair}, ensure_ascii=False)
+            else:
+                content = json.dumps(unavailable, ensure_ascii=False)
             metadata = {"errorCode": "tool.unavailable"}
         elif applied_action is not None and mutation_key is not None:
             result = ToolResult.error(mutation_key[1], params={"messageId": str(applied_action)})

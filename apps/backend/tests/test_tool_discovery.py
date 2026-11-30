@@ -394,6 +394,7 @@ async def test_youtube_research_discovers_transcript_tool(monkeypatch, skill_lib
     url = "https://www.youtube.com/watch?v=evalRoles01"
     db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
         ProviderResult(tool_calls=[ToolCall("video", "web_search", {"query": "Waldkompass neue Folge"})]),
+        ProviderResult(tool_calls=[ToolCall("stale", "fetch_transcript", {"url": url})]),
         ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "fetch_transcript"})]),
         ProviderResult(tool_calls=[ToolCall("captions", "call_tool", {
             "name": "fetch_transcript", "arguments": {"url": url},
@@ -419,10 +420,12 @@ async def test_youtube_research_discovers_transcript_tool(monkeypatch, skill_lib
     monkeypatch.setattr(tool_registry, "_execute_definition", execute_call)
     await AgentRuntime._execute_loop(db, run)
 
-    before, found_video, after, final = [{tool["name"]: tool for tool in req["tools"]} for req in requests]
-    assert before == found_video == after == final
+    before = {tool["name"]: tool for tool in requests[0]["tools"]}
+    assert all(json.dumps(req["tools"]) == json.dumps(requests[0]["tools"]) for req in requests[1:])
     assert "call_tool" in before and "fetch_transcript" not in before
     assert "To load fetch_transcript:" in before["search_tools"]["description"]
+    rejected = next(msg for msg in requests[2]["messages"] if msg.get("tool_call_id") == "stale")
+    assert 'Use search_tools with query "fetch_transcript", then use call_tool' in json.loads(rejected["content"])["repair"]
     assert "Erlenpfad" in requests[-1]["messages"][-1]["content"]
     assert any(call["name"] == "fetch_transcript" for item in records for call in item.tool_calls or [])
     replay = _projection_messages("System", None, records, TrustLevel.PUBLIC)
