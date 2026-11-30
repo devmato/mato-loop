@@ -276,6 +276,20 @@
   flex: 0 0 auto;
 }
 
+.chat-composer-region > .chat-scroll-to-bottom {
+  position: absolute;
+  z-index: 3;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--app-surface-border);
+  background: var(--app-surface);
+  color: var(--app-text);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
+}
+
 .chat-input-dock {
   width: min(900px, 100%);
   margin: 0 auto;

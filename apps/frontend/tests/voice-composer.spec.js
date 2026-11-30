@@ -483,6 +483,25 @@ describe('voice attachment composer', () => {
     await vi.waitFor(() => expect(chat.liveTranscriptSessionId).toBe('session-1'))
   })
 
+  it('jumps from an older section to the latest message with the down arrow', async () => {
+    const id = '550e8400-e29b-41d4-a716-446655440003'
+    const target = document.createElement('div')
+    Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { value: 1400 } })
+    mocks.scrollTarget = target
+    await router.push(`/?session=session-1&message=${id}`)
+    mocks.api.get.mockImplementation(async url => ({
+      data: url === '/sessions/session-1'
+        ? { id: 'session-1', messages: [{ id: 'latest', role: 'user' }], nextMessageCursor: 'latest' }
+        : url.endsWith('/window') ? { items: [{ id, role: 'user' }], newerCursor: id } : { items: [] }
+    }))
+    const arrow = () => root.querySelector('button[aria-label="Zu den neuesten Nachrichten"]')
+    showPage.value = true
+    await vi.waitUntil(() => root.querySelector('.chat-transcript:not(.invisible) .chat-message--search-target') && arrow())
+    arrow().click()
+    const latest = () => root.querySelector('.chat-transcript:not(.invisible) [data-message-id="latest"]')
+    await vi.waitFor(() => expect(latest() && !arrow()).toBe(true))
+  })
+
   it.each(['limit', 'server error'])('keeps verified history when the reopen bridge stops at the %s', async (reason) => {
     const message = minute => ({ id: `m${minute}`, role: 'user', createdAt: `2026-01-01T00:0${minute}:00Z` })
     chat.cacheSessionWindow({ id: 'session-1', messages: [message(0)] })

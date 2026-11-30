@@ -116,6 +116,16 @@
       v-show="!composerReadOnly"
       class="chat-composer-region"
     >
+      <q-btn
+        v-if="chat.current && !followingBottom"
+        class="chat-scroll-to-bottom"
+        round
+        unelevated
+        size="sm"
+        icon="keyboard_arrow_down"
+        aria-label="Zu den neuesten Nachrichten"
+        @click="enableFollowMode"
+      />
       <q-banner
         v-if="chat.outboxLoadFailed"
         dense
