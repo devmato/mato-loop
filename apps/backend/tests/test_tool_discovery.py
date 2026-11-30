@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 import mato_loop_backend.tools.discovery as discovery_module
+from mato_loop_backend.agent.projection import _projection_messages
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.integrations.mcp.adapter import mcp_model_tool_name
 from mato_loop_backend.integrations.registry import effective_execution_integration_settings
@@ -21,6 +22,7 @@ from mato_loop_backend.settings.models import (
     IntegrationPermissions,
     IntegrationSettings,
     ToolSettings,
+    TrustLevel,
     general_profile,
 )
 from mato_loop_backend.tools.catalog import tool_registry
@@ -37,12 +39,15 @@ def calendar(name="Calendar"):
                                config={"base_url": "https://calendar.example.test", "username": "owner"})
 
 
-def offer(instances, profile, records=(), *, defer_builtins=False, memory=False):
+def offer(instances, profile, records=(), *, defer_builtins=False, memory=False, dispatch_targets=None):
     settings = IntegrationSettings(instances=instances)
     tools = ToolSettings()
     tools._agent_profile = profile
     effective = tool_registry.effective(settings, tool_settings=tools, memory_enabled=memory, memory_write_enabled=memory)
-    return offer_integration_tools(effective, settings, profile, list(records), defer_builtins=defer_builtins)
+    return offer_integration_tools(
+        effective, settings, profile, list(records), defer_builtins=defer_builtins,
+        dispatch_targets=dispatch_targets,
+    )
 
 
 def discovery(result):
@@ -131,6 +136,30 @@ async def test_shared_tool_schema_loads_only_pinned_accounts_and_search_rechecks
     assert scoped_offer.tools["tasks_create"].schema()["parameters"]["properties"]["integration_id"]["enum"] == [str(deferred.id)]
     result = await initial.tools["search_tools"].definition.handler(SearchToolsArguments(query="tasks_create"), context)
     assert json.loads(result.content)["tools"] == []
+
+
+async def test_dispatch_keeps_pinned_and_discovered_connections_separate():
+    pinned, deferred = calendar("Pinned"), calendar("Deferred")
+    profile = AgentProfile(name="Agent", instructions="Task")
+    pinned.profile_permissions[profile.id] = IntegrationPermissions(tool_loading="all")
+    instances = [pinned, deferred]
+    initial = offer(instances, profile, dispatch_targets={})
+    context = SimpleNamespace(current_integrations=AsyncMock(return_value=IntegrationSettings(instances=instances)))
+    result = await initial.tools["search_tools"].definition.handler(
+        SearchToolsArguments(query="tasks_create", integration_id=deferred.id), context,
+    )
+    descriptor = json.loads(result.content)["tools"][0]
+    assert descriptor["callVia"] == "call_tool"
+    record = discovery(result)
+    record.provider_data = json.loads(json.dumps(record.provider_data, sort_keys=True))
+    dispatched = {}
+    reloaded = offer(instances, profile, [record], dispatch_targets=dispatched)
+    assert reloaded.schemas() == initial.schemas()
+    assert dispatched["tasks_create"].schema()["parameters"] == descriptor["parameters"]
+    assert descriptor["parameters"]["properties"]["integration_id"]["enum"] == [str(deferred.id)]
+    reloaded_targets = {}
+    offer([pinned], profile, [record], dispatch_targets=reloaded_targets)
+    assert "tasks_create" not in reloaded_targets
 
 
 @pytest.mark.parametrize("available", [True, False])
@@ -366,7 +395,9 @@ async def test_youtube_research_discovers_transcript_tool(monkeypatch, skill_lib
     db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
         ProviderResult(tool_calls=[ToolCall("video", "web_search", {"query": "Waldkompass neue Folge"})]),
         ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "fetch_transcript"})]),
-        ProviderResult(tool_calls=[ToolCall("captions", "fetch_transcript", {"url": url})]),
+        ProviderResult(tool_calls=[ToolCall("captions", "call_tool", {
+            "name": "fetch_transcript", "arguments": {"url": url},
+        })]),
         ProviderResult(content="Fertig", finish_reason="stop"),
     ], user_content="Finde die neueste YouTube-Folge von Waldkompass und kläre, welchen Ort sie erwähnen.")
     db.get.return_value.session_type = "chat"
@@ -388,10 +419,13 @@ async def test_youtube_research_discovers_transcript_tool(monkeypatch, skill_lib
     monkeypatch.setattr(tool_registry, "_execute_definition", execute_call)
     await AgentRuntime._execute_loop(db, run)
 
-    before, found_video, after, _ = [{tool["name"]: tool for tool in req["tools"]} for req in requests]
-    assert (
-        ["fetch_transcript" in tools for tools in (before, found_video, after)],
-        "To load fetch_transcript:" in found_video["search_tools"]["description"],
-        before["search_tools"] == found_video["search_tools"] == after["search_tools"],
-        "Erlenpfad" in requests[-1]["messages"][-1]["content"],
-    ) == ([False, False, True], True, True, True)
+    before, found_video, after, final = [{tool["name"]: tool for tool in req["tools"]} for req in requests]
+    assert before == found_video == after == final
+    assert "call_tool" in before and "fetch_transcript" not in before
+    assert "To load fetch_transcript:" in before["search_tools"]["description"]
+    assert "Erlenpfad" in requests[-1]["messages"][-1]["content"]
+    assert any(call["name"] == "fetch_transcript" for item in records for call in item.tool_calls or [])
+    replay = _projection_messages("System", None, records, TrustLevel.PUBLIC)
+    assert [call for msg in replay for call in msg.get("tool_calls") or [] if call["id"] == "captions"] == [
+        {"id": "captions", "name": "call_tool", "arguments": {"name": "fetch_transcript", "arguments": {"url": url}}},
+    ]

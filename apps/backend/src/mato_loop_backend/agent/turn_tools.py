@@ -8,7 +8,12 @@ from mato_loop_backend.agent.audio_analysis import audio_analysis_available
 from mato_loop_backend.agent.media_prompt_profiles import with_media_prompt_profiles
 from mato_loop_backend.agent.projection import estimate_tokens
 from mato_loop_backend.agent.run_contracts import AgentRunError
-from mato_loop_backend.agent.script_tools import SCRIPT_CAPABILITY, SCRIPT_TOOL, tool_call_offer
+from mato_loop_backend.agent.script_tools import (
+    DIRECT_ONLY,
+    SCRIPT_CAPABILITY,
+    SCRIPT_TOOL,
+    tool_call_offer,
+)
 from mato_loop_backend.agent.video_analysis import video_analysis_available
 from mato_loop_backend.execution import ExecutionClient
 from mato_loop_backend.integrations.registry import (
@@ -28,8 +33,8 @@ from mato_loop_backend.tools.catalog import (
     effective_tool_capabilities,
     tool_registry,
 )
-from mato_loop_backend.tools.discovery import NOTICE_TOOLS, offer_integration_tools
-from mato_loop_backend.tools.registry import EffectiveToolSet
+from mato_loop_backend.tools.discovery import DISPATCH_TOOL, NOTICE_TOOLS, offer_integration_tools
+from mato_loop_backend.tools.registry import BoundTool, EffectiveToolSet
 
 
 @dataclass
@@ -44,6 +49,7 @@ class TurnTools:
     inactive_groups: tuple[str, ...]
     available_names: frozenset[str]
     script_names: frozenset[str]
+    dispatch_toolset: EffectiveToolSet | None
 
 
 def select_turn_tools(
@@ -146,6 +152,8 @@ def select_turn_tools(
         toolset = toolset.without(*PROJECT_CODING_TOOL_NAMES)
     wrapper = toolset.tools.get(SCRIPT_TOOL) if toolset is not None else None
     available_names = frozenset(toolset.tools if toolset else ())
+    dispatched: dict[str, BoundTool] = {}
+    dispatch = main_chat and "search_tools" in available_names
     if toolset is not None:
         required_names = frozenset({"render_openscad"}) if render_pending else frozenset()
         if run.automation_origin:
@@ -155,6 +163,7 @@ def select_turn_tools(
         toolset = offer_integration_tools(
             toolset, integration_settings, active_profile, discovery_records or [],
             required_names=required_names, defer_builtins=main_chat, run_id=run.id,
+            dispatch_targets=dispatched if dispatch else None,
         )
     if memory_write_pending and toolset is not None:
         toolset = toolset.only("context_search", "memory_browse", "memory_write")
@@ -187,6 +196,16 @@ def select_turn_tools(
     if scripted and toolset is not None and wrapper is not None and SCRIPT_TOOL not in toolset.tools:
         toolset = EffectiveToolSet(toolset.registry, {**toolset.tools, SCRIPT_TOOL: wrapper}, toolset.prompt_fragments)
     schemas, script_names = tool_call_offer(toolset.schemas() if toolset else [], scripted)
+    dispatch_toolset = None
+    if dispatch and toolset is not None and "search_tools" in toolset.tools:
+        for schema in schemas:
+            if schema["name"] == SCRIPT_TOOL:
+                schema["description"] += " Also available: discovered tools marked callVia=call_tool, by their exact target name and schema."
+                script_names |= frozenset(dispatched.keys() - DIRECT_ONLY)
+        schemas.append(DISPATCH_TOOL.schema())
+        dispatch_toolset = with_media_prompt_profiles(
+            EffectiveToolSet(toolset.registry, dispatched), ai_settings, active_model_id=model.id,
+        )
     logical_names = {schema["name"] for schema in schemas} | script_names
     if toolset is not None and logical_names != toolset.tools.keys():
         toolset = toolset.without(*(toolset.tools.keys() - logical_names))
@@ -212,5 +231,5 @@ def select_turn_tools(
     return TurnTools(
         integration_settings, execution_client, toolset, schemas,
         {schema["name"] for schema in schemas}, effective_count,
-        schema_tokens, inactive_groups, available_names, script_names,
+        schema_tokens, inactive_groups, available_names, script_names, dispatch_toolset,
     )

@@ -283,6 +283,7 @@ async def persist_model_response(
     provider_data["_matoloop"] = {
         **runtime_state,
         **run_support._run_metadata(run),
+        **({"dispatchedToolCallIds": routed_ids} if (routed_ids := [call.id for call in calls if call.via_dispatch]) else {}),
         **({"completionCause": "agent.toolCallLimitReached"} if tool_budget_exhausted else {}),
         "performance": performance,
         **({"warnings": message_warnings} if message_warnings else {}),

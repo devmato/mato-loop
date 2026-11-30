@@ -327,6 +327,8 @@ def _browser_action(call: dict[str, Any]) -> str | None:
 
     arguments = call.get("arguments")
     name = call.get("name")
+    if name == "call_tool" and isinstance(arguments, dict):
+        name, arguments = arguments.get("name"), arguments.get("arguments")
     if not isinstance(arguments, dict) or not isinstance(name, str):
         return None
     if name == "browser":
@@ -967,6 +969,14 @@ def _projection_messages(
                 call["id"] for call in (projected["tool_calls"] or [])
                 if call.get("id") and _browser_action(call) == "inspect"
             }
+            routed_ids = (item.provider_data or {}).get("_matoloop", {}).get("dispatchedToolCallIds")
+            if isinstance(routed_ids, list) and routed_ids and projected.get("tool_calls"):
+                projected["tool_calls"] = [
+                    {"id": call["id"], "name": "call_tool", "arguments": {
+                        "name": call["name"], "arguments": call.get("arguments") or {},
+                    }} if call.get("id") in routed_ids else call
+                    for call in projected["tool_calls"]
+                ]
         marker = _active_file_marker(item)
         if marker is not None:
             projected["content"] = "\n\n".join(

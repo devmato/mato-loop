@@ -720,6 +720,9 @@ def _safe_provider_data(
         item = dict(raw_item)
         call_id = str(item.get("call_id") or item.get("id") or "")
         tool_name = str(item.get("name") or call_names.get(call_id) or "")
+        if tool_name == "call_tool":
+            # The envelope is rebuilt from the sanitized canonical call.
+            continue
         arguments = item.get("arguments")
         if isinstance(arguments, str):
             try:

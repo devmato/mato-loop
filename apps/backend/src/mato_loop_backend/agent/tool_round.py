@@ -372,6 +372,7 @@ async def execute_tool_batch(
     *,
     toolset: EffectiveToolSet | None,
     offered_names: set[str],
+    dispatch_toolset: EffectiveToolSet | None = None,
     script_names: frozenset[str] = frozenset(),
     restore_script_arguments: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     root_files: RootFileService,
@@ -479,6 +480,20 @@ async def execute_tool_batch(
 
     active_reads: set[asyncio.Task[ToolResult]] = set()
 
+    def bound_set(call: ToolCall, *, script_child: bool = False) -> EffectiveToolSet | None:
+        if call.via_dispatch:
+            return dispatch_toolset
+        if not script_child or dispatch_toolset is None or call.name not in dispatch_toolset.tools:
+            return toolset
+        direct = toolset.tools.get(call.name) if toolset else None
+        routed = dispatch_toolset.tools[call.name]
+        instance = routed.definition.instance_argument
+        if direct is None or (instance and any(
+            key == call.arguments.get(instance) for key, _ in routed.integration_revisions
+        )):
+            return dispatch_toolset
+        return toolset
+
     async def execute_one(
         index: int, call: ToolCall, *, parallel: bool, script_parent: str | None = None,
         child_result: list[tuple[Message, str, dict[str, Any]]] | None = None,
@@ -488,7 +503,8 @@ async def execute_tool_batch(
         read_started = False
         started_at = None
         user_denied = False
-        bound_tool = toolset.tools.get(call.name) if toolset is not None else None
+        selected_toolset = bound_set(call, script_child=script_parent is not None)
+        bound_tool = selected_toolset.tools.get(call.name) if selected_toolset is not None else None
         tool_label = bound_tool.definition.label if bound_tool else None
         async def record_script_call(arguments):
             safe = run_support._safe_tool_arguments(call.name, arguments)
@@ -619,8 +635,11 @@ async def execute_tool_batch(
             if (repeated_tool_call_repair_available
                     and failed_tool_call_signatures.get(validation_signature) == "tool.invalidArguments:notStarted"):
                 metadata["argumentsRejected"] = True
-        elif call.name not in (offered_names if script_parent is None else script_names) or (not memory_available_now and call.name != "context_search") or (
-            call.name == "memory_write" and not memory_write_available_now
+        elif (
+            bound_tool is None
+            or (not call.via_dispatch and call.name not in (offered_names if script_parent is None else script_names))
+            or (not memory_available_now and call.name != "context_search")
+            or (call.name == "memory_write" and not memory_write_available_now)
         ):
             content = json.dumps(error_payload("tool.unavailable"), ensure_ascii=False)
             metadata = {"errorCode": "tool.unavailable"}
@@ -690,7 +709,7 @@ async def execute_tool_batch(
                 ) if script_parent is None else record_script_call,
             )
             tool_context.ask_handler = partial(ask, tool_context, authorize)
-            assert toolset is not None
+            assert selected_toolset is not None
             if await is_session_deleted(db, session):
                 raise AgentRunError("session.inTrash")
             started_at = time.monotonic()
@@ -721,7 +740,9 @@ async def execute_tool_batch(
                         if not shell_read_only and not any(child_metadata.get(key) for key in (
                             "errorCode", "repositoryInstructionsDeferred", "alreadyCompleted",
                         )):
-                            replay_key = script_mutation_key(child, toolset.tools[child.name].definition, run, root_files)
+                            child_set = bound_set(child, script_child=True)
+                            child_tool = child_set.tools.get(child.name) if child_set else None
+                            replay_key = script_mutation_key(child, child_tool.definition if child_tool else None, run, root_files)
                         stop = None
                         if state.user_denied_batch or superseded or repository_deferred:
                             stop = ToolResult(child_content, child_metadata)
@@ -739,12 +760,12 @@ async def execute_tool_batch(
                         source_review_pending=openscad_source_review_pending,
                     )
                     tool_context.script_handler = script.execute
-                    tool_result = await toolset.execute(call, tool_context)
+                    tool_result = await selected_toolset.execute(call, tool_context)
                     state.script_tool_calls_used += script.extra_calls
                 elif parallel:
                     handler_started = asyncio.get_running_loop().create_future()
                     tool_context.handler_started = lambda: handler_started.set_result(None)
-                    task = asyncio.create_task(toolset.execute(call, tool_context))
+                    task = asyncio.create_task(selected_toolset.execute(call, tool_context))
                     read_started = True
                     active_reads.add(task)
                     # Only the opted-in handler may overlap. Registry preparation and
@@ -756,7 +777,7 @@ async def execute_tool_batch(
                     tool_result = await task
                     active_reads.discard(task)
                 else:
-                    tool_result = await toolset.execute(call, tool_context)
+                    tool_result = await selected_toolset.execute(call, tool_context)
             except ToolCallSuperseded:
                 superseded = True
                 tool_result = ToolResult.error("tool.superseded")
@@ -1078,7 +1099,8 @@ async def execute_tool_batch(
 
     try:
         for index, call in enumerate(calls):
-            bound = toolset.tools.get(call.name) if toolset is not None else None
+            selected_toolset = bound_set(call)
+            bound = selected_toolset.tools.get(call.name) if selected_toolset is not None else None
             parallel = bool(
                 bound is not None
                 and bound.definition.parallel_read

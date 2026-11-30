@@ -30,6 +30,7 @@ class ToolCall:
     arguments_status: Literal["missing", "empty", "invalid_json", "non_object", "parsed"] | None = field(
         default=None, compare=False,
     )
+    via_dispatch: bool = field(default=False, compare=False)
 
 
 @dataclass(slots=True)

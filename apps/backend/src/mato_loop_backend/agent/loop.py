@@ -95,7 +95,7 @@ from mato_loop_backend.settings.effective import filter_agent_profile_integratio
 from mato_loop_backend.settings.language import preferred_language
 from mato_loop_backend.settings.models import ReasoningEffort, TrustLevel
 from mato_loop_backend.skills import RunSkillState, SkillService
-from mato_loop_backend.tools.discovery import expire_discoveries
+from mato_loop_backend.tools.discovery import CALL_TOOL, expire_discoveries, resolve_dispatched_call
 from mato_loop_backend.tools.display import tool_display
 from mato_loop_backend.tools.secrets import available_secret_references
 from mato_loop_backend.tools.snapshots import collect_tool_snapshots
@@ -792,6 +792,14 @@ async def execute_loop_body(
             )
             for call in result.tool_calls
         ]
+        dispatch_toolset = turn_tools.dispatch_toolset
+        dispatch_targets = frozenset(dispatch_toolset.tools if dispatch_toolset else ())
+        normalized_calls = [
+            (resolve_dispatched_call(call, dispatch_targets)
+             or ToolCall(call.id, CALL_TOOL, {}, call.arguments_status))
+            if call.name == CALL_TOOL else call
+            for call in normalized_calls
+        ]
         truncated_batch = bool(normalized_calls) and result.finish_reason in _OUTPUT_LIMIT_REASONS
         tool_batch_exceeds_budget = bool(normalized_calls) and (
             tool_budget_exhausted or (
@@ -914,9 +922,9 @@ async def execute_loop_body(
                 "toolDisplay": tool_display(
                     call.name,
                     agent_run_support._safe_tool_arguments(call.name, call.arguments),
-                    effective_toolset.tools[call.name].definition
-                    if effective_toolset is not None
-                    and call.name in effective_toolset.tools
+                    selected.tools[call.name].definition
+                    if (selected := dispatch_toolset if call.via_dispatch else effective_toolset) is not None
+                    and call.name in selected.tools
                     else None,
                 ),
             }
@@ -997,6 +1005,7 @@ async def execute_loop_body(
             batch = await execute_tool_batch(
                 cls, db, run, chat_session, assistant, normalized_calls, serialized_calls,
                 toolset=effective_toolset, offered_names=offered_tool_names,
+                dispatch_toolset=dispatch_toolset,
                 script_names=turn_tools.script_names,
                 restore_script_arguments=result.restore_script_arguments,
                 delegation_tool_names=turn_tools.available_names,

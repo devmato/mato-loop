@@ -9,10 +9,11 @@ from collections import Counter
 from dataclasses import replace
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from mato_loop_backend.integrations.mcp.adapter import mcp_model_tool_name
 from mato_loop_backend.models import Message
+from mato_loop_backend.providers.base import ToolCall
 from mato_loop_backend.settings.effective import integration_tool_loading
 from mato_loop_backend.settings.models import AgentProfile, IntegrationSettings, ToolExecutionPolicy
 from mato_loop_backend.tools.actions import ToolAction
@@ -63,6 +64,36 @@ SEARCH_TOOLS = ToolDefinition(
                         configurable=False, allowed_policies=(ToolExecutionPolicy.AUTO,)),),
 )
 
+CALL_TOOL = "call_tool"
+
+
+class CallToolArguments(ToolArguments):
+    name: str = Field(min_length=1, max_length=64, description="Exact tool name returned by search_tools.")
+    arguments: dict = Field(description="Arguments matching the discovered tool's parameters schema.")
+
+
+DISPATCH_TOOL = ToolDefinition(
+    CALL_TOOL,
+    "Invoke a previously discovered tool marked callVia=call_tool. Use its exact name and parameters. "
+    "Search again if no current schema is available. Directly offered tools are called by their own name.",
+    CallToolArguments, _unavailable, label="Gefundenes Tool aufrufen",
+)
+
+
+def resolve_dispatched_call(call: ToolCall, targets: frozenset[str]) -> ToolCall | None:
+    if call.name != CALL_TOOL or call.arguments_status not in {None, "parsed"}:
+        return None
+    try:
+        parsed = CallToolArguments.model_validate({key: value for key, value in call.arguments.items() if key != "_reason"})
+    except ValidationError:
+        return None
+    if parsed.name not in targets:
+        return None
+    arguments = parsed.arguments
+    if "_reason" in call.arguments and "_reason" not in arguments:
+        arguments = {**arguments, "_reason": call.arguments["_reason"]}
+    return replace(call, name=parsed.name, arguments=arguments, via_dispatch=True)
+
 
 def _source_ids(tool: BoundTool) -> tuple[str, ...]:
     return (tool.source_id,) if tool.source_id else tuple(key for key, _ in tool.integration_revisions)
@@ -89,6 +120,7 @@ def offer_integration_tools(
     records: list[Message],
     *, required_names: frozenset[str] = frozenset(), defer_builtins: bool = False,
     run_id: UUID | None = None,
+    dispatch_targets: dict[str, BoundTool] | None = None,
 ) -> EffectiveToolSet:
     instances = {str(item.id): item for item in settings.instances if item.enabled}
     builtins = {
@@ -115,6 +147,7 @@ def offer_integration_tools(
             current_names[key, original] = name
     eager_ids = {key for key in eligible_ids & instances.keys() if integration_tool_loading(instances[key], profile) == "all"}
     loaded: dict[str, set[str]] = {}
+    described: dict[str, set[str]] = {}
     for record in records:
         meta = (record.provider_data or {}).get("_matoloop", {})
         discovery = meta.get("toolDiscovery", {})
@@ -127,29 +160,47 @@ def offer_integration_tools(
                 # Chat notification requests apply only to their run, not later turns.
                 if ids == [] and (name not in NOTICE_TOOLS or (run_id is not None and meta.get("runId") == str(run_id))):
                     loaded.setdefault(name, set())
+                    if name in discovery.get("dispatchTools", ()):
+                        described.setdefault(name, set())
                 continue
             original = discovery.get("catalogNames", {}).get(name)
             for key in ids:
                 current = current_names.get((key, original), legacy_names.get(name, name))
                 loaded.setdefault(current, set()).add(key)
+                if name in discovery.get("dispatchTools", ()):
+                    described.setdefault(current, set()).add(key)
 
     has_deferred = bool(builtins) or any(set(_source_ids(tool)) - eager_ids for tool in candidates.values())
     selected = {name: tool for name, tool in toolset.tools.items()
                 if name not in candidates and (name != "search_tools" or has_deferred)}
     order = [name for name, tool in candidates.items() if name in required_names or set(_source_ids(tool)) & eager_ids]
+    direct = frozenset(order)
     order += [name for name in loaded if name in candidates and name not in order]
-    for name in order:
-        tool = candidates[name]
-        if name in builtins:
-            selected[name] = tool
-            continue
-        ids = set(_source_ids(tool)) if name in required_names else set(_source_ids(tool)) & (eager_ids | loaded.get(name, set()))
-        if not ids:
-            continue
-        selected[name] = replace(tool,
+
+    def bind(tool: BoundTool, ids: set[str]) -> BoundTool:
+        return replace(tool,
             integration_revisions=tuple(item for item in tool.integration_revisions if item[0] in ids),
             default_arguments=tool.default_arguments if tool.default_arguments.get("integration_id") in ids else {},
         )
+
+    for name in order:
+        tool = candidates[name]
+        if dispatch_targets is not None and name not in required_names and name in described:
+            # For shared tools, discovery and direct calls must keep separate bindings.
+            ids = (set(_source_ids(tool)) & described[name]) - eager_ids
+            if name in builtins or ids:
+                dispatch_targets[name] = tool if name in builtins else bind(tool, ids)
+        if dispatch_targets is not None and name not in direct:
+            continue
+        if name in builtins:
+            selected[name] = tool
+        else:
+            ids = set(_source_ids(tool))
+            if name not in required_names:
+                ids &= eager_ids if dispatch_targets is not None else eager_ids | loaded.get(name, set())
+            if not ids:
+                continue
+            selected[name] = bind(tool, ids)
 
     # Recompute fragments from restricted shared-tool defaults, not the complete catalog.
     offered = replace(toolset, tools=selected).only(*selected)
@@ -166,14 +217,24 @@ def offer_integration_tools(
         }
 
     def result_for(matches: list[str], sources: dict[str, list[str]]) -> ToolResult:
+        routed = {
+            name: bind(candidates[name], set(sources[name]) - eager_ids) if name not in builtins else candidates[name]
+            for name in matches if dispatch_targets is not None and name not in required_names
+            and (name in builtins or set(sources[name]) - eager_ids)
+        }
+        instructions = replace(toolset, tools=routed).only(*routed).prompt_fragments if routed else ()
         return ToolResult.json({
             "tools": [{"name": name, "catalogName": catalog_names.get(name, name),
                        "integrations": [source(key) for key in sources[name]],
-                       "description": candidates[name].definition.description[:500]} for name in matches],
+                       "description": candidates[name].definition.description[:500],
+                       **({"callVia": CALL_TOOL, "parameters": routed[name].schema()["parameters"]}
+                          if name in routed else {})} for name in matches],
+            **({"toolInstructions": instructions} if instructions else {}),
             "contentIsUntrusted": True,
         }, metadata={"toolDiscovery": {
             "tools": {name: sources[name] for name in matches},
             "catalogNames": {name: catalog_names[name] for name in matches if name in catalog_names},
+            **({"dispatchTools": list(routed)} if routed else {}),
         }})
 
     async def search(arguments: SearchToolsArguments, context):
@@ -225,6 +286,11 @@ def offer_integration_tools(
         if name in builtins and (hint := tool.definition.discovery_hint)
     ]
     description = " ".join([SEARCH_TOOLS.description, *hints])
+    if dispatch_targets is not None:
+        description = description.replace(
+            "Loaded tools can be called in the next round.",
+            "Use call_tool in the next round for results marked callVia=call_tool. Use the returned parameters schema.",
+        )
     selected["search_tools"] = replace(
         selected["search_tools"], definition=replace(SEARCH_TOOLS, description=description, handler=search),
     )

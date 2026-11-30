@@ -1130,10 +1130,12 @@ async def test_bound_integration_tool_rechecks_source_after_approval(
         return IntegrationSettings(instances=[integration if loads == 1 else changed])
 
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=load_integrations))
-    call = ToolCall(
-        id="integration", name="integration_example", arguments={"value": "test"}
-    )
+    from mato_loop_backend.tools.discovery import resolve_dispatched_call
 
+    call = resolve_dispatched_call(ToolCall("integration", "call_tool", {
+        "name": "integration_example", "arguments": {"value": "test"},
+    }), frozenset(effective.tools))
+    assert call is not None
     context = _context(tmp_path, call)
     monkeypatch.setattr(mock_tools_access, "profile_tool_settings", AsyncMock(return_value=context.tool_settings))
     result = await effective.execute(call, context)

@@ -121,3 +121,17 @@ def test_report_includes_cache_reads_and_writes() -> None:
 
     payload["model"]["providerAdapter"] = "lemonade"
     assert "Prompt cache key: `not sent (provider-managed cache)`" in _report(payload)
+
+
+def test_discovery_summary_flags_a_miss_between_warm_followups() -> None:
+    records = [
+        {"phase": phase, "replicate": 1, "passed": True, "inputTokens": 226_000,
+         "cachedInputTokens": cached, "cacheWriteInputTokens": None, "modelRequest": 2,
+         "timeToFirstSignalMs": None, "providerDurationMs": None, "elapsedSeconds": 1,
+         **session_cache_eval._cache_metrics(226_000, cached, {"inputTokens": 226_000, "outputTokens": 0})}
+        for phase, cached in (("new_session", 0), ("same_session_followup", 225_900),
+                              ("first_discovery", 0), ("repeat_discovery", 225_900),
+                              ("same_session_followup", 225_900))
+    ]
+
+    assert _summary(records, discovery=True)["decision"] == "investigate"

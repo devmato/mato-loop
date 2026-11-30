@@ -312,9 +312,9 @@ async def test_runtime_projects_only_selected_connected_computer_system_info(
 async def test_runtime_rebinds_computer_after_exclusive_switch_without_new_run(monkeypatch, profile_id) -> None:
     new_id = uuid4()
     computer_tools = ("list_execution_agents", "select_execution_agent")
-    call = ToolCall("switch", "select_execution_agent", {
+    call = ToolCall("switch", "call_tool", {"name": "select_execution_agent", "arguments": {
         "agent_id": str(new_id), "_reason": "Den ausgewählten Computer wechseln.",
-    })
+    }})
     execute = tool_registry._execute_definition
     db, run, requests, _projections, events = await _runtime_setup(
         monkeypatch, [ProviderResult(tool_calls=[
@@ -361,10 +361,8 @@ async def test_runtime_rebinds_computer_after_exclusive_switch_without_new_run(m
     assert "No MatoLoop Agent is selected" in initial_prompt
     assert initial_prompt == requests[1]["messages"][0]["content"]
     before, after = ({tool["name"]: tool for tool in request["tools"]} for request in requests[:2])
-    assert set(computer_tools).isdisjoint(before) and set(computer_tools) <= after.keys(), [
-        item.content for item in _tool_messages(db) if item.tool_call_id in computer_tools
-    ]
-    assert before["search_tools"] == after["search_tools"]
+    assert set(computer_tools).isdisjoint(before) and before == after
+    assert "call_tool" in before
     assert all(name in before["search_tools"]["description"] for name in computer_tools)
     switched = requests[2]["messages"][0]["content"]
     assert f'"id": "{new_id}"' in switched
@@ -373,6 +371,48 @@ async def test_runtime_rebinds_computer_after_exclusive_switch_without_new_run(m
     assert any(event["type"] == "session.executionAgentChanged" for event in events)
     binding = _tool_messages(db)[-1].provider_data["_matoloop"]
     assert (binding["executionAgentId"], binding["executionAgentAlias"]) == (str(new_id), "Other computer")
+
+
+@pytest.mark.parametrize("discovered,argument,error", [
+    (False, "valid", "tool.unavailable"),
+    (True, "invalid", "tool.invalidArguments"),
+    (True, "valid", "permission.userDenied"),
+])
+async def test_dispatch_cannot_bypass_validation_or_computer_approval(monkeypatch, discovered, argument, error):
+    execute = tool_registry._execute_definition
+    agent_id = uuid4()
+    target = "select_execution_agent"
+    results = [ProviderResult(tool_calls=[ToolCall("discovery", "search_tools", {"query": target})])] if discovered else []
+    results.extend((ProviderResult(tool_calls=[ToolCall("switch", "call_tool", {
+        "name": target, "arguments": {"agent_id": str(agent_id) if argument == "valid" else "not-a-uuid"},
+    })]), ProviderResult(content="Fertig", finish_reason="stop")))
+    db, run, _requests, _projections, _events = await _runtime_setup(monkeypatch, results)
+    session = db.get.return_value
+    session.session_type = "chat"
+    agent = ExecutionAgent(id=agent_id, user_id=session.user_id, alias="Other computer", platform="linux")
+    db.scalar.side_effect = lambda stmt: (
+        None if "context_summaries" in str(stmt)
+        else False if "delete_at" in str(stmt)
+        else agent if "FROM execution_agents" in str(stmt) else True
+    )
+    records = await AgentRuntime._records(db, session.id)
+
+    def add(item):
+        if isinstance(item, Message):
+            item.id, item.created_at = uuid4(), datetime.now(UTC)
+            records.append(item)
+
+    db.add.side_effect = add
+    monkeypatch.setattr(tool_registry, "_execute_definition", execute)
+    authorize = AsyncMock(return_value=PermissionDecision.USER_DENIED)
+    monkeypatch.setattr(AgentRuntime, "_authorize", authorize)
+    await AgentRuntime._execute_loop(db, run)
+
+    result = next(item for item in _tool_messages(db) if item.tool_call_id == "switch")
+    assert json.loads(result.content)["error"]["code"] == error
+    assert session.preferred_execution_agent_id is None
+    relevant = [call.args for call in authorize.await_args_list if call.args[3].id == "switch"]
+    assert [args[3].name for args in relevant] == ([target] if error == "permission.userDenied" else [])
 
 
 async def test_runtime_rejects_computer_switch_in_tool_batch(monkeypatch) -> None:

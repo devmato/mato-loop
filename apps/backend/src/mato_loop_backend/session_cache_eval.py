@@ -7,7 +7,7 @@ import re
 import statistics
 import time
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -95,7 +95,9 @@ def _cache_metrics(
     return values
 
 
-def _summary(records: list[dict[str, Any]]) -> dict[str, Any]:
+def _summary(
+    records: list[dict[str, Any]], *, legacy_previews: bool = False, discovery: bool = False,
+) -> dict[str, Any]:
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for record in records:
         groups[record["phase"]].append(record)
@@ -222,6 +224,15 @@ def _summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         decision = "no_change"
     else:
         decision = "inconclusive"
+    if legacy_previews or discovery:
+        if len(records) != (5 if discovery else 3) or min(row["inputTokens"] for row in records) < 100_000 or not (
+            (records[1]["modelRequest"] or 0) >= 2 and all(row["passed"] for row in records)
+        ):
+            decision = "inconclusive"
+        else:
+            decision = "no_change" if all(
+                (row["reusablePrefixCoverage"] or 0) >= 0.98 for row in records[1:]
+            ) else "investigate"
     return {
         "requests": len(records),
         "passed": sum(bool(record["passed"]) for record in records),
@@ -263,7 +274,7 @@ def _report(payload: dict[str, Any]) -> str:
         "| Phase | Passed | Read / write / input median | Prefix coverage median | Avoidable median | First signal median | Elapsed median |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    for phase in ("new_session", "same_session_followup", "return_after_switch"):
+    for phase in ("new_session", "same_session_followup", "first_discovery", "repeat_discovery", "return_after_switch"):
         row = summary["phases"].get(phase)
         if row is None:
             continue
@@ -749,6 +760,70 @@ class SessionCacheEvaluator:
             )
         return records
 
+    async def long_context(self, *, discovery: bool = False) -> list[dict[str, Any]]:
+        expected = "K314159"
+        session_id, run_id = await self._create_session(
+            f"Cache evaluation. Reply only with {expected}.", "disabled",
+        )
+        await self._wait_run(session_id, run_id)
+        await self._wait_title(session_id)
+        async with AsyncSessionFactory() as db:
+            start = datetime.now(UTC)
+            for index in range(50):
+                call = {"id": f"eval_{index}", "name": "browser_evaluate", "arguments": {}}
+                content = json.dumps({"script": {
+                    "value": f"Record {index}:" + " alpha beta gamma delta 1234." * 525,
+                    "output": "",
+                }})
+                at = start + timedelta(microseconds=index * 2)
+                db.add_all((
+                    Message(session_id=session_id, role="assistant", content="", tool_calls=[call], created_at=at),
+                    Message(session_id=session_id, role="tool", content=content, tool_call_id=call["id"],
+                            created_at=at + timedelta(microseconds=1)),
+                ))
+            db.add(Message(session_id=session_id, role="assistant", content="Synthetic evidence collected.",
+                           created_at=start + timedelta(microseconds=100)))
+            await db.commit()
+
+        records = []
+        steps = [
+            ("new_session", f"Do not call tools. Reply only with {expected}."),
+            ("same_session_followup", "Call context_search once with the query 'synthetic cache evaluation', "
+             f"then reply only with {expected}. Do not call any other tool."),
+        ]
+        if discovery:
+            steps.extend((phase, "Call search_tools exactly once with query 'list_execution_agents'. "
+                          "Then call the discovered list_execution_agents via call_tool exactly once with empty target arguments. "
+                          f"Do not call any other tool. Then reply only with {expected}.")
+                         for phase in ("first_discovery", "repeat_discovery"))
+        steps.append(("same_session_followup", f"Do not call tools. Reply only with {expected} again."))
+        for turn, (phase, content) in enumerate(steps, 1):
+            started = time.monotonic()
+            print(f"Starting long-context turn {turn}", flush=True)
+            record = await self._record(
+                replicate=1, label="L", turn=turn, phase=phase, foreign_requests=0,
+                expected=expected, session_id=session_id, run_id=await self._send(session_id, content),
+                started=started, previous=records[-1] if records else None, title_status=None,
+            )
+            records.append(record)
+            print(f"{record['step']} ({phase}): {record['cachedInputTokens']}/{record['inputTokens']} cached; "
+                  f"request {record['modelRequest']}, {record['offeredToolCount']} tools, "
+                  f"first signal {record['timeToFirstSignalMs']} ms", flush=True)
+        if discovery:
+            control, first, repeat, followup = records[1:]
+            if not (control["modelRequest"] == 2 and first["modelRequest"] == repeat["modelRequest"] == 3
+                    and control["offeredToolCount"] == first["offeredToolCount"]
+                    == repeat["offeredToolCount"] == followup["offeredToolCount"]):
+                raise RuntimeError("Expected stable offers through discovery and dispatch.")
+            async with AsyncSessionFactory() as db:
+                target_results = (await db.scalars(select(Message).where(
+                    Message.session_id == session_id, Message.role == "tool",
+                    Message.provider_data["_matoloop"]["toolName"].astext == "list_execution_agents",
+                ))).all()
+                if len(target_results) != 2 or any(json.loads(item.content).get("error") for item in target_results):
+                    raise RuntimeError("Expected exactly two successful dispatched list calls.")
+        return records
+
     async def isolation(self) -> list[dict[str, Any]]:
         code = "K999983"
         records = []
@@ -832,6 +907,7 @@ class SessionCacheEvaluator:
 
 async def run(args: argparse.Namespace) -> int:
     evaluator = SessionCacheEvaluator(args)
+    long_context = args.legacy_previews or args.discovery
     started = time.monotonic()
     cleanup_failures: list[str] = []
     payload: dict[str, Any] | None = None
@@ -839,6 +915,8 @@ async def run(args: argparse.Namespace) -> int:
         await evaluator.prepare()
         if args.recover:
             records, diagnostic_records = await evaluator.recover()
+        elif long_context:
+            records, diagnostic_records = await evaluator.long_context(discovery=args.discovery), []
         elif args.isolation:
             records = await evaluator.isolation()
             diagnostic_records = []
@@ -848,7 +926,7 @@ async def run(args: argparse.Namespace) -> int:
             for replicate in range(1, args.runs + 1):
                 records.extend(await evaluator.flow(replicate, args.memory_mode))
             diagnostic_records = []
-        summary = _summary(records)
+        summary = _summary(records, legacy_previews=args.legacy_previews, discovery=args.discovery)
         diagnostic = None
         if diagnostic_records:
             diagnostic = {
@@ -860,6 +938,7 @@ async def run(args: argparse.Namespace) -> int:
             summary["decision"] == "investigate"
             and args.diagnostic
             and not args.recover
+            and not long_context
             and args.memory_mode == "full"
         ):
             diagnostic_records = await evaluator.flow(args.runs + 1, "disabled")
@@ -871,11 +950,10 @@ async def run(args: argparse.Namespace) -> int:
         payload = {
             "generatedAt": datetime.now(UTC).isoformat(),
             "model": evaluator.model_metadata,
-            "runs": args.runs,
-            "memoryMode": args.memory_mode,
-            "sequence": (
-                ["S1", "S2", "S3"]
-                if args.isolation
+            "runs": 1 if long_context else args.runs,
+            "memoryMode": "disabled" if long_context else args.memory_mode,
+            "sequence": [row["step"] for row in records] if long_context else (
+                ["S1", "S2", "S3"] if args.isolation
                 else [f"{label}{turn}" for label, turn, _phase, _foreign in SEQUENCE]
             ),
             "elapsedSeconds": round(time.monotonic() - started, 3),
@@ -903,7 +981,7 @@ async def run(args: argparse.Namespace) -> int:
         f"decision={payload['summary']['decision']}; cleanupFailures={len(cleanup_failures)}\n"
         f"Results: {output}; report: {report}"
     )
-    return int(bool(cleanup_failures))
+    return int(bool(cleanup_failures) or (long_context and summary["decision"] != "no_change"))
 
 
 def parser() -> argparse.ArgumentParser:
@@ -921,8 +999,13 @@ def parser() -> argparse.ArgumentParser:
     value.add_argument("--run-timeout", type=float, default=120)
     value.add_argument("--title-timeout", type=float, default=60)
     value.add_argument("--diagnostic", action=argparse.BooleanOptionalAction, default=False)
-    value.add_argument("--recover", action="store_true")
-    value.add_argument("--isolation", action="store_true")
+    mode = value.add_mutually_exclusive_group()
+    mode.add_argument("--recover", action="store_true")
+    mode.add_argument("--isolation", action="store_true")
+    mode.add_argument("--legacy-previews", action="store_true",
+                      help="Run one long synthetic history with unrecorded browser tool previews.")
+    mode.add_argument("--discovery", action="store_true",
+                      help="Measure the cache at first and repeated tool discovery in a long session.")
     value.add_argument("--memory-mode", choices=("full", "disabled"), default="full")
     value.add_argument("--output", default="/workspace/data/session-cache-flow-qwen36-3x.json")
     value.add_argument("--report")

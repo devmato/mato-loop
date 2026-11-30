@@ -14,15 +14,17 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from jsonschema import FormatChecker, ValidationError
 from jsonschema.validators import validator_for
 from sqlalchemy import select, text
 
+from mato_loop_backend.agent.run_support import _safe_provider_data
 from mato_loop_backend.db.session import AsyncSessionFactory, engine
 from mato_loop_backend.integrations.mcp.adapter import mcp_model_tool_name
-from mato_loop_backend.models import ChatSession, DiagnosticEvent, Message
+from mato_loop_backend.models import ChatSession, DiagnosticEvent, Message, UserAccount
+from mato_loop_backend.providers.base import ProviderTurnState
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.settings.effective import load_effective_ai, load_effective_integrations
 from mato_loop_backend.settings.models import effective_model_trust
@@ -142,7 +144,7 @@ def check(catalog, original_names):
     assert not passed("workflow", state, "Done")
 
 
-async def trial(row, catalog, original_names, provider, model, deadline, save):
+async def trial(row, catalog, original_names, provider, model, deadline, save, *, archive=None):
     variant, case = row["variant"], row["case"]
     core = {name: tool for name, tool in catalog.items() if name in CORE}
     deferred = {name: tool for name, tool in catalog.items() if name not in CORE}
@@ -153,6 +155,12 @@ async def trial(row, catalog, original_names, provider, model, deadline, save):
     elif variant == "dispatch":
         system += " For other capabilities, call search_tools first; then use call_tool with a discovered name and its arguments."
     messages = [{"role": "system", "content": system}, {"role": "user", "content": CASES[case]}]
+    if archive is not None:
+        messages[1:1] = [
+            {"role": "user", "content": archive},
+            {"role": "assistant", "content": "Synthetic archive noted."},
+        ]
+    cache_key, turn_state = str(uuid4()), ProviderTurnState()
     row.update(steps=[], status="running", passed=False, validationErrors=0)
     loaded, state = set(), set()
     began = time.monotonic()
@@ -179,10 +187,13 @@ async def trial(row, catalog, original_names, provider, model, deadline, save):
                         step.setdefault("firstSignalSeconds", round(time.monotonic() - started, 3))
 
                 async with AsyncSessionFactory() as db:
-                    await db.execute(text("SET TRANSACTION READ ONLY"))
+                    # Codex may need to persist a refreshed credential in this devstack.
+                    if provider.adapter_type != "openai-codex":
+                        await db.execute(text("SET TRANSACTION READ ONLY"))
                     result = await ProviderService.complete(
                         db, provider=provider, model=model, messages=messages, tools=offered,
-                        max_output_tokens=4096, reasoning_effort="medium", pseudonymization_enabled=False,
+                        max_output_tokens=4096, reasoning_effort="medium" if archive is None else None,
+                        pseudonymization_enabled=False, prompt_cache_key=cache_key, turn_state=turn_state,
                         on_delta=first_text, on_reasoning=first_reasoning,
                         timeout=min(90, deadline - time.monotonic()),
                     )
@@ -192,7 +203,8 @@ async def trial(row, catalog, original_names, provider, model, deadline, save):
                 if not result.tool_calls:
                     row.update(status="completed", passed=passed(case, state, result.content))
                     break
-                messages.append({"role": "assistant", "content": result.content, "tool_calls": step["toolCalls"]})
+                messages.append({"role": "assistant", "content": result.content, "tool_calls": step["toolCalls"],
+                                 "provider_data": _safe_provider_data(result.provider_data, result.tool_calls)})
                 step["toolResults"] = []
                 available = {tool["name"]: tool for tool in offered}
                 discovered_this_step = set()
@@ -329,9 +341,78 @@ def runtime_flow_passed(actions, expected, content):
     return bool(content.strip()) and actions == expected
 
 
+def synthetic_catalog():
+    string = {"type": "string"}
+
+    def tool(name, description, properties, required=()):
+        return {"name": name, "description": description, "parameters": {
+            "type": "object", "properties": properties, "required": list(required), "additionalProperties": False,
+        }}
+
+    return {item["name"]: item for item in (
+        tool("read", "Read a file by path.", {"path": string}, ("path",)),
+        tool("write_file", "Write exact UTF-8 content to a new file.", {
+            "root": {"type": "string", "enum": ["computer"]}, "path": string, "content": string,
+        }, ("root", "path", "content")),
+        tool("question", "Ask the user a question.", {"question": string}, ("question",)),
+        tool("get_ticket", "Read a tbs.Desk ticket and its entries by numeric ID.", {
+            "ticket_id": {"type": "integer"},
+        }, ("ticket_id",)),
+        tool("search_tickets", "Search tbs.Desk tickets by subject.", {"q": string}, ("q",)),
+        tool("tasks_list_accounts", "List connected CalDAV task accounts.", {}),
+        tool("tasks_list_lists", "List task lists for an account.", {
+            "integration_id": {"type": "string", "enum": [str(UUID(int=1))]},
+        }, ("integration_id",)),
+        tool("tasks_create", "Create a task in a CalDAV task list. Use the default list if omitted.", {
+            "title": string, "description": string, "due": {"type": ["string", "null"]}, "task_list_key": string,
+        }, ("title",)),
+    )}
+
+
+async def run_synthetic(args):
+    catalog = synthetic_catalog()
+    names = {name: name for name in catalog}
+    check(catalog, names)
+    if args.check:
+        print("Synthetic catalog and validation checks passed.")
+        return
+    async with AsyncSessionFactory() as db:
+        users = (await db.scalars(select(UserAccount).where(UserAccount.is_active.is_(True)))).all()
+        if len(users) != 1 or users[0].username != "isolated-cache-eval":
+            raise SystemExit("Run this case only in the isolated cache evaluation stack")
+        ai = await load_effective_ai(db, users[0].id)
+    candidates = [(model, provider) for provider in ai.providers if provider.enabled
+                  for model in ai.models if model.provider_id == provider.id and model.model_id == args.synthetic_model]
+    if len(candidates) != 1:
+        raise SystemExit("Expected one configured model with the requested ID")
+    model, provider = candidates[0]
+    report = {"model": model.model_id, "provider": provider.name, "catalogKind": "synthetic",
+              "toolCount": len(catalog), "excludedToolCount": 0, "records": []}
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + args.budget_seconds
+    for repetition in range(args.repetitions):
+        for index, case in enumerate(("ticket", "workflow")):
+            variants = ("load", "dispatch") if (repetition + index) % 2 == 0 else ("dispatch", "load")
+            for variant in variants:
+                if time.monotonic() >= deadline:
+                    raise SystemExit("Synthetic comparison exceeded its time budget")
+                archive = f"Synthetic archive {uuid4()}:" + " alpha beta gamma delta 1234." * 2200
+                row = {"repetition": repetition + 1, "case": case, "variant": variant}
+                report["records"].append(row)
+                await trial(row, catalog, names, provider, model, deadline, lambda: None, archive=archive)
+                args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    args.output.with_suffix(".md").write_text(summary(report))
+    await engine.dispose()
+    if not all(row["passed"] for row in report["records"]):
+        raise SystemExit("One or more simulated workflows did not pass")
+
+
 async def run(args):
     if args.output.exists() or args.output.with_suffix(".md").exists():
         raise SystemExit("Refusing to overwrite prior results")
+    if args.synthetic_model:
+        await run_synthetic(args)
+        return
     async with AsyncSessionFactory() as db:
         await db.execute(text("SET TRANSACTION READ ONLY"))
         session = await db.get(ChatSession, args.session)
@@ -412,6 +493,7 @@ if __name__ == "__main__":
     parser.add_argument("--budget-seconds", type=int, default=1800)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--runtime-flow", action="store_true")
+    parser.add_argument("--synthetic-model", help="Compare native loading and dispatch in the isolated cache evaluation stack.")
     arguments = parser.parse_args()
     if arguments.repetitions < 1 or arguments.budget_seconds < 1:
         parser.error("Repetitions and time budget must be positive")
