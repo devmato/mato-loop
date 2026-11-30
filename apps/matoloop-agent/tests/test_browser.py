@@ -585,6 +585,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         }
         with (
             patch.object(self.manager, "missing_python_packages", return_value=[]),
+            patch.object(self.manager, "runtime_root", return_value=self.root / "browser"),
             patch.object(self.manager, "spawn", AsyncMock()),
             patch.object(self.manager, "rpc", AsyncMock(return_value=started)),
             patch.object(self.manager, "close", AsyncMock()),
