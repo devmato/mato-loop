@@ -5,6 +5,7 @@
         <q-icon v-if="icon" :name="icon" class="app-closable-tab__icon col-auto" />
       </slot>
       <span class="app-closable-tab__label ellipsis">{{ text ?? label }}</span>
+      <slot name="trailing" />
       <q-tooltip>{{ label }}</q-tooltip>
       <slot name="menu" />
     </q-tab>

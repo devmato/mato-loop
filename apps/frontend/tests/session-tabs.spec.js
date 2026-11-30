@@ -186,23 +186,34 @@ it('shows active-run status from summaries instead of session details', async ()
   expect(root.querySelector('.q-tab--active .session-tabs__status')).toBeNull()
 })
 
-it('shows pending questions even before a restored session summary is loaded', async () => {
-  const { tabs, settings } = await mount()
+it('highlights an open question before the summary loads and until it is answered', async () => {
+  const { tabs, settings, chat, route } = await mount()
   useProjectStore().items = [{ id: 'project', name: 'MatoLoop' }]
-  useQuestionStore().pending = [{ id: 'question', sessionId: 'b', status: 'pending' }]
+  const questions = useQuestionStore()
   tabs.visit(b, { keep: true })
   settings.sessionTabsEnabled = true
   await nextTick()
-  const badge = root.querySelector('[role="tab"][aria-label="Beta · MatoLoop"] .session-tabs__project-badge')
-  expect([badge?.querySelector('[aria-hidden="true"]')?.textContent, badge?.querySelector('[role="status"]')?.getAttribute('aria-label')])
-    .toEqual(['ML', '1 offene Anfrage'])
+  questions.add({ id: 'question', sessionId: 'b', status: 'pending' })
+  await nextTick()
+  const highlightedTab = () => root.querySelector('.session-tabs__highlighted [role="tab"][aria-label="Beta · MatoLoop, 1 offene Anfrage"]')
+  const status = highlightedTab()?.querySelector('.session-tabs__status [role="status"]')
+  const beforeSummary = [status?.getAttribute('aria-label'), status?.parentElement.previousElementSibling?.textContent.trim()]
+  tabs.summaries = { b: { ...b, activeRunStatus: 'waiting_input' } }
+  chat.current = b
+  route.query = { session: 'b' }
+  await nextTick()
+  const whileOpen = highlightedTab()?.classList.contains('q-tab--active')
+  api.post.mockResolvedValueOnce({})
+  await questions.answer('question', {})
+  await nextTick()
+  expect([beforeSummary, whileOpen, root.querySelector('.session-tabs__highlighted')]).toEqual([['1 offene Anfrage', 'Beta'], true, null])
 })
 
 it('highlights a session tab only while its answer is unread', async () => {
   const { tabs, settings } = await mount()
   settings.sessionTabsEnabled = true
   tabs.visit(b, { keep: true })
-  const highlighted = () => [...root.querySelectorAll('.session-tabs__unread [role="tab"]')].map(tab => tab.getAttribute('aria-label'))
+  const highlighted = () => [...root.querySelectorAll('.session-tabs__highlighted [role="tab"]')].map(tab => tab.getAttribute('aria-label'))
   tabs.summaries = { b: { ...b, hasUnreadMessages: true } }
   await nextTick()
   const unread = highlighted()

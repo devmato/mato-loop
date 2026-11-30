@@ -8,13 +8,14 @@
         :name="tab.key"
         :label="tab.label"
         :text="tab.title"
-        :accessible-label="`${tab.label}${tab.preview ? ', Vorschau' : ''}${tab.status?.kind === 'unread' ? `, ${tab.status.label}` : ''}`"
+        :accessible-label="`${tab.label}${tab.preview ? ', Vorschau' : ''}${tab.highlighted ? `, ${tab.status.label}` : ''}`"
         :close-label="`Tab ${tab.label} schließen`"
         :active="tab.key === activeKey"
         class="session-tabs__tab"
+        :style="{ minWidth: `min(100%, ${tab.minWidth}px)` }"
         :class="{
           'session-tabs__preview': tab.preview,
-          'session-tabs__unread': tab.status?.kind === 'unread',
+          'session-tabs__highlighted': tab.highlighted,
           'session-tabs__dragging': draggedId === tab.key,
           'session-tabs__drop-before': dropTarget?.id === tab.key && !dropTarget.after,
           'session-tabs__drop-after': dropTarget?.id === tab.key && dropTarget.after
@@ -30,10 +31,10 @@
         @close="close(tab)"
       >
         <template #leading>
-          <ProjectIcon v-if="tab.projectName" class="session-tabs__project-badge" :project-id="tab.projectId" :name="tab.projectName" :icon-initials="tab.project.iconInitials" :icon-color="tab.project.iconColor">
-            <SessionStatusIndicator v-if="tab.status" :status="tab.status" class="session-tabs__status-badge" />
-          </ProjectIcon>
-          <span v-else-if="tab.status" class="session-tabs__status">
+          <ProjectIcon v-if="tab.projectName" class="session-tabs__project-badge" :project-id="tab.projectId" :name="tab.projectName" :icon-initials="tab.project.iconInitials" :icon-color="tab.project.iconColor" />
+        </template>
+        <template #trailing>
+          <span v-if="tab.status" class="session-tabs__status">
             <SessionStatusIndicator :status="tab.status" />
           </span>
         </template>
@@ -91,24 +92,35 @@ const displayTabs = computed(() => props.tabs.items.map(tab => {
   const project = entry?.project
   const projectName = project?.name || ''
   const projectRank = projectId ? (entry?.index ?? projectDisplay.value.size) : -1
+  const runStatus = summary ? summary.activeRunStatus : current?.activeRun?.status
+  const pending = runStatus === 'waiting_input' ? questions : runStatus === 'waiting_approval' ? approvals : null
+  // A loaded pending list wins over a waiting status from an older summary.
   const status = sessionSidebarStatus(
-    summary || { activeRunStatus: current?.activeRun?.status },
+    { activeRunStatus: pending?.loaded && !pending.loadFailed ? 'running' : runStatus },
     approvals.forSession(tab.sessionId).length, questions.forSession(tab.sessionId).length,
     chat.sessionHasPendingSend(tab.sessionId, tab.projectId)
   ) || ((summary || current)?.hasUnreadMessages ? { kind: 'unread', label: 'Ungelesene Antwort' } : null)
-  return { ...tab, projectId, projectRank, project, title, projectName, label: projectName ? `${title} · ${projectName}` : title, status }
+  const highlighted = status?.kind === 'unread' || status?.kind === 'approval'
+  const minWidth = projectName && status ? 102 : projectName || status ? minTabWidth : 56
+  return { ...tab, projectId, projectRank, project, title, projectName, label: projectName ? `${title} · ${projectName}` : title, status, highlighted, minWidth }
 }).sort((a, b) => projectOrder.value
   ? a.projectRank - b.projectRank || (a.projectId || '').localeCompare(b.projectId || '')
   : (a.addedAt ?? 0) - (b.addedAt ?? 0)))
 const visibleTabs = computed(() => {
   const list = displayTabs.value
-  const count = Math.max(1, Math.floor(barWidth.value / minTabWidth))
-  if (list.length <= count) return list
+  const fitWidth = tab => Math.max(minTabWidth, tab.minWidth)
+  if (list.reduce((width, tab) => width + fitWidth(tab), 0) <= barWidth.value) return list
   const active = list.find(tab => tab.key === props.activeKey)
   const recent = list.filter(tab => tab !== active)
     .sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))
-  const visible = new Set(recent.slice(0, count - Number(Boolean(active))))
-  if (active) visible.add(active)
+  const visible = new Set(active ? [active] : [])
+  let remaining = barWidth.value - (active ? fitWidth(active) : 0)
+  for (const tab of recent) {
+    const width = fitWidth(tab)
+    if (visible.size && width > remaining) continue
+    visible.add(tab)
+    remaining -= width
+  }
   return list.filter(tab => visible.has(tab))
 })
 function canMove(index, offset) {
@@ -146,6 +158,7 @@ async function close(tab) {
 
 <style scoped>
 .session-tabs {
+  --session-tab-active-edge: 2px;
   min-width: 0;
   box-shadow: inset 0 1px var(--app-surface-border);
   background: var(--app-shell-bg);
@@ -153,61 +166,32 @@ async function close(tab) {
 }
 
 .session-tabs--top {
+  --session-tab-active-edge: -2px;
   order: -1;
   box-shadow: inset 0 -1px var(--app-surface-border);
 }
 
 .session-tabs .session-tabs__tab {
-  min-width: min(100%, 56px);
   max-width: 180px;
   flex: 0 1 auto;
   min-height: 32px;
   color: var(--app-text);
 }
 
-.session-tabs .session-tabs__tab:has(.session-tabs__project-badge, .session-tabs__status) {
-  min-width: min(100%, 75px);
-}
-
 .session-tabs__dragging { opacity: .45 !important; }
 
-.session-tabs .session-tabs__tab.session-tabs__unread:not(.app-closable-tab--active) {
-  background: color-mix(in srgb, var(--app-shell-bg) 82%, var(--q-primary)) padding-box;
-}
-
 .session-tabs .session-tabs__tab.app-closable-tab--active {
-  background: var(--app-page-bg);
-  border-color: var(--app-surface-border);
-  border-top-color: transparent;
-  border-radius: 0 0 9px 9px;
-  box-shadow: none;
-}
-
-.session-tabs--top.session-tabs .session-tabs__tab.app-closable-tab--active {
-  border-top-color: var(--app-surface-border);
-  border-bottom-color: transparent;
-  border-radius: 9px 9px 0 0;
-}
-
-:global(body.body--dark .session-tabs .session-tabs__tab.app-closable-tab--active) {
-  background: color-mix(in srgb, var(--app-page-bg) 93%, white);
-  border-color: rgba(255, 255, 255, 0.38);
+  background: transparent;
+  border-color: transparent;
+  border-right-color: var(--app-surface-border);
+  box-shadow: inset 0 var(--session-tab-active-edge) var(--q-primary);
 }
 
 .session-tabs .session-tabs__tab.session-tabs__drop-before { box-shadow: inset 2px 0 var(--q-primary); }
 .session-tabs .session-tabs__tab.session-tabs__drop-after { box-shadow: inset -2px 0 var(--q-primary); }
 
-.session-tabs__status { flex: 0 0 16px; margin-right: 4px; }
+.session-tabs__status { flex: 0 0 16px; margin-inline-start: auto; padding-inline-start: 5px; box-sizing: content-box; }
 .session-tabs__project-badge { margin-right: 5px; }
-.session-tabs__project-badge > .session-tabs__status-badge {
-  position: absolute;
-  top: -5px;
-  right: -4px;
-  transform: scale(.625);
-  transform-origin: top right;
-  border-radius: 4px;
-  background: var(--app-page-bg);
-}
 .session-tabs__list { min-width: 0; }
 .session-tabs :deep(.q-tabs__content) {
   flex-wrap: nowrap;
@@ -218,7 +202,7 @@ async function close(tab) {
 .session-tabs :deep(.q-tab__indicator) { display: none; }
 .session-tabs :deep(.q-tabs__arrow) { display: none; }
 .session-tabs__preview :deep(.app-closable-tab__label) { font-style: italic; }
-.session-tabs__unread :deep(.app-closable-tab__label) { font-weight: 700; }
+.session-tabs__highlighted :deep(.app-closable-tab__label) { font-weight: 700; }
 .session-tabs :deep(.app-closable-tab__close) { min-width: 24px; flex-basis: 24px; }
 .session-tabs :deep(.app-closable-tab__close .q-icon) { font-size: 14px; }
 </style>
