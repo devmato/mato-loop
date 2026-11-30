@@ -99,8 +99,9 @@ controls; Ctrl+Tab/Shift+Tab and Ctrl+PageUp/PageDown cycle website tabs when th
 delivers those keys. Browser-reserved shortcuts cannot be overridden reliably by a web app.
 
 Manual input and clipboard/file UI operations are blocked only while a model browser action is
-running, on the server and worker rather than only in the frontend. A muted **Agent aktiv** label
-appears in the existing tab strip during the action without changing its layout. The worker releases
+running, on the server and worker rather than only in the frontend. A marker identifies the working
+tab. A viewer can watch a different tab without changing the shared active tab; it remains
+read-only until the user returns to the working tab or takes over the preview after the action. The worker releases
 held keys/buttons and rotates its input epoch at control changes; the same stream remains open.
 Inputs must name the current view epoch and selected tab, so old queued input cannot replay after
 unlocking. Manual input is restored after success, failure, or cancellation. Approval snapshots also
@@ -208,8 +209,9 @@ is exposed. See [the Agent runtime contract](../apps/matoloop-agent/BROWSER.md).
 
 The WebUI retries interrupted viewers after 1, 2 and 3 seconds while the Browser app is visible
 and eligible. A failed page stream replaces only that stream and keeps the last image visible
-until a current one is drawn. Relay setup has a separate deadline so it can wait for an active
-browser action. After the first stream message, missing expected images trigger a retry; idle
+until a current one is drawn. When switching chats, a bounded in-memory cache can show the last
+image of the same browser context. The relay subscribes independently of browser actions. After
+the first stream message, missing expected images trigger a retry; idle
 pages and website dialogs do not. Control reconnects send
 `expectedBrowserId`. A live runtime is reused; a replacement during reconnect requires saved tabs on a supporting Agent.
 Each new control subscription receives a fresh login-bound view ID. Inputs and mutations are not

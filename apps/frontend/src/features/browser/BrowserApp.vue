@@ -1,14 +1,18 @@
 <template>
   <section class="browser-app column full-height no-wrap" aria-label="Browser" @keydown.capture="browserShortcut">
     <div class="row items-center no-wrap col-auto q-px-sm" aria-label="Webseiten">
-      <q-tabs :model-value="navigation?.activeTabId" class="col" dense no-caps inline-label align="left" :breakpoint="0" mobile-arrows indicator-color="transparent"
-        @update:model-value="browser.navigate('select', { tabId: $event })">
-        <AppClosableTab v-for="tab in navigation?.tabs || []" :key="tab.id" :name="tab.id"
+      <q-tabs :model-value="browser.displayedTabId" class="col" dense no-caps inline-label align="left" :breakpoint="0" mobile-arrows indicator-color="transparent"
+        @update:model-value="browser.selectTab($event)">
+        <AppClosableTab v-for="tab in browser.displayTabs" :key="tab.id" :name="tab.id"
           :label="tab.title || tab.url || 'Neuer Tab'" :icon="tab.loading ? 'hourglass_top' : 'language'"
-          :active="navigation.activeTabId === tab.id" :disable="!browser.canNavigate"
-          @close="browser.navigate('close', { tabId: tab.id })" />
+          :accessible-label="isWorkingTab(tab.id) ? `${tab.title || tab.url || 'Neuer Tab'} – Agent aktiv` : undefined"
+          :active="browser.displayedTabId === tab.id" :disable="!browser.canSelectTabs" :close-disabled="!browser.canNavigate"
+          @close="browser.navigate('close', { tabId: tab.id })">
+          <template v-if="isWorkingTab(tab.id)" #leading>
+            <q-icon name="circle" color="primary" size="8px"><q-tooltip>Agent aktiv</q-tooltip></q-icon>
+          </template>
+        </AppClosableTab>
       </q-tabs>
-      <div class="col-auto text-caption app-muted text-no-wrap q-mx-xs" role="status" aria-live="polite"><span :class="{ invisible: !browser.ownsDisplay || !browser.busy }"><q-icon name="circle" size="8px" class="q-mr-xs" />Agent aktiv</span></div>
        <q-btn flat round dense icon="add" aria-label="Neuer Tab" :disable="!browser.canNavigate || navigation?.tabs.length >= 32" @click="browser.navigate('new')"><q-tooltip>Neuer Tab</q-tooltip></q-btn>
     </div>
     <q-toolbar class="q-px-sm no-wrap" aria-label="Browsersteuerung">
@@ -20,8 +24,12 @@
       <q-btn flat round dense :icon="navigation?.loading ? 'close' : 'refresh'" :aria-label="navigation?.loading ? 'Laden stoppen' : 'Neu laden'"
         :disable="!browser.canNavigate || !browser.activeTab" @click="browser.navigate(navigation.loading ? 'stop' : 'reload')"><q-tooltip>{{ navigation?.loading ? 'Laden stoppen' : 'Neu laden' }}</q-tooltip></q-btn>
       <q-input ref="addressInput" v-model="addressDraft" class="col q-mx-xs" outlined dense aria-label="Webadresse" placeholder="Webadresse" inputmode="url" autocomplete="off" autocapitalize="off" :spellcheck="false"
-        :readonly="!browser.canNavigate || !browser.activeTab" :loading="browser.ownsDisplay && browser.navigationPending" @focus="editAddress" @blur="resetAddress" @update:model-value="editAddress"
-        @keydown.enter.prevent="submitAddress" @keydown.esc.prevent="resetAddress" />
+        :readonly="!browser.canNavigate || !browser.activeTab" :loading="connectingView || (browser.ownsDisplay && browser.navigationPending)" @focus="editAddress" @blur="resetAddress" @update:model-value="editAddress"
+        @keydown.enter.prevent="submitAddress" @keydown.esc.prevent="resetAddress">
+        <template #append>
+          <span role="status" class="text-caption text-no-wrap app-muted">{{ connectingView ? 'Verbinde …' : '' }}</span>
+        </template>
+      </q-input>
       <template v-if="!$q.screen.lt.sm">
         <q-btn v-for="action in fileActions" :key="action.label" flat round dense :icon="action.icon" :aria-label="action.label" :disable="action.disabled" @click="action.run"><q-tooltip>{{ action.label }}</q-tooltip></q-btn>
       </template>
@@ -53,7 +61,13 @@
         <q-btn flat no-caps color="primary" label="Erneut verbinden" @click="open" />
       </template>
     </AppStateMessage>
-    <div v-show="!connectionHint" ref="host" class="browser-app__view col overflow-hidden" @pointerdown.capture="focusViewer" @keydown.capture="viewerKey" @keyup.capture="viewerKey" @paste.capture="nativePaste" @focusout="leaveViewer" />
+    <div v-if="visible && browser.viewingPreview && !connectionHint" class="row col-auto items-center justify-between q-px-sm" role="status">
+      <span class="text-caption app-muted">Nur Ansicht</span>
+      <q-btn flat dense no-caps color="primary" label="Tab übernehmen" :disable="!browser.previewTabId || browser.busy || browser.navigationPending" @click="browser.takeOverTab()" />
+    </div>
+    <div v-show="!connectionHint" class="browser-app__view col overflow-hidden relative-position">
+      <div ref="host" class="fit overflow-hidden" @pointerdown.capture="focusViewer" @keydown.capture="viewerKey" @keyup.capture="viewerKey" @paste.capture="nativePaste" @focusout="leaveViewer" />
+    </div>
 
     <q-dialog v-model="clipboardOpen" :transition-duration="0" :maximized="$q.screen.lt.sm">
       <q-card class="integration-dialog app-surface column no-wrap">
@@ -227,6 +241,8 @@ const connectionHint = computed(() => {
   if (code === 'browser.unavailable') return 'Die Verbindung konnte nicht wiederhergestellt werden.'
   return apiErrorMessage({ error: browser.connectionError })
 })
+const connectingView = computed(() => visible.value && confirmed.value && available.value && viewAvailable.value
+  && browser.displayStatus !== 'closed' && !browser.ready && !connectionHint.value)
 let observer
 let contentSize = { width: 0, height: 0 }
 let pasteTimer
@@ -241,7 +257,8 @@ watch(() => route.name === 'chat' && route.query.session === chat.current?.id ? 
   (id) => browser.setDisplayedSession(id), { immediate: true, flush: 'sync' })
 watch(() => [visible.value, confirmed.value, selectedId.value, available.value, chat.current?.id, chat.current?.preferredExecutionAgentId,
    controlCenter.saving, viewAvailable.value], activate, { flush: 'post' })
-watch(() => [visible.value, browser.ownsDisplay, browser.browserId, browser.viewId, browser.ready, host.value], refreshView, { flush: 'post' })
+watch(() => [visible.value, confirmed.value, available.value, viewAvailable.value, selectedId.value, chat.current?.id,
+  browser.ownsDisplay, browser.browserId, browser.viewId, browser.ready, host.value], refreshView, { flush: 'post' })
 watch(() => [browser.generation, browser.displayGeneration], () => {
   resetAddress()
   clipboardOpen.value = false
@@ -284,14 +301,19 @@ function activate() {
 }
 async function refreshView() {
   await nextTick()
-  if (viewAvailable.value && measurable() && browser.ownsDisplay && browser.browserId) await browser.mountView(host.value)
+  if (!host.value) return
+  const eligible = confirmed.value && available.value && viewAvailable.value && measurable()
+  browser.showPreview(host.value, { integrationId: selectedId.value, sessionId: chat.current?.id,
+    agentId: chat.current?.preferredExecutionAgentId }, eligible)
+  if (eligible && browser.ownsDisplay && browser.browserId) await browser.mountView(host.value)
   if (browser.viewParent === host.value) {
-    browser.viewVisible = measurable() && browser.ownsDisplay
+    browser.viewVisible = eligible && browser.ownsDisplay
     browser.updateViewOnly()
     if (browser.viewVisible) browser.resize(contentSize.width, contentSize.height)
   }
 }
 function visibilityChanged() { invalidateInput(); activate(); void refreshView() }
+function isWorkingTab(tabId) { return browser.busy && browser.workTabId === tabId }
 function retryResize() { if (browser.ownsDisplay) { browser.resizeLast = null; void refreshView() } }
 
 async function closeBrowser() {
@@ -335,17 +357,17 @@ function browserShortcut(event) {
   if (!address && !canvas && (key === 'l' ? target.closest?.('input, textarea, select, [contenteditable]')
     : !canvas)) return
   // A held shortcut must not escape to the local browser while its request is pending.
-  if (!browser.canNavigate && !(event.repeat && browser.navigationPending)) return
+  if (!(cycle ? browser.canSelectTabs : browser.canNavigate) && !(event.repeat && browser.navigationPending)) return
   if (key !== 't' && !browser.activeTab) return
   event.preventDefault()
   event.stopImmediatePropagation()
   if (event.repeat) return
   invalidateInput()
   if (cycle) {
-    const tabs = navigation.value.tabs
+    const tabs = browser.displayTabs
     const direction = key === 'pageup' || (key === 'tab' && event.shiftKey) ? -1 : 1
     const index = tabs.findIndex((tab) => tab.id === browser.activeTab.id)
-    browser.navigate('select', { tabId: tabs[(index + direction + tabs.length) % tabs.length].id })
+    browser.selectTab(tabs[(index + direction + tabs.length) % tabs.length].id)
   } else if (key === 'l') {
     addressInput.value?.focus()
     addressInput.value?.select()

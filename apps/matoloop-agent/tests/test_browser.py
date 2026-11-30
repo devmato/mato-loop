@@ -376,6 +376,8 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
             event.model_copy(update={"input_epoch": worker.input_epoch, "tab_id": str(uuid4())}),
             viewer,
         )
+        worker.view_tabs[viewer] = self.browser_id
+        await worker.input(event.model_copy(update={"input_epoch": worker.input_epoch}), viewer)
         page.keyboard.insert_text.assert_not_awaited()
 
     async def test_cursor_sample_survives_pointer_movement_during_evaluation(self):
@@ -428,6 +430,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(runtime.close)
         runtime.worker = SimpleNamespace(returncode=None)
         runtime.browser_id = self.browser_id
+        runtime.view_endpoint = {"socket": "/unused"}
         relays = []
 
         async def relay(_socket, _id, _token, ready):
@@ -437,16 +440,18 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
 
         try:
             with (
-                patch.object(runtime, "rpc", AsyncMock(return_value={"socket": "/unused"})),
+                patch.object(runtime, "rpc", AsyncMock()) as rpc,
                 patch.object(runtime, "relay", relay),
             ):
-                for _ in range(2):
-                    await runtime.dispatch(
-                        "integration.browser.view",
-                        BrowserViewArguments(
-                            browserId=self.browser_id, relayId=str(uuid4()), relayToken="x" * 32
-                        ),
-                    )
+                async with runtime.lock, asyncio.timeout(1):
+                    for _ in range(2):
+                        await runtime.dispatch(
+                            "integration.browser.view",
+                            BrowserViewArguments(
+                                browserId=self.browser_id, relayId=str(uuid4()), relayToken="x" * 32
+                            ),
+                        )
+                rpc.assert_not_awaited()
             self.assertEqual([task.done() for task in relays], [False, False])
         finally:
             runtime.worker = None
@@ -478,12 +483,36 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
             else:
                 worker.viewers.clear()
 
-        worker.viewers.add(
-            Mock(write=lambda packet: messages.append(json.loads(packet[4:])), drain=drain)
-        )
+        writer = Mock(write=lambda packet: messages.append(json.loads(packet[4:])), drain=drain)
+        worker.viewers.add(writer)
         async with asyncio.timeout(2):
-            await worker.stream_views()
+            await worker.stream_view(writer)
         self.assertEqual(messages[-1]["tabId"], "next")
+
+    async def test_stream_does_not_reuse_an_image_after_same_tab_navigation(self):
+        worker = BrowserWorker(self.root)
+        page = Mock()
+        worker.tabs = {"active": page}
+        worker.active_tab_id = "active"
+        worker.document_ids[page] = "first-document"
+        old = Mock(send=AsyncMock(), detach=AsyncMock())
+        old.on.side_effect = lambda _name, listener: listener({"data": "old-image", "sessionId": 1})
+        new = Mock(send=AsyncMock(), detach=AsyncMock())
+        worker.context = Mock(new_cdp_session=AsyncMock(side_effect=[old, new]))
+        messages = []
+
+        async def drain():
+            if len(messages) == 1:
+                worker.document_ids[page] = "second-document"
+                worker.reset_input()
+            else:
+                worker.viewers.clear()
+
+        writer = Mock(write=lambda packet: messages.append(json.loads(packet[4:])), drain=drain)
+        worker.viewers.add(writer)
+        async with asyncio.timeout(2):
+            await worker.stream_view(writer)
+        self.assertEqual([message["type"] for message in messages], ["frame", "state"])
 
     async def test_stream_acknowledges_skipped_images(self):
         worker = BrowserWorker(self.root)
@@ -506,9 +535,10 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         async def drain():
             worker.viewers.clear()
 
-        worker.viewers.add(Mock(drain=drain))
+        writer = Mock(drain=drain)
+        worker.viewers.add(writer)
         async with asyncio.timeout(2):
-            await worker.stream_views()
+            await worker.stream_view(writer)
         self.assertEqual(acknowledged, [1, 2])
 
     async def test_resize_releases_held_modifiers_before_fencing_old_keyup(self):
@@ -769,26 +799,64 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         reader, writer = await asyncio.open_unix_connection(socket)
         self.addCleanup(writer.close)
 
-        async def frame(source=None):
+        async def frame(source=None, *, tab_id=None, manual=None):
             source = source or reader
             async with asyncio.timeout(10):
                 while True:
                     size = struct.unpack(">I", await source.readexactly(4))[0]
                     value = json.loads(await source.readexactly(size))
-                    if value["type"] == "frame":
+                    if (
+                        value["type"] == "frame"
+                        and (tab_id is None or value["tabId"] == tab_id)
+                        and (manual is None or value["manual"] == manual)
+                    ):
                         return value
 
         image = await frame()
         self.assertTrue(base64.b64decode(image["data"]).startswith(b"\xff\xd8"))
+        original = image["tabId"]
         second_reader, second_writer = await asyncio.open_unix_connection(socket)
         self.addCleanup(second_writer.close)
-        self.assertEqual((await frame(second_reader))["tabId"], image["tabId"])
-        await frame()
+        self.assertEqual((await frame(second_reader))["tabId"], original)
+        preview = (await execute(ids[0], "newtab", url=url))["tabId"]
+        await self.manager.dispatch(
+            "integration.browser.navigation",
+            BrowserNavigationArguments(browserId=ids[0], action="select", tabId=original),
+        )
+        tab_ids[ids[0]] = original
+
+        async def set_manual(enabled):
+            await self.manager.dispatch(
+                "integration.browser.control",
+                BrowserControlArguments(browserId=ids[0], manual=enabled),
+            )
+
+        await set_manual(False)
+        working = asyncio.create_task(
+            execute(
+                ids[0],
+                "evaluate",
+                function="() => new Promise(resolve => setTimeout(resolve, 3000))",
+            )
+        )
+        self.addAsyncCleanup(asyncio.wait, [working])
+        payload = json.dumps({"kind": "watch", "tabId": preview}).encode()
+        second_writer.write(struct.pack(">I", len(payload)) + payload)
+        await second_writer.drain()
+        self.assertEqual((await frame(second_reader, tab_id=preview))["activeTabId"], original)
+        self.assertFalse(working.done())
+        await working
+        await frame(tab_id=original, manual=False)
+        await set_manual(True)
         second_writer.close()
+        await self.manager.dispatch(
+            "integration.browser.navigation",
+            BrowserNavigationArguments(browserId=ids[0], action="close", tabId=preview),
+        )
         await execute(
             ids[0], "evaluate", function="() => {document.body.style.background='red'; return true}"
         )
-        image = await frame()
+        image = await frame(tab_id=original, manual=True)
         await execute(
             ids[0],
             "evaluate",

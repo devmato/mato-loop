@@ -8,7 +8,7 @@
       <q-tooltip>{{ label }}</q-tooltip>
       <slot name="menu" />
     </q-tab>
-    <q-btn flat square dense icon="close" class="app-closable-tab__close" :aria-label="closeLabel || `${label} schließen`" :disable="disable" @click.stop="$emit('close')" @keydown.stop @dblclick.stop>
+    <q-btn flat square dense icon="close" class="app-closable-tab__close" :aria-label="closeLabel || `${label} schließen`" :disable="disable || closeDisabled" @click.stop="$emit('close')" @keydown.stop @dblclick.stop>
       <q-tooltip>{{ closeTooltip }}</q-tooltip>
     </q-btn>
   </div>
@@ -28,6 +28,7 @@ const props = defineProps({
   closeLabel: { type: String, default: undefined },
   closeTooltip: { type: String, default: 'Tab schließen' },
   active: Boolean,
+  closeDisabled: Boolean,
   disable: Boolean
 })
 defineEmits(['close'])

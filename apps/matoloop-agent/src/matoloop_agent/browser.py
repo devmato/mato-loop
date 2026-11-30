@@ -78,6 +78,7 @@ class BrowserRuntime:
         self.session_id = None
         self.pending_dispatches = 0
         self.view_tasks: set[asyncio.Task] = set()
+        self.view_endpoint: dict | None = None
         self.setup = None
         self.setup_offset = 0
         self.setup_task: asyncio.Task[None] | None = None
@@ -357,6 +358,7 @@ class BrowserRuntime:
             process = self.worker
             views, self.view_tasks = self.view_tasks, set()
             self.browser_id = None
+            self.view_endpoint = None
 
             async def close() -> None:
                 for view in views:
@@ -626,6 +628,29 @@ class BrowserRuntime:
         try:
             if action.startswith("setup") and action != "setup":
                 return await self.setup_io(action, args)
+            if action == "view":
+                # The endpoint belongs to this worker even while its command pipe is busy.
+                endpoint = self.view_endpoint
+                if (
+                    endpoint is None
+                    or args.browser_id != self.browser_id
+                    or self.worker is None
+                    or self.worker.returncode is not None
+                ):
+                    raise AgentError("browser.notConnected", "Browser viewer is unavailable")
+                ready = asyncio.get_running_loop().create_future()
+                view = asyncio.create_task(
+                    self.relay(endpoint, args.relay_id, args.relay_token, ready)
+                )
+                self.view_tasks.add(view)
+                view.add_done_callback(self.view_tasks.discard)
+                try:
+                    if not await asyncio.shield(ready) or self.view_endpoint is not endpoint:
+                        raise AgentError("browser.notConnected", "Browser relay could not connect")
+                except BaseException:
+                    view.cancel()
+                    raise
+                return {"ok": True, "protocol": "page-stream-v1"}
             async with self.lock:
                 if action == "close" and args.browser_id == self.browser_id:
                     session_id = self.session_id
@@ -676,6 +701,7 @@ class BrowserRuntime:
                         restored_tabs = started.pop("restoredTabs", 0)
                         restore_incomplete = started.pop("restoreIncomplete", False)
                         restore_pending = started.pop("restorePending", False)
+                        self.view_endpoint = started.pop("viewEndpoint", None)
                         self.last_status = BrowserStatus.model_validate(started)
                         if self.last_status.state != "ready":
                             raise AgentError(
@@ -698,17 +724,6 @@ class BrowserRuntime:
                     return {"ok": True}
                 if args.browser_id != self.browser_id:
                     raise AgentError("browser.notConnected", "Browser identifier is unavailable")
-                if action == "view":
-                    result = await self.rpc("view")
-                    ready = asyncio.get_running_loop().create_future()
-                    view = asyncio.create_task(
-                        self.relay(result, args.relay_id, args.relay_token, ready)
-                    )
-                    self.view_tasks.add(view)
-                    view.add_done_callback(self.view_tasks.discard)
-                    if not await ready:
-                        raise AgentError("browser.notConnected", "Browser relay could not connect")
-                    return {"ok": True, "protocol": "page-stream-v1"}
                 if action == "files":
                     return await self.rpc("files")
                 if action == "control" and args.restore_tabs:

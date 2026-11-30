@@ -96,6 +96,11 @@ class BrowserViewArguments(BrowserIdArguments):
     relay_token: str = Field(alias="relayToken", min_length=16, max_length=8192)
 
 
+class BrowserWatch(StrictModel):
+    kind: Literal["watch"]
+    tab_id: Id | None = Field(alias="tabId")
+
+
 class BrowserInput(StrictModel):
     kind: Literal["mouse", "key", "text", "release", "dialog"]
     tab_id: Id = Field(alias="tabId")

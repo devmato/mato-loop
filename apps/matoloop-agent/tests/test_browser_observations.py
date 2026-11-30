@@ -227,7 +227,9 @@ class BrowserHeadedObservations(unittest.IsolatedAsyncioTestCase):
             size = struct.unpack(">I", await reader.readexactly(4))[0]
             await reader.readexactly(size)
             writer.close()
-            await asyncio.gather(self.worker.view_task, return_exceptions=True)
+            await writer.wait_closed()
+            while self.worker.viewers:
+                await asyncio.sleep(0.01)
         reader, writer = await asyncio.open_unix_connection(str(self.worker.live / "view"))
         self.addCleanup(writer.close)
         async with asyncio.timeout(5):

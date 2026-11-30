@@ -54,6 +54,7 @@ from .browser_contracts import (
     BrowserResizeResult,
     BrowserScriptResult,
     BrowserStatus,
+    BrowserWatch,
     decode_chunk,
 )
 from .browser_storage import (
@@ -118,8 +119,7 @@ class BrowserWorker:
         self.input_epoch = str(uuid4())
         self.viewers = set()
         self.input_writer = None
-        self.view_task = None
-        self.view_refresh = False
+        self.view_tabs: dict[object, str] = {}
         self.dialogs = {}
         self.held_keys = {}
         self.held_buttons = {}
@@ -385,16 +385,22 @@ class BrowserWorker:
             if not page.is_closed():
                 await self.dispatch_input(page, page.mouse.up(button=button))
 
-    async def reset_input(self) -> None:
-        async with self.input_lock:
-            await self.release_input()
-            self.input_epoch = str(uuid4())
+    def reset_input(self) -> None:
+        # Fence old input immediately, even when releasing held keys must wait for the lock.
+        self.input_epoch = str(uuid4())
+
+        async def release():
+            async with self.input_lock:
+                await self.release_input()
+
+        self.task(release())
 
     async def input(self, event: BrowserInput, writer) -> None:
         async with self.input_lock:
             if (
                 writer not in self.viewers
                 or not self.manual
+                or (event.kind != "release" and writer in self.view_tabs)
                 or (event.kind != "release" and event.input_epoch != self.input_epoch)
                 or (event.kind != "release" and event.tab_id != self.active_tab_id)
             ):
@@ -572,13 +578,16 @@ class BrowserWorker:
                 await handle.dispose()
         return "default"
 
-    async def stream_views(self) -> None:
+    async def stream_view(self, writer) -> None:
         session = None
         current = None
+        cast_document = None
+        cast_geometry = None
         newest_frame = None
         frame_acks = []
         ready = asyncio.Event()
-        previous = epoch = latest = None
+        previous = latest = None
+        previous_tabs = None
         cursor = "default"
         cursor_sampled = 0
 
@@ -589,19 +598,18 @@ class BrowserWorker:
             frame_acks.append(event["sessionId"])
             ready.set()
 
-        async def write(writer, packet):
-            try:
-                writer.write(packet)
-                async with asyncio.timeout(3):
-                    await writer.drain()
-            except (ConnectionError, TimeoutError):
-                self.viewers.discard(writer)
-                writer.close()
-
         try:
-            while self.viewers:
-                page = self.tabs.get(self.active_tab_id)
-                if page is not current or epoch != self.input_epoch:
+            while writer in self.viewers:
+                ready.clear()
+                preview = self.view_tabs.get(writer)
+                if preview is not None and preview not in self.tabs:
+                    self.view_tabs.pop(writer, None)
+                    preview = None
+                tab_id = preview or self.active_tab_id
+                page = self.tabs.get(tab_id)
+                document = self.document_ids.get(page)
+                geometry = self.geometry
+                if page is not current or document != cast_document or geometry != cast_geometry:
                     if session is not None:
                         session.remove_listener("Page.screencastFrame", frame)
                         with contextlib.suppress(PlaywrightError):
@@ -611,8 +619,8 @@ class BrowserWorker:
                     frame_acks.clear()
                     session = latest = None
                     current = page
-                    epoch = self.input_epoch
-                    self.pointer = None
+                    cast_document = document
+                    cast_geometry = geometry
                     cursor = "default"
                     if page is not None:
                         try:
@@ -632,6 +640,7 @@ class BrowserWorker:
                 pointer = self.pointer
                 if (
                     self.manual
+                    and preview is None
                     and not dialog
                     and pointer
                     and pointer[0] is page
@@ -641,21 +650,29 @@ class BrowserWorker:
                     with contextlib.suppress(PlaywrightError, TimeoutError):
                         async with asyncio.timeout(0.2):
                             cursor = await self.cursor_at(page, *pointer[1:])
-                if page is not self.tabs.get(self.active_tab_id) or epoch != self.input_epoch:
+                if (
+                    tab_id != (self.view_tabs.get(writer) or self.active_tab_id)
+                    or page is not self.tabs.get(tab_id)
+                    or document != self.document_ids.get(page)
+                    or geometry != self.geometry
+                ):
                     continue
                 if (
                     not self.manual
+                    or preview is not None
                     or page in self.dialogs
                     or not self.pointer
                     or self.pointer[0] is not page
                 ):
                     cursor = "default"
                 state = {
-                    "tabId": self.active_tab_id,
+                    "tabId": tab_id,
+                    "activeTabId": self.active_tab_id,
+                    "preview": preview is not None,
                     "inputEpoch": self.input_epoch,
-                    "manual": self.manual,
-                    "width": self.geometry["width"],
-                    "height": self.geometry["height"],
+                    "manual": self.manual and preview is None,
+                    "width": geometry["width"],
+                    "height": geometry["height"],
                     "cursor": cursor,
                     "dialog": {
                         "type": dialog.type,
@@ -665,33 +682,49 @@ class BrowserWorker:
                     if dialog
                     else None,
                 }
-                refresh, self.view_refresh = self.view_refresh, False
+                tabs = [
+                    {
+                        "id": key,
+                        "url": url[:4096],
+                        "loading": bool(self.loading_frames.get(candidate)),
+                    }
+                    for key, candidate in self.tabs.items()
+                    if isinstance(url := getattr(candidate, "url", ""), str)
+                ]
                 image, newest_frame = newest_frame, None
                 if image is not None:
                     latest = image
-                if image is not None or state != previous or refresh:
-                    image = latest if image is not None or refresh else None
+                if (
+                    previous
+                    and state["inputEpoch"] != previous["inputEpoch"]
+                    and state["tabId"] == previous["tabId"]
+                ):
+                    # Only the current document and geometry can supply a reusable image.
+                    image = latest
+                if image is not None or state != previous or tabs != previous_tabs:
                     payload = json.dumps(
                         {
                             **state,
                             "type": "frame" if image else "state",
                             **({"data": image} if image else {}),
+                            **({"tabs": tabs} if tabs != previous_tabs else {}),
                         }
                     ).encode()
                     if len(payload) > 4 * 1024 * 1024:
                         raise fail("fileTooLarge")
-                    packet = struct.pack(">I", len(payload)) + payload
-                    await asyncio.gather(*(write(writer, packet) for writer in list(self.viewers)))
+                    writer.write(struct.pack(">I", len(payload)) + payload)
+                    async with asyncio.timeout(3):
+                        await writer.drain()
                     previous = state
-                    acks, frame_acks = frame_acks, []
-                    for session_id in acks:
-                        try:
-                            await session.send("Page.screencastFrameAck", {"sessionId": session_id})
-                        except PlaywrightError:
-                            if not page.is_closed():
-                                raise
-                            break
-                ready.clear()
+                    previous_tabs = tabs
+                acks, frame_acks = frame_acks, []
+                for session_id in acks:
+                    try:
+                        await session.send("Page.screencastFrameAck", {"sessionId": session_id})
+                    except PlaywrightError:
+                        if not page.is_closed():
+                            raise
+                        break
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(ready.wait(), 0.1)
         finally:
@@ -720,12 +753,8 @@ class BrowserWorker:
                 await writer.wait_closed()
 
     async def view_client(self, reader, writer) -> None:
-        async with self.input_lock:
-            self.viewers.add(writer)
-            self.view_refresh = True
-            if self.view_task is None or self.view_task.done():
-                self.view_task = asyncio.create_task(self.stream_views())
-            sender = self.view_task
+        self.viewers.add(writer)
+        sender = asyncio.create_task(self.stream_view(writer))
         task = asyncio.current_task()
         self.tasks.add(task)
         header = None
@@ -743,8 +772,19 @@ class BrowserWorker:
                     raise fail("invalidTarget")
                 async with asyncio.timeout(5):
                     data = await reader.readexactly(size)
-                    event = BrowserInput.model_validate_json(data)
-                    await self.input(event, writer)
+                    event = json.loads(data)
+                    if isinstance(event, dict) and event.get("kind") == "watch":
+                        watch = BrowserWatch.model_validate(event)
+                        if watch.tab_id is None or watch.tab_id in self.tabs:
+                            async with self.input_lock:
+                                if self.input_writer is writer:
+                                    await self.release_input()
+                                if watch.tab_id is None:
+                                    self.view_tabs.pop(writer, None)
+                                else:
+                                    self.view_tabs[writer] = watch.tab_id
+                    else:
+                        await self.input(BrowserInput.model_validate(event), writer)
         except (
             asyncio.IncompleteReadError,
             ConnectionError,
@@ -755,17 +795,17 @@ class BrowserWorker:
         ):
             pass
         finally:
+            self.viewers.discard(writer)
+            self.view_tabs.pop(writer, None)
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
             if header is not None:
                 header.cancel()
                 await asyncio.gather(header, return_exceptions=True)
             async with self.input_lock:
-                self.viewers.discard(writer)
                 if self.input_writer is writer:
                     with contextlib.suppress(PlaywrightError):
                         await self.release_input()
-                if not self.viewers:
-                    sender.cancel()
-                    await asyncio.gather(sender, return_exceptions=True)
             writer.close()
             self.tasks.discard(task)
 
@@ -803,7 +843,7 @@ class BrowserWorker:
         tab_id = str(uuid4())
         self.tabs[tab_id] = page
         self.active_tab_id = tab_id
-        self.task(self.reset_input())
+        self.reset_input()
         self.document_ids[page] = str(uuid4())
         self.loading_frames[page] = set()
         self.pending_requests[page] = set()
@@ -860,7 +900,7 @@ class BrowserWorker:
                 if not frame.url.startswith("chrome-error:"):
                     self.failed_tab_urls.pop(page, None)
                 self.document_ids[page] = str(uuid4())
-                self.task(self.reset_input())
+                self.reset_input()
                 self.schedule_tab_save()
 
         def dialog_opened(dialog):
@@ -2039,6 +2079,8 @@ async def serve(root: Path) -> None:
                         color_scheme=request.get("colorScheme", "light"),
                         session_id=session_id if request.get("persistProfile") is True else None,
                     )
+                    if result["state"] == "ready":
+                        result["viewEndpoint"] = worker.view_endpoint
                     if result["state"] == "ready" and session_id:
                         urls, active = request.get("tabs", []), request.get("active", 0)
                         worker.deferred_tabs = tab_checkpoint(root, session_id), urls, active

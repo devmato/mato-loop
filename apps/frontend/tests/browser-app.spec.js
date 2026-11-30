@@ -66,6 +66,13 @@ it.each([[1400, false], [390, true]])('keeps website navigation available in the
   expect(browser.activate).toHaveBeenCalledWith(expect.any(String), expect.any(Object), true)
   expect(root.textContent).not.toContain('Browser läuft im Hintergrund')
   expect(root.textContent).not.toContain('Browseroberfläche anzeigen')
+  const status = root.querySelector('input[aria-label="Webadresse"]').closest('.q-field').querySelector('[role="status"]')
+  browser.viewStatus = 'connecting'
+  await nextTick()
+  const connecting = status?.textContent
+  browser.viewStatus = 'open'
+  await nextTick()
+  expect([connecting, status?.textContent]).toEqual(['Verbinde …', ''])
 })
 
 it('offers a reconnect action in the existing empty state after retries fail', async () => {
@@ -75,6 +82,13 @@ it('offers a reconnect action in the existing empty state after retries fail', a
   const reconnect = vi.spyOn(browser, 'connect').mockImplementation(() => {})
   root.querySelector('.app-state-message button').click()
   expect(reconnect).toHaveBeenCalledOnce()
+})
+
+it('does not show an active connection attempt after explicitly closing the browser', async () => {
+  await mount()
+  browser.release({ close: true })
+  await nextTick()
+  expect(root.textContent).not.toContain('Verbinde …')
 })
 
 it('opens saved downloads while the agent controls the browser', async () => {
@@ -176,15 +190,23 @@ it.each([
   expect(navigate.mock.calls).toEqual([args ? [action, args] : [action]])
 })
 
-it('shows agent activity only during browser actions in the existing tab strip', async () => {
+it('marks only the work tab and allows another tab to be watched without unlocking its controls', async () => {
   await mount()
+  browser.viewer.watchTab = vi.fn(() => true)
+  browser.observedTabs = [...browser.navigation.tabs, { id: 'tab-2', url: 'https://other.test/' }]
+  browser.observedActiveTabId = 'tab-1'
   browser.busy = true
   await nextTick()
-  const indicator = root.querySelector('[aria-label="Webseiten"] [role="status"] span')
-  const states = [indicator.classList.contains('invisible')]
+  const marker = () => root.querySelector('[role="tab"][aria-label="Example – Agent aktiv"]')
+  expect(marker()).not.toBeNull()
+  root.querySelector('[role="tab"][aria-label="https://other.test/"]').click()
+  await nextTick()
+  expect(browser.viewer.watchTab).toHaveBeenCalledWith('tab-2')
+  expect(root.querySelector('[role="tab"][aria-selected="true"]').getAttribute('aria-label')).toBe('https://other.test/')
+  expect(root.querySelector('[aria-label="https://other.test/ schließen"]').disabled).toBe(true)
   browser.busy = false
   await nextTick()
-  expect([...states, indicator.classList.contains('invisible')]).toEqual([false, true])
+  expect(marker()).toBeNull()
 })
 
 it('copies the remote selection directly when the Clipboard API is absent', async () => {

@@ -1387,10 +1387,11 @@ def test_relay_token_is_one_use_and_bound_to_live_connection(env, invalid):
             connection.closed = False
 
 
-def test_real_binary_relay_bidirectional_bounded_and_one_use(env):
+def test_real_binary_relay_bidirectional_bounded_and_one_use_while_busy(env):
     async def reply(operation, arguments):
         if operation == "integration.browser.view":
             relay = env.coordinator.relays[UUID(arguments["relayId"])]
+            assert relay.connection.action_lock.locked()
             async with asyncio.timeout(2):
                 while not relay.accepted:
                     await asyncio.sleep(0.001)
@@ -1399,7 +1400,9 @@ def test_real_binary_relay_bidirectional_bounded_and_one_use(env):
     env.reply = reply
     with env.client.websocket_connect(env.url, headers=ORIGIN) as control:
         state = control.receive_json()
-        with env.client.websocket_connect(view_url(env, state), headers=ORIGIN) as viewer:
+        connection = env.coordinator.connections[(env.session.id, env.agent.id)]
+        with (env.client.portal.wrap_async_context_manager(connection.action_lock),
+              env.client.websocket_connect(view_url(env, state), headers=ORIGIN) as viewer):
             env.client.portal.call(asyncio.sleep, 0)
             relay = next(iter(env.coordinator.relays.values()))
             assert relay.incoming.maxsize == relay.outgoing.maxsize == 4

@@ -15,7 +15,7 @@ Bei nativen Agent-Updates bleibt die eingerichtete Browser-Unterstützung erhalt
 
 ## Webseiten bedienen
 
-Adressfeld, Tabs, Zurück, Vorwärts und Neuladen funktionieren wie in einem Browser. Native Browsermenüs und DevTools sind nicht enthalten. Während einer Agent-Browseraktion ist deine Eingabe kurz gesperrt; **Agent aktiv** zeigt dies an. Danach kannst du sofort weiterarbeiten.
+Adressfeld, Tabs, Zurück, Vorwärts und Neuladen funktionieren wie in einem Browser. Native Browsermenüs und DevTools sind nicht enthalten. Während einer Browseraktion zeigt ein Punkt am Arbeitstab, wo der Agent arbeitet. Mit einem aktuellen Agent kannst du in anderen Tabs zuschauen, ohne seinen Arbeitstab zu wechseln. Klicken, Tippen, Neuladen und Schließen bleiben gesperrt. Danach kannst du mit **Tab übernehmen** im angesehenen Tab weiterarbeiten.
 
 Markiere Text mit Maus oder Tastatur und verwende **Strg/Cmd+C** und **Strg/Cmd+V**. Einfügen verwendet das zuvor gewählte Websitefeld und bietet bei Bedarf einen Ausweichdialog. Kopieren übernimmt die Auswahl direkt; eigene Kopierfunktionen einer Website werden nicht emuliert. Nur Text unter 16 KiB wird übertragen.
 
@@ -23,7 +23,7 @@ Markiere Text mit Maus oder Tastatur und verwende **Strg/Cmd+C** und **Strg/Cmd+
 
 ### Verbindung wiederherstellen
 
-Bei kurzen Verbindungsabbrüchen bleibt das letzte Bild sichtbar. Die Browser-App verbindet sich bis zu dreimal automatisch mit demselben laufenden Browser, ohne die Seite neu zu laden oder Eingaben zu wiederholen. Zugeklappte Ansichten pausieren die Versuche.
+Beim Zurückwechseln zu einer Session und bei kurzen Verbindungsabbrüchen bleibt das letzte Bild sichtbar, wenn eins vorliegt. Im Adressfeld steht **Verbinde …**, bis das Livebild da ist. Die Browser-App verbindet sich bis zu dreimal automatisch mit demselben laufenden Browser, ohne die Seite neu zu laden oder Eingaben zu wiederholen. Zugeklappte Ansichten pausieren die Versuche.
 
 Ist die Browserlaufzeit nicht mehr vorhanden, öffnet MatoLoop die gespeicherten Webadressen automatisch in einem neuen Browser. Beim ersten Start durch ein Browser-Tool lädt MatoLoop die Seiten erst nach der Freigabe. Mit einem aktuellen Agent können Website-Anmeldungen auf dem ausgewählten Computer erhalten bleiben. Abgelaufene Anmeldungen und ungespeicherte Eingaben kommen nicht zurück. Scheitert die Verbindung, klicke in der Browseransicht auf **Erneut verbinden**; du musst die WebUI nicht neu laden.
 

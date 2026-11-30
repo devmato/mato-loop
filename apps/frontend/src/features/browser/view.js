@@ -13,6 +13,7 @@ export class BrowserView extends EventTarget {
     this.drawing = false
     this.closed = false
     this.buffer = new Uint8Array()
+    this.decoder = new TextDecoder()
     this.canvas = document.createElement('canvas')
     this.canvas.className = 'fit'
     this.canvas.style.objectFit = 'contain'
@@ -65,7 +66,7 @@ export class BrowserView extends EventTarget {
         const size = new DataView(this.buffer.buffer, this.buffer.byteOffset, 4).getUint32(0)
         if (!size || size > 4 * 1024 * 1024) throw new Error('Invalid browser frame size')
         if (this.buffer.length < size + 4) break
-        const message = JSON.parse(new TextDecoder().decode(this.buffer.subarray(4, size + 4)))
+        const message = JSON.parse(this.decoder.decode(this.buffer.subarray(4, size + 4)))
         this.buffer = this.buffer.slice(size + 4)
         if (!['frame', 'state'].includes(message.type) || typeof message.inputEpoch !== 'string'
           || typeof message.manual !== 'boolean' || !(message.width >= 320 && message.width <= 3840)
@@ -74,11 +75,16 @@ export class BrowserView extends EventTarget {
           clearTimeout(this.frameTimer)
           this.frameTimer = null
         }
-        if (this.state?.inputEpoch !== message.inputEpoch || this.state?.tabId !== message.tabId) this.releaseInput()
-        this.state = message
-        this.watchFrame()
-        this.updateCursor()
-        this.dispatchEvent(new Event('state'))
+        const { data: jpeg, type, ...state } = message
+        const previous = this.state
+        if (previous?.inputEpoch !== state.inputEpoch || previous?.tabId !== state.tabId) this.releaseInput()
+        if ('tabs' in state || !previous || Object.keys(state).some((key) => key === 'dialog'
+          ? JSON.stringify(previous.dialog) !== JSON.stringify(state.dialog) : previous[key] !== state[key])) {
+          this.state = { ...state, tabs: state.tabs ?? previous?.tabs }
+          this.watchFrame()
+          this.updateCursor()
+          this.dispatchEvent(new Event('state'))
+        }
         if (!this.connected) { this.connected = true; this.dispatchEvent(new Event('connect')) }
         if (!message.tabId) {
           // An empty browser has no image to wait for, but its tab controls must work.
@@ -88,9 +94,9 @@ export class BrowserView extends EventTarget {
             this.drawn = message
             this.dispatchEvent(new Event('ready'))
           }
-        } else if (message.type === 'frame') {
-          if (typeof message.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/u.test(message.data)) throw new Error('Invalid browser image')
-          this.pending = message
+        } else if (type === 'frame') {
+          if (typeof jpeg !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/u.test(jpeg)) throw new Error('Invalid browser image')
+          this.pending = { ...state, data: jpeg }
           this.draw()
         }
       }
@@ -107,11 +113,13 @@ export class BrowserView extends EventTarget {
     const image = new Image()
     image.onload = () => {
       if (!this.closed && this.state.inputEpoch === frame.inputEpoch && this.state.tabId === frame.tabId) {
-        this.canvas.width = image.naturalWidth
-        this.canvas.height = image.naturalHeight
-        this.canvas.getContext('2d').drawImage(image, 0, 0)
+        if (this.canvas.width !== image.naturalWidth) this.canvas.width = image.naturalWidth
+        if (this.canvas.height !== image.naturalHeight) this.canvas.height = image.naturalHeight
+        this.context ??= this.canvas.getContext('2d')
+        this.context.drawImage(image, 0, 0)
         const wasCurrent = this.hasCurrentFrame
-        this.drawn = frame
+        const { tabId, inputEpoch, width, height } = frame
+        this.drawn = { tabId, inputEpoch, width, height }
         this.watchFrame()
         if (!wasCurrent) this.dispatchEvent(new Event('ready'))
       }
@@ -147,12 +155,23 @@ export class BrowserView extends EventTarget {
     if (this.closed || !this.state?.manual || !this.state.tabId || this.socket.readyState !== 1) return
     if (event.kind === 'dialog' ? (!this.state.dialog || (this.readOnly && !this.dialogEnabled))
       : this.readOnly || !this.hasCurrentFrame) return
-    const payload = new TextEncoder().encode(JSON.stringify({ tabId: this.state.tabId, inputEpoch: this.state.inputEpoch, ...event }))
-    if (payload.length > 32768 || this.socket.bufferedAmount > 65536) return
+    this.sendPacket({ tabId: this.state.tabId, inputEpoch: this.state.inputEpoch, ...event })
+  }
+
+  watchTab(tabId) {
+    if (!Array.isArray(this.state?.tabs)) return false
+    return this.sendPacket({ kind: 'watch', tabId })
+  }
+
+  sendPacket(event) {
+    if (this.closed || this.socket.readyState !== 1 || this.socket.bufferedAmount > 65536) return false
+    const payload = new TextEncoder().encode(JSON.stringify(event))
+    if (payload.length > 32768) return false
     const packet = new Uint8Array(payload.length + 4)
     new DataView(packet.buffer).setUint32(0, payload.length)
     packet.set(payload, 4)
     this.socket.send(packet)
+    return true
   }
 
   releaseInput() { this.send({ kind: 'release' }) }

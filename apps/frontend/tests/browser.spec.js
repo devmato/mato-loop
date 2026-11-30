@@ -114,6 +114,20 @@ it('binds a viewer without a model attachment handshake', async () => {
   expect(socket.send).not.toHaveBeenCalled()
 })
 
+it('only shows a cached frame for the matching session with a control binding', async () => {
+  const viewer = await open()
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() })
+  viewer.canvas = document.createElement('canvas')
+  viewer.drawn = { tabId: navigation.activeTabId }
+  browser.setDisplayedSession('session-2')
+  const host = document.createElement('div')
+  browser.showPreview(host, { ...context, sessionId: 'session-2' }, true)
+  expect(host.firstChild).toBeNull()
+  browser.setDisplayedSession(context.sessionId)
+  browser.showPreview(host, context, true)
+  expect(host.firstChild).toBeInstanceOf(HTMLCanvasElement)
+})
+
 it.each(['view', 'control'])('restores the same browser after a %s disconnect without replaying navigation', async (target) => {
   vi.useFakeTimers()
   const viewer = await open()

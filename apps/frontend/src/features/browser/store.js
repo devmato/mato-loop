@@ -16,6 +16,8 @@ export const useBrowserStore = defineStore('browser', {
     requestController: null, stoppedContext: null, connectionError: null, restoreIncomplete: false,
     socket: null, generation: 0, status: 'closed', busy: false,
     viewer: null, dialog: null, viewHost: null, viewParent: null, viewGeneration: 0, viewStatus: 'closed',
+    previews: markRaw(new Map()), observedTabs: null, observedActiveTabId: null,
+    previewTabId: null, viewPreview: false, selectingPreview: null, previewNode: null,
     downloads: [], uploadId: null, transferring: false, scaleViewport: true,
     pickerScope: 'session', pickerDirectories: { session: '.', filesystem: '/' }, pickerEntries: [],
     pickerHasMore: false, pickerNextOffset: null, pickerSelected: null, pickerLoading: false,
@@ -29,13 +31,28 @@ export const useBrowserStore = defineStore('browser', {
     ownsDisplay: (state) => Boolean(state.sessionId && state.sessionId === state.displayedSessionId),
     displayStatus: (state) => state.ownsDisplay ? state.status : 'closed',
     displayNavigation: (state) => state.ownsDisplay ? state.navigation : null,
+    displayTabs: (state) => {
+      if (!state.ownsDisplay) return []
+      const tabs = state.navigation?.tabs ?? []
+      if (!state.observedTabs) return tabs
+      const labels = new Map(tabs.map((tab) => [tab.id, tab]))
+      return state.observedTabs.map((tab) => {
+        const old = labels.get(tab.id)
+        return { ...tab, title: old?.url === tab.url ? old?.title : '' }
+      })
+    },
+    workTabId: (state) => state.ownsDisplay ? (state.observedTabs ? state.observedActiveTabId : state.navigation?.activeTabId) : null,
+    displayedTabId() { return this.ownsDisplay ? this.previewTabId ?? this.workTabId : null },
+    viewingPreview() { return this.ownsDisplay && Boolean(this.previewTabId || this.viewPreview) },
     ready: (state) => state.ownsDisplay && state.status === 'open' && state.viewStatus === 'open',
-    manual: (state) => state.ready && state.viewVisible
+    manual: (state) => state.ready && state.viewVisible && !state.viewingPreview
       && !state.busy && !state.transferring && !state.navigationPending,
     canRespondDialog: (state) => state.ownsDisplay && state.status === 'open'
-      && state.viewVisible && !state.busy && !state.transferring && !state.navigationPending,
+      && state.viewVisible && !state.viewingPreview && !state.busy && !state.transferring && !state.navigationPending,
     canNavigate: (state) => state.manual && state.navigation !== null && state.socket?.readyState === 1,
-    activeTab: (state) => state.displayNavigation?.tabs.find((tab) => tab.id === state.navigation.activeTabId) ?? null
+    canSelectTabs: (state) => state.canNavigate || (state.ownsDisplay && state.viewVisible && state.status === 'open'
+      && !state.transferring && (!state.navigationPending || state.navigationAction === 'state') && state.observedTabs !== null),
+    activeTab: (state) => state.displayTabs.find((tab) => tab.id === state.displayedTabId) ?? null
   },
   actions: {
     activate(key, context, eligible) {
@@ -66,7 +83,7 @@ export const useBrowserStore = defineStore('browser', {
       if (!resume && this.status !== 'closed' && this.integrationId === integrationId
         && this.sessionId === sessionId && this.agentId === agentId) return
       const expectedBrowserId = resume ? this.browserId : null
-      if (!resume) this.release()
+      if (!resume) this.release({ keepPreviews: true })
       const generation = this.generation
       const socket = markRaw(new WebSocket(browserSocketUrl(integrationId, '', {
         sessionId, colorScheme: Dark.isActive ? 'dark' : 'light',
@@ -82,6 +99,7 @@ export const useBrowserStore = defineStore('browser', {
           if (message.operation === 'navigation') {
             const requested = this.navigationPending && this.navigationAction !== 'state'
             this.navigationPending = false
+            this.selectingPreview = null
             this.updateViewOnly()
             if (requested && this.ownsDisplay && this.viewVisible) notifyError({ error: message.error })
             return
@@ -103,7 +121,11 @@ export const useBrowserStore = defineStore('browser', {
           const { tabs, activeTabId, canGoBack, canGoForward, loading } = message
           this.navigation = { tabs, activeTabId, canGoBack, canGoForward, loading }
           // Unsolicited observations must not acknowledge an in-flight action.
-          if (message.completed === true) this.navigationPending = false
+          if (message.completed === true) {
+            this.navigationPending = false
+            if (this.selectingPreview === activeTabId) this.watchTab(null)
+            this.selectingPreview = null
+          }
           this.updateViewOnly()
         } else if (message.type === 'resized') {
           if (message.browserId !== this.browserId || !this.resizeInFlight) return
@@ -127,6 +149,7 @@ export const useBrowserStore = defineStore('browser', {
           this.browserId = message.browserId
           this.viewId = message.viewId
           this.status = 'open'
+          const wasBusy = this.busy
           this.busy = message.busy === true
           this.downloads = message.downloads || this.downloads
           if (replaced && message.restoredTabs > 0 && !this.restoreIncomplete && this.ownsDisplay && this.reconnectEligible && !document.hidden) {
@@ -134,6 +157,7 @@ export const useBrowserStore = defineStore('browser', {
           }
           this.updateViewOnly()
           this.scheduleResize()
+          if (wasBusy && !this.busy && this.viewVisible && this.viewer && !this.navigation) this.navigate('state')
         }
       }
       socket.onerror = () => {
@@ -191,6 +215,7 @@ export const useBrowserStore = defineStore('browser', {
       this.displayedSessionId = sessionId
     },
     parkView() {
+      this.rememberPreview()
       this.displayGeneration += 1
       this.viewVisible = false
       this.reconnectEligible = false
@@ -200,10 +225,38 @@ export const useBrowserStore = defineStore('browser', {
       this.updateViewOnly()
       this.viewer?.blur()
       this.viewHost?.remove()
+      this.previewNode?.remove()
+      this.previewNode = null
       this.requestController?.abort()
       this.requestController = null
       this.resetPicker()
       this.transferring = false
+    },
+    previewKey({ integrationId, sessionId, agentId } = this) {
+      return JSON.stringify([integrationId, sessionId, agentId])
+    },
+    rememberPreview() {
+      const { canvas, drawn } = this.viewer ?? {}
+      if (!drawn?.tabId || !canvas?.width || !canvas.height) return
+      const preview = document.createElement('canvas')
+      const scale = Math.min(1, 960 / canvas.width, 540 / canvas.height)
+      preview.width = Math.max(1, Math.round(canvas.width * scale))
+      preview.height = Math.max(1, Math.round(canvas.height * scale))
+      preview.className = 'fit'
+      preview.style.objectFit = 'contain'
+      preview.setAttribute('aria-hidden', 'true')
+      preview.getContext('2d').drawImage(canvas, 0, 0, preview.width, preview.height)
+      const key = this.previewKey()
+      this.previews.delete(key)
+      this.previews.set(key, preview)
+      if (this.previews.size > 4) this.previews.delete(this.previews.keys().next().value)
+    },
+    showPreview(host, context, eligible) {
+      const authorized = eligible && this.ownsDisplay && this.browserId && this.previewKey() === this.previewKey(context)
+      const preview = authorized ? this.previews.get(this.previewKey(context)) : null
+      if (authorized && this.viewHost && host.firstChild === this.viewHost) return
+      if (host.firstChild !== (preview ?? null)) host.replaceChildren(...(preview ? [preview] : []))
+      this.previewNode = preview ?? null
     },
     clearView({ keepImage = false } = {}) {
       // Invalidate callbacks and requests before disconnecting the old stream.
@@ -218,6 +271,10 @@ export const useBrowserStore = defineStore('browser', {
       const viewer = this.viewer
       this.viewer = null
       this.dialog = null
+      this.observedTabs = null
+      this.observedActiveTabId = null
+      this.viewPreview = false
+      this.selectingPreview = null
       viewer?.disconnect()
       if (!keepImage) {
         this.viewHost?.remove()
@@ -234,7 +291,7 @@ export const useBrowserStore = defineStore('browser', {
       if (this.reconnectTarget || this.status !== 'open' || !this.viewId) return
       if (this.viewer) {
         if (restoring) this.viewer.fit = this.scaleViewport
-        if (this.viewStatus === 'open' && !this.navigation) this.navigate('state')
+        if (this.viewStatus === 'open' && !this.busy && !this.navigation) this.navigate('state')
         return
       }
       if (this.viewStatus === 'connecting' && this.viewer === null) return
@@ -254,12 +311,19 @@ export const useBrowserStore = defineStore('browser', {
         viewer.addEventListener('state', () => {
           if (!current()) return
           this.dialog = viewer.state.dialog
+          this.observedTabs = viewer.state.tabs ?? null
+          this.observedActiveTabId = viewer.state.activeTabId ?? null
+          this.viewPreview = viewer.state.preview === true
+          if (this.previewTabId && this.observedTabs && !this.observedTabs.some((tab) => tab.id === this.previewTabId)) {
+            this.previewTabId = null
+          }
           if (!viewer.hasCurrentFrame) this.viewStatus = 'connecting'
           this.updateViewOnly()
         })
         viewer.addEventListener('connect', () => {
           if (!current()) return
-          this.navigate('state')
+          if (this.previewTabId) viewer.watchTab?.(this.previewTabId)
+          if (!this.busy) this.navigate('state')
         })
         viewer.addEventListener('ready', () => {
           if (!current()) return
@@ -269,6 +333,7 @@ export const useBrowserStore = defineStore('browser', {
           this.viewStatus = 'open'
           if (this.viewVisible && this.ownsDisplay && viewHost.parentElement !== this.viewParent) {
             this.viewParent.replaceChildren(viewHost)
+            this.previewNode = null
           }
           this.updateViewOnly()
           if (restoreFocus && this.manual) viewer.focus()
@@ -309,7 +374,7 @@ export const useBrowserStore = defineStore('browser', {
         this.resizeTimer = null
         const box = this.viewParent?.getClientRects()[0]
         if (!this.ownsDisplay || !this.viewVisible || document.hidden || !(box?.width > 0 && box?.height > 0)
-          || this.status !== 'open' || this.socket?.readyState !== 1 || this.resizeInFlight) return
+          || this.status !== 'open' || this.busy || this.viewingPreview || this.socket?.readyState !== 1 || this.resizeInFlight) return
         const target = this.resizeTarget
         if (!target || (target.width === this.resizeLast?.width && target.height === this.resizeLast?.height)) return
         // Remember failed targets too: only a new size or explicit retry may resend them.
@@ -318,13 +383,35 @@ export const useBrowserStore = defineStore('browser', {
         this.socket.send(JSON.stringify({ type: 'resize', ...target }))
       }, 200)
     },
-    navigate(action, { tabId, url } = {}) {
+    watchTab(tabId) {
+      if (!this.viewer?.watchTab?.(tabId)) return false
+      this.previewTabId = tabId
+      this.updateViewOnly()
+      return true
+    },
+    selectTab(tabId) {
+      if (!this.canSelectTabs || !this.displayTabs.some((tab) => tab.id === tabId)) return false
+      if (this.observedTabs && (this.busy || this.viewingPreview || !this.canNavigate)) {
+        return this.watchTab(tabId === this.workTabId ? null : tabId)
+      }
+      return this.navigate('select', { tabId })
+    },
+    takeOverTab() {
+      const tabId = this.previewTabId
+      if (!tabId || this.busy || this.transferring || this.navigationPending || !this.viewVisible
+        || !this.observedTabs?.some((tab) => tab.id === tabId)) return false
+      if (tabId === this.workTabId) return this.watchTab(null)
+      if (!this.navigate('select', { tabId }, { takeOver: true })) return false
+      this.selectingPreview = tabId
+      return true
+    },
+    navigate(action, { tabId, url } = {}, { takeOver = false } = {}) {
       if (!this.ownsDisplay || this.status !== 'open' || this.socket?.readyState !== 1 || this.navigationPending) return false
       if (action !== 'state') {
-        if (!this.canNavigate) return false
+        if (!this.canNavigate && !(takeOver && action === 'select')) return false
         if (['select', 'close', 'navigate', 'back', 'forward', 'reload', 'stop'].includes(action)) {
-          tabId ??= this.navigation.activeTabId
-          if (!this.navigation.tabs.some((tab) => tab.id === tabId)) return false
+          tabId ??= this.workTabId
+          if (!this.displayTabs.some((tab) => tab.id === tabId)) return false
         }
         if (action === 'new' && this.navigation.tabs.length >= 32) return false
       }
@@ -593,9 +680,15 @@ export const useBrowserStore = defineStore('browser', {
         this.reconnect('control')
       }
     },
-    release({ close = false, stop = false } = {}) {
+    release({ close = false, stop = false, keepPreviews = false } = {}) {
       if (close && !this.ownsDisplay) return
       const retained = { displayedSessionId: this.displayedSessionId, displayGeneration: this.displayGeneration + 1 }
+      if (keepPreviews || close || stop) {
+        if (close || stop) this.previews.delete(this.previewKey())
+        else this.rememberPreview()
+        retained.previews = this.previews
+      }
+      if (!keepPreviews) this.previewNode?.remove()
       const socket = this.socket
       const generation = this.generation + 1
       const { activationKey, activationAttempted } = this

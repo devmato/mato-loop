@@ -74,21 +74,23 @@ one-use token, never an arbitrary URL or port. Closing a viewer does not close C
 Both directions use a four-byte big-endian payload length followed by UTF-8 JSON:
 
 - Worker output: at most 4 MiB; `type=frame` contains the CDP JPEG as base64, or `type=state`
-  publishes metadata only. Metadata includes selected `tabId`, `inputEpoch`, manual-control
-  state, viewport width/height and an optional website JavaScript dialog.
+  publishes metadata only. Metadata includes the viewed `tabId`, shared `activeTabId`,
+  `preview`, `inputEpoch`, manual-control state, viewport size and an optional website dialog.
+  Tab metadata (`tabs`) is sent on attach and when the list changes.
 - Viewer input: at most 32 KiB, validated as `BrowserInput`. Supported kinds are mouse,
   key, text, release and dialog. No raw CDP request is accepted. Coordinate, key, text,
-  numeric and UTF-8 limits apply before dispatch.
+  numeric and UTF-8 limits apply before dispatch. A separate `watch` message requests a
+  read-only view of an existing `tabId` (`null` follows the shared active tab again).
 
-Only the latest pending screencast frame is retained. Acknowledgments follow bounded
-socket writes; slow consumers cannot grow an unbounded frame queue. Images are drawn
+Each viewer retains only the latest pending screencast frame. Acknowledgments follow bounded
+socket writes independently for each viewer; a slow viewer does not block others. Images are drawn
 only if their tab/epoch still matches; input is enabled only after a matching image has
 been drawn. Viewer frames are never persisted or inserted into model context.
 
 The worker checks membership of the live viewers, selected tab, input epoch and manual
 flag under the input lock. Each model action disables input, releases held keys/buttons
 and rotates the epoch before acknowledgment. Returning to manual control rotates the epoch
-and restarts screencasts without replacing viewer streams. Multiple viewers may subscribe;
+without restarting the screencast for the same page. Multiple viewers may subscribe;
 joining or leaving does not close another stream. Changing input sources releases held input.
 Backend runtime-ID and snapshot guards protect model operations and post-approval execution.
 

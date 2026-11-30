@@ -308,14 +308,13 @@ async def browser_view(websocket: WebSocket, integration_id: UUID) -> None:
         await websocket.accept()
         relay = BrowserRelay(connection, view_id=view_id)
         browser_coordinator.relays[relay.relay_id] = relay
-        async with connection.action_lock:
-            await connection.check_access()
-            result = await connection.request(
-                "integration.browser.view",
-                {"browserId": str(browser_id), "relayId": str(relay.relay_id), "relayToken": relay.token},
-                BrowserStreamResult, timeout=20,
-            )
-            await connection.check_access()
+        # Subscribing to the stream does not take control away from the running tool.
+        result = await connection.client.request(
+            "integration.browser.view",
+            {"browserId": str(browser_id), "relayId": str(relay.relay_id), "relayToken": relay.token},
+            BrowserStreamResult, timeout=20,
+        )
+        await connection.check_view(view_id)
         if not result.ok or not relay.accepted:
             raise ExecutionClientError("browser.notConnected")
         tasks = [
