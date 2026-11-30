@@ -768,6 +768,7 @@ class ProviderService:
         reasoning_effort: ReasoningEffort | str | None = None,
         prepared_request: PreparedRequest | None = None,
         turn_state: ProviderTurnState | None = None,
+        before_transport: Callable[[], Awaitable[None]] | None = None,
     ) -> ProviderResult:
         """Complete with an adaptive budget checked after all input transformations.
 
@@ -777,6 +778,7 @@ class ProviderService:
         A matching counted_input_fingerprint uses the server count instead of the heuristic.
         An omitted safety reserve uses the stored global runtime setting; an
         explicit value preserves the caller's snapshot without another lookup.
+        before_transport runs once, after credential preparation and before any completion attempt.
         """
         prepared = await ProviderService.prepare_request(
             provider=provider,
@@ -994,4 +996,6 @@ class ProviderService:
             delta_callback,
             reasoning_callback,
         )
+        if before_transport is not None:
+            await before_transport()
         return await finalize(await _with_retries(operation, can_retry, on_retry))

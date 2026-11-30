@@ -200,6 +200,9 @@ async def complete_model_turn(
             on_delta=on_delta, on_reasoning=on_reasoning,
             on_warning=on_warning, on_retry=on_provider_retry,
             turn_state=provider_turn_state,
+            # End context and credential preparation before waiting on the provider.
+            # The run keeps its execution slot, not its database connection.
+            before_transport=db.commit,
         )
     except asyncio.CancelledError:
         if run.id in runtime._user_cancelled_runs or run.id not in runtime._pending_continuations:

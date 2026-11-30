@@ -31,6 +31,10 @@ compact only at complete canonical coverage boundaries.
 
 The [run-continuation contract](run-continuations.md) defines direct input, pending-interaction replacement and provider replay. Title generation is independent, tool-free and must not block the agent. Manual naming wins over a pending generated title.
 
+After preparing the model request and its credentials, the agent ends the database
+transaction before streaming or retrying the completion. Its execution slot and
+continuation and cancellation checks remain in effect.
+
 `BackgroundProcessing` shares lifecycle and error handling for the message queue,
 automations and Dreaming. Each processor has an independent loop and database sessions;
 long-running Dreaming work cannot hold up message delivery. Their existing service and
