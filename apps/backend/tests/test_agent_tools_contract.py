@@ -1545,9 +1545,9 @@ def test_search_descriptions_explain_root_specific_exclusions_and_limits() -> No
 
 
 def test_shell_schema_requires_the_selected_computers_shell_syntax() -> None:
-    schemas = {item["name"]: item for item in tool_registry.schemas(IntegrationSettings())}
+    from mato_loop_backend.tools.computer import SHELL_RUN
 
-    description = schemas["shell_run"]["description"]
+    description = SHELL_RUN.description
     assert "PowerShell-compatible syntax on Windows" in description
     assert "POSIX-compatible syntax on POSIX Agents" in description
     assert "do not submit bash commands to a Windows Agent" in description
