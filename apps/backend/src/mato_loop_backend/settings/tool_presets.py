@@ -40,6 +40,7 @@ AUTOMATIC_ACTION_GROUPS = {
     "Videos analysieren": ("media.analyze.video",),
     "Skills laden": ("skills.load",),
     "Tool-Ergebnisse dieser Session nachlesen": ("session.tool_result.read",),
+    "Computer anzeigen": ("execution_agent.list",),
 }
 AUTOMATIC_CAPABILITIES = frozenset(capability for group in AUTOMATIC_ACTION_GROUPS.values() for capability in group)
 

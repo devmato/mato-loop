@@ -475,7 +475,9 @@ async def test_execution_agent_tools_list_and_switch_with_scoped_approval(monkey
     from mato_loop_backend.settings.models import IntegrationPermissions, general_profile
 
     assert tool_execution_policy(ToolSettings().select_trust(TrustLevel.PRIVATE), "execution_agent.list") == ToolExecutionPolicy.AUTO
-    assert tool_execution_policy(ToolSettings().select_trust(TrustLevel.PUBLIC), "execution_agent.list") == ToolExecutionPolicy.ASK
+    assert tool_execution_policy(ToolSettings().select_trust(TrustLevel.PUBLIC), "execution_agent.list") == ToolExecutionPolicy.AUTO
+    strict = ToolSettings(public_permission_preset="ask_all").select_trust(TrustLevel.PUBLIC)
+    assert tool_execution_policy(strict, "execution_agent.list") == ToolExecutionPolicy.ASK
     assert all(
         tool_execution_policy(ToolSettings().select_trust(trust), "execution_agent.select") == ToolExecutionPolicy.ASK
         for trust in (TrustLevel.PRIVATE, TrustLevel.PUBLIC)
