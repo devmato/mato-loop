@@ -13,11 +13,12 @@ it('shows an opt-out for defaults and creates a project in the same dialog', asy
   vi.stubGlobal('scrollTo', vi.fn())
   const target = { label: 'Zielprojekt', value: 'target', project: { gitWorkspaceMode: 'worktree' } }
   const projectId = ref('target')
+  const moving = ref(true)
   const move = vi.fn()
   root = document.createElement('div')
   document.body.append(root)
   app = createApp({ render: () => h(SessionDialogs, {
-    renameOpen: false, renameTitle: '', moveOpen: true, moveProjectId: projectId.value,
+    renameOpen: false, renameTitle: '', moveOpen: true, moveProjectId: projectId.value, movingSession: moving.value,
     moveSourceSession: { projectId: 'source', workspaceMode: 'worktree' },
     projectOptions: [target, { label: 'Ohne Projekt', value: null }], requiredRule: () => true,
     onMove: move
@@ -31,6 +32,9 @@ it('shows an opt-out for defaults and creates a project in the same dialog', asy
   const checkbox = () => dialog.querySelector('[role="checkbox"]')
   const submit = () => dialog.querySelector('[type="submit"]').click()
   const textButton = (text) => [...dialog.querySelectorAll('button')].find(button => button.textContent.includes(text))
+  expect(dialog.querySelector('[type="submit"]:disabled')?.querySelector('.q-spinner')).toBeNull()
+  moving.value = false
+  await vi.waitFor(() => expect(dialog.querySelector('[type="submit"]').disabled).toBe(false))
   expect(checkbox().getAttribute('aria-checked')).toBe('true')
   expect(dialog.textContent).toContain('Der bisherige Worktree wird nicht verändert.')
   checkbox().click()

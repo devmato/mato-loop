@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto'
 import { createPinia, setActivePinia } from 'pinia'
+import { Notify } from 'quasar'
 import { watch } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -13,6 +14,10 @@ const { api } = vi.hoisted(() => ({
 }))
 
 vi.mock('src/boot/axios', () => ({ api }))
+vi.mock('quasar', async (importOriginal) => ({
+  ...await importOriginal(),
+  Notify: { create: vi.fn(() => () => {}) }
+}))
 vi.mock('src/utils/notifications', async (importOriginal) => ({ ...await importOriginal(), notifyError: vi.fn() }))
 vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm: vi.fn().mockResolvedValue(true) }) }))
 
@@ -958,7 +963,10 @@ describe('chat message queue', () => {
       code: 'session.runAlreadyActive', params: { messageId: message.id }
     } } } }
     chat.queuedMessages[sessionId] = [entry]
-    api.delete.mockRejectedValueOnce(handoff)
+    api.delete.mockImplementationOnce(async () => {
+      await vi.advanceTimersByTimeAsync(400)
+      throw handoff
+    })
     let undone = false
     api.get.mockImplementation(async (url) => {
       if (url.includes('/queue/')) throw handoff
@@ -971,7 +979,19 @@ describe('chat message queue', () => {
       return { data: { draft: { content: entry.content } } }
     })
 
-    await chat.restoreQueuedMessage(entry.id)
+    let noticesBeforeConfirmation
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await chat.restoreQueuedMessage(entry.id, sessionId, {
+        confirmSentUndo: async () => {
+          noticesBeforeConfirmation = Notify.create.mock.calls.map(([options]) => options.message)
+          return true
+        }
+      })
+      expect(noticesBeforeConfirmation).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
     await vi.waitFor(() => expect(chat.activeQueuedMessages).toEqual([]))
     expect([api.post.mock.calls[0]?.[0], chat.current.messages, chat.activeDraft, chat.activeAttachmentDraft[0]?.file.name])
       .toEqual([`/sessions/${sessionId}/messages/${messageId}/undo`, [], 'Bearbeiten', transition === 'attachment' ? 'datei.txt' : undefined])

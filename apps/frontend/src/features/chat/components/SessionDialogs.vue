@@ -95,8 +95,7 @@
             color="primary"
             :label="creatingProject ? 'Anlegen und verschieben' : 'Verschieben'"
             type="submit"
-            :loading="movingSession"
-            :disable="!canMove"
+            :disable="movingSession || !canMove"
           />
         </q-card-actions>
       </q-form>

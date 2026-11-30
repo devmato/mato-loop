@@ -81,7 +81,7 @@
         <q-file v-model="importFile" outlined label="SKILL.md oder ZIP-Paket" accept=".md,.zip" :disable="skills.saving" />
         <q-card-actions align="right">
           <q-btn flat no-caps label="Abbrechen" :disable="skills.saving" v-close-popup />
-          <q-btn color="primary" no-caps label="Importieren" :disable="!importFile" :loading="skills.saving" @click="importSkill" />
+          <q-btn color="primary" no-caps label="Importieren" :disable="!importFile || writeBlocked" @click="importSkill" />
         </q-card-actions>
       </q-card>
     </q-dialog>
@@ -135,12 +135,14 @@ async function load() {
 }
 
 async function importSkill() {
+  if (!importFile.value || writeBlocked.value) return
   try {
     skills.selectScope(scope.value)
-    await skills.importSkill(importFile.value)
+    await withRemovalNotice(() => skills.importSkill(importFile.value), {
+      pending: 'Skill wird importiert …', success: 'Skill importiert.'
+    })
     importOpen.value = false
     importFile.value = null
-    $q.notify({ type: 'positive', message: 'Skill importiert' })
   } catch { /* Central API toast. */ }
 }
 

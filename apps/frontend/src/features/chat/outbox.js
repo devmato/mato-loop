@@ -177,7 +177,13 @@ export const outboxActions = {
           if (stillOwned()) invalidateQueueSession(this, entry.sessionId)
         }
         if (!stillOwned()) return null
-        await deleteChatOutboxEntries(ids)
+        // Server removal can resolve to a sent message that still needs confirmation.
+        // Only announce queue removal once that fallback is no longer possible.
+        if (undoEntry) {
+          await withRemovalNotice(() => deleteChatOutboxEntries(ids), {
+            pending: 'Nachricht wird aus der Warteschlange entfernt …'
+          })
+        } else await deleteChatOutboxEntries(ids)
       } catch (error) {
         if (!stillOwned()) return null
         entry.paused = Boolean(entry.deliveryUnconfirmed || paused)
@@ -273,9 +279,7 @@ export const outboxActions = {
           if (!stillOwned()) return null
           this.removingQueuedId = id
           try {
-            const removed = await withRemovalNotice(() => this.removeQueuedMessage(id, sessionId || key, { undoEntry: entry, stillOwned }), {
-              pending: 'Nachricht wird aus der Warteschlange entfernt …'
-            })
+            const removed = await this.removeQueuedMessage(id, sessionId || key, { undoEntry: entry, stillOwned })
             if (!removed) return null
           } finally {
             if (this.removingQueuedId === id) this.removingQueuedId = null

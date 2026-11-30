@@ -61,9 +61,13 @@ export const useGitActionStore = defineStore('git-actions', {
       this.managing = true
       try {
         if (action === 'select') {
-          const { data } = await api.put(`/coding/sessions/${session.id}/workspace`, {
+          const select = () => api.put(`/coding/sessions/${session.id}/workspace`, {
             ...values, ...(values.create && !values.restore ? { worktree_id: randomUuid() } : {})
           })
+          const { data } = await (values.create ? withRemovalNotice(select, {
+            pending: values.restore ? 'Worktree wird wiederhergestellt …' : 'Worktree wird erstellt …',
+            success: values.restore ? 'Worktree wiederhergestellt.' : 'Worktree erstellt.'
+          }) : select())
           chat.updateCachedSession(session.id, item => ({ ...item, ...data }))
           if (chat.current?.id === session.id) {
             Object.assign(chat.current, data)
@@ -78,7 +82,9 @@ export const useGitActionStore = defineStore('git-actions', {
               currentDirectory: session.currentDirectory, repository, target: values.directory || values.name
             }
             const losesWorkspace = action === 'remove' && inWorktree(session.currentDirectory, values.directory)
-            await withRemovalNotice(mutate, { success: action === 'remove' ? 'Worktree entfernt' : 'Branch gelöscht' })
+            await withRemovalNotice(mutate, action === 'remove'
+              ? { pending: 'Worktree wird entfernt …', success: 'Worktree entfernt.' }
+              : { pending: 'Branch wird gelöscht …', success: 'Branch gelöscht.' })
             if (losesWorkspace) {
               this.removedWorkspaces[session.id] = { agentId: this.pendingRemoval.agentId, directory: values.directory }
             }

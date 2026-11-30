@@ -13,7 +13,9 @@
           </div>
         </q-tab>
       </q-tabs>
-      <q-btn flat dense no-caps icon="refresh" label="Aktualisieren" :loading="refreshingWorkspace || loading || gitState?.loading" :disable="saving || (!online && !commands.workspaceUnavailable)" @click="refresh" />
+      <q-btn flat dense no-caps icon="refresh" label="Aktualisieren" :loading="refreshing"
+        :disable="saving || commands.managing || refreshingWorkspace || loading || gitState?.loading || (!online && !commands.workspaceUnavailable)"
+        @click="refreshFromButton" />
     </div>
     <q-separator />
     <q-banner v-if="commands.workspaceUnavailable" dense rounded class="app-surface-tonal q-ma-md" role="status">Der bisherige Worktree wurde entfernt. Der aktuelle Arbeitsbereich ist noch nicht bekannt. Aktualisiere die Ansicht, um ihn vom Server zu laden.</q-banner>
@@ -34,7 +36,7 @@
           <div class="q-pa-md q-gutter-y-md">
             <div v-if="gitState?.loading && !gitState.repository" class="q-pa-lg text-center" role="status"><q-spinner color="primary" size="32px" aria-label="Änderungen werden geladen" /></div>
             <AppStateMessage v-else-if="gitState?.error" icon="cloud_off" title="Änderungen konnten nicht geladen werden" :description="apiErrorMessage(gitState.error)">
-              <template #actions><q-btn no-caps color="primary" label="Erneut versuchen" @click="refresh" /></template>
+              <template #actions><q-btn no-caps color="primary" label="Erneut versuchen" @click="refreshFromButton" /></template>
             </AppStateMessage>
             <template v-else-if="gitState?.repository">
               <q-input v-if="gitState.files.length" v-model="fileFilter" outlined dense clearable label="Dateien filtern" aria-label="Geänderte Dateien filtern" />
@@ -142,7 +144,7 @@ const filteredFiles = computed(() => (gitState.value?.files || []).filter(file =
 const { commands: catalog, refresh: refreshCommands } = useCommandCatalog(visible)
 const initCommand = computed(() => catalog.items.find(command => command.name === 'git-init'))
 const saving = ref(false), remoteOpen = ref(false), projectOpen = ref(false)
-const refreshingWorkspace = ref(false)
+const refreshing = ref(false), refreshingWorkspace = ref(false)
 const remoteName = ref('origin'), remoteUrl = ref('')
 const remoteScope = ref(null)
 const scopeKey = computed(() => JSON.stringify([context.value?.preferredExecutionAgentId, context.value?.currentDirectory,
@@ -178,6 +180,12 @@ async function retryWorktreeRecovery() {
   try {
     if (await commands.workspaceAction('select', { create: true, restore: true })) await refresh()
   } catch { /* Central API toast. */ }
+}
+
+async function refreshFromButton() {
+  if (refreshing.value || commands.managing) return
+  refreshing.value = true
+  try { await refresh() } finally { refreshing.value = false }
 }
 
 async function refresh() {

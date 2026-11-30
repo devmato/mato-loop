@@ -151,8 +151,8 @@ export function useSidebarSessions({
     const sessionId = moveSourceSession.value?.id
     const projectId = moveProjectId.value || null
     if (movingSession.value || !sessionId || (!newProjectName && projectId === (moveSourceSession.value.projectId || null))) return
-    const targetProject = applyProjectDefaults ? projects.items.find(project => project.id === projectId) : null
-    const switchesWorkspace = targetProject?.defaultExecutionAgentId || targetProject?.gitWorkspaceMode === 'worktree'
+    const targetProject = projects.items.find(project => project.id === projectId)
+    const switchesWorkspace = applyProjectDefaults && (targetProject?.defaultExecutionAgentId || targetProject?.gitWorkspaceMode === 'worktree')
     if (switchesWorkspace && workspace.hasDirtyFiles(moveSourceSession.value.preferredExecutionAgentId, moveSourceSession.value.currentDirectory)) {
       $q.notify({ type: 'warning', message: 'Bitte zuerst die ungespeicherten Editoränderungen im bisherigen Arbeitsbereich speichern oder verwerfen.' })
       return
@@ -169,14 +169,17 @@ export function useSidebarSessions({
         affectedTabs.some((tab) => workspace.fileTabDirty(tab.tabId))
         && !await confirmDiscardedEdit({ discard: false })
       ) return
-      const moved = await chat.moveSession(sessionId, newProjectName ? null : projectId, options)
+      const moved = await withRemovalNotice(() => chat.moveSession(sessionId, newProjectName ? null : projectId, options), {
+        pending: 'Session wird verschoben …',
+        success: newProjectName ? 'Projekt angelegt und Session verschoben.'
+          : targetProject ? `Session nach „${targetProject.name}“ verschoben.` : 'Session verschoben.'
+      })
       const targetProjectId = moved.projectId || null
       if (affectedTabs.length) {
         affectedTabs.forEach((tab) => workspace.discardFileTab(tab.tabId))
         void controlCenter.removeFileTabs(affectedTabs.map((tab) => tab.tabId)).catch(() => {})
       }
       moveDialogOpen.value = false
-      $q.notify({ type: 'positive', message: newProjectName ? 'Projekt angelegt und Session verschoben.' : 'Session verschoben.' })
       void projects.fetchAll().catch(() => {})
       if (route.query.session === sessionId) {
         await router.push({

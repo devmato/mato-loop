@@ -73,6 +73,7 @@ const { chat, confirm, notifications, projects, pending, quasar, routeUpdate, te
 })
 vi.mock('quasar', async () => ({
   ...await import('quasar/dist/quasar.client.js'), useQuasar: () => quasar,
+  Notify: { create: quasar.notify },
   QVirtualScroll: {
     props: ['itemsSize', 'itemsFn'],
     render() { return h('div', this.itemsFn(0, this.itemsSize).map((item, index) => this.$slots.default({ item, index }))) }

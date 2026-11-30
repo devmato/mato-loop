@@ -6,7 +6,7 @@ import { useQuestionStore } from 'src/stores/questions'
 import { downloadMessageAttachmentFiles, releaseAttachmentDrafts } from 'src/features/chat/attachments'
 import { compareSessions, defaultSessionOptions, lastAssistantMessage, mergeSessionSummary, sanitizedSessionOptions, sessionBeforeUserMessage, sessionCreatePayload, sessionScopeKey, sessionScopeParams, sortSessions } from 'src/features/chat/state'
 import { deleteChatOutboxEntries, saveChatOutboxEntries } from 'src/features/chat/outbox-storage'
-import { notifyError } from 'src/utils/notifications'
+import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import { errorDescriptor } from 'src/utils/api-errors'
 import { SESSION_PAGE_SIZE, ACTIVE_TITLE_GENERATION_STATUSES, compareMessages, mergeMessages, sessionStateAfterMutation } from 'src/features/chat/model'
 import { useSessionTabsStore } from './session-tabs-store'
@@ -1128,9 +1128,10 @@ export const sessionsActions = {
         let recoveredSession = null
         let mutationKnownUnchanged = false
         try {
-          data = (await api.post(`/sessions/${session.id}/messages/${message.id}/undo`, null, {
-            suppressErrorToast: true
-          })).data
+          data = (await withRemovalNotice(
+            () => api.post(`/sessions/${session.id}/messages/${message.id}/undo`, null, { suppressErrorToast: true }),
+            { pending: 'Nachricht wird aus dem Chatverlauf entfernt …' }
+          )).data
         } catch (error) {
           const ambiguous = !error?.response || error.response.status >= 500
           if (ambiguous) {

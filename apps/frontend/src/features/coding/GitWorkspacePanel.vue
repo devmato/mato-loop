@@ -234,7 +234,7 @@ async function run(action, values = {}) {
   try {
     if (await actions.workspaceAction(action, values, props.repository?.repository)) {
       emit('changed')
-      $q.notify({ type: 'positive', message: 'Git-Aktion abgeschlossen.' })
+      if (!values.create) $q.notify({ type: 'positive', message: 'Git-Aktion abgeschlossen.' })
       return true
     }
   } catch { /* Central API toast. */ }
