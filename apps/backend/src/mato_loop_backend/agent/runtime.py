@@ -32,6 +32,7 @@ from mato_loop_backend.agent.session_settings import RunSessionSettings, apply_r
 from mato_loop_backend.agent.subagents import (
     ceiling_settings,
     delegation_snapshot,
+    input_file_binding,
     integration_ceiling_ids,
     permission_origin,
     session_write_paths_ceiling,
@@ -79,6 +80,7 @@ from mato_loop_backend.permissions.policy import (
     PermissionDecision,
     PermissionPolicy,
     PermissionRequest,
+    execution_directory_scope,
 )
 from mato_loop_backend.providers.base import (
     ProviderImageInput,
@@ -1840,6 +1842,16 @@ class AgentRuntime:
             ), key=policies.index)
         if request.sensitive_access and sensitive_data_policy == ToolExecutionPolicy.ASK:
             request = replace(request, available_decisions=("allow_once", "deny"))
+        input_files = ceiling.get("delegatedInputFiles") if ceiling is not None else None
+        delegated_file_read = bool(
+            input_files and input_files["runId"] == str(run.id)
+            and call.name == "read" and request.action_kind == "read"
+            and request.capability == "filesystem.read" and request.resource_type == "execution_directory"
+            and run.execution_agent_id is not None and not request.sensitive_access
+            and all(input_files[key] == value for key, value in input_file_binding(run, chat_session).items())
+            and any(request.resource_scope == execution_directory_scope(run.execution_agent_id, path)
+                    for path in input_files["paths"])
+        )
         decision = await PermissionPolicy.evaluate(
             db,
             chat_session,
@@ -1852,6 +1864,7 @@ class AgentRuntime:
             trust_level=TrustLevel(run.trust_level or TrustLevel.PUBLIC.value),
             session_write_paths=session_write_paths,
             temporary_files_enabled=tool_settings._temporary_files_enabled and temporary_files_ceiling(ceiling),
+            delegated_file_read=delegated_file_read,
             run_id=run.id,
             **permission_namespace,
         )
@@ -1936,6 +1949,8 @@ class AgentRuntime:
                 raise ToolCallSuperseded
         if decision != PermissionDecision.ASK:
             draft_file = (request.approval_details or {}).get("draftFile")
+            if delegated_file_read and decision == PermissionDecision.ALLOW and approval_resolution is not None:
+                approval_resolution["delegated_input_file"] = request.resource_scope
             if (
                 decision == PermissionDecision.ALLOW
                 and approval_resolution is not None

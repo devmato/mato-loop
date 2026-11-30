@@ -1554,6 +1554,7 @@ class PermissionPolicy:
         run_id: UUID | None = None,
         session_write_paths: list[str] | None = None,
         temporary_files_enabled: bool = False,
+        delegated_file_read: bool = False,
     ) -> PermissionDecision:
         from mato_loop_backend.permissions.requests import prepare_file_grants
 
@@ -1868,6 +1869,13 @@ class PermissionPolicy:
                 return decision
             if temporary_allowed:
                 return PermissionDecision.ALLOW
+            if (delegated_file_read and request.capability == "filesystem.read"
+                    and grant_session_id != chat_session.id and agent.id == chat_session.preferred_execution_agent_id
+                    and info is not None and info.temporary_directory is not None):
+                # The runtime supplies this only for an exact, run-bound input file.
+                parent_temp = session_temporary_directory(info.temporary_directory, grant_session_id)
+                if path != parent_temp and _path_is_within(path, parent_temp):
+                    return PermissionDecision.ALLOW
             if policy == ToolExecutionPolicy.AUTO and inside_workspace:
                 return PermissionDecision.ALLOW
             if (

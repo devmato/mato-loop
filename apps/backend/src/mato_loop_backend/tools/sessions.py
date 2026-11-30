@@ -91,7 +91,7 @@ def _message_item(
     available_secret_references: set[str] | None = None,
 ) -> tuple[dict[str, Any], int]:
     content_limit = min(SESSION_TOOL_RESULT_CHUNK_CHARACTERS, max(0, remaining))
-    content = command_message_content(message)
+    content = command_message_content(message, target_trust_level=target_trust_level)
     tool_name = tool_names.get(message.id)
     if message.role == "tool":
         content = _history_tool_result(

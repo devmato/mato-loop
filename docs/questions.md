@@ -26,10 +26,12 @@ A direct message supersedes a pending question in the same run, just like an app
 request expires without submitting its draft, the waiting call returns `tool.superseded`, and
 the run continues with the new instruction. This also applies to protected input: a chat
 message never submits a password or confirms storage. Queued follow-ups still wait for the run.
-When a parent receives a direct message, delegated runs paused for approval or input are
-cancelled through the normal cleanup path. Active child work finishes first; a later input
-request also cancels that child while the parent's message is pending. The parent then
-continues with the new instruction rather than leaving it blocked behind a child question.
+In delegated work, ordinary questions wake the active parent and pause only the asking child.
+The host provides `pendingQuestions` to the parent without a user request or notification.
+The parent answers from the task context, or uses `question` in the main chat for missing facts
+and user decisions, then relays the answer with `task(session_id=…, prompt=…)`. This continues
+the same child run. Protected input and permission requests retain their user-facing flow.
+See [run continuations](run-continuations.md) for what happens on direct messages and stops.
 
 The question dock offers Next for navigation and Done on every step to submit the current draft,
 including answers to previously visited questions. Empty answers are allowed, even when all

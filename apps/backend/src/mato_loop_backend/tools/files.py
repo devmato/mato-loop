@@ -132,6 +132,8 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
         kind = stat_result.kind
     else:
         kind = root_files.path_kind(arguments.root, normalized_path)
+    if kind != "file" and context.approval_resolution.get("delegated_input_file") == request.resource_scope:
+        return ToolResult.error("file.notAFile")
     if kind == "directory":
         if arguments.root == "workspace":
             result = await files_access.workspace_request(

@@ -47,6 +47,7 @@ from mato_loop_backend.agent.subagents import (
     deliver_updates,
     has_children,
     integration_ceiling_ids,
+    stop_children_waiting_for_instruction,
     wait_for_children,
 )
 from mato_loop_backend.agent.tool_round import execute_tool_batch
@@ -994,6 +995,8 @@ async def execute_loop_body(
                 await agent_run_support._publish_run_phase(
                     run.id, "processing_tool", tool="task", activityLabel="Subagenten arbeiten",
                 )
+                if tool_budget_exhausted:
+                    await stop_children_waiting_for_instruction(cls, run.id)
                 await wait_for_children(cls, run.id)
                 continue
             await agent_run_support._publish_run_phase(run.id, "finalizing")

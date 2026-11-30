@@ -14,6 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.error_contract import error_payload
 from mato_loop_backend.events import run_events
+from mato_loop_backend.execution import (
+    ExecutionClient,
+    ExecutionClientError,
+    WorkspaceStatResult,
+    execution_agent_connections,
+)
+from mato_loop_backend.execution.paths import absolute_path, session_temporary_directory, within
+from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.models import AgentRun, ChatSession, Message, WebSearchPolicy
 from mato_loop_backend.sessions.state import is_session_deleted
@@ -27,13 +35,14 @@ from mato_loop_backend.settings import (
 )
 from mato_loop_backend.settings.effective import filter_agent_profile_integrations
 from mato_loop_backend.settings.models import AgentProfilePermissions
-from mato_loop_backend.tools.arguments import MAX_ACTIVE_SUBAGENTS, TaskArguments
+from mato_loop_backend.tools.arguments import MAX_ACTIVE_SUBAGENTS, QuestionArguments, TaskArguments
 from mato_loop_backend.tools.contracts import ToolResult
 
 if TYPE_CHECKING:
     from mato_loop_backend.agent.runtime import AgentRuntime
 
 MAX_RESULT_CHARACTERS = 12_000
+MAX_QUESTION_DEFAULT_CHARACTERS = 500
 
 
 @dataclass
@@ -43,6 +52,7 @@ class ChildTask:
     title: str
     task: asyncio.Task[None]
     reported_instruction_wait: asyncio.Event | None = None
+    question_update: dict[str, Any] | None = None
 
 
 _children: dict[UUID, dict[UUID, ChildTask]] = {}
@@ -56,21 +66,64 @@ def parent_run_for_child(run_id: UUID) -> UUID | None:
     return next((parent_id for parent_id, children in _children.items() if run_id in children), None)
 
 
+async def wait_for_parent_instruction(
+    runtime: type[AgentRuntime], parent_id: UUID, run_id: UUID, questions: QuestionArguments, trust_level: str | None,
+) -> None:
+    if run_id in runtime._pending_continuations:
+        return
+    child = _children[parent_id][run_id]
+    items = questions.model_dump(mode="json")["questions"]
+    defaults_omitted = False
+    for item in items:
+        # The validated question shape bounds all other strings and list sizes.
+        defaults = item["default_answers"]
+        item["default_answers"] = [value for value in defaults if len(value) <= MAX_QUESTION_DEFAULT_CHARACTERS]
+        defaults_omitted |= len(item["default_answers"]) != len(defaults)
+    instruction = asyncio.Event()
+    runtime._instruction_waits[run_id] = instruction
+    child.question_update = {
+        "pendingQuestions": items,
+        "questionTrustLevel": trust_level,
+        **({"questionDefaultsOmitted": True} if defaults_omitted else {}),
+    }
+    runtime._continuation_wakeups.setdefault(parent_id, asyncio.Event()).set()
+    try:
+        await instruction.wait()
+    finally:
+        child.question_update = None
+        if runtime._instruction_waits.get(run_id) is instruction:
+            runtime._instruction_waits.pop(run_id)
+
+
+def _unreported_instruction(runtime: type[AgentRuntime], child: ChildTask) -> asyncio.Event | None:
+    instruction = runtime._instruction_waits.get(child.run_id)
+    return instruction if instruction is not child.reported_instruction_wait else None
+
+
 async def wait_for_children(
     runtime: type[AgentRuntime], run_id: UUID, children: list[ChildTask] | None = None,
 ) -> None:
-    if children is None:
-        children = list(_children.get(run_id, {}).values())
+    tracked = _children.get(run_id, {})
+    idle = children is None
+    joined = list(tracked.values()) if idle else children
     wakeup = runtime._continuation_wakeups.setdefault(run_id, asyncio.Event())
-    signal = asyncio.create_task(wakeup.wait())
-    try:
-        while pending := [child.task for child in children if not child.task.done()]:
-            if run_id in runtime._pending_continuations:
-                return
+    while True:
+        # Both producers record state before signaling. Recheck it without yielding
+        # after clearing, and never wait again on an already completed signal task.
+        wakeup.clear()
+        if run_id in runtime._pending_continuations or any(
+            _unreported_instruction(runtime, child) is not None for child in tracked.values()
+        ):
+            return
+        pending = [child.task for child in joined if not child.task.done()]
+        if not pending or (idle and len(pending) < len(joined)):
+            return
+        signal = asyncio.create_task(wakeup.wait())
+        try:
             await asyncio.wait([*pending, signal], return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        signal.cancel()
-        await asyncio.gather(signal, return_exceptions=True)
+        finally:
+            signal.cancel()
+            await asyncio.gather(signal, return_exceptions=True)
 
 
 def forget_children(run_id: UUID, children: list[ChildTask]) -> None:
@@ -90,6 +143,16 @@ async def cancel_children(runtime: type[AgentRuntime], run_id: UUID) -> None:
     if children:
         await asyncio.shield(asyncio.gather(*(child.task for child in children), return_exceptions=True))
         forget_children(run_id, children)
+
+
+async def stop_children_waiting_for_instruction(runtime: type[AgentRuntime], run_id: UUID) -> None:
+    # Keep finished records tracked so the parent still receives their results.
+    waiting = [child for child in _children.get(run_id, {}).values()
+               if child.run_id in runtime._instruction_waits and not child.task.done()]
+    for child in waiting:
+        runtime.cancel(child.run_id)
+    if waiting:
+        await asyncio.shield(asyncio.gather(*(child.task for child in waiting), return_exceptions=True))
 
 
 def permission_snapshot(
@@ -247,6 +310,57 @@ def provenance(session: ChatSession) -> dict[str, str]:
     )
 
 
+def input_file_binding(run: AgentRun, session: ChatSession) -> dict[str, str | None]:
+    return {
+        "agentId": str(run.execution_agent_id),
+        "profileId": str(run.agent_profile_id or session.agent_profile_id),
+        "trustLevel": run.trust_level,
+    }
+
+
+async def validate_input_files(
+    runtime: type[AgentRuntime], db: AsyncSession, parent: AgentRun, session: ChatSession,
+    paths: set[str], tool_names: set[str],
+) -> ToolResult | None:
+    from mato_loop_backend.permissions.policy import (
+        PermissionDecision,
+        execution_directory_permission,
+    )
+    from mato_loop_backend.providers.base import ToolCall
+
+    if not paths:
+        return None
+    agent_id = parent.execution_agent_id
+    if agent_id is None or "read" not in tool_names:
+        return ToolResult.error("tool.unavailable")
+    generation = execution_agent_connections.generation(agent_id)
+    info = execution_agent_connections.system_info(agent_id)
+    if info is None or info.temporary_directory is None:
+        return ToolResult.error("executionAgent.unavailable")
+    root = session_temporary_directory(info.temporary_directory, session.id)
+    roots = RootFileService(session.id, run_id=parent.id, project_id=session.project_id, user_id=session.user_id)
+    client = ExecutionClient(agent_id, frozenset(parent.execution_operations or []), expected_generation=generation)
+    for path in sorted(paths):
+        try:
+            if not within(absolute_path(path), root) or within(root, path):
+                return ToolResult.error("file.invalidPath")
+            request = execution_directory_permission(agent_id, path, capability="filesystem.read", action_kind="read")
+            decision = await runtime._authorize(
+                db, parent, session, ToolCall(id="task-input", name="read", arguments={"root": "workspace", "path": path}),
+                request, roots, check_only=True,
+            )
+            if decision != PermissionDecision.ALLOW:
+                return ToolResult.error("permission.denied")
+            stat = await client.request("filesystem.stat", {"path": path}, WorkspaceStatResult)
+        except ValueError:
+            return ToolResult.error("file.invalidPath")
+        except ExecutionClientError as exc:
+            return ToolResult.error(exc.code)
+        if stat.path != path or stat.kind != "file":
+            return ToolResult.error("file.notAFile")
+    return None
+
+
 async def run_tasks(
     runtime: type[AgentRuntime],
     db: AsyncSession,
@@ -265,6 +379,9 @@ async def run_tasks(
         or not tool_settings._agent_profile.delegation_enabled
     ):
         return ToolResult.error("tool.unavailable")
+    paths = {path for task in arguments.tasks for path in task.input_files}
+    if paths and (error := await validate_input_files(runtime, db, parent, session, paths, tool_names)) is not None:
+        return error
     offered_snapshot = permission_snapshot(tool_settings, tool_names, integration_settings)
     input_message = await db.get(Message, parent.input_message_id) if parent.input_message_id else None
     input_metadata = (input_message.provider_data or {}).get("_matoloop", {}) if input_message else {}
@@ -306,6 +423,8 @@ async def run_tasks(
             await child_db.execute(select(ChatSession.id).where(ChatSession.id == session.id).with_for_update())
             if await is_session_deleted(child_db, session):
                 return ToolResult.error("session.inTrash")
+            if paths and "read" not in snapshot["toolNames"]:
+                return ToolResult.error("tool.unavailable")
             targets = []
             for task in arguments.tasks:
                 child_session = previous = None
@@ -323,6 +442,16 @@ async def run_tasks(
                     if previous is None:
                         return ToolResult.error("session.runInactive")
                 active = previous is not None and previous.status in {"queued", "running", "waiting_approval", "waiting_input"}
+                if task.input_files and previous is not None:
+                    if active:
+                        return ToolResult.error(
+                            "tool.invalidArguments", field="input_files",
+                            params={"reason": "Pass input files when starting a child run."},
+                        )
+                    if input_file_binding(previous, child_session) != input_file_binding(parent, session):
+                        return ToolResult.error("permission.denied")
+                    if "read" not in (await delegation_snapshot(child_db, previous, child_session))["toolNames"]:
+                        return ToolResult.error("tool.unavailable")
                 if active and previous.id not in _children.get(parent.id, {}):
                     return ToolResult.error("session.runInactive")
                 if task.stop and not active:
@@ -367,6 +496,13 @@ async def run_tasks(
                         continue
                     child_run_id = uuid4()
                     child_snapshot = deepcopy(snapshot)
+                    input_files = sorted(set(task.input_files))
+                    if input_files:
+                        child_snapshot["delegatedInputFiles"] = {
+                            **input_file_binding(parent, session),
+                            "runId": str(child_run_id),
+                            "paths": input_files,
+                        }
                     if child_session is None:
                         child_session = ChatSession(
                             id=uuid4(), user_id=session.user_id,
@@ -396,12 +532,16 @@ async def run_tasks(
                             user_id=child_session.user_id,
                         )
                     else:
-                        old_ceiling = await delegation_snapshot(child_db, previous, child_session)
+                        old_ceiling = dict(await delegation_snapshot(child_db, previous, child_session))
+                        old_ceiling.pop("delegatedInputFiles", None)
                         child_snapshot["toolNames"] = sorted(set(child_snapshot["toolNames"]) & set(old_ceiling["toolNames"]))
                         child_snapshot = intersect_snapshots(child_snapshot, old_ceiling)
                         child_snapshot["integrationIds"] = integration_ceiling_ids(child_snapshot)
+                    prompt = task.prompt
+                    if input_files:
+                        prompt += "\n\nRead-only input files on the selected computer: " + json.dumps(input_files, ensure_ascii=False)
                     message = Message(
-                        id=uuid4(), session_id=child_session.id, role="user", content=task.prompt,
+                        id=uuid4(), session_id=child_session.id, role="user", content=prompt,
                         trust_level=previous.trust_level if previous else parent.trust_level, source_type="app",
                         provider_data={"_matoloop": {
                             "delegationCeiling": child_snapshot,
@@ -491,7 +631,7 @@ async def run_tasks(
         raise
 
 
-async def task_results(children: list[ChildTask]) -> ToolResult:
+async def task_results(children: list[ChildTask], *, parent_update: bool = False) -> ToolResult:
     from mato_loop_backend.agent.runtime import AgentRuntime
 
     results = []
@@ -533,6 +673,8 @@ async def task_results(children: list[ChildTask]) -> ToolResult:
                         "fileActions": tool_metadata.get("fileActions", [])[:6],
                         "errorCode": tool_metadata.get("errorCode"),
                     })
+            instruction = AgentRuntime._instruction_waits.get(run_id)
+            question_update = tracked.question_update if instruction is not None else None
             results.append({
                 "sessionId": str(session_id), "runId": str(run_id), "description": title,
                 "status": status,
@@ -540,24 +682,28 @@ async def task_results(children: list[ChildTask]) -> ToolResult:
                 "result": content[:MAX_RESULT_CHARACTERS],
                 "truncated": len(content) > MAX_RESULT_CHARACTERS,
                 "errorCode": cause,
-                **({"awaitingInstruction": True} if run_id in AgentRuntime._instruction_waits else {}),
+                **({"awaitingInstruction": True} if instruction is not None else {}),
+                **(question_update if parent_update and question_update is not None else {}),
                 **({"cause": error_payload(cause)["error"], "lastToolResults": evidence} if cause else {}),
             })
-            tracked.reported_instruction_wait = AgentRuntime._instruction_waits.get(run_id)
+            # Tool results are user-visible. Send actual questions only in the
+            # parent model's host update and acknowledge those after its commit.
+            if not parent_update and question_update is None:
+                tracked.reported_instruction_wait = instruction
     return ToolResult.json({"tasks": results}, metadata={"privateIntegrationData": private_data_used})
 
 
 async def deliver_updates(db: AsyncSession, parent: AgentRun, session: ChatSession) -> None:
     from mato_loop_backend.agent.runtime import AgentRuntime
 
-    children = [child for child in _children.get(parent.id, {}).values() if child.task.done() or (
-        (instruction := AgentRuntime._instruction_waits.get(child.run_id)) is not None
-        and instruction is not child.reported_instruction_wait
+    updates = [(child, instruction) for child in _children.get(parent.id, {}).values() if (
+        (instruction := _unreported_instruction(AgentRuntime, child)) is not None or child.task.done()
     )]
-    if not children:
+    if not updates:
         return
+    children = [child for child, _ in updates]
     completed = [child for child in children if child.task.done()]
-    result = await task_results(children)
+    result = await task_results(children, parent_update=True)
     if result.metadata["privateIntegrationData"]:
         session.private_integration_data_used = True
     message = Message(
@@ -572,6 +718,8 @@ async def deliver_updates(db: AsyncSession, parent: AgentRun, session: ChatSessi
     )
     db.add(message)
     await db.commit()
+    for child, instruction in updates:
+        child.reported_instruction_wait = instruction
     forget_children(parent.id, completed)
     from mato_loop_backend.sessions.serialization import message_payload
 

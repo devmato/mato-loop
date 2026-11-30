@@ -9,7 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.activity import run_activity_label
 from mato_loop_backend.agent.run_timing import run_timing_payload, transition_run_status
-from mato_loop_backend.agent.subagents import parent_run_for_child, permission_origin, provenance
+from mato_loop_backend.agent.subagents import (
+    parent_run_for_child,
+    permission_origin,
+    provenance,
+    wait_for_parent_instruction,
+)
 from mato_loop_backend.events import run_events
 from mato_loop_backend.messaging.questions import enqueue_question_prompt
 from mato_loop_backend.models import AgentRun, ChatSession, Message, QuestionRequest
@@ -38,6 +43,22 @@ async def request_question(
     | None
 ):
     origin = await permission_origin(db, chat_session)
+    run_id = run.id
+    parent_run_id = parent_run_for_child(run_id)
+    if isinstance(questions, QuestionArguments) and chat_session.parent_session_id is not None and parent_run_id is not None:
+        parent_task = cls._tasks.get(parent_run_id)
+        if parent_task is not None and not parent_task.done():
+            if run_id not in cls._pending_continuations:
+                transition_run_status(run, "waiting_input")
+                await db.commit()
+                await run_events.publish(run_id, {"type": "run.timing", "runId": str(run_id), **run_timing_payload(run)})
+                await agent_run_support._publish_run_phase(
+                    run_id, "waiting_input", activityLabel="Wartet auf Anweisung des Hauptagenten",
+                )
+                await wait_for_parent_instruction(cls, parent_run_id, run_id, questions, run.trust_level)
+            # The answer arrives as a normal task continuation, not a user resolution.
+            raise ToolCallSuperseded
+
     from mato_loop_backend.agent.session_execution import has_other_runs
 
     if chat_session.parent_session_id is None and has_other_runs(run.id, chat_session.id):
@@ -67,8 +88,9 @@ async def request_question(
             and input_message.source_endpoint_id is not None
         ):
             await enqueue_question_prompt(db, request)
-    question_id, run_id = request.id, run.id
+    question_id = request.id
     waiter = question_coordinator.register(question_id)
+    # Look up the current owner after the awaits in the user-facing path.
     parent_run_id = parent_run_for_child(run_id)
     cls._waiting_interactions[run_id] = (parent_run_id, waiter)
     if run_id in cls._pending_continuations:

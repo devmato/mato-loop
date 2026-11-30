@@ -2,6 +2,7 @@ import asyncio
 import json
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
@@ -18,6 +19,7 @@ from mato_loop_backend.agent.projection import (
     _model_provider_file_roots,
     _model_tool_calls,
     _projection_messages,
+    command_message_content,
 )
 from mato_loop_backend.agent.run_contracts import AgentRunError
 from mato_loop_backend.agent.run_support import (
@@ -33,6 +35,11 @@ from mato_loop_backend.agent.run_timing import run_timing_payload, transition_ru
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.agent.session_settings import RunSessionSettings
 from mato_loop_backend.events import RunEventBroker, run_events
+from mato_loop_backend.execution import (
+    ExecutionClient,
+    WorkspaceStatResult,
+    execution_agent_connections,
+)
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.media.attachments import AttachmentInput
@@ -41,11 +48,16 @@ from mato_loop_backend.models import (
     ApprovalRequest,
     AutomationRun,
     ChatSession,
+    ExecutionAgent,
     Message,
     QuestionRequest,
     TitleGenerationStatus,
 )
-from mato_loop_backend.permissions.policy import PermissionDecision, PermissionRequest
+from mato_loop_backend.permissions.policy import (
+    PermissionDecision,
+    PermissionRequest,
+    execution_directory_permission,
+)
 from mato_loop_backend.providers.base import (
     ProviderError,
     ProviderResult,
@@ -407,6 +419,89 @@ async def test_delegated_children_parallel_normal_lifecycle(monkeypatch, delegat
         assert child.id not in AgentRuntime._tasks
 
 
+async def test_parallel_children_use_exact_parent_temp_inputs_without_approval(monkeypatch, delegated_runtime):
+    session, parent, objects, databases, delegate = delegated_runtime
+    agent = ExecutionAgent(id=parent.execution_agent_id, user_id=session.user_id, home_directory="/work",
+                           external_filesystem_policy="ask")
+    base = "/tmp/mato-loop"
+    parent_root = f"{base}/{session.id}"
+    paths = [f"{parent_root}/{name}" for name in ("layout.json", "differences.json", "regions.txt")]
+    monkeypatch.setattr(execution_agent_connections, "system_info", lambda _: SimpleNamespace(temporary_directory=base))
+    stat = AsyncMock(side_effect=lambda _, args, __: WorkspaceStatResult(
+        path=args["path"], kind="file", size=1, modified_at=0.0,
+    ))
+    monkeypatch.setattr(ExecutionClient, "request", stat)
+    parent.execution_operations = ["filesystem.stat", "filesystem.read"]
+    settings = ToolSettings(public_permissions={"policies": {"filesystem.read": "ask", "filesystem.write": "ask"}})
+    settings = settings.select_trust(TrustLevel.PUBLIC)
+    profile = build_profile()
+    settings._agent_profile = profile
+    monkeypatch.setattr(mock_agent_runtime, "load_agent_profile_tools", AsyncMock(return_value=(settings, profile)))
+    monkeypatch.setattr(mock_agent_runtime, "load_effective_integrations", AsyncMock(return_value=IntegrationSettings()))
+    for db in databases:
+        db.scalar.side_effect = lambda _: agent
+    approval = AsyncMock(side_effect=AssertionError("Delegated input unexpectedly asked for approval"))
+    monkeypatch.setattr(AgentRuntime, "_request_approval", approval)
+
+    async def execute(db, run, _visible):
+        child = objects[ChatSession, run.session_id]
+        db.scalar.side_effect = lambda _: agent
+        db.scalars.side_effect = lambda _: Mock(all=lambda: [])
+        roots = RootFileService(child.id)
+
+        async def authorize(path, capability="filesystem.read", resolution=None):
+            name = "read" if capability == "filesystem.read" else "write_file"
+            request = execution_directory_permission(agent.id, path, capability=capability, action_kind=name)
+            return await AgentRuntime._authorize(
+                db, run, child, ToolCall(name, name, {}), request, roots,
+                check_only=resolution is None, approval_resolution=resolution,
+            )
+
+        for path in paths:
+            resolution = {}
+            assert await authorize(path, resolution=resolution) == PermissionDecision.ALLOW
+            assert "delegated_input_file" in resolution
+        assert await authorize(f"{parent_root}/other.json") == PermissionDecision.ASK
+        assert await authorize(paths[0], "filesystem.write") == PermissionDecision.ASK
+        child.preferred_execution_agent_id = uuid4()
+        assert await authorize(paths[0]) == PermissionDecision.ASK
+
+    session.preferred_execution_agent_id = agent.id
+    monkeypatch.setattr(AgentRuntime, "_execute_loop", execute)
+    result = await delegate(tool_names={"task", "read", "write_file"}, tool_settings=settings,
+                            tasks=[{"description": f"OCR {i}", "prompt": "Check OCR", "input_files": paths} for i in range(3)])
+    assert not result.metadata.get("errorCode"), result.content
+    assert [item["status"] for item in json.loads(result.content)["tasks"]] == ["completed"] * 3
+    assert stat.await_count == 3
+    approval.assert_not_awaited()
+
+
+async def test_reused_child_rejects_input_files_if_its_ceiling_excludes_read(monkeypatch, delegated_runtime):
+    _session, _parent, _objects, _databases, delegate = delegated_runtime
+    execute = AsyncMock()
+    monkeypatch.setattr(AgentRuntime, "_execute_loop", execute)
+    monkeypatch.setattr(subagents, "validate_input_files", AsyncMock(return_value=None))
+    initial = await delegate(tasks=[{"description": "Child", "prompt": "Complete the initial task."}])
+    [child] = json.loads(initial.content)["tasks"]
+    result = await delegate(tool_names={"task", "read"}, tasks=[{
+        "description": "Child", "prompt": "Read the input.", "session_id": child["sessionId"],
+        "input_files": ["/tmp/input.json"],
+    }])
+    assert result.metadata.get("errorCode") == "tool.unavailable"
+
+
+def test_private_child_question_is_withheld_from_public_parent():
+    from mato_loop_backend.tools.sessions import _message_item
+
+    update = Message(role="assistant", content="Update", provider_data={"_matoloop": {"subagentResults": {"tasks": [{
+        "pendingQuestions": [{"question": "Private child question"}], "questionTrustLevel": "private",
+    }]}}})
+    assert "Private child question" in command_message_content(update, target_trust_level=TrustLevel.PRIVATE)
+    assert "Private child question" not in command_message_content(update)
+    item, _ = _message_item(update, 1000, {}, TrustLevel.PRIVATE, reference_tool_results=False)
+    assert "Private child question" in item["content"]
+
+
 def test_repeated_permission_ceilings_stay_bounded_and_are_evaluated_once(monkeypatch):
     settings = ToolSettings().select_trust(TrustLevel.PUBLIC)
     offered = subagents.permission_snapshot(settings, {"webfetch"})
@@ -691,6 +786,74 @@ async def test_later_child_pause_is_delivered_once_without_detaching_the_child(m
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_active_parent_receives_child_questions_and_resumes_same_run(monkeypatch, delegated_runtime):
+    from mato_loop_backend.tools.contracts import ToolCallSuperseded
+
+    session, parent, objects, databases, delegate = delegated_runtime
+    release_sibling = asyncio.Event()
+    notify = AsyncMock(return_value=None)
+    monkeypatch.setattr("mato_loop_backend.notifications.NotificationService.create_for_question", notify)
+
+    async def execute(db, run, _visible):
+        child = objects[ChatSession, run.session_id]
+        if child.spawn_index == 1:
+            await release_sibling.wait()
+        with pytest.raises(ToolCallSuperseded):
+            await AgentRuntime._request_question(db, run, child, ToolCall("ask", "question", {}), QuestionArguments(
+                questions=[{"id": "detail", "type": "single_choice", "header": "Detail", "question": "Which detail?",
+                            "options": [{"label": "A"}, {"label": "B"}], "allow_custom": False}],
+            ))
+        assert await AgentRuntime._await_continuations(run.id)
+
+    monkeypatch.setattr(AgentRuntime, "_execute_loop", execute)
+    joined = asyncio.create_task(delegate())
+    # The fixture delegates directly instead of scheduling the main run.
+    monkeypatch.setitem(AgentRuntime._tasks, parent.id, asyncio.current_task())
+    try:
+        first, sibling = json.loads((await asyncio.wait_for(joined, timeout=1)).content)["tasks"]
+        assert (first["status"], first["awaitingInstruction"], "pendingQuestions" in first) == (
+            "waiting_input", True, False,
+        )
+        db = databases[0]
+        await subagents.deliver_updates(db, parent, session)
+
+        idle = asyncio.create_task(subagents.wait_for_children(AgentRuntime, parent.id))
+        await asyncio.sleep(0)
+        AgentRuntime.finish_continuation(parent.id, asyncio.Event(), accepted=True)
+        await asyncio.wait_for(idle, timeout=1)
+        assert await AgentRuntime._await_continuations(parent.id)
+
+        idle = asyncio.create_task(subagents.wait_for_children(AgentRuntime, parent.id))
+        release_sibling.set()
+        await asyncio.wait_for(idle, timeout=1)
+        await subagents.deliver_updates(db, parent, session)
+        await subagents.deliver_updates(db, parent, session)
+        updates = [item for (model, _), obj in objects.items() if model is Message and obj.session_id == session.id
+                   for item in (obj.provider_data or {}).get("_matoloop", {}).get("subagentResults", {}).get("tasks", [])]
+        assert [(item["runId"], item["pendingQuestions"][0]["id"], item["pendingQuestions"][0]["type"])
+                for item in updates] == [(item["runId"], "detail", "single_choice") for item in (first, sibling)]
+
+        answered_run_id = UUID(first["runId"])
+        answered_task = subagents._children[parent.id][answered_run_id].task
+        followup = await asyncio.wait_for(delegate(tasks=[{
+            "session_id": first["sessionId"], "description": "Answer", "prompt": "Use A.",
+        }]), timeout=1)
+        [answer] = json.loads(followup.content)["tasks"]
+        assert (answer["runId"], answer["messageDelivered"]) == (first["runId"], True)
+        await asyncio.wait_for(answered_task, timeout=1)
+        assert objects[AgentRun, answered_run_id].status == "completed"
+        assert UUID(sibling["runId"]) in AgentRuntime._instruction_waits
+        notify.assert_not_awaited()
+        assert all(model is not QuestionRequest for model, _ in objects)
+        assert all(not call.args[1]["type"].startswith("question.") for call in run_events.publish.await_args_list)
+        # A parent with no calls left must close the remaining instruction wait.
+        await asyncio.wait_for(subagents.stop_children_waiting_for_instruction(AgentRuntime, parent.id), timeout=1)
+        assert objects[AgentRun, UUID(sibling["runId"])].status == "cancelled"
+    finally:
+        await asyncio.wait_for(subagents.cancel_children(AgentRuntime, parent.id), timeout=1)
+        AgentRuntime._continuation_wakeups.pop(parent.id, None)
 
 
 @pytest.mark.parametrize("kind", ["approval", "question"])

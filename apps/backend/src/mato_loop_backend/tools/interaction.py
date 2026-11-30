@@ -342,7 +342,9 @@ TASK = ToolDefinition(
             "Max 4 active children; no recursion. "
             "Omit session_id to start; set it to resume or correct. "
             "Stop: session_id, stop=true, no prompt. "
-            "User messages expire child input requests. Resume or stop awaitingInstruction children; others continue. "
+            "When starting a child run, pass individual parent temp files as input_files for read-only access. "
+            "Answer pendingQuestions in a follow-up to the child, or ask the user then relay the answer. "
+            "Resume or stop awaitingInstruction children; others continue. "
             "Normally wait. Delivery is not completion. Avoid write conflicts.",
             TaskArguments,
             _task,

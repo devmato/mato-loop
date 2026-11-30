@@ -52,6 +52,10 @@ class DelegatedTask(ToolArguments):
     prompt: str = Field(default="", max_length=8_000)
     session_id: UUID | None = None
     stop: bool = False
+    input_files: list[Annotated[str, Field(min_length=1, max_length=1_000)]] = Field(
+        default_factory=list, max_length=16,
+        description="When starting a child run: absolute paths to individual files in the parent computer temp directory. Read-only for this run.",
+    )
 
     @field_validator("description", "prompt")
     @classmethod
@@ -64,6 +68,8 @@ class DelegatedTask(ToolArguments):
             raise invalid_argument("Use non-blank text.", field="description")
         if self.stop and self.session_id is None:
             raise invalid_argument("Stopping requires a subagent session_id.", field="session_id")
+        if self.stop and self.input_files:
+            raise invalid_argument("Do not supply input files when stopping a subagent.", field="input_files")
         if not self.stop and not self.prompt:
             raise invalid_argument("Provide an instruction or stop the subagent.", field="prompt")
         return self
