@@ -229,6 +229,10 @@ the frozen `baseCommit` to the agent through the existing command context. The a
 not another host merge engine, performs permitted fetching, integration, conflict
 resolution and verification. A failed/denied fetch or divergent remote target keeps
 the existing local workflow with a reported fallback, never bypassing permissions.
+Before an enabled fetch or a `/git-publish` push, the agent compares all effective
+fetch and push URLs against the saved fingerprint using the existing shell tool.
+A missing, changed, or unverified remote skips the optional fetch and blocks a push;
+the check does not test connectivity or expose remote URLs.
 The frozen base separates task commits from upstream commits. Only own unpublished
 commits may be rebased; original checkouts are updated only by fast-forward from
 their own directory. Finish and Merge never push. These prompt/context additions

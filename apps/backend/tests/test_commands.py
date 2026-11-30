@@ -323,6 +323,7 @@ async def test_workflow_push_validates_local_completion_before_publishing_the_ta
     assert prompt.index("Use the agreed plan") < prompt.index(REVIEW_INSTRUCTIONS) < prompt.index("Only after successful local completion")
     assert "not the task branch" in prompt
     assert "Resolve clear conflicts in the task worktree without asking" in command["instructions"]
+    assert 'hashlib.sha256(fetch + b"\\0" + push).hexdigest()' in command["instructions"]
     assert command["context"]["fetchBeforeActions"] is True
 
 

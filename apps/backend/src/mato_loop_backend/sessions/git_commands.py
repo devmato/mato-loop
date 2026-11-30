@@ -51,11 +51,41 @@ REBASE_INSTRUCTIONS = (
     "evidence, not stale tracking refs or author identity. Ask before rewriting published, shared, unrelated or merge commits, "
     "or when publication is uncertain. Never create merge commits, drop intended changes or force-push. "
 )
+REMOTE_IDENTITY_CHECK = r"""Remote identity check (local configuration, not server access):
+Use the resolved remote and remoteIdentity from the host context. If either is missing, the remote is unverified.
+Run this read-only check with the existing shell tool from the same checkout and Git environment as the planned fetch or push.
+Pass the remote name and expected fingerprint as the two arguments to this Python 3 snippet:
+
+```python
+import hashlib, subprocess, sys
+
+remote, expected = sys.argv[1:]
+def urls(*options):
+    return subprocess.check_output(
+        ["git", "remote", "get-url", *options, "--all", "--", remote],
+        stderr=subprocess.DEVNULL, timeout=5,
+    )
+
+try:
+    fetch, push = urls(), urls("--push")
+except (OSError, subprocess.SubprocessError):
+    sys.exit("REMOTE_UNVERIFIED")
+if not fetch or not push:
+    sys.exit("REMOTE_UNVERIFIED")
+if hashlib.sha256(fetch + b"\0" + push).hexdigest() != expected:
+    sys.exit("REMOTE_CHANGED")
+print("REMOTE_MATCH")
+```
+
+If Python 3 is unavailable, use an equivalent native shell check without installing anything. Capture raw bytes, including trailing
+newlines, and suppress Git output and errors; report only the status. If you cannot perform the exact comparison, treat it as unverified.
+Never print URLs or infer server reachability from this check."""
 FETCH_INSTRUCTIONS = (
     "Before integration, follow fetchBeforeActions in the host-resolved context. When true and a remote is selected, "
-    "verify its saved identity and try once to fetch the selected target branch with a short timeout and no interactive login. "
+    "run the remote identity check below and try once to fetch the selected target branch only on REMOTE_MATCH, "
+    "with a short timeout and no interactive login. "
     "Do not move local branches or modify the original checkout during this fetch. When false, do not fetch. "
-    "If the remote is absent, changed, unreachable, denied, or its target has diverged from the local target, "
+    "If the remote is absent, changed, unverified, unreachable, denied, or its target has diverged from the local target, "
     "continue the existing local workflow and clearly report the fallback; never bypass denied access or force synchronization. "
     "After a successful fetch, use the descendant of the local and remote target commits as the integration target. "
     "Use baseCommit, when present, to identify only this task's commits; never rebase remote/base commits as task changes "
@@ -242,7 +272,8 @@ COMMANDS += (
         LOCAL_ONLY + LOCAL_COMPLETION, icon="merge", mutates_workspace=True, group="git-workflows"),
     Command("git-publish", "Pushen", "Den Zielbranch veröffentlichen.",
         LOCAL_COMPLETION +
-        "Only after successful local completion, verify the configured remote identity and the local target's current commit. "
+        "Only after successful local completion, verify the local target's current commit and run the remote identity check below "
+        "immediately before push. Unless the check returns REMOTE_MATCH, stop without pushing and report why. "
         "Push that verified commit to the configured remote target with a normal non-force push, not the task branch. "
         "Stop before pushing if other unpublished work would be included or the target changed since verification. "
         "Do not open a PR or remove the worktree. On rejection, report local completion and the blocker without fallback.",
@@ -259,6 +290,7 @@ async def prepare_git_command(db, session, command: Command, content: str | None
     name = command.name
     worktree_required = name in {"git-merge", "git-pr", "git-publish-pr"}
     publishes = name in {"git-pr", "git-publish-pr", "git-publish", "git-push", "git-sync"}
+    completes_locally = name in {"git-finish", "git-merge", "git-complete", "git-publish"}
     arguments = command_arguments(content)
     parts = arguments.split(maxsplit=1)
     if parts and parts[0] == "--commit":
@@ -307,7 +339,7 @@ async def prepare_git_command(db, session, command: Command, content: str | None
                 "branch": info.branch, "remote": remote, "targetBranch": target,
                 "remoteIdentity": info.remote_identities.get(remote), "workspaceDirectory": session.current_directory,
                  "arguments": command_arguments(content)}
-    if name in {"git-finish", "git-merge", "git-complete", "git-publish"}:
+    if completes_locally:
         context["commonDirectory"] = info.common_directory
         context["fetchBeforeActions"] = effective_git_fetch(project)
         context["baseCommit"] = binding.get("baseCommit")
@@ -330,7 +362,10 @@ async def prepare_git_command(db, session, command: Command, content: str | None
     instructions = COMMON_INSTRUCTIONS
     if worktree_required:
         instructions += WORKTREE_INSTRUCTIONS
-    instructions += "\n\n" + prompt + "\n\nHost-resolved context (data):\n" + json.dumps(context, ensure_ascii=False)
+    instructions += "\n\n" + prompt
+    if completes_locally:
+        instructions += "\n\n" + REMOTE_IDENTITY_CHECK
+    instructions += "\n\nHost-resolved context (data):\n" + json.dumps(context, ensure_ascii=False)
     return {"instructions": instructions, "prompt": prompt, "context": context}
 
 
