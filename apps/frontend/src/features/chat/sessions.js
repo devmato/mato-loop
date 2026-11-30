@@ -723,11 +723,11 @@ export const sessionsActions = {
         throw error
       }
     },
-    async fetchOlderMessages(id, cursor, pageSize, signal) {
+    async fetchMessagePage(id, cursor, pageSize, signal, newer = false) {
       const version = this.sessionLoadVersion
       try {
         const { data } = await api.get(`/sessions/${id}/messages`, {
-          params: { cursor, pageSize }, ...(signal ? { signal } : {}), suppressErrorToast: true
+          params: { cursor, pageSize, ...(newer ? { newer: true } : {}) }, ...(signal ? { signal } : {}), suppressErrorToast: true
         })
         return data
       } catch (error) {
@@ -736,6 +736,21 @@ export const sessionsActions = {
         }
         throw error
       }
+    },
+    joinHistoryWindow(window) {
+      const session = this.current
+      const oldest = session.messages?.find(message => message.role !== 'tool')
+      // Only join at a verified overlap or when the forward cursor reaches the end.
+      if (window.newerCursor && !window.items.some(message => message.id === oldest?.id)) return false
+      const first = window.items.find(message => message.role !== 'tool')
+      session.messages = mergeMessages(window.items, session.messages)
+      session.contextSummaries = mergeMessages(window.contextSummaries, session.contextSummaries)
+      if (first && (!oldest || compareMessages(first, oldest) < 0 || first.id === oldest.id && !window.nextCursor)) {
+        session.nextMessageCursor = window.nextCursor || null
+      }
+      if (!this.loading && !this.sessionRefreshPromise && !session.activeRun && !this.running
+        && session.messages.length + session.contextSummaries.length <= SESSION_CACHE_LIMIT) this.cacheSessionWindow(session)
+      return true
     },
     async loadOlderMessages(id = this.current?.id, pageSize = SESSION_PAGE_SIZE) {
       if (this.loading) return []
@@ -746,7 +761,7 @@ export const sessionsActions = {
       this.olderMessagesLoading = true
       this.olderMessagesLoadFailed = false
       const request = (async () => {
-        const data = await this.fetchOlderMessages(id, cursor, pageSize)
+        const data = await this.fetchMessagePage(id, cursor, pageSize)
         if (this.olderMessagesPromise !== request || this.current?.id !== id || this.current.nextMessageCursor !== cursor) return []
         const existingIds = new Set((this.current.messages || []).map((message) => message.id))
         const added = (data.items || []).filter((message) => !existingIds.has(message.id))

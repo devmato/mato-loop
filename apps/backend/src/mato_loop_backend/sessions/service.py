@@ -634,8 +634,9 @@ async def session_message_page(
     page_size: int,
     cursor: UUID | None,
     history_preview: bool = False,
+    newer: bool = False,
 ) -> tuple[list[Message], list[ContextSummary], str | None]:
-    upper_bound: tuple[datetime, UUID] | None = None
+    cursor_order: tuple[datetime, UUID] | None = None
     if cursor is not None:
         cursor_row = (
             await db.execute(
@@ -648,23 +649,23 @@ async def session_message_page(
         ).one_or_none()
         if cursor_row is None:
             raise SessionServiceError(400, "validation.invalid", field="cursor")
-        upper_bound = (cursor_row.created_at, cursor_row.id)
+        cursor_order = (cursor_row.created_at, cursor_row.id)
 
     # Keep each tool-call carrier with its results, including on cursor pages.
     anchors_statement = _message_window_anchors(session_id)
-    preview = history_preview and upper_bound is None
+    preview = history_preview and cursor_order is None and not newer
     if preview:
         # The UI folds consecutive assistants together. A preceding user (or
         # standalone automation reply) starts a new section and gives it a stable key.
         anchors_statement = anchors_statement.add_columns(_message_section_start().label("section_start"))
-    elif upper_bound is not None:
-        anchors_statement = anchors_statement.where(
-            tuple_(Message.created_at, Message.id) < upper_bound
-        )
+    elif cursor_order is not None:
+        order = tuple_(Message.created_at, Message.id)
+        anchors_statement = anchors_statement.where(order > cursor_order if newer else order < cursor_order)
+    sort_order = (Message.created_at, Message.id) if newer else (Message.created_at.desc(), Message.id.desc())
     carrier_limit = _HISTORY_PREVIEW_CARRIERS if preview else page_size
     anchors = (
         await db.execute(
-            anchors_statement.order_by(Message.created_at.desc(), Message.id.desc()).limit(
+            anchors_statement.order_by(*sort_order).limit(
                 carrier_limit + 1
             )
         )
@@ -692,17 +693,24 @@ async def session_message_page(
         # Legacy tool-only histories have no carrier to render safely.
         return [], [], None
 
-    lower_bound = (page_anchors[-1].created_at, page_anchors[-1].id)
+    last = page_anchors[-1]
+    more = len(anchors) > count
+    oldest = page_anchors[0] if newer else last
+    lower_bound = (oldest.created_at, oldest.id)
+    if newer:
+        upper_bound = (anchors[count].created_at, anchors[count].id) if more else None
+    else:
+        upper_bound = cursor_order
     messages, context_summaries = await _load_message_window(
         db, session_id, [anchor.id for anchor in page_anchors], lower_bound, upper_bound,
     )
-    next_cursor = str(lower_bound[1]) if len(anchors) > len(page_anchors) else None
+    next_cursor = str(last.id) if more else None
     return messages, context_summaries, next_cursor
 
 
 async def session_message_window(
     db: AsyncSession, session_id: UUID, message_id: UUID,
-) -> tuple[list[Message], list[ContextSummary], str | None, bool] | None:
+) -> tuple[list[Message], list[ContextSummary], str | None, str | None] | None:
     """Load the section containing message_id without hydrating newer history.
 
     A window whose complete section exceeds the budget falls back to paging.
@@ -743,7 +751,11 @@ async def session_message_window(
     messages, summaries = await _load_message_window(
         db, session_id, [row.id for row in selected], lower_bound, upper_bound,
     )
-    return messages, summaries, str(lower_bound[1]) if start + 1 < len(older) else None, upper_bound is not None
+    return (
+        messages, summaries,
+        str(lower_bound[1]) if start + 1 < len(older) else None,
+        str((newer[end - 1] if end else older[0]).id) if upper_bound is not None else None,
+    )
 
 
 async def _load_message_window(

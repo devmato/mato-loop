@@ -838,15 +838,19 @@ async def get_session_messages(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
     cursor: Annotated[UUID | None, Query()] = None,
+    newer: Annotated[bool, Query()] = False,
 ) -> dict[str, Any]:
     if await _owned_session(db, session_id, user.id) is None:
         raise ApiError(404, "session.notFound")
+    if newer and cursor is None:
+        raise ApiError(400, "validation.invalid", field="cursor")
     try:
         messages, context_summaries, next_cursor = await session_service.session_message_page(
             db,
             session_id,
             page_size=page_size,
             cursor=cursor,
+            newer=newer,
         )
     except session_service.SessionServiceError as exc:
         _raise_api_error(exc)
@@ -883,7 +887,7 @@ async def get_session_message_window(
         _raise_api_error(exc)
     if window is None:
         return {"requiresPaging": True}
-    messages, summaries, next_cursor, has_newer = window
+    messages, summaries, next_cursor, newer_cursor = window
     attributions = await session_service.message_attributions(db, messages)
     return {
         "items": [
@@ -895,7 +899,8 @@ async def get_session_message_window(
         ],
         "contextSummaries": [context_summary_payload(summary) for summary in summaries],
         "nextCursor": next_cursor,
-        "hasNewer": has_newer,
+        "hasNewer": newer_cursor is not None,
+        "newerCursor": newer_cursor,
     }
 
 

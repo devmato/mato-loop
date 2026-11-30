@@ -446,18 +446,41 @@ describe('voice attachment composer', () => {
     }
   })
 
-  it('opens the requested cold section without traversing intervening pages', async () => {
+  it('opens a cold section directly and scrolls forward one page at a time into the live tail', async () => {
     const id = '550e8400-e29b-41d4-a716-446655440003'
+    const makeMessage = (id, minute) => ({ id, role: 'user', content: id, createdAt: `2026-01-01T00:0${minute}:00Z` })
+    const target = document.createElement('div')
+    Object.defineProperties(target, {
+      clientHeight: { value: 400 }, scrollHeight: { value: 400 }, scrollTop: { get: () => 0, set: () => {} }
+    })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    mocks.scrollTarget = target
+    let releasePage
+    const firstPage = new Promise(resolve => { releasePage = resolve })
+    const requests = () => mocks.api.get.mock.calls.filter(([url]) => url.startsWith('/sessions/session-1/messages'))
     await router.push(`/?session=session-1&message=${id}`)
-    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
-      ? { id: 'session-1', messages: [{ id: 'latest', role: 'user' }], nextMessageCursor: 'latest' }
-      : url.endsWith('/window') ? { items: [{ id, role: 'user' }], nextCursor: id, hasNewer: true } : { items: [] } }))
+    mocks.api.get.mockImplementation(async (url, config) => ({
+      data: url === '/sessions/session-1' ? { id: 'session-1', messages: [makeMessage('latest', 3)], nextMessageCursor: 'latest' }
+        : url.endsWith('/window') ? { items: [makeMessage(id, 1)], newerCursor: id }
+          : config?.params.newer ? config.params.cursor === id ? await firstPage
+            : { items: [makeMessage('latest', 3)], nextCursor: 'latest' } : { items: [] }
+    }))
     showPage.value = true
     await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) .chat-message--search-target')?.dataset.messageId).toBe(id))
-    expect(mocks.api.get.mock.calls.map(([url]) => url).filter(url => url.startsWith('/sessions/session-1/messages')))
-      .toEqual([`/sessions/session-1/messages/${id}/window`])
-    await click('Zu den neuesten Nachrichten')
-    await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) [data-message-id="latest"]')).not.toBeNull())
+    expect(requests().map(([url]) => url)).toEqual([`/sessions/session-1/messages/${id}/window`])
+    const down = () => target.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }))
+    down()
+    down()
+    expect(requests().slice(1).map(([, config]) => config.params)).toEqual([{ cursor: id, pageSize: 8, newer: true }])
+    releasePage({ items: [makeMessage('middle', 2)], nextCursor: 'middle' })
+    await vi.waitFor(() => expect(root.querySelector('[data-message-id="middle"]')).not.toBeNull())
+    expect(root.querySelector('[data-message-id="latest"]')).toBeNull()
+    down()
+    await vi.waitFor(() => expect([...root.querySelectorAll('.chat-transcript:not(.invisible) [data-message-id]')]
+      .map(element => element.dataset.messageId)).toEqual([id, 'middle', 'latest']))
+    expect(requests().slice(1).map(([, config]) => config.params.cursor)).toEqual([id, 'middle'])
+    down()
+    await vi.waitFor(() => expect(chat.liveTranscriptSessionId).toBe('session-1'))
   })
 
   it.each(['limit', 'server error'])('keeps verified history when the reopen bridge stops at the %s', async (reason) => {
@@ -572,7 +595,7 @@ describe('voice attachment composer', () => {
     let releaseSession
     mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
       ? await new Promise(resolve => { releaseSession = resolve })
-      : url.endsWith('/window') ? { items: [saved], hasNewer: true } : { items: [], nextCursor: newest.id } }))
+      : url.endsWith('/window') ? { items: [saved], newerCursor: saved.id } : { items: [], nextCursor: newest.id } }))
     try {
       showPage.value = true
       await vi.waitFor(() => expect(target.scrollTop).toBe(50))
@@ -704,6 +727,18 @@ describe('voice attachment composer', () => {
     try {
       await vi.waitFor(() => expect(document.activeElement).toBe(root.querySelector('[data-message-id="final"].chat-message--search-target')))
     } finally { focusSpy.mockRestore() }
+  })
+
+  it('highlights the reply from the linked section after joining it to newer turns', async () => {
+    const id = '550e8400-e29b-41d4-a716-446655440005'
+    const message = (id, role, second) => ({ id, role, content: id, createdAt: `2026-01-01T00:00:0${second}Z` })
+    const section = [message('user', 'user', 1), { ...message(id, 'assistant', 2), continuationSegment: true }, message('reply', 'assistant', 3)]
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
+      ? { id: 'session-1', messages: [...section, message('later-user', 'user', 4), message('latest', 'assistant', 5)], nextMessageCursor: 'user' }
+      : url.endsWith('/window') ? { items: section, newerCursor: 'reply' } : { items: [] } }))
+    await router.push(`/?session=session-1&message=${id}`)
+    showPage.value = true
+    await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) .chat-message--search-target')?.dataset.messageId).toBe('reply'))
   })
 
   it('shows the saved command prompt instead of its invocation in the user message', async () => {

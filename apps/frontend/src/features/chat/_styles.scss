@@ -338,38 +338,6 @@
   border-top-right-radius: 0;
 }
 
-.chat-scroll-to-bottom {
-  position: absolute;
-  z-index: 3;
-  top: 16px;
-  left: 50%;
-  transform: translate(-50%, -50%);
-}
-
-.chat-scroll-to-bottom__button {
-  width: 40px;
-  height: 40px;
-  border: 1px solid var(--app-surface-border);
-  background: color-mix(in srgb, var(--app-surface) 92%, transparent);
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
-  color: var(--app-text);
-  backdrop-filter: blur(10px);
-}
-
-.chat-scroll-to-bottom__button:hover {
-  background: color-mix(in srgb, var(--app-surface) 82%, var(--app-hover));
-}
-
-.chat-scroll-jump-enter-active,
-.chat-scroll-jump-leave-active {
-  transition: opacity 140ms ease;
-}
-
-.chat-scroll-jump-enter-from,
-.chat-scroll-jump-leave-to {
-  opacity: 0;
-}
-
 .chat-composer {
   --composer-control-size: 28px;
   --composer-action-font-size: 10px;

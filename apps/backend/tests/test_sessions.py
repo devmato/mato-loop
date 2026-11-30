@@ -1569,15 +1569,18 @@ async def test_session_payload_marks_latest_restart_error_retryable(input_outsid
     )
 
 
-@pytest.mark.parametrize(("page_size", "older_bytes", "continuation", "scripted"), [
-    (1, 2_000, False, False), (2, 192_000, False, False), (1, 2_000, True, False),
-    (1, 2_000, False, True),
+@pytest.mark.parametrize(("page_size", "neighbor_bytes", "continuation", "scripted", "newer"), [
+    (1, 2_000, False, False, False), (2, 192_000, False, False, False), (1, 2_000, True, False, False),
+    (1, 2_000, False, True, False), (2, 192_000, True, False, True),
 ])
-async def test_session_message_page_keeps_non_tool_anchor_with_results_and_cursor(page_size, older_bytes, continuation, scripted) -> None:
+async def test_session_message_page_keeps_non_tool_anchor_with_results_and_cursor(
+    page_size, neighbor_bytes, continuation, scripted, newer,
+) -> None:
     session_id = uuid4()
     created_at = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
-    newest = Message(
-        id=uuid4(), session_id=session_id, role="user", content="Neu", created_at=created_at - timedelta(seconds=1)
+    neighbor = Message(
+        id=uuid4(), session_id=session_id, role="user", content="Neighbor",
+        created_at=created_at + timedelta(seconds=3 if newer else -1),
     )
     assistant = Message(
         id=uuid4(), session_id=session_id, role="assistant", content="Antwort", created_at=created_at
@@ -1592,12 +1595,12 @@ async def test_session_message_page_keeps_non_tool_anchor_with_results_and_curso
             "step-1": {"id": "step-1", "name": "read", "arguments": {}, "scriptParent": "call-1"},
         }}}
         tool_result.tool_call_id = "step-1"
-    for message in (newest, assistant, tool_result):
+    for message in (neighbor, assistant, tool_result):
         message.attachments = []
     anchors = MagicMock()
     anchors.all.return_value = [
         SimpleNamespace(created_at=created_at, id=assistant.id, payload_bytes=2_000),
-        SimpleNamespace(created_at=newest.created_at, id=newest.id, payload_bytes=older_bytes),
+        SimpleNamespace(created_at=neighbor.created_at, id=neighbor.id, payload_bytes=neighbor_bytes),
     ]
     messages = MagicMock()
     messages.all.return_value = [assistant]
@@ -1618,7 +1621,7 @@ async def test_session_message_page_keeps_non_tool_anchor_with_results_and_curso
     continuation_id = uuid4()
     cursor_result = MagicMock()
     cursor_result.one_or_none.return_value = SimpleNamespace(
-        created_at=created_at + timedelta(seconds=1), id=continuation_id,
+        created_at=created_at + timedelta(seconds=-1 if newer else 1), id=continuation_id,
     )
     db.execute.side_effect = ([cursor_result] if continuation else []) + [anchors]
     db.scalars.side_effect = [messages, results, summaries]
@@ -1628,6 +1631,7 @@ async def test_session_message_page_keeps_non_tool_anchor_with_results_and_curso
         session_id,
         page_size=page_size,
         cursor=continuation_id if continuation else None,
+        newer=newer,
     )
 
     assert [message.id for message in items] == [assistant.id, tool_result.id]
@@ -1650,6 +1654,11 @@ async def test_session_message_page_keeps_non_tool_anchor_with_results_and_curso
         {"call-1", "step-1"} if scripted else {"call-1"}
     )
     assert continuation_id not in result_query.compile().params.values()
+    if newer:
+        assert "(messages.created_at, messages.id) >" in str(anchor_query)
+        assert "ORDER BY messages.created_at, messages.id" in str(anchor_query)
+        summary_query = db.scalars.await_args_list[-1].args[0]
+        assert neighbor.id in summary_query.compile().params.values()
 
 
 @pytest.mark.parametrize(("preview", "carrier_bytes", "boundaries", "row_count", "expected_count"), [
@@ -1709,7 +1718,9 @@ async def test_message_window_loads_only_the_requested_tool_carrier_section() ->
                               MagicMock(all=MagicMock(return_value=[tool_result])),
                               MagicMock(all=MagicMock(return_value=[]))]
 
-    assert await session_message_window(db, session_id, tool_id) == ([tool_carrier, tool_result], [], str(user.id), True)
+    assert await session_message_window(db, session_id, tool_id) == (
+        [tool_carrier, tool_result], [], str(user.id), str(answer.id),
+    )
     assert "messages_1.tool_calls @>" in str(db.execute.await_args_list[0].args[0])
     assert [carrier.id, user.id, answer.id] in db.scalars.await_args_list[0].args[0].compile().params.values()
     assert (next_turn.created_at, next_turn.id) not in db.scalars.await_args_list[1].args[0].compile().params.values()

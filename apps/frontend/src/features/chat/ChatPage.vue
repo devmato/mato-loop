@@ -116,21 +116,6 @@
       v-show="!composerReadOnly"
       class="chat-composer-region"
     >
-      <transition name="chat-scroll-jump">
-        <div v-if="chat.current && !followingBottom" class="chat-scroll-to-bottom">
-          <q-btn
-            round
-            unelevated
-            icon="keyboard_arrow_down"
-            class="chat-scroll-to-bottom__button"
-            aria-label="Automatisches Mitscrollen aktivieren"
-            @click="enableFollowMode"
-          >
-            <q-tooltip>Automatisches Mitscrollen aktivieren</q-tooltip>
-          </q-btn>
-        </div>
-      </transition>
-
       <q-banner
         v-if="chat.outboxLoadFailed"
         dense

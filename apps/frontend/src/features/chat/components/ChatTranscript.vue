@@ -31,7 +31,7 @@
             <q-banner v-if="olderHistoryFailed && !positionLoadFailed" dense rounded class="app-surface-tonal q-mb-md" role="alert">
               Ältere Nachrichten konnten nicht geladen werden.
               <template #action>
-                <q-btn flat dense no-caps color="primary" label="Erneut versuchen" :disable="historyPaused" @click="loadOlderHistory" />
+                <q-btn flat dense no-caps color="primary" label="Erneut versuchen" :disable="historyPaused" @click="loadHistory()" />
               </template>
             </q-banner>
             <div v-else-if="showHistoryProgress" class="chat-transcript__history-progress" role="status">
@@ -58,18 +58,18 @@
                 v-on="messageActions"
                 @history-expanded="setWorkHistoryExpanded"
                 @rendered="scheduleTranscriptLayout()"
-                @resize-start="onMessageResizeStart"
+                @resize-start="beginActivityResize"
                 @resized="scheduleTranscriptLayout()"
               />
             </div>
           </template>
           <template #after>
-            <q-btn
-              v-if="historyWindow"
-              flat no-caps color="primary" icon="keyboard_arrow_down"
-              :label="historyWindow.hasNewer ? 'Zu den neuesten Nachrichten' : 'Zum aktuellen Chat'"
-              @click="enableFollowMode"
-            />
+            <q-banner v-if="newerHistoryFailed" dense rounded class="app-surface-tonal q-mt-md" role="alert">
+              Neuere Nachrichten konnten nicht geladen werden.
+              <template #action>
+                <q-btn flat dense no-caps color="primary" label="Erneut versuchen" :disable="historyPaused" @click="loadHistory(true)" />
+              </template>
+            </q-banner>
             <slot name="after" :history-window="historyWindow" :rendered="scheduleTranscriptLayout" />
           </template>
         </q-virtual-scroll>
@@ -135,7 +135,8 @@ const displayMessages = computed(() => {
 })
 const {
   followingBottom, transcriptPreparing, highlightedMessageId, positionLoadFailed, retryPositionLoad,
-  scheduleTranscriptLayout, loadOlderHistory, olderHistoryFailed, showHistoryProgress, historyBottomSpace, enableFollowMode,
+  scheduleTranscriptLayout, loadHistory, olderHistoryFailed, newerHistoryFailed,
+  showHistoryProgress, historyBottomSpace, enableFollowMode,
   beginActivityResize, handleVirtualScroll, handleScrollKey, handleScrollAreaMouseDown, scrollToTop
 } = useChatViewport({
   chat: props.source, tabs: props.readOnly ? null : useSessionTabsStore(),
@@ -145,10 +146,6 @@ const {
 })
 const loading = computed(() => !props.loadError && !positionLoadFailed.value
   && (props.showMessages ? transcriptPreparing.value : props.source.loading && !props.source.current))
-
-function onMessageResizeStart() {
-  if (!props.readOnly || !followingBottom.value) beginActivityResize()
-}
 
 defineExpose({
   followingBottom, transcriptPreparing, historyWindow, positionLoadFailed, retryPositionLoad,
