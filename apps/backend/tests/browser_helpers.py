@@ -160,6 +160,7 @@ def env(monkeypatch, tmp_path):
         return ResponseMessage(type="response", id=uuid4(), ok=True, result=result)
 
     monkeypatch.setattr(execution, "AsyncSessionFactory", Db)
+    monkeypatch.setattr(execution, "register_session_data", AsyncMock())
     monkeypatch.setattr(routes, "AsyncSessionFactory", Db)
     monkeypatch.setattr(SettingsStore, "load", load)
     monkeypatch.setattr(execution, "load_agent_profile", AsyncMock(return_value=profile))

@@ -1,4 +1,4 @@
-"""Recoverable session and project deletion, with optional immediate worktree or browser data removal."""
+"""Recoverable session and project deletion, with optional immediate worktree removal."""
 import asyncio
 from datetime import UTC, datetime, timedelta
 
@@ -72,18 +72,16 @@ async def _trash_scope(db, item):
     return item, ids, preferences
 
 
-async def move_to_trash(db, item, *, worktree_impact=None, delete_browser_data: bool = False):
+async def move_to_trash(db, item, *, worktree_impact=None):
     from mato_loop_backend.agent.runtime import AgentRuntime
     from mato_loop_backend.agent.session_secrets import session_secrets
 
     from .coding import remove_session_worktree
-    from .service import SessionServiceError, delete_session_browser_data
+    from .service import SessionServiceError
 
     item, ids, preferences = await _trash_scope(db, item)
     if worktree_impact is not None and not isinstance(item, ChatSession):
         raise SessionServiceError(400, "validation.invalid", field="worktreeImpact")
-    if delete_browser_data and (not isinstance(item, ChatSession) or worktree_impact is not None):
-        raise SessionServiceError(400, "validation.invalid", field="deleteBrowserData")
     runs = list(await db.scalars(select(AgentRun.id).where(
         AgentRun.session_id.in_(ids), AgentRun.status.in_(ACTIVE),
     )))
@@ -101,8 +99,6 @@ async def move_to_trash(db, item, *, worktree_impact=None, delete_browser_data: 
     ).values(status="expired"))
     if worktree_impact is not None:
         await remove_session_worktree(db, item, impact=worktree_impact, recoverable=True)
-    if delete_browser_data:
-        await delete_session_browser_data(db, item)
     item.delete_at = now + timedelta(days=preferences.trash_retention_days)
     # Publish the barrier before joining tasks which need their own transactions.
     await db.commit()

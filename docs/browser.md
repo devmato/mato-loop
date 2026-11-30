@@ -39,11 +39,13 @@ worker or Agent restart; websites can still expire logins. An authorized view or
 the saved tab URLs in order, including the active tab. A failed navigation keeps its saved address.
 Page scripts and unsaved inputs are not replayed.
 
-Explicitly removing the Browser app resets its data on the selected computer. The chat deletion
-dialog can request the same immediate reset, even when moving the chat to trash. Without that
-selection the data stays on the computer. Offline deletions are not queued. Profiles are not
-copied between computers. Legacy persistent profiles are neither loaded, migrated, nor deleted
-automatically. Treat local browser storage and its backups as sensitive.
+Explicitly removing the Browser app resets its data on the selected computer. Trashing a chat
+retains its profile. Before opening a persistent profile, the backend registers its chat and computer.
+Purging the chat makes its registered profiles due for cleanup in the same transaction. The background
+processor retries the existing owner-bound profile deletion on the original computer and removes the
+record only after the Agent confirms the profile is absent. Untracked profiles from older installations
+can remain. Profiles are not copied between computers. Treat local browser storage and its backups
+as sensitive.
 
 The model and human share their chat's runtime independently of the Control Center app.
 Switching chats opens a distinct binding. Multiple views of the same chat subscribe without

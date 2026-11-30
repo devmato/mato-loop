@@ -249,21 +249,32 @@ def test_profile_reset_addresses_the_bound_chat_even_without_a_view(env):
     async def reply(operation, args):
         if operation == execution.PROFILE_OPERATION:
             calls.append(args)
-            return {"exists": args["action"] == "status" and len(calls) == 1}
+            return {"exists": False}
 
     env.reply = reply
     db = execution.AsyncSessionFactory()
-    assert env.client.portal.call(env.coordinator.profile_status, db, env.session) == "available"
     env.client.portal.call(env.coordinator.delete_profile, db, env.session)
-    assert env.client.portal.call(env.coordinator.profile_status, db, env.session) is None
-    assert calls == [{"ownerId": str(env.user.id), "sessionId": str(env.session.id), "action": action}
-                     for action in ("status", "delete", "status")]
+    assert calls == [{"ownerId": str(env.user.id), "sessionId": str(env.session.id), "action": "delete"}]
+
+
+def test_browser_records_the_target_computer_before_opening_a_persistent_profile(env):
+    env.operations |= {execution.PROFILE_OPERATION}
+
+    async def reply(operation, args):
+        if operation == "integration.browser.open":
+            execution.register_session_data.assert_awaited_once_with(
+                execution.BROWSER_PROFILE, env.user.id, env.session.id, env.agent.id,
+            )
+            assert args["persistProfile"] is True
+
+    env.reply = reply
+    with env.client.websocket_connect(env.url, headers=ORIGIN) as control:
+        assert control.receive_json()["type"] == "state"
 
 
 def test_profile_reset_requires_agent_upgrade_when_only_tab_restore_is_supported(env):
     env.operations |= {"integration.browser.openview"}
     db = execution.AsyncSessionFactory()
-    assert env.client.portal.call(env.coordinator.profile_status, db, env.session) == "unavailable"
 
     async def reset():
         await env.coordinator.delete_profile(db, env.session, required=False)

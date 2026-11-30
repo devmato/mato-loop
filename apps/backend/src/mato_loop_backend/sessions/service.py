@@ -2328,7 +2328,6 @@ async def session_delete_impact(
     *,
     owned_session_query,
 ) -> dict[str, Any]:
-    from mato_loop_backend.execution.browsers import browser_coordinator
     from mato_loop_backend.sessions.coding import (
         scheduled_worktree_is_missing,
         session_worktree,
@@ -2366,12 +2365,6 @@ async def session_delete_impact(
             db, deleted_session_ids,
         ),
     }
-    try:
-        browser_data = await browser_coordinator.profile_status(db, item)
-    except ExecutionClientError:
-        browser_data = "unavailable"
-    if browser_data is not None:
-        impact["browserData"] = browser_data
     try:
         async with asyncio.timeout(3):
             if scheduled and await scheduled_worktree_is_missing(db, item, scheduled):
@@ -2456,7 +2449,6 @@ async def delete_session(
     owned_session_query,
     worktree_impact: str | None = None,
     keep_worktree: bool = False,
-    delete_browser_data: bool = False,
     expired_only: bool = False,
 ) -> None:
     item = await db.scalar(
@@ -2551,8 +2543,6 @@ async def delete_session(
     if expired_only and (item.delete_at is None or item.delete_at > datetime.now(UTC)):
         return
     remove_worktree = not keep_worktree and (bool(item.trash_worktree_removal) or worktree_impact is not None)
-    if delete_browser_data and remove_worktree:
-        raise SessionServiceError(400, "validation.invalid", field="deleteBrowserData")
     if await active_connection(db, session_id):
         raise SessionServiceError(409, "voice.busy")
     linked_automations = list(
@@ -2610,7 +2600,6 @@ async def delete_session(
                 owned_session_query=owned_session_query,
                 worktree_impact=worktree_impact,
                 keep_worktree=keep_worktree,
-                delete_browser_data=delete_browser_data,
                 expired_only=expired_only,
             )
     session_storage = storage_factory()
@@ -2705,8 +2694,6 @@ async def delete_session(
         from mato_loop_backend.assistant import clear_assistant_binding
 
         await clear_assistant_binding(db, user_id, session_ids=[session_id])
-        if delete_browser_data:
-            await delete_session_browser_data(db, item)
         await db.delete(item)
         commit_task = asyncio.create_task(db.commit())
         await asyncio.shield(commit_task)

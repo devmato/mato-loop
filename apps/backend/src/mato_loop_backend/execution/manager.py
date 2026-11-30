@@ -115,6 +115,9 @@ class ExecutionAgentConnectionManager:
     def is_connected(self, agent_id: UUID) -> bool:
         return agent_id in self._connections
 
+    def connected_with(self, operation: str) -> list[UUID]:
+        return [agent_id for agent_id, connection in self._connections.items() if operation in connection.operations]
+
     def snapshot(self, agent_id: UUID) -> frozenset[str] | None:
         connection = self._connections.get(agent_id)
         return connection.operations if connection else None

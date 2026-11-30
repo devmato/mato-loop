@@ -345,12 +345,12 @@ it.each([
   expect(Boolean(permanentCheckbox())).toBe(startsInTrashMode)
   expect(deletionDialog().textContent).not.toContain('7 Tage')
   const checkbox = deletionDialog().querySelector('[aria-label="Worktree ebenfalls entfernen"]')
-  expect(checkbox?.getAttribute('aria-checked')).toBe(fromTrash && cancel ? undefined : String(Boolean(scheduled)))
+  expect(checkbox?.getAttribute('aria-checked')).toBe(fromTrash && cancel ? undefined : 'false')
   if (blocked) {
     expect(checkbox.getAttribute('aria-disabled')).toBe('true')
     expect(deletionDialog().textContent).toContain('/worktree/cache')
   }
-  if (select || scheduled) checkbox.click()
+  if (select) checkbox.click()
   await nextTick()
   const warning = worktreeWarning()
   if (select) expect(warning).toContain('Der Worktree wird sofort und dauerhaft entfernt.')
@@ -392,37 +392,14 @@ it('uses the same confirmation for both project deletion actions', async () => {
   await vi.waitFor(() => expect(deletionDialog()).toBeNull())
 })
 
-it.each([
-  ['available', false, false, false], ['available', true, false, false], ['available', true, true, false],
-  ['unavailable', false, false, false], [null, false, false, false], ['available', true, true, true]
-])('only deletes browser data when opted in (impact %s, selected %s, permanent %s, scheduled %s)', async (browserData, select, permanent, scheduled) => {
+it('explains automatic browser cleanup without asking for an extra destructive choice', async () => {
   setActivePinia(createPinia())
-  const chat = useChatStore()
-  vi.spyOn(chat, 'sessionDeleteImpact').mockResolvedValue({
-    browserData, ...(scheduled ? { worktree: { path: '/worktree', scheduled: true } } : {})
-  })
-  api.delete.mockResolvedValue({})
-  const removal = openDeletionDialog($q => useSidebarSessions({ chat, projects: useProjectStore(),
-    controlCenter: useControlCenterStore(), workspace: {}, automations: { fetchAutomations: vi.fn().mockResolvedValue() },
-    route: { query: {} }, $q: { dialog: $q.dialog, notify: vi.fn() }
-  }).removeSession({ id: 'other', title: 'Auftrag' }, { permanent: scheduled }), true)
+  const choice = openDeletionDialog($q => chooseDeletion($q, 'Session', 'Auftrag', { impact: {} }), true)
   await vi.waitFor(() => expect(deletionHeading()).toBe('Session löschen?'))
-  const checkbox = deletionDialog().querySelector('[aria-label="Browserdaten ebenfalls dauerhaft löschen"]')
-  expect(checkbox?.getAttribute('aria-checked')).toBe(browserData === 'available' ? 'false' : undefined)
-  expect(deletionDialog().textContent.includes('Browserdaten können gerade nicht geprüft oder gelöscht werden')).toBe(browserData === 'unavailable')
-  if (select) checkbox.click()
-  if (scheduled) {
-    await nextTick()
-    deletionDialog().querySelector('[aria-label="Worktree ebenfalls entfernen"]').click()
-    await nextTick()
-    checkbox.click()
-  } else if (permanent) permanentCheckbox().click()
-  deletionButtons()[1].click()
-  expect(await removal).toBe(true)
-  expect(api.delete).toHaveBeenCalledExactlyOnceWith('/sessions/other', {
-    params: { permanent, ...(select ? { deleteBrowserData: true } : {}), ...(scheduled ? { keepWorktree: true } : {}) }
-  })
-  await vi.waitFor(() => expect(deletionDialog()).toBeNull())
+  expect(deletionDialog().textContent).toContain('Beim endgültigen Löschen werden Browserdaten automatisch')
+  expect(deletionDialog().querySelectorAll('[role="checkbox"]')).toHaveLength(1)
+  deletionButtons()[0].click()
+  expect(await choice).toBeNull()
 })
 
 it('adopts a draft remote without changing an unrelated project workspace', async () => {

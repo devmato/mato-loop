@@ -950,15 +950,14 @@ export const sessionsActions = {
       if (this.current?.id === id) this.current = { ...this.current, ...data }
       return data
     },
-    async deleteSession(id, { permanent = false, automationMode = null, automationImpact = null, worktreeImpact = null, keepWorktree = false, deleteBrowserData = false, suppressErrorToast = false } = {}) {
+    async deleteSession(id, { permanent = false, automationMode = null, automationImpact = null, worktreeImpact = null, keepWorktree = false, suppressErrorToast = false } = {}) {
       const config = {
         ...(suppressErrorToast ? { suppressErrorToast: true } : {}),
         params: {
           permanent,
           ...(automationMode ? { automationMode, automationImpact } : {}),
           ...(worktreeImpact ? { worktreeImpact } : {}),
-          ...(keepWorktree ? { keepWorktree } : {}),
-          ...(deleteBrowserData ? { deleteBrowserData: true } : {})
+          ...(keepWorktree ? { keepWorktree } : {})
         }
       }
       const queued = [...(this.queuedMessages[id] || [])]

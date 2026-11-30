@@ -2778,13 +2778,10 @@ async def test_attachment_download_has_secure_headers_and_checks_hierarchy(
     assert response.headers["content-disposition"].startswith("inline;")
 
 
-@pytest.mark.parametrize(("computer", "browser_data"), [
-    ("online", "available"), ("offline", "unavailable"), ("slow", None), ("permission", None),
-])
-async def test_session_delete_impact_discovers_the_worktree_without_waiting_for_an_unavailable_computer(monkeypatch, computer, browser_data):
+@pytest.mark.parametrize("computer", ["online", "offline", "slow", "permission"])
+async def test_session_delete_impact_discovers_the_worktree_without_waiting_for_an_unavailable_computer(monkeypatch, computer):
     import asyncio
 
-    from mato_loop_backend.execution import browsers
     from mato_loop_backend.sessions import coding
     from mato_loop_backend.sessions.service import SessionServiceError, session_delete_impact
 
@@ -2807,7 +2804,6 @@ async def test_session_delete_impact_discovers_the_worktree_without_waiting_for_
 
     monkeypatch.setattr(coding, "inspect_repository", inspect)
     monkeypatch.setattr(coding, "worktree_registration", AsyncMock(return_value=1.0))
-    monkeypatch.setattr(browsers, "browser_coordinator", SimpleNamespace(profile_status=AsyncMock(return_value=browser_data)))
     timeout = asyncio.timeout
     monkeypatch.setattr(asyncio, "timeout", lambda seconds: timeout(0.01))
     db = AsyncMock(spec=AsyncSession)
@@ -2817,7 +2813,6 @@ async def test_session_delete_impact_discovers_the_worktree_without_waiting_for_
     result = await asyncio.wait_for(session_delete_impact(
         session.id, session.user_id, db, owned_session_query=AsyncMock(return_value=session),
     ), timeout=0.5)
-    assert result.get("browserData", "absent") == (browser_data or "absent")
     assert result["worktree"] == (None if computer not in {"online", "permission"} else {
         "path": "/worktree", "impact": coding.worktree_removal_token(session, info, affected, 1.0),
         "removalError": info.removal_error,
@@ -2825,16 +2820,14 @@ async def test_session_delete_impact_discovers_the_worktree_without_waiting_for_
     })
 
 
-@pytest.mark.parametrize(("worktree", "browser_reset"), [
-    (None, None), ("remove", None), ("changed", None), ("blocked", None), ("joined", None),
-    ("permission", None), ("trash", None), (None, "ok"), ("trash", "ok"), (None, "offline"),
-    ("remove", "ok"), ("scheduled", "ok"), ("scheduled", "keep"),
+@pytest.mark.parametrize(("worktree", "keep_worktree"), [
+    (None, False), ("remove", False), ("changed", False), ("blocked", False), ("joined", False),
+    ("permission", False), ("trash", False), ("scheduled", True),
 ])
 async def test_session_delete_trashes_commits_and_purges_tree(
-    tmp_path: Path, monkeypatch, worktree, browser_reset,
+    tmp_path: Path, monkeypatch, worktree, keep_worktree,
 ) -> None:
     from mato_loop_backend.api.routes import sessions as sessions_route
-    from mato_loop_backend.execution import browsers
     from mato_loop_backend.execution.client import ExecutionClientError
     from mato_loop_backend.sessions import coding
 
@@ -2853,9 +2846,6 @@ async def test_session_delete_trashes_commits_and_purges_tree(
     db.execute.return_value = MagicMock(all=lambda: [])
     monkeypatch.setattr(AgentRuntime, "cancel_descendants", AsyncMock(), raising=False)
     monkeypatch.setattr(sessions_route, "SessionStorage", lambda: sessions)
-    delete_profile = AsyncMock(side_effect=ExecutionClientError("browser.unavailable") if browser_reset == "offline" else None)
-    monkeypatch.setattr(browsers.browser_coordinator, "delete_profile", delete_profile)
-    browser_choice = {"delete_browser_data": True} if browser_reset else {}
 
     token = None
     if worktree:
@@ -2902,38 +2892,16 @@ async def test_session_delete_trashes_commits_and_purges_tree(
         session.trash_worktree_removal = {"path": session.current_directory,
             "agentId": str(session.preferred_execution_agent_id), "impact": token}
         token = None
-    if worktree and browser_reset == "ok":
-        with pytest.raises(ApiError) as error:
-            await delete_session(session_id, user, db, worktree_impact=token,
-                                 permanent=worktree != "trash", **browser_choice)
-        assert (error.value.status_code, error.value.code, error.value.field,
-                client.request.await_count, delete_profile.await_count) == (
-            400, "validation.invalid", "deleteBrowserData", 0, 0,
-        )
-        return
-
     if worktree == "trash":
-        await delete_session(session_id, user, db, worktree_impact=token, permanent=False, **browser_choice)
-        delete_profile.assert_not_awaited()
+        await delete_session(session_id, user, db, worktree_impact=token, permanent=False)
         assert (session.delete_at is not None, client.request.await_count, session_path.exists(), db.delete.await_count) == (True, 1, True, 0)
         assert session.coding_workspace["worktreeRecovery"]["commit"] == "a" * 40
         return
 
-    if browser_reset == "offline":
-        with pytest.raises(ApiError, match="browser.unavailable"):
-            await delete_session(session_id, user, db, permanent=True, delete_browser_data=True)
-        assert session_path.exists()
-        db.commit.assert_not_awaited()
-        return
-
     await delete_session(session_id, user, db, worktree_impact=token, permanent=True,
-                         keep_worktree=browser_reset == "keep", **browser_choice)
-    if browser_reset:
-        delete_profile.assert_awaited_once_with(db, session, required=True)
-    else:
-        delete_profile.assert_not_awaited()
+                         keep_worktree=keep_worktree)
 
-    if browser_reset == "keep":
+    if keep_worktree:
         client.request.assert_not_awaited()
     elif worktree:
         assert client.request.await_args.args[1]["force"] is True

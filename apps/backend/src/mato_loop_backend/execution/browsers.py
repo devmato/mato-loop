@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from tempfile import SpooledTemporaryFile
 from time import monotonic
-from typing import Any, BinaryIO, Literal
+from typing import Any, BinaryIO
 from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
 
@@ -46,6 +46,7 @@ from mato_loop_backend.execution.browser_contracts import (
     BrowserResizeResult,
     BrowserRestoreResult,
 )
+from mato_loop_backend.execution.cleanup import BROWSER_PROFILE, register_session_data
 from mato_loop_backend.execution.client import (
     ExecutionClient,
     ExecutionClientError,
@@ -375,24 +376,13 @@ class BrowserCoordinator:
         return browser_client(agent.id)
 
     @staticmethod
-    async def _profile_request(client: ExecutionClient, session: ChatSession, action: str) -> BrowserProfileResult:
+    async def _profile_request(client: ExecutionClient, owner_id: UUID, session_id: UUID) -> BrowserProfileResult:
         return await client.request(PROFILE_OPERATION, {
-            "ownerId": str(session.user_id), "sessionId": str(session.id), "action": action,
-        }, BrowserProfileResult, timeout=3 if action == "status" else 30)
+            "ownerId": str(owner_id), "sessionId": str(session_id), "action": "delete",
+        }, BrowserProfileResult, timeout=30)
 
-    async def profile_status(self, db, session: ChatSession) -> Literal["available", "unavailable"] | None:
-        layout = session.control_center or {}
-        may_have_data = layout.get("browser_tab_handled") or any(tab.get("app_id") == "browser" for tab in layout.get("tabs", []))
-        try:
-            client = await self._profile_client(db, session)
-            if client is not None and client.supports(PROFILE_OPERATION):
-                return "available" if (await self._profile_request(client, session, "status")).exists else None
-            if may_have_data and client is not None and client.supports("integration.browser.openview"):
-                return "unavailable"
-        except ExecutionClientError:
-            if may_have_data:
-                return "unavailable"
-        return None
+    async def delete_profile_on_agent(self, owner_id: UUID, session_id: UUID, agent_id: UUID) -> None:
+        await self._delete_profile(browser_client(agent_id), owner_id, session_id)
 
     async def delete_profile(self, db, session: ChatSession, *, required: bool = True) -> None:
         client = await self._profile_client(db, session)
@@ -400,7 +390,11 @@ class BrowserCoordinator:
             if required:
                 raise ExecutionClientError("browser.unavailable")
             return
-        connection = self.connections.get((session.id, client.agent_id))
+        await self._delete_profile(client, session.user_id, session.id, required=required)
+
+    async def _delete_profile(self, client: ExecutionClient, owner_id: UUID, session_id: UUID,
+                              *, required: bool = True) -> None:
+        connection = self.connections.get((session_id, client.agent_id))
         if not client.supports(PROFILE_OPERATION):
             if required or client.supports("integration.browser.openview"):
                 raise ExecutionClientError("executionAgent.updateRequired")
@@ -409,7 +403,7 @@ class BrowserCoordinator:
             return
         if connection is not None:
             await self.close(connection, reason="profileDeleted")
-        if (await self._profile_request(client, session, "delete")).exists:
+        if (await self._profile_request(client, owner_id, session_id)).exists:
             raise ExecutionClientError("browser.actionFailed")
 
     def current_for(self, session_id: UUID, agent_id: UUID) -> BrowserConnection | None:
@@ -448,6 +442,8 @@ class BrowserCoordinator:
             else:
                 if len(self.connections) >= MAX_BROWSERS:
                     raise ExecutionClientError("browser.busy")
+                if client.supports(PROFILE_OPERATION):
+                    await register_session_data(BROWSER_PROFILE, owner_id, session_id, agent_id)
                 connection = BrowserConnection(
                     owner_id, integration_id, agent_id, session_id, client,
                     execution_agent_connections.generation(agent_id), run_id=run_id,
