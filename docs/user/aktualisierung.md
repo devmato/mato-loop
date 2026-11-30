@@ -60,6 +60,10 @@ Die Prüfung erfolgt beim Verbinden und nach Änderungen der Einstellung oder Se
 
 Diese Hinweise betreffen nur den Wechsel von den jeweils beschriebenen früheren Funktionen. Es sind keine zusätzlichen Schritte bei jedem Update. Prüfe nach dem Upgrade die wirksamen Rechte; ein Downgrade stellt entfernte Daten nicht automatisch wieder her.
 
+### Arcane-Integration
+
+Die Integration verwendet die API von Arcane 3.x. Aktualisiere einen Arcane-2.x-Manager und seine Agents vor dem Wechsel nach der [Arcane-Migrationsanleitung](https://getarcane.app/docs/get-started/migrate-v3.html). Prüfe danach die Verbindung und die erlaubten Umgebungen in MatoLoop.
+
 ### Schreibstil-Beispiele und mitgelieferte Skills
 
 Bekannte alte Standardanweisungen von **writing-style** werden beim Backendstart aktualisiert, auch in persönlichen Fassungen mit eigenen Beispielen. Die Beispiele wandern unverändert aus `SKILL.md` nach `references/writing-examples.md`; ID, Eigentümer und Aktivierungsstatus bleiben erhalten. Die Übernahme bereinigt bestehende Beispiele nicht nachträglich.

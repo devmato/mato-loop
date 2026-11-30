@@ -182,7 +182,7 @@ async def _client(arguments: ArcaneInstance, context: Any):
 async def _environments(client: ArcaneClient) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for start in range(0, 500, 50):
-        page, _pagination = await client.request("GET", "/environments", params={"start": start, "limit": 50})
+        page, _pagination = await client.request("GET", "/agents", params={"start": start, "limit": 50})
         if page is None:
             page = []
         if not isinstance(page, list) or len(page) > 50 or not all(isinstance(item, dict) for item in page):
@@ -321,7 +321,7 @@ async def arcane_environments(args: ArcaneInstance, context: Any) -> Any:
 async def arcane_list(args: ArcaneList, context: Any) -> Any:
     try:
         async with _client(args, context) as client:
-            data, pagination = await client.request("GET", f"/environments/{args.environment_id}/{args.kind}",
+            data, pagination = await client.request("GET", f"/agents/{args.environment_id}/{args.kind}",
                                                     params={"start": args.start, "limit": args.limit, **({"search": args.search} if args.search else {})})
         if data is None:
             data = []
@@ -339,7 +339,7 @@ async def arcane_list(args: ArcaneList, context: Any) -> Any:
 async def arcane_get(args: ArcaneGet, context: Any) -> Any:
     try:
         async with _client(args, context) as client:
-            path = f"/environments/{args.environment_id}/{args.kind}/{segment(args.resource_id)}"
+            path = f"/agents/{args.environment_id}/{args.kind}/{segment(args.resource_id)}"
             data, _ = await client.request("GET", path + (f"/{args.view}" if args.view != "summary" else ""))
         safe = _public(data, args.kind)
         await _remember_resources(args, context, args.kind, [{**safe, "id": args.resource_id}])
@@ -375,7 +375,7 @@ async def arcane_project_config(args: ArcaneProjectConfig, context: Any) -> Any:
     try:
         binding = _project_snapshot_context(args, context, args.project_id)
         async with _client(args, context) as client:
-            data, _ = await client.request("GET", f"/environments/{args.environment_id}/projects/{segment(args.project_id)}/compose", max_bytes=MAX_CONFIG_RESPONSE_BYTES)
+            data, _ = await client.request("GET", f"/agents/{args.environment_id}/projects/{segment(args.project_id)}/compose", max_bytes=MAX_CONFIG_RESPONSE_BYTES)
         snapshot = configuration(data)
         await _remember_resources(args, context, "projects", [{"id": args.project_id, "name": snapshot.get("name")}])
         return _result(project_snapshot(snapshot, **binding))
@@ -406,14 +406,14 @@ async def arcane_project_save(args: ArcaneProjectSave, context: Any) -> Any:
         for request in _project_save_permission(args, context):
             if await context.ask_handler(request, check_only=True) != PermissionDecision.ALLOW:
                 return _error("permission.denied")
-        path = f"/environments/{args.environment_id}/projects"
+        path = f"/agents/{args.environment_id}/projects"
         async with _client(args, context) as client:
             current_config = {}
             if args.project_id:
                 path += f"/{segment(args.project_id)}"
                 current, _ = await client.request("GET", path + "/compose", max_bytes=MAX_CONFIG_RESPONSE_BYTES)
                 current_config = configuration(current)
-                # ponytail: Arcane has no conditional config write; a remote edit between GET and PUT can still race.
+                # ponytail: Arcane has no conditional config write; a remote edit between GET and PATCH can still race.
                 if fingerprint(current_config) != snapshot["configurationDigest"]:
                     return _error("integration.changed")
             try:
@@ -421,7 +421,7 @@ async def arcane_project_save(args: ArcaneProjectSave, context: Any) -> Any:
             except ArcaneError:
                 return ToolResult.error("tool.invalidArguments", params={"reason": "invalid_value", "hint": "Keep a non-empty compose_content, bounded configuration fields and a total configuration size of at most 256 KiB."})
             if args.project_id:
-                data, _ = await client.request("PUT", path, body=body, max_bytes=MAX_CONFIG_RESPONSE_BYTES)
+                data, _ = await client.request("PATCH", path, body=body, max_bytes=MAX_CONFIG_RESPONSE_BYTES)
             else:
                 data, _ = await client.request("POST", path, multipart={"project": body, "manifest": {"fileChanges": []}})
         project = _public(data, "projects")
@@ -434,13 +434,14 @@ async def arcane_project_save(args: ArcaneProjectSave, context: Any) -> Any:
 
 
 _ACTION_ROUTES = {
-    "start": ("containers", "start", False), "stop": ("containers", "stop", False),
-    "restart": ("containers", "restart", False), "pause": ("containers", "pause", False),
-    "unpause": ("containers", "unpause", False), "redeploy": ("containers", "redeploy", False),
-    "up": ("projects", "up", True), "down": ("projects", "down", False),
-    "archive": ("projects", "archive", False), "unarchive": ("projects", "unarchive", False),
-    "pull": ("projects", "pull", True), "build": ("projects", "build", True),
-    "update_services": ("projects", "update-services", False),
+    # Resource kind, path suffix, action query value, NDJSON response.
+    "start": ("containers", "", "start", False), "stop": ("containers", "", "stop", False),
+    "restart": ("containers", "", "restart", False), "pause": ("containers", "", "pause", False),
+    "unpause": ("containers", "", "unpause", False), "redeploy": ("containers", "/redeploy", None, False),
+    "up": ("projects", "/deploy", "up", True), "down": ("projects", "", "down", False),
+    "archive": ("projects", "", "archive", False), "unarchive": ("projects", "", "unarchive", False),
+    "pull": ("projects", "/deploy", "pull", True), "build": ("projects", "/build", None, True),
+    "update_services": ("projects", "", "updateservices", False),
 }
 
 _VERIFY_PROJECT_ACTIONS = frozenset({"up", "update_services"})
@@ -448,12 +449,15 @@ _VERIFY_PROJECT_ACTIONS = frozenset({"up", "update_services"})
 
 async def arcane_action(args: ArcaneAction, context: Any) -> Any:
     try:
-        env = f"/environments/{args.environment_id}"
+        env = f"/agents/{args.environment_id}"
         body = None
+        params = None
         streamed = False
         if args.action in _ACTION_ROUTES:
-            kind, action, streamed = _ACTION_ROUTES[args.action]
-            path = f"{env}/{kind}/{segment(args.resource_id or '')}/{action}"
+            kind, suffix, action, streamed = _ACTION_ROUTES[args.action]
+            path = f"{env}/{kind}/{segment(args.resource_id or '')}{suffix}"
+            if action is not None:
+                params = {"action": action}
         elif args.action == "create_container":
             # ponytail: basic containers only; add typed mounts and ports when a real workflow needs them.
             path, body = f"{env}/containers", {"name": args.name, "image": args.image}
@@ -466,14 +470,14 @@ async def arcane_action(args: ArcaneAction, context: Any) -> Any:
         elif args.action == "rename_volume":
             path, body = f"{env}/volumes/{segment(args.resource_id or '')}/rename", {"name": args.name}
         elif args.action in {"connect_network", "disconnect_network"}:
-            suffix = "connect" if args.action == "connect_network" else "disconnect"
-            path, body = f"{env}/networks/{segment(args.resource_id or '')}/{suffix}", {"containerId": args.name}
+            path, body = f"{env}/networks/{segment(args.resource_id or '')}", {"containerId": args.name}
+            params = {"action": "connect" if args.action == "connect_network" else "disconnect"}
         elif args.action == "auto_update":
-            path, body = f"{env}/containers/{segment(args.resource_id or '')}/auto-update", {"enabled": args.enabled}
+            path, body = f"{env}/containers/{segment(args.resource_id or '')}/autoupdate", {"enabled": args.enabled}
         else:
             path, body = f"{env}/images/{segment(args.resource_id or '')}/tag", {"repository": args.name, "tag": args.tag}
         async with _client(args, context) as client:
-            response = await client.request("PUT" if args.action == "auto_update" else "POST", path, body=body, streamed=streamed)
+            response = await client.request("PUT" if args.action == "auto_update" else "POST", path, params=params, body=body, streamed=streamed)
             result = response if streamed else {"completed": True, "activityId": (response[0] or {}).get("activityId") if isinstance(response[0], dict) else None}
             if args.action in _VERIFY_PROJECT_ACTIONS:
                 try:
@@ -491,9 +495,7 @@ async def arcane_action(args: ArcaneAction, context: Any) -> Any:
 
 async def arcane_delete(args: ArcaneDelete, context: Any) -> Any:
     try:
-        path = f"/environments/{args.environment_id}/{args.kind}/{segment(args.resource_id)}"
-        if args.kind == "projects":
-            path += "/destroy"
+        path = f"/agents/{args.environment_id}/{args.kind}/{segment(args.resource_id)}"
         async with _client(args, context) as client:
             await client.request("DELETE", path, body={"removeFiles": True, "removeVolumes": False} if args.kind == "projects" else None)
         return _result({"deleted": True})

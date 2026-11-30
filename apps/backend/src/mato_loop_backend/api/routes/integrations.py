@@ -1817,7 +1817,7 @@ async def test_arcane_integration(
         config = ArcaneConfig.model_validate(instance.config)
         await db.rollback()
         async with ArcaneClient(str(config.base_url), credential["api_key"]) as client:
-            await client.request("GET", "/environments", params={"start": 0, "limit": 1})
+            await client.request("GET", "/agents", params={"start": 0, "limit": 1})
     except ArcaneError as exc:
         raise ApiError(502, exc.code) from exc
     except Exception as exc:

@@ -72,7 +72,7 @@ class ArcaneClient:
         return url.copy_with(params=params) if params else url
 
     async def logs(self, environment: str, container: str, tail: int) -> dict[str, Any]:
-        url = self._url(f"/environments/{environment_id(environment)}/ws/containers/{segment(container)}/logs",
+        url = self._url(f"/agents/{environment_id(environment)}/ws/containers/{segment(container)}/logs",
                         {"tail": tail, "follow": "false", "format": "json", "timestamps": "true"})
         trace = aiohttp.TraceConfig()
 

@@ -188,11 +188,11 @@ Recipe/plan actions have separate read/write/delete permissions. Native shopping
 
 ## Arcane
 
-One backend instance uses a configured manager origin/path and encrypted `X-Api-Key`. Environment resources and scoped read/write/delete rules supplement Arcane's own RBAC. Models cannot supply arbitrary endpoints/methods or execute containers. Bulk prune and Arcane administration are excluded. Requests reject redirects, ignore proxy environments and bound responses.
+One backend instance uses a configured Arcane 3.x manager origin/path and encrypted `X-Api-Key`. The adapter calls `/api/agents`; existing tool arguments and permission scopes still identify agents by `environment_id`. Scoped read/write/delete rules supplement Arcane's own RBAC. Models cannot supply arbitrary endpoints/methods or execute containers. Bulk prune and Arcane administration are excluded. Requests reject redirects, ignore proxy environments and bound responses.
 
 Tools expose allowlisted resource summaries, bounded logs, lifecycle operations and project configuration. Compose/environment reads can contain secrets: they use sensitive-data policy plus central provider/model pseudonymization, not integration-specific masking. Original authorized content may persist in conversation; disabling pseudonymization permits unchanged model transmission. Detection is not complete.
 
-Project save updates only supplied fields and supports protected value references. The encrypted snapshot carries a digest and scope, not a secret/content copy. Changed configuration is rejected before save, but Arcane PUT is not conditional and retains a final race. Included files are read-only. Clearing an existing environment or removing an override additionally requires delete; a secret resolving to empty text cannot silently authorize clearing.
+Project save updates only supplied fields and supports protected value references. The encrypted snapshot carries a digest and scope, not a secret/content copy. Changed configuration is rejected before save, but Arcane PATCH is not conditional and retains a final race. Included files are read-only. Clearing an existing environment or removing an override additionally requires delete; a secret resolving to empty text cannot silently authorize clearing.
 
 Saving does not deploy. Deploy/pull NDJSON requires Arcane's `done` event to confirm success. Verification failure is separate from a confirmed mutation and never triggers blind redeploy. Container logs are bounded, may be truncated/incomplete and may contain private data. Unknown mutation outcomes require inspection, not automatic retry. Key/endpoint rebinding invalidates stale bindings and rules.
 

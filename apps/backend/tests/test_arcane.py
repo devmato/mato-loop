@@ -48,9 +48,11 @@ from mato_loop_backend.tools.catalog import tool_registry
 
 @pytest.mark.asyncio
 async def test_arcane_nullable_list_data_is_empty_but_missing_data_is_invalid(monkeypatch):
-    async with httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda _: httpx.Response(200, json={"success": True, "data": None, "pagination": {"total": 0}})
-    )) as transport:
+    def handler(request):
+        assert request.url.path in {"/api/agents", "/api/agents/0/containers"}
+        return httpx.Response(200, json={"success": True, "data": None, "pagination": {"total": 0}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as transport:
         async with ArcaneClient("https://arcane.example.test", "test-key", client=transport) as client:
             assert await _environments(client) == []
 
@@ -70,7 +72,7 @@ async def test_arcane_nullable_list_data_is_empty_but_missing_data_is_invalid(mo
     )) as transport:
         async with ArcaneClient("https://arcane.example.test", "test-key", client=transport) as client:
             with pytest.raises(ArcaneError, match="integration.invalidResponse"):
-                await client.request("GET", "/environments")
+                await client.request("GET", "/agents")
 
 
 @pytest.mark.asyncio
@@ -79,28 +81,29 @@ async def test_arcane_request_limits_origin_and_requires_stream_completion():
 
     def handler(request):
         requests.append(request)
-        if request.url.path.endswith("/up"):
+        if request.url.path.endswith("/deploy"):
             return httpx.Response(200, content=b'{"activityId":"run-1"}\n{"log":"secret"}\n{"done":true}\n')
         return httpx.Response(200, json={"success": True, "data": [{"id": "0"}], "pagination": {"total": 1}})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as transport:
         async with ArcaneClient("https://arcane.example.test/panel", "test-key", client=transport) as client:
-            data, _ = await client.request("GET", "/environments", params={"limit": 1})
+            data, _ = await client.request("GET", "/agents", params={"limit": 1})
             assert data == [{"id": "0"}]
-            assert await client.request("POST", "/environments/0/projects/x/up", streamed=True) == {
+            assert await client.request("POST", "/agents/0/projects/x/deploy", params={"action": "up"}, streamed=True) == {
                 "completed": True, "activityId": "run-1"
             }
         async with ArcaneClient("https://arcane.example.test", "test-key", client=transport) as client:
-            await client.request("GET", "/environments")
-    assert requests[0].url.path == "/panel/api/environments"
+            await client.request("GET", "/agents")
+    assert requests[0].url.path == "/panel/api/agents"
     assert requests[0].headers["X-Api-Key"] == "test-key"
-    assert requests[1].url.path == "/panel/api/environments/0/projects/x/up"
-    assert requests[2].url.path == "/api/environments"
+    assert requests[1].url.path == "/panel/api/agents/0/projects/x/deploy"
+    assert requests[1].url.params["action"] == "up"
+    assert requests[2].url.path == "/api/agents"
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b'{"log":"working"}\n'))) as transport:
         async with ArcaneClient("https://arcane.example.test", "test-key", client=transport) as client:
             with pytest.raises(ArcaneError, match="integration.outcomeUnknown"):
-                await client.request("POST", "/environments/0/projects/x/up", streamed=True)
+                await client.request("POST", "/agents/0/projects/x/deploy", params={"action": "up"}, streamed=True)
 
 
 def test_arcane_actions_and_permissions_are_target_bound():
@@ -183,8 +186,8 @@ async def test_arcane_permissions_display_observed_environment_and_project_names
 async def test_arcane_actions_use_only_named_routes_and_explicit_fields(monkeypatch):
     requests = []
 
-    async def request(method, path, *, body=None, streamed=False):
-        requests.append((method, path, body, streamed))
+    async def request(method, path, *, params=None, body=None, streamed=False):
+        requests.append((method, path, params, body, streamed))
         return ({"completed": True, "activityId": "a"} if streamed else ({"activityId": "a"}, None))
 
     @asynccontextmanager
@@ -198,12 +201,25 @@ async def test_arcane_actions_use_only_named_routes_and_explicit_fields(monkeypa
         ArcaneAction(integration_id=identifier, environment_id="0", action="create_container", name="app", image="nginx:stable"),
         ArcaneAction(integration_id=identifier, environment_id="0", action="auto_update", resource_id="abc", enabled=False),
         ArcaneAction(integration_id=identifier, environment_id="0", action="build", resource_id="proj"),
+        ArcaneAction(integration_id=identifier, environment_id="0", action="start", resource_id="abc"),
+        ArcaneAction(integration_id=identifier, environment_id="0", action="redeploy", resource_id="abc"),
+        ArcaneAction(integration_id=identifier, environment_id="0", action="connect_network", resource_id="net", name="abc"),
+        ArcaneAction(integration_id=identifier, environment_id="0", action="update_services", resource_id="proj"),
     ):
         assert not (await arcane_action(arguments, context)).is_error
+    assert not (await arcane_module.arcane_delete(
+        ArcaneDelete(integration_id=identifier, environment_id="0", kind="projects", resource_id="proj"), context,
+    )).is_error
     assert requests == [
-        ("POST", "/environments/0/containers", {"name": "app", "image": "nginx:stable"}, False),
-        ("PUT", "/environments/0/containers/abc/auto-update", {"enabled": False}, False),
-        ("POST", "/environments/0/projects/proj/build", None, True),
+        ("POST", "/agents/0/containers", None, {"name": "app", "image": "nginx:stable"}, False),
+        ("PUT", "/agents/0/containers/abc/autoupdate", None, {"enabled": False}, False),
+        ("POST", "/agents/0/projects/proj/build", None, None, True),
+        ("POST", "/agents/0/containers/abc", {"action": "start"}, None, False),
+        ("POST", "/agents/0/containers/abc/redeploy", None, None, False),
+        ("POST", "/agents/0/networks/net", {"action": "connect"}, {"containerId": "abc"}, False),
+        ("POST", "/agents/0/projects/proj", {"action": "updateservices"}, None, False),
+        ("GET", "/agents/0/projects/proj/runtime", None, None, False),
+        ("DELETE", "/agents/0/projects/proj", None, {"removeFiles": True, "removeVolumes": False}, False),
     ]
 
 
@@ -212,11 +228,11 @@ async def test_arcane_refuses_redirects_and_unbounded_read_responses():
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(302, headers={"Location": "https://other.test"}))) as transport:
         async with ArcaneClient("https://arcane.example.test", "key", client=transport) as client:
             with pytest.raises(ArcaneError, match="integration.unavailable"):
-                await client.request("GET", "/environments")
+                await client.request("GET", "/agents")
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"x" * (256 * 1024 + 1)))) as transport:
         async with ArcaneClient("https://arcane.example.test", "key", client=transport) as client:
             with pytest.raises(ArcaneError, match="integration.responseTooLarge"):
-                await client.request("GET", "/environments")
+                await client.request("GET", "/agents")
 
 
 @pytest.mark.parametrize("trust", list(TrustLevel))
@@ -285,6 +301,11 @@ async def test_arcane_project_configuration_round_trip_and_update_guards(monkeyp
     writes = []
 
     def handle(request):
+        assert (request.method, request.url.path) in {
+            ("POST", "/api/agents/0/projects"),
+            ("GET", "/api/agents/0/projects/project/compose"),
+            ("PATCH", "/api/agents/0/projects/project"),
+        }
         if request.method != "GET":
             writes.append(request)
         data = config if request.method == "POST" else {**config, "services": [{"environment": {"INHERITED": "x" * 300_000}}]}
@@ -355,8 +376,8 @@ async def test_arcane_project_configuration_round_trip_and_update_guards(monkeyp
 async def test_arcane_deploy_reports_runtime_without_retrying_confirmed_mutations(monkeypatch, read_fails):
     calls = []
 
-    async def request(method, path, **_kwargs):
-        calls.append((method, path))
+    async def request(method, path, *, params=None, **_kwargs):
+        calls.append((method, path, params))
         if method == "POST":
             return {"completed": True, "activityId": "deploy"}
         if read_fails:
@@ -371,7 +392,7 @@ async def test_arcane_deploy_reports_runtime_without_retrying_confirmed_mutation
     result = await arcane_action(ArcaneAction(integration_id=uuid4(), environment_id="0", action="up", resource_id="project"), SimpleNamespace())
     data = json.loads(result.content)["data"]
     assert not result.is_error and data["completed"] is True and calls == [
-        ("POST", "/environments/0/projects/project/up"), ("GET", "/environments/0/projects/project/runtime"),
+        ("POST", "/agents/0/projects/project/deploy", {"action": "up"}), ("GET", "/agents/0/projects/project/runtime", None),
     ]
     assert data.get("runtimeError") == ("integration.unavailable" if read_fails else None)
     if not read_fails:
@@ -402,7 +423,7 @@ async def test_arcane_log_snapshot_uses_server_tail_and_never_follows_redirects(
         return socket
 
     app = web.Application()
-    app.router.add_get("/panel/api/environments/0/ws/containers/app/logs", logs)
+    app.router.add_get("/panel/api/agents/0/ws/containers/app/logs", logs)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -416,6 +437,6 @@ async def test_arcane_log_snapshot_uses_server_tail_and_never_follows_redirects(
             else:
                 result = await client.logs("0", "app", 200)
                 assert result == {"logs": "" if mode == "oversized" else "newest\n", "truncated": mode != "deadline", "captureComplete": mode == "large"}
-        assert requests == ["/panel/api/environments/0/ws/containers/app/logs"]
+        assert requests == ["/panel/api/agents/0/ws/containers/app/logs"]
     finally:
         await runner.cleanup()

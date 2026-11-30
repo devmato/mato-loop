@@ -236,6 +236,8 @@ Anhänge können aus einer URL, der Session-Ablage, einer Computerdatei oder ein
 
 ## Docker mit Arcane verwalten
 
+Verbinde den Arcane-Manager ab Version 3.0. Verwende seine Basis-URL ohne angehängtes `/api`.
+
 Wähle nach dem Test die erlaubten Umgebungen und Aktionen. Der Agent kann Container, Projekte, Images, Volumes und Netzwerke untersuchen und angebotene Verwaltungsaktionen ausführen. Compose- und Umgebungsinhalte können vertrauliche Daten enthalten; dafür gelten zusätzliche sensible Zugriffsrechte. Container-exec und Massenbereinigung gehören nicht dazu.
 
 Das Speichern einer Projektkonfiguration startet kein Deployment. Nach einem unklaren Änderungsergebnis prüfe Arcane vor einer Wiederholung; MatoLoop wiederholt die Mutation nicht automatisch. Die Arcane-Rechte des API-Schlüssels bleiben bindend.
