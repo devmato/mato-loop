@@ -479,7 +479,9 @@ CHANGE_DIRECTORY = ToolDefinition(
 
 SHELL_RUN = ToolDefinition(
             "shell_run",
-             "Run a command in a fresh host-configured shell in the session directory; use PowerShell on Windows. "
+             "Run a command in a fresh host-configured shell in the session directory. Use the selected computer's "
+             "reported shell exactly: PowerShell-compatible syntax on Windows and POSIX-compatible syntax on POSIX Agents; "
+             "do not submit bash commands to a Windows Agent or assume Git Bash/Linux utilities are installed there. "
              "State and cd do not persist; use change_directory to change the session directory. "
              "Inspection checks required read/write/delete categories before execution. Read means no known "
              "mutation, not absence of side effects; incomplete analysis is separate. This is not an OS sandbox. "

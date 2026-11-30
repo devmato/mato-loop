@@ -2259,6 +2259,7 @@ def test_general_system_prompt_reports_selected_offline_computer() -> None:
 
     assert '"name": "Laptop"' in prompt
     assert '"status": "offline"' in prompt
+    assert '"shell": "posix"' in prompt
     assert '"currentDirectory": "/home/user/project"' in prompt
     assert "No live computer operations are available." in prompt
     assert "Stale CPU" not in prompt
@@ -2287,6 +2288,7 @@ def test_computer_identity_changes_prompt_only_when_binding_changes() -> None:
     without_temporary = general_system_prompt(session, **{**options, "temporary_files_enabled": False})
     assert first.split("Selected computer context:")[0] == without_temporary.split("Selected computer context:")[0]
     assert '"temporaryDirectory": "/tmp/mato-loop/' in first
+    assert '"shell": "posix"' in first
     assert '"operatingSystem": "Linux"' in first and "Fixture CPU" not in first
     assert "Use temporaryDirectory for scratch files and temporary program output" in first
     assert "create it only if missing and authorized" in first
@@ -2297,6 +2299,20 @@ def test_computer_identity_changes_prompt_only_when_binding_changes() -> None:
     assert f"Selected MatoLoop Agent ID: {agent_id}" in general_system_prompt(
         _session(), execution_agent_id=agent_id,
     )
+
+
+def test_general_system_prompt_names_the_windows_shell() -> None:
+    prompt = general_system_prompt(
+        _session(),
+        execution_agent_name="Workstation",
+        execution_agent_platform="win32",
+        execution_agent_connected=True,
+        current_directory=r"C:\project",
+    )
+
+    assert '"platform": "win32"' in prompt
+    assert '"shell": "powershell"' in prompt
+    assert "Write commands for the reported shell: PowerShell on Windows" in prompt
 
 
 def test_skill_catalog_contains_selection_metadata_without_instructions() -> None:

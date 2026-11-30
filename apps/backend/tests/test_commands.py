@@ -131,6 +131,7 @@ def test_pr_preserves_the_branch_binding_for_retries_and_publishes_detached_work
         "Keep the current branch or detached HEAD; do not create or switch local branches",
         "use it as the rebase target", "<reviewed-commit>:refs/heads/<publication-branch>",
         "pass the publication branch explicitly as the PR source",
+        "Push the exact verified commit with an explicit",
     ))
 
 
@@ -140,6 +141,8 @@ def test_push_resolves_integrated_detached_and_named_work_without_requiring_a_pr
         "Use a non-technical current branch name", "For detached HEAD or a technical worktree branch, ask",
         "unless the user already selected one", "Explicit authorization to publish a technical branch name is sufficient",
         "Prior local integration or a pull request is not required", "normal non-force push",
+        "Verify the selected local commit and the current remote target in separate commands",
+        "Push the exact verified commit with an explicit",
     ))
 
 
@@ -322,9 +325,33 @@ async def test_workflow_push_validates_local_completion_before_publishing_the_ta
     prompt = command["prompt"]
     assert prompt.index("Use the agreed plan") < prompt.index(REVIEW_INSTRUCTIONS) < prompt.index("Only after successful local completion")
     assert "not the task branch" in prompt
+    assert "verify that the selected local target remains a fast-forward descendant" in prompt
     assert "Resolve clear conflicts in the task worktree without asking" in command["instructions"]
     assert 'hashlib.sha256(fetch + b"\\0" + push).hexdigest()' in command["instructions"]
     assert command["context"]["fetchBeforeActions"] is True
+
+
+@pytest.mark.parametrize("name", ["git-push", "git-pr", "git-publish", "git-publish-pr"])
+async def test_every_push_path_includes_remote_identity_and_publication_preflight(name):
+    command = await prepare_command(AsyncMock(), ChatSession(id=uuid4()), parse_command(f"/{name}"))
+
+    assert 'hashlib.sha256(fetch + b"\\0" + push).hexdigest()' in command["instructions"]
+    assert "Push the exact verified commit with an explicit" in command["instructions"]
+    assert "After push, fetch or read the exact remote ref again" in command["instructions"]
+
+
+async def test_git_commands_require_platform_specific_fail_fast_shell_sequences():
+    command = await prepare_command(AsyncMock(), ChatSession(id=uuid4()), parse_command("/git-publish"))
+    instructions = command["instructions"]
+    assert all(text in instructions for text in (
+        "reported platform and shell",
+        "PowerShell-compatible syntax on Windows",
+        "do not use POSIX `test`, `cut`, `grep`, command substitution or pipelines",
+        "Run dependent read/verify steps separately from Git mutations",
+        "Never combine a guard and a push in one command",
+        "PowerShell check `$LASTEXITCODE` explicitly",
+        "Push the exact verified commit with an explicit",
+    ))
 
 
 async def test_worktree_checks_destination_policy_before_creating_files(monkeypatch):
