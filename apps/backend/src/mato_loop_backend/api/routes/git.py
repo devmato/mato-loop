@@ -17,6 +17,7 @@ from mato_loop_backend.sessions.coding import (
     grant_session_workspace,
     inspect_repository,
     persist_worktree_warning,
+    reattach_missing_worktree,
     remove_worktree,
     resolve_git_target,
     select_session_workspace,
@@ -36,19 +37,36 @@ class RepositoryRequest(BaseModel):
     current_directory: str = Field(min_length=1, max_length=4096)
     target_branch: str | None = Field(default=None, max_length=300)
     worktree_details: bool = False
+    session_id: UUID | None = None
 
     _target = field_validator("target_branch")(validate_git_branch)
 
 
-@router.post("/repository", response_model=RepositoryResult)
+class RepositoryResponse(RepositoryResult):
+    workspace_reattached: bool = False
+
+
+@router.post("/repository", response_model=RepositoryResponse)
 async def repository(
     payload: RepositoryRequest,
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> RepositoryResult:
+) -> RepositoryResponse:
     try:
-        return await inspect_repository(db, user.id, payload.execution_agent_id, payload.current_directory,
+        directory = payload.current_directory
+        reattached = False
+        if payload.session_id is not None:
+            session = await git_session(db, user, payload.session_id)
+            if (session.preferred_execution_agent_id == payload.execution_agent_id
+                    and session.current_directory == directory):
+                reattached = await reattach_missing_worktree(db, session)
+                if reattached:
+                    directory = session.current_directory
+        info = await inspect_repository(db, user.id, payload.execution_agent_id, directory,
                                         payload.target_branch, worktree_details=payload.worktree_details)
+        if reattached:
+            await db.commit()
+        return RepositoryResponse(**info.model_dump(), workspace_reattached=reattached)
     except SessionServiceError as exc:
         raise ApiError(exc.status_code, exc.code, field=exc.field, params=exc.params) from exc
 

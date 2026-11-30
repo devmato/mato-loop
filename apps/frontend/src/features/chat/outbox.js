@@ -109,6 +109,8 @@ export const outboxActions = {
           sanitizedSessionOptions(this.drafts.newSession.options)
         )),
         agentProfileId: sessionId ? this.activeAgentProfileId || null : null,
+        ...(this.current?.workspaceMode === 'worktree' && this.current.codingWorkspace?.path
+          ? { expectedWorktreePath: this.current.codingWorkspace.path } : {}),
         controlCenter: sessionId ? null : controlCenterRequestState(useControlCenterStore()),
         activeFile: activeFile === undefined ? useWorkspaceStore().activeFileSnapshot(
           this.activeContext?.preferredExecutionAgentId
@@ -433,6 +435,7 @@ export const outboxActions = {
           if (claim.fullVersion < fullVersion) scope.sessions.delete(key)
         }
       }
+      let reattachedCurrent = false
       for (const key of keys()) {
         if (!applies(key)) continue
         const previous = this.queuedMessages[key] || []
@@ -441,9 +444,14 @@ export const outboxActions = {
           const old = byId.get(entry.id)
           const next = { ...entry, attachments: entry.attachments.map((attachment, index) => ({ ...attachment,
             ...(old?.attachments[index]?.file ? { file: old.attachments[index].file } : {}) })) }
-          if (key !== this.activeQueueKey && entry.paused && entry.errorCode && entry.errorCode !== old?.errorCode) {
-            const detail = apiErrorMessage({ code: entry.errorCode }, 'Die Nachricht konnte nicht gesendet werden.')
-            notifyError({}, `Versand in einer anderen Session: ${detail}`)
+          if (entry.paused && entry.errorCode && entry.errorCode !== old?.errorCode) {
+            if (key !== this.activeQueueKey) {
+              const detail = apiErrorMessage({ code: entry.errorCode }, 'Die Nachricht konnte nicht gesendet werden.')
+              notifyError({}, `Versand in einer anderen Session: ${detail}`)
+            } else if (entry.errorCode === 'git.worktreeReattached') {
+              notifyError({ code: entry.errorCode })
+              reattachedCurrent = true
+            }
           }
           return equalJson(old, next) ? old : next
         })
@@ -456,6 +464,9 @@ export const outboxActions = {
         }
         if (next[0]?.paused) this.queuedSendPausedSessions[key] = true
         else delete this.queuedSendPausedSessions[key]
+      }
+      if (reattachedCurrent && currentId === this.current?.id) {
+        await this.refreshSession(currentId, { suppressErrorToast: true }).catch(() => {})
       }
     },
     async submitOutboxEntry(entry) {
@@ -507,6 +518,7 @@ export const outboxActions = {
             content: entry.content,
             run_id: entry.id,
             enqueue: true,
+            ...(entry.expectedWorktreePath ? { expected_worktree_path: entry.expectedWorktreePath } : {}),
             ...(entry.afterRunId ? { after_run_id: entry.afterRunId } : {}),
             ...(entry.agentProfileId ? { agent_profile_id: entry.agentProfileId } : {}),
             ...(entry.activeFile ? { active_file: entry.activeFile } : {})
@@ -560,7 +572,10 @@ export const outboxActions = {
             notifyError({}, 'Der Pausenstatus konnte nicht gespeichert werden.')
           }
           this.queuedSendPausedSessions[key] = true
-          if (key !== this.activeQueueKey) {
+          if (errorDescriptor(error)?.code === 'git.worktreeReattached') {
+            notifyError(error)
+            await this.refreshSession(entry.sessionId, { suppressErrorToast: true }).catch(() => {})
+          } else if (key !== this.activeQueueKey) {
             const detail = entry.deliveryError || 'Der Versand konnte nicht bestätigt werden.'
             notifyError({}, `Versand in einer anderen Session: ${detail}`)
           }

@@ -395,16 +395,53 @@ async def _worktree_stat(db, session, agent_id, path) -> WorkspaceStatResult:
     return result
 
 
-async def scheduled_worktree_is_missing(db, session, removal) -> bool:
+async def reattach_missing_worktree(db, session) -> bool:
+    """Rebind a locked session only after its recorded worktree is confirmed missing."""
+    from mato_loop_backend.sessions.service import (
+        SessionServiceError,
+        validate_execution_preferences,
+    )
+
+    binding = session.coding_workspace or {}
+    agent_id = session.preferred_execution_agent_id
+    path, root, common = (binding.get(key) for key in ("path", "repository", "commonDirectory"))
+    if (session.workspace_mode != "worktree" or not agent_id or not path or not root or not common
+            or path == root or binding.get("executionAgentId") != str(agent_id)
+            or not session.current_directory or not within(session.current_directory, path)):
+        return False
+    if not await _worktree_path_is_missing(db, session, agent_id, path):
+        return False
+
+    info = await inspect_repository(db, session.user_id, agent_id, root)
+    if (info.repository != root or info.common_directory != common
+            or not any(entry.main and entry.path == root for entry in info.worktrees)):
+        raise SessionServiceError(409, "git.worktreeChanged")
+    await require_worktree_idle(db, session, path)
+    fallback, policy = await validate_execution_preferences(db, session.user_id, agent_id, root)
+    if fallback != root:
+        raise SessionServiceError(409, "git.worktreeChanged")
+    # Git can recreate a worktree while the main checkout is being checked.
+    if not await _worktree_path_is_missing(db, session, agent_id, path):
+        raise SessionServiceError(409, "git.worktreeChanged")
+    bind_main_checkout(session, root, common)
+    await grant_session_workspace(db, session, policy)
+    return True
+
+
+async def _worktree_path_is_missing(db, session, agent_id, path) -> bool:
     from mato_loop_backend.sessions.service import SessionServiceError
 
     try:
-        await _worktree_stat(db, session, UUID(removal["agentId"]), removal["path"])
+        await _worktree_stat(db, session, agent_id, path)
     except SessionServiceError as exc:
         if exc.code == "file.pathNotFound":
             return True
         raise
     return False
+
+
+async def scheduled_worktree_is_missing(db, session, removal) -> bool:
+    return await _worktree_path_is_missing(db, session, UUID(removal["agentId"]), removal["path"])
 
 
 async def worktree_registration(db, session, info: RepositoryResult) -> float:
@@ -447,10 +484,32 @@ async def remove_session_worktree(db, session, *, impact=None, scheduled=None, r
             raise
 
 
+async def require_worktree_idle(db, session, directory):
+    from mato_loop_backend.sessions.service import ACTIVE_RUN_STATUSES, SessionServiceError
+
+    active_directories = await db.scalars(select(AgentRun.current_directory_snapshot).join(
+        ChatSession, ChatSession.id == AgentRun.session_id,
+    ).where(
+        ChatSession.user_id == session.user_id,
+        AgentRun.execution_agent_id == session.preferred_execution_agent_id,
+        AgentRun.status.in_(ACTIVE_RUN_STATUSES),
+    ))
+    if any(path and (within(path, directory) or within(directory, path)) for path in active_directories):
+        raise SessionServiceError(409, "git.worktreeInUse")
+
+
+def bind_main_checkout(session, root, common_directory):
+    session.coding_workspace = {**{key: value for key, value in (session.coding_workspace or {}).items()
+                                  if key not in {"baseCommit", "warningCode"}}, "mode": "local",
+        "executionAgentId": str(session.preferred_execution_agent_id),
+        "repository": root, "path": root, "commonDirectory": common_directory}
+    session.current_directory = root
+    session.workspace_mode = "local"
+
+
 async def remove_worktree(db, session, info: RepositoryResult, directory, *, force=False, expected_impact=None,
                           check_registration=False, recoverable=False):
     from mato_loop_backend.sessions.service import (
-        ACTIVE_RUN_STATUSES,
         SessionServiceError,
         add_directory_grant,
         model_for_session,
@@ -468,15 +527,7 @@ async def remove_worktree(db, session, info: RepositoryResult, directory, *, for
         raise SessionServiceError(409, "git.worktreeChanged")
     if directory == root:
         raise SessionServiceError(409, "git.mainWorktree")
-    active_directories = await db.scalars(select(AgentRun.current_directory_snapshot).join(
-        ChatSession, ChatSession.id == AgentRun.session_id,
-    ).where(
-        ChatSession.user_id == session.user_id,
-        AgentRun.execution_agent_id == session.preferred_execution_agent_id,
-        AgentRun.status.in_(ACTIVE_RUN_STATUSES),
-    ))
-    if any(path and (within(path, directory) or within(directory, path)) for path in active_directories):
-        raise SessionServiceError(409, "git.worktreeInUse")
+    await require_worktree_idle(db, session, directory)
     affected = await sessions_in_worktree(db, session.user_id, session.preferred_execution_agent_id, directory)
     if expected_impact is not None:
         registered_at = await worktree_registration(db, session, info)
@@ -511,12 +562,7 @@ async def remove_worktree(db, session, info: RepositoryResult, directory, *, for
         raise SessionServiceError(409, exc.code, params=exc.params) from exc
     previous_base = (session.coding_workspace or {}).get("baseCommit") if recoverable else None
     for item in affected:
-        item.coding_workspace = {**{key: value for key, value in (item.coding_workspace or {}).items()
-                                   if key not in {"baseCommit", "warningCode"}}, "mode": "local",
-            "executionAgentId": str(item.preferred_execution_agent_id),
-            "repository": root, "path": root, "commonDirectory": info.common_directory}
-        item.current_directory = root
-        item.workspace_mode = "local"
+        bind_main_checkout(item, root, info.common_directory)
     if recoverable:
         session.coding_workspace = {**(session.coding_workspace or {}), "worktreeRecovery": {
             "id": str(uuid5(session.id, f"trash-worktree:{directory}:{registered_at}")),

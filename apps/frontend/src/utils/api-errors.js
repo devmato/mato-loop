@@ -165,6 +165,7 @@ const messages = {
   'git.worktreePermissionDenied': ({ params }) => `Worktree nicht entfernt: Fehlende Löschrechte${params?.path ? ` bei „${params.path}“` : ''}. Prüfe Zugriffsrechte und Eigentümer.`,
   'git.worktreeInUse': () => 'Eine andere Session oder ein laufender Auftrag verwendet diesen Worktree noch.',
   'git.worktreeChanged': () => 'Der Arbeitsbereich passt nicht mehr zum ausgewählten Repository oder Computer. Bitte aktualisieren und erneut auswählen.',
+  'git.worktreeReattached': () => 'Der Worktree ist nicht mehr vorhanden. Diese Session nutzt jetzt den Hauptcheckout.',
   'git.worktreeRequired': () => 'Wähle für diese Aktion einen Projekt-Worktree in der Git-App.',
   'git.dirty': () => 'Bitte zuerst die Arbeitsänderungen committen. Zusätzliche oder ignorierte Dateien können das Entfernen verhindern.',
   'git.branchRequired': () => 'Der Arbeitsbereich steht auf Detached HEAD. Bitte zuerst einen Branch erstellen und auswählen.',

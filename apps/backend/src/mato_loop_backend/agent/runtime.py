@@ -315,7 +315,10 @@ class AgentRuntime:
                         {"path": current_directory},
                         DirectoryResult,
                     )
-                except ExecutionClientError:
+                except ExecutionClientError as exc:
+                    # A queued request must not run against a disappeared worktree.
+                    if chat_session.workspace_mode == "worktree" and exc.code == "file.pathNotFound":
+                        raise AgentRunError(exc.code) from exc
                     snapshot = None
                 else:
                     assert isinstance(directory, DirectoryResult)

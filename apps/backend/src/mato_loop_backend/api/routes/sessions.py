@@ -194,6 +194,7 @@ class SendMessageRequest(BaseModel):
     content: str = Field(max_length=200_000)
     enqueue: StrictBool = False
     after_run_id: UUID | None = None
+    expected_worktree_path: str | None = Field(default=None, min_length=1, max_length=4096)
     voice_attachment_indices: list[StrictInt] = Field(
         default_factory=list, alias="voiceAttachmentIndices"
     )

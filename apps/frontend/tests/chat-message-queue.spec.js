@@ -584,6 +584,39 @@ describe('chat message queue', () => {
       .toEqual([1, true, false])
   })
 
+  it('keeps the rejected message paused after a worktree fallback and uses the standard toast', async () => {
+    const chat = useChatStore()
+    activeSession(chat)
+    Object.assign(chat.current, { workspaceMode: 'worktree', codingWorkspace: { path: '/worktree' } })
+    const error = { response: { status: 409, data: { error: { code: 'git.worktreeReattached' } } } }
+    api.post.mockRejectedValueOnce(error)
+    api.get.mockResolvedValueOnce({ data: { id: 'session-1', workspaceMode: 'local', currentDirectory: '/main', messages: [] } })
+
+    await chat.send('Nicht im Hauptcheckout ausführen')
+    await chat.drainOutbox()
+
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(api.post.mock.calls[0][1].expected_worktree_path).toBe('/worktree')
+    expect(chat.activeQueuedMessages[0]).toMatchObject({ paused: true, content: 'Nicht im Hauptcheckout ausführen' })
+    expect(notifyError).toHaveBeenCalledExactlyOnceWith(error)
+    expect(chat.current.currentDirectory).toBe('/main')
+  })
+
+  it('reports a worktree fallback during delayed delivery only once', async () => {
+    const chat = useChatStore()
+    activeSession(chat)
+    api.get.mockImplementation(async (url) => ({ data: url === '/sessions/message-queue'
+      ? { items: [{ id: 'queued', sessionId: 'session-1', paused: true, serverQueued: true,
+        errorCode: 'git.worktreeReattached', attachments: [] }] }
+      : { id: 'session-1', workspaceMode: 'local', currentDirectory: '/main', messages: [] }
+    }))
+
+    await chat.refreshServerQueue()
+    await chat.refreshServerQueue()
+
+    expect(notifyError).toHaveBeenCalledExactlyOnceWith({ code: 'git.worktreeReattached' })
+  })
+
   it('saves a direct message before adding it to the active run, ahead of queued messages', async () => {
     const chat = useChatStore()
     activeSession(chat)

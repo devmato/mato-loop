@@ -1835,6 +1835,17 @@ async def send_message(
     after_run_id = getattr(payload, "after_run_id", None)
     if after_run_id is not None and not getattr(payload, "enqueue", False):
         raise SessionServiceError(422, "validation.invalid", field="after_run_id")
+    expected_worktree_path = getattr(payload, "expected_worktree_path", None)
+    if expected_worktree_path is not None and (
+        item.workspace_mode != "worktree" or (item.coding_workspace or {}).get("path") != expected_worktree_path
+    ):
+        raise SessionServiceError(409, "session.queueContextChanged")
+    from mato_loop_backend.sessions.coding import reattach_missing_worktree
+
+    if await reattach_missing_worktree(db, item):
+        # Save the new workspace, not the submission prepared for the old one.
+        await db.commit()
+        raise SessionServiceError(409, "git.worktreeReattached")
     if getattr(payload, "enqueue", False):
         from mato_loop_backend.sessions.message_queue import enqueue, schedule_delivery
 

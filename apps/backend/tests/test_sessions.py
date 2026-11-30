@@ -3266,6 +3266,53 @@ async def test_run_id_collision_with_another_owner_is_a_controlled_conflict(monk
     db.rollback.assert_awaited_once()
 
 
+@pytest.mark.parametrize("state", ["missing", "permission.denied", "executionAgent.unavailable", "different-repo"])
+async def test_submission_to_missing_worktree_does_not_start_in_main_checkout(monkeypatch, state):
+    from mato_loop_backend.sessions import coding, service
+
+    user = _user()
+    agent_id = uuid4()
+    session = ChatSession(id=uuid4(), user_id=user.id, preferred_execution_agent_id=agent_id,
+        current_directory="/worktree", workspace_mode="worktree", coding_workspace={
+            "mode": "worktree", "path": "/worktree", "repository": "/main",
+            "commonDirectory": "/main/.git", "executionAgentId": str(agent_id),
+        })
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    db.scalars.return_value = []
+    code = state if state in {"permission.denied", "executionAgent.unavailable"} else "file.pathNotFound"
+    monkeypatch.setattr(coding, "_worktree_stat", AsyncMock(side_effect=service.SessionServiceError(409, code)))
+    monkeypatch.setattr(coding, "inspect_repository", AsyncMock(return_value=coding.RepositoryResult(
+        repository="/main", common_directory="/other/.git" if state == "different-repo" else "/main/.git",
+        remotes=[], default_remote=None, default_branch="main", branch="main",
+        worktrees=[coding.WorktreeEntry(path="/main", branch="main", main=True, locked=False)],
+    )))
+    monkeypatch.setattr(service, "validate_execution_preferences", AsyncMock(return_value=("/main", "ask")))
+    monkeypatch.setattr(coding, "grant_session_workspace", AsyncMock())
+    start = AsyncMock()
+    monkeypatch.setattr(service, "start_message", start)
+
+    async def submit():
+        return await service.send_message(session.id, SendMessageRequest(
+            content="Continue", enqueue=True, expected_worktree_path="/worktree",
+        ), user, db, attachments=None, owned_session_query=AsyncMock(return_value=session),
+            duplicate_submission=AsyncMock(return_value=None), message_serializer=lambda _: {})
+
+    expected = {"missing": "git.worktreeReattached", "different-repo": "git.worktreeChanged"}.get(state, state)
+    with pytest.raises(service.SessionServiceError, match=expected):
+        await submit()
+    if state == "missing":
+        assert (session.current_directory, session.workspace_mode) == ("/main", "local")
+        db.commit.assert_awaited_once()
+        with pytest.raises(service.SessionServiceError, match="session.queueContextChanged"):
+            await submit()
+    else:
+        assert session.current_directory == "/worktree"
+        db.commit.assert_not_awaited()
+    start.assert_not_awaited()
+    db.add.assert_not_called()
+
+
 async def test_attachment_only_message_starts_run(monkeypatch) -> None:
     from mato_loop_backend.api.routes import sessions as sessions_route
 

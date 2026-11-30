@@ -125,6 +125,7 @@ async def remove_entry(db, session_id, request_id):
 
 async def deliver_next(session_id):
     from mato_loop_backend.agent.run_contracts import AgentRunError
+    from mato_loop_backend.sessions.coding import reattach_missing_worktree
     from mato_loop_backend.sessions.service import SessionServiceError, start_message
 
     async with AsyncSessionFactory() as db:
@@ -155,6 +156,10 @@ async def deliver_next(session_id):
             payload = entry.payload
             if payload["_workspace"] != workspace_binding(session):
                 raise AgentRunError("session.queueContextChanged")
+            if await reattach_missing_worktree(db, session):
+                entry.paused, entry.error_code = True, "git.worktreeReattached"
+                await db.commit()
+                return
             uploads = await db.scalars(select(QueuedAttachment).where(QueuedAttachment.message_id == entry_id).order_by(QueuedAttachment.position))
             attachments = [AttachmentInput(data=item.data, **{key: value for key, value in item.details.items() if key != "size"}) for item in uploads]
             await db.delete(entry)

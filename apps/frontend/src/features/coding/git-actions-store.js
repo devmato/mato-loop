@@ -15,6 +15,7 @@ export function gitFinishEntry(entry) {
     id: randomUuid(), ownerUserId: entry.ownerUserId, sessionId: entry.sessionId, projectId: entry.projectId,
     content: '/git-finish', attachments: [], activeFile: null, options: entry.options, controlCenter: entry.controlCenter,
     agentProfileId: entry.agentProfileId || entry.options?.agentProfileId || null,
+    ...(entry.expectedWorktreePath ? { expectedWorktreePath: entry.expectedWorktreePath } : {}),
     afterRunId: entry.id, sourceType: 'followup', paused: false,
     queuedAt: new Date(Date.parse(entry.queuedAt) + 1).toISOString()
   }
