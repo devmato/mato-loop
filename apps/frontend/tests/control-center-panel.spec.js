@@ -190,12 +190,12 @@ describe('control center panel', () => {
     await mountPanel()
 
     const button = notificationButton()
-    expect(button.querySelector('.q-badge').textContent).toBe('3')
+    expect(button.querySelector('.app-unread-dot')?.getAttribute('aria-hidden')).toBe('true')
     expect(button.getAttribute('aria-label')).toBe('Benachrichtigungen öffnen, 3 ungelesen')
 
     notifications.unreadCount = 0
     await nextTick()
-    expect(button.querySelector('.q-badge')).toBeNull()
+    expect(button.querySelector('.app-unread-dot')).toBeNull()
     expect(button.getAttribute('aria-label')).toBe('Benachrichtigungen öffnen, 0 ungelesen')
     expect(approvals.pending).toHaveLength(1)
     expect(questions.pending).toHaveLength(1)
@@ -237,13 +237,10 @@ describe('control center panel', () => {
     expect(notifications.style.display).toBe('none')
   })
 
-  it('uses a dense size-20 panel close button without col-auto and closes the draft', async () => {
+  it('closes the draft with the panel close button', async () => {
     await controlCenter.setOpen(true)
     await mountPanel()
     const close = root.querySelector('[aria-label="Control Center schließen"]')
-    expect(close.classList.contains('q-btn--dense')).toBe(true)
-    expect(close.style.fontSize).toBe('20px')
-    expect(close.classList.contains('col-auto')).toBe(false)
     close.click()
     await nextTick()
     expect(controlCenter.open).toBe(false)

@@ -71,10 +71,31 @@
 }
 
 .control-center__tabs {
+  --control-center-action-size: 40px;
+  --control-center-action-icon-size: 20px;
   min-width: 0;
-  min-height: 40px;
   flex: 0 0 auto;
+  column-gap: 2px;
   padding-block: 4px;
+
+  > .q-btn {
+    width: var(--control-center-action-size);
+    height: var(--control-center-action-size);
+    min-width: var(--control-center-action-size);
+    min-height: var(--control-center-action-size);
+    flex: none;
+  }
+
+  > .q-btn .q-icon,
+  .control-center__tab-add .q-icon {
+    font-size: var(--control-center-action-icon-size);
+  }
+}
+
+@media (pointer: coarse) {
+  .control-center__tabs {
+    --control-center-action-size: 44px;
+  }
 }
 
 .control-center__resize {
@@ -88,20 +109,11 @@
   }
 }
 
-@media (pointer: fine) {
+@media (pointer: fine), (pointer: none) {
   .control-center__tabs--desktop {
-    min-height: 32px;
+    --control-center-action-size: 34px;
+    --control-center-action-icon-size: 16px;
     padding-block: 0;
-
-    > .q-btn {
-      min-width: 32px;
-      min-height: 32px;
-      margin-left: 2px;
-
-      .q-icon { font-size: 16px; }
-    }
-
-    .control-center__tab-add .q-icon { font-size: 16px; }
 
     > .control-center__close {
       background: transparent;
@@ -160,7 +172,8 @@
 }
 
 .control-center__tab-add {
-  min-width: 32px;
+  min-width: var(--control-center-action-size);
+  min-height: var(--control-center-action-size);
   color: var(--app-muted);
 }
 

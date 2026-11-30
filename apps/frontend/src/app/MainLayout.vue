@@ -38,14 +38,7 @@
         aria-controls="control-center-panel"
         @click="openControlCenter"
       >
-        <q-badge
-          v-if="notifications.unreadCount"
-          floating
-          rounded
-          color="negative"
-          :label="notifications.unreadCount > 99 ? '99+' : notifications.unreadCount"
-          aria-hidden="true"
-        />
+        <span v-if="notifications.unreadCount > 0" class="app-unread-dot bg-negative" aria-hidden="true" />
       </q-btn>
     </div>
 

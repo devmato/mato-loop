@@ -263,7 +263,6 @@
             <template v-if="showControlCenterNavigation" #navigation>
               <q-btn
                 id="app-navigation-toggle"
-                class="q-mr-xs"
                 flat
                 round
                 icon="menu"

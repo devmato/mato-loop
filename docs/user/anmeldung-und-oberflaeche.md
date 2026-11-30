@@ -79,7 +79,7 @@ Reihenfolge, Dateiziele und Ansichten werden je Session gespeichert, Editorentw�
 
 Kurze App-Meldungen (Toasts) erscheinen auf schmalen Bildschirmen oben mittig unter der Kopfzeile, auf breiten Bildschirmen unten rechts. Das gilt auch bei geöffnetem Control Center. Verbindungs- und Update-Hinweise bleiben unten rechts. Mit **Meldung schließen** (`×`) blendest du Meldungen aus. Beim Update-Hinweis entspricht das **Später**; die automatische Verbindungsprüfung läuft auch nach dem Schließen weiter.
 
-Der globale Bereich **Benachrichtigungen** zeigt eine chronologische Liste. Sein Zähler zählt ausschließlich ungelesene Hinweise. Die schwebende Control-Center-Schaltfläche öffnet bei vorhandenem Zähler direkt diese Liste; sonst die zuletzt verwendete App.
+Ein Punkt an der Glocke oder der schwebenden Control-Center-Schaltfläche zeigt ungelesene Hinweise an. Die genaue Anzahl steht in der chronologischen Liste unter **Benachrichtigungen**. Die schwebende Schaltfläche öffnet bei ungelesenen Hinweisen direkt diese Liste, sonst die zuletzt verwendete App.
 
 Schalte den **Benachrichtigungston** über das Lautsprechersymbol oben im Benachrichtigungscenter ein, um einen kurzen Ton für neue Hinweise zu hören. Die Einstellung bleibt in diesem Browser bzw. in der installierten Web-App gespeichert. Nach dem Neuladen kann der Browser den Ton bis zur ersten Interaktion blockieren. Ist MatoLoop geschlossen oder im Hintergrund, steuern Browser und Betriebssystem den Ton für Web Push.
 

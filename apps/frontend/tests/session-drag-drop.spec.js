@@ -547,19 +547,24 @@ it.each([true, false])('refreshes changed grants only when the session app is vi
   visibility.mockRestore()
 })
 
-it('opens notifications from the Control Center badge and otherwise restores the active app', async () => {
+it('opens notifications when the Control Center shows an unread dot and otherwise restores the active app', async () => {
   const store = useInAppNotificationStore()
   const center = useControlCenterStore()
   center.activeContentId = 'session'
   store.unreadCount = 3
   await nextTick()
-  root.querySelector('#control-center-toggle').click()
+  const unreadToggle = root.querySelector('#control-center-toggle')
+  expect(unreadToggle.querySelector('.app-unread-dot')).not.toBeNull()
+  expect(unreadToggle.getAttribute('aria-label')).toBe('Benachrichtigungen im Control Center öffnen, 3 ungelesen')
+  unreadToggle.click()
   await nextTick()
   expect(center.openApp).toHaveBeenLastCalledWith('notifications')
   await center.setOpen(false)
   store.unreadCount = 0
   await nextTick()
-  root.querySelector('#control-center-toggle').click()
+  const toggle = root.querySelector('#control-center-toggle')
+  expect(toggle.querySelector('.app-unread-dot')).toBeNull()
+  toggle.click()
   await nextTick()
   expect(center.openApp).toHaveBeenLastCalledWith('session')
   delete center.activeContentId

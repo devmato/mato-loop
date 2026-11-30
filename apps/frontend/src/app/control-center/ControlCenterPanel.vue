@@ -73,7 +73,6 @@
         v-if="$q.screen.gt.sm && flexibleTabs.length"
         flat
         round
-        size="16px"
         class="control-center__tab-menu"
         icon="more_vert"
         aria-label="Geöffnete Tabs anzeigen"
@@ -103,7 +102,6 @@
         v-if="$q.screen.lt.md && chat.running"
         flat
         round
-        dense
         icon="stop"
         color="negative"
         aria-label="Agent-Anfrage stoppen"
@@ -115,8 +113,6 @@
         id="control-center-session-button"
         flat
         round
-        size="16px"
-        class="q-ml-xs"
         icon="tune"
         :color="!controlCenter.activeGlobalSectionId && controlCenter.activeAppId === 'session' ? 'primary' : undefined"
         :loading="!controlCenter.ready && controlCenter.requestedAppId === 'session'"
@@ -131,22 +127,13 @@
         :key="item.id"
         flat
         round
-        size="16px"
-        class="q-ml-xs"
         :icon="item.icon"
         :color="controlCenter.activeGlobalSectionId === item.id ? 'primary' : undefined"
         :loading="!controlCenter.ready && controlCenter.requestedAppId === item.id"
-        :aria-label="`${item.label} öffnen, ${notifications.unreadCount} ungelesen`"
+        :aria-label="item.id === 'notifications' ? `${item.label} öffnen, ${notifications.unreadCount} ungelesen` : `${item.label} öffnen`"
         @click="openContent(item.id)"
       >
-        <q-badge
-          v-if="badge(item.id)"
-          floating
-          rounded
-          color="negative"
-          text-color="white"
-          :label="badge(item.id)"
-        />
+        <span v-if="item.id === 'notifications' && notifications.unreadCount > 0" class="app-unread-dot bg-negative" aria-hidden="true" />
         <q-tooltip>{{ item.label }}</q-tooltip>
       </q-btn>
 
@@ -154,9 +141,7 @@
         v-if="maximizable"
         flat
         round
-        dense
-        size="20px"
-        class="control-center__resize q-ml-sm"
+        class="control-center__resize"
         :icon="maximized ? 'fullscreen_exit' : 'fullscreen'"
         :aria-label="maximizeLabel"
         @click="emit('toggle-maximized')"
@@ -167,9 +152,7 @@
       <q-btn
         flat
         round
-        dense
-        size="20px"
-        class="control-center__close q-ml-sm app-surface-tonal"
+        class="control-center__close app-surface-tonal"
         icon="close"
         aria-label="Control Center schließen"
         @click="closePanel"
@@ -351,13 +334,6 @@ function tabLabel(tab) {
     return agent ? `${content(tab.appId).label} · ${agentDisplayName(agent)}` : content(tab.appId).label
   }
   return content(tab.appId).label
-}
-
-function badge(appId) {
-  const count = appId === 'notifications'
-    ? notifications.unreadCount
-    : 0
-  return count > 99 ? '99+' : count || null
 }
 
 async function closePanel() {
