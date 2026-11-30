@@ -3,11 +3,11 @@ import { createApp, h, reactive } from 'vue'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
-import { Quasar } from 'quasar'
+import { Notify, Quasar } from 'quasar'
 import { quasarOptions } from './quasar-options'
 
-vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
-vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), put: vi.fn() } }))
+vi.mock('quasar', async () => ({ ...await import('quasar/dist/quasar.client.js'), Notify: { create: vi.fn() } }))
+vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }))
 vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm: async () => true }) }))
 
 import Page from '../src/features/providers/ProviderSettingsPage.vue'
@@ -86,4 +86,24 @@ it('keeps global and personal lists and creation scopes separate when switching 
     document.querySelector('.provider-dialog button[aria-label="Dialog schließen"]').click()
     await vi.waitFor(() => expect(document.querySelector('.provider-dialog')).toBeNull())
   }
+  providers.selectScope('instance')
+  const dismiss = vi.fn()
+  Notify.create.mockReturnValueOnce(dismiss)
+  let finishSync
+  api.post.mockImplementationOnce(() => new Promise(resolve => { finishSync = resolve }))
+  root.querySelector('[aria-label="Modelle für Privat anzeigen"]').click()
+  const sync = await vi.waitUntil(() => root.querySelector('[aria-label="Modelle aktualisieren"]:not(:disabled)'))
+  sync.click()
+  await vi.waitFor(() => expect(Notify.create).toHaveBeenCalledWith(expect.objectContaining({
+    message: 'Provider-Modelle werden synchronisiert …', spinner: true
+  })))
+  expect(sync.disabled).toBe(true)
+  expect(root.querySelector('.q-linear-progress, [aria-label="Modelle aktualisieren"] .q-spinner')).toBeNull()
+  expect(api.post).toHaveBeenCalledExactlyOnceWith('/providers/configuration/mine/models/sync', null, {
+    params: { scope: 'personal' }, suppressErrorToast: true
+  })
+  finishSync({ data: {} })
+  await vi.waitFor(() => expect(Notify.create).toHaveBeenCalledTimes(2))
+  expect(Notify.create).toHaveBeenLastCalledWith({ type: 'positive', message: 'Provider-Modelle synchronisiert.' })
+  expect(dismiss).toHaveBeenCalledOnce()
 })

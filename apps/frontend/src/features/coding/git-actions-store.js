@@ -10,6 +10,14 @@ import { useWorkspaceStore } from 'stores/workspace'
 
 const inWorktree = (path, directory) => Boolean(directory && (path === directory || path?.startsWith(`${directory}/`)))
 
+const gitNotices = {
+  'branch-create': { pending: 'Branch wird erstellt …', success: 'Branch erstellt.' },
+  'branch-rename': { pending: 'Branch wird umbenannt …', success: 'Branch umbenannt.' },
+  'branch-switch': { pending: 'Branch wird gewechselt …', success: 'Branch gewechselt.' },
+  'branch-delete': { pending: 'Branch wird gelöscht …', success: 'Branch gelöscht.' },
+  remove: { pending: 'Worktree wird entfernt …', success: 'Worktree entfernt.' }
+}
+
 export function gitFinishEntry(entry) {
   return {
     id: randomUuid(), ownerUserId: entry.ownerUserId, sessionId: entry.sessionId, projectId: entry.projectId,
@@ -64,10 +72,12 @@ export const useGitActionStore = defineStore('git-actions', {
           const select = () => api.put(`/coding/sessions/${session.id}/workspace`, {
             ...values, ...(values.create && !values.restore ? { worktree_id: randomUuid() } : {})
           })
-          const { data } = await (values.create ? withRemovalNotice(select, {
-            pending: values.restore ? 'Worktree wird wiederhergestellt …' : 'Worktree wird erstellt …',
-            success: values.restore ? 'Worktree wiederhergestellt.' : 'Worktree erstellt.'
-          }) : select())
+          const notice = values.restore && values.create
+            ? { pending: 'Worktree wird wiederhergestellt …', success: 'Worktree wiederhergestellt.' }
+            : values.create
+              ? { pending: 'Worktree wird erstellt …', success: 'Worktree erstellt.' }
+              : { pending: 'Arbeitsbereich wird gewechselt …', success: 'Arbeitsbereich gewechselt.' }
+          const { data } = await withRemovalNotice(select, notice)
           chat.updateCachedSession(session.id, item => ({ ...item, ...data }))
           if (chat.current?.id === session.id) {
             Object.assign(chat.current, data)
@@ -82,16 +92,15 @@ export const useGitActionStore = defineStore('git-actions', {
               currentDirectory: session.currentDirectory, repository, target: values.directory || values.name
             }
             const losesWorkspace = action === 'remove' && inWorktree(session.currentDirectory, values.directory)
-            await withRemovalNotice(mutate, action === 'remove'
-              ? { pending: 'Worktree wird entfernt …', success: 'Worktree entfernt.' }
-              : { pending: 'Branch wird gelöscht …', success: 'Branch gelöscht.' })
+            await withRemovalNotice(mutate, gitNotices[action])
             if (losesWorkspace) {
               this.removedWorkspaces[session.id] = { agentId: this.pendingRemoval.agentId, directory: values.directory }
             }
             // A failed refresh does not undo a committed Git removal.
             await this.refreshWorkspace(session.id)
           } else {
-            await mutate()
+            if (Object.hasOwn(gitNotices, action)) await withRemovalNotice(mutate, gitNotices[action])
+            else await mutate()
             await chat.refreshSession(session.id)
           }
         }

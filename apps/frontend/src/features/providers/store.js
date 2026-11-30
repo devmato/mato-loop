@@ -94,8 +94,7 @@ function effectiveAudioAnalysisModelOptions(state) {
   })
 }
 
-async function mutateAndRefresh(store, request) {
-  const scope = store.scope
+async function mutateAndRefresh(store, request, scope = store.scope) {
   const response = await request()
   if (store.scope !== scope) return response
   const payload = response?.data
@@ -246,8 +245,9 @@ export const useProviderStore = defineStore('providers', {
       this.personalProvidersEnabled = enabled
       this.personalPolicyLoaded = true
     },
-    async syncModels(id) {
-      return (await mutateAndRefresh(this, () => api.post(`/providers/configuration/${id}/models/sync`, null, scopeConfig(this.scope))))?.data
+    async syncModels(id, scope = this.scope, { suppressErrorToast = false } = {}) {
+      return (await mutateAndRefresh(this, () => api.post(`/providers/configuration/${id}/models/sync`, null,
+        scopeConfig(scope, suppressErrorToast ? { suppressErrorToast: true } : {})), scope))?.data
     },
     async createModel(id, payload) {
       return (await mutateAndRefresh(

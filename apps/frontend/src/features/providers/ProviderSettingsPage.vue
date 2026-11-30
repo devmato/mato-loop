@@ -121,7 +121,7 @@
             </q-item-section>
           </template>
 
-          <q-linear-progress v-if="syncing[provider.id]" indeterminate color="primary" />
+          <q-linear-progress v-if="syncing[provider.id] === 'automatic'" indeterminate color="primary" />
           <q-card-section class="provider-models-section">
             <div class="provider-models-toolbar">
               <div>
@@ -137,9 +137,8 @@
                 dense
                 icon="refresh"
                 aria-label="Modelle aktualisieren"
-                :loading="syncing[provider.id]"
-                :disable="!canEdit(provider) || !supportsDiscovery(provider)"
-                @click="syncProviderModels(provider)"
+                :disable="Boolean(syncing[provider.id]) || !canEdit(provider) || !supportsDiscovery(provider)"
+                @click="syncProviderModels(provider, 'manual')"
               >
                 <q-tooltip>{{ discoveryHint(provider) }}</q-tooltip>
               </q-btn>
@@ -553,7 +552,7 @@ async function handleProviderCreated(id) {
   expandedProviders[id] = true
   const found = providers.providers.find((item) => item.id === id)
   const provider = found && { ...found, scope: providers.scope }
-  if (provider) await syncProviderModels(provider)
+  if (provider && supportsDiscovery(provider)) return syncProviderModels(provider)
   await loadPage()
 }
 
@@ -561,7 +560,7 @@ async function handleProviderUpdated(id) {
   expandedProviders[id] = true
   const found = providers.providers.find((item) => item.id === id)
   const provider = found && { ...found, scope: providers.scope }
-  if (provider && supportsDiscovery(provider)) await syncProviderModels(provider)
+  if (provider && supportsDiscovery(provider)) return syncProviderModels(provider)
   await loadPage()
 }
 
@@ -591,18 +590,22 @@ async function toggleModel(model, provider, enabled) {
   }
 }
 
-async function syncProviderModels(provider) {
-  if (!supportsDiscovery(provider)) return
-  await prepareScope(provider.scope)
-  syncing[provider.id] = true
+async function syncProviderModels(provider, mode = 'automatic') {
+  if (syncing[provider.id] || !canEdit(provider) || !supportsDiscovery(provider)) return
+  syncing[provider.id] = mode
   syncFailed[provider.id] = false
   try {
-    await providers.syncModels(provider.id)
+    const sync = () => providers.syncModels(provider.id, provider.scope, { suppressErrorToast: true })
+    if (mode === 'manual') {
+      await withRemovalNotice(sync, {
+        pending: 'Provider-Modelle werden synchronisiert …', success: 'Provider-Modelle synchronisiert.'
+      })
+    } else await sync()
   } catch {
     syncFailed[provider.id] = true
   } finally {
-    syncing[provider.id] = false
     await loadPage()
+    delete syncing[provider.id]
   }
 }
 
