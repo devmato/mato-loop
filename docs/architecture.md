@@ -127,9 +127,9 @@ Provider input is a transient, budgeted projection. Compaction summarizes a comp
 
 ## Error Contract
 
-API, tool and persistent runtime failures use `error.code`, a centrally controlled English `error.message`, optional `error.params` and `error.field`. Never expose raw Pydantic, provider or exception text. HTTP status supplies a safe fallback for unknown codes.
+API, tool and persistent runtime failures use `error.code`, a centrally controlled English `error.message`, optional `error.params` and `error.field`. Never expose raw Pydantic, provider or exception text. For unexpected computer-agent failures, log the operation, request ID and exception type locally, without arguments or exception text.
 
-The frontend translates centrally in `apps/frontend/src/utils/api-errors.js`. Axios failures produce one central negative toast; persistent agent errors are ordinary canonical chat responses, not duplicate toasts. SSE accelerates that state. Non-persistable SSE and other non-Axios errors use the same formatter and toast helper. Frontend code must not compare error text or render structured error objects directly.
+The frontend translates centrally in `apps/frontend/src/utils/api-errors.js`. Distinguish unconfirmed writes from rejected actions; for a confirmed failure, prefer a specific code, then a useful HTTP hint or a description of the failed action, then a generic fallback. Axios failures use a central toast by default. Outbox failures appear on the affected message; notify separately only for a new failure outside the active chat. Persistent agent errors are canonical chat responses. Frontend code must not compare error text or render structured error objects directly.
 
 For field validation, return a stable code and structured details, for example:
 

@@ -145,6 +145,7 @@
       >
         <q-icon :name="metadata.deliveryIcon" size="1em" aria-hidden="true" />
         <span>{{ metadata.deliveryLabel }}</span>
+        <span v-if="message.deliveryError">· {{ message.deliveryError }}</span>
       </span>
       <span v-if="!readOnly && message.queueRecoveryId" class="text-negative" role="status">Lokaler Versand pausiert</span>
       <q-btn

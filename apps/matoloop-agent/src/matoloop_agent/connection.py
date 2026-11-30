@@ -676,7 +676,12 @@ class MatoLoopAgent:
                         )
                     )
                 except Exception as exc:
-                    logger.error("Execution operation failed")
+                    logger.error(
+                        "Execution operation failed: operation=%r request_id=%s exception=%s",
+                        request.operation,
+                        request.id,
+                        type(exc).__name__,
+                    )
                     await send(
                         Response(
                             id=request.id,

@@ -4,7 +4,7 @@ import { controlCenterRequestState, useControlCenterStore } from 'src/stores/con
 import { useWorkspaceStore } from 'src/stores/workspace'
 import { buildAttachmentFormData, releaseAttachmentDrafts } from 'src/features/chat/attachments'
 import { newSessionQueueKey, queueKeyForEntry, sanitizedSessionOptions, sessionCreatePayload, sessionScopeKey, sortSessions } from 'src/features/chat/state'
-import { errorDescriptor } from 'src/utils/api-errors'
+import { apiErrorMessage, errorDescriptor } from 'src/utils/api-errors'
 import { compareChatOutboxEntries, deleteChatOutboxEntry, deleteChatOutboxEntries, pauseChatOutboxEntries, saveChatOutboxEntry } from 'src/features/chat/outbox-storage'
 import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import { randomUuid } from 'src/utils/random-id'
@@ -441,7 +441,10 @@ export const outboxActions = {
           const old = byId.get(entry.id)
           const next = { ...entry, attachments: entry.attachments.map((attachment, index) => ({ ...attachment,
             ...(old?.attachments[index]?.file ? { file: old.attachments[index].file } : {}) })) }
-          if (entry.errorCode && entry.errorCode !== old?.errorCode) notifyError({ code: entry.errorCode })
+          if (key !== this.activeQueueKey && entry.paused && entry.errorCode && entry.errorCode !== old?.errorCode) {
+            const detail = apiErrorMessage({ code: entry.errorCode }, 'Die Nachricht konnte nicht gesendet werden.')
+            notifyError({}, `Versand in einer anderen Session: ${detail}`)
+          }
           return equalJson(old, next) ? old : next
         })
         const serverIds = new Set(server.map(entry => entry.id))
@@ -549,13 +552,18 @@ export const outboxActions = {
         } else {
           entry.paused = true
           if (!error?.response || error.response.status >= 500) entry.deliveryUnconfirmed = true
+          entry.deliveryError = entry.deliveryUnconfirmed ? null : apiErrorMessage(error, entry.sessionId
+            ? 'Die Nachricht konnte nicht gesendet werden.' : 'Die Session konnte nicht erstellt werden.')
           try {
             await saveChatOutboxEntry(toRaw(entry))
           } catch {
             notifyError({}, 'Der Pausenstatus konnte nicht gespeichert werden.')
           }
           this.queuedSendPausedSessions[key] = true
-          notifyError(error)
+          if (key !== this.activeQueueKey) {
+            const detail = entry.deliveryError || 'Der Versand konnte nicht bestätigt werden.'
+            notifyError({}, `Versand in einer anderen Session: ${detail}`)
+          }
         }
         return null
       } finally {

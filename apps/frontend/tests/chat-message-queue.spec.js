@@ -27,6 +27,7 @@ import * as outboxStorage from '../src/features/chat/outbox-storage'
 import { buildAttachmentFormData, MAX_ATTACHMENT_DRAFT_BYTES } from '../src/features/chat/attachments'
 import { withQueuedTranscriptMessages } from '../src/features/chat/transcript'
 import { sessionSidebarStatus } from '../src/features/chat/session-groups'
+import { notifyError } from '../src/utils/notifications'
 
 const originalURL = globalThis.URL
 
@@ -263,6 +264,19 @@ describe('chat message queue', () => {
     expect(chat.activeAgentProfileId).toBe('agent-b')
     expect(chat.getAudioDictation('session-1').files[0]).toBe(audio)
     expect(chat.getAudioDictation()).toBeNull()
+  })
+
+  it('shows a generic rejection of the first message on that message, without a toast', async () => {
+    const chat = useChatStore()
+    vi.mocked(notifyError).mockClear()
+    api.post.mockRejectedValueOnce({ response: { status: 409, data: { error: {
+      code: 'tool.executionFailed', message: 'Private exception detail'
+    } } } })
+    await chat.send('Erste Nachricht')
+    const [message] = withQueuedTranscriptMessages([], chat.activeQueuedMessages)
+    expect([message.deliveryStatus, message.deliveryError, vi.mocked(notifyError).mock.calls.length]).toEqual([
+      'failed', 'Die Session konnte nicht erstellt werden.', 0
+    ])
   })
 
   it('keeps an idle submission queued until the server accepts it', async () => {
@@ -967,16 +981,24 @@ describe('chat message queue', () => {
       .toEqual([['/sessions/session-1/messages/sent/undo'], 'session-1', [], 'Erster Entwurf'])
   })
 
-  it('keeps the visible queue untouched when refreshing another session', async () => {
+  it('keeps the visible queue untouched and announces a new failure in another session once', async () => {
     const chat = useChatStore()
     activeSession(chat)
     const entry = { id: 'visible', sessionId: 'session-1', content: 'Entwurf', queuePosition: 1, serverQueued: true, attachments: [] }
     api.get.mockResolvedValueOnce({ data: { items: [entry] } })
     await chat.refreshServerQueue()
     const visibleQueue = chat.activeQueuedMessages
-    api.get.mockResolvedValueOnce({ data: { items: [{ ...entry, id: 'other-entry', sessionId: 'other' }] } })
+    const failed = { ...entry, paused: true, errorCode: 'tool.executionFailed' }
+    vi.mocked(notifyError).mockClear()
+    api.get.mockResolvedValueOnce({ data: { items: [failed] } })
+    await chat.refreshServerQueue(['session-1'])
+    const pausedQueue = chat.activeQueuedMessages
+    api.get.mockResolvedValue({ data: { items: [{ ...failed, id: 'other-entry', sessionId: 'other' }] } })
     await chat.refreshServerQueue(['other'])
-    expect(chat.activeQueuedMessages).toBe(visibleQueue)
+    await chat.refreshServerQueue(['other'])
+    expect([pausedQueue !== visibleQueue, chat.activeQueuedMessages === pausedQueue, vi.mocked(notifyError).mock.calls]).toEqual([
+      true, true, [[{}, 'Versand in einer anderen Session: Die Nachricht konnte nicht gesendet werden.']]
+    ])
   })
 
   it('restores server uploads and ignores a queue response started before removal', async () => {

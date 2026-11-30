@@ -24,6 +24,7 @@ _MESSAGES = {
     "voice.taskOutcomeUnknown": "Task dispatch was interrupted. Inspect the work session before retrying.",
     "git.sessionRequired": "Select a coding session before running this command.",
     "git.notRepository": "The selected directory is not a Git repository.",
+    "git.repositoryCheckFailed": "The Git repository could not be checked.",
     "git.configurationRequired": "Configure the Git source and target branch for this action.",
     "git.projectWorkspaceRequired": "Use the configured project computer and repository for a managed worktree.",
     "git.repositoryRootRequired": "Select the root directory of the Git repository.",

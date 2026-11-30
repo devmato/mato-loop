@@ -38,6 +38,10 @@ export function withQueuedTranscriptMessages(messages, queuedMessages, sendingId
       sourceType: entry.sourceType,
       attachments: entry.attachments,
       ...(entry.deliveryUnconfirmed ? { deliveryUnconfirmed: true } : {}),
+      ...(entry.paused && !entry.deliveryUnconfirmed ? {
+        deliveryError: entry.deliveryError || (entry.errorCode && apiErrorMessage({ code: entry.errorCode },
+          'Die Nachricht konnte nicht gesendet werden.'))
+      } : {}),
       deliveryStatus: entry.paused ? 'failed'
         : !entry.serverQueued && (entry.id === sendingId || entry.id === pendingId) ? 'sending' : 'queued'
     }))]

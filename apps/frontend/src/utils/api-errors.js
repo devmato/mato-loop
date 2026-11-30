@@ -153,6 +153,7 @@ const messages = {
   'git.configurationRequired': () => 'Prüfe die Git-Konfiguration: Worktrees benötigen einen Zielbranch, Veröffentlichung und Synchronisierung zusätzlich einen Remote.',
   'git.projectWorkspaceRequired': () => 'Verwende für den Worktree den Computer und das Repository aus den Projektvorgaben.',
   'git.repositoryRootRequired': () => 'Wähle die Wurzel des Git-Repositorys als Projektverzeichnis.',
+  'git.repositoryCheckFailed': () => 'Das Git-Repository konnte nicht geprüft werden.',
   'git.remoteRequired': () => 'Der konfigurierte Git-Remote ist nicht verfügbar.',
   'git.localRemoteUnsupported': () => 'Für den Abruf eines Worktree-Ausgangsstands ist ein Netzwerk-Remote nötig. Lokale Pfad-Remotes können über die normalen Shell-Tools verwendet werden.',
   'git.localBranchRequired': () => 'Der lokale Zielbranch fehlt oder enthält noch keinen Commit. Prüfe den Zielbranch und erstelle bei Bedarf zuerst einen Commit.',
@@ -791,15 +792,19 @@ export async function decodeBlobApiError(source) {
   return source
 }
 
+const genericErrorCodes = new Set(['tool.executionFailed', 'http.conflict', 'http.requestFailed', 'internal.unexpected'])
+
 export function apiErrorMessage(source, fallback) {
   const error = errorDescriptor(source)
-  const formatter = error ? messages[error.code] : null
-  if (formatter) return formatter(error)
   const method = source?.config?.method?.toLowerCase()
   if (method && !['get', 'head', 'options'].includes(method) && isApiConnectionFailure(source)) {
     return 'Der Ausgang der Aktion ist unklar. Prüfe zuerst, ob die Änderung übernommen wurde, bevor du es erneut versuchst.'
   }
+  const formatter = error && Object.hasOwn(messages, error.code) ? messages[error.code] : null
+  if (formatter && (!fallback || !genericErrorCodes.has(error.code))) return formatter(error)
+  const status = source?.response?.status
+  if ([401, 403, 429].includes(status)) return statusMessages[status]
   if (fallback) return fallback
   if (source?.request && !source?.response) return messages['network.unavailable']()
-  return statusMessages[source?.response?.status] || 'Die Aktion ist fehlgeschlagen.'
+  return statusMessages[status] || 'Die Aktion ist fehlgeschlagen.'
 }

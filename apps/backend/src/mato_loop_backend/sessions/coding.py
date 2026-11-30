@@ -212,7 +212,8 @@ async def inspect_repository(db, user_id, agent_id, directory, target_branch=Non
             arguments.pop("checkRemoval")
             result = await client.request("git.repository", arguments, RepositoryResult)
     except ExecutionClientError as exc:
-        raise SessionServiceError(409, exc.code) from exc
+        code = "git.repositoryCheckFailed" if exc.code == "tool.executionFailed" else exc.code
+        raise SessionServiceError(409, code) from exc
     if result.repository is not None:
         if result.common_directory is None:
             raise SessionServiceError(502, "executionAgent.protocolError")
@@ -298,7 +299,8 @@ async def select_session_workspace(db, session, project, directory=None, *, crea
         except ExecutionClientError as exc:
             if recovery and exc.code == "tool.invalidArguments" and exc.field == "restoreCommit":
                 raise SessionServiceError(409, "executionAgent.updateRequired") from exc
-            raise SessionServiceError(409, exc.code) from exc
+            code = "git.worktreeFailed" if exc.code == "tool.executionFailed" else exc.code
+            raise SessionServiceError(409, code) from exc
         if (created.path not in paths or created.repository != root or created.common_directory != original.common_directory
                 or created.target_branch != target or created.branch not in {None, f"worktree-{created.path.rsplit('/', 1)[-1]}"}
                 or (recovery and created.base_commit != recovery["commit"])):
