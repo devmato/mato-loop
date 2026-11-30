@@ -391,7 +391,8 @@ describe('voice attachment composer', () => {
     expect(root.querySelector('.chat-composer__dropzone')).toBeNull()
   })
 
-  it('keeps the session skeleton until the switched transcript has been positioned', async () => {
+  it('hides a stale cached tail and keeps the skeleton until the switched transcript has been positioned', async () => {
+    chat.cacheSessionWindow({ id: 'session-2', messages: [{ id: 'cached-tail', role: 'user' }] })
     let resolveSession
     const nextSession = new Promise(resolve => { resolveSession = resolve })
     mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
@@ -399,8 +400,10 @@ describe('voice attachment composer', () => {
       : url === '/sessions/session-2' ? await nextSession : { items: [] } }))
     showPage.value = true
     await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) [data-message-id="answer"]')).not.toBeNull())
+    chat.invalidateSessionHistory('session-2')
     await router.push('/?session=session-2')
     await vi.waitFor(() => expect(root.querySelector('[aria-label="Session wird geladen"]')).not.toBeNull())
+    expect(root.querySelector('[data-message-id="cached-tail"]')).toBeNull()
     const skeleton = root.querySelector('[aria-label="Session wird geladen"]')
     resolveSession({ id: 'session-2', messages: [{ id: 'next', role: 'assistant', content: 'Next' }] })
     await vi.waitFor(() => expect(root.querySelector('.chat-transcript.invisible [data-message-id="next"]')).not.toBeNull(), { interval: 1 })

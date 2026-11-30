@@ -76,7 +76,7 @@
         <slot v-else :resize-start="beginActivityResize" :resized="scheduleTranscriptLayout" />
       </div>
     </q-scroll-area>
-    <div v-if="loading" class="chat-transcript chat-history-loading chat-page__session-loading q-pa-md" role="status" aria-label="Session wird geladen">
+    <div v-if="showLoading" class="chat-transcript chat-history-loading chat-page__session-loading q-pa-md" role="status" aria-label="Session wird geladen">
       <div v-for="width in ['42%', '86%', '64%']" :key="width" class="chat-session-skeleton" aria-hidden="true">
         <q-skeleton type="text" width="88px" />
         <q-skeleton type="text" :width="width" height="24px" />
@@ -87,7 +87,7 @@
 </template>
 
 <script setup>
-import { computed, ref, shallowRef, toRef } from 'vue'
+import { computed, ref, shallowRef, toRef, watch } from 'vue'
 import ChatMessage from './ChatMessage.vue'
 import { buildChatTranscript } from '../transcript'
 import { parseQuotedMessage } from '../quote-drafts'
@@ -146,6 +146,13 @@ const {
 })
 const loading = computed(() => !props.loadError && !positionLoadFailed.value
   && (props.showMessages ? transcriptPreparing.value : props.source.loading && !props.source.current))
+const showLoading = ref(false)
+watch([loading, () => props.sessionId], ([pending], _, onCleanup) => {
+  showLoading.value = pending && props.readOnly
+  if (!pending || props.readOnly) return
+  const timer = setTimeout(() => { showLoading.value = true }, 150)
+  onCleanup(() => clearTimeout(timer))
+}, { immediate: true })
 
 defineExpose({
   followingBottom, transcriptPreparing, historyWindow, positionLoadFailed, retryPositionLoad,

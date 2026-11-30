@@ -465,6 +465,8 @@ export const sessionsActions = {
       this.selectedSessionId = id
       this.sessionLoadPromise = null
       this.sessionLoadVersion += 1
+      this.currentHistoryRevision = -1
+      const historyRevision = this.sessionHistoryRevision
       this.scheduleQueueDrain(0)
       const loadVersion = this.sessionLoadVersion
       const controller = id ? markRaw(new AbortController()) : null
@@ -476,7 +478,8 @@ export const sessionsActions = {
         ? this.sessionDetails.find(session => session.id === id && Array.isArray(session.messages)
           && !session.archived && !session.readOnly)
         : null
-      this.current = cached ? { ...cached, messages: [...cached.messages], contextSummaries: [...(cached.contextSummaries || [])] } : null
+      this.current = cached && !cached.historyStale && !this.sessionHistorySyncInterrupted
+        ? { ...cached, messages: [...cached.messages], contextSummaries: [...(cached.contextSummaries || [])] } : null
       this.olderMessagesLoading = false
       this.olderMessagesLoadFailed = false
       this.olderMessagesPromise = null
@@ -556,6 +559,7 @@ export const sessionsActions = {
             session.messages = session.messages?.map(message => keys.has(message.id) ? { ...message, renderId: keys.get(message.id) } : message)
           }
           controlCenter.syncSession(session)
+          this.currentHistoryRevision = historyRevision
           this.applySessionResult(session)
           this.olderMessagesLoadFailed = historyFailed
           if (session.activeRun && this.runId !== session.activeRun.id) {
@@ -622,6 +626,7 @@ export const sessionsActions = {
         this.sessionRequestController?.abort()
         this.sessionLoadVersion += 1
         const loadVersion = this.sessionLoadVersion
+        const historyRevision = this.sessionHistoryRevision
         const controller = markRaw(new AbortController())
         this.sessionRequestController = controller
         try {
@@ -676,6 +681,7 @@ export const sessionsActions = {
               )
               session.nextMessageCursor = this.current.nextMessageCursor
             }
+            this.currentHistoryRevision = historyRevision
             this.applySessionResult(session)
             useControlCenterStore().syncBrowserTab(session)
             this.loadError = null
@@ -1051,7 +1057,20 @@ export const sessionsActions = {
       this.updateSessionSummary(session)
       this.cacheSessionWindow(session)
     },
+    invalidateSessionHistory(id) {
+      if (!id || id === this.selectedSessionId) this.sessionHistoryRevision += 1
+      if (!this.sessionDetails.some(item => (!id || item.id === id) && !item.historyStale)) return
+      this.sessionDetails = this.sessionDetails.map(item => !id || item.id === id ? { ...item, historyStale: true } : item)
+    },
+    setSessionHistorySyncInterrupted(interrupted) {
+      if (this.sessionHistorySyncInterrupted === interrupted) return
+      this.sessionHistorySyncInterrupted = interrupted
+      this.invalidateSessionHistory()
+    },
     cacheSessionWindow(session) {
+      // Pagination and responses started before an incoming change cannot validate the tail.
+      if (this.sessionHistorySyncInterrupted || (session.id === this.selectedSessionId
+        && this.currentHistoryRevision !== this.sessionHistoryRevision)) return
       const others = this.sessionDetails.filter(item => item.id !== session.id)
       const { messages, contextSummaries, nextMessageCursor } = session
       // Never slice a cursor window: the cursor would skip dropped carriers, and

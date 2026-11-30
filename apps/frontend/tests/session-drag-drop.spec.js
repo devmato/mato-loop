@@ -58,6 +58,8 @@ const { chat, confirm, notifications, projects, pending, quasar, routeUpdate, te
       refreshSessions: vi.fn().mockResolvedValue(),
       reconcileSessionList: vi.fn().mockResolvedValue(),
       invalidateSessionLists: vi.fn().mockResolvedValue(),
+      invalidateSessionHistory: vi.fn(),
+      setSessionHistorySyncInterrupted: vi.fn(),
       applySessionSummaries: vi.fn().mockResolvedValue(),
       syncSessionSummaries: vi.fn().mockResolvedValue(),
       updateCachedSessions: vi.fn(),
@@ -406,6 +408,7 @@ it.each([false, true])('handles six background-session updates (status pushed=%s
       source.emit([{ resource: 'sessions', sessionId: summary.id, ...(pushed && { summary: { ...summary, activeRunStatus: 'running' } }) }])
       source.emit([{ resource: 'messages', sessionId: summary.id, ...(pushed && { summary }) }, project])
     }
+    expect(chat.invalidateSessionHistory.mock.calls).toEqual(sessions.map(id => [id]))
     await vi.advanceTimersByTimeAsync(100)
     expect({
       sessionUpdates: chat.applySessionSummaries.mock.calls,

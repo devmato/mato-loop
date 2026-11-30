@@ -141,6 +141,10 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     if (disposed) return
     if (!changes.length) return
     for (const change of changes) {
+      // Invalidate before the debounced refresh so a tab can be opened immediately after the hint.
+      if (change.resource === 'messages' || change.resource === 'all') {
+        chat.invalidateSessionHistory(change.resource === 'messages' ? change.sessionId : undefined)
+      }
       if (pendingChanges.has('all:') && change.resource !== 'notifications') continue
       const key = `${change.resource}:${change.sessionId || change.projectId || ''}`
       // Keep delivery order when different resources describe the same session.
@@ -271,6 +275,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
 
   function connectChanges() {
     if (disposed) return
+    chat.setSessionHistorySyncInterrupted(true)
     changeSource?.close()
     const source = new EventSource('/api/events')
     changeSource = source
@@ -279,7 +284,14 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
       window.clearTimeout(heartbeatTimer)
       heartbeatTimer = window.setTimeout(connectChanges, 45_000)
     }
-    source.onopen = heartbeat
+    source.onopen = () => {
+      if (disposed || changeSource !== source) return
+      chat.setSessionHistorySyncInterrupted(false)
+      heartbeat()
+    }
+    source.onerror = () => {
+      if (!disposed && changeSource === source) chat.setSessionHistorySyncInterrupted(true)
+    }
     source.addEventListener('keepalive', heartbeat)
     source.addEventListener('changed', (event) => {
       if (disposed || changeSource !== source) return
@@ -378,6 +390,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
 
   onBeforeUnmount(() => {
     disposed = true
+    chat.setSessionHistorySyncInterrupted(true)
     changeSource?.close()
     window.clearTimeout(heartbeatTimer)
     window.clearTimeout(refreshTimer)
