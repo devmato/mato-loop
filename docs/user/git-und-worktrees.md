@@ -130,7 +130,7 @@ und erlauben keine zusätzlichen Umbauten.
 
 Erarbeite den Plan im Chat und wähle dann unter **Git > Repository** den Schritt, bei dem MatoLoop anhalten soll. Jeder Schritt schließt seine noch offenen Vorstufen ein:
 
-- **Umsetzen** implementiert den Plan. **Prüfen** ergänzt Review und Checks, ohne zu committen.
+- **Umsetzen** implementiert den Plan. **Prüfen** setzt zuerst offene Teile des Plans um und ergänzt dann Review und Checks, ohne zu committen. Ein leerer Diff überspringt die Umsetzung nicht. Ist der Auftrag unklar, fragt der Agent nach.
 - **Lokal mergen** behebt nötige Befunde im Rahmen des Plans, prüft erneut, committet bei Bedarf und übernimmt die Änderungen lokal. Arbeitest du bereits auf dem Zielbranch, entfällt der Merge.
 - Unter **Veröffentlichen** pusht **Pushen** den Zielbranch. **Pull Request** (`/git-publish-pr`) ist die Alternative: Der Agent prüft, committet bei Bedarf und pusht den Aufgabenbranch, um einen PR zu öffnen oder zu aktualisieren. Er mergt nicht und stoppt bei ungelösten Befunden oder fehlgeschlagenen Checks.
 

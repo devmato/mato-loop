@@ -320,6 +320,11 @@ async def test_local_command_rejects_a_changed_publication_target(monkeypatch, n
         await prepare_command(AsyncMock(), session, parse_command(f"/{name}"))
 
 
+async def test_workflow_check_requires_implementation_even_without_a_diff():
+    command = await prepare_command(AsyncMock(), ChatSession(id=uuid4()), parse_command("/git-check"))
+    assert "An empty diff is not a reason to stop: implement any missing parts" in command["prompt"]
+
+
 async def test_workflow_push_validates_local_completion_before_publishing_the_target():
     command = await prepare_command(AsyncMock(), ChatSession(id=uuid4()), parse_command("/git-publish"))
     prompt = command["prompt"]

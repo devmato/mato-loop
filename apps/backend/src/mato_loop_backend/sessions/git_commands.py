@@ -190,9 +190,12 @@ OUTPUT_FORMATS = {
 }
 
 IMPLEMENT_PLAN = (
-    "Use the agreed plan from this conversation, including the latest user corrections. If the plan or scope is unclear, ask before editing. "
-    "Verify what is already implemented, implement only the remaining parts, and run applicable checks. "
-    "Do not continue to a later stage if implementation is incomplete or blocked. "
+    "Implementation stage (required before later stages): Use the agreed plan from this conversation, including the latest user corrections. "
+    "If the plan or scope is unclear, ask a focused question and stop before editing or starting a later stage. "
+    "Compare the plan with the current code even if the worktree is clean and there are no task commits. "
+    "An empty diff is not a reason to stop: implement any missing parts and run applicable checks. "
+    "Skip implementation only if the current code already satisfies the plan. "
+    "If implementation is incomplete or blocked, report what remains instead of moving to a later stage."
 )
 LOCAL_ONLY = "Local completion only: do not push, create a PR or remove the worktree. "
 LOCAL_COMPLETION = (
@@ -276,7 +279,7 @@ COMMANDS = (
 
 WORKFLOW_OUTPUT = {
     "git-implement": "Action 'Implement': report the implemented scope, checks and blockers.",
-    "git-check": OUTPUT_FORMATS["git-review"],
+    "git-check": "Report what was implemented, already present or blocked before reporting the review. " + OUTPUT_FORMATS["git-review"],
     "git-complete": OUTPUT_FORMATS["git-finish"],
     "git-publish": "Action 'Push': distinguish local completion from publication; report the remote target and verified commit.",
     "git-publish-pr": OUTPUT_FORMATS["git-pr"],
@@ -286,8 +289,9 @@ COMMANDS += (
     Command("git-implement", "Umsetzen", "Plan aus dem Chat umsetzen.",
         "Stop after implementation and its checks. Do not commit, merge, push or create a PR.",
         icon="build", mutates_workspace=True, group="git-workflows"),
-    Command("git-check", "Prüfen", "Review und Checks, ohne Commit.",
-        REVIEW_INSTRUCTIONS + "Report findings without repairing them. Do not commit, merge, push or create a PR.",
+    Command("git-check", "Prüfen", "Offene Teile des Plans umsetzen, dann prüfen. Kein Commit.",
+        "After implementation is complete, review the resulting task changes and finish any outstanding required checks. "
+        + REVIEW_INSTRUCTIONS + "Report review findings without repairing them. Do not commit, merge, push or create a PR.",
         icon="fact_check", mutates_workspace=True, group="git-workflows"),
     Command("git-complete", "Lokal mergen", "Bei Bedarf committen und lokal übernehmen. Kein Push.",
         LOCAL_ONLY + LOCAL_COMPLETION, icon="merge", mutates_workspace=True, group="git-workflows"),
@@ -336,7 +340,7 @@ async def prepare_git_command(db, session, command: Command, content: str | None
                       "ask for a different source branch if the selected or inferred branch matches it. "
                       "Before the task commit, require a valid review and successful required checks; stop on required findings. "
                       "After any rebase, verify the resulting changes and rerun affected checks. " + prompt)
-        prompt = IMPLEMENT_PLAN + prompt
+        prompt = IMPLEMENT_PLAN + "\n\n" + prompt
         if publishes:
             prompt = ("Before implementing, verify the configured remote and target and that the intended publication route is permitted. "
                       "Ask if a required target is missing or unclear. " + prompt)
