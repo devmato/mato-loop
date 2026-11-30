@@ -130,9 +130,9 @@ und erlauben keine zusätzlichen Umbauten.
 
 Erarbeite den Plan im Chat und wähle dann unter **Git > Repository** den Schritt, bei dem MatoLoop anhalten soll. Jeder Schritt schließt seine noch offenen Vorstufen ein:
 
-- **Plan umsetzen** implementiert den Plan. **Umsetzen und prüfen** ergänzt Review und Checks, ohne zu committen.
-- **Umsetzen und lokal abschließen** behebt nötige Befunde im Rahmen des Plans, prüft erneut, committet bei Bedarf und übernimmt die Änderungen lokal. Arbeitest du bereits auf dem Zielbranch, entfällt der Merge.
-- Unter **Veröffentlichen** pusht **Umsetzen und Zielbranch veröffentlichen** anschließend den Zielbranch. **Umsetzen und als PR veröffentlichen** (`/git-publish-pr`) ist die Alternative: Der Agent prüft, committet bei Bedarf und pusht den Aufgabenbranch, um einen PR zu öffnen oder zu aktualisieren. Er mergt nicht und stoppt bei ungelösten Befunden oder fehlgeschlagenen Checks.
+- **Umsetzen** implementiert den Plan. **Prüfen** ergänzt Review und Checks, ohne zu committen.
+- **Lokal mergen** behebt nötige Befunde im Rahmen des Plans, prüft erneut, committet bei Bedarf und übernimmt die Änderungen lokal. Arbeitest du bereits auf dem Zielbranch, entfällt der Merge.
+- Unter **Veröffentlichen** pusht **Pushen** den Zielbranch. **Pull Request** (`/git-publish-pr`) ist die Alternative: Der Agent prüft, committet bei Bedarf und pusht den Aufgabenbranch, um einen PR zu öffnen oder zu aktualisieren. Er mergt nicht und stoppt bei ungelösten Befunden oder fehlgeschlagenen Checks.
 
 Der Auftrag ergänzt nur fehlende oder veraltete Review- und Check-Ergebnisse, behebt notwendige Befunde sicher innerhalb der Aufgabe und prüft betroffene Bereiche erneut. Gültige Vorarbeiten verwendet er wie die Einzelaktionen weiter. Erst ohne notwendige Korrekturen, fehlgeschlagene Checks oder fehlende Entscheidungen darf er Aufgabenänderungen committen. Auf dem konfigurierten Zielbranch endet der Abschluss damit lokal. Andernfalls folgt die getrennte Worktree-Integration per Rebase nur bei Bedarf und Fast-forward ins ursprüngliche Checkout. Neue Merge-Commits entstehen nicht. Fragen und reine Analysen berechtigen nicht zu diesen Git-Schritten.
 

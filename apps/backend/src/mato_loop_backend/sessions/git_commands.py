@@ -232,22 +232,22 @@ WORKFLOW_OUTPUT = {
 }
 OUTPUT_FORMATS.update(WORKFLOW_OUTPUT)
 COMMANDS += (
-    Command("git-implement", "Plan umsetzen", "Plan aus dem Chat umsetzen und nötige Checks ausführen.",
+    Command("git-implement", "Umsetzen", "Plan aus dem Chat umsetzen.",
         "Stop after implementation and its checks. Do not commit, merge, push or create a PR.",
         icon="build", mutates_workspace=True, group="git-workflows"),
-    Command("git-check", "Umsetzen und prüfen", "Offene Planpunkte umsetzen, Review und Checks ausführen. Kein Commit.",
+    Command("git-check", "Prüfen", "Review und Checks, ohne Commit.",
         REVIEW_INSTRUCTIONS + "Report findings without repairing them. Do not commit, merge, push or create a PR.",
         icon="fact_check", mutates_workspace=True, group="git-workflows"),
-    Command("git-complete", "Umsetzen und lokal abschließen", "Offene Planpunkte umsetzen, prüfen, committen und lokal übernehmen. Kein Push.",
+    Command("git-complete", "Lokal mergen", "Bei Bedarf committen und lokal übernehmen. Kein Push.",
         LOCAL_ONLY + LOCAL_COMPLETION, icon="merge", mutates_workspace=True, group="git-workflows"),
-    Command("git-publish", "Umsetzen und Zielbranch veröffentlichen", "Offene Planpunkte umsetzen, lokal abschließen und den Zielbranch pushen.",
+    Command("git-publish", "Pushen", "Den Zielbranch veröffentlichen.",
         LOCAL_COMPLETION +
         "Only after successful local completion, verify the configured remote identity and the local target's current commit. "
         "Push that verified commit to the configured remote target with a normal non-force push, not the task branch. "
         "Stop before pushing if other unpublished work would be included or the target changed since verification. "
         "Do not open a PR or remove the worktree. On rejection, report local completion and the blocker without fallback.",
         icon="cloud_upload", mutates_workspace=True, group="git-workflows"),
-    Command("git-publish-pr", "Umsetzen und als PR veröffentlichen", "Offene Planpunkte umsetzen, prüfen und als PR veröffentlichen. Kein lokaler Merge.",
+    Command("git-publish-pr", "Pull Request", "Aufgabenbranch pushen und PR öffnen, ohne lokalen Merge.",
         next(command.instructions for command in COMMANDS if command.name == "git-pr"),
         icon="published_with_changes", mutates_workspace=True, group="git-workflows", aliases=("git-open-pr",)),
 )

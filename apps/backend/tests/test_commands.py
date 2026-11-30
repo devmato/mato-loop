@@ -72,6 +72,9 @@ async def test_browser_and_telegram_share_portable_coding_commands(monkeypatch):
     assert set(web) >= {"new", "sessions", "use", "current", "stop", "help", "assistant-init"}
     assert dict(row for _, rows in help_sections for row in rows)["/use <ID>"] == web["use"]["description"] == telegram["use"]
     assert web["git-publish-pr"]["group"] == "git-workflows"
+    assert [item["label"] for item in catalog if item["group"] == "git-workflows"] == [
+        "Umsetzen", "Prüfen", "Lokal mergen", "Pushen", "Pull Request",
+    ]
     assert web["git-review"]["group"] == web["git-push"]["group"] == "git-actions"
     assert "git-open-pr" not in web and "git_open_pr" not in telegram
 
