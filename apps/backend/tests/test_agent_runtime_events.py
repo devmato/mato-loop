@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 import mato_loop_backend.agent.loop as mock_agent_loop
 import mato_loop_backend.agent.run_support as mock_agent_run_support
@@ -1439,6 +1440,7 @@ async def test_normal_run_push_uses_canonical_session_target(
         created_at=datetime.now(UTC), error_code="agent.failed" if failed else None,
     )
     db = AsyncMock(spec=AsyncSession)
+    db.sync_session = Session()
     notification_id = uuid4()
     db.scalar.side_effect = [session, session.id, notification_id]
     deliver = AsyncMock()

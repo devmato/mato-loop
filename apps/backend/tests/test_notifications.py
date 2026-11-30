@@ -12,6 +12,7 @@ from alembic.operations import Operations
 from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from mato_loop_backend import notifications
@@ -264,6 +265,7 @@ def test_notification_draft_normalizes_text_and_rejects_blanks() -> None:
 async def test_notification_creation_is_idempotent_and_does_not_commit() -> None:
     created_id = uuid4()
     db = AsyncMock(spec=AsyncSession)
+    db.sync_session = Session()
     db.scalar.return_value = created_id
     draft = NotificationDraft(
         user_id=uuid4(),
@@ -613,6 +615,7 @@ async def test_response_notification_is_skipped_when_seen(monkeypatch, already_r
 @pytest.mark.parametrize("kind", ["approval.requested", "question.requested", "memory.approval", "agent.notice"])
 async def test_session_request_notices_are_skipped_while_present(monkeypatch, kind) -> None:
     db = AsyncMock(spec=AsyncSession)
+    db.sync_session = Session()
     db.scalar.return_value = uuid4()
     monkeypatch.setattr("mato_loop_backend.notifications.session_is_present", lambda *_: True)
     result = await NotificationService.create(db, NotificationDraft(
