@@ -293,17 +293,16 @@ class ContextManager:
                 for message in messages
             )
 
-        async def fit_new_previews(goal: int) -> None:
+        async def fit_previews(goal: int, previews: list[dict[str, Any]]) -> None:
             nonlocal estimated
-            fresh = [message for message in messages if message.get(agent_projection._HOST_NEW_TOOL_PREVIEW)]
-            if not fresh or estimated <= goal:
+            if not previews or estimated <= goal:
                 return
-            originals = [message["content"] for message in fresh]
+            originals = [message["content"] for message in previews]
             sizes = sorted(map(len, originals), reverse=True)
             limit = sizes[0]
             for attempt in range(3):
                 overflow = math.ceil((estimated - goal) * characters_per_token)
-                # Share the reduction among the large new outputs; leave short ones intact.
+                # Share the reduction among the large outputs; leave short ones intact.
                 if attempt == 0:
                     for count, size in enumerate(sizes, 1):
                         next_size = sizes[count] if count < len(sizes) else 0
@@ -315,21 +314,26 @@ class ContextManager:
                     else:
                         limit = 0
                 else:
-                    limit = max(0, limit - (overflow + len(fresh) - 1) // len(fresh)) if attempt == 1 else 0
+                    limit = max(0, limit - (overflow + len(previews) - 1) // len(previews)) if attempt == 1 else 0
                 shortened_outputs = [
                     agent_projection._tool_preview(
                         {**message, "content": original}, limit,
                         pseudonymization_enabled=pseudonymization_enabled,
                     )
-                    for message, original in zip(fresh, originals, strict=True)
+                    for message, original in zip(previews, originals, strict=True)
                 ]
-                for message, shortened in zip(fresh, shortened_outputs, strict=True):
+                for message, shortened in zip(previews, shortened_outputs, strict=True):
                     message["content"] = shortened
                 estimated = await estimate_request(messages)
                 if estimated <= goal or limit == 0:
                     break
-            for message, original in zip(fresh, originals, strict=True):
+            for message, original in zip(previews, originals, strict=True):
                 message[agent_projection._HOST_TOOL_PREVIEW_LIMIT] = limit if message["content"] != original else None
+
+        async def fit_new_previews(goal: int) -> None:
+            await fit_previews(goal, [
+                message for message in messages if message.get(agent_projection._HOST_NEW_TOOL_PREVIEW)
+            ])
 
         # Use headroom when it keeps the whole new result. If that result still
         # needs fitting, aim for the soft trigger to leave space for the next round.
@@ -473,17 +477,23 @@ class ContextManager:
             current_tool_indices = agent_projection._current_tool_output_indices(messages)
 
         fitting_goal = target_tokens if compacted else trigger_tokens
-        # A recorded preview already has a stable rendering. Ordinary fitting
-        # should not rewrite it, even if a later request has no new tool batch.
-        legacy_indices = [
+        # Adopt old results without a saved recipe once, after fitting fresh output.
+        # Otherwise ordinary fitting can resize them on every request.
+        await fit_previews(fitting_goal, [
+            messages[index] for index in current_tool_indices
+            if agent_projection._HOST_TOOL_PREVIEW_ID in messages[index]
+            and agent_projection._HOST_TOOL_PREVIEW_LIMIT not in messages[index]
+        ])
+        # Only other result types still use the untracked fitting path.
+        untracked_indices = [
             index for index in current_tool_indices
-            if agent_projection._HOST_TOOL_PREVIEW_LIMIT not in messages[index]
+            if agent_projection._HOST_TOOL_PREVIEW_ID not in messages[index]
         ]
-        minimum_request_tokens = await estimate_minimum_request(legacy_indices)
+        minimum_request_tokens = await estimate_minimum_request(untracked_indices)
         current_tool_budget = max(0, fitting_goal - minimum_request_tokens)
         agent_projection._limit_tool_output_tokens(
             messages,
-            legacy_indices,
+            untracked_indices,
             current_tool_budget,
             characters_per_token,
             omitted_marker=_SHORTENED_TOOL_OUTPUT.lstrip(),
@@ -497,7 +507,7 @@ class ContextManager:
             )
             agent_projection._limit_tool_output_tokens(
                 messages,
-                legacy_indices,
+                untracked_indices,
                 current_tool_budget,
                 characters_per_token,
                 omitted_marker=_SHORTENED_TOOL_OUTPUT.lstrip(),

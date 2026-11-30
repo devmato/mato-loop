@@ -3398,12 +3398,14 @@ async def test_first_turn_shortens_tool_output_before_compaction(
         db.add.assert_not_called()
 
 
-async def test_new_tool_output_does_not_rebudget_a_sent_preview() -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_new_tool_output_does_not_rebudget_a_sent_preview(legacy) -> None:
     session = _session()
     records = [_message(session.id, "user", "Compare the two results.")]
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
-    model = _model(context_window_tokens=5_000)
+    model = _model(context_window_tokens=262_144 if legacy else 5_000)
+    settings = _settings(protected_recent_turns=2) if legacy else _settings()
     provider = LlmProviderConfig(
         id=model.provider_id, name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False,
     )
@@ -3411,7 +3413,7 @@ async def test_new_tool_output_does_not_rebudget_a_sent_preview() -> None:
     async def wire():
         projection = await _build_context(
             db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
-            model=model, settings=_settings(), summarize=AsyncMock(),
+            model=model, settings=settings, summarize=AsyncMock(),
         )
         prepared = await ProviderService.prepare_request(
             provider=provider, model=model, messages=projection.messages, tools=[],
@@ -3419,11 +3421,23 @@ async def test_new_tool_output_does_not_rebudget_a_sent_preview() -> None:
         record_tool_previews(records, projection)
         return _chat_messages(prepared.request.messages)
 
-    before_wire = None
+    if legacy:
+        for i in range(16):
+            call_id = f"old-{i}"
+            call = _message(session.id, "assistant", "")
+            call.tool_calls = [{"id": call_id, "name": "browser_evaluate", "arguments": {}}]
+            result = _message(session.id, "tool", json.dumps({
+                "script": {"value": "old evidence " * 1_000, "output": ""},
+            }))
+            result.tool_call_id = call_id
+            records.extend((call, result))
+        records.extend((_message(session.id, "assistant", "Evidence collected."),
+                        _message(session.id, "user", "Check one more detail.")))
+    before_wire = await wire() if legacy else None
     for call_id in ("a", "b"):
         call = _message(session.id, "assistant", "")
         call.tool_calls = [{"id": call_id, "name": "read", "arguments": {}}]
-        result = _message(session.id, "tool", call_id * 6_000)
+        result = _message(session.id, "tool", call_id * (400 if legacy else 6_000))
         result.tool_call_id = call_id
         records.extend((call, result))
         after_wire = await wire()

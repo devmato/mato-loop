@@ -1107,19 +1107,18 @@ def _projection_messages(
                     limit is None or (type(limit) is int and limit >= 0)
                 )
                 fresh = record_index >= max(latest_batch_start, latest_user_index)
-                if recorded or fresh:
-                    projected[_HOST_TOOL_PREVIEW_ID] = str(item.id)
-                    projected[_HOST_TOOL_PREVIEW_REFERENCE] = _omitted_tool_result(
-                        item.id, item.content, original_references.get(item.id),
-                    )
-                    if recorded:
-                        projected[_HOST_TOOL_PREVIEW_LIMIT] = limit
-                        if limit is not None:
-                            projected["content"] = _tool_preview(
-                                projected, limit, pseudonymization_enabled=pseudonymization_enabled,
-                            )
-                    else:
-                        projected[_HOST_NEW_TOOL_PREVIEW] = True
+                projected[_HOST_TOOL_PREVIEW_ID] = str(item.id)
+                projected[_HOST_TOOL_PREVIEW_REFERENCE] = _omitted_tool_result(
+                    item.id, item.content, original_references.get(item.id),
+                )
+                if recorded:
+                    projected[_HOST_TOOL_PREVIEW_LIMIT] = limit
+                    if limit is not None:
+                        projected["content"] = _tool_preview(
+                            projected, limit, pseudonymization_enabled=pseudonymization_enabled,
+                        )
+                elif fresh:
+                    projected[_HOST_NEW_TOOL_PREVIEW] = True
         runtime_data = (item.provider_data or {}).get("_matoloop", {})
         if item.role == "assistant" and isinstance(runtime_data.get("subagentResults"), dict):
             references = [
