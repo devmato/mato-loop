@@ -12,7 +12,7 @@
     </div>
     <AppStateMessage v-else-if="desk.loadFailed && !desk.state" class="col q-pa-xl" icon="cloud_off" title="tbs.Desk konnte nicht geladen werden">
       <template #actions>
-        <q-btn outline no-caps color="primary" label="Erneut laden" @click="load" />
+        <q-btn outline no-caps color="primary" label="Erneut laden" @click="load()" />
       </template>
     </AppStateMessage>
     <AppStateMessage v-else-if="desk.state && !desk.state.available" class="col q-pa-xl" icon="cloud_off" title="tbs.Desk ist derzeit nicht erreichbar" />
@@ -129,8 +129,9 @@
 </template>
 
 <script setup>
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
+import { useResourceChanges } from 'src/app/resource-changes'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import { formatAbsoluteDateTime } from 'src/utils/date-time'
 import { withRemovalNotice } from 'src/utils/notifications'
@@ -152,27 +153,40 @@ const selectedLabel = ref(null)
 const selectedTicketId = ref(null)
 const clearingCustomer = ref(false)
 const sessionId = computed(() => chat.current?.id || null)
-const active = computed(() => controlCenter.activeContentId === 'tbs-desk')
+const active = computed(() => controlCenter.open && controlCenter.activeContentId === 'tbs-desk'
+  && controlCenter.sessionId === sessionId.value)
 const available = computed(() => Boolean(sessionId.value && integrations.tbsDesk.accounts.some((account) => account.enabled)))
-const runActive = computed(() => Boolean(chat.running || chat.runId || chat.current?.activeRun))
 const mobileDetail = computed(() => $q.screen.lt.md && Boolean(selectedTicketId.value))
-let pollTimer = null
+let reloadAfterLoad = null
+let refreshWhenVisible = false
 
-async function load() {
-  if (!active.value || !available.value || !sessionId.value || desk.loading) return
+async function load(quiet = false) {
+  const id = sessionId.value
+  if (!active.value || !available.value) return
+  refreshWhenVisible = document.hidden
+  if (refreshWhenVisible) return
+  if (desk.loading && desk.sessionId === id) {
+    // Load once more after the current read or customer mutation settles.
+    reloadAfterLoad = { id, quiet: quiet && (reloadAfterLoad?.id !== id || reloadAfterLoad.quiet) }
+    return
+  }
+  reloadAfterLoad = null
   try {
-    await desk.fetchSession(sessionId.value)
+    await desk.fetchSession(id, quiet ? { suppressErrorToast: true } : undefined)
   } catch {
-    // Axios errors are displayed centrally.
+    // The failed initial load is retryable; background updates keep the last state.
   }
 }
 
 async function submitCustomer() {
-  if (!desk.state?.questionId || !selectedLabel.value || clearingCustomer.value) return
+  const id = sessionId.value
+  const questionId = desk.state?.questionId
+  if (desk.sessionId !== id || !questionId || !selectedLabel.value || clearingCustomer.value) return
   try {
-    await questions.answer(desk.state.questionId, { tbs_customer: [selectedLabel.value] })
-    selectedLabel.value = null
-    await load()
+    await questions.answer(questionId, { tbs_customer: [selectedLabel.value] })
+    if (sessionId.value !== id) return
+    if (desk.state?.questionId === questionId) selectedLabel.value = null
+    await load(true)
   } catch {
     // The pending choice remains available for retry.
   }
@@ -193,11 +207,11 @@ async function clearCustomer() {
     // Confirmed state remains visible after a failed request.
   } finally {
     clearingCustomer.value = false
-    if (sessionId.value !== id) void load()
   }
 }
 
 async function openTicket(ticketId) {
+  if (!active.value || desk.sessionId !== sessionId.value) return
   selectedTicketId.value = ticketId
   desk.clearDetail()
   try {
@@ -212,21 +226,31 @@ function backToList() {
   desk.clearDetail()
 }
 
-function syncPolling() {
-  clearInterval(pollTimer)
-  pollTimer = null
-  if (active.value && available.value && (desk.state?.questionId || runActive.value)) {
-    pollTimer = setInterval(load, 1000)
-  }
-}
-
 watch([active, sessionId, available], ([isActive]) => {
   selectedLabel.value = null
-  selectedTicketId.value = null
-  if (isActive) void load()
+  backToList()
+  if (isActive) void load(true)
 }, { immediate: true })
-watch([active, available, () => desk.state?.questionId, runActive], syncPolling, { immediate: true })
-onUnmounted(() => clearInterval(pollTimer))
+watch(() => desk.loading, (loading) => {
+  if (loading || !reloadAfterLoad) return
+  const { id, quiet } = reloadAfterLoad
+  reloadAfterLoad = null
+  if (sessionId.value === id) void load(quiet)
+})
+watch(() => desk.state?.questionId, () => { selectedLabel.value = null })
+watch(() => desk.state, (state) => {
+  if (selectedTicketId.value && !state?.tickets.some((ticket) => ticket.id === selectedTicketId.value)) backToList()
+})
+useResourceChanges((changes, all) => {
+  if (all || changes.some((change) => change.resource === 'tbs_desk' && change.sessionId === sessionId.value)) {
+    return load(true)
+  }
+})
+function resumeDeskRefresh() {
+  if (refreshWhenVisible && !document.hidden) void load(true)
+}
+onMounted(() => document.addEventListener('visibilitychange', resumeDeskRefresh))
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', resumeDeskRefresh))
 </script>
 
 <style scoped>

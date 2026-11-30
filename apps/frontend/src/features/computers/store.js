@@ -1,12 +1,9 @@
 import { defineStore } from 'pinia'
 import { api } from 'src/boot/axios'
 
-const POLL_INTERVAL_MS = 10_000
 let fetchPromise = null
+let statusPromise = null
 let pairingPolicyPromise = null
-let pollTimer = null
-let pollConsumers = 0
-let pollRefresh = null
 
 export function absoluteWebsocketUrl(value, location = globalThis.location) {
   if (typeof value !== 'string' || !value.trim()) return value
@@ -46,8 +43,12 @@ export const useExecutionAgentStore = defineStore('execution-agents', {
     }
   },
   actions: {
-    async fetchAll(config = null) {
-      if (fetchPromise) return fetchPromise
+    async fetchAll(config = null, { reconcile = false } = {}) {
+      if (fetchPromise) {
+        if (!reconcile) return fetchPromise
+        await fetchPromise.catch(() => {})
+        return this.fetchAll(config)
+      }
       const initialLoad = !this.loaded
       if (initialLoad) this.loading = true
       this.loadFailed = false
@@ -81,26 +82,25 @@ export const useExecutionAgentStore = defineStore('execution-agents', {
         pairingPolicyPromise = null
       }
     },
-    startPolling() {
-      pollConsumers += 1
-      if (pollTimer) return
-      const refresh = () => {
-        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-          void this.fetchAll(this.loaded ? { suppressErrorToast: true } : null).catch(() => {})
-        }
-      }
-      refresh()
-      pollRefresh = refresh
-      globalThis.document?.addEventListener('visibilitychange', refresh)
-      pollTimer = globalThis.setInterval(refresh, POLL_INTERVAL_MS)
+    async fetchStatus(config) {
+      if (statusPromise) return statusPromise
+      if (fetchPromise) await fetchPromise.catch(() => {})
+      statusPromise = api.get('/execution-agents/status', config).then(({ data }) => {
+        const byId = new Map(data.items.map(({ id, connected, lastSeenAt, operations, revision }) => (
+          [id, { connected, lastSeenAt, operations, revision }]
+        )))
+        this.items = this.items.map((agent) => {
+          const status = byId.get(agent.id)
+          return status && agent.pairingState === 'paired' ? { ...agent, ...status } : agent
+        })
+      }).finally(() => { statusPromise = null })
+      return statusPromise
     },
-    stopPolling() {
-      pollConsumers = Math.max(0, pollConsumers - 1)
-      if (pollConsumers || !pollTimer) return
-      globalThis.clearInterval(pollTimer)
-      globalThis.document?.removeEventListener('visibilitychange', pollRefresh)
-      pollRefresh = null
-      pollTimer = null
+    expirePairingTokens(now) {
+      this.items = this.items.map((agent) => {
+        if (agent.pairingState !== 'pending' || !(Date.parse(agent.pairingTokenExpiresAt) <= now)) return agent
+        return { ...agent, pairingState: 'unpaired', pairingTokenExpiresAt: undefined }
+      })
     },
     async create(settings, pairingTokenDurationSeconds) {
       const { data } = await api.post('/execution-agents', { ...settings, pairingTokenDurationSeconds })

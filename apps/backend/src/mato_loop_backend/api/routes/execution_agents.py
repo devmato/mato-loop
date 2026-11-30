@@ -91,6 +91,18 @@ class ApiModel(BaseModel):
     )
 
 
+class ExecutionAgentStatus(ApiModel):
+    id: UUID
+    connected: bool
+    last_seen_at: datetime | None
+    operations: list[str]
+    revision: int
+
+
+class ExecutionAgentStatuses(ApiModel):
+    items: list[ExecutionAgentStatus]
+
+
 @router.get("/installation-target")
 async def get_installation_target(response: Response) -> InstallationTarget:
     # Public build metadata lets an unpaired installer select the exact source.
@@ -370,6 +382,27 @@ async def pair_execution_agent(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.get("/status")
+async def list_execution_agent_statuses(
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ExecutionAgentStatuses:
+    rows = await db.execute(
+        select(ExecutionAgent.id, ExecutionAgent.last_connected_at, ExecutionAgent.operations, ExecutionAgent.revision).where(
+            ExecutionAgent.user_id == user.id,
+            ExecutionAgent.revoked_at.is_(None),
+            ExecutionAgent.token_hash.is_not(None),
+        )
+    )
+    return ExecutionAgentStatuses(items=[
+        ExecutionAgentStatus(
+            id=agent_id, connected=execution_agent_connections.is_connected(agent_id), last_seen_at=last_seen,
+            operations=operations, revision=revision,
+        )
+        for agent_id, last_seen, operations, revision in rows
+    ])
+
+
 @router.get("")
 async def list_execution_agents(
     user: Annotated[UserAccount, Depends(require_user)],
@@ -614,7 +647,7 @@ async def _authenticate(token: str | None) -> tuple[UUID, str] | None:
 
 async def _register_snapshot(
     agent_id: UUID, authenticated_token_hash: str, hello: HelloMessage
-) -> bool:
+) -> UUID | None:
     operations = sorted(set(hello.operations) & SUPPORTED_OPERATIONS)
     async with AsyncSessionFactory() as db:
         agent = await db.scalar(
@@ -626,7 +659,8 @@ async def _register_snapshot(
             .with_for_update()
         )
         if agent is None or agent.revoked_at is not None:
-            return False
+            return None
+        owner_id = agent.user_id
         changed = (
             agent.agent_version != hello.agent_version
             or agent.computer_name != hello.computer_name
@@ -643,7 +677,7 @@ async def _register_snapshot(
         if changed:
             agent.revision += 1
         await db.commit()
-        return True
+        return owner_id
 
 
 @router.websocket("/connect")
@@ -660,16 +694,15 @@ async def connect_execution_agent(websocket: WebSocket) -> None:
         if len(raw.encode("utf-8")) > MAX_MESSAGE_BYTES:
             raise ExecutionAgentError("executionAgent.protocolError")
         hello = HelloMessage.model_validate_json(raw)
-        if hello.agent_id != authenticated_id or not await _register_snapshot(
-            authenticated_id, authenticated_token_hash, hello
-        ):
+        owner_id = (await _register_snapshot(authenticated_id, authenticated_token_hash, hello)
+                    if hello.agent_id == authenticated_id else None)
+        if owner_id is None:
             await websocket.close(code=4403, reason="Agent access rejected")
             return
-        registered = True
         await websocket.send_text(
             WelcomeMessage(agent_id=authenticated_id).model_dump_json(by_alias=True)
         )
-        await execution_agent_connections.register(hello, websocket)
+        await execution_agent_connections.register(hello, websocket, owner_id=owner_id)
         registered = True
         schedule_auto_updates(authenticated_id)
         while True:

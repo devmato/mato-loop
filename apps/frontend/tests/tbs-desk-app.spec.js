@@ -14,6 +14,8 @@ const { api } = vi.hoisted(() => ({
 vi.mock('src/boot/axios', () => ({ api }))
 
 import TbsDeskApp from '../src/features/tbs-desk/TbsDeskApp.vue'
+import { dispatchResourceChanges } from '../src/app/resource-changes'
+import { useSessionTabsStore } from '../src/features/chat/session-tabs-store'
 import { useChatStore } from '../src/features/chat/store'
 import { useControlCenterStore } from '../src/stores/control-center'
 import { useIntegrationStore } from '../src/stores/integrations'
@@ -57,6 +59,8 @@ async function mountApp({ width = 1440, dark = false, accountEnabled = true } = 
   app.use(pinia).use(Quasar, { components, directives: { Ripple }, config: { dark } })
   app.config.globalProperties.$q.dark.set(dark)
   app.config.globalProperties.$q.screen.lt.md = width < 1024
+  useSessionTabsStore().controlCenterOpen = true
+  controlCenter.mobileOpen = width < 1024
   app.mount(root)
   await flush()
 }
@@ -92,22 +96,27 @@ describe('tbs.Desk app', () => {
     expect(api.post).toHaveBeenCalledWith('/questions/question-1/answers', {
       answers: { tbs_customer: ['Muster GmbH | ERP-7'] }
     })
-    expect(api.get).toHaveBeenCalledWith('/tbs-desk/sessions/session-1')
+    expect(api.get).toHaveBeenCalledWith('/tbs-desk/sessions/session-1', expect.any(Object))
   })
 
-  it('polls every second only while the TBS tab is active with pending work', async () => {
+  it('refreshes only the visible matching session on a change or reconnect, without polling', async () => {
     vi.useFakeTimers()
     await mountApp()
     expect(api.get).toHaveBeenCalledTimes(1)
 
-    await vi.advanceTimersByTimeAsync(1000)
-    await flush()
+    await vi.advanceTimersByTimeAsync(5000)
+    await dispatchResourceChanges([{ resource: 'tbs_desk', sessionId: 'other' }], false)
+    expect(api.get).toHaveBeenCalledTimes(1)
+
+    await dispatchResourceChanges([{ resource: 'tbs_desk', sessionId: 'session-1' }], false)
     expect(api.get).toHaveBeenCalledTimes(2)
+    await dispatchResourceChanges([{ resource: 'all' }], true)
+    expect(api.get).toHaveBeenCalledTimes(3)
 
     controlCenter.activeAppId = 'session'
     await nextTick()
-    await vi.advanceTimersByTimeAsync(2000)
-    expect(api.get).toHaveBeenCalledTimes(2)
+    await dispatchResourceChanges([{ resource: 'tbs_desk', sessionId: 'session-1' }], false)
+    expect(api.get).toHaveBeenCalledTimes(3)
   })
 
   it('opens a ticket detail and returns to the list on mobile', async () => {

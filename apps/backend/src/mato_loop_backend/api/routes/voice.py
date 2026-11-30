@@ -33,6 +33,10 @@ class VoiceStartRequest(BaseModel):
     model_id: UUID | None = None
 
 
+class VoiceTasksResponse(BaseModel):
+    tasks: list[dict]
+
+
 @router.get("")
 async def state(
     session_id: UUID, user: Annotated[UserAccount, Depends(require_user)],
@@ -49,6 +53,18 @@ async def state(
                        for model in ai.models for provider in ai.providers if realtime_model_available(ai, model, provider)],
             "tasks": await tasks_for(db, session),
         }
+    except SessionServiceError as exc:
+        raise ApiError(exc.status_code, exc.code) from exc
+
+
+@router.get("/tasks")
+async def list_voice_tasks(
+    session_id: UUID, user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> VoiceTasksResponse:
+    try:
+        session = await owned_chat(db, session_id, user.id)
+        return VoiceTasksResponse(tasks=await tasks_for(db, session))
     except SessionServiceError as exc:
         raise ApiError(exc.status_code, exc.code) from exc
 

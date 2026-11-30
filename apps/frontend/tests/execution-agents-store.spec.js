@@ -101,22 +101,19 @@ describe('execution agent store', () => {
     expect(store.pairingPolicy).toEqual(policy)
   })
 
-  it('shares polling and keeps refreshes non-blocking after the first load', async () => {
+  it('updates only live status on demand without polling the inventory', async () => {
     vi.useFakeTimers()
-    api.get.mockResolvedValue({ data: { items: [agent] } })
+    api.get.mockResolvedValueOnce({ data: { items: [agent] } })
     const store = useExecutionAgentStore()
+    await store.fetchAll()
+    const status = { connected: false, lastSeenAt: '2026-11-30T12:00:00Z', operations: ['filesystem.read'], revision: 2 }
+    api.get.mockResolvedValueOnce({ data: { items: [{ id: agent.id, ...status }] } })
+    await store.fetchStatus()
 
-    store.startPolling()
-    store.startPolling()
-    await vi.waitFor(() => expect(api.get).toHaveBeenCalledTimes(1))
-    expect(store.loading).toBe(false)
-
-    await vi.advanceTimersByTimeAsync(10_000)
+    expect(api.get).toHaveBeenLastCalledWith('/execution-agents/status', undefined)
+    expect(store.items).toEqual([{ ...agent, ...status }])
+    await vi.advanceTimersByTimeAsync(30_000)
     expect(api.get).toHaveBeenCalledTimes(2)
-    expect(store.loading).toBe(false)
-
-    store.stopPolling()
-    store.stopPolling()
   })
 
   it('creates and rotates pairing tokens, updates settings and unpairs without storing secrets', async () => {

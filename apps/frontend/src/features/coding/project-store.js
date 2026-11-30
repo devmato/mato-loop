@@ -12,11 +12,14 @@ function initialState() {
     executionModelKey: null,
     executionModelVariant: null,
     currentPath: '.',
+    pendingFilePath: null,
     fileLoadVersion: 0,
     files: [],
     content: null,
     statuses: [],
+    statusLoadVersion: 0,
     plans: [],
+    planLoadVersion: 0,
     executions: [],
     executionLoadVersion: 0,
     refreshVersion: 0,
@@ -87,17 +90,23 @@ export const useProjectCodingStore = defineStore('project-coding', {
     },
     async loadFiles(path = '.', options) {
       const projectId = this.projectId
+      const contextVersion = this.contextVersion
       const loadVersion = ++this.fileLoadVersion
-      const data = await this.request(async (id, config) => (await api.get(
-        `/projects/${id}/coding/files`,
-        { ...(config || {}), params: { path } }
-      )).data, options)
-      if (data && this.projectId === projectId && this.fileLoadVersion === loadVersion) {
-        this.currentPath = data.path
-        this.files = data.items
-        if (!options?.preserveContent) this.content = null
+      this.pendingFilePath = path
+      try {
+        const data = await this.request(async (id, config) => (await api.get(
+          `/projects/${id}/coding/files`,
+          { ...(config || {}), params: { path } }
+        )).data, options)
+        if (data && this.projectId === projectId && this.fileLoadVersion === loadVersion) {
+          this.currentPath = data.path
+          this.files = data.items
+          if (!options?.preserveContent) this.content = null
+        }
+        return data
+      } finally {
+        if (this.contextVersion === contextVersion && this.fileLoadVersion === loadVersion) this.pendingFilePath = null
       }
-      return data
     },
     closeFile() {
       this.content = null
@@ -112,15 +121,22 @@ export const useProjectCodingStore = defineStore('project-coding', {
       return data
     },
     async loadStatuses(options) {
-      const projectId = this.projectId
+      const loadVersion = ++this.statusLoadVersion
       const data = await this.request(async (id, config) => (await api.get(`/projects/${id}/coding/files/status`, config)).data, options)
-      if (data && this.projectId === projectId) this.statuses = data.items
+      if (data && this.statusLoadVersion === loadVersion) this.statuses = data.items
       return data
     },
+    refreshFiles(options) {
+      const path = this.pendingFilePath ?? this.currentPath
+      return Promise.all([
+        this.loadFiles(path, { ...options, preserveContent: path === this.currentPath }),
+        this.loadStatuses(options)
+      ])
+    },
     async loadPlans(options) {
-      const projectId = this.projectId
+      const loadVersion = ++this.planLoadVersion
       const data = await this.request(async (id, config) => (await api.get(`/projects/${id}/coding/plans`, config)).data, options)
-      if (data && this.projectId === projectId) this.plans = data.items
+      if (data && this.planLoadVersion === loadVersion) this.plans = data.items
       return data
     },
     async enqueue(planIds) {
@@ -146,41 +162,36 @@ export const useProjectCodingStore = defineStore('project-coding', {
       }
       return data
     },
-    async pauseQueue() {
+    async changeQueue(callback) {
+      const contextVersion = this.contextVersion
       this.executionLoadVersion += 1
-      await this.request((id) => api.post(`/projects/${id}/coding/queue/pause`))
-      return this.loadExecutions()
+      await this.request(callback)
+      if (this.contextVersion === contextVersion) return this.loadExecutions()
     },
-    async resumeQueue() {
-      this.executionLoadVersion += 1
-      await this.request((id) => api.post(`/projects/${id}/coding/queue/resume`))
-      return this.loadExecutions()
+    pauseQueue() {
+      return this.changeQueue((id) => api.post(`/projects/${id}/coding/queue/pause`))
     },
-    async cancelExecution(executionId) {
-      this.executionLoadVersion += 1
-      await this.request((id) => api.post(`/projects/${id}/coding/executions/${executionId}/cancel`))
-      return this.loadExecutions()
+    resumeQueue() {
+      return this.changeQueue((id) => api.post(`/projects/${id}/coding/queue/resume`))
     },
-    async replyPermission(executionId, response) {
-      this.executionLoadVersion += 1
-      await this.request((id) => api.post(
+    cancelExecution(executionId) {
+      return this.changeQueue((id) => api.post(`/projects/${id}/coding/executions/${executionId}/cancel`))
+    },
+    replyPermission(executionId, response) {
+      return this.changeQueue((id) => api.post(
         `/projects/${id}/coding/executions/${executionId}/permission`,
         { response }
       ))
-      return this.loadExecutions()
     },
-    async refresh({ quiet = false } = {}) {
+    async refresh({ quiet = false, includeModels = true, includeFiles = true } = {}) {
       const contextVersion = this.contextVersion
       const refreshVersion = ++this.refreshVersion
-      const options = quiet
-        ? { suppressErrorToast: true, preserveContent: true }
-        : { preserveContent: true }
+      const options = quiet ? { suppressErrorToast: true } : undefined
       this.loadFailed = false
       try {
         await Promise.all([
-          this.loadModels(options),
-          this.loadFiles(this.currentPath, options),
-          this.loadStatuses(options),
+          includeModels ? this.loadModels(options) : null,
+          includeFiles ? this.refreshFiles(options) : null,
           this.loadPlans(options),
           this.loadExecutions(options)
         ])

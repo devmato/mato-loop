@@ -894,14 +894,13 @@ onMounted(() => {
     messageTimestampNow.value = Date.now()
   }, 60_000)
   void loadBackgroundData()
-  executionAgents.startPolling()
+  if (!executionAgents.loaded) void executionAgents.fetchAll().catch(() => {})
 })
 onBeforeUnmount(() => {
   chat.liveTranscriptSessionId = null
   controlCenterMaximized.value = false
   draftProjectCreationContext = null
   window.clearInterval(messageTimestampTimer)
-  executionAgents.stopPolling()
   clearTimeout(runAnnouncementTimer)
 })
 </script>

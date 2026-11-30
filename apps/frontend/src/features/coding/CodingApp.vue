@@ -26,7 +26,7 @@
       title="Coding-Daten konnten nicht geladen werden"
     >
       <template #actions>
-        <q-btn outline no-caps color="primary" label="Erneut laden" @click="refresh" />
+        <q-btn outline no-caps color="primary" label="Erneut laden" @click="refresh()" />
         <q-btn flat no-caps color="primary" label="Zuordnung ändern" @click="openBindingDialog" />
         <q-btn flat no-caps color="negative" label="Trennen" :loading="bindingSaving" @click="clearBinding" />
       </template>
@@ -42,7 +42,7 @@
           Die Zuordnung ist gesperrt, da bereits ein Plan gespeichert wurde.
         </div>
         <template #action>
-          <q-btn flat round dense icon="refresh" aria-label="Coding-Daten aktualisieren" :loading="coding.loading" @click="refresh">
+          <q-btn flat round dense icon="refresh" aria-label="Coding-Daten aktualisieren" :loading="coding.loading" @click="refresh()">
             <q-tooltip>Coding-Daten aktualisieren</q-tooltip>
           </q-btn>
           <template v-if="bindingMutable">
@@ -56,7 +56,7 @@
         </template>
       </q-banner>
       <q-separator />
-      <q-expansion-item :duration="0" icon="tune" label="Modelle" header-class="text-weight-medium">
+      <q-expansion-item v-model="modelsOpen" :duration="0" icon="tune" label="Modelle" header-class="text-weight-medium">
         <q-card-section class="row q-col-gutter-sm q-pt-none">
           <div class="col-12 col-sm-6">
             <AppSelect
@@ -312,8 +312,9 @@
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
+import { useResourceChanges } from 'src/app/resource-changes'
 import MessageContent from 'src/features/chat/components/MessageContent.vue'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import { useConfirm } from 'src/composables/confirm'
@@ -336,6 +337,7 @@ const integrations = useIntegrationStore()
 const projects = useProjectStore()
 const coding = useProjectCodingStore()
 const tab = ref('files')
+const modelsOpen = ref(false)
 const analysisModel = ref(null)
 const analysisVariant = ref(null)
 const executionModel = ref(null)
@@ -355,7 +357,6 @@ const bindingIndex = ref(null)
 const bindingIntegrations = ref([])
 const bindings = ref([])
 let bindingsLoadVersion = 0
-let pollTimer = null
 
 const projectId = computed(() => (chat.current ? chat.current.projectId : chat.sessionsProjectId) || null)
 const project = computed(() => projects.items.find((item) => item.id === projectId.value))
@@ -363,6 +364,9 @@ const bound = computed(() => project.value?.codingService?.adapterType === 'open
 const bindingKey = computed(() => bound.value
   ? `${project.value.codingService.integrationId}:${project.value.codingService.projectKey}:${project.value.codingService.workspaceKey}`
   : null)
+const active = computed(() => controlCenter.open && controlCenter.activeContentId === 'coding' && bound.value)
+const activeFiles = computed(() => active.value && tab.value === 'files')
+const quiet = { suppressErrorToast: true }
 const bindingMutable = computed(() => coding.loaded && !coding.loadFailed && coding.plans.length === 0)
 const bindingIntegrationOptions = computed(() => bindingIntegrations.value.map((item) => ({
   label: item.name,
@@ -541,16 +545,40 @@ async function clearBinding() {
   }
 }
 
-async function refresh(quiet = false) {
-  if (!bound.value || coding.loading) return
+function canRefresh() {
+  return active.value && !document.hidden && coding.projectId === projectId.value
+}
+
+async function refresh(options) {
+  if (!canRefresh()) return
   try {
-    await coding.refresh({ quiet })
+    await coding.refresh(options)
   } catch {
-    // Direct requests use the central toast; background polling stays quiet.
+    // The failed initial load is retryable; explicit refresh uses the central toast.
   }
 }
 
+function refreshVisible() {
+  return refresh({ quiet: coding.loaded, includeModels: modelsOpen.value, includeFiles: activeFiles.value })
+}
+
+function refreshFiles() {
+  return coding.refreshFiles(quiet).catch(() => {})
+}
+
+function refreshModels() {
+  if (!savingModels.value) return coding.loadModels(quiet).catch(() => {})
+}
+
+function refreshWorkspaceOnReturn() {
+  if (!canRefresh()) return
+  if (!coding.loaded) return refreshVisible()
+  if (activeFiles.value) void refreshFiles()
+  if (modelsOpen.value) void refreshModels()
+}
+
 async function saveModels() {
+  const context = coding.contextVersion
   savingModels.value = true
   try {
     await coding.saveModels(
@@ -559,6 +587,7 @@ async function saveModels() {
       executionModel.value,
       executionVariant.value
     )
+    if (coding.contextVersion !== context) return
     modelSelectionDirty.value = false
     $q.notify({ type: 'positive', message: 'Modellauswahl gespeichert.' })
   } catch {
@@ -610,9 +639,11 @@ function updateExecutionVariant(value) {
 }
 
 async function enqueue() {
+  const context = coding.contextVersion
   enqueueing.value = true
   try {
     await coding.enqueue(selectedPlans.value)
+    if (coding.contextVersion !== context) return
     selectedPlans.value = []
     tab.value = 'executions'
     $q.notify({ type: 'positive', message: 'Pläne wurden eingereiht.' })
@@ -636,7 +667,9 @@ async function toggleQueue() {
 }
 
 async function cancel(execution) {
-  if (!await confirm('Diese Ausführung abbrechen?', 'Ausführung abbrechen?', { okLabel: 'Abbrechen', okColor: 'negative' })) return
+  const context = coding.contextVersion
+  if (!await confirm('Diese Ausführung abbrechen?', 'Ausführung abbrechen?', { okLabel: 'Abbrechen', okColor: 'negative' })
+    || coding.contextVersion !== context) return
   try {
     await coding.cancelExecution(execution.id)
   } catch {
@@ -656,20 +689,13 @@ async function reply(executionId, response) {
   }
 }
 
-function updatePolling() {
-  clearInterval(pollTimer)
-  pollTimer = null
-  if (controlCenter.open && controlCenter.activeContentId === 'coding' && bound.value) {
-    pollTimer = setInterval(() => void refresh(true), 5000)
+watch([projectId, bindingKey, active], ([id, key, isActive], previous) => {
+  if (id !== previous?.[0] || key !== previous?.[1]) {
+    modelSelectionDirty.value = false
+    coding.resetProject(id)
+    selectedPlans.value = []
   }
-}
-
-watch([projectId, bindingKey], async ([value, key]) => {
-  modelSelectionDirty.value = false
-  coding.resetProject(value)
-  selectedPlans.value = []
-  if (key) await refresh()
-  updatePolling()
+  if (isActive) void refreshVisible()
 }, { immediate: true })
 watch(() => [
   coding.analysisModelKey,
@@ -683,8 +709,25 @@ watch(() => [
   executionModel.value = execution
   executionVariant.value = executionSelectedVariant
 }, { immediate: true })
-watch(() => [controlCenter.open, controlCenter.activeContentId, bound.value], updatePolling)
-onBeforeUnmount(() => clearInterval(pollTimer))
+watch(tab, (value) => {
+  if (value === 'files' && canRefresh()) void refreshFiles()
+})
+watch(modelsOpen, (open) => {
+  if (open && canRefresh()) void refreshModels()
+})
+useResourceChanges((changes, all) => {
+  if (!canRefresh()) return
+  const resources = new Set(changes.filter((change) => change.projectId === projectId.value).map((change) => change.resource))
+  if (all) return refreshVisible()
+  const requests = []
+  if (resources.has('coding_plans')) requests.push(coding.loadPlans(quiet))
+  if (resources.has('coding_executions')) requests.push(coding.loadExecutions(quiet))
+  if (modelsOpen.value && resources.has('coding_models')) requests.push(refreshModels())
+  if (activeFiles.value && resources.has('coding_files')) requests.push(refreshFiles())
+  return Promise.allSettled(requests)
+})
+onMounted(() => document.addEventListener('visibilitychange', refreshWorkspaceOnReturn))
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', refreshWorkspaceOnReturn))
 </script>
 
 <style scoped>

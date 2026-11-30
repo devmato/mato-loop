@@ -145,6 +145,9 @@ class ApprovalRequest(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+TBS_CUSTOMER_QUESTION_ID = "tbs_customer"
+
+
 class QuestionRequest(Base):
     __tablename__ = "question_requests"
     __table_args__ = (

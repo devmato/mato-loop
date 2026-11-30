@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.change_events import (
+    PROJECT_RESOURCES,
     SUMMARY_RESOURCES,
     ChangeBatch,
     ChangeSummaries,
@@ -43,6 +44,14 @@ class ChangeHint(BaseModel):
 def _event(kind: str, hints: list[ChangeHint]) -> str:
     payload = [hint.model_dump(mode="json", by_alias=True, exclude_unset=True) for hint in hints]
     return f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
+
+
+def _hint(resource: str, resource_id: UUID | None) -> ChangeHint:
+    if resource in PROJECT_RESOURCES:
+        return ChangeHint(resource=resource, projectId=resource_id)
+    if resource in {"execution_agents", "execution_agent_status"}:
+        return ChangeHint(resource=resource)
+    return ChangeHint(resource=resource, sessionId=resource_id)
 
 
 async def change_summaries(user_id: UUID, changes: ChangeBatch) -> ChangeSummaries:
@@ -104,11 +113,7 @@ async def stream_changes(
                         if current_user.id != user_id:
                             return
                     next_auth_check = time.monotonic() + 15
-                payload = [
-                    ChangeHint(resource=resource, projectId=resource_id) if resource == "project_summaries"
-                    else ChangeHint(resource=resource, sessionId=resource_id)
-                    for resource, resource_id in changes
-                ]
+                payload = [_hint(resource, resource_id) for resource, resource_id in changes]
                 summary_hints = [hint for hint in payload if hint.resource in SUMMARY_RESOURCES]
                 other_hints = [hint for hint in payload if hint.resource not in SUMMARY_RESOURCES]
                 if other_hints or not changes:

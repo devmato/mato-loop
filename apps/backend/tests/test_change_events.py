@@ -126,6 +126,18 @@ def test_flush_and_rollback_do_not_publish_uncommitted_changes(db, monkeypatch):
     publish.assert_called_once_with(user_id, {("projects", None)})
 
 
+def test_nested_rollback_drops_only_its_changes(db, monkeypatch):
+    publish = Mock()
+    monkeypatch.setattr(changes.change_events, "publish", publish)
+    owner, session_id = uuid4(), uuid4()
+    with db.begin():
+        changes.record_change(db, owner, "voice_tasks", session_id)
+        with pytest.raises(ValueError), db.begin_nested():
+            changes.record_change(db, owner, "tbs_desk", session_id)
+            raise ValueError("rollback savepoint")
+    publish.assert_called_once_with(owner, {("voice_tasks", session_id)})
+
+
 @pytest.mark.parametrize("operation", [update, delete])
 def test_bulk_writes_resolve_the_affected_owner(db, monkeypatch, operation):
     owner = Owner(user_id=uuid4())
@@ -197,6 +209,7 @@ async def test_stream_requires_authentication_and_subscribes_only_to_the_current
     async def stream(owner_id):
         subscribe(owner_id)
         yield ChangeBatch({("all", None)})
+        yield ChangeBatch({("voice_tasks", session_id), ("coding_executions", project_id), ("execution_agent_status", None)})
         yield ChangeBatch({("project_summaries", project_id), ("messages", session_id)})
 
     monkeypatch.setattr("mato_loop_backend.api.routes.events.change_events.subscribe", stream)
@@ -209,6 +222,11 @@ async def test_stream_requires_authentication_and_subscribes_only_to_the_current
     assert response.status_code == 200
     assert '"resource": "all"' in response.text
     payload = [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert {row["resource"]: row for row in payload[1]} == {
+        "voice_tasks": {"resource": "voice_tasks", "sessionId": str(session_id)},
+        "coding_executions": {"resource": "coding_executions", "projectId": str(project_id)},
+        "execution_agent_status": {"resource": "execution_agent_status"},
+    }
     assert {row["resource"]: row for row in payload[-1]} == {
         "project_summaries": {"resource": "project_summaries", "projectId": str(project_id), "summary": project},
         "messages": {"resource": "messages", "sessionId": str(session_id), "summary": summary},
@@ -221,7 +239,14 @@ async def test_native_session_and_bulk_message_changes(request, monkeypatch, rol
     if not request.config.getoption("--memory-db"):
         pytest.skip("requires the migrated development PostgreSQL database")
     from mato_loop_backend.api.routes import events as route
-    from mato_loop_backend.models import AgentRun, ChatSession, Message, Project, UserAccount
+    from mato_loop_backend.models import (
+        AgentRun,
+        ChatSession,
+        Message,
+        Project,
+        UserAccount,
+        VoiceDelegation,
+    )
 
     engine = create_async_engine(get_runtime_config().database_url, poolclass=NullPool)
     session_factory = async_sessionmaker(engine, expire_on_commit=False, sync_session_class=changes.ChangeTrackingSession)
@@ -263,9 +288,15 @@ async def test_native_session_and_bulk_message_changes(request, monkeypatch, rol
                 assert await route.change_summaries(uuid4(), ChangeBatch(created)) == (
                     {str(session_id): None}, {str(project_id): None},
                 )
+                db.add(VoiceDelegation(
+                    user_id=user_id, source_session_id=session_id, work_session_id=session_id, run_id=run.id,
+                ))
+                await db.commit()
+                assert await anext(stream) == {("voice_tasks", session_id)}
                 run.status = "completed"
                 await db.commit()
                 completed = await anext(stream)
+                assert ("voice_tasks", session_id) in completed
                 assert await overview(completed | {("project_summaries", project_id)}) == (None, True, True)
                 await db.execute(update(ChatSession).where(ChatSession.id == session_id).values(
                     last_read_at=message.created_at,

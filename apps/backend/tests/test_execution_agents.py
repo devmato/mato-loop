@@ -552,7 +552,7 @@ async def test_ws_snapshot_rejects_stale_authenticated_hash(monkeypatch) -> None
 
     accepted = await _register_snapshot(agent_id, hash_token("stale access key"), hello)
 
-    assert accepted is False
+    assert accepted is None
     statement = db.scalar.await_args.args[0]
     assert "execution_agents.token_hash" in str(statement)
 
@@ -806,6 +806,7 @@ async def test_removing_pairing_unlinks_but_keeps_the_personal_secret(monkeypatc
 
 async def test_connection_schedules_update_after_registration(monkeypatch):
     agent_id = uuid4()
+    owner_id = uuid4()
     hello = HelloMessage(
         type="hello", protocolVersion=1,
         agentId=agent_id, agentVersion="older", computerName="host", platform="linux",
@@ -815,13 +816,14 @@ async def test_connection_schedules_update_after_registration(monkeypatch):
     websocket.headers = {"authorization": "Bearer access-key"}
     websocket.receive_text.side_effect = [hello.model_dump_json(by_alias=True), WebSocketDisconnect()]
     monkeypatch.setattr(execution_agents_route, "_authenticate", AsyncMock(return_value=(agent_id, "hash")))
-    monkeypatch.setattr(execution_agents_route, "_register_snapshot", AsyncMock(return_value=True))
+    monkeypatch.setattr(execution_agents_route, "_register_snapshot", AsyncMock(return_value=owner_id))
     register = AsyncMock()
     monkeypatch.setattr(execution_agents_route.execution_agent_connections, "register", register)
     monkeypatch.setattr(execution_agents_route.execution_agent_connections, "unregister", AsyncMock())
     schedule = Mock(side_effect=lambda _: register.assert_awaited_once())
     monkeypatch.setattr(execution_agents_route, "schedule_auto_updates", schedule)
     await execution_agents_route.connect_execution_agent(websocket)
+    register.assert_awaited_once_with(hello, websocket, owner_id=owner_id)
     schedule.assert_called_once_with(agent_id)
 
 

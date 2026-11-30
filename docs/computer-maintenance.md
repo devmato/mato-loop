@@ -16,7 +16,7 @@ Adding uses the same settings form and
 starts with separate Linux/Windows/macOS (Apple Silicon) icon chips and the selected installation command and
 instructions, followed by the optional alias and access settings. Installation
 commands are not part of the overview.
-Open management dialogs resolve the computer by ID from the existing polled store.
+Open management dialogs resolve the computer by ID from the shared store. The app event stream refreshes connection status without polling the computer list.
 
 The overview offers **Agents aktualisieren (N)** to the left of **Computer hinzufügen**
 when connected, update-capable computers differ from the valid backend installation

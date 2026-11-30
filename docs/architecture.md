@@ -155,6 +155,8 @@ The frontend uses compiled routes/apps only; stored IDs never load executable co
 
 Server state is authoritative. The selected chat subscribes to its run stream. Owner-scoped SSE batches committed changes and carries session and project status snapshots, including unread state, without reloading background transcripts. Other resources use invalidation hints; REST reconciliation recovers reconnects and slow subscribers. Streams are process-local acceleration, not a durable event bus. Editor drafts are memory-only; switching tabs preserves them, reloading may lose them. SHA-256 conflict checks prevent silent overwrite. Destructive actions require confirmation. Desktop/mobile and light/dark remain supported.
 
+Voice tasks, computer status, Coding plans and executions, and the TBS Desk session panel use the shared `/api/events` connection. Their hints carry only the resource and the necessary session or project identifier. The visible client fetches the affected state, not related settings or contents. Notification presence remains a client heartbeat; live voice and run data keep their dedicated streams.
+
 ## Runtime Data
 
 Canonical relational data and managed files must be backed up together with encryption keys and configuration. Deleting an account removes owned database data and backend session trees, but not external service data or Agent files/state. Shared instance resources remain.

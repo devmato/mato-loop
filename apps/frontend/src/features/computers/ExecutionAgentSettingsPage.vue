@@ -197,7 +197,7 @@
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { copyToClipboard, useQuasar } from 'quasar'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ExecutionAgentConfigDialog from 'src/features/computers/ExecutionAgentConfigDialog.vue'
 import { agentDisplayName, agentPlatformLabel } from 'src/features/computers/display'
 import { agentVersionLabel } from 'src/features/computers/version'
@@ -471,13 +471,24 @@ async function load(config = null) {
   try {
     await agents.fetchAll(config)
   } catch {
-    // Initial API errors use the central toast; polling keeps the inline state current.
+    // The central API interceptor displays errors.
   }
 }
 
+const nextPairingExpiry = computed(() => Math.min(Infinity, ...agents.items
+  .filter((agent) => agent.pairingState === 'pending')
+  .map((agent) => Date.parse(agent.pairingTokenExpiresAt)).filter(Number.isFinite)))
+let pairingExpiryTimer
+watch(nextPairingExpiry, (expiry) => {
+  window.clearTimeout(pairingExpiryTimer)
+  if (Number.isFinite(expiry)) {
+    pairingExpiryTimer = window.setTimeout(() => agents.expirePairingTokens(Date.now()), Math.max(0, expiry - Date.now()))
+  }
+}, { immediate: true })
+
 onMounted(() => {
-  agents.startPolling()
+  void load()
   void agents.fetchPairingPolicy().catch(() => {})
 })
-onBeforeUnmount(() => agents.stopPolling())
+onBeforeUnmount(() => window.clearTimeout(pairingExpiryTimer))
 </script>

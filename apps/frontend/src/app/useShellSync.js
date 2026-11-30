@@ -20,6 +20,7 @@ import { useWorkspaceStore } from 'stores/workspace'
 import { useHomeStore } from 'src/features/home/store'
 import { applyBranding, useAppearanceStore } from 'src/features/settings/appearance-store'
 import { terminalControlCenterState } from 'src/app/control-center/manifest'
+import { dispatchResourceChanges } from 'src/app/resource-changes'
 import { isPwaUpdateReload } from 'src/app/pwa-update'
 import { searchShortcutAction } from 'src/features/search/shortcut'
 import { randomUuid } from 'src/utils/random-id'
@@ -73,6 +74,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
       ? chat.current.id : null
   ))
   let presenceRequest = Promise.resolve()
+  let lastPresence = null
 
   function handleSearchShortcut(event) {
     const action = searchShortcutAction(event, search.dialogOpen)
@@ -88,10 +90,20 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     return document.visibilityState === 'visible' && document.hasFocus()
   }
 
-  function refreshAppPresence() {
+  function refreshAppPresence(event) {
+    if (disposed) return
     focused.value = appIsFocused()
     const presence = { clientId: presenceClientId, sessionId: visibleSessionId.value, active: focused.value }
-    presenceRequest = presenceRequest.catch(() => {}).then(() => notifications.markPresent(presence)).catch(() => {})
+    const heartbeat = event === 'heartbeat'
+    if (lastPresence?.active === presence.active && lastPresence.sessionId === presence.sessionId
+      && !(heartbeat && presence.active)) return
+    lastPresence = presence
+    presenceRequest = presenceRequest.then(() => {
+      if (lastPresence !== presence) return
+      return notifications.markPresent(presence)
+    }).catch(() => {
+      if (lastPresence === presence) lastPresence = null
+    })
   }
 
   function refreshSessionsWhenVisible() {
@@ -222,6 +234,10 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     if (all || resources.has('questions')) reload('questions', questions.fetchPending(config))
     if (all || resources.has('notifications')) reload('notifications', notifications.fetchLatest(config))
     if (all || resources.has('workspace')) reload('workspace', sessionTabs.refreshWorkspace(config))
+    if (executionAgents.loaded || executionAgents.loading || executionAgents.loadFailed) {
+      if (all || resources.has('execution_agents')) reload('execution_agents', executionAgents.fetchAll(config, { reconcile: true }))
+      else if (resources.has('execution_agent_status')) reload('execution_agent_status', executionAgents.fetchStatus(config))
+    }
     if (refreshAllLists || resources.has('projects')) reload('sessions', chat.refreshTabSummaries())
     if ((sessionsChanged || resources.has('session_read') || resources.has('home') || resources.has('projects') || resources.has('approvals') || resources.has('questions'))
       && (home.loaded || home.loadRequest)) {
@@ -251,7 +267,10 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     if ((all || resources.has('permissions')) && controlCenterVisible.value && controlCenter.activeContentId === 'session'
       && chat.current?.id && (all || sessionIds.has(chat.current.id))) reload('permissions', approvals.fetchGrants(config, chat.current.id), chat.current.id)
     refreshing = true
-    const results = await Promise.allSettled(requests.map((item) => item.request))
+    const [results] = await Promise.all([
+      Promise.allSettled(requests.map((item) => item.request)),
+      document.visibilityState === 'visible' ? dispatchResourceChanges(changes, all) : null
+    ])
     refreshing = false
     if (disposed) return
     const hasNewChanges = [...pendingChanges.values()].some(canRefreshChange)
@@ -378,7 +397,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     window.addEventListener('keydown', unlockSoundAfterInteraction, true)
     window.navigator.serviceWorker?.addEventListener('message', handlePushMessage)
     presenceTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') refreshAppPresence()
+      if (document.visibilityState === 'visible') refreshAppPresence('heartbeat')
     }, PRESENCE_REFRESH_MS)
     connectChanges()
     refreshAppPresence()

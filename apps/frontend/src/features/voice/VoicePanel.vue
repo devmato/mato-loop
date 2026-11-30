@@ -47,8 +47,9 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from 'src/boot/axios'
+import { useResourceChanges } from 'src/app/resource-changes'
 import { useConfirm } from 'src/composables/confirm'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
@@ -60,7 +61,8 @@ const { confirm } = useConfirm()
 const starting = ref(false), storedTasks = ref([])
 const hiddenTasks = ref(new Set()), expiryTimers = new Map()
 const taskError = ref(false)
-let refreshTimer, refreshGeneration = 0, disposed = false
+let taskRequest, refreshWhenVisible = false, disposed = false
+const taskSessionId = computed(() => chat.current?.archived || chat.current?.readOnly ? null : chat.current?.id)
 const availableTasks = computed(() => voice.active && voice.sessionId === chat.current?.id ? voice.tasks : storedTasks.value)
 const tasks = computed(() => availableTasks.value.filter((task) => !hiddenTasks.value.has(task.taskId)))
 const canStartWhileRunning = computed(() => tasks.value.some((task) => task.active && task.sessionId === chat.current?.id))
@@ -87,24 +89,26 @@ async function start() {
 async function stopTask(task) {
   if (!await confirm('Soll der Sprachauftrag gestoppt werden? Bereits ausgeführte Aktionen werden nicht rückgängig gemacht.', 'Aufgabe stoppen', { okLabel: 'Stoppen', okColor: 'negative' })) return
   await api.post(`/sessions/${task.sessionId}/runs/${task.runId}/cancel`)
-  await refreshTasks()
 }
-async function refreshTasks() {
-  clearTimeout(refreshTimer)
-  const generation = ++refreshGeneration
-  if (disposed || starting.value || voice.active) return
-  if (!chat.current?.id || chat.current.archived || chat.current.readOnly) { storedTasks.value = []; return }
-  const id = chat.current.id
+async function refreshTasks(config = {}) {
+  const id = taskSessionId.value
+  if (disposed || starting.value || voice.active || !id) return
+  refreshWhenVisible = document.hidden
+  if (refreshWhenVisible) return
+  taskRequest?.abort()
+  const request = new AbortController()
+  taskRequest = request
   try {
-    const { data } = await api.get(`/sessions/${id}/voice`)
-    if (disposed || generation !== refreshGeneration || chat.current?.id !== id) return
+    const { data } = await api.get(`/sessions/${id}/voice/tasks`, { ...config, signal: request.signal })
+    if (request.signal.aborted || taskSessionId.value !== id || voice.active) return
     storedTasks.value = data.tasks
     taskError.value = false
-    if (data.tasks.some((task) => task.active)) refreshTimer = setTimeout(refreshTasks, 3000)
   } catch (error) {
-    if (disposed || generation !== refreshGeneration || chat.current?.id !== id) return
+    if (request.signal.aborted || taskSessionId.value !== id || voice.active) return
     taskError.value = true
     if (!error?.isAxiosError) notifyError(error)
+  } finally {
+    if (taskRequest === request) taskRequest = null
   }
 }
 function clearTaskExpiry() {
@@ -116,6 +120,7 @@ watch(() => chat.current?.id, (id) => {
   clearTaskExpiry()
   if (voice.active && voice.sessionId !== id) void voice.end()
   storedTasks.value = []
+  taskError.value = false
 }, { immediate: true })
 watch(availableTasks, (items) => {
   const completed = new Set(items.filter((task) => !task.active && task.status === 'completed').map((task) => task.taskId))
@@ -133,17 +138,26 @@ watch(availableTasks, (items) => {
     }, 5000))
   }
 }, { immediate: true, deep: true })
-watch([
-  () => chat.loading ? null : chat.current?.id,
-  () => chat.loading ? null : chat.current?.messages?.at(-1)?.id
-], ([id]) => { if (id) void refreshTasks() }, { immediate: true })
-watch(() => voice.active, (active) => { if (!active && voice.sessionId) void refreshTasks() })
+watch([taskSessionId, () => voice.active, starting], ([id, active, isStarting]) => {
+  taskRequest?.abort()
+  if (id && !active && !isStarting) void refreshTasks({ suppressErrorToast: true })
+}, { immediate: true })
+useResourceChanges((changes, all) => {
+  if (all || changes.some((change) => change.resource === 'voice_tasks' && change.sessionId === taskSessionId.value)) {
+    return refreshTasks({ suppressErrorToast: true })
+  }
+})
 onBeforeUnmount(() => {
   disposed = true
-  clearTimeout(refreshTimer)
+  document.removeEventListener('visibilitychange', resumeTaskRefresh)
+  taskRequest?.abort()
   clearTaskExpiry()
   if (voice.active) void voice.end()
 })
+function resumeTaskRefresh() {
+  if (refreshWhenVisible && !document.hidden) void refreshTasks({ suppressErrorToast: true })
+}
+onMounted(() => document.addEventListener('visibilitychange', resumeTaskRefresh))
 defineExpose({ start, starting, canStartWhileRunning })
 </script>
 

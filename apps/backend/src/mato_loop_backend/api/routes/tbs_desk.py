@@ -23,6 +23,7 @@ from mato_loop_backend.integrations.tbs_desk.adapter import (
 )
 from mato_loop_backend.integrations.tbs_desk.client import TbsDeskClient, TbsDeskError
 from mato_loop_backend.models import ChatSession, QuestionRequest, UserAccount
+from mato_loop_backend.models.agent import TBS_CUSTOMER_QUESTION_ID
 from mato_loop_backend.security import load_credential, read_credential, require_user
 from mato_loop_backend.settings import IntegrationInstance, load_effective_integrations
 
@@ -212,20 +213,19 @@ async def get_tbs_desk_state(session_id: UUID, db: Db, user: User) -> dict:
             binding_revision=binding_revision(account),
         )
     question = await db.scalar(
-        select(QuestionRequest)
-        .where(QuestionRequest.session_id == session.id, QuestionRequest.status == "pending")
-        .order_by(QuestionRequest.created_at.desc())
+        select(QuestionRequest.id)
+        .where(
+            QuestionRequest.session_id == session.id,
+            QuestionRequest.status == "pending",
+            QuestionRequest.questions.contains([{"id": TBS_CUSTOMER_QUESTION_ID}]),
+        )
+        .order_by(QuestionRequest.created_at.desc(), QuestionRequest.id.desc())
+        .limit(1)
     )
-    question_id = None
-    if question is not None and any(
-        item.get("id") == "tbs_customer"
-        for item in question.questions
-    ):
-        question_id = str(question.id)
     return {
         "available": True,
         **state.model_dump(mode="json", by_alias=True),
-        "questionId": question_id,
+        "questionId": str(question) if question is not None else None,
     }
 
 

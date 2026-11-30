@@ -13,7 +13,7 @@ export const useTbsDeskStore = defineStore('tbs-desk', {
     detailVersion: 0
   }),
   actions: {
-    async fetchSession(sessionId) {
+    async fetchSession(sessionId, options) {
       const version = ++this.requestVersion
       if (this.sessionId !== sessionId) {
         this.sessionId = sessionId
@@ -23,7 +23,8 @@ export const useTbsDeskStore = defineStore('tbs-desk', {
       this.loading = true
       this.loadFailed = false
       try {
-        const { data } = await api.get(`/tbs-desk/sessions/${sessionId}`)
+        const url = `/tbs-desk/sessions/${sessionId}`
+        const { data } = await (options ? api.get(url, options) : api.get(url))
         if (version !== this.requestVersion || this.sessionId !== sessionId) return
         this.state = data
         return data

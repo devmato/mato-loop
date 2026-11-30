@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from fastapi import WebSocket
 from pydantic import ValidationError
 
+from mato_loop_backend.change_events import change_events
 from mato_loop_backend.execution.protocol import (
     MAX_EVENT_BYTES,
     MAX_MESSAGE_BYTES,
@@ -95,6 +96,7 @@ class _Connection:
     websocket: WebSocket
     generation: int
     operations: frozenset[str]
+    owner_id: UUID | None
     system_info: SystemInfo | None = None
     pending: dict[UUID, _PendingRequest] = field(default_factory=dict)
     ignored: dict[UUID, None] = field(default_factory=dict)
@@ -152,17 +154,20 @@ class ExecutionAgentConnectionManager:
             )
         )
 
-    async def register(self, hello: HelloMessage, websocket: WebSocket) -> None:
+    async def register(self, hello: HelloMessage, websocket: WebSocket, *, owner_id: UUID | None = None) -> None:
         async with self._lock:
             self._generation += 1
             connection = _Connection(
                 websocket=websocket,
                 generation=self._generation,
                 operations=frozenset(hello.operations) & SUPPORTED_OPERATIONS,
+                owner_id=owner_id,
                 system_info=hello.system_info,
             )
             old = self._connections.get(hello.agent_id)
             self._connections[hello.agent_id] = connection
+            if old is None or old.operations != connection.operations:
+                self._publish_status(connection)
         if old is not None:
             self._fail_connection(old, "executionAgent.replaced")
             try:
@@ -182,11 +187,14 @@ class ExecutionAgentConnectionManager:
             if connection is None or connection.websocket is not websocket:
                 return
             del self._connections[agent_id]
+            self._publish_status(connection)
         self._fail_connection(connection, error_code)
 
     async def close(self, agent_id: UUID) -> None:
         async with self._lock:
             connection = self._connections.pop(agent_id, None)
+            if connection is not None:
+                self._publish_status(connection)
         if connection is None:
             return
         self._fail_connection(connection, "executionAgent.revoked")
@@ -194,6 +202,11 @@ class ExecutionAgentConnectionManager:
             await connection.websocket.close(code=4003, reason="Agent access revoked")
         except Exception:
             pass
+
+    @staticmethod
+    def _publish_status(connection: _Connection) -> None:
+        if connection.owner_id is not None:
+            change_events.publish(connection.owner_id, {("execution_agent_status", None)})
 
     async def request(
         self,
