@@ -87,7 +87,6 @@
         </q-banner>
         <div class="chat-composer__footer row items-center">
           <SessionSettingsFields
-            ref="settingsFields"
             class="chat-composer__fields"
             :session="session"
             :disabled="inputDisabled"
@@ -108,18 +107,6 @@
             @change="selectAttachmentFiles"
           >
           <div class="chat-composer__actions row items-center">
-            <q-icon
-              v-if="sessionSettingsWarning"
-              name="warning_amber"
-              color="warning"
-              size="20px"
-              class="q-mr-xs"
-              role="img"
-              :aria-label="sessionSettingsWarning"
-              tabindex="0"
-            >
-              <q-tooltip>{{ sessionSettingsWarning }}</q-tooltip>
-            </q-icon>
             <q-btn
               flat
               round
@@ -301,7 +288,6 @@ const input = ref(null)
 const editingQuote = ref(null)
 const attachmentInput = ref(null)
 const fileDragDepth = ref(0)
-const settingsFields = ref(null)
 const sendMode = ref('interrupt')
 const queueModifier = ref(false)
 const queueSend = computed(() => queueModifier.value || (props.running ? sendMode.value === 'queue' : props.queueMode))
@@ -416,7 +402,6 @@ const sendDisabled = computed(() => (
 const canSendDuringRun = computed(() => props.running && (voiceActivity.value || (
   (props.queueMode || webSessionCommand.value) && draftHasContent.value && !sendDisabled.value
 )))
-const sessionSettingsWarning = computed(() => settingsFields.value?.warning || '')
 
 function dismissCommands() {
   slashDismissed.value = true

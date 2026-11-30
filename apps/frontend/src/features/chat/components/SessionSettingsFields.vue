@@ -471,6 +471,4 @@ const WebSearchField = defineComponent(() => () => h(AppSelect, selectProps({
     (option) => option.value === props.session?.webSearchPolicy
   )?.[$q.screen.lt.sm ? 'shortLabel' : 'label'] || 'Nicht verfügbar'}`) : undefined
 }))
-
-defineExpose({ warning })
 </script>
