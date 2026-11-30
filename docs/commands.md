@@ -275,6 +275,10 @@ an existing local branch. Publishing worktree commits does not require prior Fin
 integration or an existing PR. These decisions are agent instructions, not backend push routing.
 Push leaves pending working changes
 untouched and never commits, fetches, merges, rebases, discards work or force-pushes.
+Git workflows use the selected Agent's reported platform and shell. On Windows they use
+PowerShell-compatible syntax rather than POSIX-only tools such as `test`, `cut` or `grep`;
+portable Python 3 snippets may be used for cross-platform checks. Dependent verification runs
+separately from mutations, and a failed prerequisite or native exit status stops before push.
 
 Review checks correctness, security and overengineering and reports only; it never repairs
 project files. Temporary check files outside the project remain subject to normal permissions.

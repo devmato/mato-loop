@@ -577,6 +577,24 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status["errorCode"], "browser.dependenciesMissing")
         spawn.assert_not_awaited()
 
+    async def test_native_status_discards_internal_view_endpoint(self):
+        self.manager.container = False
+        started = {
+            "state": "ready",
+            "viewEndpoint": {"port": 12345, "token": "private-token"},
+        }
+        with (
+            patch.object(self.manager, "missing_python_packages", return_value=[]),
+            patch.object(self.manager, "runtime_root", return_value=self.root / "browser"),
+            patch.object(self.manager, "spawn", AsyncMock()),
+            patch.object(self.manager, "rpc", AsyncMock(return_value=started)),
+            patch.object(self.manager, "close", AsyncMock()),
+        ):
+            status = await self.manager.status()
+
+        self.assertEqual(status["state"], "ready")
+        self.assertNotIn("viewEndpoint", status)
+
     async def test_worker_response_failures_log_only_controlled_diagnostics(self):
         runtime = BrowserRuntime(self.manager.config, self.manager.terminal)
         for response, reason in (

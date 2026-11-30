@@ -1544,6 +1544,15 @@ def test_search_descriptions_explain_root_specific_exclusions_and_limits() -> No
     assert "2000 characters" in schemas["grep"]["description"]
 
 
+def test_shell_schema_requires_the_selected_computers_shell_syntax() -> None:
+    from mato_loop_backend.tools.computer import SHELL_RUN
+
+    description = SHELL_RUN.description
+    assert "PowerShell-compatible syntax on Windows" in description
+    assert "POSIX-compatible syntax on POSIX Agents" in description
+    assert "do not submit bash commands to a Windows Agent" in description
+
+
 @pytest.mark.parametrize("extra", [False, True])
 async def test_files_search_result_limit_requires_an_extra_eligible_result(tmp_path, extra) -> None:
     context = _context(tmp_path, ToolCall("search", "glob", {"root": "files", "pattern": "*.txt"}))

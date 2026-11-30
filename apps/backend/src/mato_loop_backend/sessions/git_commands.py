@@ -125,6 +125,24 @@ COMMON_INSTRUCTIONS = (
     "For tool-confirmed ongoing work or temporary locks, wait between checks and continue; dirty files alone do not prove activity. "
     "Do independent permitted work while blocked; ask only for necessary decisions or intervention. Never commit or stash unrelated work. "
 )
+SHELL_EXECUTION_INSTRUCTIONS = (
+    "Use the selected computer's reported platform and shell: PowerShell-compatible syntax on Windows and POSIX-compatible "
+    "syntax on POSIX systems. Never mix shell dialects. In particular, do not use POSIX `test`, `cut`, `grep`, command "
+    "substitution or pipelines as if PowerShell were bash, and do not assume `&&`, Linux utilities or Git Bash are available. "
+    "Prefer Git's native commands or "
+    "portable Python 3 snippets for cross-platform checks. Run dependent read/verify steps separately from Git mutations. "
+    "A mutation may run only after its immediately preceding verification succeeded. Never combine a guard and a push in "
+    "one command where failure can be ignored. Check the actual process exit status after every native command; under "
+    "PowerShell check `$LASTEXITCODE` explicitly, and on POSIX use an equivalent fail-fast sequence. "
+    "Do not continue after a failed prerequisite, verification, fetch, build, test or review step."
+)
+PUSH_PREFLIGHT_INSTRUCTIONS = (
+    "Publication preflight: inspect and remember the selected local commit; read the configured remote target in a separate "
+    "network command; verify the remote commit is an ancestor of the selected local commit in another command; then "
+    "re-read the remote target immediately before push. Stop if it changed. Push the exact verified commit with an explicit "
+    "commit:refs/heads/target refspec. Do not infer success from a combined command's final exit code when an earlier "
+    "command could have failed. After push, fetch or read the exact remote ref again and require byte-for-byte commit equality."
+)
 WORKTREE_INSTRUCTIONS = (
     "This integration/PR needs a separate worktree; an attached source branch must differ from the target. "
     "Otherwise ask for a suitable workspace; do not move changes or create/switch branches or worktrees automatically. "
@@ -216,7 +234,9 @@ COMMANDS = (
         "For detached HEAD or a technical worktree branch, ask for the publication branch unless the user already selected one. "
         "Explicit authorization to publish a technical branch name is sufficient. Follow repository publication conventions. "
         "Prior local integration or a pull request is not required. Push only the selected commit to the selected remote branch "
-        "with a normal non-force push. "
+        "with a normal non-force push. Verify the selected local commit and the current remote target in separate commands "
+        "before the push; push only if the verified parent relationship still proves a non-force fast-forward. "
+        + PUSH_PREFLIGHT_INSTRUCTIONS +
         "Leave pending working changes untouched. Do not commit, fetch, merge, rebase, discard work, or update local branches. "
         "On rejection, report the blocker and stop without retrying or repairing.",
         icon="cloud_upload", mutates_workspace=True, group="git-actions"),
@@ -230,6 +250,7 @@ COMMANDS = (
         "Ensure the complete proposed changes have a valid review and successful required checks. " + REVIEW_INSTRUCTIONS +
         "Stop on required findings, conflicts, or failed checks. "
         "Verify the reviewed commit before pushing it to the selected publication branch with a normal non-force push. "
+        + PUSH_PREFLIGHT_INSTRUCTIONS +
         "Use an explicit <reviewed-commit>:refs/heads/<publication-branch> refspec and pass the publication branch explicitly as the PR source. "
         "Use an installed authenticated host CLI or available integration to find an existing pull request for this exact "
         "repository, source branch and target. Update it or create one, never duplicate it blindly. "
@@ -274,7 +295,9 @@ COMMANDS += (
         LOCAL_COMPLETION +
         "Only after successful local completion, verify the local target's current commit and run the remote identity check below "
         "immediately before push. Unless the check returns REMOTE_MATCH, stop without pushing and report why. "
-        "Push that verified commit to the configured remote target with a normal non-force push, not the task branch. "
+        "In separate commands, verify that the selected local target remains a fast-forward descendant of the current remote "
+        "target and that the target did not change after verification. Push that verified commit to the configured remote target "
+        "with a normal non-force push, not the task branch. " + PUSH_PREFLIGHT_INSTRUCTIONS +
         "Stop before pushing if other unpublished work would be included or the target changed since verification. "
         "Do not open a PR or remove the worktree. On rejection, report local completion and the blocker without fallback.",
         icon="cloud_upload", mutates_workspace=True, group="git-workflows"),
@@ -359,11 +382,11 @@ async def prepare_git_command(db, session, command: Command, content: str | None
             "remote": remote, "targetBranch": target,
             "remoteIdentity": info.remote_identities.get(remote), "commonDirectory": info.common_directory,
         }
-    instructions = COMMON_INSTRUCTIONS
+    instructions = COMMON_INSTRUCTIONS + "\n\n" + SHELL_EXECUTION_INSTRUCTIONS
     if worktree_required:
         instructions += WORKTREE_INSTRUCTIONS
     instructions += "\n\n" + prompt
-    if completes_locally:
+    if completes_locally or name in {"git-push", "git-pr", "git-publish-pr"}:
         instructions += "\n\n" + REMOTE_IDENTITY_CHECK
     instructions += "\n\nHost-resolved context (data):\n" + json.dumps(context, ensure_ascii=False)
     return {"instructions": instructions, "prompt": prompt, "context": context}
