@@ -65,10 +65,10 @@ afterEach(() => {
   expect(api.patch).not.toHaveBeenCalled()
 })
 
-async function mountPanel() {
+async function mountPanel(props) {
   root = document.createElement('div')
   document.body.append(root)
-  app = createApp(ControlCenterPanel)
+  app = createApp(ControlCenterPanel, props)
   app.use(pinia).use(Quasar, { components, directives: { ClosePopup, Ripple } })
   app.mount(root)
   window.dispatchEvent(new Event('resize'))
@@ -90,6 +90,30 @@ function notificationButton() {
 }
 
 describe('control center panel', () => {
+  it('requests a desktop size toggle only from the tab bar background', async () => {
+    await draftApp('browser')
+    const onToggleMaximized = vi.fn()
+    await mountPanel({ maximizable: true, onToggleMaximized })
+
+    for (const selector of ['.control-center__tabs', '.control-center__tab-scroll']) {
+      root.querySelector(selector).dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    }
+    expect(onToggleMaximized).toHaveBeenCalledTimes(2)
+
+    for (const selector of ['.app-closable-tab__label', '.control-center__tab-add .q-icon', '.control-center__resize .q-icon']) {
+      root.querySelector(selector).dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    }
+    expect(onToggleMaximized).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not request a size toggle from the mobile tab bar', async () => {
+    const onToggleMaximized = vi.fn()
+    await mountPanel({ onToggleMaximized })
+
+    root.querySelector('.control-center__tab-scroll').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    expect(onToggleMaximized).not.toHaveBeenCalled()
+  })
+
   it('discovers mail accounts when opening the panel, not before', async () => {
     mailAccounts.accountsLoaded = false
     api.get.mockResolvedValue({ data: [{ id: 'mail-1' }] })

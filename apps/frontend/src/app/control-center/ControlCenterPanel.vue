@@ -1,6 +1,6 @@
 <template>
   <section id="control-center-panel" class="control-center column full-height no-wrap" aria-label="Control Center">
-    <div class="control-center__tabs row items-center no-wrap q-px-sm" :class="{ 'control-center__tabs--desktop': maximizable }">
+    <div class="control-center__tabs row items-center no-wrap q-px-sm" :class="{ 'control-center__tabs--desktop': maximizable }" @dblclick="toggleFromTabBarBackground">
       <slot name="navigation" />
       <q-tabs
         :model-value="activeFlexibleTabId"
@@ -257,6 +257,14 @@ const emit = defineEmits(['close', 'toggle-maximized'])
 const maximizeLabel = computed(() => props.maximized
   ? 'Geteilte Ansicht wiederherstellen'
   : 'Control Center maximieren')
+
+function toggleFromTabBarBackground({ target, currentTarget }) {
+  if (props.maximizable && (target === currentTarget
+    || target.matches('.control-center__tab-strip, .control-center__tab-scroll'))) {
+    emit('toggle-maximized')
+  }
+}
+
 const { confirm } = useConfirm()
 const browserRemovalLabel = 'Browser aus Session entfernen'
 const controlCenter = useControlCenterStore()
