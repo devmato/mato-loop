@@ -63,6 +63,7 @@
               v-for="(quote, index) in draftQuotes" :key="`${draftScope}:${index}`"
               :quote="quote" :disabled="inputDisabled || (editingQuote !== null && editingQuote !== index)"
               :message-size="session?.sessionProfile?.messageSize" class="composer-attachment"
+              @open-file="$emit('open-file-comment', $event)"
               @update="updateQuote(index, $event)" @remove="removeQuote(index)" @editing="editingQuote = $event ? index : null"
             />
           </template>
@@ -267,7 +268,7 @@ const props = defineProps({
   queueMode: Boolean,
   attachments: { type: Array, default: () => [] }
 })
-const emit = defineEmits(['add-attachments', 'remove-attachment', 'send', 'session-command', 'stop', 'update', 'update:draft'])
+const emit = defineEmits(['add-attachments', 'remove-attachment', 'open-file-comment', 'send', 'session-command', 'stop', 'update', 'update:draft'])
 const stopLocked = ref(false)
 let stopLockTimer
 const $q = useQuasar()
@@ -429,7 +430,7 @@ function updateDraft(text, quotes) {
 }
 
 function updateQuote(index, quote) {
-  updateDraft(draftText.value, draftQuotes.value.map((item, position) => position === index ? { ...quote, type: 'quote' } : item))
+  updateDraft(draftText.value, draftQuotes.value.map((item, position) => position === index ? { ...item, ...quote } : item))
 }
 
 function removeQuote(index) {
@@ -448,11 +449,15 @@ function focusInputFromBackground(event) {
   focusInput()
 }
 
-async function insertQuote(quote) {
-  if (inputDisabled.value || editingQuote.value !== null) return
+async function insertQuote(quote, { focus = true } = {}) {
+  if (inputDisabled.value || draftDisabled.value || editingQuote.value !== null) return false
+  if (quote.file && draftQuotes.value.some(item => item.file?.commentId === quote.file.commentId)) return true
   updateDraft(draftText.value, [...draftQuotes.value, { ...quote, type: 'quote' }])
-  await nextTick()
-  focusInput()
+  if (focus) {
+    await nextTick()
+    focusInput()
+  }
+  return true
 }
 
 function lockStopAfterSend() {

@@ -50,6 +50,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     editorSession: null,
     editorExternalChange: false,
     editorMutationVersion: 0,
+    fileCommentJump: null,
     activeFileTabId: null,
     fileTabStates: {},
     fileChangeVersions: {},

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createApp, defineComponent, h, nextTick, ref } from 'vue'
+import { createApp, defineComponent, h, nextTick, ref, shallowRef } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -50,6 +50,7 @@ vi.mock('src/features/voice/VoicePanel.vue', () => ({ default: { render: () => n
 
 import ChatComposer from '../src/features/chat/components/ChatComposer.vue'
 import { quotedMessage } from '../src/features/chat/quote-drafts'
+import { fileCommentComposerKey, fileCommentScope, renameFileComments, writeFileComment } from '../src/features/files/file-comments'
 import ChatPage from '../src/features/chat/ChatPage.vue'
 import { useChatStore } from '../src/features/chat/store'
 import { useSessionTabsStore } from '../src/features/chat/session-tabs-store'
@@ -60,7 +61,7 @@ import { useInstanceLimitsStore } from '../src/stores/instance-limits'
 import { useQuestionStore } from '../src/stores/questions'
 import { useControlCenterStore } from '../src/stores/control-center'
 
-let app, root, chat, session, stopResolve, showPage, router, sentMessages, stoppedCount, composer
+let app, root, chat, session, stopResolve, showPage, router, sentMessages, stoppedCount, composer, commentBridge
 const file = (name = 'aufnahme.wav') => new File(['wav'], name, { type: 'audio/wav' })
 
 async function click(label) {
@@ -137,6 +138,8 @@ beforeEach(async () => {
     })
   })
   app.use(router)
+  commentBridge = shallowRef(null)
+  app.provide(fileCommentComposerKey, commentBridge)
   app.config.globalProperties.$q = { screen: { lt: { get sm() { return mocks.mobile } }, gt: { get xs() { return !mocks.mobile } } } }
   app.component('QBtn', defineComponent({
     props: ['label', 'icon', 'disable', 'loading'],
@@ -280,6 +283,44 @@ describe('voice attachment composer', () => {
     const previews = [...root.querySelectorAll('.composer-attachments .composer-quote span.ellipsis, .composer-attachments strong')].map(element => element.textContent)
     expect([root.querySelectorAll('.chat-composer__input').length, input.value, previews, sentMessages[0]?.content])
       .toEqual([1, 'Before\n\nAfter', ['Existing answer', 'Selected answer', 'notes.txt'], quotedMessage([{ type: 'text', text: 'Before\n\nAfter' }, existing, { type: 'quote', text: 'Selected answer', comment: 'Why?' }])])
+  })
+
+  it('can reattach a saved file comment and sends its snapshot only on submit', async () => {
+    const quote = { type: 'quote', text: 'const value = 1', comment: 'Bitte prüfen',
+      file: { path: '/src/note.js', firstLine: 3, lastLine: 3, commentId: '00000000-0000-4000-8000-000000000001' } }
+    await composer.value.insertQuote(quote, { focus: false })
+    await nextTick()
+    expect(root.querySelector('.composer-quote__source').textContent).toBe('note.js:3')
+    await click('Zitat entfernen')
+    await composer.value.insertQuote(quote, { focus: false })
+    await nextTick()
+    await composer.value.insertQuote(quote, { focus: false })
+    expect(sentMessages).toEqual([])
+    root.querySelector('.chat-composer__input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(sentMessages).toEqual([{ content: quotedMessage([quote]), options: { interrupt: false } }])
+  })
+
+  it('adds a file comment only to its active chat and opens its stored file target from the card', async () => {
+    chat.outboxLoaded = true
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
+      ? { id: 'session-1', messages: [] } : { items: [] } }))
+    const target = { scope: 'session', path: 'note.txt', name: 'note.txt', rootIdentity: 'root' }
+    const stored = writeFileComment(fileCommentScope('owner', target), { body: 'Bitte prüfen.' })
+    const quote = { text: 'Selected text', comment: stored.body,
+      file: { path: target.path, firstLine: 1, lastLine: 1, commentId: stored.id } }
+    const open = vi.spyOn(useControlCenterStore(), 'openFile').mockResolvedValue('file-tab')
+    try {
+      showPage.value = true
+      await vi.waitFor(() => expect(commentBridge.value?.available.value).toBe(true))
+      expect(await commentBridge.value.attach(quote, 'session-2', 'owner')).toBe(false)
+      expect(await commentBridge.value.attach(quote, 'session-1', 'owner')).toBe(true)
+      renameFileComments('owner', target, 'renamed.txt')
+      await click('note.txt:1')
+      expect(open).toHaveBeenCalledWith({ ...target, path: 'renamed.txt', name: 'renamed.txt' })
+    } finally {
+      open.mockRestore()
+      localStorage.clear()
+    }
   })
 
   it('copies only the complete assistant answer, including Markdown', async () => {

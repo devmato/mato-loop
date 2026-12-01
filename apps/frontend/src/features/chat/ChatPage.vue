@@ -211,6 +211,7 @@
             :queue-mode="chat.messageQueueActive"
             :attachments="!composerMatchesActive || chat.loading || pendingDraft ? emptyItems : chat.activeAttachmentDraft"
             @add-attachments="addAttachmentFiles"
+            @open-file-comment="openFileComment"
             @remove-attachment="!composerActionsDisabled && chat.removeAttachmentFile($event)"
             @send="send"
             @session-command="runSessionCommand"
@@ -324,6 +325,7 @@ import { useToolSettingsStore } from 'stores/tool-settings'
 import { useInstanceLimitsStore } from 'stores/instance-limits'
 import { useWorkspaceStore } from 'stores/workspace'
 import { gitContext, gitContextKey, useGitChangesStore } from 'src/features/files/git-store'
+import { fileCommentComposerKey, readFileComment } from 'src/features/files/file-comments'
 import { useConfirm } from 'src/composables/confirm'
 import { agentRunPresentation } from 'src/features/chat/agent-activity'
 import {
@@ -472,6 +474,27 @@ function updateComposerDraft(message, scopeKey) {
   chat.setDraft(message, { defer: true, sessionId: routeSessionId.value, projectId: routeProjectId.value })
 }
 const canQuote = computed(() => Boolean(composer.value) && !composer.value?.quoteEditing && !composerActionsDisabled.value)
+const fileCommentComposer = inject(fileCommentComposerKey, null)
+const canAttachFileComment = computed(() => canQuote.value && !composerDraftDisabled.value)
+const fileCommentBridge = {
+  available: canAttachFileComment,
+  async attach(quote, sessionId, owner) {
+    if (!canAttachFileComment.value || owner !== chat.draftOwnerUserId
+      || (sessionId && sessionId !== chat.current?.id)) return false
+    const scope = composerScopeKey.value
+    const added = await composer.value?.insertQuote(quote, { focus: false })
+    if (scope !== composerScopeKey.value) return added
+    if (added && !$q.screen.gt.sm && controlCenter.open) {
+      try { await controlCenter.setOpen(false) } catch { /* The API handler reports the error. */ }
+    }
+    if (added) controlCenterMaximized.value = false
+    return added
+  }
+}
+if (fileCommentComposer) fileCommentComposer.value = fileCommentBridge
+onBeforeUnmount(() => {
+  if (fileCommentComposer?.value === fileCommentBridge) fileCommentComposer.value = null
+})
 const draftProjectDialogOpen = ref(false)
 let draftProjectCreationContext = null
 const draftProjectOptions = computed(() => [
@@ -573,7 +596,8 @@ const transcriptMessageProps = message => ({
 const transcriptMessageActions = {
   undo: undoMessage, 'undo-queued': undoQueuedMessage, retry: retryMessage,
   recover: () => chat.resumeQueuedSend(), 'open-file': openToolFile, 'open-diff': openGitDiff,
-  quote: addQuote, 'prepared-reply': sendPreparedAnswer, 'trust-image-origin': trustImageOrigin
+  quote: addQuote, 'open-file-comment': openFileComment,
+  'prepared-reply': sendPreparedAnswer, 'trust-image-origin': trustImageOrigin
 }
 watch(() => transcriptView.value && !transcriptView.value.transcriptPreparing && !transcriptView.value.historyWindow && followingBottom.value
   && !chat.loadError && chat.current?.id === routeSessionId.value ? routeSessionId.value : null,
@@ -634,6 +658,27 @@ function trustImageOrigin(origin) {
   const next = new Map(trustedImageOriginsBySession.value)
   next.set(sessionId, [...trustedImageOrigins.value, origin])
   trustedImageOriginsBySession.value = next
+}
+
+async function openFileComment(file) {
+  if (composerReadOnly.value || !composerMatchesActive.value) return
+  const owner = chat.draftOwnerUserId
+  const scope = composerScopeKey.value
+  const comment = readFileComment(owner, file.commentId)
+  if (!comment?.target) {
+    $q.notify({ type: 'info', message: 'Der Editor-Kommentar ist in diesem Browser nicht verfügbar.' })
+    return
+  }
+  try {
+    const tabId = await controlCenter.openFile(comment.target)
+    if (tabId && scope === composerScopeKey.value) {
+      workspace.fileCommentJump = { tabId, owner, fileKey: comment.fileKey, commentId: comment.id }
+    } else if (!tabId) {
+      $q.notify({ type: 'info', message: 'Die Datei konnte nicht geöffnet werden.' })
+    }
+  } catch (error) {
+    notifyError(error)
+  }
 }
 
 async function addQuote(quote) {

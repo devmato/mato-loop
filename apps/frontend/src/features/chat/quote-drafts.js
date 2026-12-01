@@ -1,5 +1,19 @@
 const QUOTE = '> [!QUOTE]'
 const COMMENT = '> [!COMMENT]'
+const FILE = '> [!FILE]'
+
+function parseFileSource(value) {
+  const match = /^(.*):(\d+)(?:–(\d+))? \(([0-9a-f-]{36})\)$/u.exec(value)
+  if (!match?.[1]) return null
+  const firstLine = Number(match[2])
+  const lastLine = Number(match[3] ?? match[2])
+  if (!Number.isSafeInteger(firstLine) || !Number.isSafeInteger(lastLine) || firstLine < 1 || lastLine < firstLine) return null
+  return { path: match[1], firstLine, lastLine, commentId: match[4] }
+}
+
+export function fileSourceLabel(file, path = file.path) {
+  return `${path}:${file.firstLine}${file.lastLine === file.firstLine ? '' : `–${file.lastLine}`}`
+}
 
 function codeFence(fence, line) {
   const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line)
@@ -21,7 +35,8 @@ export function quotedMessage(blocks) {
     if (item.type === 'text') {
       return items[index + 1]?.type === 'quote' ? closeCodeFence(item.text) : item.text
     }
-    return [block(QUOTE, item.text), ...(item.comment ? [block(COMMENT, item.comment)] : [])].join('\n\n')
+    const source = item.file && `${fileSourceLabel(item.file)} (${item.file.commentId})`
+    return [block(QUOTE, item.text), ...(source ? [block(FILE, source)] : []), ...(item.comment ? [block(COMMENT, item.comment)] : [])].join('\n\n')
   }).join('\n\n')
 }
 
@@ -48,8 +63,14 @@ export function parseQuotedMessage(content = '') {
       if (text.trim()) {
         const preceding = lines.slice(start, quoteStart).join('\n')
         blocks.push({ type: 'text', text: preceding.endsWith('\n') ? preceding.slice(0, -1) : preceding })
+        let file = null
+        if (lines[cursor] === FILE) {
+          const sourceStart = cursor
+          file = parseFileSource(readBlock())
+          if (!file) cursor = sourceStart
+        }
         const comment = lines[cursor] === COMMENT ? readBlock() : ''
-        blocks.push({ type: 'quote', text, comment })
+        blocks.push({ type: 'quote', text, comment, ...(file ? { file } : {}) })
         start = cursor
         continue
       }

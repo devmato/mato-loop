@@ -133,6 +133,12 @@
       :show-toolbar="!$slots.toolbar"
       v-model:diff-active="diffActive"
       :comparison="comparison"
+      :comment-scope="commentScope"
+      :comment-jump="commentJump"
+      :can-attach-comment="canAttachComment"
+      :saved-content="preview.content ?? null"
+      @attach-comment="attachFileComment"
+      @comment-jumped="clearCommentJump"
       :readonly="removalPending || comparison?.deleted || false"
       @retry-diff="loadDiff"
       @save="save"
@@ -374,7 +380,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useRouter } from 'vue-router'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
@@ -388,6 +394,8 @@ import { notifyError } from 'src/utils/notifications'
 import { useWorkspaceStore } from 'stores/workspace'
 import { useControlCenterStore } from 'stores/control-center'
 import { useGitChangesStore } from 'src/features/files/git-store'
+import { useChatStore } from 'src/features/chat/store'
+import { fileCommentComposerKey, fileCommentScope } from '../file-comments'
 
 defineOptions({ name: 'FileViewerPanel' })
 const TextEditorApp = defineAsyncComponent(() => import('src/features/files/components/WorkspaceFileEditor.vue'))
@@ -408,6 +416,8 @@ const { confirm } = useConfirm()
 const workspace = useWorkspaceStore()
 const controlCenter = useControlCenterStore()
 const git = useGitChangesStore()
+const chat = useChatStore()
+const commentComposer = inject(fileCommentComposerKey, null)
 const historical = computed(() => props.entry?.revision != null)
 const diffActive = computed({ get: () => props.diffActive && workspace.scope === 'filesystem' && !historical.value, set: (value) => emit('update:diffActive', value) })
 const gitFile = computed(() => workspace.scope === 'filesystem' && workspace.workspaceContext?.executionAgentId === git.current?.executionAgentId
@@ -472,6 +482,27 @@ const editable = computed(() => (
   && workspace.operationAvailable('filesystem.write')
 ))
 const usingTextEditor = computed(() => diffActive.value || (workspace.editorActive && editable.value))
+const commentScope = computed(() => !historical.value && !comparison.value?.deleted && editable.value
+  ? fileCommentScope(chat.draftOwnerUserId, workspace.fileTarget(props.entry)) : null)
+const canAttachComment = computed(() => Boolean(commentComposer?.value?.available.value)
+  && (!workspace.sessionId || workspace.sessionId === chat.current?.id))
+const commentJump = computed(() => {
+  const jump = workspace.fileCommentJump
+  return jump?.tabId && jump.tabId === workspace.activeFileTabId && jump.owner === commentScope.value?.owner
+    && jump.fileKey === commentScope.value?.key ? jump : null
+})
+function clearCommentJump(jump) {
+  if (workspace.fileCommentJump === jump) workspace.fileCommentJump = null
+}
+async function attachFileComment(quote) {
+  const owner = commentScope.value?.owner
+  if (!owner || !await commentComposer?.value?.attach(quote, workspace.sessionId, owner)) {
+    $q.notify({ type: 'info', message: 'Der Chatentwurf ist gerade nicht verfügbar. Der Kommentar bleibt im Editor.' })
+  }
+}
+watch(commentJump, (jump) => {
+  if (jump && preview.value.kind === 'openscad' && !workspace.editorActive) void setOpenScadView('source')
+})
 const canActivateRevision = computed(() => Boolean(
   props.entry?.path
   && workspace.scope === 'session'
@@ -593,7 +624,7 @@ async function loadPreview({ revalidate = false } = {}) {
       }
       preview.value = result
       imageLoading.value = result.kind === 'image' && loadedImageUrl.value !== contentUrl.value
-      if (editable.value && (result.kind !== 'openscad' || workspace.editorActive)) {
+      if (editable.value && (result.kind !== 'openscad' || workspace.editorActive || commentJump.value)) {
         workspace.editorDraft = result.content || ''
         workspace.editorActive = true
         openScadView.value = 'source'

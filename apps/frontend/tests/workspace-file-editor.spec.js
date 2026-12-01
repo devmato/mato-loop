@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { createApp, h, nextTick, shallowReactive } from 'vue'
-import { Quasar, ClosePopup, QBtn, QCard, QDialog, QIcon, QItem, QItemSection, QList, QMenu, QSeparator, QSpace, QSpinner, QToolbar, QTooltip } from 'quasar'
+import { Quasar, ClosePopup, QBtn, QCard, QCardActions, QCardSection, QDialog, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QSeparator, QSpace, QSpinner, QToolbar, QTooltip } from 'quasar'
 import { EditorView } from '@codemirror/view'
+import { Text } from '@codemirror/state'
 import { isolateHistory, redo, undo, undoDepth } from '@codemirror/commands'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import WorkspaceFileEditor from '../src/features/files/components/WorkspaceFileEditor.vue'
+import { captureFileAnchor, fileCommentScope, readFileComments, resolveFileAnchor, updateFileCommentAnchor, writeFileComment } from '../src/features/files/file-comments'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 
@@ -15,6 +17,7 @@ let app, root, resizeEditor
 
 beforeEach(() => {
   // jsdom has no layout engine; keep CodeMirror's real measurement scheduling.
+  vi.stubGlobal('scrollTo', vi.fn())
   Object.defineProperties(Range.prototype, {
     getBoundingClientRect: { configurable: true, value: () => new DOMRect(0, 0, 1, 16) },
     getClientRects: { configurable: true, value: () => [new DOMRect(0, 0, 1, 16)] }
@@ -47,7 +50,7 @@ async function mountEditor(initial = {}) {
     'onUpdate:diffActive': (value) => { props.diffActive = value }, onSave, onCancel
   }) })
   app.use(Quasar, {
-    components: { QBtn, QCard, QDialog, QIcon, QItem, QItemSection, QList, QMenu, QSeparator, QSpace, QSpinner, QToolbar, QTooltip },
+    components: { QBtn, QCard, QCardActions, QCardSection, QDialog, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QSeparator, QSpace, QSpinner, QToolbar, QTooltip },
     directives: { ClosePopup }, config: { dark: false }
   })
   app.config.globalProperties.$q.dark.set(false)
@@ -72,6 +75,120 @@ function button(label, container = root) {
   expect(element, label).toBeTruthy()
   return element
 }
+
+it('saves an editor selection, can jump back and reattach it without editing the file', async () => {
+  const scope = fileCommentScope('owner', { scope: 'session', rootIdentity: 'root', path: 'note.txt' })
+  const attach = vi.fn()
+  try {
+    const { view, props, onContent } = await mountEditor({ commentScope: scope, canAttachComment: true, onAttachComment: attach })
+    view.dispatch({ selection: { anchor: 6, head: 11 } })
+    await nextTick()
+    expect(root.querySelector('.workspace-editor__actions [aria-label="Auswahl kommentieren"]')).toBeNull()
+    button('Weitere Editor-Aktionen').click()
+    const menuAction = () => [...document.querySelectorAll('.file-actions-menu .q-item')]
+      .find(item => item.textContent.includes('Auswahl kommentieren'))
+    await vi.waitFor(() => expect(menuAction()).toBeDefined())
+    menuAction().click()
+    await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="Kommentar"]')).not.toBeNull())
+    expect(document.querySelector('.q-dialog textarea[aria-label="Kommentar"]')).not.toBeNull()
+    const input = document.querySelector('textarea[aria-label="Kommentar"]')
+    input.value = 'Bitte prüfen.'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    button('Speichern und zum Chatentwurf hinzufügen', document.body).click()
+    await nextTick()
+    expect(attach).toHaveBeenLastCalledWith({ text: 'alpha', comment: 'Bitte prüfen.', file: {
+      path: 'note.txt', firstLine: 1, lastLine: 1, commentId: readFileComments(scope)[0].id
+    } })
+    expect(onContent).not.toHaveBeenCalled()
+    button('Zum Chatentwurf hinzufügen', document.body).click()
+    expect(attach).toHaveBeenCalledTimes(2)
+    button('Kommentare schließen', document.body).click()
+    view.dispatch({ selection: { anchor: 0 } })
+    props.commentJump = { commentId: readFileComments(scope)[0].id }
+    await nextTick()
+    expect(view.state.selection.main).toMatchObject({ from: 6, to: 11 })
+    expect(root.querySelector('.cm-file-comment-mark').textContent).toBe('alpha')
+    view.dispatch({ changes: { from: 0, insert: 'new line\n' } })
+    await nextTick()
+    expect(root.querySelector('.cm-file-comment-mark').closest('.cm-line').textContent).toBe('alpha alpha')
+    props.savedContent = props.modelValue
+    await nextTick()
+    expect(readFileComments(scope)[0].anchor).toMatchObject({ firstLine: 2, from: 15 })
+    props.modelValue = 'No matching text'
+    await nextTick()
+    expect(root.querySelector('.cm-file-comment-mark')).toBeNull()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Textstelle nicht mehr gefunden'))
+  } finally {
+    localStorage.clear()
+  }
+})
+
+it('keeps the original excerpt when the file reloads while a comment is being written', async () => {
+  const scope = fileCommentScope('owner', { scope: 'session', rootIdentity: 'root', path: 'note.txt' })
+  try {
+    const { props, view } = await mountEditor({ commentScope: scope, modelValue: 'alpha tail' })
+    view.dispatch({ selection: { anchor: 0, head: 5 } })
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, altKey: true, bubbles: true }))
+    await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="Kommentar"]')).not.toBeNull())
+    const input = document.querySelector('textarea[aria-label="Kommentar"]')
+    input.value = 'About alpha'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    props.modelValue = 'omega tail'
+    await nextTick()
+    button('Kommentar speichern', document.body).click()
+    expect(readFileComments(scope).map(item => item.anchor.text)).toEqual(['alpha'])
+  } finally {
+    localStorage.clear()
+  }
+})
+
+it('updates the stored position without reverting a newer edit or restoring a deleted comment', () => {
+  const scope = fileCommentScope('owner', { scope: 'session', rootIdentity: 'root', path: 'note.txt' })
+  try {
+    const anchor = captureFileAnchor(Text.of(['alpha tail']), 0, 5)
+    const previous = writeFileComment(scope, { anchor, body: 'Old body' })
+    writeFileComment(scope, { ...previous, body: 'New body' })
+    updateFileCommentAnchor(scope, previous, { ...anchor, from: 6 })
+    const [updated] = readFileComments(scope)
+    localStorage.clear()
+    const deleted = updateFileCommentAnchor(scope, previous, anchor)
+    expect([updated.body, updated.anchor.from, deleted, readFileComments(scope)]).toEqual(['New body', 6, null, []])
+  } finally {
+    localStorage.clear()
+  }
+})
+
+it('does not move the comment to an identical copy when the marked copy was deleted externally', () => {
+  const section = `${'a'.repeat(40)}selected${'b'.repeat(40)}`
+  const doc = Text.of([section, section])
+  const anchor = captureFileAnchor(doc, 40, 48)
+  expect(resolveFileAnchor(anchor, doc.toString())).toEqual({ from: 40, to: 48 })
+  expect(resolveFileAnchor(anchor, section)).toBeNull()
+})
+
+it('opens the shared comment field beside a visible desktop selection instead of opening a dialog', async () => {
+  const scope = fileCommentScope('owner', { scope: 'session', rootIdentity: 'root', path: 'note.txt' })
+  const { view } = await mountEditor({ commentScope: scope })
+  vi.spyOn(view.scrollDOM, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 520, 450))
+  vi.spyOn(view, 'coordsAtPos').mockReturnValue({ left: 180, right: 240, top: 220, bottom: 240 })
+  view.dispatch({ selection: { anchor: 0, head: 5 } })
+  await vi.waitFor(() => expect(document.querySelector('[aria-label="Markierten Text kommentieren"]')).not.toBeNull())
+  button('Markierten Text kommentieren', document.body).click()
+  await vi.waitFor(() => expect(document.querySelector('.q-menu textarea[aria-label="Kommentar"]')).not.toBeNull())
+})
+
+it('does not open annotations from another account or the same path on another computer', () => {
+  const target = { scope: 'filesystem', executionAgentId: 'original', path: '/note.txt' }
+  const scope = fileCommentScope('owner', target)
+  try {
+    writeFileComment(scope, { body: 'Private annotation' })
+    expect(readFileComments(fileCommentScope('other', target))).toEqual([])
+    expect(readFileComments(fileCommentScope('owner', { ...target, executionAgentId: 'different' }))).toEqual([])
+  } finally {
+    localStorage.clear()
+  }
+})
 
 it('replaces the split diff with a single read-only unified view when the pane narrows', async () => {
   const { props, view, onSave } = await mountEditor({ comparison: { before: 'old\n', after: 'new\n', reason: null }, diffActive: false })

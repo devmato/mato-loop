@@ -49,6 +49,10 @@ Tabs behalten Entwurf, Auswahl und Undo-Verlauf im Browser-Arbeitsspeicher. Tabw
 
 Wenn du bei geöffneter Datei eine Nachricht sendest, erhält der Agent nur einen Dateiverweis und den Status ungespeicherter Änderungen, nicht automatisch den Inhalt. Solange der übermittelte Stand als ungespeichert markiert ist, werden passende Modell-Schreibzugriffe blockiert.
 
+Markiere im Quelltext eine Stelle und wähle das Kommentarsymbol direkt an der Auswahl. Ist das Symbol nicht sichtbar, wähle **Weitere Editor-Aktionen (⋮) → Auswahl kommentieren**. Auf schmalen Bildschirmen öffnet sich ein Dialog. Beim Bestätigen erscheint eine Karte mit Datei, Zeilen und Ausschnitt im Chatentwurf. Sie wird erst mit der Nachricht gesendet. Mit **Nur im Editor speichern** oder durch Entfernen der Karte aus dem Entwurf bleibt der Kommentar nur im Editor.
+
+Öffne einen vorhandenen Kommentar über die Markierung oder das Symbol neben der Zeile. Das Chat-Symbol mit Plus übernimmt ihn erneut in den Entwurf. Die Dateiangabe auf der Karte führt im selben Browser zurück zur Stelle. Ist die Stelle nach einer Dateiänderung nicht eindeutig zu finden, bleibt der Kommentar in der Liste **Dateikommentare**. Editor-Kommentare werden nur in diesem Browser gespeichert, nicht in der Datei oder in Git. Gesendete Karten bleiben unverändert.
+
 !!! warning "Gleichzeitige Änderungen abstimmen"
     Agentenänderungen arbeiten gegen den Dateiinhalt bei der Tool-Ausführung, nicht gegen einen beim früheren Lesen festgehaltenen Gesamtstand. Vollständiges Schreiben kann vorhandene Inhalte ersetzen. Vermeide parallele Änderungen derselben Computerdatei und prüfe anschließend den Diff; interne Schreibsperren halten externe Programme nicht auf.
 

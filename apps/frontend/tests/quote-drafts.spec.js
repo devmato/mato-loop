@@ -33,3 +33,10 @@ it('keeps existing quote cards in place when editing the text of a quoted draft'
   const draft = readComposerDraft('Before\n\n> [!QUOTE]\n> Saved quote\n\n> [!COMMENT]\n> Saved comment')
   expect(editComposerDraft(draft, 'After').quotes).toBe(draft.quotes)
 })
+
+it('preserves the path, line range and original excerpt in a file comment card', () => {
+  const quote = { type: 'quote', text: 'if (a) {\n  b()\n}', comment: 'Why?',
+    file: { path: 'C:/src/foo:bar.js', firstLine: 42, lastLine: 44, commentId: '00000000-0000-4000-8000-000000000001' } }
+  const draft = readComposerDraft(quotedMessage([quote]))
+  expect(readComposerDraft(editComposerDraft(draft, 'Please review').content).quotes).toEqual([quote])
+})

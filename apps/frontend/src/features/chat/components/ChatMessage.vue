@@ -69,8 +69,10 @@
             v-if="block.type === 'quote'"
             :quote="block"
             :editable="false"
+            :file-link="!readOnly"
             :message-size="messageSize"
             class="q-my-sm"
+            @open-file="emit('open-file-comment', $event)"
           />
           <div v-else-if="block.text">{{ block.text }}</div>
         </template>
@@ -218,7 +220,7 @@ const props = defineProps({
   timestampNow: { type: Number, default: undefined }
 })
 const emit = defineEmits([
-  'undo', 'undo-queued', 'retry', 'recover', 'open-file', 'open-diff',
+  'undo', 'undo-queued', 'retry', 'recover', 'open-file', 'open-diff', 'open-file-comment',
   'quote', 'prepared-reply', 'history-expanded', 'rendered',
   'resize-start', 'resized', 'trust-image-origin'
 ])

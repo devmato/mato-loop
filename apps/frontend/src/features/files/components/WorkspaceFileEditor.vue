@@ -26,11 +26,18 @@
         <q-btn v-if="comparison" flat round dense icon="difference" :color="diffActive ? 'primary' : undefined" :aria-pressed="diffActive" :disable="saving || (diffActive && comparison.deleted)" aria-label="Git-Diff umschalten" @click="emit('update:diffActive', !diffActive)">
           <q-tooltip>{{ comparison.deleted ? 'Datei gelöscht – nur Diff verfügbar' : diffActive ? 'Quelltext anzeigen' : 'Gespeicherten Arbeitsstand mit HEAD vergleichen' }}</q-tooltip>
         </q-btn>
+        <q-btn v-if="commentScope && sourceActive && commentCount" flat round dense icon="forum" aria-label="Dateikommentare" @click="comments?.toggleList()">
+          <q-tooltip>Dateikommentare</q-tooltip>
+        </q-btn>
         <q-space />
         <q-btn flat round dense icon="more_vert" aria-label="Weitere Editor-Aktionen">
           <q-tooltip>Weitere Aktionen</q-tooltip>
-          <AppMenu class="file-actions-menu" anchor="bottom right" self="top right">
+          <AppMenu class="file-actions-menu" anchor="bottom right" self="top right" @hide="openCommentAfterMenu">
             <q-list padding>
+              <q-item v-if="commentScope && sourceActive" clickable v-close-popup :disable="!hasSelection" @click="commentAfterMenu = hasSelection">
+                <q-item-section avatar><q-icon name="add_comment" /></q-item-section>
+                <q-item-section>Auswahl kommentieren</q-item-section>
+              </q-item>
               <q-item clickable v-close-popup :active="wrap" aria-label="Zeilenumbruch umschalten" @click="toggleWrap">
                 <q-item-section avatar><q-icon name="wrap_text" /></q-item-section>
                 <q-item-section>Zeilenumbruch</q-item-section>
@@ -50,6 +57,9 @@
     </template>
     <slot name="before-content" />
     <div v-show="!diffActive && mode === 'source'" ref="sourceRoot" class="workspace-editor__source col" />
+    <FileEditorComments v-if="commentScope" v-show="sourceActive" ref="comments" :scope="commentScope"
+      :editor="sourceView" :can-attach="canAttachComment" :saved-content="savedContent" :active="sourceActive" :jump="sourceActive ? commentJump : null"
+      @count="commentCount = $event" @attach="emit('attach-comment', $event)" @jumped="emit('comment-jumped', $event)" />
     <div v-if="!diffActive && mode === 'preview'" class="workspace-editor__preview col scroll q-pa-md">
       <MessageContent :content="modelValue" :allow-images="false" />
     </div>
@@ -66,7 +76,7 @@
 
 <script setup>
 import AppMenu from 'src/shared/ui/AppMenu.vue'
-import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { basicSetup } from 'codemirror'
 import { Compartment, EditorState, StateEffect } from '@codemirror/state'
@@ -80,6 +90,7 @@ import { MergeView, unifiedMergeView } from '@codemirror/merge'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import { apiErrorMessage } from 'src/utils/api-errors'
 import MessageContent from 'src/features/chat/components/MessageContent.vue'
+import FileEditorComments from './FileEditorComments.vue'
 
 defineOptions({ name: 'WorkspaceFileEditor' })
 const props = defineProps({
@@ -92,9 +103,13 @@ const props = defineProps({
   dirty: Boolean,
   readonly: Boolean,
   comparison: { type: Object, default: null },
-  diffActive: Boolean
+  diffActive: Boolean,
+  commentScope: { type: Object, default: null },
+  canAttachComment: Boolean,
+  commentJump: { type: Object, default: null },
+  savedContent: { type: String, default: null }
 })
-const emit = defineEmits(['update:modelValue', 'update:session', 'update:diffActive', 'retry-diff', 'save', 'cancel'])
+const emit = defineEmits(['update:modelValue', 'update:session', 'update:diffActive', 'retry-diff', 'save', 'cancel', 'attach-comment', 'comment-jumped'])
 const $q = useQuasar()
 const sourceRoot = ref(null)
 const diffRoot = ref(null)
@@ -107,6 +122,12 @@ const diffReason = computed(() => ({
   unchanged: 'Für diese Datei liegt kein aktueller Git-Diff vor.'
 })[props.comparison?.reason])
 const mode = ref('source')
+const sourceActive = computed(() => mode.value === 'source' && !props.diffActive)
+const comments = ref(null)
+const commentCount = ref(0)
+const sourceView = shallowRef(null)
+const hasSelection = ref(false)
+let commentAfterMenu = false
 const canUndo = ref(false)
 const canRedo = ref(false)
 const wrap = ref(props.session?.wrap ?? false)
@@ -128,6 +149,7 @@ let bytes = 0
 function publishSession() {
   if (!view) return
   const { state } = view
+  hasSelection.value = !state.selection.main.empty
   canUndo.value = undoDepth(state) > 0
   canRedo.value = redoDepth(state) > 0
   const line = state.doc.lineAt(state.selection.main.head)
@@ -266,6 +288,12 @@ function toggleWrap() {
   for (const editor of editorViews()) editor.dispatch({ effects: wrapping.reconfigure(wrap.value ? EditorView.lineWrapping : []) })
 }
 
+function openCommentAfterMenu() {
+  if (!commentAfterMenu) return
+  commentAfterMenu = false
+  comments.value?.start()
+}
+
 function handleKeydown(event) {
   if ((!event.ctrlKey && !event.metaKey) || event.altKey) return
   const key = event.key.toLowerCase()
@@ -283,12 +311,14 @@ watch(() => props.modelValue, (content) => {
   syncing = true
   // A reload/discard is a new baseline, not an edit that Undo should resurrect.
   view.setState(EditorState.create({ doc: content, extensions: extensions(content) }))
+  comments.value?.reset()
   bytes = new TextEncoder().encode(content).byteLength
   syncing = false
   publishSession()
   void loadLanguage()
 })
 watch(() => props.filename, loadLanguage)
+watch(() => props.commentJump, (jump) => { if (jump) mode.value = 'source' }, { immediate: true })
 watch(() => $q.dark.isActive, (dark) => {
   for (const editor of editorViews()) editor.dispatch({ effects: theme.reconfigure(dark ? oneDark : []) })
 })
@@ -308,6 +338,7 @@ onMounted(() => {
     : EditorState.create({ doc: props.modelValue, extensions: configuration })
   bytes = new TextEncoder().encode(props.modelValue).byteLength
   view = new EditorView({ state, parent: sourceRoot.value, scrollTo: restore ? saved.scroll : undefined })
+  sourceView.value = view
   if (!props.diffActive) view.focus()
   publishSession()
   void loadLanguage()

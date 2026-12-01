@@ -62,7 +62,7 @@
 </template>
 
 <script setup>
-import { computed, provide, ref, watch } from 'vue'
+import { computed, provide, ref, shallowRef, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
 import AppNavigation from 'src/app/AppNavigation.vue'
@@ -76,6 +76,7 @@ import { useControlCenterStore } from 'stores/control-center'
 import { useInAppNotificationStore } from 'stores/in-app-notifications'
 import { useWorkspaceStore } from 'stores/workspace'
 import { useConfirm } from 'src/composables/confirm'
+import { fileCommentComposerKey } from 'src/features/files/file-comments'
 
 defineOptions({ name: 'MainLayout' })
 
@@ -88,6 +89,7 @@ provide('deleteActions', {
 })
 const route = useRoute()
 const chat = useChatStore()
+provide(fileCommentComposerKey, shallowRef(null))
 const sessionTabs = useSessionTabsStore()
 const preferences = useUserPreferencesStore()
 const controlCenter = useControlCenterStore()

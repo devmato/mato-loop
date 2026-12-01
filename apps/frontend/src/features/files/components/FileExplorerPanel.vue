@@ -313,6 +313,7 @@ import { useConfirm } from 'src/composables/confirm'
 import { apiErrorMessage } from 'src/utils/api-errors'
 import { withRemovalNotice } from 'src/utils/notifications'
 import { absoluteComputerPath } from 'src/features/files/state'
+import { renameFileComments } from 'src/features/files/file-comments'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
 import { useExecutionAgentStore } from 'stores/execution-agents'
@@ -678,9 +679,17 @@ async function renameEntry() {
   if (!canRename.value) return
   renaming.value = true
   try {
+    const owner = chat.draftOwnerUserId
     const source = fileTargetForPath(renameTarget.value.path)
     const renamed = await workspace.renameEntry(renameTarget.value.path, renameName.value.trim())
     if (source) {
+      if (owner && owner === chat.draftOwnerUserId) {
+        try {
+          renameFileComments(owner, source, renamed.path)
+        } catch {
+          $q.notify({ type: 'warning', message: 'Die Datei wurde umbenannt, aber ihre Kommentare konnten nicht vollständig übernommen werden.' })
+        }
+      }
       const reboundTabs = await controlCenter.rebindFileTargets(source, renamed.path).catch(() => [])
       workspace.rebindFileTabPaths(reboundTabs, source.path, renamed.path)
     }
