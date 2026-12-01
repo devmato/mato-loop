@@ -53,7 +53,7 @@ Die URL muss vom ausgewählten Computer aus erreichbar sein. `localhost` bezeich
 ## Browser stoppen oder schließen
 
 - **Laden stoppen** beendet das manuelle Seitenladen.
-- **Agent-Anfrage stoppen** beendet den Agentenlauf, auch während eines Browserbefehls. Mobil findest du diese Aktion im Kopf des Control Centers.
+- **Agent-Anfrage stoppen** im Chat beendet den Agentenlauf auch während eines Browserbefehls. Wenn das Control Center den Chat verdeckt, schließ es zuerst.
 - Wenn du das Control Center zuklappst oder zu einer anderen App wechselst, läuft der Browser weiter.
 - **Browser schließen** beendet die Laufzeit und verwirft ungespeicherte Website-Eingaben. Auf aktuellen Agents bleiben Tabs und das Browserprofil erhalten; gespeicherte Downloads bleiben immer in der Session-Ablage.
 
