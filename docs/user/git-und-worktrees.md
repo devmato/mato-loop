@@ -144,7 +144,7 @@ Bei der getrennten lokalen Integration kann der Agent den committeten Zielbranch
 während im ursprünglichen Verzeichnis noch uncommittete Änderungen liegen oder ein anderer Branch
 ausgecheckt ist. Dieses Verzeichnis bleibt dabei unverändert. Erst direkt vor der Rückintegration
 müssen beide Arbeitsbäume sauber und das ursprüngliche Verzeichnis auf dem Zielbranch sein.
-Ist der Zielbranch inzwischen weitergelaufen, übernimmt er die neuen Commits und prüft die betroffenen Integrationsbereiche erneut. Er wechselt keine Branches automatisch und verschiebt keine Benutzerarbeit.
+Ist der Zielbranch inzwischen weitergelaufen, übernimmt er die neuen Commits und prüft die betroffenen Integrationsbereiche erneut. Er wechselt keine Branches automatisch und verschiebt keine Benutzerarbeit. Auch wenn Git-Befehle im Ziel-Checkout laufen, bleibt das Arbeitsverzeichnis der Session unverändert.
 
 Vor einer Rückfrage wegen des ursprünglichen Verzeichnisses prüft der Agent aktuelle Tool-Hinweise
 auf laufende Arbeit oder vorübergehende Git-Sperren. Sind diese bestätigt, soll er warten, später

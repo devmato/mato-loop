@@ -257,6 +257,9 @@ so the saved branch binding remains valid on retry. If a suitable worktree
 is missing, the agent asks the user to select a
 suitable worktree in the Git app rather than creating or switching one implicitly.
 Review also works in a local repository; sync needs a remote and target.
+Git actions keep the session directory unchanged. Use `git -C` for Git operations in the target
+checkout, or a directory change scoped to one shell call if needed. Do not use `change_directory`.
+Shortened prompts apply to newly prepared actions; retained command messages keep their saved text.
 MatoLoop owns worktree creation/selection/removal and owner/path/target binding safeguards,
 not a second Git workflow. Missing Git prerequisites do not reject command admission;
 access, repository identity and changed publication-target checks remain enforced.

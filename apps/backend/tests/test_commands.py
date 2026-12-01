@@ -29,9 +29,14 @@ from mato_loop_backend.sessions.commands import (
 )
 from mato_loop_backend.sessions.git_commands import (
     COMMIT_INSTRUCTIONS,
+    COMMIT_OUTPUT,
     COMMIT_RULES,
+    IMPLEMENT_PLAN,
+    LOCAL_COMPLETION,
     OUTPUT_FORMATS,
     OUTPUT_RULES,
+    PUSH_PREFLIGHT_INSTRUCTIONS,
+    REUSE_CHECKS,
     REVIEW_INSTRUCTIONS,
     validate_git_context,
 )
@@ -125,24 +130,18 @@ def test_git_merge_and_pr_follow_explicit_commit_message_rules():
 
 def test_pr_preserves_the_branch_binding_for_retries_and_publishes_detached_work_explicitly():
     assert all(text in parse_command("/git-pr").instructions for text in (
-        "repository publication and branch conventions", "existing branch/upstream mappings",
-        "ask if its target or name is unclear", "Do not automatically publish technical worktree branch names",
-        "prior Finish or local integration is not required", "normal non-force push",
-        "Keep the current branch or detached HEAD; do not create or switch local branches",
-        "use it as the rebase target", "<reviewed-commit>:refs/heads/<publication-branch>",
-        "pass the publication branch explicitly as the PR source",
-        "Push the exact verified commit with an explicit",
+        "existing branch/upstream mappings", "publish a technical worktree branch name only if explicitly selected",
+        "Keep the current branch or detached HEAD; do not create a branch",
+        "use it as the rebase target", "Pass the publication branch explicitly as the PR source",
+        "Do not update the local target or merge the PR", PUSH_PREFLIGHT_INSTRUCTIONS,
     ))
 
 
 def test_push_resolves_integrated_detached_and_named_work_without_requiring_a_pr():
     assert all(text in parse_command("/git-push").instructions for text in (
-        "push that target branch's current commit", "not the worktree HEAD",
-        "Use a non-technical current branch name", "For detached HEAD or a technical worktree branch, ask",
-        "unless the user already selected one", "Explicit authorization to publish a technical branch name is sufficient",
-        "Prior local integration or a pull request is not required", "normal non-force push",
-        "Verify the selected local commit and the current remote target in separate commands",
-        "Push the exact verified commit with an explicit",
+        "HEAD is contained in the local target", "publish the local target's current commit",
+        "a non-technical current branch, in that order", "technical branches ask if no branch was selected",
+        "no commit, fetch, merge, rebase or PR", PUSH_PREFLIGHT_INSTRUCTIONS,
     ))
 
 
@@ -160,7 +159,7 @@ def test_git_reviews_share_risk_and_simplicity_criteria_without_optional_blocker
 @pytest.mark.parametrize("name", ["git-merge", "git-finish"])
 def test_git_merge_prepares_the_workspace_before_requiring_a_clean_original(name):
     instructions = parse_command(f"/{name}").instructions
-    assert instructions.index("original checkout may remain dirty") < instructions.index("Before integration, follow fetchBeforeActions")
+    assert instructions.index("Leave the original checkout unchanged during preparation") < instructions.index("Only before updating the original checkout")
     assert instructions.index("Only before updating the original checkout") < instructions.index("both clean working trees")
     assert "fast-forward-only merge" in instructions
 
@@ -171,12 +170,12 @@ def test_git_integration_rebases_only_own_unpublished_commits(name):
 
     assert REBASE_INSTRUCTIONS in parse_command(f"/{name}").instructions
     if name == "git-finish":
-        assert "no separate worktree, rebase or integration is needed" in parse_command(f"/{name}").instructions
+        assert "On the target branch, finish in this checkout" in parse_command(f"/{name}").instructions
 
 
 def test_git_results_include_full_stored_commit_messages_even_when_integration_is_blocked():
-    assert all(text in OUTPUT_RULES for text in (
-        "full stored message from Git", "subject, body and trailers verbatim", "even if later integration is blocked",
+    assert all(text in COMMIT_OUTPUT for text in (
+        "full stored message from Git", "subject, body and trailers verbatim", "including commits made before a blocker",
     ))
 
 
@@ -251,7 +250,8 @@ async def test_command_binds_worktree_target_and_displays_its_prompt_without_run
     assert (finish["context"]["fetchBeforeActions"], finish["context"]["baseCommit"]) == (project_fetch is not False, "a" * 40)
     assert message.content == "/git-review only parser changes"
     assert message_payload(message)["commandPrompt"] == (
-        definition.instructions + "\n\n" + OUTPUT_RULES + OUTPUT_FORMATS[definition.name] + "\n\nonly parser changes"
+        definition.instructions + "\n\n" + REUSE_CHECKS + "\n\n" + OUTPUT_RULES
+        + OUTPUT_FORMATS[definition.name] + "\n\nonly parser changes"
     )
 
 
@@ -274,15 +274,16 @@ async def test_worktree_command_uses_the_current_branch_and_commits_task_changes
     command = await prepare_command(AsyncMock(), session, parse_command(content), content)
     assert (command["context"]["branch"], command["context"]["remote"], command["context"]["targetBranch"]) == ("renamed", remote, "develop")
     assert all(text in command["prompt"] for text in (
-        COMMIT_INSTRUCTIONS, "this action authorizes a task commit when needed",
-        "Explicit user restrictions on creating commits take precedence",
-        "only after the session checkout is clean", "never commit or discard unrelated changes",
+        COMMIT_INSTRUCTIONS, "Commit task changes if needed", "explicit user restrictions on commits take precedence",
+        "Continue only after the session checkout is clean",
     ))
     assert command["prompt"].count(COMMIT_RULES) == command["prompt"].count(REVIEW_INSTRUCTIONS) == 1
     if name == "git-open-pr":
-        assert command["prompt"].index("Use the agreed plan") < command["prompt"].index("Before the task commit")
-        assert "Do not update the local target or merge the PR" in command["prompt"]
-        assert "Never push to the PR target" in command["prompt"]
+        prompt = command["prompt"]
+        assert prompt.index(IMPLEMENT_PLAN) < prompt.index("Before the task commit") < prompt.index(COMMIT_INSTRUCTIONS)
+        assert prompt.index(REVIEW_INSTRUCTIONS) < prompt.index(PUSH_PREFLIGHT_INSTRUCTIONS)
+        assert "Do not update the local target or merge the PR" in prompt and LOCAL_COMPLETION not in prompt
+        assert "Never push to the PR target" in prompt
     message = Message(id=uuid4(), role="user", content=content, provider_data={"_matoloop": {"codingCommand": command}})
     assert message_payload(message)["commandPrompt"] in message_dict(message)["content"]
 
@@ -322,15 +323,24 @@ async def test_local_command_rejects_a_changed_publication_target(monkeypatch, n
 
 async def test_workflow_check_requires_implementation_even_without_a_diff():
     command = await prepare_command(AsyncMock(), ChatSession(id=uuid4()), parse_command("/git-check"))
-    assert "An empty diff is not a reason to stop: implement any missing parts" in command["prompt"]
-
-
-async def test_workflow_push_validates_local_completion_before_publishing_the_target():
-    command = await prepare_command(AsyncMock(), ChatSession(id=uuid4()), parse_command("/git-publish"))
     prompt = command["prompt"]
-    assert prompt.index("Use the agreed plan") < prompt.index(REVIEW_INSTRUCTIONS) < prompt.index("Only after successful local completion")
-    assert "not the task branch" in prompt
-    assert "verify that the selected local target remains a fast-forward descendant" in prompt
+    assert prompt.index(IMPLEMENT_PLAN) < prompt.index(REVIEW_INSTRUCTIONS)
+    assert "an empty diff or no task commits. Implement missing parts" in prompt
+    assert "Do not commit, merge, push or create a PR" in prompt
+
+
+@pytest.mark.parametrize("name", ["git-complete", "git-publish"])
+async def test_local_workflow_completes_prior_stages_before_any_publication(name):
+    command = await prepare_command(AsyncMock(), ChatSession(id=uuid4()), parse_command(f"/{name}"))
+    prompt = command["prompt"]
+    assert prompt.index(IMPLEMENT_PLAN) < prompt.index(LOCAL_COMPLETION)
+    assert prompt.index(REVIEW_INSTRUCTIONS) < prompt.index(COMMIT_INSTRUCTIONS) < prompt.index("fast-forward-only merge")
+    if name == "git-publish":
+        assert prompt.index(LOCAL_COMPLETION) < prompt.index(PUSH_PREFLIGHT_INSTRUCTIONS)
+        assert "not the task branch" in prompt and "other unpublished work" in prompt
+        assert "Keep the session directory unchanged: do not call change_directory. Use git -C" in command["instructions"]
+    else:
+        assert "no push or PR" in prompt and PUSH_PREFLIGHT_INSTRUCTIONS not in prompt
     assert "Resolve clear conflicts in the task worktree without asking" in command["instructions"]
     assert 'hashlib.sha256(fetch + b"\\0" + push).hexdigest()' in command["instructions"]
     assert command["context"]["fetchBeforeActions"] is True
@@ -341,8 +351,12 @@ async def test_every_push_path_includes_remote_identity_and_publication_prefligh
     command = await prepare_command(AsyncMock(), ChatSession(id=uuid4()), parse_command(f"/{name}"))
 
     assert 'hashlib.sha256(fetch + b"\\0" + push).hexdigest()' in command["instructions"]
-    assert "Push the exact verified commit with an explicit" in command["instructions"]
-    assert "After push, fetch or read the exact remote ref again" in command["instructions"]
+    assert command["instructions"].count(PUSH_PREFLIGHT_INSTRUCTIONS) == 1
+    assert all(text in PUSH_PREFLIGHT_INSTRUCTIONS for text in (
+        "ancestor of the selected commit", "local selection and remote ref are unchanged",
+        "Require REMOTE_MATCH", "non-force push of the exact verified commit via <commit>:refs/heads/<branch>",
+        "remote ref again and require byte-for-byte commit equality",
+    ))
 
 
 async def test_git_commands_require_platform_specific_fail_fast_shell_sequences():
@@ -350,12 +364,9 @@ async def test_git_commands_require_platform_specific_fail_fast_shell_sequences(
     instructions = command["instructions"]
     assert all(text in instructions for text in (
         "reported platform and shell",
-        "PowerShell-compatible syntax on Windows",
-        "do not use POSIX `test`, `cut`, `grep`, command substitution or pipelines",
-        "Run dependent read/verify steps separately from Git mutations",
-        "Never combine a guard and a push in one command",
-        "PowerShell check `$LASTEXITCODE` explicitly",
-        "Push the exact verified commit with an explicit",
+        "PowerShell on Windows (no POSIX syntax/utilities or assumed &&)",
+        "Verify prerequisites in separate calls before dependent mutations",
+        "PowerShell: $LASTEXITCODE; POSIX: fail-fast",
     ))
 
 
@@ -569,17 +580,13 @@ async def test_git_commands_are_prepared_without_git_prerequisites(monkeypatch, 
     )))
     task = await prepare_command(AsyncMock(), session, parse_command(f"/{name}"))
     assert task["context"]["workspaceDirectory"] == directory
-    assert all(text in task["instructions"] for text in (
-        "Read and follow current repository instructions and referenced guidelines",
-        "Reuse reviews and successful checks only when their evidence still covers the current code",
-        "A commit alone does not invalidate a review of unchanged content",
-        "When this action requires review or checks",
-        "cover missing, incomplete or stale evidence and rerun affected checks",
-        "Reuse never bypasses current permission and target checks",
-    ))
+    assert "Read repository rules and referenced guidelines" in task["instructions"]
+    has_review_or_implementation = name not in {"git-init", "git-remote", "git-commit", "git-push", "git-sync"}
+    assert task["instructions"].count(REUSE_CHECKS) == int(has_review_or_implementation)
+    assert (COMMIT_OUTPUT in task["instructions"]) == (name not in {"git-init", "git-remote", "git-review", "git-implement", "git-check"})
     assert ((
-        "This integration/PR needs a separate worktree; an attached source branch must differ from the target. "
-    ) in task["instructions"]) == (name in {"git-merge", "git-pr", "git-publish-pr"})
+        "Require a separate task worktree; an attached source branch must differ from the target. "
+    ) in task["instructions"]) == (name in {"git-merge", "git-pr", "git-publish-pr", "git-finish", "git-complete", "git-publish"})
 
 
 def test_existing_session_cannot_change_workspace_mode():
