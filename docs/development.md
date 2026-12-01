@@ -34,6 +34,10 @@ MATO_LOOP_HOST_FRONTEND_PORT=16021
 
 Choose unused host ports and unique project/image names. Relative bind paths resolve within that checkout. `compose` accepts `-f <overlay>` and `--profile <name>` before its subcommand; configure instance overrides in the file above rather than passing project/directory/environment-file flags. `config --format json` is available for automation. Resolved configuration can contain credentials; do not publish its output.
 
+On Windows, run `dev.sh` from Git Bash with Docker Desktop, Git and Python available.
+Worktree labels use the absolute Windows path; stacks created with a different
+path representation are not automatically adopted or removed.
+
 Existing stacks are not adopted automatically. Keep an older stack on its original checkout and development script until you deliberately migrate it. For new development, start an isolated stack and use the normal account/model/Agent setup; do not reuse an old project name or Agent state. To preserve old application data, back it up and restore it into a separately verified isolated instance. Unlabeled or foreign volumes are rejected, not relabeled or deleted. Before moving a checkout, remove its containers from the old path; the new path derives a different stack name.
 
 `dev.sh check` and `test` mask installed dependency environments with temporary anonymous volumes removed with their containers. Frontend checks also mask `.quasar`, `dist`, and `.yarn`, so they cannot overwrite a running dev server's generated files. Downloads still use the repository cache. Start the full stack only for checks that need it. A documentation-only `compose run --no-deps backend` needs neither the Agent nor exposed service ports.
@@ -131,7 +135,28 @@ Do not borrow another instance's registration secrets, spool, users or pairing.
 ./scripts/eval.sh shell-decider --check
 ```
 
-Evaluator arguments are forwarded unchanged. Browser-performance uses the running backend; the other targets use disposable containers. Shell-decider adds the evaluation-only Compose overlay and builds its image on demand. Raw outputs stay under ignored `data/` paths; link published conclusions from the [documentation index](index.md).
+Evaluator arguments are forwarded unchanged. Some targets use the running backend; check each target's requirements. Shell-decider adds the evaluation-only Compose overlay and builds its image on demand. Some evaluators write raw outputs under ignored `data/` paths; link published conclusions from the [documentation index](index.md).
+
+`./scripts/eval.sh tool-latency --confirm-provider-charges` makes paid requests
+to the isolated instance's default tool-capable text model. It compares simulated
+inbox summaries with hypothetical enriched summaries, scores a synthetic answer,
+and compares stable versus changed synthetic tool schemas. Tool calls have no
+external effects. Four- and eight-way timing uses simulated delays, not the
+production scheduler or Microsoft Graph. Results are printed to standard output;
+this is not an end-to-end voice, permissions or production-quality benchmark.
+Use `--trajectories-only` after the confirmation flag to skip the cache probe.
+The output reports whether the adapter forwards the cache key; when it does not,
+the provider's automatic routing and cache isolation are uncontrolled.
+
+`./scripts/eval.sh voice-latency --confirm-provider-charges` compares two-phase
+and direct realtime responses using the isolated running backend's selected
+realtime model. It requires exactly one active user and runs six synthetic text
+inputs twice each, with empty and 16-message synthetic history in alternating
+variant order (48 sessions). Task calls receive simulated results and
+never execute tools. It reports first audio and tool-call timings and whether
+audio preceded a tool call. This paid WebSocket provider probe omits microphone,
+VAD, WebRTC playback, real task admission and ongoing audio conversation; it cannot
+establish end-to-end voice latency or tool correctness.
 
 For long-history preview reuse, run `./scripts/eval.sh session-cache --legacy-previews --adapter openai-compatible --model <model-id> --run-timeout 280 --output /workspace/data/legacy-preview-cache.json` against an isolated development backend with an enabled long-context model. It seeds synthetic browser results with no saved preview limits, then measures a cold request, a tool turn, and a follow-up. A shared model endpoint may be busy for minutes and evict other cached prompts; coordinate the run before using one.
 

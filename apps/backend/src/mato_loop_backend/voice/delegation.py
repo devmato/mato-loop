@@ -188,10 +188,15 @@ async def _finish(db: AsyncSession, operation_id: UUID, result: dict) -> dict:
     return result
 
 
-async def reconcile(db: AsyncSession) -> None:
-    tasks = (await db.scalars(select(VoiceDelegation).where(
-        VoiceDelegation.active.is_(True),
-    ).with_for_update(skip_locked=True))).all()
+async def reconcile(
+    db: AsyncSession, *, user_id: UUID | None = None, session_id: UUID | None = None,
+) -> None:
+    query = select(VoiceDelegation).where(VoiceDelegation.active.is_(True))
+    if user_id is not None:
+        query = query.where(VoiceDelegation.user_id == user_id)
+    if session_id is not None:
+        query = query.where(VoiceDelegation.source_session_id == session_id)
+    tasks = (await db.scalars(query.with_for_update(skip_locked=True))).all()
     for task in tasks:
         run = await db.get(AgentRun, task.run_id) if task.run_id else None
         if run and run.status in ACTIVE:

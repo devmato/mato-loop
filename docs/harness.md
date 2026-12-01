@@ -112,17 +112,29 @@ MatoLoop does not archive voice audio.
 The only model-facing voice tool is `agent_task`: delegate, status, explicit
 correction or stop. It revalidates the live source binding before effects and
 uses durable call-operation deduplication. At most one linked task is active
-per source chat. Completed function-call items are dispatched before the whole
-Realtime response finishes. Every user turn first generates a text-only decision,
-with no audio output. Only after the decision and any task admission finish does
-the host request speech, overriding the response to audio with tools disabled.
-This prevents a spoken preamble from delaying task admission; accepted work can
-continue during acknowledgement. Direct conversational answers also use this
-extra decision/speech round. Silent assistant drafts remain provider-local, not
-canonical chat messages. Incomplete calls are not dispatched; response completion
-remains a deduplicated fallback. Tool-output continuations wait until response
-generation and audio playback are idle. The phase instructions intentionally
-change the stable voice prompt prefix for newly started calls.
+per source chat. User turns generate audio directly with the task tool available.
+The model is instructed to call the tool before an acknowledgement, although
+provider behaviour may differ. Completed function-call items are dispatched
+before the whole Realtime response finishes. Incomplete calls are not dispatched;
+response completion remains a deduplicated fallback. Tool-output continuations
+are requested with tools disabled and wait until response generation and the
+provider audio buffer are idle. The direct-audio contract intentionally
+invalidates the earlier voice prompt prefix for newly started calls.
+
+When the owner's debug access is active, `get_diagnostics` can filter by session
+and an exact event type such as `voice.audio_started`. Events correlate a connection and, where available,
+a turn or delegated run. They record provider speech-stop detection, response
+duration, task dispatch, explicit speech requests and provider audio-buffer start.
+For automatic responses, `responseCreatedToAudioMs` starts at the provider's
+response-created event; for explicit follow-ups, `requestToAudioMs` starts at
+the host's request.
+Compare the linked run's `run.completed` timestamp with `voice.result_announced`
+or `voice.audio_started` for result delivery delays. Speech-stop-to-audio excludes the VAD
+silence interval; audio-buffer start is not proof of playback on the device.
+Interrupted or missing events may leave timings incomplete. The events contain no
+audio, transcripts, prompts or tool arguments and use the normal diagnostic
+retention and access rules.
+
 Work runs through normal agent admission in that same chat,
 using its profile, model policy, project, permissions and computer/directory.
 Only the live connection with a persisted, exact task/run reservation may bypass
@@ -135,6 +147,13 @@ It is not a native child/subagent lifecycle. Pending approvals and structured
 questions are handled here in the normal chat UI; spoken consent never resolves them.
 Voice corrections recheck pending UI state against a fresh run under normal
 continuation-admission locks before a continuation can supersede a waiter.
+Committed voice-task changes wake result reconciliation immediately. If a
+conversation or tool response is in progress, the result stays pending until
+the next quiet boundary. Interrupted result announcements remain pending; after
+an announcement finishes, other completed results are checked without waiting
+for maintenance. The five-second maintenance pass remains a fallback
+for missed in-process notifications, and result delivery still revalidates the
+connection and applies the same trust and deduplication rules.
 The browser keys its local media client by the raw Pinia state rather than
 per-action store proxies, so microphone mute, interrupt and teardown operate
 on the same active connection. Successful task entries leave the control list

@@ -19,6 +19,7 @@ from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.api.routes import voice as voice_api
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.base import Base
+from mato_loop_backend.db.changes import ChangeTrackingSession
 from mato_loop_backend.models import (
     AgentRun,
     ChatSession,
@@ -119,7 +120,7 @@ async def begin(tree):
         result = await tree.coordinator.start(db, tree.session.id, tree.user.id, "v=0\r\n", tree.model.id)
     live = next(iter(tree.coordinator.live.values()))
     await tree.queue.put(SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps({
-        "type": "session.updated", "session": {"audio": {"input": {"turn_detection": {"type": "server_vad"}}}, "output_modalities": ["text"], "tools": [delegation.TASK_TOOL]},
+        "type": "session.updated", "session": {"audio": {"input": {"turn_detection": {"type": "server_vad"}}}, "output_modalities": ["audio"], "tools": [delegation.TASK_TOOL]},
     })))
     for _ in range(100):
         if live.phase != "starting":
@@ -140,7 +141,7 @@ async def test_voice_admission_transcript_deduplication_and_barge_in(voice_db):
         with pytest.raises(AgentRunError, match="voice.busy"):
             await AgentRuntime.start(db, tree.session, "No reserved task.", voice_connection_id=live.id)
     await tree.coordinator.event(live, {"type": "input_audio_buffer.speech_started", "item_id": "user-1"})
-    await tree.coordinator.event(live, {"type": "response.created", "response": {"metadata": {"matoloop_phase": "speech"}}})
+    await tree.coordinator.event(live, {"type": "response.created"})
     await tree.coordinator.event(live, {"type": "response.output_item.added", "item": {"id": "assistant-1", "type": "message", "role": "assistant"}})
     await tree.coordinator.event(live, {"type": "response.output_audio_transcript.done", "item_id": "assistant-1", "transcript": "Generated reply"})
     await tree.coordinator.event(live, {"type": "conversation.item.input_audio_transcription.completed", "item_id": "user-1", "transcript": "Hello"})
@@ -180,7 +181,7 @@ async def test_voice_initialization_wakes_browser_without_waiting_for_poll(voice
             raise WebSocketDisconnect()
         tree.queue.put_nowait(SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps({
             "type": "session.updated", "session": {"audio": {"input": {"turn_detection": {"type": "server_vad"}}},
-                                                "output_modalities": ["text"], "tools": [delegation.TASK_TOOL]},
+                                                "output_modalities": ["audio"], "tools": [delegation.TASK_TOOL]},
         })))
 
     socket = SimpleNamespace(
@@ -238,10 +239,177 @@ async def test_voice_tasks_stay_in_chat_are_idempotent_and_do_not_accept_spoken_
         receipts = (await db.scalars(select(Message).where(Message.session_id == tree.session.id))).all()
         assert sum("Private worker evidence" in message.content for message in receipts) == 1
         assert (await db.get(VoiceDelegation, task.id)).result_message_id == result.id
+    async with live.task_lock:
+        pass
     await tree.coordinator._announce(live)
     announcements = [call.args[0]["item"] for call in tree.socket.send_json.call_args_list
                      if call.args[0].get("item", {}).get("type") == "message"]
     assert str(task.id) in announcements[-1]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("busy", [False, True])
+async def test_task_completion_wakes_voice_without_maintenance(voice_db, monkeypatch, busy):
+    tree = voice_db
+    factory = async_sessionmaker(
+        tree.factory.kw["bind"], expire_on_commit=False, sync_session_class=ChangeTrackingSession,
+    )
+    monkeypatch.setattr(voice, "AsyncSessionFactory", factory)
+    async with factory() as db:
+        run = AgentRun(session_id=tree.session.id, status="running")
+        db.add(run)
+        await db.flush()
+        db.add(VoiceDelegation(
+            user_id=tree.user.id, source_session_id=tree.session.id,
+            work_session_id=tree.session.id, run_id=run.id, status="running",
+        ))
+        await db.commit()
+        run_id = run.id
+    live, _ = await begin(tree)
+    if busy:
+        live.phase = "speaking"
+        live.audio_buffer_pending = True
+    sent = asyncio.Event()
+    original_send = tree.socket.send_json
+
+    async def send(event):
+        if event["type"] == "response.create":
+            sent.set()
+
+    original_send.side_effect = send
+    async with factory() as db:
+        run = await db.get(AgentRun, run_id)
+        result = Message(session_id=tree.session.id, role="assistant", content="Completed", trust_level="private")
+        db.add(result)
+        await db.flush()
+        run.result_message_id = result.id
+        run.status = "completed"
+        run.completed_at = datetime.now(UTC)
+        await db.commit()
+    if busy:
+        async def pending():
+            while not live.result_check_pending:
+                await asyncio.sleep(.01)
+
+        await asyncio.wait_for(pending(), 2)
+        assert not sent.is_set()
+        await tree.coordinator.event(live, {"type": "output_audio_buffer.stopped"})
+    await asyncio.wait_for(sent.wait(), 2)
+    assert sum(call.args[0]["type"] == "response.create" for call in original_send.await_args_list) == 1
+
+
+def _result_announcement_setup(monkeypatch, count):
+    tasks = [SimpleNamespace(id=uuid4(), run_id=uuid4(), status="completed", work_session_id=uuid4())
+             for _ in range(count)]
+
+    class DB:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def get(self, *_args):
+            return SimpleNamespace(created_at=datetime.now(UTC))
+
+        async def scalars(self, *_args):
+            return SimpleNamespace(all=lambda: tasks)
+
+    monkeypatch.setattr(voice, "AsyncSessionFactory", DB)
+    monkeypatch.setattr(voice.delegation, "reconcile", AsyncMock())
+    monkeypatch.setattr(voice, "schedule_diagnostic_event", Mock())
+    live = voice.LiveConnection(
+        id=uuid4(), session_id=uuid4(), user_id=uuid4(), model_id=uuid4(),
+        endpoint=transport.RealtimeEndpoint("https://voice.example/v1", "openai-realtime"),
+        api_key="secret", binding="", instructions="", history=[], protector=None,
+        trust=TrustLevel.PRIVATE, model_name="voice", tools_enabled=True,
+        socket=SimpleNamespace(closed=False, send_json=AsyncMock()),
+    )
+    live.phase = "listening"
+    coordinator = voice.VoiceCoordinator()
+    coordinator.validate = AsyncMock()
+    coordinator._task_result = AsyncMock(return_value={"result": "Completed"})
+    coordinator._interrupt = AsyncMock()
+    coordinator._mark_interrupted = AsyncMock()
+    return coordinator, live, tasks
+
+
+@pytest.mark.parametrize("blocked_event", [
+    "conversation.item.create", "response.create", "response.create-user-response", "playback",
+])
+async def test_user_speech_during_announcement_keeps_result_pending(monkeypatch, blocked_event):
+    coordinator, live, tasks = _result_announcement_setup(monkeypatch, 1)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def send(event):
+        if event["type"] == blocked_event.removesuffix("-user-response"):
+            entered.set()
+            await release.wait()
+
+    live.socket.send_json.side_effect = send
+    sending = asyncio.create_task(coordinator._announce(live))
+    if blocked_event == "playback":
+        await sending
+        await coordinator.event(live, {"type": "response.created", "response": {
+            "id": "result", "metadata": {"matoloop_phase": "speech"},
+        }})
+        await coordinator.event(live, {"type": "output_audio_buffer.started", "response_id": "result"})
+    else:
+        await asyncio.wait_for(entered.wait(), 2)
+    await coordinator.event(live, {"type": "input_audio_buffer.speech_started"})
+    if blocked_event == "response.create-user-response":
+        await coordinator.event(live, {"type": "input_audio_buffer.speech_stopped"})
+        await coordinator.event(live, {"type": "response.created", "response": {"id": "user-response"}})
+    release.set()
+    await sending
+    if blocked_event in {"response.create", "playback"}:
+        await coordinator.event(live, {"type": "response.done", "response": {"status": "cancelled"}})
+    sent = [call.args[0]["type"] for call in live.socket.send_json.await_args_list]
+    if blocked_event != "response.create-user-response":
+        await coordinator.event(live, {"type": "input_audio_buffer.speech_stopped"})
+        await coordinator.event(live, {"type": "response.created", "response": {"id": "user-response"}})
+    await coordinator.event(live, {"type": "response.done", "response": {"status": "completed", "output": []}})
+    worker = asyncio.create_task(coordinator._process_results(live))
+    try:
+        async def wait_for_retry():
+            while sum(call.args[0]["type"] == "conversation.item.create"
+                      for call in live.socket.send_json.await_args_list) < 2:
+                await asyncio.sleep(.01)
+
+        await asyncio.wait_for(wait_for_retry(), 2)
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+    assert (
+        tasks[0].id not in live.notified_tasks and live.announcement.task_id == tasks[0].id
+        and (blocked_event != "conversation.item.create" or "response.create" not in sent)
+        and (blocked_event != "response.create" or "response.cancel" in sent)
+        and (blocked_event != "response.create-user-response" or "response.cancel" not in sent)
+    )
+
+
+async def test_multiple_completed_results_are_announced_without_maintenance(monkeypatch):
+    coordinator, live, tasks = _result_announcement_setup(monkeypatch, 2)
+    live.result_check_pending = True
+    live.result_wakeup.set()
+    worker = asyncio.create_task(coordinator._process_results(live))
+    try:
+        async def wait_for_response(count):
+            while sum(call.args[0]["type"] == "response.create"
+                      for call in live.socket.send_json.await_args_list) < count:
+                await asyncio.sleep(.01)
+
+        await asyncio.wait_for(wait_for_response(1), 2)
+        await coordinator.event(live, {"type": "response.created", "response": {
+            "id": "first", "metadata": {"matoloop_phase": "speech"},
+        }})
+        await coordinator.event(live, {"type": "output_audio_buffer.started", "response_id": "first"})
+        await coordinator.event(live, {"type": "response.done", "response": {"status": "completed", "output": []}})
+        await coordinator.event(live, {"type": "output_audio_buffer.stopped", "response_id": "first"})
+        await asyncio.wait_for(wait_for_response(2), 2)
+        assert live.notified_tasks == {tasks[0].id} and live.announcement.task_id == tasks[1].id
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
 
 
 @pytest.mark.parametrize(("error", "admitted"), [
@@ -357,7 +525,9 @@ async def test_cancelled_responses_never_dispatch_partial_function_calls():
     coordinator = voice.VoiceCoordinator()
     coordinator._mark_interrupted = AsyncMock()
     coordinator._task = AsyncMock()
-    live = SimpleNamespace(response_active=True, output_item=None)
+    live = SimpleNamespace(response_active=True, response_is_continuation=False, output_item=None,
+                           user_speaking=False, audio_buffer_pending=False, announcement=None,
+                           result_check_pending=False)
     await coordinator.event(live, {"type": "response.output_item.done", "item": {
         "type": "function_call", "status": "incomplete", "name": "agent_task", "arguments": "{}",
     }})
@@ -419,9 +589,11 @@ async def test_slow_task_dispatch_does_not_block_speech_events():
     coordinator._interrupt = AsyncMock()
     coordinator._item = AsyncMock()
     live = SimpleNamespace(
-        response_active=True, response_is_speech=False, tool_response_pending=False, queued_call_ids=set(),
+        response_active=True, response_is_continuation=False, tool_response_pending=False, queued_call_ids=set(),
         batches=asyncio.Queue(), task_lock=asyncio.Lock(), user_speaking=False,
-        phase="thinking", instructions="", send=AsyncMock(),
+        phase="thinking", instructions="", send=AsyncMock(), diagnostic=Mock(),
+        turn_id=None, speech_stopped_at=None, response_started_at=None, audio_buffer_pending=False,
+        result_check_pending=False, announcement=None,
     )
     call = {"type": "function_call", "status": "completed", "name": "agent_task", "call_id": "early-call", "arguments": "{}"}
     await coordinator.event(live, {"type": "response.output_item.done", "item": call})
@@ -446,28 +618,131 @@ async def test_slow_task_dispatch_does_not_block_speech_events():
         await asyncio.gather(dispatch, return_exceptions=True)
 
 
-async def test_silent_direct_answers_are_spoken_without_persisting_the_draft():
+async def test_direct_answers_are_persisted_without_a_second_response():
     coordinator = voice.VoiceCoordinator()
     coordinator._item = AsyncMock()
     live = SimpleNamespace(
-        response_active=True, response_is_speech=False, tool_response_pending=False,
+        response_active=True, response_is_continuation=False, tool_response_pending=False,
         task_lock=asyncio.Lock(), batches=asyncio.Queue(), user_speaking=False,
-        phase="thinking", instructions="", send=AsyncMock(),
+        phase="thinking", instructions="", send=AsyncMock(), diagnostic=Mock(),
+        turn_id=None, speech_stopped_at=None, audio_buffer_pending=False, result_check_pending=False,
+        announcement=None,
     )
-    draft = {"type": "message", "role": "assistant", "id": "draft", "content": [
-        {"type": "output_text", "text": "Hallo!"},
-    ]}
     await coordinator.event(live, {"type": "response.created", "response": {"metadata": None}})
-    await coordinator.event(live, {"type": "response.output_item.added", "item": draft})
-    await coordinator.event(live, {"type": "response.done", "response": {
-        "status": "completed", "output": [draft],
-    }})
-    speech = live.send.await_args.args[0]["response"]
-    await coordinator.event(live, {"type": "response.created", "response": {"metadata": speech["metadata"]}})
     await coordinator.event(live, {"type": "response.output_item.added", "item": {
         "type": "message", "role": "assistant", "id": "spoken",
     }})
+    await coordinator.event(live, {"type": "response.done", "response": {
+        "status": "completed", "output": [],
+    }})
     coordinator._item.assert_awaited_once_with(live, "spoken", "assistant")
+    live.send.assert_not_awaited()
+
+
+@pytest.mark.parametrize("audio_first", [True, False])
+async def test_direct_tool_dispatch_waits_for_audio_buffer(audio_first, monkeypatch):
+    coordinator = voice.VoiceCoordinator()
+    monkeypatch.setattr(voice, "schedule_diagnostic_event", Mock())
+    dispatched = asyncio.Event()
+
+    async def task(*_args):
+        dispatched.set()
+
+    coordinator._task = AsyncMock(side_effect=task)
+    live = voice.LiveConnection(
+        id=uuid4(), session_id=uuid4(), user_id=uuid4(), model_id=uuid4(),
+        endpoint=transport.RealtimeEndpoint("https://voice.example/v1", "openai-realtime"),
+        api_key="secret", binding="", instructions="", history=[], protector=None,
+        trust=TrustLevel.PRIVATE, model_name="voice", tools_enabled=True,
+        socket=SimpleNamespace(closed=False, send_json=AsyncMock()),
+    )
+    call = {"type": "function_call", "status": "completed", "name": "agent_task", "call_id": "call", "arguments": "{}"}
+    audio = {"type": "response.content_part.added", "response_id": "response", "part": {"type": "audio"}}
+    tool = {"type": "response.output_item.done", "item": call}
+    await coordinator.event(live, {"type": "response.created", "response": {"id": "response"}})
+    for event in ([audio, tool] if audio_first else [tool, audio]):
+        await coordinator.event(live, event)
+    dispatch = asyncio.create_task(coordinator._dispatch(live))
+    try:
+        await asyncio.wait_for(dispatched.wait(), 1)
+        await coordinator.event(live, {"type": "response.done", "response": {"status": "completed", "output": [call]}})
+        await coordinator.event(live, {"type": "output_audio_buffer.started", "response_id": "response"})
+        live.socket.send_json.assert_not_awaited()
+        await coordinator.event(live, {"type": "output_audio_buffer.stopped", "response_id": "response"})
+        assert coordinator._task.await_count == 1 and live.socket.send_json.await_count == 1
+    finally:
+        dispatch.cancel()
+        await asyncio.gather(dispatch, return_exceptions=True)
+
+
+async def test_tool_free_speech_rejects_function_calls():
+    coordinator = voice.VoiceCoordinator()
+    live = SimpleNamespace(response_is_continuation=True, queued_call_ids=set())
+    with pytest.raises(SessionServiceError, match="voice.protocolError"):
+        coordinator._queue_calls(live, [{"call_id": "unexpected"}])
+
+
+async def test_interrupted_response_only_dispatches_confirmed_calls():
+    coordinator = voice.VoiceCoordinator()
+    coordinator._mark_interrupted = AsyncMock()
+    live = SimpleNamespace(
+        response_is_continuation=False, queued_call_ids=set(), batches=asyncio.Queue(),
+        response_active=True, response_started_at=None, speech_request=None,
+        user_speaking=True, audio_buffer_pending=True, audio_buffer_response_id="response", output_item=None,
+        announcement=None,
+    )
+    confirmed = {"type": "function_call", "status": "completed", "call_id": "confirmed"}
+    await coordinator.event(live, {"type": "response.output_item.done", "item": confirmed})
+    await coordinator.event(live, {"type": "response.done", "response": {
+        "status": "cancelled", "output": [confirmed, {"type": "function_call", "call_id": "partial"}],
+    }})
+    assert live.queued_call_ids == {"confirmed"} and not live.audio_buffer_pending
+
+
+async def test_voice_diagnostics_measure_direct_response_and_audio_without_content(monkeypatch):
+    clock = Mock(return_value=10.0)
+    record = Mock()
+    monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(voice, "schedule_diagnostic_event", record)
+    coordinator = voice.VoiceCoordinator()
+    coordinator._interrupt = AsyncMock()
+    live = voice.LiveConnection(
+        id=uuid4(), session_id=uuid4(), user_id=uuid4(), model_id=uuid4(),
+        endpoint=transport.RealtimeEndpoint("https://voice.example/v1", "openai-realtime"),
+        api_key="secret", binding="", instructions="", history=[], protector=None,
+        trust=TrustLevel.PRIVATE, model_name="voice", tools_enabled=True,
+        socket=SimpleNamespace(closed=False, send_json=AsyncMock()),
+    )
+    await coordinator.event(live, {"type": "input_audio_buffer.speech_started"})
+    await coordinator.event(live, {"type": "input_audio_buffer.speech_stopped"})
+    clock.return_value = 10.2
+    await coordinator.event(live, {"type": "response.created", "response": {
+        "id": "current",
+    }})
+    await coordinator.event(live, {"type": "output_audio_buffer.started", "response_id": "previous"})
+    clock.return_value = 10.7
+    await coordinator.event(live, {"type": "output_audio_buffer.started", "response_id": "current"})
+    clock.return_value = 11.2
+    await coordinator.event(live, {"type": "response.done", "response": {
+        "status": "completed", "output": [{"type": "message", "content": [
+            {"type": "audio", "transcript": "Private speech"},
+        ]}],
+    }})
+    events = {call.args[1]: call.kwargs for call in record.call_args_list}
+    assert {
+        "response": events["voice.response_completed"]["payload"]["durationMs"],
+        "audio": events["voice.audio_started"]["payload"],
+        "connection": events["voice.audio_started"]["correlation_id"],
+        "recorded_text": "Private speech" in str(record.call_args_list),
+    } == {
+        "response": 1000,
+        "audio": {
+            "origin": "turn", "turnId": str(live.turn_id),
+            "responseCreatedToAudioMs": 500, "speechStoppedToAudioMs": 700,
+        },
+        "connection": live.id,
+        "recorded_text": False,
+    }
 
 
 async def test_public_voice_context_excludes_private_history(monkeypatch):
