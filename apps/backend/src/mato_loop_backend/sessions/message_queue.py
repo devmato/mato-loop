@@ -9,6 +9,13 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import selectinload
 
 from mato_loop_backend.db.session import AsyncSessionFactory
+from mato_loop_backend.execution import (
+    DirectoryResult,
+    ExecutionClient,
+    ExecutionClientError,
+    execution_agent_connections,
+)
+from mato_loop_backend.execution.paths import within
 from mato_loop_backend.media.attachments import (
     ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES,
     AttachmentError,
@@ -17,6 +24,7 @@ from mato_loop_backend.media.attachments import (
 from mato_loop_backend.models import (
     AgentRun,
     ChatSession,
+    ExecutionAgent,
     QueuedAttachment,
     QueuedMessage,
     UserAccount,
@@ -44,7 +52,11 @@ def hold_delivery_for_undo(session_id: UUID):
 
 
 def workspace_binding(session):
-    return [str(session.preferred_execution_agent_id) if session.preferred_execution_agent_id else None, session.current_directory]
+    from mato_loop_backend.sessions.coding import bound_worktree
+
+    binding = bound_worktree(session)
+    return [str(session.preferred_execution_agent_id) if session.preferred_execution_agent_id else None,
+            session.current_directory, list(binding) if binding else None]
 
 
 async def enqueue(db, session, request_id, payload, attachments=(), *, after_run_id=None):
@@ -123,43 +135,86 @@ async def remove_entry(db, session_id, request_id):
     )))
 
 
+async def _lock_queue_head(db, session_id, owner_id):
+    owner = await db.scalar(select(UserAccount.id).where(UserAccount.id == owner_id, UserAccount.is_active.is_(True))
+                            .with_for_update(key_share=True, skip_locked=True))
+    if owner is None:
+        return None, None
+    session = await db.scalar(select(ChatSession).where(ChatSession.id == session_id, ChatSession.user_id == owner_id)
+                              .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if session is None or session_id in _history_undos or await db.scalar(select(AgentRun.id).where(
+        AgentRun.session_id == session_id, AgentRun.parent_run_id.is_(None), AgentRun.status.in_(ACTIVE),
+    )):
+        return None, None
+    entry = await db.scalar(select(QueuedMessage).where(QueuedMessage.session_id == session_id)
+                            .order_by(QueuedMessage.position).limit(1).execution_options(populate_existing=True))
+    return session, entry
+
+
 async def deliver_next(session_id):
-    from mato_loop_backend.agent.run_contracts import AgentRunError
-    from mato_loop_backend.sessions.coding import reattach_missing_worktree
-    from mato_loop_backend.sessions.service import SessionServiceError, start_message
+    from mato_loop_backend.agent.run_contracts import AgentRunError, ResolvedRunDirectory
+    from mato_loop_backend.sessions.service import (
+        SessionServiceError,
+        execution_filesystem_policy,
+        start_message,
+    )
 
     async with AsyncSessionFactory() as db:
         session = await db.get(ChatSession, session_id)
         if session is None:
             return
-        owner = await db.scalar(select(UserAccount.id).where(UserAccount.id == session.user_id).with_for_update(key_share=True, skip_locked=True))
-        if owner is None:
-            return
-        session = await db.scalar(select(ChatSession).where(ChatSession.id == session_id).with_for_update(skip_locked=True)
-                                  .execution_options(populate_existing=True))
-        if session is None or session_id in _history_undos or await db.scalar(select(AgentRun.id).where(
-            AgentRun.session_id == session_id, AgentRun.parent_run_id.is_(None), AgentRun.status.in_(ACTIVE),
-        )):
-            return
-        entry = await db.scalar(select(QueuedMessage).where(QueuedMessage.session_id == session_id)
-            .order_by(QueuedMessage.position).limit(1))
+        owner_id = session.user_id
+        session, entry = await _lock_queue_head(db, session_id, owner_id)
         if entry is None or entry.paused:
             return
         entry_id = entry.id
         try:
             if blocked := await session_work_blocked(db, session):
                 raise SessionServiceError(409, blocked)
+            payload = entry.payload
+            workspace = workspace_binding(session)
+            saved = payload["_workspace"]
+            # Entries queued before the worktree snapshot only store computer and directory.
+            if saved != (workspace[:2] if len(saved) == 2 else workspace):
+                raise AgentRunError("session.queueContextChanged")
+            resolved_directory = None
+            binding = workspace[2]
+            if binding is not None:
+                agent_id, directory = session.preferred_execution_agent_id, session.current_directory
+                agent = await db.get(ExecutionAgent, agent_id)
+                if agent is None or agent.user_id != owner_id or agent.revoked_at is not None:
+                    raise AgentRunError("executionAgent.unavailable")
+                if execution_filesystem_policy(agent, directory) == "deny":
+                    raise AgentRunError("permission.denied")
+                generation = execution_agent_connections.generation(agent_id)
+                operations = execution_agent_connections.snapshot(agent_id)
+                if generation is None or operations is None:
+                    raise AgentRunError("executionAgent.unavailable")
+                revision = agent.revision
+                client = ExecutionClient(agent_id, operations, expected_generation=generation)
+                # The queue row is still durable. Release the pool slot and locks
+                # while the computer resolves the actual execution directory.
+                await db.commit()
+                try:
+                    resolved = await client.request("filesystem.resolve", {"path": directory}, DirectoryResult)
+                except ExecutionClientError as error:
+                    resolved = error
+                session, entry = await _lock_queue_head(db, session_id, owner_id)
+                if entry is None or entry.id != entry_id or entry.paused or entry.payload != payload:
+                    return
+                if workspace_binding(session) != workspace:
+                    raise AgentRunError("session.queueContextChanged")
+                if blocked := await session_work_blocked(db, session):
+                    raise AgentRunError(blocked)
+                if isinstance(resolved, ExecutionClientError):
+                    raise AgentRunError(resolved.code) from resolved
+                if not within(resolved.path, binding[0]):
+                    raise AgentRunError("permission.denied")
+                resolved_directory = ResolvedRunDirectory(agent_id, revision, generation, directory, resolved.path)
             if entry.after_run_id:
                 previous = await db.get(AgentRun, entry.after_run_id)
                 if previous is None or previous.session_id != session_id or previous.status != "completed":
                     raise AgentRunError("session.queuePredecessorFailed")
-            payload = entry.payload
-            if payload["_workspace"] != workspace_binding(session):
-                raise AgentRunError("session.queueContextChanged")
-            if await reattach_missing_worktree(db, session):
-                entry.paused, entry.error_code = True, "git.worktreeReattached"
-                await db.commit()
-                return
             uploads = await db.scalars(select(QueuedAttachment).where(QueuedAttachment.message_id == entry_id).order_by(QueuedAttachment.position))
             attachments = [AttachmentInput(data=item.data, **{key: value for key, value in item.details.items() if key != "size"}) for item in uploads]
             await db.delete(entry)
@@ -167,14 +222,15 @@ async def deliver_next(session_id):
             await start_message(db, session, payload["content"], profile_id, run_id=entry_id, attachments=attachments,
                 agent_profile_id_override=profile_id,
                 active_file=payload.get("active_file"), message_source=payload.get("_source"),
-                command_context_snapshot=payload.get("_command_context"))
+                command_context_snapshot=payload.get("_command_context"),
+                **({"resolved_directory": resolved_directory} if resolved_directory is not None else {}))
         except Exception as exc:
             code = exc.code if isinstance(exc, (AgentRunError, SessionServiceError, AttachmentError)) else "agent.failed"
             if code == "agent.failed":
                 logger.error("Queued message %s could not be admitted (%s)", entry_id, type(exc).__name__)
             await db.rollback()
             entry = await db.scalar(select(QueuedMessage).where(QueuedMessage.id == entry_id).with_for_update())
-            if entry is not None:
+            if entry is not None and not entry.paused:
                 if code != "session.runAlreadyActive":
                     entry.paused, entry.error_code = True, code
                 await db.commit()

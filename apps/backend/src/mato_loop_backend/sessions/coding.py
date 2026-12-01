@@ -395,6 +395,17 @@ async def _worktree_stat(db, session, agent_id, path) -> WorkspaceStatResult:
     return result
 
 
+def bound_worktree(session) -> tuple[str, str, str] | None:
+    binding = session.coding_workspace or {}
+    agent_id = session.preferred_execution_agent_id
+    path, root, common = (binding.get(key) for key in ("path", "repository", "commonDirectory"))
+    if (session.workspace_mode != "worktree" or not agent_id or not path or not root or not common
+            or path == root or binding.get("executionAgentId") != str(agent_id)
+            or not session.current_directory or not within(session.current_directory, path)):
+        return None
+    return path, root, common
+
+
 async def reattach_missing_worktree(db, session) -> bool:
     """Rebind a locked session only after its recorded worktree is confirmed missing."""
     from mato_loop_backend.sessions.service import (
@@ -402,13 +413,11 @@ async def reattach_missing_worktree(db, session) -> bool:
         validate_execution_preferences,
     )
 
-    binding = session.coding_workspace or {}
-    agent_id = session.preferred_execution_agent_id
-    path, root, common = (binding.get(key) for key in ("path", "repository", "commonDirectory"))
-    if (session.workspace_mode != "worktree" or not agent_id or not path or not root or not common
-            or path == root or binding.get("executionAgentId") != str(agent_id)
-            or not session.current_directory or not within(session.current_directory, path)):
+    binding = bound_worktree(session)
+    if binding is None:
         return False
+    path, root, common = binding
+    agent_id = session.preferred_execution_agent_id
     if not await _worktree_path_is_missing(db, session, agent_id, path):
         return False
 

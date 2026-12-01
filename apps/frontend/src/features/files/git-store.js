@@ -30,7 +30,7 @@ function params(context, file = null) {
 
 function contextState(context) {
   return context ? {
-    ...context, repository: null, files: [], truncated: false, loading: false, error: null,
+    ...context, repository: null, files: [], truncated: false, loading: false, loaded: false, error: null,
     preview: null, previewLoading: false, previewError: null,
     listVersion: 0, previewVersion: 0
   } : null
@@ -58,7 +58,7 @@ export const useGitChangesStore = defineStore('git-changes', {
       try {
         const { data } = await api.get('/workspace/git-changes', { params: params(state) })
         if (version !== state.listVersion) return
-        Object.assign(state, data)
+        Object.assign(state, data, { loaded: true })
       } catch (error) {
         if (version === state.listVersion) {
           state.error = error

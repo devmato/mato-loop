@@ -3,6 +3,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+from uuid import UUID
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedRunDirectory:
+    agent_id: UUID
+    agent_revision: int
+    generation: int
+    requested_path: str
+    path: str
 
 
 @dataclass(slots=True)

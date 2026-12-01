@@ -1,4 +1,4 @@
-import { ref, toValue, watch, onScopeDispose } from 'vue'
+import { computed, ref, toValue, watch, onScopeDispose } from 'vue'
 import { api } from 'src/boot/axios'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 
@@ -9,49 +9,45 @@ export function useRepositoryProbe(agentId, directory, enabled = true, targetBra
   const error = ref(null)
   let version = 0
   let timer
+  const key = computed(() => JSON.stringify([agentId, directory, targetBranch, sessionId].map(toValue)))
+  const available = computed(() => {
+    if (!toValue(enabled) || !toValue(directory)) return false
+    const agent = agents.byId(toValue(agentId))
+    return Boolean(agent?.connected && agent.operations?.includes('git.repository'))
+  })
 
   async function refresh({ worktreeDetails = false } = {}) {
     clearTimeout(timer)
     const request = ++version
     error.value = null
     loading.value = false
-    const id = toValue(agentId), path = toValue(directory), session = toValue(sessionId)
-    if (!toValue(enabled) || !path) return
-    const agent = agents.byId(id)
-    if (!agent?.connected || !agent.operations?.includes('git.repository')) return
+    if (!available.value) return
+    const context = key.value, session = toValue(sessionId)
+    const isCurrent = () => request === version && available.value && key.value === context
     loading.value = true
     try {
       const { data } = await api.post('/coding/repository', {
-        execution_agent_id: id, current_directory: path, target_branch: toValue(targetBranch) || null,
+        execution_agent_id: toValue(agentId), current_directory: toValue(directory), target_branch: toValue(targetBranch) || null,
         ...(session ? { session_id: session } : {}),
         ...(worktreeDetails ? { worktree_details: true } : {})
       }, { suppressErrorToast: true })
-      if (request === version) repository.value = data
-      if (data.workspaceReattached && session === toValue(sessionId) && path === toValue(directory)) {
-        await onWorkspaceReattached?.(session)
-      }
+      if (!isCurrent()) return
+      repository.value = data.workspaceReattached ? null : data
+      if (data.workspaceReattached) await onWorkspaceReattached?.(session)
     } catch (cause) {
-      if (request === version) error.value = cause
+      if (isCurrent()) error.value = cause
     } finally {
       if (request === version) loading.value = false
     }
   }
 
-  watch([
-    () => toValue(enabled),
-    () => toValue(agentId),
-    () => toValue(directory),
-    () => toValue(enabled) && agents.byId(toValue(agentId))?.connected === true,
-    () => toValue(enabled) && agents.byId(toValue(agentId))?.operations?.includes('git.repository') === true,
-    () => toValue(targetBranch),
-    () => toValue(sessionId)
-  ], (values, previous = []) => {
+  watch([key, available, () => toValue(enabled)], ([context, ready], [previousKey, wasReady, wasEnabled] = []) => {
     ++version
-    if (values[1] !== previous[1] || values[2] !== previous[2]) repository.value = null
+    if (context !== previousKey) repository.value = null
     error.value = null
-    loading.value = false
     clearTimeout(timer)
-    timer = setTimeout(refresh, 300)
+    loading.value = ready && (!repository.value || (wasEnabled && !wasReady))
+    if (loading.value) timer = setTimeout(refresh, 300)
   }, { immediate: true })
   onScopeDispose(() => { ++version; clearTimeout(timer) })
   return { repository, loading, error, refresh }

@@ -1793,9 +1793,15 @@ async def start_message(db: AsyncSession, item: ChatSession, content: str, profi
     await validate_agent_profile(db, item.user_id, profile_id)
     ai = apply_session_ai(await load_effective_ai(db, item.user_id), item, profile_id)
     if await db.scalar(select(Message.id).where(Message.session_id == item.id).limit(1)) is None:
-        directory, directory_policy = await validate_execution_preferences(
-            db, item.user_id, item.preferred_execution_agent_id, item.current_directory, defer_unavailable=True,
-        )
+        resolved = runtime_options.get("resolved_directory")
+        if resolved is None:
+            directory, directory_policy = await validate_execution_preferences(
+                db, item.user_id, item.preferred_execution_agent_id, item.current_directory, defer_unavailable=True,
+            )
+        else:
+            agent = await db.get(ExecutionAgent, resolved.agent_id)
+            directory = resolved.path
+            directory_policy = execution_filesystem_policy(agent, directory) if agent is not None else None
         model = model_for_session(ai, ai.default_model_id)
         provider = provider_for_session(ai, model)
         await add_directory_grant(
@@ -1840,12 +1846,6 @@ async def send_message(
         item.workspace_mode != "worktree" or (item.coding_workspace or {}).get("path") != expected_worktree_path
     ):
         raise SessionServiceError(409, "session.queueContextChanged")
-    from mato_loop_backend.sessions.coding import reattach_missing_worktree
-
-    if await reattach_missing_worktree(db, item):
-        # Save the new workspace, not the submission prepared for the old one.
-        await db.commit()
-        raise SessionServiceError(409, "git.worktreeReattached")
     if getattr(payload, "enqueue", False):
         from mato_loop_backend.sessions.message_queue import enqueue, schedule_delivery
 
@@ -1859,6 +1859,12 @@ async def send_message(
         if entry is not None:
             schedule_delivery(session_id)
         return {"queued": True, "runId": str(request_id)}
+    from mato_loop_backend.sessions.coding import reattach_missing_worktree
+
+    if await reattach_missing_worktree(db, item):
+        # Save the new workspace, not the submission prepared for the old one.
+        await db.commit()
+        raise SessionServiceError(409, "git.worktreeReattached")
     active = await db.scalar(
         select(AgentRun).where(
             AgentRun.session_id == session_id,

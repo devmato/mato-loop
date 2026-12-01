@@ -19,7 +19,7 @@
     </div>
     <q-separator />
     <q-banner v-if="commands.workspaceUnavailable" dense rounded class="app-surface-tonal q-ma-md" role="status">Der bisherige Worktree wurde entfernt. Der aktuelle Arbeitsbereich ist noch nicht bekannt. Aktualisiere die Ansicht, um ihn vom Server zu laden.</q-banner>
-    <q-banner v-else-if="!online" dense rounded class="app-surface-tonal q-ma-md" role="status">Der Computer ist nicht verbunden oder bietet keinen Git-Zugriff.</q-banner>
+    <q-banner v-else-if="!online && !waitingForSession" dense rounded class="app-surface-tonal q-ma-md" role="status">Der Computer ist nicht verbunden oder bietet keinen Git-Zugriff.</q-banner>
     <q-banner v-if="error" dense rounded class="app-surface-tonal q-ma-md" role="alert">{{ apiErrorMessage(error) }}</q-banner>
     <q-banner v-if="worktreeRecovery" dense rounded class="app-surface-tonal q-ma-md" role="status">
       {{ worktreeRecovery.commit ? 'Der bisherige Worktree fehlt. Du kannst versuchen, ihn aus dem gespeicherten Git-Stand neu anzulegen.' : 'Der bisherige Git-Stand konnte nicht ermittelt werden.' }}
@@ -44,19 +44,19 @@
               <FileChanges v-if="filteredFiles.length" :git-files="filteredFiles" :compact="false" :read-only="!online || saving" @open-diff="openGitFile" />
               <AppStateMessage v-else icon="check_circle_outline" :title="gitState.files.length ? 'Keine passenden Änderungen' : 'Keine Änderungen'" :description="gitState.files.length ? 'Passe den Dateifilter an.' : 'Es sind keine neuen, geänderten oder gelöschten Dateien vorhanden.'" />
             </template>
-            <div v-else class="app-muted" role="status">{{ !chat.current ? 'Die Änderungsübersicht ist nach dem Sessionstart verfügbar.' : !changesAvailable ? 'Für die Änderungsübersicht ist ein verbundener Computer mit Git-Zugriff erforderlich.' : 'Im gewählten Workspace ist kein Git-Repository vorhanden.' }}</div>
+            <div v-else class="app-muted" role="status">{{ waitingForSession ? 'Arbeitsbereich der Session wird geladen …' : !chat.current ? 'Die Änderungsübersicht ist nach dem Sessionstart verfügbar.' : !changesAvailable ? 'Für die Änderungsübersicht ist ein verbundener Computer mit Git-Zugriff erforderlich.' : gitState?.loaded ? noRepositoryMessage : 'Änderungen werden geladen …' }}</div>
           </div>
         </q-scroll-area>
       </q-tab-panel>
       <q-tab-panel name="repository" class="q-pa-none">
         <q-scroll-area class="fit">
           <div class="q-pa-md q-gutter-y-md">
-            <div v-if="!repository" class="app-muted" role="status">{{ loading ? 'Repository wird geprüft …' : 'Wähle einen Computer und Workspace mit installiertem Git.' }}</div>
-            <div v-else-if="missingRepository" class="app-muted" role="status">Im gewählten Workspace ist noch kein Git-Repository vorhanden.</div>
+            <div v-if="!repository" class="app-muted" role="status">{{ waitingForSession ? 'Arbeitsbereich der Session wird geladen …' : loading ? 'Repository wird geprüft …' : 'Wähle einen Computer und Workspace mit installiertem Git.' }}</div>
+            <div v-else-if="missingRepository" class="app-muted" role="status">{{ noRepositoryMessage }}</div>
             <section aria-labelledby="git-actions-title">
               <h2 id="git-actions-title" class="text-subtitle2 q-mt-none q-mb-sm">Aktionen</h2>
               <q-card flat bordered class="app-surface overflow-hidden">
-                <GitActionList :disabled="saving" :missing-repository="missingRepository" :target-branch="targetBranch" :remote="remote" @refresh="refreshCommands" />
+                <GitActionList :disabled="saving || waitingForSession || (missingRepository && (!online || loading || Boolean(error)))" :missing-repository="missingRepository" :target-branch="targetBranch" :remote="remote" @refresh="refreshCommands" />
               </q-card>
             </section>
             <section v-if="project || repository?.repository" aria-labelledby="git-settings-title">
@@ -116,7 +116,12 @@ defineOptions({ name: 'GitApp' })
 const $q = useQuasar()
 const chat = useChatStore(), controlCenter = useControlCenterStore(), agents = useExecutionAgentStore()
 const projects = useProjectStore(), commands = useGitActionStore(), changes = useGitChangesStore()
-const context = computed(() => chat.activeContext)
+const waitingForSession = computed(() => Boolean(chat.selectedSessionId && chat.current?.id !== chat.selectedSessionId))
+const context = computed(() => waitingForSession.value ? null : chat.activeContext)
+const noRepositoryMessage = computed(() => {
+  const agent = agents.byId(context.value?.preferredExecutionAgentId)
+  return `Kein Git-Repository in ${context.value?.currentDirectory} auf ${agent?.displayName || agent?.alias || 'dem ausgewählten Computer'}.`
+})
 const project = computed(() => projects.items.find(item => item.id === (chat.current?.projectId || chat.sessionsProjectId)))
 const visible = computed(() => controlCenter.open && controlCenter.activeContentId === 'git')
 const online = computed(() => gitControlCenterAvailable(context.value, agents))
@@ -140,7 +145,7 @@ const binding = computed(() => chat.current?.codingWorkspace || {})
 const { repository, loading, error, refresh: refreshRepository } = useRepositoryProbe(
   () => context.value?.preferredExecutionAgentId,
   () => commands.workspaceUnavailable ? null : context.value?.currentDirectory, visible, null, {
-    sessionId: () => chat.current?.workspaceMode === 'worktree' && !chat.current.readOnly && !chat.current.archived
+    sessionId: () => !waitingForSession.value && chat.current?.workspaceMode === 'worktree' && !chat.current.readOnly && !chat.current.archived
       ? chat.current.id : null,
     async onWorkspaceReattached(sessionId) {
       $q.notify({ type: 'info', message: apiErrorMessage({ code: 'git.worktreeReattached' }) })
@@ -195,15 +200,27 @@ function refreshAfterRemoval(action, { directory, name }) {
   }
   return refresh()
 }
-watch([visible, () => gitContextKey(overviewContext.value), () => chat.running], ([shown, key, running], [wasShown, , wasRunning] = []) => {
+watch([visible, () => gitContextKey(overviewContext.value), () => chat.running], async ([shown, key, running], [wasShown, , wasRunning] = []) => {
   if (!shown) return
   const changed = key !== gitContextKey(changes.overview)
   changes.setOverviewContext(overviewContext.value)
   if (changed) fileFilter.value = ''
-  if (wasShown && wasRunning && !running) void refresh()
-  else if (changesAvailable.value && (changed || !wasShown)) void changes.refresh(changes.overview)
+  const runEnded = wasShown && wasRunning && !running
+  const lastUserMessage = runEnded ? chat.current?.messages?.findLast(message => message.role === 'user') : null
+  const gitCommandEnded = lastUserMessage?.commandPrompt && /^\s*\/git-/iu.test(lastUserMessage.content || '')
+  if (gitCommandEnded) {
+    await refresh()
+    return
+  }
+  if (!changesAvailable.value || (!runEnded && !changed && wasShown)) return
+  const state = changes.overview
+  await changes.refresh(state)
+  if (state !== changes.overview || gitContextKey(state) !== gitContextKey(overviewContext.value) || !visible.value) return
+  if ((state.loaded && !state.error && state.repository !== repository.value?.repository && repository.value)
+    || (binding.value.path && ['file.pathNotFound', 'file.directoryNotFound'].includes(state.error?.response?.data?.error?.code))) {
+    if (!loading.value) await refreshRepository()
+  }
 }, { immediate: true })
-watch(repository, info => { if (info && !info.repository) changes.view = 'repository' })
 watch(() => chat.current?.id, (id, previous) => {
   if (previous && id !== previous) { remoteOpen.value = false; projectOpen.value = false; fileFilter.value = '' }
 })

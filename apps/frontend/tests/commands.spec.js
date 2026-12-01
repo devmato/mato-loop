@@ -274,6 +274,42 @@ it('does not recheck a repository when computer polling replaces unchanged agent
   expect(api.post).toHaveBeenCalledTimes(1)
 })
 
+it('keeps the selected Git view and only refreshes changes after a run in the same workspace', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const chat = useChatStore(), git = useGitChangesStore()
+  chat.selectedSessionId = 'session'
+  chat.drafts.newSession.options = { preferredExecutionAgentId: 'agent', currentDirectory: '/draft' }
+  useExecutionAgentStore().items = [{ id: 'agent', alias: 'Testcomputer', connected: true,
+    operations: ['git.repository', 'git.changes'] }]
+  useControlCenterStore().$patch({ activeAppId: 'git' })
+  await useControlCenterStore().setOpen(true)
+  vi.spyOn(useCommandStore(), 'load').mockResolvedValue()
+  api.post.mockResolvedValue({ data: { repository: '/repo' } })
+  api.get.mockResolvedValue({ data: { repository: '/repo', files: [], truncated: false } })
+  git.view = 'changes'
+  root = document.createElement('div')
+  app = createApp({ render: () => h(GitApp) })
+  app.use(pinia).use(Quasar, quasarOptions).mount(root)
+  expect(root.textContent).toContain('Arbeitsbereich der Session wird geladen')
+  expect(api.post).not.toHaveBeenCalledWith('/coding/repository', expect.objectContaining({ current_directory: '/draft' }), expect.anything())
+  chat.current = { id: 'session', preferredExecutionAgentId: 'agent', currentDirectory: '/repo' }
+  await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/coding/repository', expect.objectContaining({ current_directory: '/repo' }), expect.anything()))
+  const count = (method, route) => method.mock.calls.filter(([url]) => url === route).length
+  const probes = count(api.post, '/coding/repository'), changes = count(api.get, '/workspace/git-changes')
+  chat.running = true
+  await nextTick()
+  chat.running = false
+  await vi.waitFor(() => expect(count(api.get, '/workspace/git-changes')).toBe(changes + 1))
+  expect(count(api.post, '/coding/repository')).toBe(probes)
+  api.post.mockResolvedValue({ data: { repository: null } })
+  api.get.mockResolvedValue({ data: { repository: null, files: [], truncated: false } })
+  chat.current.currentDirectory = '/outside'
+  await vi.waitFor(() => expect(root.textContent).toContain('Kein Git-Repository in /outside auf Testcomputer.'))
+  await vi.waitFor(() => expect(count(api.post, '/coding/repository')).toBe(probes + 1))
+  expect(git.view).toBe('changes')
+})
+
 it('adds Git once per new project draft without opening it or creating a session', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)

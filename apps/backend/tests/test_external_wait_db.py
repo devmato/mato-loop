@@ -26,13 +26,31 @@ from mato_loop_backend.tools.arguments import ShellRunArguments
 from mato_loop_backend.tools.context import ToolContext
 
 
-@pytest.mark.parametrize("path", ["shell", "git", "embedding", "repository", "browser-open", "browser-existing"])
-async def test_external_wait_leaves_connection_for_session_query(request, monkeypatch, path):
+@pytest.fixture
+async def one_connection(request):
     if not request.config.getoption("--memory-db"):
         pytest.skip("requires migrated development PostgreSQL")
     engine = create_async_engine(get_runtime_config().database_url, pool_size=1, max_overflow=0)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     owner_id, session_id, agent_id = uuid4(), uuid4(), uuid4()
+    try:
+        async with sessions.begin() as db:
+            db.add(UserAccount(id=owner_id, username=f"pool-test-{owner_id}"))
+            await db.flush()
+            db.add_all([ChatSession(id=session_id, user_id=owner_id, title="Pool test"),
+                        ExecutionAgent(id=agent_id, user_id=owner_id, alias="Pool test")])
+        yield sessions, owner_id, session_id, agent_id
+    finally:
+        try:
+            async with sessions.begin() as db:
+                await db.execute(delete(UserAccount).where(UserAccount.id == owner_id))
+        finally:
+            await engine.dispose()
+
+
+@pytest.mark.parametrize("path", ["shell", "git", "embedding", "repository", "browser-open", "browser-existing"])
+async def test_external_wait_leaves_connection_for_session_query(one_connection, monkeypatch, path):
+    sessions, owner_id, session_id, agent_id = one_connection
     entered, finish = asyncio.Event(), asyncio.Event()
     prompt = "Explain indexing for session history."
 
@@ -132,23 +150,86 @@ async def test_external_wait_leaves_connection_for_session_query(request, monkey
             )
             assert not (await computer._shell_run(ShellRunArguments(command="pwd"), context)).is_error
 
-    try:
-        async with sessions.begin() as db:
-            db.add(UserAccount(id=owner_id, username=f"pool-test-{owner_id}"))
-            await db.flush()
-            db.add_all([ChatSession(id=session_id, user_id=owner_id, title="Pool test"),
-                        ExecutionAgent(id=agent_id, user_id=owner_id, alias="Pool test")])
-        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
-            tasks.create_task(do_work())
-            await entered.wait()
-            try:
-                async with asyncio.timeout(1), sessions() as db:
-                    assert await db.scalar(select(ChatSession.id).where(ChatSession.id == session_id)) == session_id
-            finally:
-                finish.set()
-    finally:
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        tasks.create_task(do_work())
+        await entered.wait()
         try:
-            async with sessions.begin() as db:
-                await db.execute(delete(UserAccount).where(UserAccount.id == owner_id))
+            async with asyncio.timeout(1), sessions() as db:
+                assert await db.scalar(select(ChatSession.id).where(ChatSession.id == session_id)) == session_id
         finally:
-            await engine.dispose()
+            finish.set()
+
+
+@pytest.mark.parametrize("outcome", ["start", "changed", "missing", "removed"])
+async def test_queue_accepts_before_resolving_worktree_and_rechecks_before_start(one_connection, monkeypatch, outcome):
+    from mato_loop_backend.agent.runtime import AgentRuntime
+    from mato_loop_backend.api.routes.sessions import SendMessageRequest
+    from mato_loop_backend.models import AgentRun, QueuedMessage
+    from mato_loop_backend.sessions import message_queue, service
+
+    sessions, owner_id, session_id, agent_id = one_connection
+    request_id = uuid4()
+    entered, finish = asyncio.Event(), asyncio.Event()
+    operations = frozenset({"filesystem.resolve"})
+
+    async def resolve(_agent_id, operation, arguments, **_kwargs):
+        assert operation == "filesystem.resolve"
+        assert arguments == {"path": "/worktree/subdir"}
+        entered.set()
+        await finish.wait()
+        if outcome == "missing":
+            return ResponseMessage(type="response", id=uuid4(), ok=False, error={"code": "path.notFound"})
+        return ResponseMessage(type="response", id=uuid4(), ok=True, result=arguments)
+
+    agent_request = AsyncMock(side_effect=resolve)
+    manager = message_queue.execution_agent_connections
+    monkeypatch.setattr(manager, "request", agent_request)
+    monkeypatch.setattr(manager, "snapshot", lambda _: operations)
+    monkeypatch.setattr(manager, "generation", lambda _: 1)
+    monkeypatch.setattr(message_queue, "AsyncSessionFactory", sessions)
+    # Leave the real admission and run transaction in place, but do not call a model.
+    monkeypatch.setattr(AgentRuntime, "_schedule_run", lambda run: None)
+
+    async with sessions.begin() as db:
+        agent = await db.get(ExecutionAgent, agent_id)
+        agent.external_filesystem_policy = "ask"
+        session = await db.get(ChatSession, session_id)
+        session.preferred_execution_agent_id = agent_id
+        session.workspace_mode = "worktree"
+        session.current_directory = "/worktree/subdir"
+        session.coding_workspace = {"path": "/worktree", "repository": "/main", "commonDirectory": "/main/.git",
+                                    "executionAgentId": str(agent_id)}
+    try:
+        async with asyncio.timeout(5):
+            async with sessions() as db:
+                user = await db.get(UserAccount, owner_id)
+                assert await service.send_message(session_id, SendMessageRequest(
+                    content="Continue", enqueue=True, run_id=request_id, expected_worktree_path="/worktree",
+                ), user, db, attachments=None, owned_session_query=service.get_owned_session,
+                    duplicate_submission=AsyncMock(return_value=None), message_serializer=lambda _: {}) == {
+                        "queued": True, "runId": str(request_id),
+                    }
+            await entered.wait()
+            async with sessions.begin() as db:
+                session = await db.scalar(select(ChatSession).where(ChatSession.id == session_id).with_for_update())
+                entry = await db.get(QueuedMessage, request_id)
+                assert entry is not None and await db.get(AgentRun, request_id) is None
+                if outcome == "changed":
+                    session.coding_workspace = {**session.coding_workspace, "commonDirectory": "/other/.git"}
+                elif outcome == "removed":
+                    await db.delete(entry)
+    finally:
+        finish.set()
+        if task := message_queue._deliveries.get(session_id):
+            await asyncio.wait_for(task, timeout=5)
+
+    agent_request.assert_awaited_once()
+    async with sessions() as db:
+        run, entry = await db.get(AgentRun, request_id), await db.get(QueuedMessage, request_id)
+        if outcome == "start":
+            assert entry is None and run is not None and run.current_directory_snapshot == "/worktree/subdir"
+        elif outcome == "removed":
+            assert run is None and entry is None
+        else:
+            assert run is None and entry.paused
+            assert entry.error_code == ("session.queueContextChanged" if outcome == "changed" else "file.pathNotFound")

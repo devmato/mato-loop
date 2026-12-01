@@ -22,6 +22,7 @@ from mato_loop_backend.agent.projection import (
 from mato_loop_backend.agent.run_contracts import (
     AgentRunError,
     ApprovalResolution,
+    ResolvedRunDirectory,
     _VisibleResponse,
 )
 from mato_loop_backend.agent.run_support import (
@@ -190,6 +191,7 @@ class AgentRuntime:
         source_endpoint_id: UUID | None = None,
         message_source: str | None = None,
         command_context_snapshot: dict | None = None,
+        resolved_directory: ResolvedRunDirectory | None = None,
     ) -> AgentRun:
         if (source_type, source_provider, source_endpoint_id) != ("app", None, None) and (
             source_type != "endpoint"
@@ -295,18 +297,32 @@ class AgentRuntime:
         current_directory = chat_session.current_directory
         execution_operations: list[str] = []
         if chat_session.preferred_execution_agent_id is not None:
-            execution_agent = await db.scalar(
-                select(ExecutionAgent).where(
-                    ExecutionAgent.id == chat_session.preferred_execution_agent_id,
-                    ExecutionAgent.user_id == chat_session.user_id,
-                )
+            agent_query = select(ExecutionAgent).where(
+                ExecutionAgent.id == chat_session.preferred_execution_agent_id,
+                ExecutionAgent.user_id == chat_session.user_id,
             )
-            snapshot = execution_agent_connections.snapshot(
-                chat_session.preferred_execution_agent_id
-            ) if execution_agent is not None and execution_agent.revoked_at is None else None
+            if resolved_directory is not None:
+                agent_query = agent_query.execution_options(populate_existing=True)
+            execution_agent = await db.scalar(agent_query)
             if execution_agent is None:
                 raise AgentRunError("executionAgent.unavailable")
-            if snapshot is not None and current_directory is not None:
+            snapshot = execution_agent_connections.snapshot(
+                chat_session.preferred_execution_agent_id
+            ) if execution_agent.revoked_at is None else None
+            if resolved_directory is not None:
+                from mato_loop_backend.sessions.service import execution_filesystem_policy
+
+                if (execution_agent.id != resolved_directory.agent_id
+                        or current_directory != resolved_directory.requested_path):
+                    raise AgentRunError("session.queueContextChanged")
+                if (snapshot is None or execution_agent.revision != resolved_directory.agent_revision
+                        or execution_agent_connections.generation(execution_agent.id)
+                        != resolved_directory.generation):
+                    raise AgentRunError("executionAgent.unavailable")
+                if execution_filesystem_policy(execution_agent, resolved_directory.path) == "deny":
+                    raise AgentRunError("permission.denied")
+                current_directory = resolved_directory.path
+            elif snapshot is not None and current_directory is not None:
                 try:
                     directory = await ExecutionClient(
                         execution_agent.id, snapshot

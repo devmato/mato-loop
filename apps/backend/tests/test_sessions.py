@@ -3294,7 +3294,7 @@ async def test_submission_to_missing_worktree_does_not_start_in_main_checkout(mo
 
     async def submit():
         return await service.send_message(session.id, SendMessageRequest(
-            content="Continue", enqueue=True, expected_worktree_path="/worktree",
+            content="Continue", expected_worktree_path="/worktree",
         ), user, db, attachments=None, owned_session_query=AsyncMock(return_value=session),
             duplicate_submission=AsyncMock(return_value=None), message_serializer=lambda _: {})
 
