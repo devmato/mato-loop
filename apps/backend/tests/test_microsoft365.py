@@ -1243,6 +1243,9 @@ async def test_attachment_download_rejects_nonfiles_and_bounds_metadata_and_stre
     ({"contentType": "text", "content": "From: Sender\nOriginal"}, "<b>Team</b>", {
         "contentType": "html", "content": "<div>Thank &lt;you&gt;</div><br/><b>Team</b><br/><br/>From: Sender<br/>Original",
     }),
+    ({"contentType": "html", "content": "<html><body><div>From: Sender</div><div>Original</div></body></html>"}, "<b>Team</b>", {
+        "contentType": "html", "content": "<html><body><div>Thank &lt;you&gt;</div><br/><b>Team</b><br/><br/><div>From: Sender</div><div>Original</div></body></html>",
+    }),
 ])
 async def test_reply_preserves_outlooks_original_below_response_and_signature(transport, tool_context, original, signature, expected):
     instance, context = tool_context

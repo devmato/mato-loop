@@ -188,8 +188,8 @@ def reply_body(content: dict[str, str], original: dict[str, str]) -> dict[str, s
     quoted = BeautifulSoup(markup(original), "html.parser")
     target = quoted.body if quoted.body is not None else quoted
     prefix = BeautifulSoup(markup(content) + "<br><br>", "html.parser")
-    for index, node in enumerate(list(prefix.contents)):
-        target.insert(index, node)
+    for node in reversed(list(prefix.contents)):
+        target.insert(0, node)
     return {"contentType": "html", "content": str(quoted)}
 
 
