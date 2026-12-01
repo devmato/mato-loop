@@ -2,12 +2,23 @@
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+case "$(uname -s)" in
+    MINGW*|MSYS*)
+        PROJECT_ROOT="$(cd "$PROJECT_ROOT" && pwd -W)"
+        docker() { MSYS2_ARG_CONV_EXCL='*' command docker "$@"; }
+        python3() { PYTHONIOENCODING=utf-8 python.exe "$@" | tr -d '\r'; }
+        ;;
+esac
 MATO_LOOP_DEV_REPOSITORY="$(git -C "$PROJECT_ROOT" rev-parse --path-format=absolute --git-common-dir)"
 export MATO_LOOP_DEV_REPOSITORY
 export MATO_LOOP_DEV_CACHE_PREFIX="mato-loop-cache-$(printf '%s' "$MATO_LOOP_DEV_REPOSITORY" | sha256sum | cut -c1-12)"
 
 resource_ids() {
     docker "$1" ls -q --filter "label=com.docker.compose.project=$2" "${@:3}"
+}
+
+is_absolute_path() {
+    [[ "$1" == /* || "$1" =~ ^[A-Za-z]:/ ]]
 }
 
 verify_resources() {
@@ -71,7 +82,7 @@ cleanup() {
     for id in $networks; do
         kind="$(docker network inspect --format '{{index .Labels "matoloop.dev.repository"}}' "$id")"
         path="$(docker network inspect --format '{{index .Labels "matoloop.dev.worktree"}}' "$id")"
-        if [[ "$kind" == "$MATO_LOOP_DEV_REPOSITORY" && "$path" == /* ]]; then verified_networks+="$id ";
+        if [[ "$kind" == "$MATO_LOOP_DEV_REPOSITORY" ]] && is_absolute_path "$path"; then verified_networks+="$id ";
         else printf 'Retaining unverified network: %s\n' "$id"; fi
     done
     networks="$verified_networks"
@@ -83,7 +94,7 @@ cleanup() {
         for id in $networks; do path="$(docker network inspect --format '{{index .Labels "matoloop.dev.worktree"}}' "$id")"; break; done
         for id in $containers; do path="$(docker container inspect --format '{{index .Config.Labels "matoloop.dev.worktree"}}' "$id")"; break; done
     fi
-    [[ "$path" == /* ]] || { echo 'Missing worktree ownership.' >&2; return 1; }
+    is_absolute_path "$path" || { echo 'Missing worktree ownership.' >&2; return 1; }
     verify_resources "$project" "$path"
     for id in $networks; do
         [[ "$(docker network inspect --format '{{index .Labels "matoloop.dev.worktree"}}' "$id")" == "$path" ]] || { echo 'Foreign network worktree.' >&2; return 1; }

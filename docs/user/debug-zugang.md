@@ -20,6 +20,8 @@ Der Token wird nur als Hash gespeichert. Nach dem Schließen des Dialogs kann er
 
 Solange der Debug-Zugang aktiv ist, zeichnet MatoLoop strukturierte Ereignisse für Runs, Modellanfragen und Tool-Ausführungen des Kontos auf. Dazu gehören der tatsächlich vorbereitete Modellkontext, angebotene Tool-Schemas, Laufzeiten, Tokenverbrauch, Wiederholungen und kontrollierte Fehlerdaten. Zugangsdaten und rohe Provider-Antworten werden nicht aufgezeichnet.
 
+Für Sprachsessions zeigen `voice.*`-Ereignisse unter anderem die Zeit von der erkannten Sprechpause bis zum Start des Audio-Puffers sowie die Wartezeit auf Aufgabenansagen. Die Erkennung der Sprechpause und die tatsächliche Wiedergabe auf deinem Gerät sind darin nicht enthalten. Die Sprachdiagnose speichert weder Audio noch Transkripte oder Tool-Argumente.
+
 Die Aufzeichnungen sind auf 1 MB pro Ereignis begrenzt und werden nach 14 Tagen automatisch entfernt. Ältere oder gekürzte Daten werden nicht nachträglich rekonstruiert.
 
 ## Backend-Logs lesen

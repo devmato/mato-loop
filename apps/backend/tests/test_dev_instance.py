@@ -95,6 +95,17 @@ test "$before" = "$(resource_snapshot test)"
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize(("path", "valid"), [
+    ("/worktree", True), ("F:/worktree", True), ("F:worktree", False), ("relative", False),
+])
+def test_worktree_paths_must_be_absolute(path, valid):
+    result = subprocess.run(
+        ["bash", "-c", "resource_ids()" + FUNCTIONS + '\nis_absolute_path "$1"', "test", path],
+        capture_output=True,
+    )
+    assert (result.returncode == 0) == valid
+
+
 def test_frontend_generated_paths_use_initialized_private_subpaths():
     config = yaml.safe_load((SCRIPT.parents[1] / "docker-compose.dev.yaml").read_text())
     frontend = config["services"]["frontend"]
