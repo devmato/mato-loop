@@ -72,9 +72,6 @@ const activeTodo = computed(() => props.todos.find((todo) => todo.status === 'in
 <style scoped>
 .session-todos {
   min-width: 0;
-  border-bottom: 0;
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
 }
 
 .session-todos__list {

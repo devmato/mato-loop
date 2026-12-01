@@ -264,18 +264,25 @@
 }
 
 .chat-composer-region {
-  position: relative;
   flex: 0 0 auto;
 }
 
-.chat-composer-region > .chat-scroll-to-bottom {
+.chat-composer-anchor {
+  --chat-scroll-button-size: 40px;
+}
+
+.session-todos + .chat-composer-anchor {
+  margin-top: calc(var(--chat-scroll-button-size) / 2);
+}
+
+.chat-scroll-to-bottom {
   position: absolute;
   z-index: 3;
-  bottom: calc(100% + 4px);
+  top: 0;
   left: 50%;
-  transform: translateX(-50%);
-  width: 40px;
-  height: 40px;
+  transform: translate(-50%, -50%);
+  width: var(--chat-scroll-button-size);
+  height: var(--chat-scroll-button-size);
   border: 1px solid var(--app-surface-border);
   background: var(--app-surface);
   color: var(--app-text);
@@ -337,11 +344,6 @@
   .session-settings-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-}
-
-.chat-input-dock--with-todos .chat-composer__card {
-  border-top-left-radius: 0;
-  border-top-right-radius: 0;
 }
 
 .chat-composer {

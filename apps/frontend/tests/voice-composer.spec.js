@@ -486,6 +486,28 @@ describe('voice attachment composer', () => {
     await vi.waitFor(() => expect(chat.liveTranscriptSessionId).toBe('session-1'))
   })
 
+  it('hides the down arrow at the bottom even after the scroll gesture ends', async () => {
+    const target = document.createElement('div')
+    Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { value: 1400 } })
+    mocks.scrollTarget = target
+    mocks.api.get.mockResolvedValue({ data: { id: 'session-1', messages: [{ id: 'latest', role: 'user' }] } })
+    showPage.value = true
+    await vi.waitUntil(() => target.scrollTop === 1000 && root.querySelector('.chat-transcript:not(.invisible)'))
+    const arrow = () => root.querySelector('button[aria-label="Zu den neuesten Nachrichten"]')
+
+    vi.useFakeTimers()
+    target.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+    target.scrollTop = 500
+    target.dispatchEvent(new Event('scroll'))
+    await vi.advanceTimersByTimeAsync(250)
+    await vi.waitUntil(arrow)
+
+    target.scrollTop = 1000
+    target.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    expect(arrow()).toBeNull()
+  })
+
   it('jumps from an older section to the latest message with the down arrow', async () => {
     const id = '550e8400-e29b-41d4-a716-446655440003'
     const target = document.createElement('div')

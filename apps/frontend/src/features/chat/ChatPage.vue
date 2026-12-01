@@ -116,16 +116,6 @@
       v-show="!composerReadOnly"
       class="chat-composer-region"
     >
-      <q-btn
-        v-if="chat.current && !followingBottom"
-        class="chat-scroll-to-bottom"
-        round
-        unelevated
-        size="sm"
-        icon="keyboard_arrow_down"
-        aria-label="Zu den neuesten Nachrichten"
-        @click="enableFollowMode"
-      />
       <q-banner
         v-if="chat.outboxLoadFailed"
         dense
@@ -137,7 +127,7 @@
           <q-btn flat dense no-caps label="Erneut versuchen" @click="chat.loadQueuedMessages()" />
         </template>
       </q-banner>
-      <div class="chat-input-dock q-pa-md" :class="{ 'chat-input-dock--with-todos': chat.current?.todos?.length }">
+      <div class="chat-input-dock q-pa-md">
         <h2 v-if="showHome" class="text-weight-medium q-mt-none q-mb-sm" :class="$q.screen.lt.sm ? 'text-subtitle2' : 'text-subtitle1'">Neue Session</h2>
         <ComputerChoiceStrip
           v-if="isNewConversation && !chat.activeQueuedMessages.length"
@@ -197,26 +187,38 @@
           :saving="savingTodos"
           @update:collapsed="setTodosCollapsed"
         />
-        <ChatComposer
-          ref="composer"
-          :autofocus="!composerDraftDisabled && !showHome && !routeMessageId"
-          :session="routeSessionId ? routeSession : composerMatchesActive && !chat.loading ? chat.activeContext : null"
-          :draft-scope-key="composerScopeKey"
-          :read-draft="readComposerDraft"
-          :draft-disabled="composerDraftDisabled"
-          :disabled="composerActionsDisabled"
-          :running="composerMatchesActive && !chat.loading && chat.running"
-          :stopping="chat.stopping"
-          :queue-mode="chat.messageQueueActive"
-          :attachments="!composerMatchesActive || chat.loading || pendingDraft ? emptyItems : chat.activeAttachmentDraft"
-          @add-attachments="addAttachmentFiles"
-          @remove-attachment="!composerActionsDisabled && chat.removeAttachmentFile($event)"
-          @send="send"
-          @session-command="runSessionCommand"
-          @stop="chat.stop"
-          @update="!composerActionsDisabled && chat.updateActive($event)"
-          @update:draft="updateComposerDraft"
-        />
+        <div class="chat-composer-anchor relative-position">
+          <q-btn
+            v-if="showTranscript && transcriptView?.showScrollToBottom"
+            class="chat-scroll-to-bottom"
+            round
+            unelevated
+            size="sm"
+            icon="keyboard_arrow_down"
+            aria-label="Zu den neuesten Nachrichten"
+            @click="enableFollowMode"
+          />
+          <ChatComposer
+            ref="composer"
+            :autofocus="!composerDraftDisabled && !showHome && !routeMessageId"
+            :session="routeSessionId ? routeSession : composerMatchesActive && !chat.loading ? chat.activeContext : null"
+            :draft-scope-key="composerScopeKey"
+            :read-draft="readComposerDraft"
+            :draft-disabled="composerDraftDisabled"
+            :disabled="composerActionsDisabled"
+            :running="composerMatchesActive && !chat.loading && chat.running"
+            :stopping="chat.stopping"
+            :queue-mode="chat.messageQueueActive"
+            :attachments="!composerMatchesActive || chat.loading || pendingDraft ? emptyItems : chat.activeAttachmentDraft"
+            @add-attachments="addAttachmentFiles"
+            @remove-attachment="!composerActionsDisabled && chat.removeAttachmentFile($event)"
+            @send="send"
+            @session-command="runSessionCommand"
+            @stop="chat.stop"
+            @update="!composerActionsDisabled && chat.updateActive($event)"
+            @update:draft="updateComposerDraft"
+          />
+        </div>
       </div>
     </div>
     <span v-show="!routeSubagentId" class="app-sr-only" role="status" aria-live="polite" aria-atomic="true">

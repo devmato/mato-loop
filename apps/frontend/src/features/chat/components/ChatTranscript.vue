@@ -136,7 +136,7 @@ const displayMessages = computed(() => {
 const {
   followingBottom, transcriptPreparing, highlightedMessageId, positionLoadFailed, retryPositionLoad,
   scheduleTranscriptLayout, loadHistory, olderHistoryFailed, newerHistoryFailed,
-  showHistoryProgress, historyBottomSpace, enableFollowMode,
+  showHistoryProgress, historyBottomSpace, showScrollToBottom, enableFollowMode,
   beginActivityResize, handleVirtualScroll, handleScrollKey, handleScrollAreaMouseDown, scrollToTop
 } = useChatViewport({
   chat: props.source, tabs: props.readOnly ? null : useSessionTabsStore(),
@@ -156,6 +156,6 @@ watch([loading, () => props.sessionId], ([pending], _, onCleanup) => {
 
 defineExpose({
   followingBottom, transcriptPreparing, historyWindow, positionLoadFailed, retryPositionLoad,
-  enableFollowMode, scheduleTranscriptLayout, scrollToTop
+  showScrollToBottom, enableFollowMode, scheduleTranscriptLayout, scrollToTop
 })
 </script>

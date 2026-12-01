@@ -17,6 +17,7 @@ import {
 // message stays mounted while Quasar updates its range.
 const SCROLL_HISTORY_PAGE_SIZE = 8
 const FOLLOW_DISTANCE = 64
+const BOTTOM_TOLERANCE = 1
 const HISTORY_PROGRESS_DELAY = 250
 const STORED_MESSAGE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
@@ -25,8 +26,11 @@ export function useChatViewport({
   scrollArea, scrollContent, virtualScroll, displayMessages, historyWindow, setWorkHistoryExpanded
 }) {
   const followingBottom = ref(true)
+  const atBottom = ref(true)
   const transcriptPreparing = ref(Boolean(chat.current))
   const positionLoadFailed = ref(false)
+  const showScrollToBottom = computed(() => !followingBottom.value && (positionLoadFailed.value
+    || !transcriptPreparing.value && (Boolean(historyWindow.value) || !atBottom.value)))
   const showHistoryProgress = ref(false)
   const historyBottomSpace = ref(0)
   const highlightedMessageId = ref(null)
@@ -192,6 +196,7 @@ export function useChatViewport({
       restoreChatReadingAnchor(target, element, anchor)
     }
     lastScrollTop = target?.scrollTop || 0
+    atBottom.value = chatBottomDistance(target) <= BOTTOM_TOLERANCE
     return element || true
   }
 
@@ -418,13 +423,15 @@ export function useChatViewport({
 
   function updateFollowState() {
     if (!active.value) return
+    const bottomDistance = chatBottomDistance(target)
+    atBottom.value = bottomDistance <= BOTTOM_TOLERANCE
     const movedUp = target.scrollTop < lastScrollTop
     const movedDown = target.scrollTop > lastScrollTop
     lastScrollTop = target.scrollTop
     if (transcriptPreparing.value || operation?.prepending) return
     if (operation && !userScrolling) return
     const follow = chatShouldFollowBottom(followingBottom.value, userScrolling && movedUp,
-      !historyWindow.value && userScrolling && movedDown && chatBottomDistance(target) <= FOLLOW_DISTANCE)
+      !historyWindow.value && userScrolling && movedDown && bottomDistance <= FOLLOW_DISTANCE)
     if (follow && !followingBottom.value) resumeFollowingBottom()
     else followingBottom.value = follow
     const anchor = !operation && !followingBottom.value ? captureAnchor() : null
@@ -479,7 +486,7 @@ export function useChatViewport({
   }
   function browseTowardLatest() {
     // Short windows and overscroll may not emit a scroll event at the edge.
-    if (!target || chatBottomDistance(target) > 1) return
+    if (!target || chatBottomDistance(target) > BOTTOM_TOLERANCE) return
     browsingHistory = false
     if (historyWindow.value) maybeLoadNewerHistory()
     else if (!followingBottom.value) {
@@ -703,7 +710,7 @@ export function useChatViewport({
   return {
     followingBottom, transcriptPreparing, highlightedMessageId, positionLoadFailed, retryPositionLoad,
     scheduleTranscriptLayout, loadHistory, olderHistoryFailed, newerHistoryFailed,
-    showHistoryProgress, historyBottomSpace, enableFollowMode,
+    showHistoryProgress, historyBottomSpace, showScrollToBottom, enableFollowMode,
     beginActivityResize, handleVirtualScroll,
     handleScrollKey, handleScrollAreaMouseDown,
     scrollToTop: () => { if (target) target.scrollTop = 0 }
