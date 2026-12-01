@@ -513,6 +513,8 @@ async def test_execution_agent_tools_list_and_switch_with_scoped_approval(monkey
     call = ToolCall("select", "select_execution_agent", {"agent_id": str(first.id)})
     context.tool_call = call
     context.session.session_type = "chat"
+    binding = {"mode": "local", "executionAgentId": str(uuid4()), "repository": "/repo", "path": "/repo"}
+    context.session.coding_workspace = binding
     context.session.control_center = {"terminal_auto_attach": True, "tabs": [{"app_id": "terminal"}]}
     context.db.scalar.return_value = first
     run = AgentRun(id=context.run_id, session_id=context.session.id, current_directory_snapshot="/srv/new")
@@ -526,6 +528,7 @@ async def test_execution_agent_tools_list_and_switch_with_scoped_approval(monkey
             if kwargs.get("with_for_update"):
                 AgentRuntime._session_settings[run.id] = RunSessionSettings(
                     session_profile={}, memory_mode="disabled", web_search_policy="available",
+                    coding_workspace=binding,
                 )
 
         context.db.refresh.side_effect = saved_while_waiting
@@ -541,6 +544,7 @@ async def test_execution_agent_tools_list_and_switch_with_scoped_approval(monkey
 
     assert switched.metadata["executionAgentChanged"] is True
     assert context.session.preferred_execution_agent_id == first.id
+    assert context.session.coding_workspace == binding
     assert context.session.control_center == {"tabs": [{"app_id": "terminal"}], **({"terminal_auto_attach": True} if saved_settings else {})}
     if saved_settings:
         assert not inspect(context.session).attrs.current_directory.history.has_changes()

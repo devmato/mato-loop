@@ -2228,9 +2228,7 @@ async def update_session(
             item.current_directory, directory_policy = await validate_execution_preferences(
                 db, user.id, agent_id, current_directory,
             )
-        if selected_new_agent:
-            item.workspace_mode = "local"
-            item.coding_workspace = None
+        # Selecting where tools run does not reassign the session's Git checkout.
         item.preferred_execution_agent_id = agent_id
         if switch_workspace:
             item.workspace_mode = "local"

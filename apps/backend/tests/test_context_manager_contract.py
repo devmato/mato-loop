@@ -33,6 +33,7 @@ from mato_loop_backend.agent.projection import (
 )
 from mato_loop_backend.agent.prompts import (
     agent_profile_runtime_instructions,
+    computer_runtime_prompt,
     general_system_prompt,
     memory_context_prompt,
 )
@@ -1139,9 +1140,7 @@ async def test_recorded_computers_preserve_provider_request_prefix(serialize, hi
         "m365_calendar": ("events", "eventToken", "event"),
     }.get(large_result)
     for index in range(2):
-        system = general_system_prompt(session, include_local_time=False, execution_agent_name="Server",
-                                       execution_agent_id=agent_id, execution_agent_connected=True,
-                                       current_directory="/tmp/scratch", assigned_worktree="/work/assigned")
+        system = general_system_prompt(session, include_local_time=False)
         if index == 0:
             direct = _message(session.id, "user", "Use only the requested source.")
             direct.provider_data = {"_matoloop": {"continuationRunId": str(uuid4())}}
@@ -1204,6 +1203,59 @@ async def test_recorded_computers_preserve_provider_request_prefix(serialize, hi
         bodies.append(serialize(prepared.request))
     retained = {**bodies[1], history_key: bodies[1][history_key][:len(bodies[0][history_key])]}
     assert json.dumps(retained) == json.dumps(bodies[0])
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", [
+    (service_module._chat_body, "messages", "chat_completions"),
+    (service_module._responses_body, "input", "responses"),
+])
+@pytest.mark.parametrize("has_assignment", [False, True])
+async def test_live_workspace_changes_preserve_serialized_prefix(serialize, history_key, api_type, has_assignment):
+    from mato_loop_backend.agent.git_context import git_runtime_prompt
+
+    session = _session()
+    agent_id, other_id = uuid4(), uuid4()
+    model = _model(context_window_tokens=32_000)
+    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible",
+                                 config={"api_type": api_type})
+    assignment = ({"executionAgentId": str(agent_id), "computer": "Mac", "checkout": "/work/assigned",
+                   "assignedWorktree": "/work/assigned", "repository": "/work/main"}
+                  if has_assignment else None)
+    repo = "/work/assigned"
+    outside = None
+    records = [_message(session.id, "user", "Inspect the checkout.")]
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    retained = None
+    for selected_id, cwd, active in (
+        (agent_id, "/work/assigned", repo), (agent_id, "/tmp/scratch", outside),
+        (other_id, "/other/home", outside), (agent_id, "/work/assigned", repo),
+    ):
+        session.current_directory = cwd
+        system = general_system_prompt(session, include_local_time=False, offered_tool_names=frozenset({"read"}))
+        live = computer_runtime_prompt(session.id, execution_agent_id=selected_id,
+                                       execution_agent_name="Mac" if selected_id == agent_id else "Linux",
+                                       execution_agent_connected=True, current_directory=cwd)
+        git = git_runtime_prompt(assignment, active, selected_id=selected_id, connected=True,
+                                 current_directory=cwd, active_checked=True)
+        projection = await _build_context(
+            db, chat_session=session, records=records, system_prompt=system, tool_schemas=[], model=model,
+            settings=_settings(), summarize=AsyncMock(), runtime_context=live + "\n\n" + git,
+        )
+        prepared = await ProviderService.prepare_request(
+            provider=provider, model=model, tools=[], messages=projection.messages, pseudonymization_enabled=False,
+        )
+        body = serialize(prepared.request)
+        history = body[history_key][:-1]
+        if retained is not None:
+            assert json.dumps(history[:len(retained)]) == json.dumps(retained)
+        retained = history
+        tail = str(body[history_key][-1])
+        assert ('"assignedWorktree": "/work/assigned"' in tail) == has_assignment
+        assert (('"notInRepository"' if has_assignment else "outside a Git repository") in tail) == (active is outside)
+        assert ('"otherComputer"' in tail) == (has_assignment and selected_id == other_id)
+        answer = _message(session.id, "assistant", "Continuing.")
+        records.extend([answer, _message(session.id, "user", "Continue.")])
 
 
 @pytest.mark.parametrize("serialize, history_key, api_type", [
@@ -2243,11 +2295,11 @@ def test_general_system_prompt_keeps_permission_denials_host_scoped() -> None:
     assert "await a new user request" in prompt
 
 
-def test_general_system_prompt_reports_selected_offline_computer() -> None:
+def test_computer_runtime_prompt_reports_selected_offline_computer() -> None:
     from mato_loop_backend.execution.protocol import SystemInfo
 
-    prompt = general_system_prompt(
-        _session(),
+    prompt = computer_runtime_prompt(
+        _session().id,
         execution_agent_name="Laptop",
         execution_agent_platform="linux",
         execution_agent_connected=False,
@@ -2264,7 +2316,7 @@ def test_general_system_prompt_reports_selected_offline_computer() -> None:
     assert '"systemInfo"' not in prompt
 
 
-def test_computer_identity_changes_prompt_only_when_binding_changes() -> None:
+def test_computer_runtime_prompt_reports_selected_binding() -> None:
     agent_id = uuid4()
     session = _session()
     options = {
@@ -2277,31 +2329,30 @@ def test_computer_identity_changes_prompt_only_when_binding_changes() -> None:
         ),
         "temporary_files_enabled": True,
         "current_directory": "/work",
-        "include_local_time": False,
-        "offered_tool_names": frozenset({"list_execution_agents", "select_execution_agent"}),
     }
-    first = general_system_prompt(session, **options)
+    first = computer_runtime_prompt(session.id, **options)
 
-    assert first == general_system_prompt(session, **options)
-    without_temporary = general_system_prompt(session, **{**options, "temporary_files_enabled": False})
-    assert first.split("Selected computer context:")[0] == without_temporary.split("Selected computer context:")[0]
+    assert first == computer_runtime_prompt(session.id, **options)
+    without_temporary = computer_runtime_prompt(session.id, **{**options, "temporary_files_enabled": False})
     assert '"temporaryDirectory": "/tmp/mato-loop/' in first
     assert '"shell": "posix"' in first
     assert '"operatingSystem": "Linux"' in first and "Fixture CPU" not in first
-    assert "Use temporaryDirectory for scratch files and temporary program output" in first
-    assert "create it only if missing and authorized" in first
+    system = general_system_prompt(session)
+    assert "Use temporaryDirectory for scratch files and temporary program output" in system
+    assert "create it only if missing and authorized" in system
     assert '"temporaryDirectoryWritable": false' in without_temporary
     assert f'"id": "{agent_id}"' in first
-    assert first != general_system_prompt(session, **{**options, "execution_agent_id": uuid4()})
+    assert first != computer_runtime_prompt(session.id, **{**options, "execution_agent_id": uuid4()})
     assert "available MatoLoop Agents" not in first
-    assert f"Selected MatoLoop Agent ID: {agent_id}" in general_system_prompt(
-        _session(), execution_agent_id=agent_id,
+    assert f"Selected MatoLoop Agent ID: {agent_id}" in computer_runtime_prompt(
+        session.id, execution_agent_id=agent_id,
     )
 
 
-def test_general_system_prompt_names_the_windows_shell() -> None:
-    prompt = general_system_prompt(
-        _session(),
+def test_computer_runtime_prompt_names_the_windows_shell() -> None:
+    session = _session()
+    prompt = computer_runtime_prompt(
+        session.id,
         execution_agent_name="Workstation",
         execution_agent_platform="win32",
         execution_agent_connected=True,
@@ -2310,7 +2361,7 @@ def test_general_system_prompt_names_the_windows_shell() -> None:
 
     assert '"platform": "win32"' in prompt
     assert '"shell": "powershell"' in prompt
-    assert "Write commands for the reported shell: PowerShell on Windows" in prompt
+    assert "Write commands for the reported shell: PowerShell on Windows" in general_system_prompt(session)
 
 
 def test_skill_catalog_contains_selection_metadata_without_instructions() -> None:
@@ -2523,7 +2574,7 @@ def test_available_web_research_prompt_balances_freshness_and_search_cost() -> N
 
 def test_computer_mcp_prompt_prioritizes_discovery_and_forbids_shell_workarounds() -> None:
     prompt = general_system_prompt(
-        _session(), execution_agent_connected=True, offered_tool_names=frozenset({"search_tools", "shell_run"}),
+        _session(), offered_tool_names=frozenset({"search_tools", "shell_run"}),
     )
 
     assert "or find them with search_tools before using shell" in prompt
@@ -2533,7 +2584,6 @@ def test_computer_mcp_prompt_prioritizes_discovery_and_forbids_shell_workarounds
 def test_webfetch_browser_fallback_prompt_matches_available_tools() -> None:
     attached = general_system_prompt(
         _session(),
-        execution_agent_connected=True,
         offered_tool_names=frozenset({
             "webfetch", "browser_tabs", "browser_snapshot",
         }),
@@ -2670,7 +2720,7 @@ def test_system_prompt_describes_managed_file_roots() -> None:
     assert "root=computer for the selected workspace" in prompt
     assert "file.accessDenied is not permission.userDenied" not in prompt
     assert "revisioned" not in prompt
-    assert "No computer directory selected. Use root=files." in prompt
+    assert "If no computer directory is selected, use root=files." in prompt
     from mato_loop_backend.tools.files import PROVIDE_FILE
 
     assert "new archive" not in prompt

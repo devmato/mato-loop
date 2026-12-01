@@ -12,6 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.context import load_missing_attachments, record_tool_previews
+from mato_loop_backend.agent.git_context import (
+    assigned_checkout,
+    confirm_assigned_checkout,
+    git_runtime_prompt,
+    working_directory_repository,
+)
 from mato_loop_backend.agent.media_model_helpers import media_model_handlers
 from mato_loop_backend.agent.memory_context import MemoryCache, prepare_memory_context
 from mato_loop_backend.agent.model_turn import complete_model_turn, persist_model_response
@@ -20,6 +26,7 @@ from mato_loop_backend.agent.project_worktrees import prepare_project_worktrees
 from mato_loop_backend.agent.projection import ContextError
 from mato_loop_backend.agent.prompts import (
     agent_profile_runtime_instructions,
+    computer_runtime_prompt,
     general_system_prompt,
     tool_budget_prompt,
 )
@@ -291,6 +298,8 @@ async def execute_loop_body(
         if had_draft:
             await run_events.publish(run.id, {"type": "message.continued"})
 
+    git_probe_key = None
+    git_probe_cache = {}
     while True:
         continuation_received = await cls._await_continuations(run.id)
         if continuation_received:
@@ -469,7 +478,8 @@ async def execute_loop_body(
             return await cls._authorize(
                 db, run, chat_session,
                 ToolCall(id=f"project-worktrees:{run.id}",
-                         name="read" if request.capability == "file.read" else "context_search", arguments={}),
+                         name="read" if request.capability in {"file.read", "filesystem.read"} else "context_search",
+                         arguments={}),
                 request, root_files=root_files, check_only=True,
             )
 
@@ -558,19 +568,38 @@ async def execute_loop_body(
                 discovery_scope=(chat_session.user_id, chat_session.id),
                 before_remote_io=db.commit,
             )
-        workspace = chat_session.coding_workspace or {}
-        assigned_worktree = None
-        if (
-            not delegated
-            and selected_execution_agent is not None
-            and workspace.get("mode") == "worktree"
-            and workspace.get("executionAgentId") == str(selected_execution_agent.id)
-        ):
-            from mato_loop_backend.sessions.service import execution_filesystem_policy
-
-            path = workspace.get("path")
-            if isinstance(path, str) and path and execution_filesystem_policy(selected_execution_agent, path) != "deny":
-                assigned_worktree = path
+        connected = selected_execution_agent is not None and execution_agent_connections.is_connected(
+            selected_execution_agent.id,
+        )
+        computer_context = computer_runtime_prompt(
+            chat_session.id,
+            execution_agent_id=run.execution_agent_id,
+            execution_agent_name=selected_execution_agent.display_name if selected_execution_agent else None,
+            execution_agent_platform=selected_execution_agent.platform if selected_execution_agent else None,
+            execution_agent_connected=connected,
+            execution_agent_system_info=(execution_agent_connections.system_info(selected_execution_agent.id)
+                                         if connected else None),
+            temporary_files_enabled=tool_settings._temporary_files_enabled,
+            current_directory=run.current_directory_snapshot,
+        )
+        git_context = None
+        if not delegated:
+            can_probe = connected and "read" in turn_tools.available_names
+            probe_key = (provider_turn_message_id, run.execution_agent_id, run.current_directory_snapshot, can_probe)
+            if probe_key != git_probe_key:
+                git_probe_cache.clear()
+                git_probe_key = probe_key
+            active_root, active_checked = await working_directory_repository(
+                db, execution_client if can_probe else None,
+                authorize_project_metadata, git_probe_cache,
+            )
+            if active_root is not None:
+                await confirm_assigned_checkout(db, chat_session, run.execution_agent_id, active_root)
+            assignment = await assigned_checkout(db, chat_session)
+            git_context = git_runtime_prompt(
+                assignment, active_root, selected_id=run.execution_agent_id, connected=connected,
+                current_directory=run.current_directory_snapshot, active_checked=active_checked,
+            )
         render_system_prompt = partial(
             general_system_prompt,
             chat_session,
@@ -609,29 +638,9 @@ async def execute_loop_body(
                 else ()
             ),
             skill_context_enabled="load_skill" in turn_tools.available_names,
-            execution_agent_id=run.execution_agent_id,
-            execution_agent_name=(
-                selected_execution_agent.display_name if selected_execution_agent else None
-            ),
-            execution_agent_platform=(
-                selected_execution_agent.platform if selected_execution_agent else None
-            ),
-            execution_agent_connected=(
-                execution_agent_connections.is_connected(selected_execution_agent.id)
-                if selected_execution_agent is not None
-                else False
-            ),
             computer_switch_available=(
                 {"list_execution_agents", "select_execution_agent"} <= turn_tools.available_names
             ),
-            execution_agent_system_info=(
-                execution_agent_connections.system_info(selected_execution_agent.id)
-                if selected_execution_agent is not None
-                else None
-            ),
-            temporary_files_enabled=tool_settings._temporary_files_enabled,
-            current_directory=run.current_directory_snapshot,
-            assigned_worktree=assigned_worktree,
             session_environment={
                 **{name: {"valueRef": ref} for name, ref in run_secret_refs.items()},
                 **session_secrets.prompt_entries(chat_session.id),
@@ -700,7 +709,7 @@ async def execute_loop_body(
                 runtime_instructions=profile_instructions,
                 session_contexts=session_contexts,
                 load_skill_results=load_skill_results,
-                runtime_context="\n\n".join(part for part in (review_context, tool_budget_prompt(
+                runtime_context="\n\n".join(part for part in (computer_context, git_context, review_context, tool_budget_prompt(
                     None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),
                 ), finalization_context, model_repair_hint, (
                     "Cite eligible sources beside the claims they support, using the exact returned URL and title. "

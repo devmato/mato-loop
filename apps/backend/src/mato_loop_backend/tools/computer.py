@@ -174,7 +174,6 @@ async def _select_execution_agent(
             if key != "terminal_auto_attach"
         }
         context.session.current_directory = directory
-        context.session.coding_workspace = None
     await context.db.flush()
     return ToolResult.json({
         "id": str(agent.id), "alias": agent.display_name, "currentDirectory": directory,

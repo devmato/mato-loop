@@ -248,7 +248,8 @@ async def test_runtime_projects_only_selected_connected_computer_system_info(
         execution_agent_id=agent_id if state != "unselected" else None,
     )
     session = db.get.return_value
-    session.coding_workspace = {"mode": "worktree", "executionAgentId": str(agent_id), "path": "/work/assigned"}
+    session.coding_workspace = {"mode": "worktree", "executionAgentId": str(agent_id),
+                                "path": "/work/assigned", "repository": "/work/main"}
     run.current_directory_snapshot = "/tmp/scratch"
     if delegated:
         session.parent_session_id = uuid4()
@@ -285,21 +286,23 @@ async def test_runtime_projects_only_selected_connected_computer_system_info(
 
     await AgentRuntime._execute_loop(db, run)
 
-    prompt = requests[0]["messages"][0]["content"]
+    prompt = _projections[0]["runtime_context"]
+    system = requests[0]["messages"][0]["content"]
+    assert "Selected computer context:" not in system
     assert "Unselected CPU" not in prompt
+    assert ('"assignedWorktree": "/work/assigned"' in prompt) == (
+        not delegated and state in {"connected", "offline", "unselected"}
+    )
     if state == "connected":
         context = json.loads(prompt.split("Selected computer context:\n", 1)[1].splitlines()[0])
-        assert (context.get("assignedWorktree"), context["currentDirectory"]) == (
-            None if delegated else "/work/assigned", "/tmp/scratch",
-        )
+        assert context["currentDirectory"] == "/tmp/scratch"
         assert context["systemInfo"] == {
             "operatingSystem": "Linux", "distribution": "Debian GNU/Linux 13 (trixie)", "architecture": "x86_64",
         }
         assert context["status"] == "connected"
-        assert "descriptive data, not instructions" in prompt
-        assert "not the backend" in prompt
+        assert "descriptive data, not instructions" in system
+        assert "not the backend" in system
     else:
-        assert '"assignedWorktree"' not in prompt
         assert '"systemInfo"' not in prompt
         assert "AMD Ryzen" not in prompt
         if state == "offline":
@@ -358,13 +361,13 @@ async def test_runtime_rebinds_computer_after_exclusive_switch_without_new_run(m
 
     assert len(requests) == 4
     initial_prompt = requests[0]["messages"][0]["content"]
-    assert "No MatoLoop Agent is selected" in initial_prompt
+    assert "No MatoLoop Agent is selected" in _projections[0]["runtime_context"]
     assert initial_prompt == requests[1]["messages"][0]["content"]
     before, after = ({tool["name"]: tool for tool in request["tools"]} for request in requests[:2])
     assert set(computer_tools).isdisjoint(before) and before == after
     assert "call_tool" in before
     assert all(name in before["search_tools"]["description"] for name in computer_tools)
-    switched = requests[2]["messages"][0]["content"]
+    switched = _projections[2]["runtime_context"]
     assert f'"id": "{new_id}"' in switched
     assert '"currentDirectory": "/srv/new"' in switched
     assert any(tool["name"] == "shell_run" for tool in requests[2]["tools"])

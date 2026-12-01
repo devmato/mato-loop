@@ -294,17 +294,22 @@ async def test_commit_option_is_rejected_for_other_git_commands(name):
         await prepare_command(AsyncMock(), ChatSession(id=uuid4()), parse_command(f"/{name}"), f"/{name} --commit")
 
 
-async def test_command_ignores_a_git_target_from_another_computer(monkeypatch):
+@pytest.mark.parametrize("mode", ["local", "worktree"])
+async def test_command_ignores_a_git_target_from_another_computer(monkeypatch, mode):
     agent_id = uuid4()
-    session = ChatSession(id=uuid4(), user_id=uuid4(), preferred_execution_agent_id=agent_id, current_directory="/worktree", workspace_mode="worktree", coding_workspace={
-        "mode": "worktree", "executionAgentId": str(uuid4()), "repository": "/project", "path": "/worktree", "branch": "session",
+    binding = {
+        "mode": mode, "executionAgentId": str(uuid4()), "repository": "/project",
+        "path": "/worktree" if mode == "worktree" else "/project",
         "remote": "origin", "targetBranch": "develop",
-    })
+    }
+    session = ChatSession(id=uuid4(), user_id=uuid4(), preferred_execution_agent_id=agent_id,
+                          current_directory="/worktree", workspace_mode=mode, coding_workspace=binding)
     monkeypatch.setattr("mato_loop_backend.sessions.git_commands.inspect_repository", AsyncMock(return_value=RepositoryResult(
         repository="/worktree", remotes=["origin"], defaultRemote="origin", defaultBranch="main", branch="session",
     )))
     command = await prepare_command(AsyncMock(), session, parse_command("/git-review"))
     assert command["context"]["targetBranch"] == "main"
+    assert session.coding_workspace == binding
 
 
 @pytest.mark.parametrize("name", ["git-sync", "git-publish", "git-open-pr"])
@@ -642,6 +647,23 @@ async def test_target_adoption_does_not_change_an_unrelated_project_default(monk
     db.scalar.return_value = project
     result = await set_target(session.id, GitTargetRequest(remote="origin", remote_identity="a" * 64), user, db)
     assert (result["projectId"], project.git_remote, session.coding_workspace["remote"]) == (None, "upstream", "origin")
+
+
+async def test_target_change_cannot_replace_the_checkout_on_another_computer(monkeypatch):
+    from mato_loop_backend.api.errors import ApiError
+    from mato_loop_backend.api.routes.git import GitTargetRequest, set_target
+
+    user = UserAccount(id=uuid4())
+    binding = {"mode": "worktree", "executionAgentId": str(uuid4()), "path": "/assigned"}
+    session = ChatSession(id=uuid4(), user_id=user.id, preferred_execution_agent_id=uuid4(),
+                          current_directory="/other", coding_workspace=binding)
+    monkeypatch.setattr("mato_loop_backend.api.routes.git.git_session", AsyncMock(return_value=session))
+    monkeypatch.setattr("mato_loop_backend.api.routes.git.inspect_repository", AsyncMock(return_value=RepositoryResult(
+        repository="/other", remotes=[], defaultRemote=None, defaultBranch="main", branch="main",
+    )))
+    with pytest.raises(ApiError) as error:
+        await set_target(session.id, GitTargetRequest(target_branch="develop"), user, AsyncMock())
+    assert (error.value.code, session.coding_workspace) == ("git.worktreeChanged", binding)
 
 
 async def test_worktree_warning_is_a_normal_host_message_visible_to_the_model_once():

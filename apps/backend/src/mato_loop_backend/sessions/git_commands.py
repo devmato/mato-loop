@@ -329,7 +329,7 @@ async def prepare_git_command(db, session, command: Command, content: str | None
             context["requestedUrl"] = validate_git_url(arguments[1]) if len(arguments) == 2 else None
         except ValueError as exc:
             raise SessionServiceError(422, "git.invalidRemote") from exc
-    if info.repository and not binding:
+    if info.repository and not session.coding_workspace:
         session.coding_workspace = {
             "executionAgentId": str(session.preferred_execution_agent_id),
             "repository": original, "path": info.repository,

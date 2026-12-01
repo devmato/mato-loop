@@ -3711,7 +3711,8 @@ async def test_todo_collapse_state_round_trips_and_survives_layout_updates() -> 
 
 
 @pytest.mark.parametrize("concurrent_directory_change", [False, True])
-async def test_changing_computer_preserves_terminal_preference(monkeypatch, concurrent_directory_change) -> None:
+@pytest.mark.parametrize("workspace_mode", ["local", "worktree"])
+async def test_changing_computer_preserves_terminal_preference(monkeypatch, concurrent_directory_change, workspace_mode) -> None:
     from mato_loop_backend.execution import (
         DirectoryResult,
         ExecutionClient,
@@ -3721,10 +3722,13 @@ async def test_changing_computer_preserves_terminal_preference(monkeypatch, conc
     from mato_loop_backend.sessions import service
 
     user = _user()
+    original_agent = uuid4()
+    binding = {"mode": workspace_mode, "executionAgentId": str(original_agent),
+               "repository": "/repo", "path": "/project" if workspace_mode == "worktree" else "/repo"}
     session = ChatSession(
         id=uuid4(), user_id=user.id, title="Test", memory_mode="disabled",
-        preferred_execution_agent_id=uuid4(),
-        current_directory="/project",
+        preferred_execution_agent_id=original_agent, current_directory="/project",
+        workspace_mode=workspace_mode, coding_workspace=binding,
         control_center={"terminal_auto_attach": True, "tabs": [{"app_id": "terminal", "pinned": False}],
                         "active_app_id": "terminal"},
     )
@@ -3746,7 +3750,9 @@ async def test_changing_computer_preserves_terminal_preference(monkeypatch, conc
         return DirectoryResult(path="/project")
 
     monkeypatch.setattr(ExecutionClient, "request", resolve)
-    request = SessionUpdateRequest(preferred_execution_agent_id=target.id)
+    request = SessionUpdateRequest(preferred_execution_agent_id=target.id, **(
+        {"current_directory": "/project"} if workspace_mode == "worktree" else {}
+    ))
     if concurrent_directory_change:
         with pytest.raises(ApiError, match="session.workspaceChanged"):
             await update_session(session.id, request, user, db)
@@ -3754,6 +3760,7 @@ async def test_changing_computer_preserves_terminal_preference(monkeypatch, conc
         return
     await update_session(session.id, request, user, db)
     assert (session.preferred_execution_agent_id, session.current_directory) == (target.id, "/project")
+    assert (session.workspace_mode, session.coding_workspace) == (workspace_mode, binding)
     assert session.control_center["terminal_auto_attach"] is True
     assert session.control_center["tabs"][0]["app_id"] == "terminal"
 

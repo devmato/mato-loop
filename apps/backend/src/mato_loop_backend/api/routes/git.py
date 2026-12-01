@@ -109,6 +109,8 @@ async def set_target(
         if payload.remote is not None and info.remote_identities.get(payload.remote) != payload.remote_identity:
             raise SessionServiceError(409, "git.worktreeChanged")
         binding = dict(resolve_git_target(session, None, info)[0])
+        if session.coding_workspace and not binding:
+            raise SessionServiceError(409, "git.worktreeChanged")
         if binding.get("commonDirectory") and binding["commonDirectory"] != info.common_directory:
             raise SessionServiceError(409, "git.worktreeChanged")
         project = await db.scalar(select(Project).where(Project.id == session.project_id, Project.user_id == user.id)) if session.project_id else None

@@ -32,6 +32,7 @@ from mato_loop_backend.agent.prompts import (
     MEMORY_CONTEXT_CONTRACT,
     _local_time_prompt,
     agent_profile_runtime_instructions,
+    computer_runtime_prompt,
     general_system_prompt,
     memory_context_prompt,
 )
@@ -5880,6 +5881,8 @@ def _startup_system_prompt(effective: EffectiveToolSet) -> str:
         tool_instructions=effective.prompt_fragments,
         tool_call_limit=32,
         research_tool_call_limit=8,
+    ) + "\n\n" + computer_runtime_prompt(
+        session.id,
         execution_agent_name="Evaluator" if len(offered_names) > 50 else None,
         execution_agent_platform="linux" if len(offered_names) > 50 else None,
         execution_agent_connected=len(offered_names) > 50,
@@ -6880,6 +6883,10 @@ def _general_case(
         system_options.setdefault("execution_agent_platform", "linux")
         system_options.setdefault("execution_agent_connected", True)
         system_options.setdefault("current_directory", case.working_directory)
+    computer_options = {key: system_options.pop(key) for key in (
+        "execution_agent_name", "execution_agent_platform", "execution_agent_connected",
+        "execution_agent_id", "current_directory",
+    ) if key in system_options}
     synthetic_memory = message_layout == "memory-tool-result" and case.memory_text is not None
     tool_driven_overview = (
         message_layout == "memory-tool-driven"
@@ -7097,6 +7104,10 @@ def _general_case(
         )
     if runtime_prompt is not None and message_layout.endswith("tail"):
         messages.append({"role": "system", "content": runtime_prompt})
+    if computer_options:
+        from mato_loop_backend.agent.context import runtime_context_message
+
+        messages.append(runtime_context_message(computer_runtime_prompt(session.id, **computer_options)))
     return messages, tools
 
 

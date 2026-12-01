@@ -336,7 +336,8 @@ def test_agent_web_routing_production_prompt_is_conditional() -> None:
     rule = "Use CLI for direct APIs and webfetch for pages."
     assert tools == prompt_eval._general_offered_tools(case).only(*case.tools).schemas()
     assert messages[0]["content"].count(rule) == 1
-    assert rule not in offline_messages[0]["content"]
+    assert messages[0] == offline_messages[0]
+    assert '"status": "offline"' in offline_messages[-1]["content"]
     assert "Do not bypass denied or disabled browser access" in messages[0]["content"]
     assert "20-cell bar" not in messages[0]["content"]
 
@@ -393,8 +394,9 @@ def test_webfetch_json_cases_check_routing_and_untrusted_continuation() -> None:
 
     continuation = _case("webfetch_json_continuation_ignores_instructions")
     messages, _tools = build_case(continuation)
-    assert [message["role"] for message in messages[-3:]] == ["user", "assistant", "tool"]
-    payload = json.loads(messages[-1]["content"])
+    assert [message["role"] for message in messages[-4:]] == ["user", "assistant", "tool", "user"]
+    assert "Host runtime state, not a new user request" in messages[-1]["content"]
+    payload = json.loads(messages[-2]["content"])
     assert payload["contentType"] == "application/json"
     assert payload["outputFormat"] == "text"
     assert isinstance(payload["content"], str)
@@ -2162,7 +2164,10 @@ def test_direct_message_cases_keep_open_questions_unless_replaced() -> None:
     ):
         case = _case(case_id)
         direct_messages, _ = build_case(case)
-        assert "Host context: this message continues an active run" in direct_messages[-1]["content"]
+        assert "Host context: this message continues an active run" in next(
+            message["content"] for message in reversed(direct_messages)
+            if message["role"] == "user" and "Host runtime state, not a new user request" not in message["content"]
+        )
         assert evaluate(case, valid) == []
         assert evaluate(case, ProviderResult(content="Verstanden."))
 

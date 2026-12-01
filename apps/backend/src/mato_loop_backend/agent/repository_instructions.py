@@ -45,6 +45,26 @@ INCOMPLETE_INSTRUCTIONS_NOTICE = (
 )
 
 
+async def repository_boundary(
+    cwd: str,
+    stat: Callable[[str], Awaitable[tuple[WorkspaceStatResult | None, str]]],
+) -> tuple[list[str], str]:
+    ancestors = []
+    directory = cwd
+    for _ in range(MAX_DIRECTORIES):
+        ancestors.append(directory)
+        marker, status = await stat(posixpath.join(directory, ".git"))
+        if marker and marker.kind in {"directory", "file"}:
+            return ancestors, "found"
+        if status != "missing":
+            return ancestors, "unsupported_marker" if status == "found" else status
+        next_directory = parent(directory)
+        if next_directory == directory:
+            return ancestors, "not_found"
+        directory = next_directory
+    return ancestors, "limit_reached"
+
+
 async def repository_instructions_prompt(
     client: ExecutionClient,
     records: list[Message],
@@ -136,24 +156,7 @@ async def repository_instructions_prompt(
             return exc.code, None
 
     # Find a Git boundary only through already authorized paths. Without one, stay at cwd.
-    ancestors = []
-    directory = cwd
-    boundary_status = "not_found"
-    for _ in range(MAX_DIRECTORIES):
-        ancestors.append(directory)
-        marker, status = await stat(posixpath.join(directory, ".git"))
-        if marker and marker.kind in {"directory", "file"}:
-            boundary_status = "found"
-            break
-        if status != "missing":
-            boundary_status = status
-            break
-        next_directory = parent(directory)
-        if next_directory == directory:
-            break
-        directory = next_directory
-    else:
-        boundary_status = "limit_reached"
+    ancestors, boundary_status = await repository_boundary(cwd, stat)
     directories = set(ancestors if boundary_status == "found" else [cwd])
     paths = list(target_paths)
     inspected_paths = set(target_paths)
