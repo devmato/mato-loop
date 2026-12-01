@@ -482,7 +482,7 @@ function openCompose(draft = null) {
     subject: draft.subject || '', body: draft.editBody ?? draft.text ?? draft.bodyText ?? draft.body ?? '',
     originalBody: draft.editBody ?? draft.text ?? draft.bodyText ?? draft.body ?? '',
     existingAttachments: draft.attachments || []
-  } : { body: activeAccount.value?.signature ? `\n\n${activeAccount.value.signature}` : '' })
+  } : { body: !microsoft365.value && activeAccount.value?.signature ? `\n\n${activeAccount.value.signature}` : '' })
   composeOpen.value = true
 }
 
