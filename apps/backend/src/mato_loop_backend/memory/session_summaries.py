@@ -15,6 +15,7 @@ from mato_loop_backend.memory.episode_indexing import replace_summary_search_chu
 from mato_loop_backend.models import AgentRun, ChatSession, MemoryDreamRun, Message
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.service import ProviderService
+from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.sessions.state import deleted_session_clause
 from mato_loop_backend.sessions.trust import effective_session_trust, session_visibility_filters
 from mato_loop_backend.settings import (
@@ -153,6 +154,7 @@ async def process_summary(db: AsyncSession, run, session, model, provider, *, re
     trust = await effective_session_trust(db, session)
     result = await ProviderService.complete(
         db, provider=provider, model=model,
+        usage_context=UsageContext(session.user_id, "session_summary", session.id),
         messages=[{"role": "system", "content": SUMMARY_PROMPT},
                   {"role": "user", "content": json.dumps(source, ensure_ascii=False, sort_keys=True)}],
         tools=[summary_tool()], timeout=90, max_output_tokens=4_096,

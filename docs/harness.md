@@ -570,6 +570,12 @@ Helpers keep explicit ceilings: titles start at 2,048 with one repair up to 4,09
 
 When server counting is unavailable, text-only compatible Chat Completions can correct an underestimate using the preceding provider usage within the same model turn. Apply the correction only if the provider binding, chat options, tools and serialized message prefix still match. Keep the safety margin and final provider budget check. Diagnostics report `server`, `server-calibrated`, `usage-calibrated` or `estimate` separately from actual usage, and distinguish computed `allocatedOutputTokens` from actual `transmittedMaxOutputTokens`. They do not prove a provider enforces a local allowance.
 
+### Token usage accounting
+
+User-owned chat completions and helper requests record one durable entry per transport attempt on a best-effort basis, independently of message and diagnostic retention. The record contains the owner, time, provider and model identifiers, purpose, optional session/run identifiers and normalized provider-reported token counts; it contains no prompt or response. A completed response updates the attempt before response processing. Accounting errors are logged without replacing provider results or errors. Failed requests and interrupted or still-pending attempts have unknown usage; a provider may omit individual counts even on success. Never substitute context-fit estimates for reported usage or add cached and reasoning subsets to the totals.
+
+The personal statistics endpoint filters by the authenticated owner; the instance-wide endpoint requires an administrator. Session deletion retains usage, account deletion removes it. Records begin at deployment, not retrospectively. Separate image generation, speech, Realtime and embedding transports are not fully covered. These statistics are not billing data and do not enforce budgets.
+
 ### One-Time Auto Migration
 
 Revision `49e718887770` resets existing model output ceilings to Auto, including manual/legacy values, without a backup. Downgrade removes later ceilings rather than recovering old ones. Context/reasoning and other settings remain unchanged. Operational steps are in the [upgrade guide](user/aktualisierung.md#modell-ausgabelimits), not in routine configuration instructions.

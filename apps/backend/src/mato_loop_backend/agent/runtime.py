@@ -1723,11 +1723,14 @@ class AgentRuntime:
         ai_settings: AiSettings,
         active_model: ModelConfig,
         runtime_settings: AgentRuntimeSettings,
+        user_id: UUID | None = None,
+        session_id: UUID | None = None,
+        run_id: UUID | None = None,
         on_update: Callable[[str, bool], Awaitable[None]] | None = None,
     ) -> SummaryResult:
         from mato_loop_backend.agent.summarization import summarize
 
-        return await summarize(cls, source, output_tokens, ai_settings=ai_settings, active_model=active_model, runtime_settings=runtime_settings, on_update=on_update)
+        return await summarize(cls, source, output_tokens, ai_settings=ai_settings, active_model=active_model, runtime_settings=runtime_settings, on_update=on_update, user_id=user_id, session_id=session_id, run_id=run_id)
 
     @staticmethod
     async def _generate_title(

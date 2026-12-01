@@ -34,6 +34,7 @@ from mato_loop_backend.providers.base import (
     ToolCall,
 )
 from mato_loop_backend.providers.service import ProviderService
+from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings import AgentRuntimeSettings
 from mato_loop_backend.settings.models import ModelConfig, TrustLevel
 
@@ -203,6 +204,7 @@ async def complete_model_turn(
             # End context and credential preparation before waiting on the provider.
             # The run keeps its execution slot, not its database connection.
             before_transport=db.commit,
+            usage_context=UsageContext(session.user_id, "chat", session.id, run.id),
         )
     except asyncio.CancelledError:
         if run.id in runtime._user_cancelled_runs or run.id not in runtime._pending_continuations:

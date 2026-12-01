@@ -565,6 +565,8 @@ async def test_title_generation_falls_back_to_session_model(monkeypatch, context
         monkeypatch.setattr(_mock_target, 'AsyncSessionFactory', _mock_value)
     transport = AsyncMock(return_value=ProviderResult(content="Standardmodelle konfigurieren"))
     monkeypatch.setattr(service_module, "chat_completions", transport)
+    monkeypatch.setattr(service_module, "start_attempt", AsyncMock(return_value=uuid4()))
+    monkeypatch.setattr(service_module, "finish_attempt", AsyncMock())
     complete = AsyncMock(wraps=ProviderService.complete)
     monkeypatch.setattr(ProviderService, "complete", complete)
     publish = AsyncMock()

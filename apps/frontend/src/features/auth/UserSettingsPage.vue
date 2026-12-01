@@ -7,9 +7,15 @@
           Lokale Konten, Rollen und Zugänge verwalten.
         </p>
       </div>
-      <q-btn color="primary" unelevated no-caps icon="person_add" label="Benutzer anlegen" @click="openCreate" />
+      <q-btn v-if="section === 'users'" color="primary" unelevated no-caps icon="person_add" label="Benutzer anlegen" @click="openCreate" />
     </header>
 
+    <q-tabs v-model="section" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-lg">
+      <q-tab name="users" icon="group" label="Benutzer" />
+      <q-tab name="usage" icon="analytics" label="Tokenverbrauch" />
+    </q-tabs>
+
+    <template v-if="section === 'users'">
     <q-banner v-if="users.loadFailed" rounded class="app-surface-tonal q-mb-md">
       Die Benutzer konnten nicht geladen werden.
       <template #action>
@@ -156,12 +162,15 @@
         </q-form>
       </q-card>
     </q-dialog>
+    </template>
+    <TokenUsagePage v-else admin />
   </section>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useQuasar } from 'quasar'
+import TokenUsagePage from 'src/features/settings/TokenUsagePage.vue'
 import AppMenu from 'src/shared/ui/AppMenu.vue'
 import { useConfirm } from 'src/composables/confirm'
 import { withRemovalNotice } from 'src/utils/notifications'
@@ -174,6 +183,7 @@ const $q = useQuasar()
 const { confirm } = useConfirm()
 const auth = useAuthStore()
 const users = useUsersStore()
+const section = ref('users')
 const createDialogOpen = ref(false)
 const passwordDialogOpen = ref(false)
 const selectedUser = ref(null)

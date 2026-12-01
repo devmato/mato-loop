@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
+from uuid import UUID
 
 import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.projection import (
@@ -16,6 +17,7 @@ from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.providers.output_budget import output_token_limit
 from mato_loop_backend.providers.reasoning import reasoning_profile
 from mato_loop_backend.providers.service import ProviderService
+from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings import AgentRuntimeSettings, AiSettings
 from mato_loop_backend.settings.models import (
     ModelAvailability,
@@ -33,6 +35,9 @@ async def summarize(
     ai_settings: AiSettings,
     active_model: ModelConfig,
     runtime_settings: AgentRuntimeSettings,
+    user_id: UUID | None = None,
+    session_id: UUID | None = None,
+    run_id: UUID | None = None,
     on_update: Callable[[str, bool], Awaitable[None]] | None = None,
 ) -> SummaryResult:
     helper = next(
@@ -88,6 +93,7 @@ async def summarize(
                         db,
                         provider=candidate_provider,
                         model=candidate,
+                        usage_context=UsageContext(user_id, "compaction", session_id, run_id) if user_id else None,
                         messages=messages,
                         tools=[],
                         timeout=runtime_settings.request_timeout_seconds,

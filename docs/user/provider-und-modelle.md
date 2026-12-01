@@ -1,5 +1,13 @@
 # Provider und Modelle
 
+## Tokenverbrauch ansehen
+
+Unter **Einstellungen > Tokenverbrauch** siehst du deinen gemeldeten Verbrauch; unter **Administration > Benutzer > Tokenverbrauch** sehen Administratoren alle Nutzer. Filtere nach Zeitraum, Provider, Modell oder Zweck; Administratoren können zusätzlich nach Benutzer filtern. Die Tabellen lassen sich nach ihren Spalten sortieren. Die Erfassung beginnt mit der Einführung dieser Funktion; ältere Anfragen werden nicht nachgetragen.
+
+MatoLoop speichert je Modellversuch Nutzer, Zeitpunkt, Provider, Modell, Zweck und gemeldete Tokenzahlen, aber keine Prompts oder Antworten. Dazu gehören Chat, Memory, Titel und Modelltests sowie Modellanfragen zur Kontext- und Medienanalyse. Wiederholungen zählen als eigene Versuche. Fehlende Eingabe- oder Ausgabewerte und unvollständige Versuche erscheinen als unbekannt; ausgewiesene Summen können daher unvollständig sein. Ein abgebrochener Stream kann Token verbraucht haben, ohne Zahlen zu liefern.
+
+Session-Löschung entfernt die Verbrauchsdaten nicht; beim Löschen des Benutzerkontos werden sie gelöscht. Bildgenerierung, separate Sprachdienste, Realtime und Embeddings sind nicht vollständig erfasst. Token sind keine Kosten und erlauben keinen direkten Vergleich unterschiedlicher Modelle. Budgets werden nicht durchgesetzt.
+
 ## Provider verwalten
 
 **Administration > Provider** öffnet zunächst **Einstellungen** mit dem Schalter für persönliche Provider. Unter **Verwaltung** legen Administratoren gemeinsame Verbindungen an und verwalten deren Modelle. **Einstellungen > Provider** verwaltet ausschließlich deine eigenen Provider, auch für Administratoren. Deaktivierte persönliche Konfiguration bleibt gespeichert; gemeinsame Modelle bleiben verfügbar.

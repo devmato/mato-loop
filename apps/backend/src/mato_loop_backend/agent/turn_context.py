@@ -88,6 +88,7 @@ async def build_turn_context(
             source, output_tokens,
             ai_settings=ai_settings, active_model=model,
             runtime_settings=settings, on_update=on_update,
+            user_id=session.user_id, session_id=session.id, run_id=run.id,
         )
 
     token_ratio = 1.0
