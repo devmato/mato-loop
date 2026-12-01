@@ -92,7 +92,7 @@ Der Kopierbutton in der Metazeile übernimmt den vollständigen Markdown-Antwort
 
 **Jetzt senden** ergänzt den laufenden Auftrag um deine Nachricht. Eine Modellanfrage wird neu aufgebaut; aktive Tool-Arbeit darf zuerst enden. Überholte Freigaben und Rückfragen werden ohne unfertige Antworten geschlossen, auch bei zugehörigen Subagenten. Diese warten dann im selben Lauf auf eine neue Anweisung des Hauptagenten oder werden von ihm gezielt gestoppt. Andere Subagenten können weiterarbeiten. Neue Anweisungen erlauben keine gesperrten Aktionen.
 
-Bereits angezeigte Antworten und Ergebnisse bleiben oberhalb deiner Direktnachricht. Hat der Agent bisher nur gearbeitet, steht der Arbeitsverlauf direkt unter deiner Nachricht, statt darüber einen leeren Antwortabschnitt zu lassen. Dort geht die Antwort weiter. Technisch bleibt es derselbe Lauf.
+Eigenständige Antworten und sichtbare Ergebnisse bleiben oberhalb deiner Direktnachricht. Hat der Agent bisher nur gearbeitet, wandert der Arbeitsverlauf samt Zwischenkommentaren zu Toolaufrufen unter deine Nachricht. Dort geht die Antwort weiter, ohne einen leeren Antwortabschnitt darüber zu hinterlassen. Technisch bleibt es derselbe Lauf.
 
 Bei **Jetzt senden** gilt dein beim Absenden gewähltes Agentenprofil ab der nächsten Modellanfrage, sobald aktive Tool-Arbeit beendet ist. Dabei wechseln auch die Profilanweisungen, verfügbaren Tools, Berechtigungen und die profilabhängige Modellwahl. Frühere Antworten behalten ihr ursprüngliches Profil; bereits ausgeführte Aktionen werden nicht rückgängig gemacht.
 

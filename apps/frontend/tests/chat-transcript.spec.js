@@ -84,6 +84,19 @@ describe('chat transcript', () => {
     ])
   })
 
+  it('moves tool-round commentary into the work history below a direct message', () => {
+    const { messages } = buildChatTranscript([
+      { id: 'start', role: 'user', content: 'Start' },
+      { id: 'step', role: 'assistant', runId: 'run', content: 'I will check.',
+        toolCalls: [{ id: 'call', name: 'shell_run' }] },
+      { id: 'direct', role: 'user', content: 'Change', continuationRunId: 'run' },
+      { id: 'final', role: 'assistant', runId: 'run', content: 'Done' }
+    ])
+
+    expect(messages.map(({ id, workHistory }) => [id, workHistory?.entries.find(({ type }) => type === 'commentary')?.message.content]))
+      .toEqual([['start', undefined], ['direct', undefined], ['final', 'I will check.']])
+  })
+
   it('keeps live output with its source message when multiple direct messages arrive', () => {
     const transcript = buildChatTranscript([
       { id: 'start', role: 'user', content: 'Start' },

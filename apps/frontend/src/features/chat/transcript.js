@@ -12,8 +12,19 @@ function hasMessageText(message) {
   return Boolean(message.content || message.liveText)
 }
 
-function hasAssistantOutput(message) {
-  return hasMessageText(message) || message.kind === 'runtime_error' || message.sourceType === 'automationRun'
+function finalAssistantAnswer(section) {
+  const isModelResponse = (message) => message.kind !== 'runtime_error'
+  if (section.some((message) => message.generationStatus === 'interrupted' && !message.redirected)) {
+    return section.findLast((message) => isModelResponse(message) && hasMessageText(message)) || null
+  }
+  const lastResponse = section.findLast((message) => (
+    isModelResponse(message) && (hasMessageText(message) || message.toolCalls.length)
+  ))
+  return lastResponse && hasMessageText(lastResponse) && !lastResponse.toolCalls.length ? lastResponse : null
+}
+
+function hasNonTextAssistantOutput(message) {
+  return message.kind === 'runtime_error' || message.sourceType === 'automationRun'
     || (message.generationStatus === 'interrupted' && !message.redirected) || message.attachments?.length
     || message.toolCalls.some(({ tool, result }) => result?.preparedReply || result?.attachments?.length
       || toolFileActions(result).length || toolFileAttachment(tool, result))
@@ -265,14 +276,7 @@ export function buildChatTranscript(
     const live = assistantSection.find((message) => message.id === liveMessage?.id)
     const liveHistory = live ? liveMessage.workHistory : null
     const reversedSection = [...assistantSection].reverse()
-    const modelResponses = reversedSection.filter((message) => message.kind !== 'runtime_error')
-    const lastResponse = modelResponses.find((message) => hasMessageText(message) || message.toolCalls.length)
-    const manuallyStopped = reversedSection.some((message) => (
-      message.generationStatus === 'interrupted' && !message.redirected
-    ))
-    const finalAnswer = manuallyStopped
-      ? modelResponses.find(hasMessageText) || null
-      : lastResponse && hasMessageText(lastResponse) && !lastResponse.toolCalls.length ? lastResponse : null
+    const finalAnswer = finalAssistantAnswer(assistantSection)
     if (finalAnswer && !finalAnswer.continuationSegment) {
       const partial = assistantSection.filter((message) => message.continuationSegment && message.content)
       if (partial.length) {
@@ -407,11 +411,11 @@ export function buildChatTranscript(
       continue
     }
     const continuationRunId = message.role === 'user' && message.continuationRunId
-    // Keep the actual work entries, but do not leave a reply row containing only history above a direct message.
+    // Commentary is part of work history, not a standalone answer above the direct message.
     const continuesActivityOnly = continuationRunId && assistantSection.some((step) => step.runId === continuationRunId)
       && assistantSection.every((step) => (
-        (step.runId === continuationRunId || step.contextSummaryEntry) && !hasAssistantOutput(step)
-      ))
+        (step.runId === continuationRunId || step.contextSummaryEntry) && !hasNonTextAssistantOutput(step)
+      )) && !finalAssistantAnswer(assistantSection)
     if (continuesActivityOnly) {
       continuedHistoryId ||= `work-history-${turnRenderId || (assistantSection.find((step) => step.agentProfileId) || assistantSection[0]).id}`
     } else {
