@@ -747,22 +747,22 @@ it('evaluates the retained browser agent and tab, not the destination or the cur
   useRoute().query = { session: 'session-2' }
   center.sessionId = 'session-2'
   await nextTick()
-  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-2', agentId: 'offline-agent', available: true, tabPresent: true })
+  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-2', agentId: 'offline-agent', connected: true, accessRevoked: false, tabPresent: true })
   useChatStore().current = null
   await nextTick()
-  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: undefined, agentId: undefined, available: true, tabPresent: true })
+  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: undefined, agentId: undefined, connected: true, accessRevoked: false, tabPresent: true })
   useChatStore().current = { id: 'session-1', preferredExecutionAgentId: 'agent-1' }
   useRoute().query = { session: 'session-1' }
   center.sessionId = 'session-1'
   center.ready = false
   await nextTick()
-  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-1', agentId: 'agent-1', available: true, tabPresent: true })
+  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-1', agentId: 'agent-1', connected: true, accessRevoked: false, tabPresent: true })
   center.ready = true
   await nextTick()
-  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-1', agentId: 'agent-1', available: true, tabPresent: false })
+  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-1', agentId: 'agent-1', connected: true, accessRevoked: false, tabPresent: false })
   useIntegrationStore().browser.instances[0].enabled = false
   await nextTick()
-  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-1', agentId: 'agent-1', available: false, tabPresent: false })
+  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-1', agentId: 'agent-1', connected: true, accessRevoked: true, tabPresent: false })
 })
 
 it('retains browser ownership through settings cache invalidation and failed catalog refresh, but accepts authoritative revocation', async () => {
@@ -778,28 +778,28 @@ it('retains browser ownership through settings cache invalidation and failed cat
   integrations.browser.instances = []
   integrations.browserLoaded = false
   await nextTick()
-  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-1', agentId: 'agent-1', available: true, tabPresent: true })
+  expect(browser.syncContext).toHaveBeenLastCalledWith(expect.objectContaining({ accessRevoked: false }))
   integrations.browser.instances = [instance]
   integrations.browserLoaded = true
   integrations.catalogLoadFailed = true
   integrations.adapterAvailable.mockReturnValue(false)
   await nextTick()
-  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-1', agentId: 'agent-1', available: true, tabPresent: true })
+  expect(browser.syncContext).toHaveBeenLastCalledWith(expect.objectContaining({ accessRevoked: false }))
   integrations.catalogLoadFailed = false
   integrations.adapterAvailable.mockReturnValue(true)
   useRoute().name = 'chat'
   await nextTick()
-  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-1', agentId: 'agent-1', available: true, tabPresent: true })
+  expect(browser.syncContext).toHaveBeenLastCalledWith(expect.objectContaining({ accessRevoked: false }))
   integrations.browser.instances = [{ ...instance, enabled: false }]
   await nextTick()
-  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-1', agentId: 'agent-1', available: false, tabPresent: true })
+  expect(browser.syncContext).toHaveBeenLastCalledWith(expect.objectContaining({ accessRevoked: true }))
   integrations.browser.instances = []
   await nextTick()
-  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-1', agentId: 'agent-1', available: false, tabPresent: true })
+  expect(browser.syncContext).toHaveBeenLastCalledWith(expect.objectContaining({ accessRevoked: true }))
   integrations.browser.instances = [instance]
   integrations.adapterAvailable.mockReturnValue(false)
   await nextTick()
-  expect(browser.syncContext).toHaveBeenLastCalledWith({ sessionId: 'session-1', agentId: 'agent-1', available: false, tabPresent: true })
+  expect(browser.syncContext).toHaveBeenLastCalledWith(expect.objectContaining({ accessRevoked: true }))
 })
 
 function source(id) {

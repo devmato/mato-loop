@@ -218,8 +218,9 @@ pages and website dialogs do not. Control reconnects send
 `expectedBrowserId`. A live runtime is reused; a replacement during reconnect requires saved tabs on a supporting Agent.
 Each new control subscription receives a fresh login-bound view ID. Inputs and mutations are not
 replayed. The retry count resets only after the first matching page image is drawn, not on metadata
-alone. Hidden views pause retries. Exhausted retries or terminal access/runtime errors require
-**Erneut verbinden** in the Browser app. Background retries do not show error toasts.
+alone. Hidden views pause retries. A transient access-check failure can be retried, but disabled
+access or a conflicting browser binding cannot. Only a terminal failure in the visible view
+shows an error toast; use **Erneut verbinden** in the Browser toolbar once the cause is resolved.
 
 API errors use the central error catalog and German frontend formatter. No raw Chromium,
 Playwright or installer exception is exposed. Technical latency logs and durable browser

@@ -11,7 +11,7 @@ const updatingAgents = new Map()
 const updateInterruptionCodes = new Set([
   'executionAgent.protocolError', 'executionAgent.unavailable', 'executionAgent.replaced',
   'executionAgent.timeout', 'maintenance.busy',
-  'browser.notConnected', 'browser.unavailable', 'terminal.unavailable'
+  'browser.notConnected', 'browser.unavailable', 'browser.accessUnavailable', 'terminal.unavailable'
 ])
 
 export function notifyBackendUnavailable(probe, error = null) {

@@ -425,8 +425,9 @@ def test_transient_background_access_timeout_keeps_the_same_browser(env, monkeyp
             try:
                 assert control.receive_json()["busy"] is True
                 assert other.receive_json()["busy"] is True
-                with pytest.raises(ExecutionClientError, match="browser.busy"):
-                    env.client.portal.call(watched.check_access)
+                retry_url = env.url + f"&expectedBrowserId={before['browserId']}"
+                with env.client.websocket_connect(retry_url, headers=ORIGIN) as retry:
+                    assert retry.receive_json()["error"]["code"] == "browser.accessUnavailable"
                 login.expires_at = datetime.now(UTC) - timedelta(seconds=1)
             finally:
                 env.client.portal.call(recover.set)
@@ -1524,9 +1525,9 @@ def test_clipboard_round_trip_preserves_text_and_utf8_byte_limit(env, text):
     ("integration", "browser.notConnected"), ("expired", "auth.sessionExpired"),
     ("inactive", "auth.sessionExpired"), ("binding", "browser.bindingChanged"),
     ("agent-owner", "executionAgent.notFound"),
-    ("disabled", "browser.unavailable"), ("worker-locked", "browser.busy"), ("busy", "browser.busy"),
+    ("disabled", "browser.accessDenied"), ("worker-locked", "browser.busy"), ("busy", "browser.busy"),
     ("view", "browser.notConnected"), ("login", "browser.notConnected"),
-    ("global-disabled", "browser.unavailable"),
+    ("global-disabled", "browser.accessDenied"),
 ])
 def test_clipboard_requires_live_authorized_manual_browser(env, monkeypatch, method, invalid, code):
     with env.client.websocket_connect(env.url, headers=ORIGIN) as control:
@@ -2317,7 +2318,7 @@ def test_view_periodic_access_check_revokes_only_requester(env, monkeypatch, cha
                 login_b.expires_at = datetime.now(UTC) - timedelta(seconds=1)
             else:
                 env.documents[IntegrationSettings, None].adapter_availability["browser"] = "disabled"
-            assert candidate.receive_json()["error"]["code"] == ("auth.sessionExpired" if change == "expired" else "browser.unavailable")
+            assert candidate.receive_json()["error"]["code"] == ("auth.sessionExpired" if change == "expired" else "browser.accessDenied")
             assert candidate.receive()["type"] == "websocket.close"
         assert env.coordinator.connections[(env.session.id, env.agent.id)] is old and not old.closed
         assert [op for op, _ in env.calls] == ["integration.browser.open", "integration.browser.control"]

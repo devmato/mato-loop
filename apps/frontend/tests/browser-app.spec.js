@@ -75,12 +75,13 @@ it.each([[1400, false], [390, true]])('keeps website navigation available in the
   expect([connecting, status?.textContent]).toEqual(['Verbinde …', ''])
 })
 
-it('offers a reconnect action in the existing empty state after retries fail', async () => {
+it('offers a toolbar reconnect action without a second error message after retries fail', async () => {
   await mount()
   browser.connectionFailed()
   await nextTick()
   const reconnect = vi.spyOn(browser, 'connect').mockImplementation(() => {})
-  root.querySelector('.app-state-message button').click()
+  root.querySelector('button[aria-label="Erneut verbinden"]').click()
+  expect(root.querySelector('.app-state-message')).toBeNull()
   expect(reconnect).toHaveBeenCalledOnce()
 })
 

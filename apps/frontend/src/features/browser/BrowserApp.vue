@@ -16,9 +16,8 @@
        <q-btn flat round dense icon="add" aria-label="Neuer Tab" :disable="!browser.canNavigate || navigation?.tabs.length >= 32" @click="browser.navigate('new')"><q-tooltip>Neuer Tab</q-tooltip></q-btn>
     </div>
     <q-toolbar class="q-px-sm no-wrap" aria-label="Browsersteuerung">
-      <q-btn v-if="browser.displayStatus === 'closed' && !connectionHint" flat round dense icon="refresh" aria-label="Browser erneut verbinden" :disable="!available || !confirmed" @click="open">
-        <q-tooltip>Browser erneut verbinden</q-tooltip>
-      </q-btn>
+      <q-btn v-if="browser.displayStatus === 'closed'" flat dense no-caps icon="link" aria-label="Erneut verbinden"
+        :label="$q.screen.lt.sm ? undefined : 'Erneut verbinden'" :disable="!available || !confirmed || !viewAvailable" @click="open" />
       <q-btn flat round dense icon="arrow_back" aria-label="Zurück" :disable="!browser.canNavigate || !navigation?.canGoBack" @click="browser.navigate('back')"><q-tooltip>Zurück</q-tooltip></q-btn>
       <q-btn flat round dense icon="arrow_forward" aria-label="Vorwärts" :disable="!browser.canNavigate || !navigation?.canGoForward" @click="browser.navigate('forward')"><q-tooltip>Vorwärts</q-tooltip></q-btn>
       <q-btn flat round dense :icon="navigation?.loading ? 'close' : 'refresh'" :aria-label="navigation?.loading ? 'Laden stoppen' : 'Neu laden'"
@@ -27,7 +26,7 @@
         :readonly="!browser.canNavigate || !browser.activeTab" :loading="connectingView || (browser.ownsDisplay && browser.navigationPending)" @focus="editAddress" @blur="resetAddress" @update:model-value="editAddress"
         @keydown.enter.prevent="submitAddress" @keydown.esc.prevent="resetAddress">
         <template #append>
-          <span role="status" class="text-caption text-no-wrap app-muted">{{ connectingView ? 'Verbinde …' : '' }}</span>
+          <span role="status" class="text-caption text-no-wrap app-muted">{{ connectionStatus }}</span>
         </template>
       </q-input>
       <template v-if="!$q.screen.lt.sm">
@@ -55,17 +54,11 @@
         </AppMenu>
       </q-btn>
     </q-toolbar>
-    <div v-if="visible && browser.ready && browser.restoreIncomplete" class="q-px-sm q-py-sm app-muted" role="status">Nicht alle Browser-Tabs konnten geladen werden.</div>
-    <AppStateMessage v-if="visible && connectionHint" class="col q-pa-md" icon="language" title="Browser nicht erreichbar" :description="connectionHint" role="status">
-      <template v-if="available && confirmed && viewAvailable" #actions>
-        <q-btn flat no-caps color="primary" label="Erneut verbinden" @click="open" />
-      </template>
-    </AppStateMessage>
-    <div v-if="visible && browser.viewingPreview && !connectionHint" class="row col-auto items-center justify-between q-px-sm" role="status">
+    <div v-if="visible && browser.viewingPreview" class="row col-auto items-center justify-between q-px-sm" role="status">
       <span class="text-caption app-muted">Nur Ansicht</span>
       <q-btn flat dense no-caps color="primary" label="Tab übernehmen" :disable="!browser.previewTabId || browser.busy || browser.navigationPending" @click="browser.takeOverTab()" />
     </div>
-    <div v-show="!connectionHint" class="browser-app__view col overflow-hidden relative-position">
+    <div class="browser-app__view col overflow-hidden relative-position">
       <div ref="host" class="fit overflow-hidden" @pointerdown.capture="focusViewer" @keydown.capture="viewerKey" @keyup.capture="viewerKey" @paste.capture="nativePaste" @focusout="leaveViewer" />
     </div>
 
@@ -163,7 +156,6 @@
 <script setup>
 import AppMenu from 'src/shared/ui/AppMenu.vue'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
-import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useRoute } from 'vue-router'
@@ -232,17 +224,14 @@ const visible = computed(() => route.name === 'chat' && route.query.session === 
   && controlCenter.open && controlCenter.activeContentId === 'browser')
 const confirmed = computed(() => controlCenter.confirmedState.activeAppId === 'browser'
   && controlCenter.confirmedState.tabs.some((tab) => tab.appId === 'browser'))
-const connectionHint = computed(() => {
-  const context = JSON.stringify([selectedId.value, chat.current?.id, chat.current?.preferredExecutionAgentId])
-  if (!browser.ownsDisplay && selectedAgent.value && !selectedAgent.value.connected) return 'Der Computer ist offline. Sobald er wieder erreichbar ist, kann der Browser wieder verbunden werden.'
-  if (!browser.connectionError || browser.stoppedContext !== context) return ''
-  const code = browser.connectionError.code
-  if (code === 'browser.notConnected') return 'Der Browser wurde beendet.'
-  if (code === 'browser.unavailable') return 'Die Verbindung konnte nicht wiederhergestellt werden.'
-  return apiErrorMessage({ error: browser.connectionError })
-})
 const connectingView = computed(() => visible.value && confirmed.value && available.value && viewAvailable.value
-  && browser.displayStatus !== 'closed' && !browser.ready && !connectionHint.value)
+  && browser.displayStatus !== 'closed' && !browser.ready)
+const connectionStatus = computed(() => {
+  if (!visible.value) return ''
+  if (selectedAgent.value?.connected === false) return 'Computer offline'
+  if (!connectingView.value) return ''
+  return browser.reconnectTarget || browser.reconnectAttempts ? 'Verbinde erneut …' : 'Verbinde …'
+})
 let observer
 let contentSize = { width: 0, height: 0 }
 let pasteTimer

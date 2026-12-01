@@ -13,6 +13,7 @@ from uuid import UUID
 from anyio import CancelScope
 from fastapi import APIRouter, Depends, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import Field, TypeAdapter, ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import StreamingResponse
 
 from mato_loop_backend.api.browser_errors import browser_api_error
@@ -42,6 +43,7 @@ from mato_loop_backend.execution.browsers import (
     _file_request,
     _stage_browser_file,
     browser_coordinator,
+    browser_transport_phase,
     validate_browser_access,
 )
 from mato_loop_backend.execution.client import ExecutionClientError
@@ -114,7 +116,7 @@ async def _login(websocket: WebSocket):
 async def _error(websocket: WebSocket, exc: Exception, *, operation: str | None = None) -> None:
     code = exc.code if isinstance(exc, ExecutionClientError) else "browser.unavailable"
     if not isinstance(exc, (ExecutionClientError, WebSocketDisconnect, ValidationError)):
-        logger.error("Browser transport failed: %s", type(exc).__name__)
+        logger.error("Browser transport failed operation=%s error=%s", operation or "socket", type(exc).__name__)
     with suppress(Exception):
         async with asyncio.timeout(2):
             await websocket.send_json({"type": "error", "error": describe_error(code).payload(),
@@ -144,7 +146,8 @@ async def browser_control(websocket: WebSocket, integration_id: UUID) -> None:
     resize_pending = None
     resize_changed = asyncio.Event()
     try:
-        login = await _login(websocket)
+        with browser_transport_phase("control.login"):
+            login = await _login(websocket)
         if login is None:
             return
         try:
@@ -159,15 +162,18 @@ async def browser_control(websocket: WebSocket, integration_id: UUID) -> None:
         color_scheme = websocket.query_params.get("colorScheme", "light")
         if color_scheme not in {"light", "dark"}:
             raise ExecutionClientError("browser.invalidTarget")
-        await validate_browser_access(login.user.id, integration_id, login_id=login.login_id, session_id=session_id)
+        with browser_transport_phase("control.authorize"):
+            await validate_browser_access(login.user.id, integration_id, login_id=login.login_id, session_id=session_id)
         await websocket.accept()
-        connection = await browser_coordinator.open(
-            login.user.id, integration_id, session_id, login.login_id, websocket,
-            expected_browser_id=expected_browser_id,
-            color_scheme=color_scheme,
-        )
+        with browser_transport_phase("control.attach"):
+            connection = await browser_coordinator.open(
+                login.user.id, integration_id, session_id, login.login_id, websocket,
+                expected_browser_id=expected_browser_id,
+                color_scheme=color_scheme,
+            )
         view_id = next(key for key, (socket, _) in connection.sockets.items() if socket is websocket)
-        await connection.check_view(view_id)
+        with browser_transport_phase("control.checkView"):
+            await connection.check_view(view_id)
         report_restore = connection.restore_notice_pending or (
             expected_browser_id is not None and connection.browser_id != expected_browser_id
         )
@@ -179,7 +185,8 @@ async def browser_control(websocket: WebSocket, integration_id: UUID) -> None:
                 await asyncio.sleep(ACCESS_INTERVAL)
                 if connection.access_suspended.is_set():
                     continue
-                await connection.check_view(view_id)
+                with browser_transport_phase("control.recheckLogin"):
+                    await connection.check_view(view_id)
 
         async def controls():
             nonlocal resize_pending
@@ -196,7 +203,7 @@ async def browser_control(websocket: WebSocket, integration_id: UUID) -> None:
                             message.model_dump(exclude={"type"}, exclude_unset=True),
                         )
                         await browser_coordinator.navigate(connection, arguments, completed=True, view_id=view_id)
-                    except ExecutionClientError as exc:
+                    except (ExecutionClientError, TimeoutError, SQLAlchemyError) as exc:
                         await _error(websocket, exc, operation="navigation")
                 elif message.type == "close":
                     await connection.check_view(view_id)
@@ -214,7 +221,7 @@ async def browser_control(websocket: WebSocket, integration_id: UUID) -> None:
                 try:
                     result = await browser_coordinator.resize(connection, message.width, message.height, view_id=view_id)
                     await connection.send({"type": "resized", "browserId": str(connection.browser_id), **result.model_dump()}, view_id=view_id)
-                except ExecutionClientError as exc:
+                except (ExecutionClientError, TimeoutError, SQLAlchemyError) as exc:
                     await _error(websocket, exc, operation="resize")
 
         tasks = [asyncio.create_task(controls()), asyncio.create_task(resizes()), asyncio.create_task(check_login())]
@@ -299,22 +306,27 @@ async def browser_view(websocket: WebSocket, integration_id: UUID) -> None:
         session_id = UUID(websocket.query_params.get("sessionId", ""))
         browser_id = UUID(websocket.query_params.get("browserId", ""))
         view_id = UUID(websocket.query_params.get("viewId", ""))
-        connection = await browser_coordinator.viewer(
+        connection = browser_coordinator.viewer(
             login.user.id, integration_id, session_id, browser_id, view_id, login.login_id
         )
+        with browser_transport_phase("view.authorize"):
+            await connection.check_view(view_id)
         if view_id in connection.view_sockets:
-            raise ExecutionClientError("browser.busy")
+            # The new socket can retry without disturbing a still-live viewer.
+            return
         connection.view_sockets[view_id] = websocket
         await websocket.accept()
         relay = BrowserRelay(connection, view_id=view_id)
         browser_coordinator.relays[relay.relay_id] = relay
         # Subscribing to the stream does not take control away from the running tool.
-        result = await connection.client.request(
-            "integration.browser.view",
-            {"browserId": str(browser_id), "relayId": str(relay.relay_id), "relayToken": relay.token},
-            BrowserStreamResult, timeout=20,
-        )
-        await connection.check_view(view_id)
+        with browser_transport_phase("view.attach"):
+            result = await connection.client.request(
+                "integration.browser.view",
+                {"browserId": str(browser_id), "relayId": str(relay.relay_id), "relayToken": relay.token},
+                BrowserStreamResult, timeout=20,
+            )
+        with browser_transport_phase("view.checkBinding"):
+            await connection.check_view(view_id)
         if not result.ok or not relay.accepted:
             raise ExecutionClientError("browser.notConnected")
         tasks = [

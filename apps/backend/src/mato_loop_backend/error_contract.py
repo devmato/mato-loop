@@ -65,6 +65,8 @@ _MESSAGES = {
     "debug.queryFailed": "The debug query failed.",
     "debug.unavailable": "The debug service is unavailable.",
     "browser.unavailable": "The browser integration is unavailable.",
+    "browser.accessDenied": "Access to the browser integration is disabled.",
+    "browser.accessUnavailable": "Browser access could not be verified right now.",
     "browser.notReady": "The browser runtime is not ready.",
     "browser.busy": "This MatoLoop Agent already has a browser integration or an active browser operation.",
     "browser.notConnected": "The browser is not connected to this chat.",

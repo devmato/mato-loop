@@ -1,19 +1,21 @@
 import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
-import { Dark, Notify } from 'quasar'
+import { Dark } from 'quasar'
 import { api } from 'src/boot/axios'
 import { browserSocketUrl, clipboardFits } from 'src/features/browser/helpers'
 import { parentPath } from 'src/features/files/state'
 import { notifyError } from 'src/utils/notifications'
 import { BrowserView } from './view'
 
-const retryableConnectionErrors = new Set(['browser.unavailable', 'executionAgent.unavailable', 'executionAgent.replaced', 'executionAgent.timeout'])
+const retryableConnectionErrors = new Set(['browser.accessUnavailable', 'browser.unavailable', 'executionAgent.unavailable', 'executionAgent.replaced', 'executionAgent.timeout'])
+const lostAccessErrors = new Set(['auth.sessionExpired', 'browser.accessDenied', 'browser.bindingChanged',
+  'integration.notFound', 'executionAgent.notFound', 'session.notFound'])
 
 export const useBrowserStore = defineStore('browser', {
   state: () => ({
     sessionId: null, agentId: null, integrationId: null, browserId: null, viewId: null,
     displayedSessionId: null, displayGeneration: 0,
-    requestController: null, stoppedContext: null, connectionError: null, restoreIncomplete: false,
+    requestController: null, stoppedContext: null, reconnectError: null, restoreNoticePending: false,
     socket: null, generation: 0, status: 'closed', busy: false,
     viewer: null, dialog: null, viewHost: null, viewParent: null, viewGeneration: 0, viewStatus: 'closed',
     previews: markRaw(new Map()), observedTabs: null, observedActiveTabId: null,
@@ -25,7 +27,7 @@ export const useBrowserStore = defineStore('browser', {
     activationKey: null, activationAttempted: false, viewVisible: false,
     reconnectEligible: false, reconnectTarget: null, reconnectTimer: null, reconnectAttempts: 0,
     resizeTarget: null, resizeInFlight: null, resizeLast: null, resizeTimer: null,
-    navigation: null, navigationPending: false, navigationAction: null
+    navigation: null, navigationPending: false, navigationAction: null, navigationInterrupted: false
   }),
   getters: {
     ownsDisplay: (state) => Boolean(state.sessionId && state.sessionId === state.displayedSessionId),
@@ -89,13 +91,17 @@ export const useBrowserStore = defineStore('browser', {
         sessionId, colorScheme: Dark.isActive ? 'dark' : 'light',
         ...(expectedBrowserId ? { expectedBrowserId } : {})
       })))
-      Object.assign(this, { integrationId, sessionId, agentId, status: 'connecting', socket, stoppedContext: null, connectionError: null, reconnectEligible: eligible })
+      Object.assign(this, { integrationId, sessionId, agentId, status: 'connecting', socket, stoppedContext: null, reconnectEligible: eligible })
       const current = () => this.generation === generation && this.socket === socket
       socket.onmessage = (event) => {
         if (!current() || typeof event.data !== 'string') return
         let message
         try { message = JSON.parse(event.data) } catch { return }
         if (message.type === 'error') {
+          if (lostAccessErrors.has(message.error?.code)) {
+            this.connectionFailed(message.error)
+            return
+          }
           if (message.operation === 'navigation') {
             const requested = this.navigationPending && this.navigationAction !== 'state'
             this.navigationPending = false
@@ -110,11 +116,11 @@ export const useBrowserStore = defineStore('browser', {
             return
           }
           if (message.operation === 'view' && this.browserId
-            && ['browser.notConnected', 'browser.unavailable', 'browser.busy'].includes(message.error?.code)) {
-            this.reconnect('view')
+            && (retryableConnectionErrors.has(message.error?.code) || ['browser.notConnected', 'browser.busy'].includes(message.error?.code))) {
+            this.reconnect('view', message.error)
             return
           }
-          if (retryableConnectionErrors.has(message.error?.code) || (message.operation === 'runtime' && message.error?.code === 'browser.notConnected')) this.reconnect('control')
+          if (retryableConnectionErrors.has(message.error?.code) || (message.operation === 'runtime' && message.error?.code === 'browser.notConnected')) this.reconnect('control', message.error)
           else this.connectionFailed(message.error)
         } else if (message.type === 'navigation') {
           if (!this.browserId || message.browserId !== this.browserId) return
@@ -143,7 +149,7 @@ export const useBrowserStore = defineStore('browser', {
             return
           }
           if (replaced) {
-            this.restoreIncomplete = message.restoreIncomplete === true
+            this.restoreNoticePending ||= message.restoreIncomplete === true
             this.downloads = []
           }
           this.browserId = message.browserId
@@ -152,9 +158,6 @@ export const useBrowserStore = defineStore('browser', {
           const wasBusy = this.busy
           this.busy = message.busy === true
           this.downloads = message.downloads || this.downloads
-          if (replaced && message.restoredTabs > 0 && !this.restoreIncomplete && this.ownsDisplay && this.reconnectEligible && !document.hidden) {
-            Notify.create({ type: 'info', message: 'Browser-Tabs wiederhergestellt.' })
-          }
           this.updateViewOnly()
           this.scheduleResize()
           if (wasBusy && !this.busy && this.viewVisible && this.viewer && !this.navigation) this.navigate('state')
@@ -167,17 +170,18 @@ export const useBrowserStore = defineStore('browser', {
       socket.onclose = (event) => {
         if (!current()) return
         if (![4401, 4403].includes(event?.code)) this.reconnect('control')
-        else {
-          this.connectionFailed()
-        }
+        else this.connectionFailed({ code: event.code === 4401 ? 'auth.sessionExpired' : 'browser.accessDenied' })
       }
     },
     connectionFailed(error = { code: 'browser.unavailable' }) {
+      const { agentId } = this
+      const foreground = this.ownsDisplay && this.reconnectEligible && !document.hidden
       this.release({ stop: true })
-      this.connectionError = error
+      if (foreground) notifyError({ error }, undefined, agentId)
     },
-    reconnect(target) {
-      this.clearView({ keepImage: true })
+    reconnect(target, error) {
+      if (error) this.reconnectError = error
+      if (this.viewer) this.clearView({ keepImage: true })
       this.reconnectTarget = this.reconnectTarget === 'control' ? 'control' : target
       if (this.reconnectTarget === 'control') {
         const socket = this.socket
@@ -185,6 +189,7 @@ export const useBrowserStore = defineStore('browser', {
         socket?.close()
         this.viewId = null
         this.navigation = null
+        this.navigationInterrupted ||= this.navigationPending && this.navigationAction !== 'state'
         this.navigationPending = false
         this.resizeInFlight = null
         this.resizeLast = null
@@ -195,7 +200,7 @@ export const useBrowserStore = defineStore('browser', {
     scheduleReconnect() {
       if (!this.reconnectTarget || this.reconnectTimer || !this.reconnectEligible || !this.ownsDisplay || document.hidden) return
       if (this.reconnectAttempts >= 3) {
-        this.connectionFailed()
+        this.connectionFailed(this.reconnectError ?? undefined)
         return
       }
       this.reconnectTimer = setTimeout(() => {
@@ -330,7 +335,14 @@ export const useBrowserStore = defineStore('browser', {
           const restoreFocus = this.viewHost?.contains(document.activeElement)
           this.viewHost = viewHost
           this.reconnectAttempts = 0
+          this.reconnectError = null
           this.viewStatus = 'open'
+          if (this.ownsDisplay && this.viewVisible && this.reconnectEligible && !document.hidden) {
+            if (this.navigationInterrupted) notifyError({ error: { code: 'browser.outcomeUnknown' } }, undefined, this.agentId)
+            else if (this.restoreNoticePending) notifyError({}, 'Nicht alle Browser-Tabs konnten wiederhergestellt werden.', this.agentId)
+          }
+          this.navigationInterrupted = false
+          this.restoreNoticePending = false
           if (this.viewVisible && this.ownsDisplay && viewHost.parentElement !== this.viewParent) {
             this.viewParent.replaceChildren(viewHost)
             this.previewNode = null
@@ -670,12 +682,14 @@ export const useBrowserStore = defineStore('browser', {
         }
       }
     },
-    syncContext({ sessionId, agentId, available, tabPresent }) {
+    syncContext({ sessionId, agentId, connected, accessRevoked, tabPresent }) {
       if (!this.sessionId) return
       if (sessionId === this.sessionId && (this.agentId !== agentId || !tabPresent)) {
         this.release()
         this.activationAttempted = false
-      } else if (!available) {
+      } else if (accessRevoked) {
+        this.connectionFailed({ code: 'browser.accessDenied' })
+      } else if (!connected) {
         this.reconnectEligible = false
         this.reconnect('control')
       }

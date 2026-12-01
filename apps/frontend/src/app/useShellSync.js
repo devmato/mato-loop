@@ -374,14 +374,14 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
 
   watch(() => [
     chat.current?.id, chat.current?.preferredExecutionAgentId, browser.sessionId,
-    executionAgents.byId(browser.agentId)?.connected === true
-      && (!integrations.catalogLoaded || integrations.catalogLoadFailed || integrations.adapterAvailable('browser', 'personal'))
-      && (!integrations.browserLoaded || integrations.browser.instances.some((item) => item.id === browser.integrationId
+    executionAgents.byId(browser.agentId)?.connected === true,
+    (integrations.catalogLoaded && !integrations.catalogLoadFailed && !integrations.adapterAvailable('browser', 'personal'))
+      || (integrations.browserLoaded && !integrations.browser.instances.some((item) => item.id === browser.integrationId
         && item.executionAgentId === browser.agentId && item.enabled)),
     controlCenter.sessionId === browser.sessionId && controlCenter.ready
       ? controlCenter.confirmedState.tabs.some((tab) => tab.appId === 'browser') : true
-  ], ([sessionId, agentId, , available, tabPresent]) => {
-    browser.syncContext({ sessionId, agentId, available, tabPresent })
+  ], ([sessionId, agentId, , connected, accessRevoked, tabPresent]) => {
+    browser.syncContext({ sessionId, agentId, connected, accessRevoked: Boolean(accessRevoked), tabPresent })
   }, { immediate: true, flush: 'post' })
 
   onMounted(async () => {

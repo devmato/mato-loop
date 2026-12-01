@@ -150,6 +150,8 @@ it.each(['view', 'control'])('restores the same browser after a %s disconnect wi
   socket.message({ ...navigation, completed: true })
   expect({ ready: browser.ready, browserId: browser.browserId, attempts: browser.reconnectAttempts, commands: socket.send.mock.calls.map(([raw]) => JSON.parse(raw).action) })
     .toEqual({ ready: true, browserId: 'runtime-1', attempts: 0, commands: target === 'control' ? ['state'] : [] })
+  expect(notifyError.mock.calls).toEqual(target === 'control'
+    ? [[{ error: { code: 'browser.outcomeUnknown' } }, undefined, context.agentId]] : [])
 })
 
 it('limits reconnects that receive state but never display an image', async () => {
@@ -165,7 +167,21 @@ it('limits reconnects that receive state but never display an image', async () =
   browser.activate(JSON.stringify(context), context, true)
   await vi.advanceTimersByTimeAsync(10000)
   expect({ status: browser.status, attempts: viewers.length, notices: notifyError.mock.calls.length })
-    .toEqual({ status: 'closed', attempts: 4, notices: 0 })
+    .toEqual({ status: 'closed', attempts: 4, notices: 1 })
+})
+
+it('reports the final access-check error once after three control retries', async () => {
+  vi.useFakeTimers()
+  await open()
+  const error = { code: 'browser.accessUnavailable' }
+  const fail = () => browser.socket.message({ type: 'error', error })
+  fail()
+  for (const delay of [1000, 2000, 3000]) {
+    expect(notifyError).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(delay)
+    fail()
+  }
+  expect(notifyError.mock.calls).toEqual([[{ error }, undefined, context.agentId]])
 })
 
 it('pauses retries while parked and resumes them when the view becomes eligible', async () => {
@@ -193,32 +209,46 @@ it.each(['close', 'session'])('cancels pending retries on %s changes', async (ch
   expect(viewers).toHaveLength(1)
 })
 
-it('does not reopen a browser after the backend refuses its previous runtime', async () => {
+it.each(['browser.notConnected', 'browser.busy', 'browser.accessDenied', 'auth.sessionExpired'])('clears the image and does not reopen a browser after %s', async (code) => {
   vi.useFakeTimers()
   await open()
   socket.close()
   socket.onclose({ code: 1006 })
   await vi.advanceTimersByTimeAsync(1000)
-  browser.socket.message({ type: 'error', error: { code: 'browser.notConnected' } })
+  browser.socket.message({ type: 'error', error: { code } })
   browser.activate(null, null, false)
   browser.activate(JSON.stringify(context), context, true)
   await vi.advanceTimersByTimeAsync(10000)
   expect(FakeWebSocket.instances).toHaveLength(2)
+  expect(browser.viewHost).toBeNull()
 })
 
-it('recovers after the computer becomes available and only notifies about restored tabs', async () => {
+it('silently recovers when verifying browser access is temporarily unavailable', async () => {
   vi.useFakeTimers()
   await open()
-  browser.syncContext({ ...context, available: false, tabPresent: true })
+  browser.syncContext({ ...context, connected: false, accessRevoked: false, tabPresent: true })
   browser.activate(JSON.stringify(context), context, true)
   await vi.advanceTimersByTimeAsync(1000)
+  browser.socket.message({ type: 'error', error: { code: 'browser.accessUnavailable' } })
+  await vi.advanceTimersByTimeAsync(2000)
   expect(browser.socket.url).toContain('expectedBrowserId=runtime-1')
   browser.socket.open()
   const restored = { ...state, browserId: 'runtime-2', viewId: 'view-2', restoredTabs: 2 }
   browser.socket.message(restored)
   browser.socket.message(restored)
-  expect(notify.mock.calls).toEqual([[{ type: 'info', message: 'Browser-Tabs wiederhergestellt.' }]])
+  await browser.mountView(browser.viewParent)
+  viewers.at(-1).dispatchEvent(new Event('ready'))
+  expect(browser.ready).toBe(true)
+  expect(notify).not.toHaveBeenCalled()
   expect(notifyError).not.toHaveBeenCalled()
+})
+
+it('discards the last image when integration settings revoke access during reconnect', async () => {
+  vi.useFakeTimers()
+  const viewer = await open()
+  viewer.dispatchEvent(new Event('disconnect'))
+  browser.syncContext({ ...context, connected: false, accessRevoked: true, tabPresent: true })
+  expect(browser.viewHost).toBeNull()
 })
 
 it('retains a parked viewer on remount but never exposes another chat as its own', async () => {

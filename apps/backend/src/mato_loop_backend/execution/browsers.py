@@ -165,6 +165,23 @@ def _browser_latency(operation: str, session_id: UUID):
         )
 
 
+@contextmanager
+def browser_transport_phase(phase: str):
+    started = monotonic()
+    try:
+        yield
+    except (TimeoutError, SQLAlchemyError, ExecutionClientError) as exc:
+        code = exc.code if isinstance(exc, ExecutionClientError) else type(exc).__name__
+        if not isinstance(exc, ExecutionClientError) or code == "executionAgent.timeout":
+            logger.warning("Browser transport phase=%s failed=%s elapsed_ms=%.0f",
+                           phase, code, (monotonic() - started) * 1000)
+        raise
+    else:
+        elapsed = monotonic() - started
+        if elapsed >= 1:
+            logger.info("Browser transport phase=%s elapsed_ms=%.0f", phase, elapsed * 1000)
+
+
 async def validate_browser_access(
     owner_id: UUID, integration_id: UUID, *, login_id: UUID | None = None,
     session_id: UUID | None = None, require_enabled: bool = True, run_id: UUID | None = None,
@@ -178,9 +195,15 @@ async def validate_browser_access(
             login = await db.get(LoginSession, login_id)
             if login is None or login.user_id != owner_id or login.expires_at <= datetime.now(UTC):
                 raise ExecutionClientError("auth.sessionExpired")
-        instance = await load_browser_integration(
-            db, owner_id, integration_id, require_enabled=require_enabled,
-        )
+        try:
+            instance = await load_browser_integration(
+                db, owner_id, integration_id, require_enabled=require_enabled,
+            )
+        except ExecutionClientError as exc:
+            # Policy rejection is not the same as a temporarily unreachable Agent.
+            if exc.code == "browser.unavailable":
+                raise ExecutionClientError("browser.accessDenied") from exc
+            raise
         model_available = False
         if session_id is not None:
             session = await db.get(ChatSession, session_id)
@@ -291,7 +314,7 @@ class BrowserConnection:
         if self.closed or execution_agent_connections.generation(self.agent_id) != self.generation:
             raise ExecutionClientError("browser.notConnected")
         if not monitor and self.access_suspended.is_set():
-            raise ExecutionClientError("browser.busy")
+            raise ExecutionClientError("browser.accessUnavailable")
         instance, self.model_available = await validate_browser_access(
             self.owner_id, self.integration_id, session_id=self.session_id,
             run_id=self.run_id, login_id=login_id,
@@ -547,11 +570,13 @@ class BrowserCoordinator:
 
         async def recheck_access() -> bool:
             try:
-                await connection.check_access(monitor=True)
+                with browser_transport_phase("watch.access"):
+                    await connection.check_access(monitor=True)
                 if connection.access_suspended.is_set():
                     for socket, login_id in list(connection.sockets.values()):
                         try:
-                            await connection.check_access(login_id=login_id, monitor=True)
+                            with browser_transport_phase("watch.login"):
+                                await connection.check_access(login_id=login_id, monitor=True)
                         except ExecutionClientError as exc:
                             if exc.code != "auth.sessionExpired":
                                 raise
@@ -578,7 +603,8 @@ class BrowserCoordinator:
                     raise ExecutionClientError("browser.actionFailed")
                 if connection.sockets and connection.navigation is not None and not connection.action_lock.locked():
                     try:
-                        await self.navigate(connection, BrowserNavigationArguments(action="state"))
+                        with browser_transport_phase("watch.navigation"):
+                            await self.navigate(connection, BrowserNavigationArguments(action="state"))
                     except (SQLAlchemyError, TimeoutError) as exc:
                         await suspend_access(exc)
                         continue
@@ -590,7 +616,11 @@ class BrowserCoordinator:
                         if not await recheck_access():
                             continue
                         try:
-                            changed = await self.poll_downloads(connection)
+                            with browser_transport_phase("watch.downloads"):
+                                changed = await self.poll_downloads(connection)
+                        except (SQLAlchemyError, TimeoutError) as exc:
+                            await suspend_access(exc)
+                            continue
                         except ExecutionClientError as exc:
                             if exc.code == "browser.notConnected":
                                 raise
@@ -1206,16 +1236,14 @@ class BrowserCoordinator:
         await access.check_manual()
         return access
 
-    async def viewer(self, owner_id, integration_id, session_id, browser_id,
-                     view_id: UUID, login_id: UUID) -> BrowserConnection:
+    def viewer(self, owner_id, integration_id, session_id, browser_id,
+               view_id: UUID, login_id: UUID) -> BrowserConnection:
         connection = next((item for item in self.connections.values() if item.browser_id == browser_id), None)
         if (connection is None or connection.owner_id != owner_id
                 or connection.integration_id != integration_id or connection.session_id != session_id
                 or view_id not in connection.sockets or connection.sockets[view_id][1] != login_id
                 or connection.closed or not connection.ready):
             raise ExecutionClientError("browser.notConnected")
-        await connection.check_access()
-        await connection.check_view(view_id)
         return connection
 
     async def shutdown(self) -> None:
