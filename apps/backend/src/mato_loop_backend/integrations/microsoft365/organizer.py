@@ -42,6 +42,7 @@ from mato_loop_backend.tools.argument_errors import invalid_argument
 from mato_loop_backend.tools.contracts import ToolResult
 
 from . import adapter
+from .approval_display import fields as approval_fields
 from .client import (
     GRAPH_BASE,
     MAX_ATTACHMENT_RESPONSE_BYTES,
@@ -442,8 +443,11 @@ def _resource(kind: str, path: str, remote, instance, *, summary: bool = False) 
         if "recurrence" in remote.model_fields_set:
             value["isRecurring"] = remote.recurrence is not None
     value["resourceToken" if kind != "event" else "eventToken"] = (
-        adapter._encode(instance, "event", remote.id) if kind == "event"
-        else adapter._encode(instance, "todo", TodoReference(kind=kind, path=path).model_dump_json())
+        adapter._encode(instance, "event", remote.id, display_name=remote.subject) if kind == "event"
+        else adapter._encode(
+            instance, "todo", TodoReference(kind=kind, path=path).model_dump_json(),
+            display_name=value.get("title") or value.get("displayName") or value.get("name"),
+        )
     )
     body = getattr(remote, "body", None)
     if body is not None:
@@ -530,6 +534,58 @@ async def permission(arguments, context):
     _require(instance, action)
     path, kind = _target(arguments, instance)
     identity = _identity(arguments)
+    if isinstance(arguments, TodoRead):
+        operation = {
+            "list_lists": "Aufgabenlisten anzeigen", "list_tasks": "Aufgaben anzeigen",
+            "get": "Ausgewählten To-Do-Eintrag lesen", "list_checklist": "Checkliste anzeigen",
+            "list_links": "Verknüpfungen anzeigen", "list_attachments": "Aufgabenanhänge anzeigen",
+        }[arguments.operation]
+        display = [PermissionDisplayItem("Aktion", operation)]
+        if arguments.resource_token:
+            reference = adapter._reference(arguments.resource_token, instance, "todo")
+            display.extend(adapter._read_target(reference, "Ausgewählter To-Do-Eintrag (Name nicht verfügbar)"))
+        if arguments.operation != "get":
+            display.append(PermissionDisplayItem("Anzahl", f"Bis zu {arguments.limit}"))
+        if arguments.operation == "list_tasks":
+            display.append(PermissionDisplayItem("Status", "Offene und erledigte Aufgaben" if arguments.include_completed else "Nur offene Aufgaben"))
+    else:
+        kinds = {"list": "Liste", "task": "Aufgabe", "checklist": "Checklistenpunkt", "link": "Verknüpfung", "attachment": "Anhang"}
+        if isinstance(arguments, (TodoCreate, TodoUpdate)):
+            operation = kinds[arguments.kind] + (" erstellen" if isinstance(arguments, TodoCreate) else " ändern")
+        elif isinstance(arguments, TodoAttach):
+            operation = "Aufgabenanhang hinzufügen"
+        elif isinstance(arguments, TodoDownload):
+            operation = "Aufgabenanhang speichern"
+        elif isinstance(arguments, TodoTarget):
+            operation = kinds[kind] + " löschen"
+        elif isinstance(arguments, EventCreate):
+            operation = "Termin erstellen"
+        elif isinstance(arguments, EventUpdate):
+            operation = "Termin ändern"
+        else:
+            operation = "Termin löschen"
+        display = [PermissionDisplayItem("Aktion", operation)]
+        if isinstance(arguments, EventCreate):
+            display.append(PermissionDisplayItem("Kalender", "Ausgewählter Kalender" if arguments.calendar_id else "Standardkalender"))
+            if arguments.calendar_id:
+                display.append(PermissionDisplayItem("Technische Details (Microsoft 365)", f"Kalender-ID: {arguments.calendar_id}", format="code"))
+        if isinstance(arguments, (TodoAttach, TodoDownload)):
+            display.append(PermissionDisplayItem("Datei", arguments.path))
+        if isinstance(arguments, TodoDownload):
+            display.append(PermissionDisplayItem("Ziel", "Ausgewählter Aufgabenanhang"))
+        if isinstance(arguments, (TodoChange, EventCreate, EventUpdate)):
+            values = arguments.fields.model_dump(mode="json", exclude_unset=True)
+            if isinstance(arguments.fields, (TaskFields, EventFields)) and arguments.fields.recurrence is not None:
+                values["recurrence"] = arguments.fields.recurrence.model_dump(mode="json", exclude_none=True)
+            if isinstance(arguments.fields, EventFields) and ("start" in values or "end" in values):
+                values["time_zone"] = arguments.fields.time_zone
+            elif isinstance(arguments.fields, EventFields):
+                values.pop("time_zone", None)
+            is_update = isinstance(arguments, (TodoUpdate, EventUpdate))
+            display.extend(approval_fields(values, prefix="Neu · " if is_update else "", null_value="Entfernen" if is_update else "Nicht gesetzt"))
+            if isinstance(arguments.fields, TaskFields) and "reminder" in values and "reminder_on" not in values:
+                if values["reminder"] is not None or is_update:
+                    display.append(PermissionDisplayItem("Erinnerung", "Wird deaktiviert" if values["reminder"] is None else "Wird aktiviert"))
     request = integration_operation_permission(
         capability=action.capability, integration_id=instance.id, binding_revision=revision,
         operation_key=f"microsoft365:{type(arguments).__name__}:{identity}",
@@ -537,7 +593,7 @@ async def permission(arguments, context):
         resource_display=instance.name,
         action_kind="microsoft365_" + action.capability.replace(".", "_"),
         risk_level="high" if action.category == "delete" else "medium",
-        display_items=(PermissionDisplayItem("Aktion und Inhalt", arguments.model_dump_json(exclude={"integration_id", "resource_token", "event_token", "parent_token", "cursor"})),),
+        display_items=tuple(display),
     )
     requests = (request,)
     if isinstance(arguments, TodoAttach | TodoDownload):
@@ -566,15 +622,34 @@ async def permission(arguments, context):
             preview = _resource(kind, path, remote, instance)
             preview.pop("resourceToken", None)
             preview.pop("eventToken", None)
-            display.insert(0, PermissionDisplayItem("Aktueller Eintrag", json.dumps(preview, ensure_ascii=False)))
+            name = preview.get("title") or preview.get("displayName") or preview.get("subject") or preview.get("name")
+            display.insert(1, PermissionDisplayItem("Ziel", name or "Ausgewählter Eintrag"))
+            relevant = {
+                "list": ("isShared", "isOwner"),
+                "task": ("body", "bodyTruncated", "status", "importance", "startDateTime", "dueDateTime", "reminderDateTime", "isReminderOn", "categories", "recurrence", "hasAttachments"),
+                "checklist": ("isChecked",),
+                "link": ("applicationName", "webUrl", "externalId"),
+                "attachment": ("contentType", "size"),
+                "event": ("type", "start", "end", "location", "body", "bodyTruncated", "isAllDay", "showAs", "organizer", "isOrganizer", "attendees", "recurrence", "isOnlineMeeting", "isCancelled"),
+            }[kind]
+            current = {
+                key: preview[key] for key in relevant
+                if key in preview and preview[key] is not None and (key != "bodyTruncated" or preview[key])
+            }
+            display.extend(approval_fields(current, prefix="Aktuell · ", null_value="Nicht gesetzt"))
+            display.append(PermissionDisplayItem("Technische Details (Microsoft 365)", json.dumps(preview, ensure_ascii=False, indent=2), format="code"))
         if kind == "event":
             if remote.type == "seriesMaster" and not arguments.confirm_series:
                 raise invalid_argument("This is an entire recurring series. Set confirm_series=true only with explicit user intent.", field="confirm_series")
-            display.append(PermissionDisplayItem("Auswirkung", "Änderungen an Besprechungen können Einladungen oder Updates versenden; Löschen als Organisator kann Absagen versenden. Bei einer Serie gilt dies für die gesamte Serie."))
+            display.insert(2, PermissionDisplayItem("Auswirkung", "Änderungen an Besprechungen können Einladungen oder Updates versenden; Löschen als Organisator kann Absagen versenden. Bei einer Serie gilt dies für die gesamte Serie."))
         elif isinstance(arguments, EventCreate):
-            display.append(PermissionDisplayItem("Auswirkung", "Teilnehmer erhalten automatisch Einladungen, sobald der Termin erstellt wird."))
+            display.insert(2, PermissionDisplayItem("Auswirkung", "Teilnehmer erhalten automatisch Einladungen, sobald der Termin erstellt wird."))
         elif kind == "list" and type(arguments) is TodoTarget:
-            display.append(PermissionDisplayItem("Auswirkung", "Die Liste und alle enthaltenen Aufgaben, Checklisten, Links und Anhänge werden gelöscht."))
+            display.insert(2, PermissionDisplayItem("Auswirkung", "Die Liste und alle enthaltenen Aufgaben, Checklisten, Links und Anhänge werden gelöscht."))
+        elif kind == "task" and type(arguments) is TodoTarget:
+            display.insert(2, PermissionDisplayItem("Auswirkung", "Die Aufgabe und alle enthaltenen Checklistenpunkte, Links und Anhänge werden gelöscht."))
+        elif isinstance(arguments, TodoUpdate) and arguments.kind == "task" and arguments.fields.status == "completed" and remote.recurrence:
+            display.insert(2, PermissionDisplayItem("Auswirkung", "Beim Abschließen einer wiederkehrenden Aufgabe kann die nächste Aufgabe entstehen."))
         requests = (replace(request, display_items=tuple(display)), *requests[1:])
     return requests
 
@@ -611,6 +686,10 @@ async def read_event_permission(arguments, context):
         operation_key="microsoft365:event:" + _identity(arguments), title="Kalendereintrag lesen?",
         summary="Der Agent möchte einen Kalendereintrag lesen.", resource_display=instance.name,
         action_kind="microsoft365_calendar_read", risk_level="medium",
+        display_items=(
+            PermissionDisplayItem("Aktion", "Ausgewählten Termin lesen"),
+            *adapter._read_target(adapter._reference(arguments.event_token, instance, "event"), "Ausgewählter Termin (Name nicht verfügbar)"),
+        ),
     ),)
 
 

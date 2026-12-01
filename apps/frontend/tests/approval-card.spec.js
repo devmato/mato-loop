@@ -137,6 +137,32 @@ async function selectOption(card, label, option) {
 }
 
 describe('approval card', () => {
+  it('renders structured permission details without escaped newlines or losing explicit values', async () => {
+    await mountApproval({
+      ...responses['/approvals/pending'][0],
+      details: { tool: 'm365_todo_create', arguments: { fields: { title: 'Nachrichten', body: 'Erste Zeile\nZweite Zeile', due: null, reminder_on: false, importance: 'high' } }, displayItems: [{
+        label: 'Aktion und Inhalt', format: 'text',
+        value: JSON.stringify({ fields: { title: 'Nachrichten', body: 'Erste Zeile\nZweite Zeile', due: null, reminder_on: false, importance: 'high', status: null } })
+      }] }
+    })
+    expect(root.querySelector('.approval-action').textContent).toMatch(
+      /^((?!Status).)*Aktion und Inhalt.*Felder.*Titel.*Nachrichten.*Inhalt.*Erste Zeile\nZweite Zeile.*Fällig.*Nicht gesetzt.*Erinnerung aktiviert.*Nein.*Wichtigkeit.*Hoch((?!Status).)*$/s
+    )
+  })
+
+  it('keeps Microsoft 365 technical details collapsed while showing the action', async () => {
+    await mountApproval({
+      ...responses['/approvals/pending'][0],
+      details: { tool: 'm365_todo_create', displayItems: [
+        { label: 'Aktion', value: 'Aufgabe erstellen', format: 'text' },
+        { label: 'Technische Details (Microsoft 365)', value: '{"id":"technical-id"}', format: 'code' }
+      ] }
+    })
+    const expansion = root.querySelector('.q-expansion-item')
+    expect([root.textContent.includes('Aufgabe erstellen'), expansion.querySelector('[aria-expanded]').getAttribute('aria-expanded')])
+      .toEqual([true, 'false'])
+  })
+
   it('names the computer bound to the request instead of the current selection', async () => {
     useChatStore().current = { id: 'parent', preferredExecutionAgentId: 'other' }
     useExecutionAgentStore().items = [{ id: 'computer', alias: 'Notebook' }]

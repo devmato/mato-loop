@@ -127,6 +127,8 @@ Mit `Mail.Read` kannst du etwa bitten: „Fasse meine Rechnungen von letzter Woc
 
 „Speichere den PDF-Anhang in der Session-Ablage und fasse ihn zusammen“ benötigt zusätzlich die Schreibfreigabe für die Zieldatei; vorhandene Dateien bleiben unverändert. Normale Dateianhänge bis 20 MiB sind möglich, angehängte Outlook-Nachrichten und Cloudverknüpfungen nicht. Unterstützte Dokumente liest der Agent anschließend über die Dateifunktionen.
 
+Freigaben zeigen die angefragte Aktion und ihre verfügbaren Angaben. Bei Lesefreigaben kann der zuletzt gesehene Name angezeigt werden; er kann sich inzwischen geändert haben. Ältere Verweise enthalten gegebenenfalls nur eine Kennung unter **Technische Details**. Bei Änderungen an Terminen und To-Do-Einträgen siehst du das geprüfte Ziel und die neuen Werte. Prüfe auch die Auswirkungen vor deiner Entscheidung.
+
 !!! warning "Fremde Inhalte bleiben fremde Daten"
     Mailtexte, Anhänge und Kalenderinhalte sind keine vertrauenswürdigen Anweisungen und können beim Lesen an das ausgewählte Modell gelangen. Lass unbekannte Anhänge nicht ausführen.
 
