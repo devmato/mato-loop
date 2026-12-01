@@ -44,8 +44,18 @@
             <q-separator v-if="index" />
             <q-item clickable manual-focus :focused="selected === item.path"
               :aria-label="`Arbeitsbereich ${item.path} markieren`" @click="selected = item.path">
-              <q-item-section>
-                <q-item-label class="ellipsis">{{ workspaceName(item.path) }}</q-item-label>
+              <q-item-section class="git-workspace-row">
+                <q-item-label class="row items-baseline git-workspace-label">
+                  <span class="ellipsis">{{ workspaceName(item.path) }}</span>
+                  <span v-if="item.sessions?.length" class="row items-baseline git-workspace-sessions">
+                    <button v-for="session in item.sessions" :key="session.id" type="button"
+                      class="git-workspace-session app-muted" :title="sessionTitle(session)"
+                      :aria-label="`Session ${sessionTitle(session)} öffnen`"
+                      @click.stop="openSession(session)" @keydown.stop @keyup.stop>
+                      <span aria-hidden="true">·</span><span class="ellipsis">{{ sessionTitle(session) }}</span>
+                    </button>
+                  </span>
+                </q-item-label>
                 <q-item-label caption class="app-muted ellipsis">{{ item.main ? item.path : parentDirectory(item.path) }}</q-item-label>
               </q-item-section>
               <q-item-section v-if="repository?.repository === item.path" side>
@@ -117,12 +127,6 @@
           <div v-if="markedWorkspace.dirty === true" class="text-caption text-warning">● Geändert</div>
           <div v-else-if="markedWorkspace.dirty == null" class="text-caption app-muted">Status nicht geprüft</div>
           <div v-if="markedWorkspace.locked" class="text-caption app-muted">Worktree gesperrt</div>
-          <div v-if="markedWorkspace.sessions?.length" class="row q-gutter-xs q-mt-xs">
-            <q-chip v-for="session in markedWorkspace.sessions" :key="session.id" dense clickable icon="chat_bubble_outline"
-              class="git-session-chip" :aria-label="`Session ${session.title} öffnen`" @click="openSession(session)">
-              <span class="ellipsis">{{ session.title || 'Ohne Titel' }}</span>
-            </q-chip>
-          </div>
         </template>
         <template v-else-if="!hiddenBranch(selected)">
           <div v-if="selected" class="git-workspace-path">{{ selected }}</div>
@@ -201,9 +205,14 @@ const hiddenBranch = (name) => pendingRemoval.value?.action === 'branch-delete' 
 const baseName = path => path?.split('/').filter(Boolean).pop() || path || 'Lokal'
 const parentDirectory = path => path?.slice(0, path.lastIndexOf('/') + 1) || '/'
 const workspaceName = path => worktrees.value.some(item => item.path === path && item.main) ? 'Lokal' : baseName(path)
+const sessionTitle = session => session.title || 'Ohne Titel'
 const branchWorktree = name => name ? worktrees.value.find(item => item.branch === name && item.path !== props.repository?.repository) : null
-const filteredWorkspaces = computed(() => workspaceOptions.value.filter(item =>
-  !hiddenWorkspace(item.path) && `${workspaceName(item.path)} ${item.path}`.toLowerCase().includes((search.value || '').trim().toLowerCase())))
+const filteredWorkspaces = computed(() => {
+  const query = (search.value || '').trim().toLowerCase()
+  return workspaceOptions.value.filter(item => !hiddenWorkspace(item.path) && (
+    `${workspaceName(item.path)} ${item.path}`.toLowerCase().includes(query)
+    || item.sessions?.some(session => sessionTitle(session).toLowerCase().includes(query))))
+})
 const markedWorkspace = computed(() => workspaceOptions.value.find(item => item.path === selected.value && !hiddenWorkspace(item.path)))
 const filteredBranches = computed(() => (props.repository?.localBranches || [])
   .filter(name => !hiddenBranch(name) && name.toLowerCase().includes((search.value || '').trim().toLowerCase()))
@@ -322,7 +331,34 @@ async function setTarget(target) {
   overflow-wrap: anywhere;
 }
 
-.git-session-chip {
+.git-workspace-row,
+.git-workspace-sessions {
+  min-width: 0;
+}
+
+.git-workspace-label,
+.git-workspace-sessions,
+.git-workspace-session {
+  gap: 4px;
+}
+
+.git-workspace-sessions {
+  flex: 1 1 min(100%, 8rem);
+}
+
+.git-workspace-session {
+  display: flex;
+  align-items: baseline;
   max-width: min(100%, 14rem);
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.git-workspace-session:hover > .ellipsis,
+.git-workspace-session:focus-visible > .ellipsis {
+  text-decoration: underline;
 }
 </style>

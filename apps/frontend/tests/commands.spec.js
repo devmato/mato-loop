@@ -758,18 +758,28 @@ it('keeps the workspace unavailable after confirmed active removal until a quiet
   expect([actions.workspaceUnavailable, actions.messageDisabled]).toEqual([false, false])
 })
 
-it('opens a worktree session chip without changing the selected directory', async () => {
+it('finds and opens worktree sessions inline without changing the selected directory', async () => {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'chat', component: { render: () => null } }] })
   await router.push('/')
   const chat = mountPanel({
-    repository: { repository: '/repo', worktrees: [{ path: '/external', branch: 'task', dirty: true,
-      sessions: [{ id: 'other', title: 'Shared work', projectId: 'project' }] }] }
+    repository: { repository: '/repo', worktrees: [
+      { path: '/repo', main: true },
+      { path: '/external', branch: 'task', dirty: true, sessions: [
+        { id: 'other', title: 'Shared work with a long title and a unique ending', projectId: 'project' },
+        { id: 'second', title: 'Second session', projectId: 'project' }
+      ] }
+    ] }
   }, { id: 'current' }, router)
   root.querySelector('[aria-label="Arbeitsbereich bearbeiten"]').click()
-  await vi.waitFor(() => expect(document.querySelector('[aria-label="Arbeitsbereich /external markieren"]')).not.toBeNull())
-  document.querySelector('[aria-label="Arbeitsbereich /external markieren"]').click()
-  await vi.waitFor(() => expect(document.querySelector('[aria-label="Session Shared work öffnen"]')).not.toBeNull())
-  document.querySelector('[aria-label="Session Shared work öffnen"]').click()
+  await vi.waitFor(() => expect(document.querySelector('.q-dialog input')).not.toBeNull())
+  const search = document.querySelector('.q-dialog input')
+  search.value = 'UNIQUE ENDING'
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  const rows = () => [...document.querySelectorAll('.q-dialog [aria-label^="Arbeitsbereich "][aria-label$=" markieren"]')]
+  await vi.waitFor(() => expect(rows().map(row => [...row.querySelectorAll('.q-item__label button')].map(button => button.title))).toEqual([
+    ['Shared work with a long title and a unique ending', 'Second session']
+  ]))
+  rows()[0].querySelector('.q-item__label button').click()
   await vi.waitFor(() => expect([router.currentRoute.value.query, chat.current.currentDirectory]).toEqual([
     { session: 'other', project: 'project' }, '/repo'
   ]))
