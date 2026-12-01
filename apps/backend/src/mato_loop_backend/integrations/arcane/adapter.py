@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from contextlib import asynccontextmanager
@@ -29,6 +30,7 @@ from mato_loop_backend.integrations.contracts import (
     IntegrationContributions,
     IntegrationResource,
     ToolContribution,
+    remote_error_params,
 )
 from mato_loop_backend.integrations.service import remember_resource_labels
 from mato_loop_backend.models import Credential
@@ -176,7 +178,28 @@ async def _client(arguments: ArcaneInstance, context: Any):
     record = await load_credential(context.db, instance.credential_id, owner_id=instance.owner_id) if instance.credential_id else None
     config = ArcaneConfig.model_validate(instance.config)
     async with ArcaneClient(str(config.base_url), _credential(record)) as client:
-        yield client
+        try:
+            yield client
+        except ArcaneError as exc:
+            if not isinstance(arguments, ArcaneList | ArcaneGet | ArcaneProjectConfig) or (
+                exc.code != "integration.unavailable" or exc.status_code != 503
+            ):
+                raise
+            # Diagnose the authorized target only. A 503 alone does not establish that it is offline.
+            target = arguments.environment_id
+            params = {"environmentId": target, "statusCode": 503}
+            code = "arcane.environmentRequestFailed"
+            try:
+                async with asyncio.timeout(5):
+                    data, _ = await client.request("GET", f"/agents/{target}")
+            except (ArcaneError, TimeoutError):
+                data = None
+            if isinstance(data, dict) and data.get("id") == target:
+                if isinstance(name := data.get("name"), str) and name.strip():
+                    params["environmentName"] = " ".join(name.split())[:80]
+                if data.get("status") == "offline":
+                    code = "arcane.environmentOffline"
+            raise ArcaneError(code, status_code=503, params=params) from exc
 
 
 async def _environments(client: ArcaneClient) -> list[dict[str, Any]]:
@@ -291,11 +314,8 @@ def _result(value: Any) -> Any:
 
 
 def _error(code: str | ArcaneError) -> Any:
-    from mato_loop_backend.integrations.contracts import remote_error_params
-    from mato_loop_backend.tools.contracts import ToolResult
-
     if isinstance(code, ArcaneError):
-        return ToolResult.error(code.code, params=remote_error_params(code.status_code))
+        return ToolResult.error(code.code, params=code.params or remote_error_params(code.status_code))
     return ToolResult.error(code)
 
 

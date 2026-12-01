@@ -421,6 +421,10 @@ const messages = {
   'integration.responseTooLarge': () => 'Die Antwort der Integration ist zu groß.',
   'integration.searchUnavailable': () => 'Richte zuerst eine aktive Websuche mit Standardanbieter ein.',
   'integration.unavailable': () => 'Die Integration ist derzeit nicht erreichbar.',
+  'arcane.environmentOffline': ({ params }) =>
+    `Arcane ist erreichbar, aber die Docker-Umgebung „${params?.environmentName || params?.environmentId || 'Unbekannt'}“ ist offline.`,
+  'arcane.environmentRequestFailed': ({ params }) =>
+    `Die Arcane-Abfrage für die Docker-Umgebung „${params?.environmentName || params?.environmentId || 'Unbekannt'}“ ist fehlgeschlagen (HTTP 503).`,
   'mail.alreadyConfigured': () => 'Dieses Mail-Konto ist bereits eingerichtet.',
   'memory.disabled': () => 'Memory ist deaktiviert.',
   'memory.backendRestarted': () => 'Der Durchlauf wurde nach einem Backend-Neustart erneut eingeplant.',

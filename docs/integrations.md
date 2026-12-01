@@ -198,6 +198,8 @@ Tools expose allowlisted resource summaries, bounded logs, lifecycle operations 
 
 Project save updates only supplied fields and supports protected value references. The encrypted snapshot carries a digest and scope, not a secret/content copy. Changed configuration is rejected before save, but Arcane PATCH is not conditional and retains a final race. Included files are read-only. Clearing an existing environment or removing an override additionally requires delete; a secret resolving to empty text cannot silently authorize clearing.
 
+If listing or reading a Docker resource or project configuration returns HTTP 503, MatoLoop checks the targeted environment's status on the Arcane manager. It reports the environment as offline only if the manager confirms it; otherwise it reports the failed request with the target and HTTP status.
+
 Saving does not deploy. Deploy/pull NDJSON requires Arcane's `done` event to confirm success. Verification failure is separate from a confirmed mutation and never triggers blind redeploy. Container logs are bounded, may be truncated/incomplete and may contain private data. Unknown mutation outcomes require inspection, not automatic retry. Key/endpoint rebinding invalidates stale bindings and rules.
 
 ## OpenCode

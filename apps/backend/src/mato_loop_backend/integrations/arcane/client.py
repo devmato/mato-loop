@@ -28,10 +28,11 @@ class ArcaneConfig(BaseModel):
 
 
 class ArcaneError(RuntimeError):
-    def __init__(self, code: str, *, status_code: int | None = None) -> None:
+    def __init__(self, code: str, *, status_code: int | None = None, params: dict[str, Any] | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.status_code = status_code
+        self.params = params
 
 
 def segment(value: str) -> str:

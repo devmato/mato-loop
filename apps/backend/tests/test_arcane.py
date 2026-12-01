@@ -25,6 +25,7 @@ from mato_loop_backend.integrations.arcane.adapter import (
     _environments,
     _public,
     arcane_action,
+    arcane_get,
     arcane_list,
     arcane_project_config,
     arcane_project_save,
@@ -73,6 +74,32 @@ async def test_arcane_nullable_list_data_is_empty_but_missing_data_is_invalid(mo
         async with ArcaneClient("https://arcane.example.test", "test-key", client=transport) as client:
             with pytest.raises(ArcaneError, match="integration.invalidResponse"):
                 await client.request("GET", "/agents")
+
+
+@pytest.mark.asyncio
+async def test_arcane_runtime_503_identifies_the_offline_environment(monkeypatch):
+    def handler(request):
+        if request.url.path == "/api/agents/compute/projects/moss/runtime":
+            return httpx.Response(503, text="private upstream detail")
+        assert request.url.path == "/api/agents/compute"
+        return httpx.Response(200, json={"success": True, "data": {"id": "compute", "name": "srv-compute", "status": "offline"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as transport:
+        instance = IntegrationInstance(name="Arcane", integration_type="infrastructure", adapter_type="arcane",
+                                       config={"base_url": "https://arcane.example.test"}, credential_id=uuid4())
+        context = SimpleNamespace(db=None)
+        monkeypatch.setattr(arcane_module, "_binding", lambda *_: (instance, "revision"))
+        monkeypatch.setattr(arcane_module, "load_credential", AsyncMock())
+        monkeypatch.setattr(arcane_module, "_credential", lambda _: "test-key")
+        monkeypatch.setattr(arcane_module, "ArcaneClient", lambda url, key: ArcaneClient(url, key, client=transport))
+        result = await arcane_get(ArcaneGet(integration_id=instance.id, environment_id="compute", kind="projects",
+                                           resource_id="moss", view="runtime"), context)
+
+    assert json.loads(result.content)["error"] == {
+        "code": "arcane.environmentOffline",
+        "message": "Arcane is reachable, but the specified Docker environment is offline.",
+        "params": {"environmentId": "compute", "environmentName": "srv-compute", "statusCode": 503},
+    }
 
 
 @pytest.mark.asyncio
