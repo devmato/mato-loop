@@ -7,7 +7,7 @@ In Projekt-Sessions erhält der Agent bei vorhandenen Leserechten eine kompakte 
 ## Ein Repository verwenden
 
 1. Wähle einen verbundenen Computer und einen zugänglichen Arbeitsordner mit Git-Repository.
-2. Bei neuen Projekt-Sessions wird **Git** automatisch zum Control Center hinzugefügt, sobald im gewählten Projekt-Arbeitsordner ein Repository erkannt wird. Die App öffnet sich dabei nicht. Öffne **Control Center > Git > Repository**, um das Repository anzusehen. Unter **Einstellungen** bietet **Git-Repository anlegen** ohne vorhandenes Repository einen Agentenauftrag zur Initialisierung; er legt weder Commit noch Remote an.
+2. Bei neuen Projekt-Sessions wird **Git** automatisch zum Control Center hinzugefügt, sobald im gewählten Projekt-Arbeitsordner ein Repository erkannt wird. Die App öffnet sich dabei nicht. Öffne **Control Center > Git > Repository**, um das Repository anzusehen. Fehlt im gewählten Workspace ein Repository, zeigt **Aktionen** nur **Git-Repository anlegen**. Dieser Agentenauftrag initialisiert Git ohne Commit oder Remote.
 3. Für Projektvorgaben wähle in **Projekt bearbeiten** die Repository-Wurzel und speichere **Standard-Zielbranch** und **Standard-Arbeitsbereich**. Ein später angelegtes Repository wird beim erneuten Öffnen oder Prüfen erkannt.
 
 Git-App und Befehlspalette allein erzeugen keinen Chat. Erst Sessionstart oder Agentenauftrag speichert die Unterhaltung.
@@ -67,7 +67,7 @@ Unter **Git > Repository > Einstellungen** wählst du einen vorhandenen Remote o
 
 Eine Remoteänderung betrifft alle Worktrees. Bestehende Sessions müssen das geänderte Ziel über **Ziel übernehmen** bestätigen. Ein nachträglicher Remote setzt den Worktree nicht zurück. Veröffentlichung, Pull Requests und Remote-Synchronisierung benötigen ihn, lokale Arbeit und Review nicht.
 
-**Git** öffnet beim ersten Aufruf **Repository**. Unter **Aktionen** wählst du den [gewünschten Schritt](#nach-einer-umsetzung-automatisch-abschlieen). Klappe **Einzelaktionen** auf, um nur die gewählte Aktion für bereits vorhandene Arbeit zu starten: **Nur prüfen** (`/git-review`), **Commit**, **Lokal übernehmen** (`/git-merge`), **Nur pushen** (`/git-push`) oder **Pull (Fast-forward)**. **Nur prüfen** berichtet, ohne Projektdateien zu ändern. Repository und Remote richtest du unter **Einstellungen** ein.
+**Git** öffnet beim ersten Aufruf **Repository**. Unter **Aktionen** wählst du den [gewünschten Schritt](#nach-einer-umsetzung-automatisch-abschlieen). Klappe **Einzelaktionen** auf, um nur die gewählte Aktion für bereits vorhandene Arbeit zu starten: **Nur prüfen** (`/git-review`), **Commit**, **Lokal übernehmen** (`/git-merge`), **Nur pushen** (`/git-push`) oder **Pull (Fast-forward)**. **Nur prüfen** berichtet, ohne Projektdateien zu ändern.
 
 Vor der Übernahme setzt der Agent eigene, unveröffentlichte Aufgabencommits per Rebase auf den Zielstand und prüft das kombinierte Ergebnis. Ist der Zielstand bereits enthalten, entfällt der Rebase. Veröffentlichte, geteilte, fremde oder Merge-Commits sowie ein unklarer Veröffentlichungsstand führen vor dem Umschreiben zu einer Rückfrage. Es gibt keinen automatischen Ersatz durch einen Merge oder Force-Push. Die Übernahme ins ursprüngliche Checkout bleibt ein Fast-forward; bestehende Zielcommits werden nicht umgeschrieben.
 

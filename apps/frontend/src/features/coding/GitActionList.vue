@@ -31,16 +31,16 @@ import { computed } from 'vue'
 import { useCommandStore } from 'src/features/commands/store'
 import { useGitActionStore } from './git-actions-store'
 
-const props = defineProps({ disabled: Boolean, targetBranch: String, remote: String })
+const props = defineProps({ disabled: Boolean, missingRepository: Boolean, targetBranch: String, remote: String })
 defineEmits(['refresh'])
 const catalog = useCommandStore(), actions = useGitActionStore()
 const items = computed(() => catalog.items.filter(command => command.source === 'git'))
 const commands = names => names.map(name => items.value.find(command => command.name === name)).filter(Boolean)
-const groups = computed(() => [
+const groups = computed(() => (props.missingRepository ? [{ title: '', items: commands(['git-init']) }] : [
   { title: '', items: commands(['git-implement', 'git-check', 'git-complete']) },
   { title: 'Veröffentlichen', items: commands(['git-publish', 'git-publish-pr']) }
-].filter(group => group.items.length))
-const individual = computed(() => commands(['git-review', 'git-commit', 'git-merge', 'git-push', 'git-sync']))
+]).filter(group => group.items.length))
+const individual = computed(() => props.missingRepository ? [] : commands(['git-review', 'git-commit', 'git-merge', 'git-push', 'git-sync']))
 const busy = computed(() => props.disabled || (catalog.loading && !catalog.loaded) || actions.messageDisabled)
 function description(command) {
   if (command.name === 'git-complete' && props.targetBranch) return `${command.description} Zielbranch: ${props.targetBranch}.`

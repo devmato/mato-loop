@@ -231,21 +231,27 @@ it('shows the workflow and both publication routes above one shared hint and col
     .toEqual(['Nur prüfen', 'git-commit', 'git-merge', 'Nur pushen', 'git-sync'])
 })
 
-it('offers repository initialization in settings rather than daily actions', async () => {
+it('offers only repository initialization under actions when the workspace has no repository', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
   const chat = useChatStore()
   chat.outboxLoaded = true
   chat.current = { id: 'session', preferredExecutionAgentId: 'agent', currentDirectory: '/folder' }
-  useCommandStore().items = [{ name: 'git-init', label: 'Git-Repository anlegen', source: 'git' }]
-  const run = vi.spyOn(useGitActionStore(), 'run').mockResolvedValue('session')
+  useExecutionAgentStore().items = [{ id: 'agent', connected: true, operations: ['git.repository'] }]
+  useControlCenterStore().$patch({ activeAppId: 'git' })
+  await useControlCenterStore().setOpen(true)
+  const catalog = useCommandStore()
+  vi.spyOn(catalog, 'load').mockResolvedValue()
+  catalog.items = Object.entries({ 'git-init': 'Git-Repository anlegen', 'git-check': 'Prüfen', 'git-publish': 'Pushen', 'git-commit': 'Commit' })
+    .map(([name, label]) => ({ name, label, source: 'git' }))
+  api.post.mockResolvedValue({ data: { repository: null } })
   root = document.createElement('div')
   app = createApp({ render: () => h(GitApp) })
   app.use(pinia).use(Quasar, quasarOptions).mount(root)
   ;[...root.querySelectorAll('[role="tab"]')].find(tab => tab.textContent === 'Repository').click()
-  await nextTick()
-  root.querySelector('[aria-labelledby="git-settings-title"] .q-item--clickable').click()
-  expect([root.querySelector('[aria-label="Agentenaufträge"]').textContent, run.mock.calls]).toEqual(['', [['git-init']]])
+  await vi.waitFor(() => expect([...root.querySelectorAll('section[aria-labelledby] .q-item__label:not(.q-item__label--caption)')]
+    .map(item => [item.closest('section').querySelector('h2').textContent, item.textContent]))
+    .toEqual([['Aktionen', 'Git-Repository anlegen']]))
 })
 
 it('does not recheck a repository when computer polling replaces unchanged agents', async () => {

@@ -52,31 +52,19 @@
         <q-scroll-area class="fit">
           <div class="q-pa-md q-gutter-y-md">
             <div v-if="!repository" class="app-muted" role="status">{{ loading ? 'Repository wird geprüft …' : 'Wähle einen Computer und Workspace mit installiertem Git.' }}</div>
-            <div v-else-if="!repository.repository" class="app-muted" role="status">Im gewählten Workspace ist noch kein Git-Repository vorhanden.</div>
+            <div v-else-if="missingRepository" class="app-muted" role="status">Im gewählten Workspace ist noch kein Git-Repository vorhanden.</div>
             <section aria-labelledby="git-actions-title">
               <h2 id="git-actions-title" class="text-subtitle2 q-mt-none q-mb-sm">Aktionen</h2>
               <q-card flat bordered class="app-surface overflow-hidden">
-                <GitActionList :disabled="saving" :target-branch="targetBranch" :remote="remote" @refresh="refreshCommands" />
+                <GitActionList :disabled="saving" :missing-repository="missingRepository" :target-branch="targetBranch" :remote="remote" @refresh="refreshCommands" />
               </q-card>
             </section>
-            <section v-if="chat.current || project || repository?.repository || initCommand" aria-labelledby="git-settings-title">
+            <section v-if="project || repository?.repository" aria-labelledby="git-settings-title">
               <h2 id="git-settings-title" class="text-subtitle2 q-mt-none q-mb-sm">Einstellungen</h2>
-              <GitWorkspacePanel v-if="repository?.repository || project" :project="project" :repository="repository" :loading="loading" :target-branch="targetBranch"
+              <GitWorkspacePanel :project="project" :repository="repository" :loading="loading" :target-branch="targetBranch"
                 :remote="remote" :remote-disabled="busy || !online" @changed="refresh" @removed="refreshAfterRemoval" @edit-remote="openRemote"
                 @inspect-worktrees="refreshRepository({ worktreeDetails: true })"
                 @project-defaults="projectOpen = true" />
-              <q-card v-if="!repository?.repository && initCommand" flat bordered class="app-surface">
-                <q-list>
-                  <q-item clickable :disable="saving || commands.messageDisabled" @click="initRepository">
-                    <q-item-section avatar><q-icon :name="initCommand.icon" color="primary" /></q-item-section>
-                    <q-item-section>
-                      <q-item-label>{{ initCommand.label }}</q-item-label>
-                      <q-item-label caption>{{ initCommand.description }}</q-item-label>
-                    </q-item-section>
-                    <q-item-section side><q-icon name="play_arrow" /></q-item-section>
-                  </q-item>
-                </q-list>
-              </q-card>
             </section>
           </div>
         </q-scroll-area>
@@ -141,8 +129,7 @@ const additions = computed(() => gitState.value?.files.some(file => file.additio
 const deletions = computed(() => gitState.value?.files.some(file => file.deletions == null) ? '–' : (gitState.value?.files || []).reduce((sum, file) => sum + file.deletions, 0))
 const fileFilter = ref('')
 const filteredFiles = computed(() => (gitState.value?.files || []).filter(file => file.path.toLocaleLowerCase().includes((fileFilter.value || '').toLocaleLowerCase())))
-const { commands: catalog, refresh: refreshCommands } = useCommandCatalog(visible)
-const initCommand = computed(() => catalog.items.find(command => command.name === 'git-init'))
+const { refresh: refreshCommands } = useCommandCatalog(visible)
 const saving = ref(false), remoteOpen = ref(false), projectOpen = ref(false)
 const refreshing = ref(false), refreshingWorkspace = ref(false)
 const remoteName = ref('origin'), remoteUrl = ref('')
@@ -161,6 +148,7 @@ const { repository, loading, error, refresh: refreshRepository } = useRepository
     }
   }
 )
+const missingRepository = computed(() => Boolean(repository.value && !repository.value.repository))
 const boundContext = computed(() => binding.value.executionAgentId === context.value?.preferredExecutionAgentId
   && (Boolean(repository.value?.commonDirectory && repository.value.commonDirectory === binding.value.commonDirectory)
     || [binding.value.repository, binding.value.path].includes(repository.value?.repository)))
@@ -222,9 +210,6 @@ watch(() => chat.current?.id, (id, previous) => {
 watch(scopeKey, () => { remoteOpen.value = false; projectOpen.value = false })
 
 function selectRemote(name) { remoteUrl.value = repository.value?.remoteUrls?.[name] || '' }
-async function initRepository() {
-  try { await commands.run('git-init') } catch { /* Central API toast. */ }
-}
 function openRemote() {
   remoteScope.value = scopeKey.value
   remoteName.value = remote.value || repository.value?.defaultRemote || 'origin'
