@@ -126,6 +126,9 @@
                   v-if="presentation.items.length"
                   :items="presentation.items"
                   :kind="approvalPresentationKind"
+                  :legacy-microsoft365="approvalTool.name?.startsWith('m365_')"
+                  :legacy-arguments="approvalTool.arguments"
+                  :legacy-tool="approvalTool.name"
                 />
               </div>
               <q-btn

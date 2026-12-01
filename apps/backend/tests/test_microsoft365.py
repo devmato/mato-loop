@@ -1004,6 +1004,14 @@ async def test_graph_tools_read_own_mailbox_with_bound_pagination_and_plain_text
     assert page["messages"][0]["importance"] == "high"
     assert len(requests) == 1
     message_token, cursor = page["messages"][0]["messageToken"], page["nextCursor"]
+    (read_permission,) = await adapter._permission(
+        adapter.MessageArguments(integration_id=instance.id, message_token=message_token), context,
+    )
+    assert {item.label: item.value for item in read_permission.display_items}["Ziel (zuletzt gesehen)"] == "Invoice"
+    (old_permission,) = await adapter._permission(
+        adapter.MessageArguments(integration_id=instance.id, message_token=adapter._encode(instance, "message", "old-id")), context,
+    )
+    assert {item.label: item.value for item in old_permission.display_items}["Ziel"] == "Ausgewählte E-Mail (Name nicht verfügbar)"
     assert next_link not in cursor
     message = json.loads(
         (
@@ -1419,6 +1427,10 @@ async def test_calendar_view_uses_offset_period_and_query_bound_paging(transport
         "organizer": {"emailAddress": {"name": "Organizer", "address": "organizer@example.com"}},
     }
     assert len(requests) == 2
+    (event_permission,) = await organizer.read_event_permission(
+        organizer.EventTarget(integration_id=instance.id, event_token=page["events"][0]["eventToken"]), context,
+    )
+    assert {item.label: item.value for item in event_permission.display_items}["Ziel (zuletzt gesehen)"] == "Standup"
     transport(lambda _request: httpx.Response(200, json={
         **organizer_resource("event"), "id": "occurrence", "body": {"contentType": "text", "content": "Agenda"},
     }))
@@ -1520,6 +1532,85 @@ def organizer_resource(kind):
         "link": {"id": "item", "displayName": "Source", "webUrl": "https://example.com/"},
         "attachment": {"@odata.type": "#microsoft.graph.taskFileAttachment", "id": "item", "name": "file.txt", "size": 4},
     }[kind]
+
+
+async def test_todo_approval_shows_target_and_only_supplied_changes(transport, organizer_context):
+    instance, context = organizer_context
+    transport(lambda _request: httpx.Response(200, json=organizer_resource("task")))
+    args = organizer.TodoUpdate(
+        integration_id=instance.id, kind="task", resource_token=todo_token(instance),
+        fields={"body": "Erste Zeile\nZweite Zeile", "due": None},
+    )
+    (request,) = await organizer.permission(args, context)
+    items = {item.label: item.value for item in request.display_items}
+    assert {
+        "Aktion": items["Aktion"], "Ziel": items["Ziel"], "Neu · Inhalt": items["Neu · Inhalt"],
+        "Neu · Fällig": items["Neu · Fällig"], "Neu · Status": items.get("Neu · Status"),
+    } == {
+        "Aktion": "Aufgabe ändern", "Ziel": "Task", "Neu · Inhalt": "Erste Zeile\nZweite Zeile",
+        "Neu · Fällig": "Entfernen", "Neu · Status": None,
+    }
+
+
+async def test_event_approval_omits_timezone_when_times_are_unchanged(transport, organizer_context):
+    instance, context = organizer_context
+    transport(lambda _request: httpx.Response(200, json=organizer_resource("event")))
+    args = organizer.EventUpdate(
+        integration_id=instance.id, event_token=adapter._encode(instance, "event", "event"),
+        fields={"subject": "Changed", "time_zone": "Europe/Berlin"},
+    )
+    (request,) = await organizer.permission(args, context)
+    assert "Neu · Zeitzone" not in {item.label for item in request.display_items}
+
+
+def test_reference_marks_truncated_display_name(tool_context):
+    instance, _ = tool_context
+    token = adapter._encode(instance, "message", "id", display_name="A" * 513)
+    assert adapter._reference(token, instance, "message").display_name == "A" * 509 + "..."
+
+
+async def test_create_approval_does_not_describe_null_as_removal(transport, organizer_context):
+    instance, context = organizer_context
+    transport(lambda _request: httpx.Response(200, json=organizer_resource("list")))
+    args = organizer.TodoCreate(
+        integration_id=instance.id, kind="task", parent_token=todo_token(instance, "list"),
+        fields={"title": "New", "due": None, "reminder": None},
+    )
+    (request,) = await organizer.permission(args, context)
+    assert [(item.label, item.value) for item in request.display_items if item.label in {"Fällig", "Erinnerung"}] == [
+        ("Fällig", "Nicht gesetzt"), ("Erinnerung", "Nicht gesetzt"),
+    ]
+
+
+async def test_mail_draft_approval_shows_cleared_recipients(transport, tool_context):
+    instance, context = tool_context
+    transport(lambda request: httpx.Response(200, json=(
+        {"value": []} if request.url.path.endswith("/attachments")
+        else {"id": "draft", "subject": "Original", "isDraft": True, "changeKey": "one",
+              "body": {"contentType": "text", "content": "Original message"}}
+    )))
+    args = adapter.NewDraftArguments(
+        integration_id=instance.id, message_token=adapter._encode(instance, "message", "draft"),
+        to=[], body="Neue Nachricht",
+    )
+    (request,) = await adapter._permission(args, context)
+    items = {item.label: item.value for item in request.display_items}
+    assert (items["Bisheriger Betreff"], items["Neu · An"], items["Neu · Inhalt"], "Neu · Betreff" in items) == (
+        "Original", (), "Neue Nachricht", False,
+    )
+
+
+async def test_calendar_read_approval_shows_operation_and_period(tool_context):
+    instance, context = tool_context
+    args = adapter.CalendarArguments(
+        integration_id=instance.id, operation="list_events",
+        start="2026-11-12T10:00:00+01:00", end="2026-11-12T11:00:00+01:00",
+    )
+    (request,) = await adapter._permission(args, context)
+    items = {item.label: item.value for item in request.display_items}
+    assert (items["Aktion"], items["Kalender"], items["Beginn"], items["Ende"]) == (
+        "Termine anzeigen", "Standardkalender", "2026-11-12T10:00:00+01:00", "2026-11-12T11:00:00+01:00",
+    )
 
 
 @pytest.mark.parametrize("scenario", [
@@ -1715,6 +1806,10 @@ async def test_todo_tokens_and_pagination_remain_owner_and_query_bound(transport
     args = organizer.TodoRead(integration_id=instance.id, operation="list_tasks", resource_token=todo_token(instance, "list"), limit=100)
     content = (await organizer.read_todo(args, context)).content
     page = json.loads(content)
+    (read_permission,) = await organizer.permission(organizer.TodoRead(
+        integration_id=instance.id, operation="get", resource_token=page["resources"][0]["resourceToken"],
+    ), context)
+    assert {item.label: item.value for item in read_permission.display_items}["Ziel (zuletzt gesehen)"] == "Task 00 " + "x" * 55
     projected = model_tool_references("m365_todo", content, uuid4())
     assert len(json.loads(projected)["resources"]) == 60 and len(projected) <= 16_000
     assert not {"id", "body", "recurrence", "@odata.etag", "lastModifiedDateTime"} & page["resources"][0].keys()

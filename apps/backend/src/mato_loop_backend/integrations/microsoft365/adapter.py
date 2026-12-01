@@ -37,11 +37,14 @@ from mato_loop_backend.integrations.microsoft365.client import (
 from mato_loop_backend.integrations.microsoft365.composition import MAX_OUTGOING_BYTES
 from mato_loop_backend.integrations.microsoft365.oauth import access_token
 from mato_loop_backend.integrations.microsoft365.organizer import ORGANIZER_ACTIONS, organizer_tools
+from mato_loop_backend.permissions.policy import PermissionDisplayItem
 from mato_loop_backend.security import CredentialCipher
 from mato_loop_backend.settings import InstanceLimits, IntegrationInstance, SettingsStore
 from mato_loop_backend.tools.actions import _SESSION_FILES_READ, _SESSION_FILES_WRITE, ToolAction
 from mato_loop_backend.tools.argument_errors import invalid_argument
 from mato_loop_backend.tools.contracts import ToolResult
+
+from .approval_display import fields as approval_fields
 
 READ = ToolAction("mail.read", "E-Mails lesen", category="read")
 DRAFTS = ToolAction("mail.drafts", "E-Mail-Entwürfe verwalten", category="write", mutates=True)
@@ -155,6 +158,7 @@ class Reference(BaseModel):
     kind: Literal["message", "folders", "search", "conversation", "attachments", "attachment", "calendars", "events", "event", "todo", "todo_page"]
     target: str = Field(min_length=1, max_length=32_000)
     query_binding: str = ""
+    display_name: str | None = Field(default=None, max_length=512)
 
 
 def binding_revision(instance: IntegrationInstance) -> str:
@@ -190,18 +194,19 @@ def _query_binding(arguments: BaseModel) -> str:
     ).hexdigest()
 
 
-def _encode(instance: IntegrationInstance, kind: str, target: str, query_binding: str = "") -> str:
+def _encode(instance: IntegrationInstance, kind: str, target: str, query_binding: str = "", *, display_name: str | None = None) -> str:
     value = Reference(
         integration_id=instance.id,
         revision=hashlib.sha256(binding_revision(instance).encode()).hexdigest(),
         kind=kind,
         target=target,
         query_binding=query_binding,
+        display_name=(display_name[:509] + "..." if len(display_name) > 512 else display_name) if display_name else None,
     )
-    return CredentialCipher().encrypt(value.model_dump(mode="json")).decode("ascii")
+    return CredentialCipher().encrypt(value.model_dump(mode="json", exclude_none=True)).decode("ascii")
 
 
-def _decode(value: str, instance: IntegrationInstance, kind: str, query_binding: str = "") -> str:
+def _reference(value: str, instance: IntegrationInstance, kind: str, query_binding: str = "") -> Reference:
     try:
         reference = Reference.model_validate(CredentialCipher().decrypt(value.encode("ascii")))
         if (
@@ -211,9 +216,21 @@ def _decode(value: str, instance: IntegrationInstance, kind: str, query_binding:
             or reference.query_binding != query_binding
         ):
             raise ValueError("Reference binding mismatch")
-        return reference.target
+        return reference
     except (InvalidToken, ValueError, UnicodeError) as exc:
         raise Microsoft365Error("integration.staleReference") from exc
+
+
+def _decode(value: str, instance: IntegrationInstance, kind: str, query_binding: str = "") -> str:
+    return _reference(value, instance, kind, query_binding).target
+
+
+def _read_target(reference: Reference, fallback: str) -> tuple[PermissionDisplayItem, ...]:
+    return (
+        PermissionDisplayItem("Ziel (zuletzt gesehen)", reference.display_name)
+        if reference.display_name else PermissionDisplayItem("Ziel", fallback),
+        PermissionDisplayItem("Technische Details (Microsoft 365)", reference.target, format="code"),
+    )
 
 
 def _result(payload: dict[str, Any]) -> ToolResult:
@@ -222,7 +239,7 @@ def _result(payload: dict[str, Any]) -> ToolResult:
 
 def _message_payload(message: Message, instance: IntegrationInstance, *, summary: bool = False) -> dict[str, Any]:
     result = {
-        "messageToken": _encode(instance, "message", message.id),
+        "messageToken": _encode(instance, "message", message.id, display_name=message.subject),
         "subject": message.subject,
         "from": message.from_.emailAddress.model_dump() if message.from_ else None,
         "to": [recipient.emailAddress.model_dump() for recipient in message.toRecipients],
@@ -567,7 +584,7 @@ async def read_calendar(arguments: CalendarArguments, context: Any):
                     exclude_none=True,
                  ),
                  **({"bodyPreview": item.bodyPreview[:255]} if item.bodyPreview is not None else {}),
-                 "eventToken": _encode(instance, "event", item.id)}
+                 "eventToken": _encode(instance, "event", item.id, display_name=item.subject)}
                 for item in events
             ]}
         return _result({**payload, "nextCursor": _encode(instance, kind, next_link, query_binding) if next_link else None})
@@ -633,7 +650,47 @@ async def _permission(arguments, context):
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
     action = SEND if is_send else DELETE if is_delete else DRAFTS if is_draft else CALENDAR_READ if isinstance(arguments, CalendarArguments) else READ
     display_items = ()
-    if is_draft:
+    if isinstance(arguments, FolderArguments):
+        display_items = (
+            PermissionDisplayItem("Aktion", "E-Mail-Ordner anzeigen"),
+            PermissionDisplayItem("Ordner", "Ausgewählter Ordner" if arguments.parent_folder_id else "Oberste Ebene"),
+            PermissionDisplayItem("Anzahl", f"Bis zu {arguments.limit}"),
+        )
+        if arguments.parent_folder_id:
+            display_items += (PermissionDisplayItem("Technische Details (Microsoft 365)", f"Ordner-ID: {arguments.parent_folder_id}", format="code"),)
+    elif isinstance(arguments, SearchArguments):
+        display_items = (
+            PermissionDisplayItem("Aktion", "E-Mails suchen" if arguments.query else "E-Mails anzeigen"),
+            PermissionDisplayItem("Ordner", "Ausgewählter Ordner" if arguments.folder_id else "Posteingang"),
+            *((PermissionDisplayItem("Suchbegriff", arguments.query),) if arguments.query else ()),
+            PermissionDisplayItem("Anzahl", f"Bis zu {arguments.limit}"),
+        )
+        if arguments.folder_id:
+            display_items += (PermissionDisplayItem("Technische Details (Microsoft 365)", f"Ordner-ID: {arguments.folder_id}", format="code"),)
+    elif isinstance(arguments, MessageArguments):
+        operation = {"message": "E-Mail lesen", "conversation": "Unterhaltung anzeigen", "attachments": "E-Mail-Anhänge anzeigen"}[arguments.view]
+        display_items = (
+            PermissionDisplayItem("Aktion", operation),
+            *_read_target(_reference(arguments.message_token, instance, "message"), "Ausgewählte E-Mail (Name nicht verfügbar)"),
+        )
+        if arguments.view != "message":
+            display_items += (PermissionDisplayItem("Anzahl", f"Bis zu {arguments.limit}"),)
+    elif isinstance(arguments, DownloadArguments):
+        display_items = (
+            PermissionDisplayItem("Aktion", "Ausgewählten E-Mail-Anhang speichern"),
+            PermissionDisplayItem("Datei", arguments.path),
+        )
+    elif isinstance(arguments, CalendarArguments):
+        display_items = (PermissionDisplayItem("Aktion", "Kalender anzeigen" if arguments.operation == "list_calendars" else "Termine anzeigen"),)
+        if arguments.operation == "list_events":
+            display_items += (
+                PermissionDisplayItem("Kalender", "Ausgewählter Kalender" if arguments.calendar_id else "Standardkalender"),
+                *approval_fields(arguments.model_dump(mode="json", include={"start", "end"})),
+            )
+        display_items += (PermissionDisplayItem("Anzahl", f"Bis zu {arguments.limit}"),)
+        if arguments.calendar_id:
+            display_items += (PermissionDisplayItem("Technische Details (Microsoft 365)", f"Kalender-ID: {arguments.calendar_id}", format="code"),)
+    elif is_draft:
         if isinstance(arguments, NewDraftArguments):
             display_items = (
                 PermissionDisplayItem("Empfänger", tuple(arguments.to), format="list"),
@@ -643,6 +700,8 @@ async def _permission(arguments, context):
             PermissionDisplayItem("Nachricht", arguments.body),
             PermissionDisplayItem("Aktion", "In Outlook als Entwurf speichern; nicht versenden."),
         )
+        if isinstance(arguments, DraftArguments):
+            display_items += (PermissionDisplayItem("Ziel", "Antwort auf ausgewählte E-Mail"),)
     requests = (
         integration_operation_permission(
             capability=action.capability,
@@ -687,22 +746,23 @@ async def _permission(arguments, context):
             values = {
                 "Betreff": message.subject,
                 "Von": message.from_.emailAddress.address if message.from_ else "",
-                "Ordner": message.parentFolderId or "",
                 "Aktion": "E-Mail in Outlook löschen. Im Papierkorb kann dies endgültig sein.",
             }
         else:
-            values = {
-                "Bisheriger Betreff": message.subject,
-                "Änderungen": json.dumps(
-                    arguments.model_dump(exclude_unset=True, exclude={"integration_id", "message_token"}),
-                    ensure_ascii=False,
-                ),
-                "Aktion": "Vorhandenen Entwurf ändern; Signatur nicht erneut anfügen, vorhandene Anhänge behalten.",
-            }
-        requests = (replace(requests[0], display_items=tuple(
-            PermissionDisplayItem(label, value, format="list" if isinstance(value, tuple) else "text")
-            for label, value in values.items() if value
-        )),)
+            changes = arguments.model_dump(mode="json", exclude_unset=True, exclude={"integration_id", "message_token", "attachments"})
+            display_items = (
+                PermissionDisplayItem("Aktion", "Vorhandenen Entwurf ändern; Signatur nicht erneut anfügen, vorhandene Anhänge behalten."),
+                PermissionDisplayItem("Bisheriger Betreff", message.subject or "(ohne Betreff)"),
+                *approval_fields(changes, prefix="Neu · "),
+            )
+        if is_send or is_delete:
+            display_items = tuple(
+                PermissionDisplayItem(label, value, format="list" if isinstance(value, tuple) else "text")
+                for label, value in values.items() if value
+            )
+            if is_delete and message.parentFolderId:
+                display_items += (PermissionDisplayItem("Technische Details (Microsoft 365)", f"Ordner-ID: {message.parentFolderId}", format="code"),)
+        requests = (replace(requests[0], display_items=display_items),)
     if (is_draft and not is_update) or (is_send and not arguments.message_token):
         soup = BeautifulSoup(config.signature_html, "html.parser")
         signature_items = ()
