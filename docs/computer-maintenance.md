@@ -23,9 +23,10 @@ when connected, update-capable computers differ from the valid backend installat
 target and have no active or recently unconfirmed maintenance. One confirmation names
 the selected computers and explains interruption and version synchronization. The UI
 then starts each through the existing per-computer maintenance endpoint, rechecking
-eligibility before dispatch. The shared manual flow handles individual sudo prompts
-and named errors; a failed start does not stop the remaining computers. The summary
-counts confirmed starts, while the existing maintenance status tracks completion.
+eligibility before dispatch. The shared manual flow handles individual sudo prompts;
+a failed start does not stop the remaining computers. One progress notice follows
+the existing maintenance jobs and summarizes confirmed results. Expected interruption
+toasts are muted only for the affected computer while its manual update is pending.
 
 An omitted or blank alias is stored as an empty string in the existing column.
 `displayName` resolves the custom alias, the last reported computer name, or

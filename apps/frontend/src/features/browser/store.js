@@ -101,7 +101,7 @@ export const useBrowserStore = defineStore('browser', {
             this.navigationPending = false
             this.selectingPreview = null
             this.updateViewOnly()
-            if (requested && this.ownsDisplay && this.viewVisible) notifyError({ error: message.error })
+            if (requested && this.ownsDisplay && this.viewVisible) notifyError({ error: message.error }, undefined, agentId)
             return
           }
           if (message.operation === 'resize') {
@@ -441,7 +441,7 @@ export const useBrowserStore = defineStore('browser', {
         return current() ? data : null
       } catch (error) {
         if (!current()) return null
-        notifyError(error)
+        notifyError(error, undefined, error.config?.params?.execution_agent_id ?? this.agentId)
         throw error
       }
     },

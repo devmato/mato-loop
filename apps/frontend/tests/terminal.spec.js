@@ -102,7 +102,7 @@ describe('terminal', () => {
     const { store, socket } = connectedStore()
     socket.message({ type: 'error', error: { code: 'terminal.unavailable' } })
     expect(store.ready).toBe(true)
-    expect(notifyError).toHaveBeenCalledWith({ error: { code: 'terminal.unavailable' } }, expect.any(String))
+    expect(notifyError).toHaveBeenCalledWith({ error: { code: 'terminal.unavailable' } }, expect.any(String), store.agentId)
   })
 
   it('resizes and retries dimensions that could not be sent while suspended', () => {

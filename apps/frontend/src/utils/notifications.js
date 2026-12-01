@@ -1,12 +1,18 @@
 import { Notify } from 'quasar'
 import { readonly, ref } from 'vue'
-import { apiErrorMessage } from 'src/utils/api-errors'
+import { apiErrorMessage, errorDescriptor } from 'src/utils/api-errors'
 
 const unavailable = ref(false)
 export const backendUnavailable = readonly(unavailable)
 let checkTimer = null
 let outage = null
 const pendingErrors = new Set()
+const updatingAgents = new Map()
+const updateInterruptionCodes = new Set([
+  'executionAgent.protocolError', 'executionAgent.unavailable', 'executionAgent.replaced',
+  'executionAgent.timeout', 'maintenance.busy',
+  'browser.notConnected', 'browser.unavailable', 'terminal.unavailable'
+])
 
 export function notifyBackendUnavailable(probe, error = null) {
   if (error && !unavailable.value) pendingErrors.add(apiErrorMessage(error))
@@ -39,7 +45,19 @@ export function notifyBackendReachable() {
   pendingErrors.clear()
 }
 
-export function notifyError(error, fallback) {
+export function muteAgentUpdateErrors(agentId) {
+  const token = Symbol()
+  updatingAgents.set(agentId, token)
+  return () => {
+    if (updatingAgents.get(agentId) === token) updatingAgents.delete(agentId)
+  }
+}
+
+export function notifyError(error, fallback, agentId) {
+  const config = error?.config
+  const id = agentId ?? config?.params?.execution_agent_id ?? config?.params?.executionAgentId
+    ?? config?.url?.match(/^\/execution-agents\/([^/?]+)(?:[/?]|$)/)?.[1]
+  if (updatingAgents.has(id) && updateInterruptionCodes.has(errorDescriptor(error)?.code)) return
   Notify.create({
     type: 'negative',
     message: apiErrorMessage(error, fallback)
@@ -47,17 +65,20 @@ export function notifyError(error, fallback) {
 }
 
 export async function withRemovalNotice(operation, { pending = 'Wird entfernt …', success } = {}) {
+  const result = await withProgressNotice(operation, pending)
+  if (result !== false && success) Notify.create({ type: 'positive', message: success })
+  return result
+}
+
+export async function withProgressNotice(operation, message) {
   let dismiss
   const timer = setTimeout(() => {
-    dismiss = Notify.create({ message: pending, spinner: true, timeout: 0, group: false })
+    dismiss = Notify.create({ message, spinner: true, timeout: 0, group: false })
   }, 400)
-  let result
   try {
-    result = await operation()
+    return await operation()
   } finally {
     clearTimeout(timer)
     dismiss?.()
   }
-  if (result !== false && success) Notify.create({ type: 'positive', message: success })
-  return result
 }

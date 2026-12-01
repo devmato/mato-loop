@@ -203,8 +203,9 @@ import { agentDisplayName, agentPlatformLabel } from 'src/features/computers/dis
 import { agentVersionLabel } from 'src/features/computers/version'
 import { useConfirm } from 'src/composables/confirm'
 import { formatAbsoluteDateTime } from 'src/utils/date-time'
-import { apiErrorMessage, errorDescriptor } from 'src/utils/api-errors'
-import { notifyError, withRemovalNotice } from 'src/utils/notifications'
+import { apiErrorMessage, errorDescriptor, isApiConnectionFailure } from 'src/utils/api-errors'
+import { muteAgentUpdateErrors, notifyError, withProgressNotice, withRemovalNotice } from 'src/utils/notifications'
+import { MAINTENANCE_LIMIT_MS } from './store'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 
 defineOptions({ name: 'ExecutionAgentSettingsPage' })
@@ -259,7 +260,7 @@ const computerDetails = computed(() => managedAgent.value ? [
 
 function canMaintain(agent) {
   return agent?.connected && !(['running', 'unknown'].includes(agent.maintenance?.status)
-    && Date.now() - Date.parse(agent.maintenance.startedAt) <= 65 * 60_000)
+    && Date.now() - Date.parse(agent.maintenance.startedAt) <= MAINTENANCE_LIMIT_MS)
 }
 
 function supportsUpdate(agent) {
@@ -369,21 +370,69 @@ async function maintain(agent, action) {
   if (!selected.length) return
   maintenanceBusy.value = true
   try {
-    if (action === 'update' && !await confirmUpdates(selected)) return
-    if (action === 'uninstall' && !await confirm(
+    if (action === 'update') {
+      if (await confirmUpdates(selected)) await updateAgents(selected, Boolean(agent))
+      return
+    }
+    if (!await confirm(
       `Agent auf „${agentDisplayName(agent)}“ deinstallieren? Programm und Dienst werden entfernt. Kopplungsdaten und Workspaces bleiben erhalten. Den Computereintrag kannst du anschließend separat entfernen.`,
       'Agent deinstallieren', { okLabel: 'Deinstallieren', okColor: 'negative' }
     )) return
-    let started = 0
-    for (const selectedAgent of selected) {
-      const current = agent || agents.byId(selectedAgent.id)
-      if (!agent && !needsUpdate(current)) continue
-      if (await requestMaintenance(current, action)) started += 1
+    const result = await requestMaintenance(agent, action)
+    if (result.status === 'accepted') $q.notify({ type: 'positive', message: 'Wartung gestartet' })
+    else if (result.error) {
+      $q.notify({ type: 'negative', message: `${agentDisplayName(agent)}: ${apiErrorMessage(result.error)}` })
     }
-    if (started) $q.notify({ type: 'positive', message: agent ? 'Wartung gestartet' : `Updates für ${started} ${started === 1 ? 'Agent' : 'Agents'} gestartet` })
   } finally {
     maintenanceBusy.value = false
   }
+}
+
+async function updateAgents(selected, single) {
+  const pending = selected.length === 1 ? 'Agent wird aktualisiert …' : `${selected.length} Agents werden aktualisiert …`
+  const results = await withProgressNotice(async () => {
+    const completions = []
+    for (const selectedAgent of selected) {
+      const { id } = selectedAgent
+      const current = agents.byId(id)
+      const name = agentDisplayName(current || selectedAgent)
+      if (!(single ? canMaintain(current) && supportsUpdate(current) : needsUpdate(current))) {
+        completions.push({ name, status: 'skipped' })
+        continue
+      }
+      const start = await requestMaintenance(current, 'update')
+      if (start.status !== 'accepted') {
+        completions.push({ name, ...start })
+        continue
+      }
+      completions.push(agents.waitForUpdate(id, start.job)
+        .then(job => ({ name, ...job }))
+        .finally(start.unmute))
+    }
+    // The shell normally delivers changes; reconcile while waiting if an event was missed.
+    const refresh = setInterval(() => {
+      void agents.fetchAll({ suppressErrorToast: true }).catch(() => {})
+    }, 30_000)
+    try { return await Promise.all(completions) } finally { clearInterval(refresh) }
+  }, pending)
+  const succeeded = results.filter(result => result.status === 'succeeded').length
+  const groups = [
+    ['failed', 'Fehlgeschlagen'], ['unknown', 'Ergebnis unbestätigt'], ['skipped', 'Nicht gestartet']
+  ].flatMap(([status, label]) => {
+    const entries = results.filter(result => result.status === status)
+    if (!entries.length) return []
+    const names = entries.map(({ name, error, errorCode }) => {
+      const detail = status === 'failed' && (error || (errorCode && errorCode !== 'maintenance.failed' && { code: errorCode }))
+      return detail ? `${name} (${apiErrorMessage(detail)})` : name
+    })
+    return [`${label}: ${names.join(', ')}`]
+  })
+  const updated = succeeded ? `${succeeded} ${succeeded === 1 ? 'Agent' : 'Agents'} aktualisiert` : ''
+  $q.notify({
+    type: groups.length ? 'warning' : 'positive',
+    message: updated || 'Kein Agent-Update bestätigt',
+    ...(groups.length ? { caption: groups.join(' · ') } : {}), group: false
+  })
 }
 
 function confirmUpdates(selected) {
@@ -403,22 +452,26 @@ function confirmUpdates(selected) {
 async function requestMaintenance(agent, action) {
   let password = null
   do {
+    const unmute = action === 'update' ? muteAgentUpdateErrors(agent.id) : undefined
     try {
-      await agents.startMaintenance(agent.id, action, password, { suppressErrorToast: true })
-      return true
+      const job = await agents.startMaintenance(agent.id, action, password, { suppressErrorToast: true })
+      return { status: 'accepted', job, unmute }
     } catch (error) {
+      unmute?.()
       const code = errorDescriptor(error)?.code
       if (code !== 'process.sudoAuthRequired' && code !== 'process.sudoAuthFailed') {
-        $q.notify({ type: 'negative', message: `${agentDisplayName(agent)}: ${apiErrorMessage(error)}` })
-        return false
+        const unknown = isApiConnectionFailure(error)
+          || ['executionAgent.outcomeUnknown', 'executionAgent.timeout', 'executionAgent.replaced'].includes(code)
+        return { status: unknown ? 'unknown' : 'failed', error }
       }
-      if (password) notifyError(error)
+      if (password && action !== 'update') notifyError(error)
+      const retry = password && action === 'update' ? `${apiErrorMessage(error)} ` : ''
       password = await new Promise((resolve) => {
         $q.dialog({
           transitionDuration: 0,
           color: 'primary',
           title: 'sudo-Passwort benötigt',
-          message: `Gib das sudo-Passwort auf „${agentDisplayName(agent)}“ für diese Wartung ein. Es wird nur für diesen Auftrag verwendet.`,
+          message: `${retry}Gib das sudo-Passwort auf „${agentDisplayName(agent)}“ für diese Wartung ein. Es wird nur für diesen Auftrag verwendet.`,
           prompt: { model: '', type: 'password', label: 'sudo-Passwort', outlined: true, dense: true, maxlength: 4096, autocomplete: 'new-password', isValid: Boolean },
           cancel: { label: 'Abbrechen', color: undefined, class: 'app-muted', flat: true, noCaps: true },
           ok: { label: 'Wartung starten', color: 'primary', unelevated: true, noCaps: true },
@@ -427,7 +480,7 @@ async function requestMaintenance(agent, action) {
       })
     }
   } while (password !== null)
-  return false
+  return { status: 'skipped' }
 }
 
 async function copy(value, label) {

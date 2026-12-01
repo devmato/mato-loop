@@ -35,7 +35,7 @@ Nach einem Server-Update kann die installierte Web-App oben mittig melden: **Ein
 
 ## Computer-Agents aktualisieren
 
-Öffne **Einstellungen > Computer > Verwalten > Aktionen > Agent aktualisieren**. **Agents aktualisieren (N)** neben **Computer hinzufügen** kann mehrere verbundene, updatefähige Computer nach einer gemeinsamen Bestätigung starten. Der Wartungsstatus zeigt den tatsächlichen Abschluss; eine gestartete Aktualisierung ist noch kein Erfolg.
+Öffne **Einstellungen > Computer > Verwalten > Aktionen > Agent aktualisieren**. **Agents aktualisieren (N)** neben **Computer hinzufügen** startet mehrere verbundene, updatefähige Computer nach einer gemeinsamen Bestätigung. Eine gemeinsame Meldung zeigt den Fortschritt und fasst die bestätigten Ergebnisse zusammen. Erwartete Verbindungsfehler der betroffenen Computer erscheinen währenddessen nicht als separate rote Meldungen. Details findest du im Wartungsstatus des jeweiligen Computers.
 
 Die Aktualisierung verwendet den exakten Commit des laufenden Backends, auch wenn dieser älter ist. Dirty- oder unbekannte Backendstände liefern kein verwaltetes Installationsziel. Lokale Checkouts bleiben ein ausdrücklicher Entwicklungsweg und werden nicht durch verwaltete Updates verändert.
 

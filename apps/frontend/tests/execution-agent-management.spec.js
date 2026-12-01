@@ -17,6 +17,7 @@ vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), patch: vi.fn(), post: vi
 
 import ExecutionAgentSettingsPage from '../src/features/computers/ExecutionAgentSettingsPage.vue'
 import { useExecutionAgentStore } from '../src/stores/execution-agents'
+import { notifyError } from 'src/utils/notifications'
 import { api } from 'src/boot/axios'
 
 let app, root
@@ -169,10 +170,10 @@ it('shares settings with creation, preserves tab drafts and copies the selected 
   await vi.waitFor(() => expect(root.textContent).toContain('Computer 12345678'))
 })
 
-it('confirms eligible bulk updates once, continues after errors and uses the existing sudo prompt', async () => {
+it('groups bulk update progress and confirmed results without red interruption toasts for the updating computer', async () => {
   const currentVersion = '2026-10-08-aaaaaaaa'
   const agent = { connected: true, pairingState: 'paired', agentVersion: '2026-10-07-bbbbbbbb', operations: ['maintenance.start', 'maintenance.update.interrupt'] }
-  const running = { action: 'update', status: 'running', startedAt: new Date().toISOString() }
+  const running = { jobId: 'update-job', action: 'update', status: 'running', startedAt: new Date().toISOString() }
   const items = [
     { ...agent, id: 'desktop', alias: 'Desktop' },
     { ...agent, id: 'laptop', alias: 'Laptop' },
@@ -210,14 +211,29 @@ it('confirms eligible bulk updates once, continues after errors and uses the exi
   expect(updateButton().disabled).toBe(true)
   expect([root.querySelector('[aria-label="Aktuell verwalten"]').disabled,
     [...root.querySelectorAll('header button')].find(button => button.textContent.includes('Computer hinzufügen')).disabled]).toEqual([false, false])
-  expect(document.body.textContent).toContain('Desktop:')
   const password = document.querySelector('input[type="password"]')
   expect(password.closest('.q-dialog').textContent).toContain('„Laptop“')
   password.value = 'one-time password'
   password.dispatchEvent(new Event('input', { bubbles: true }))
   await vi.waitFor(() => expect(dialogButton('Wartung starten').disabled).toBe(false))
   dialogButton('Wartung starten').click()
-  await vi.waitFor(() => expect(document.body.textContent).toContain('Updates für 1 Agent gestartet'))
+  await vi.waitFor(() => expect(store.byId('laptop').maintenance).toEqual(running))
+  const notices = () => [...document.querySelectorAll('.q-notification')].map(element => element.textContent)
+  await vi.waitFor(() => expect(notices().filter(text => text.includes('2 Agents werden aktualisiert …'))).toHaveLength(1))
+  notifyError({ error: { code: 'executionAgent.protocolError' } }, undefined, 'laptop')
+  notifyError({ code: 'executionAgent.unavailable', config: { params: { execution_agent_id: 'laptop' } } })
+  notifyError({ code: 'executionAgent.unavailable' }, undefined, 'offline')
+  notifyError({ code: 'executionAgent.outcomeUnknown', config: { params: { execution_agent_id: 'laptop' } } })
+  await nextTick()
+  expect(notices().filter(text => /Protokollnachricht|derzeit nicht verfügbar|Fehlgeschlagen: Desktop/.test(text)))
+    .toEqual([expect.stringContaining('Der Computer ist derzeit nicht verfügbar.')])
+  expect(notices()).toContainEqual(expect.stringContaining('Der Ausgang ist unbekannt.'))
+
+  store.byId('laptop').maintenance = { ...running, status: 'succeeded' }
+  await vi.waitFor(() => expect(notices().filter(text => text.includes('Fehlgeschlagen: Desktop')))
+    .toEqual([expect.stringContaining('1 Agent aktualisiert')]))
+  notifyError({ error: { code: 'executionAgent.protocolError' } }, undefined, 'laptop')
+  await vi.waitFor(() => expect(notices().some(text => text.includes('ungültige Protokollnachricht'))).toBe(true))
   expect(api.post.mock.calls.map(([url, body]) => [url, body])).toEqual([
     ['/execution-agents/desktop/maintenance', { action: 'update' }],
     ['/execution-agents/laptop/maintenance', { action: 'update' }],

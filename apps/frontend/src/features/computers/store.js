@@ -1,9 +1,12 @@
 import { defineStore } from 'pinia'
+import { watch } from 'vue'
 import { api } from 'src/boot/axios'
 
 let fetchPromise = null
 let statusPromise = null
 let pairingPolicyPromise = null
+// Matches the backend's window for an unconfirmed maintenance result.
+export const MAINTENANCE_LIMIT_MS = 65 * 60_000
 
 export function absoluteWebsocketUrl(value, location = globalThis.location) {
   if (typeof value !== 'string' || !value.trim()) return value
@@ -136,9 +139,41 @@ export const useExecutionAgentStore = defineStore('execution-agents', {
         action,
         ...(sudoPassword ? { sudoPassword } : {})
       }, config)
-      this.items = this.items.map((agent) => agent.id === id
-        ? { ...agent, maintenance: data.maintenance }
-        : agent)
+      const job = data.maintenance
+      this.items = this.items.map((agent) => {
+        if (agent.id !== id) return agent
+        // A live refresh may have already observed completion before the POST arrives.
+        if (job?.status === 'running' && agent.maintenance?.jobId === job.jobId
+          && ['succeeded', 'failed'].includes(agent.maintenance?.status)) return agent
+        return { ...agent, maintenance: job }
+      })
+      return job
+    },
+    waitForUpdate(id, job) {
+      if (!job?.jobId) return Promise.resolve({ status: 'unknown' })
+      if (job.status !== 'running') return Promise.resolve(job)
+      return new Promise((resolve) => {
+        const observed = () => {
+          const agent = this.byId(id)
+          return agent ? agent.maintenance ?? null : undefined
+        }
+        const finish = (result) => {
+          stop()
+          clearTimeout(timer)
+          resolve(result)
+        }
+        const inspect = (current) => {
+          if (current === undefined || (current?.jobId !== job.jobId && Date.parse(current?.startedAt) > Date.parse(job.startedAt))) {
+            finish({ status: 'unknown' })
+          } else if (current?.jobId === job.jobId && current.status !== 'running') {
+            finish(current)
+          }
+        }
+        const stop = watch(observed, inspect)
+        const remaining = Date.parse(job.startedAt) + MAINTENANCE_LIMIT_MS - Date.now()
+        const timer = setTimeout(() => finish({ status: 'unknown' }), Number.isFinite(remaining) ? remaining : MAINTENANCE_LIMIT_MS)
+        inspect(observed())
+      })
     },
     async revoke(id) {
       await api.delete(`/execution-agents/${id}`)

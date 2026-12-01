@@ -153,7 +153,9 @@ export const useTerminalStore = defineStore('terminal', {
           this.error = message.error
           this.status = 'error'
           socket?.close()
-        } else if (!automatic || this.ready) notifyError({ error: message.error }, 'Die Terminalaktion ist fehlgeschlagen.')
+        } else if (!automatic || this.ready) {
+          notifyError({ error: message.error }, 'Die Terminalaktion ist fehlgeschlagen.', this.agentId)
+        }
       }
     },
     applyStatus(message) {
