@@ -77,10 +77,7 @@ function navigateTabs(event) {
 .app-closable-tab:hover { background: var(--app-hover); }
 
 .app-closable-tab--active {
-  border-color: color-mix(in srgb, var(--q-primary) 45%, var(--app-surface-border));
-  background: var(--app-active);
-  box-shadow: inset 0 2px var(--q-primary);
-  color: var(--q-primary);
+  box-shadow: inset 0 var(--app-tab-active-edge, -2px) var(--q-primary);
 }
 
 .app-closable-tab__tab {
@@ -89,6 +86,8 @@ function navigateTabs(event) {
   flex: 1 1 auto;
   padding: 0 4px 0 12px;
 }
+
+.app-closable-tab__tab :deep(.q-tab__indicator) { display: none; }
 
 .app-closable-tab__icon {
   font-size: 20px;

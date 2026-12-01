@@ -11,7 +11,6 @@
         inline-label
         align="left"
         :breakpoint="0"
-        indicator-color="transparent"
         @update:model-value="activate"
       >
         <AppClosableTab

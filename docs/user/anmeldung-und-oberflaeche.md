@@ -73,6 +73,8 @@ Die schwebende Schaltfläche öffnet das Control Center. **Session** ist der fes
 
 Apps lassen sich umordnen und aus der Session entfernen. Eine Automation läuft danach weiter. **Browser aus Session entfernen** ist eine Ausnahme: Nach Rückfrage werden die [Browserdaten auf dem ausgewählten Computer](browser.md#browserdaten-loschen) gelöscht. Das Zuklappen des Panels erhält Tabs und Dateientwürfe und beendet den Browser nicht. Beim Schließen einer Datei mit ungespeicherten Änderungen erscheint eine Rückfrage. Der feste Sessionbereich kann nicht entfernt werden.
 
+Wie bei den Session-Tabs markiert eine blaue Linie über die volle Breite den ausgewählten Tab.
+
 Reihenfolge, Dateiziele und Ansichten werden je Session gespeichert, Editorentwürfe bleiben im Browser-Arbeitsspeicher. Der Öffnungszustand gilt dagegen gemeinsam für alle Sessions und wird für dein Konto geräteübergreifend gespeichert. Ab 1024 Pixeln stellt MatoLoop diese Sichtbarkeit im geteilten Layout wieder her. Der Vollbilddialog auf kleineren Bildschirmen startet geschlossen und muss ausdrücklich geöffnet werden; sein Öffnen und Schließen verändert die gespeicherte Sichtbarkeit nicht.
 
 ### Benachrichtigungen

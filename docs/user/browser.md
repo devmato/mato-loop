@@ -15,7 +15,7 @@ Bei nativen Agent-Updates bleibt die eingerichtete Browser-Unterstützung erhalt
 
 ## Webseiten bedienen
 
-Adressfeld, Tabs, Zurück, Vorwärts und Neuladen funktionieren wie in einem Browser. Native Browsermenüs und DevTools sind nicht enthalten. Während einer Browseraktion zeigt ein Punkt am Arbeitstab, wo der Agent arbeitet. Mit einem aktuellen Agent kannst du in anderen Tabs zuschauen, ohne seinen Arbeitstab zu wechseln. Klicken, Tippen, Neuladen und Schließen bleiben gesperrt. Danach kannst du mit **Tab übernehmen** im angesehenen Tab weiterarbeiten.
+Adressfeld, Tabs, Zurück, Vorwärts und Neuladen funktionieren wie in einem Browser. Native Browsermenüs und DevTools sind nicht enthalten. Die blaue Linie markiert die Webseite, die du gerade siehst. Während einer Browseraktion zeigt ein Punkt unabhängig davon, in welchem Tab der Agent arbeitet. Mit einem aktuellen Agent kannst du in anderen Tabs zuschauen, ohne seinen Arbeitstab zu wechseln. Klicken, Tippen, Neuladen und Schließen bleiben gesperrt. Danach kannst du mit **Tab übernehmen** im angesehenen Tab weiterarbeiten.
 
 Markiere Text mit Maus oder Tastatur und verwende **Strg/Cmd+C** und **Strg/Cmd+V**. Einfügen verwendet das zuvor gewählte Websitefeld und bietet bei Bedarf einen Ausweichdialog. Kopieren übernimmt die Auswahl direkt; eigene Kopierfunktionen einer Website werden nicht emuliert. Nur Text unter 16 KiB wird übertragen.
 

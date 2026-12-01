@@ -125,14 +125,6 @@
     .control-center__tab-shell {
       max-width: min(180px, 100%);
 
-      &.app-closable-tab--active {
-        background: var(--app-page-bg);
-        border-color: var(--app-surface-border);
-        border-radius: 8px 8px 0 0;
-        box-shadow: none;
-        color: var(--app-text);
-      }
-
       .app-closable-tab__tab {
         min-height: 30px;
         padding: 0 1px 0 5px;

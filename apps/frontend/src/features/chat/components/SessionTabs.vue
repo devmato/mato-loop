@@ -158,7 +158,7 @@ async function close(tab) {
 
 <style scoped>
 .session-tabs {
-  --session-tab-active-edge: 2px;
+  --app-tab-active-edge: 2px;
   min-width: 0;
   box-shadow: inset 0 1px var(--app-surface-border);
   background: var(--app-shell-bg);
@@ -166,7 +166,7 @@ async function close(tab) {
 }
 
 .session-tabs--top {
-  --session-tab-active-edge: -2px;
+  --app-tab-active-edge: -2px;
   order: -1;
   box-shadow: inset 0 -1px var(--app-surface-border);
 }
@@ -180,13 +180,6 @@ async function close(tab) {
 
 .session-tabs__dragging { opacity: .45 !important; }
 
-.session-tabs .session-tabs__tab.app-closable-tab--active {
-  background: transparent;
-  border-color: transparent;
-  border-right-color: var(--app-surface-border);
-  box-shadow: inset 0 var(--session-tab-active-edge) var(--q-primary);
-}
-
 .session-tabs .session-tabs__tab.session-tabs__drop-before { box-shadow: inset 2px 0 var(--q-primary); }
 .session-tabs .session-tabs__tab.session-tabs__drop-after { box-shadow: inset -2px 0 var(--q-primary); }
 
@@ -199,7 +192,6 @@ async function close(tab) {
 }
 .session-tabs :deep(.app-closable-tab__tab) { min-height: 30px; padding: 0 2px 0 5px; font-size: 13px; opacity: 1; }
 .session-tabs :deep(.q-tab__content) { min-width: 0; width: 100%; justify-content: flex-start; padding: 0; }
-.session-tabs :deep(.q-tab__indicator) { display: none; }
 .session-tabs :deep(.q-tabs__arrow) { display: none; }
 .session-tabs__preview :deep(.app-closable-tab__label) { font-style: italic; }
 .session-tabs__highlighted :deep(.app-closable-tab__label) { font-weight: 700; }

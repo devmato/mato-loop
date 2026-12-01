@@ -1,7 +1,7 @@
 <template>
   <section class="browser-app column full-height no-wrap" aria-label="Browser" @keydown.capture="browserShortcut">
     <div class="row items-center no-wrap col-auto q-px-sm" aria-label="Webseiten">
-      <q-tabs :model-value="browser.displayedTabId" class="col" dense no-caps inline-label align="left" :breakpoint="0" mobile-arrows indicator-color="transparent"
+      <q-tabs :model-value="browser.displayedTabId" class="col" dense no-caps inline-label align="left" :breakpoint="0" mobile-arrows
         @update:model-value="browser.selectTab($event)">
         <AppClosableTab v-for="tab in browser.displayTabs" :key="tab.id" :name="tab.id"
           :label="tab.title || tab.url || 'Neuer Tab'" :icon="tab.loading ? 'hourglass_top' : 'language'"
