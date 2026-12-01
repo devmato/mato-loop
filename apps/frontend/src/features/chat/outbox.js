@@ -6,7 +6,7 @@ import { buildAttachmentFormData, releaseAttachmentDrafts } from 'src/features/c
 import { newSessionQueueKey, queueKeyForEntry, sanitizedSessionOptions, sessionCreatePayload, sessionScopeKey, sortSessions } from 'src/features/chat/state'
 import { apiErrorMessage, errorDescriptor } from 'src/utils/api-errors'
 import { compareChatOutboxEntries, deleteChatOutboxEntry, deleteChatOutboxEntries, pauseChatOutboxEntries, saveChatOutboxEntry } from 'src/features/chat/outbox-storage'
-import { notifyError, withRemovalNotice } from 'src/utils/notifications'
+import { notifyError, withProgressNotice, withRemovalNotice } from 'src/utils/notifications'
 import { randomUuid } from 'src/utils/random-id'
 import { OUTBOX_RETRY_MS } from 'src/features/chat/model'
 import { equalJson, reuseList } from 'src/utils/api-snapshot'
@@ -225,7 +225,9 @@ export const outboxActions = {
           entry = this.queuedMessages[key]?.find((item) => item.id === id)
         }
         // An aborted HTTP request may already have committed on the server.
-        if (sending) await this.queueDrainPromise
+        if (sending) {
+          await withProgressNotice(() => this.queueDrainPromise, 'Versand wird geprüft, bevor die Nachricht rückgängig gemacht wird …')
+        }
         if (!entry || !stillOwned()) return null
         const sessionId = entry.sessionId || null
         const restoreSent = async (messageId, sentSessionId = sessionId) => {

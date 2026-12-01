@@ -1161,6 +1161,8 @@ export const sessionsActions = {
         if (stillSelected) {
           this.sessionRequestController?.abort()
           this.sessionLoadVersion += 1
+          this.sessionLoadPromise = null
+          this.loading = false
           this.clearRunTracking()
         }
         delete this.drafts.sessionMessages[session.id]

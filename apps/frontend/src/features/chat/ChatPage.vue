@@ -707,9 +707,11 @@ function undoBlockedByAudio() {
 }
 
 async function undoMessage(message) {
-  if (undoBlockedByAudio() || !await confirmHistoryUndo(chat.running)) return
+  if (undoBlockedByAudio()) return
+  const session = chat.current
   messageActionId.value = message.id
   try {
+    if (!await confirmHistoryUndo(chat.running) || chat.current?.id !== session?.id) return
     await chat.undoUserMessage(message)
     await nextTick()
     composer.value?.focus()
@@ -719,7 +721,7 @@ async function undoMessage(message) {
 }
 
 async function undoQueuedMessage(id) {
-  if (undoBlockedByAudio()) return
+  if (messageActionId.value !== null || undoBlockedByAudio()) return
   const key = chat.activeQueueKey
   const pending = chat.activePendingMessage
   const hasDraft = (pending?.id !== id || pending.preserveDraft) && Boolean(

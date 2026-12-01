@@ -1001,6 +1001,7 @@ describe('voice attachment composer', () => {
       { id: 'unconfirmed', content: 'Unconfirmed', attachments: [], paused: true, deliveryUnconfirmed: true }
     ]
     chat.queueSendingEntryId = 'sending'
+    chat.loading = true
     const undo = vi.spyOn(chat, 'restoreQueuedMessage').mockResolvedValue(null)
     await nextTick()
     const status = (id) => root.querySelector(`[data-message-id="${id}"] [role="status"]`)

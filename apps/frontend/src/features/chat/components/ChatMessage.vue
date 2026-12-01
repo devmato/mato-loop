@@ -121,7 +121,7 @@
         icon="undo"
         class="chat-message__meta-action"
         :class="{ 'chat-message__meta-action--hover': !message.deliveryStatus }"
-        :disable="metadata.actionDisabled || metadata.actionLoading"
+        :disable="metadata.undoDisabled"
         aria-label="Nachricht rückgängig machen"
         @click.stop="message.outboxId ? emit('undo-queued', message.outboxId) : emit('undo', message)"
       >
@@ -273,6 +273,7 @@ const metadata = computed(() => {
     canRecover: (message.deliveryStatus === 'failed' && message.outboxId === firstQueuedId)
       || Boolean(message.queueRecoveryId && message.queueRecoveryId === firstQueuedId),
     actionLoading: props.messageActionId === message.id,
+    undoDisabled: chat.historyActionPending || chat.queueUndoId !== null || props.messageActionId !== null,
     actionDisabled: chat.loading || chat.queueUndoId !== null
       || (props.messageActionId !== null && props.messageActionId !== message.id)
   }
