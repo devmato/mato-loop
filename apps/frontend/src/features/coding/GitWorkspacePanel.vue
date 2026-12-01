@@ -349,7 +349,7 @@ async function setTarget(target) {
 .git-workspace-session {
   display: flex;
   align-items: baseline;
-  max-width: min(100%, 14rem);
+  max-width: 100%;
   border: 0;
   padding: 0;
   background: none;
