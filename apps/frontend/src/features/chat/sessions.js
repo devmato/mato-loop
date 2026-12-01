@@ -861,16 +861,10 @@ export const sessionsActions = {
       if (['model_id', 'agent_profile_id', 'session_profile', 'memory_mode', 'reasoning_effort'].some((field) => Object.hasOwn(patch, field))) await this.fetchDefaults()
       this.persistDrafts()
     },
-    async updateCurrent(patch) {
+    async updateCurrent(patch, config = {}) {
       const session = this.current
       if (!session || this.loading) return
       const normalizedPatch = { ...patch }
-      if (
-        Object.hasOwn(patch, 'preferred_execution_agent_id')
-        && patch.preferred_execution_agent_id !== session.preferredExecutionAgentId
-      ) {
-        if (!Object.hasOwn(patch, 'current_directory')) normalizedPatch.current_directory = null
-      }
       this.sessionSettingsPending += 1
       const request = (this.sessionSettingsPromise || Promise.resolve()).catch(() => {}).then((previous) => {
         const latest = previous?.data?.id === session.id ? previous.data : this.current?.id === session.id ? this.current : session
@@ -878,7 +872,9 @@ export const sessionsActions = {
         if (typeof resolvedPatch.session_profile === 'function') {
           resolvedPatch.session_profile = resolvedPatch.session_profile(latest.sessionProfile)
         }
-        return api.patch(`/sessions/${session.id}`, resolvedPatch)
+        return Object.keys(config).length
+          ? api.patch(`/sessions/${session.id}`, resolvedPatch, config)
+          : api.patch(`/sessions/${session.id}`, resolvedPatch)
       })
       this.sessionSettingsPromise = markRaw(request)
       try {

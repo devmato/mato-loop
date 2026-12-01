@@ -5,9 +5,10 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { Quasar, QSelect, QIcon, QItem, QItemLabel, QItemSection } from 'quasar'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
-vi.mock('src/boot/axios', () => ({ api: { get: vi.fn() } }))
+vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), patch: vi.fn() } }))
 
 import SessionSettingsFields from '../src/features/chat/components/SessionSettingsFields.vue'
+import { useChatStore } from '../src/features/chat/store'
 import { useProviderStore } from '../src/stores/providers'
 import { useExecutionAgentStore } from '../src/stores/execution-agents'
 import { useAuthStore } from '../src/stores/auth'
@@ -151,4 +152,39 @@ it('browses the selected computer from the session directory field', async () =>
   await nextTick()
   ;[...document.querySelectorAll('.q-dialog button')].find(button => button.textContent.includes('Diesen Ordner auswählen')).click()
   expect(update).toHaveBeenCalledWith({ current_directory: '/workspace/project/src' })
+})
+
+it.each([
+  ['win32', 'd:\\Projekte\\', 'D:/Projekte'],
+  ['win32', 'd:\\', 'D:/'],
+  ['linux', '/srv/Projekte ', '/srv/Projekte ']
+])('submits the intended %s target folder when the original path is unavailable', async (platform, typed, expected) => {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  const pinia = createPinia()
+  const chat = useChatStore(pinia)
+  chat.current = { id: 'session', preferredExecutionAgentId: 'old', currentDirectory: '/work' }
+  chat.selectedSessionId = 'session'
+  useExecutionAgentStore(pinia).items = [
+    { id: 'old', alias: 'Notebook', connected: true },
+    { id: 'new', alias: 'Zielcomputer', connected: true, platform, homeFilesystemPolicy: 'deny' }
+  ]
+  api.patch.mockRejectedValueOnce({ response: { data: { error: { code: 'session.invalidWorkingDirectory', field: 'currentDirectory' } } } })
+    .mockResolvedValueOnce({ data: { id: 'session', preferredExecutionAgentId: 'new', currentDirectory: expected } })
+  root = document.createElement('div')
+  document.body.append(root)
+  app = createApp({ render: () => h(SessionSettingsFields, { session: chat.current, fields: ['computer'] }) })
+    .use(pinia).use(Quasar, quasarOptions)
+  app.mount(root)
+  root.querySelector('[role="combobox"]').click()
+  const target = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('Zielcomputer')))
+  target.click()
+  const input = await vi.waitUntil(() => document.querySelector('.q-dialog input'))
+  input.value = typed
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  ;[...document.querySelectorAll('.q-dialog button')].find(button => button.textContent.includes('Diesen Ordner auswählen')).click()
+  await vi.waitFor(() => expect(api.patch.mock.calls).toEqual([
+    ['/sessions/session', { preferred_execution_agent_id: 'new' }, { suppressErrorToast: true }],
+    ['/sessions/session', { preferred_execution_agent_id: 'new', current_directory: expected }, { suppressErrorToast: true }]
+  ]))
 })

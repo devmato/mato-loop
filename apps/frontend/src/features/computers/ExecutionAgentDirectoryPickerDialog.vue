@@ -3,20 +3,31 @@
     :transition-duration="0"
     :model-value="modelValue"
     :maximized="$q.screen.lt.sm"
+    :persistent="switchPending"
     @hide="close"
   >
     <q-card class="integration-dialog app-surface column no-wrap">
       <q-card-section class="row items-center no-wrap q-gutter-md">
         <q-avatar color="primary" text-color="white" icon="folder_open" />
         <div class="col">
-          <div class="text-h6">Ordner auswählen</div>
-          <div class="text-body2 app-muted">Wähle einen Ordner auf dem verbundenen Computer.</div>
+          <div class="text-h6">{{ switchMessage ? 'Computer wechseln' : 'Ordner auswählen' }}</div>
+          <div class="text-body2 app-muted">{{ switchMessage || 'Wähle einen Ordner auf dem verbundenen Computer.' }}</div>
         </div>
-        <q-btn flat round dense icon="close" aria-label="Dialog schließen" @click="close" />
+        <q-btn flat round dense icon="close" aria-label="Dialog schließen" :disable="switchPending" @click="close" />
       </q-card-section>
 
       <q-separator />
-      <q-toolbar class="q-px-sm">
+      <q-card-section v-if="switchMessage" class="q-py-sm">
+        <q-input
+          v-model="enteredPath"
+          outlined dense clearable
+          label="Absoluter Pfad"
+          :placeholder="windows ? 'D:/Projekte' : '/srv/projekte'"
+          :disable="switchPending"
+          @keyup.enter="select"
+        />
+      </q-card-section>
+      <q-toolbar v-if="allowBrowse && currentPath" class="q-px-sm">
         <q-btn
           flat
           round
@@ -24,7 +35,7 @@
           icon="arrow_upward"
           aria-label="Zum übergeordneten Ordner"
           :disable="currentPath === '/' || loading"
-          @click="load(parentPath(currentPath))"
+          @click="browse(parentPath(currentPath))"
         />
         <InlineToolbarSearch
           v-if="modelValue"
@@ -40,7 +51,7 @@
               :key="crumb.path"
               :label="crumb.label"
               :class="{ 'cursor-pointer': crumb.path !== currentPath && !loading }"
-              @click="crumb.path !== currentPath && !loading && load(crumb.path)"
+              @click="crumb.path !== currentPath && !loading && browse(crumb.path)"
             />
           </q-breadcrumbs>
         </InlineToolbarSearch>
@@ -50,7 +61,7 @@
           dense
           icon="create_new_folder"
           aria-label="Neuen Ordner anlegen"
-          :disable="loading || loadFailed || !executionAgentId"
+          :disable="loading || loadFailed || !executionAgentId || switchPending"
           @click="createDirectory"
         />
         <q-btn
@@ -66,11 +77,12 @@
       <q-separator />
       <q-linear-progress v-if="loading" indeterminate color="primary" aria-label="Ordner werden geladen" />
 
-      <q-card-section class="col scroll q-pa-none">
+      <q-card-section v-if="allowBrowse && currentPath" class="col scroll q-pa-none">
         <div v-if="loadFailed" class="q-pa-lg text-center" role="alert">
           <q-icon name="cloud_off" size="40px" class="app-muted" />
           <div class="q-mt-sm">Der Ordner konnte nicht geladen werden.</div>
           <q-btn class="q-mt-sm" flat no-caps color="primary" label="Erneut versuchen" @click="load(currentPath)" />
+          <q-btn v-if="switchMessage && !windows && currentPath !== '/'" class="q-mt-sm" flat no-caps label="Andere Ordner anzeigen" @click="browse('/')" />
         </div>
         <q-list v-else separator>
           <q-item
@@ -79,7 +91,7 @@
             clickable
             :disable="loading"
             v-ripple
-            @click="load(entry.path)"
+            @click="browse(entry.path)"
           >
             <q-item-section avatar><q-icon name="folder" color="primary" /></q-item-section>
             <q-item-section>
@@ -101,13 +113,15 @@
 
       <q-separator />
       <q-card-actions align="right" class="q-pa-md">
-        <q-btn flat no-caps label="Abbrechen" @click="close" />
+        <q-btn flat no-caps label="Abbrechen" :disable="switchPending" @click="close" />
+        <q-btn v-if="homePath" flat no-caps label="Home verwenden" :disable="switchPending" @click="emit('select', homePath)" />
         <q-btn
+          v-if="allowBrowse || switchMessage"
           unelevated
           no-caps
           color="primary"
           label="Diesen Ordner auswählen"
-          :disable="loading || loadFailed"
+          :disable="!selectedPath || switchPending"
           @click="select"
         />
       </q-card-actions>
@@ -125,7 +139,12 @@ import InlineToolbarSearch from 'src/shared/ui/InlineToolbarSearch.vue'
 const props = defineProps({
   modelValue: Boolean,
   executionAgentId: { type: String, default: null },
-  initialPath: { type: String, default: '/' }
+  initialPath: { type: String, default: '/' },
+  homePath: { type: String, default: null },
+  windows: Boolean,
+  allowBrowse: { type: Boolean, default: true },
+  switchPending: Boolean,
+  switchMessage: { type: String, default: '' }
 })
 const emit = defineEmits(['update:modelValue', 'select'])
 const $q = useQuasar()
@@ -139,6 +158,16 @@ const filteredDirectories = computed(() => directories.value.filter((entry) =>
 const nextOffset = ref(null)
 const loading = ref(false)
 const loadFailed = ref(false)
+const enteredPath = ref('')
+const selectedPath = computed(() => {
+  const typed = enteredPath.value
+  if (typed) {
+    if (!props.windows) return typed.startsWith('/') ? typed : null
+    const path = typed.replace(/\\/gu, '/').replace(/^[a-z]:/iu, prefix => prefix.toUpperCase())
+    return /^[A-Z]:\//u.test(path) ? path.slice(0, 3) + path.slice(3).replace(/\/+$/u, '') : null
+  }
+  return props.allowBrowse && !loading.value && !loadFailed.value ? currentPath.value : null
+})
 let requestVersion = 0
 
 const breadcrumbs = computed(() => {
@@ -162,9 +191,16 @@ const breadcrumbs = computed(() => {
 })
 
 function startPath() {
-  const path = String(props.initialPath || '').trim()
+  const path = props.initialPath || ''
+  if (props.windows && !/^[A-Z]:\//u.test(path)) return null
   if (/^[A-Z]:\/$/u.test(path)) return path
   return absoluteComputerPath(path) ? path.replace(/\/+$/u, '') || '/' : '/'
+}
+
+function browse(path) {
+  if (props.switchPending) return
+  enteredPath.value = ''
+  void load(path)
 }
 
 async function load(path, append = false) {
@@ -233,20 +269,22 @@ function close() {
 }
 
 function select() {
-  emit('select', currentPath.value)
-  close()
+  if (!selectedPath.value || props.switchPending) return
+  emit('select', selectedPath.value)
+  if (!props.switchMessage) close()
 }
 
 watch(
   () => [props.modelValue, props.executionAgentId],
   ([open]) => {
     if (!open) return
+    enteredPath.value = ''
     search.value = ''
     currentPath.value = startPath()
     directories.value = []
     nextOffset.value = null
     loadFailed.value = false
-    void load(currentPath.value)
+    if (props.allowBrowse && currentPath.value) void load(currentPath.value)
   },
   { immediate: true }
 )

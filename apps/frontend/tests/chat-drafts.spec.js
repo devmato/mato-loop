@@ -673,12 +673,12 @@ describe('chat drafts', () => {
     expect(chat.current.currentDirectory).toBe('/home/user')
   })
 
-  it('sends reset fields in one request when a persisted session changes executor', async () => {
+  it('lets the server validate the previous folder when a persisted session changes computer', async () => {
     api.patch.mockResolvedValue({
       data: {
         id: 'session-1',
         preferredExecutionAgentId: 'agent-new',
-        currentDirectory: '/home/new'
+        currentDirectory: '/home/old/projekt'
       }
     })
     const chat = useChatStore()
@@ -692,10 +692,9 @@ describe('chat drafts', () => {
     await chat.updateActive({ preferred_execution_agent_id: 'agent-new' })
 
     expect(api.patch).toHaveBeenCalledWith('/sessions/session-1', {
-      preferred_execution_agent_id: 'agent-new',
-      current_directory: null
+      preferred_execution_agent_id: 'agent-new'
     })
-    expect(chat.current.currentDirectory).toBe('/home/new')
+    expect(chat.current.currentDirectory).toBe('/home/old/projekt')
   })
 
   it('drops draft directories without an explicit computer', async () => {

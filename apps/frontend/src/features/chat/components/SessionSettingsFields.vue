@@ -53,6 +53,7 @@
       :initial-path="session?.currentDirectory || selectedExecutionAgent?.homeDirectory || '/'"
       @select="update({ current_directory: $event })"
     />
+    <ExecutionAgentDirectoryPickerDialog v-if="computerPicker" v-bind="computerPicker" />
   </div>
 </template>
 
@@ -72,6 +73,7 @@ import { sessionModel } from '../session-model'
 import { useSessionTemplateStore } from 'src/features/settings/session-templates-store'
 import { useAuthStore } from 'src/features/auth/store'
 import { useConfirm } from 'src/composables/confirm'
+import { useComputerSelection } from '../computer-selection'
 
 defineOptions({ name: 'SessionSettingsFields' })
 
@@ -96,6 +98,7 @@ const providers = useProviderStore()
 const templates = useSessionTemplateStore()
 const auth = useAuthStore()
 const { confirm } = useConfirm()
+const { pending: computerPending, picker: computerPicker, select: selectComputer } = useComputerSelection(props)
 
 const has = (field) => props.fields.includes(field)
 const hasSessionFields = computed(() => SESSION_FIELDS.some(has))
@@ -293,10 +296,8 @@ function selectReasoning(reasoningEffort) {
 
 function selectExecutionAgent(value) {
   const agent = executionAgents.byId(value)
-  update({
-    preferred_execution_agent_id: value,
-    current_directory: agent?.homeDirectory || null
-  })
+  if (!props.session?.id) update({ preferred_execution_agent_id: value, current_directory: agent?.homeDirectory || null })
+  else if (!value || agent) void selectComputer(agent)
 }
 
 const selectProps = (extra = {}) => ({
@@ -387,7 +388,8 @@ const ReasoningField = defineComponent(() => () => h(AppSelect, selectProps({
 })))
 const ComputerField = defineComponent(() => () => [
   h(AppSelect, selectProps({
-    disable: props.disabled,
+    disable: props.disabled || computerPending.value,
+    loading: computerPending.value,
     modelValue: props.session?.preferredExecutionAgentId,
     options: executionAgentOptions.value,
     label: props.compact ? undefined : 'Computer',
@@ -424,7 +426,7 @@ const DirectoryField = defineComponent(() => () => h(QInput, {
 }, {
   append: () => h(QBtn, {
     flat: true, round: true, dense: true, icon: 'folder_open', 'aria-label': 'Arbeitsverzeichnis auswählen',
-    disable: !directoryPickerAvailable.value, onClick: () => { directoryPickerOpen.value = true }
+    disable: !directoryPickerAvailable.value || computerPending.value, onClick: () => { directoryPickerOpen.value = true }
   })
 }))
 const MemoryField = defineComponent(() => () => h(AppSelect, selectProps({

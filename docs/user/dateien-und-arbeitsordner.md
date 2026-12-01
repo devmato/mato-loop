@@ -18,7 +18,9 @@ Dateien werden zwischen Ablage und Computer nur ausdrücklich kopiert, nicht aut
 
 Das Suchsymbol rechts in der Ordnerauswahl öffnet ein Suchfeld in der Pfadleiste. Es filtert nur bereits geladene Ordner nach Namen, unabhängig von Groß- und Kleinschreibung; Unterordner werden nicht durchsucht. Über **Weitere Ordner laden** ergänzt du die Liste. Mit dem X oder `Esc` entfernst du den Filter und kehrst zur Pfadnavigation zurück.
 
-Neue Sessions haben ohne ausdrückliche Auswahl oder Projektvorgabe keinen Arbeitsordner. Beim Computerwechsel wird dessen Home übernommen. Plan und Build benötigen einen zugänglichen Arbeitsordner. Unter Linux und macOS verwendest du absolute POSIX-Pfade, unter Windows etwa `C:/Users/Ada/workspace`. Beachte unter macOS zusätzlich die [Datenschutzrechte für geschützte Ordner](computer-und-terminal.md#unter-macos-mit-apple-silicon-installieren).
+Neue Sessions haben ohne ausdrückliche Auswahl oder Projektvorgabe keinen Arbeitsordner. Plan und Build benötigen einen zugänglichen Arbeitsordner. Unter Linux und macOS verwendest du absolute POSIX-Pfade, unter Windows etwa `C:/Users/Ada/workspace`. Beachte unter macOS zusätzlich die [Datenschutzrechte für geschützte Ordner](computer-und-terminal.md#unter-macos-mit-apple-silicon-installieren).
+
+Beim Computerwechsel bleibt der bisherige Pfad erhalten, wenn der Ordner auf dem Zielcomputer verfügbar und erlaubt ist. Sonst wähle einen Ordner, gib seinen absoluten Pfad ein, klicke **Home verwenden** (falls angeboten) oder brich ab. Bis zur Auswahl bleibt der bisherige Computer aktiv. Bei einem zugewiesenen Git-Worktree wählst du den Zielordner immer ausdrücklich. Dateien und lokale Änderungen werden nicht übertragen, auch wenn der Pfad auf beiden Computern gleich lautet.
 
 Eine Ordnerauswahl erlaubt Navigation im gewählten Baum, keine Datei- oder Shell-Aktionen. Diese unterliegen ihren eigenen [Rechten und Freigaben](freigaben-und-datenfreigabe.md). Computerwechsel des Modells benötigen ebenfalls passende Rechte. Bei Verbindungsverlust erfolgt kein automatischer Wechsel oder erneuter Versuch.
 
@@ -31,7 +33,7 @@ Native Linux-Dateioperationen folgen keinen symbolischen Links – auch nicht mi
 
 ## Dateien hochladen und verwalten
 
-Öffne **Ablage** für Session-Dateien oder **Computer-Dateien** für den Rechner. Dort kannst du Ordner öffnen, filtern und durchsuchen, Dateien hoch- und herunterladen, anlegen, umbenennen oder löschen. Home- und absolute Pfadauswahl gehören nur zu Computer-Dateien. **Ordner als ZIP herunterladen** lädt einen Ordner samt Inhalt; große oder unsichere Dateibäume können abgelehnt werden.
+Öffne **Ablage** für Session-Dateien oder **Computer-Dateien** für den Rechner. Dort kannst du Ordner öffnen, filtern und durchsuchen, Dateien hoch- und herunterladen, anlegen, umbenennen oder löschen. In **Computer-Dateien** kannst du auch direkt einen absoluten Pfad öffnen. **Ordner als ZIP herunterladen** lädt einen Ordner samt Inhalt; große oder unsichere Dateibäume können abgelehnt werden.
 
 Bis zu vier Dateien lassen sich gemeinsam auswählen und nacheinander hochladen. Transfers und normale Chat-Anhänge unterstützen bis zu 1 GiB, soweit Instanzlimits und Speicherkontingent es erlauben. Vorschau-, Format-, Medien- und Providergrenzen bleiben getrennt. Große Dateien können bei der Verarbeitung mehr Arbeitsspeicher als ihre Dateigröße benötigen.
 

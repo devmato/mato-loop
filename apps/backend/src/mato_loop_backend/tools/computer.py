@@ -95,15 +95,16 @@ async def _list_execution_agents(
     ]})
 
 
-async def _workspace_run(context: ToolContext) -> AgentRun:
+async def _workspace_run(context: ToolContext, *, for_update: bool = True) -> AgentRun:
     from mato_loop_backend.agent.session_settings import apply_run_session_settings
     from mato_loop_backend.sessions.service import SessionServiceError
 
-    await context.db.execute(
-        select(UserAccount.id).where(UserAccount.id == context.session.user_id).with_for_update(key_share=True)
-    )
-    await context.db.refresh(context.session, with_for_update=True)
-    run = await context.db.get(AgentRun, context.run_id)
+    if for_update:
+        await context.db.execute(
+            select(UserAccount.id).where(UserAccount.id == context.session.user_id).with_for_update(key_share=True)
+        )
+    await context.db.refresh(context.session, with_for_update=for_update)
+    run = await context.db.get(AgentRun, context.run_id, populate_existing=True)
     if run is None:
         raise SessionServiceError(409, "tool.unavailable")
     apply_run_session_settings(context.session, run)
@@ -115,11 +116,12 @@ async def _select_execution_agent(
 ) -> ToolResult:
     if context.session.session_type != "chat" or context.session.parent_session_id is not None:
         return ToolResult.error("tool.unavailable")
-    agent = await context.db.scalar(select(ExecutionAgent).where(
+    target_query = select(ExecutionAgent).where(
         ExecutionAgent.id == arguments.agent_id,
         ExecutionAgent.user_id == context.session.user_id,
         ExecutionAgent.revoked_at.is_(None),
-    ))
+    )
+    agent = await context.db.scalar(target_query)
     if agent is None:
         return ToolResult.error("executionAgent.notFound")
     if agent.id == context.session.preferred_execution_agent_id:
@@ -131,25 +133,34 @@ async def _select_execution_agent(
         validate_execution_preferences,
     )
 
-    try:
-        directory, _policy = await validate_execution_preferences(
-            context.db, context.session.user_id, agent.id, None,
-        )
-    except SessionServiceError as exc:
-        return ToolResult.error(exc.code)
     # Revalidate after approval; the target or its connection may have changed while waiting.
-    agent = await context.db.scalar(select(ExecutionAgent).where(
-        ExecutionAgent.id == arguments.agent_id,
-        ExecutionAgent.user_id == context.session.user_id,
-        ExecutionAgent.revoked_at.is_(None),
-    ).execution_options(populate_existing=True))
+    target_query = target_query.execution_options(populate_existing=True)
+    agent = await context.db.scalar(target_query)
+    if agent is None or execution_agent_connections.snapshot(agent.id) is None:
+        return ToolResult.error("executionAgent.unavailable")
+    revision = agent.revision
+    generation = execution_agent_connections.generation(agent.id)
+    try:
+        # A slow filesystem probe must not block message submission or session edits.
+        run = await _workspace_run(context, for_update=False)
+        source = (run.execution_agent_id, run.current_directory_snapshot, context.session.workspace_mode)
+        if source[2] == "worktree":
+            return ToolResult.error("session.chooseComputerDirectory", field="currentDirectory")
+        directory, _policy = await validate_execution_preferences(
+            context.db, context.session.user_id, arguments.agent_id, source[1],
+            switching_computer=True,
+        )
+        run = await _workspace_run(context)
+    except SessionServiceError as exc:
+        return ToolResult.error(exc.code, field=exc.field)
+    if source != (run.execution_agent_id, run.current_directory_snapshot, context.session.workspace_mode):
+        return ToolResult.error("approval.targetChanged")
+    agent = await context.db.scalar(target_query.with_for_update(read=True))
     snapshot = execution_agent_connections.snapshot(arguments.agent_id)
     if agent is None or snapshot is None:
         return ToolResult.error("executionAgent.unavailable")
-    try:
-        run = await _workspace_run(context)
-    except SessionServiceError as exc:
-        return ToolResult.error(exc.code)
+    if agent.revision != revision or execution_agent_connections.generation(agent.id) != generation:
+        return ToolResult.error("approval.targetChanged")
     run.execution_agent_id = agent.id
     run.execution_agent_revision = agent.revision
     run.current_directory_snapshot = directory
@@ -163,6 +174,7 @@ async def _select_execution_agent(
             if key != "terminal_auto_attach"
         }
         context.session.current_directory = directory
+        context.session.coding_workspace = None
     await context.db.flush()
     return ToolResult.json({
         "id": str(agent.id), "alias": agent.display_name, "currentDirectory": directory,
@@ -450,7 +462,9 @@ SELECT_EXECUTION_AGENT = ToolDefinition(
             "select_execution_agent",
             "Select one listed connected MatoLoop Agent for this session before using paths on another computer. "
             "Call alone. Configured policies and grants determine approval. After success, use the tools and "
-            "directory of the selected agent. Previous results keep their computer binding.",
+            "directory of the selected agent. If the current path cannot be used there or the session has a "
+            "Git worktree, ask the user to select a directory on that computer in session settings. "
+            "Previous results keep their computer binding.",
             SelectExecutionAgentArguments, _select_execution_agent,
             group="agent", label="Computer übernehmen", icon="computer",
             actions=(_EXECUTION_AGENT_SELECT,),

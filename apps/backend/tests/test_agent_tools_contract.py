@@ -515,7 +515,7 @@ async def test_execution_agent_tools_list_and_switch_with_scoped_approval(monkey
     context.session.session_type = "chat"
     context.session.control_center = {"terminal_auto_attach": True, "tabs": [{"app_id": "terminal"}]}
     context.db.scalar.return_value = first
-    run = AgentRun(id=context.run_id, session_id=context.session.id)
+    run = AgentRun(id=context.run_id, session_id=context.session.id, current_directory_snapshot="/srv/new")
     if saved_settings:
         from mato_loop_backend.agent.runtime import AgentRuntime
         from mato_loop_backend.agent.session_settings import RunSessionSettings
@@ -531,9 +531,10 @@ async def test_execution_agent_tools_list_and_switch_with_scoped_approval(monkey
         context.db.refresh.side_effect = saved_while_waiting
     context.db.get.return_value = run
     monkeypatch.setattr(mock_tools_computer.execution_agent_connections, "snapshot", lambda _id: frozenset({"filesystem.resolve", "shell.run"}))
+    validate_preferences = AsyncMock(return_value=("/srv/new", "ask"))
     monkeypatch.setattr(
         "mato_loop_backend.sessions.service.validate_execution_preferences",
-        AsyncMock(return_value=("/srv/new", "ask")),
+        validate_preferences,
     )
 
     switched = await tool_registry.execute(call, context)
@@ -546,6 +547,7 @@ async def test_execution_agent_tools_list_and_switch_with_scoped_approval(monkey
     assert context.session.current_directory == "/srv/new"
     assert run.execution_agent_id == first.id
     assert run.current_directory_snapshot == "/srv/new"
+    assert validate_preferences.await_args.args[-1] == "/srv/new"
     assert run.execution_operations == ["filesystem.resolve", "shell.run"]
     permission = context.ask_handler.await_args.args[0]
     assert permission.sensitive_access is False
@@ -579,7 +581,7 @@ async def test_workspace_tools_allow_changes_while_another_session_uses_the_dest
     call = ToolCall("move", name, {"path": "/reserved"} if name == "change_directory" else {"agent_id": str(selected_id)})
     context = _context(tmp_path, call)
     context.session.session_type = "chat"
-    context.session.workspace_mode = "worktree"
+    context.session.workspace_mode = "worktree" if name == "change_directory" else "local"
     context.execution_client = SimpleNamespace(agent_id=agent_id, current_directory="/worktree",
                                                request=AsyncMock(return_value=DirectoryResult(path="/reserved")))
     run = AgentRun(id=context.run_id, execution_agent_id=agent_id, current_directory_snapshot="/worktree")
@@ -599,6 +601,21 @@ async def test_workspace_tools_allow_changes_while_another_session_uses_the_dest
     ).execute(call, context)
 
     assert json.loads(result.content)["currentDirectory"] == "/reserved"
+
+
+async def test_execution_agent_switch_requires_explicit_directory_for_worktree(monkeypatch, tmp_path):
+    agent_id, previous = uuid4(), uuid4()
+    call = ToolCall("switch", "select_execution_agent", {"agent_id": str(agent_id)})
+    context = _context(tmp_path, call)
+    context.session.session_type = "chat"
+    context.session.workspace_mode = "worktree"
+    context.session.preferred_execution_agent_id = previous
+    run = AgentRun(id=context.run_id, execution_agent_id=previous, current_directory_snapshot="/worktree")
+    context.db.get.return_value = run
+    context.db.scalar.return_value = ExecutionAgent(id=agent_id, user_id=context.session.user_id)
+    monkeypatch.setattr(mock_tools_computer.execution_agent_connections, "snapshot", lambda _id: frozenset({"filesystem.resolve"}))
+    result = await tool_registry.execute(call, context)
+    assert (result.metadata["errorCode"], run.execution_agent_id) == ("session.chooseComputerDirectory", previous)
 
 
 async def test_execution_agent_switch_rechecks_connection_after_approval(monkeypatch, tmp_path) -> None:
@@ -622,6 +639,29 @@ async def test_execution_agent_switch_rechecks_connection_after_approval(monkeyp
     assert context.session.preferred_execution_agent_id is None
     assert context.session.current_directory == "/old"
     context.db.get.assert_not_awaited()
+
+
+async def test_execution_agent_switch_rechecks_working_directory_after_unlocked_probe(monkeypatch, tmp_path):
+    target, source = uuid4(), uuid4()
+    call = ToolCall("switch", "select_execution_agent", {"agent_id": str(target)})
+    context = _context(tmp_path, call)
+    context.session.session_type = "chat"
+    context.session.preferred_execution_agent_id = source
+    run = AgentRun(id=context.run_id, execution_agent_id=source, current_directory_snapshot="/original")
+    context.db.get.return_value = run
+    context.db.scalar.return_value = ExecutionAgent(id=target, user_id=context.session.user_id)
+    monkeypatch.setattr(mock_tools_computer.execution_agent_connections, "snapshot", lambda _: frozenset({"filesystem.resolve"}))
+
+    async def resolve(db, _user, _target, directory, **_kwargs):
+        assert not any(call.kwargs["with_for_update"] for call in db.refresh.await_args_list)
+        run.current_directory_snapshot = "/changed"
+        return directory, "auto"
+
+    monkeypatch.setattr("mato_loop_backend.sessions.service.validate_execution_preferences", resolve)
+    result = await tool_registry.execute(call, context)
+    assert (result.metadata["errorCode"], run.execution_agent_id, run.current_directory_snapshot) == (
+        "approval.targetChanged", source, "/changed",
+    )
 
 
 def _tool_settings(data: dict) -> ToolSettings:

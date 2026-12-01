@@ -278,6 +278,7 @@ async def validate_execution_preferences(
     current_directory: str | None,
     *,
     defer_unavailable: bool = False,
+    switching_computer: bool = False,
 ) -> tuple[str | None, str | None]:
     if agent_id is None:
         if current_directory is not None:
@@ -298,8 +299,15 @@ async def validate_execution_preferences(
         raise SessionServiceError(
             409, "executionAgent.revoked", field="preferredExecutionAgentId"
         )
-    selected = current_directory or (agent.home_directory if agent.revoked_at is not None else await execution_home(db, agent))
+    snapshot = execution_agent_connections.snapshot(agent.id) if switching_computer else None
+    if switching_computer and (snapshot is None or "filesystem.resolve" not in snapshot):
+        raise SessionServiceError(409, "executionAgent.unavailable", field="currentDirectory")
+    selected = current_directory or (
+        agent.home_directory if switching_computer or agent.revoked_at is not None else await execution_home(db, agent)
+    )
     if selected is None:
+        if switching_computer:
+            raise SessionServiceError(400, "session.invalidWorkingDirectory", field="currentDirectory")
         return None, None
     try:
         selected = _absolute_path(selected)
@@ -307,11 +315,15 @@ async def validate_execution_preferences(
         raise SessionServiceError(400, "session.invalidWorkingDirectory", field="currentDirectory") from exc
     if agent.revoked_at is not None:
         return selected, None
-    snapshot = execution_agent_connections.snapshot(agent.id)
+    if not switching_computer:
+        snapshot = execution_agent_connections.snapshot(agent.id)
     if snapshot is None or "filesystem.resolve" not in snapshot:
         if defer_unavailable:
             return selected, None
         raise SessionServiceError(409, "executionAgent.unavailable", field="currentDirectory")
+    # Computer switches probe first, then recheck the binding under the lock.
+    if switching_computer:
+        await db.commit()
     try:
         result = await ExecutionClient(agent.id, snapshot).request(
             "filesystem.resolve", {"path": selected}, DirectoryResult
@@ -319,6 +331,8 @@ async def validate_execution_preferences(
     except ExecutionClientError as exc:
         if defer_unavailable:
             return selected, None
+        if switching_computer and (exc.code.startswith("executionAgent.") or exc.code == "maintenance.busy"):
+            raise SessionServiceError(409, exc.code, field="currentDirectory") from exc
         raise SessionServiceError(
             400, "session.invalidWorkingDirectory", field="currentDirectory"
         ) from exc
@@ -1951,17 +1965,45 @@ async def update_session(
         "preferred_execution_agent_id",
         "current_directory",
     }
+    source_binding = None
+    resolved_switch = None
+    target_id = payload.preferred_execution_agent_id
+    # Probe the target before taking the session row lock. Project defaults use their existing move flow.
+    if "preferred_execution_agent_id" in fields and target_id is not None and not apply_project_defaults:
+        source = await owned_session_query(db, session_id, user.id)
+        if source is None:
+            raise SessionServiceError(404, "session.notFound")
+        source_binding = (source.preferred_execution_agent_id, source.current_directory, source.workspace_mode, source.project_id)
+        if target_id != source.preferred_execution_agent_id:
+            if source.workspace_mode == "worktree" and "current_directory" not in fields:
+                raise SessionServiceError(409, "session.chooseComputerDirectory", field="currentDirectory")
+            target_query = select(ExecutionAgent).where(
+                ExecutionAgent.id == target_id, ExecutionAgent.user_id == user.id,
+            ).execution_options(populate_existing=True)
+            target = await db.scalar(target_query)
+            if target is None:
+                raise SessionServiceError(404, "executionAgent.notFound", field="preferredExecutionAgentId")
+            target_binding = (target.revision, execution_agent_connections.generation(target_id))
+            candidate = payload.current_directory if "current_directory" in fields else source.current_directory
+            resolved_switch = await validate_execution_preferences(
+                db, user.id, target_id, candidate, switching_computer=True,
+            )
     if fields & (policy_fields | {"control_center", "todos_collapsed", "trust_level"}):
         if fields & execution_fields or apply_project_defaults:
             await db.execute(select(UserAccount.id).where(UserAccount.id == user.id).with_for_update(key_share=True))
-        await db.scalar(
-            select(ChatSession.id)
-            .where(ChatSession.id == session_id, ChatSession.user_id == user.id)
-            .with_for_update()
-        )
-    item = await owned_session_query(db, session_id, user.id)
+        if source_binding is None:
+            await db.scalar(
+                select(ChatSession.id)
+                .where(ChatSession.id == session_id, ChatSession.user_id == user.id)
+                .with_for_update()
+            )
+    item = await owned_session_query(db, session_id, user.id, **({"for_update": True} if source_binding is not None else {}))
     if item is None:
         raise SessionServiceError(404, "session.notFound")
+    if source_binding is not None and source_binding != (
+        item.preferred_execution_agent_id, item.current_directory, item.workspace_mode, item.project_id,
+    ):
+        raise SessionServiceError(409, "session.workspaceChanged")
     from mato_loop_backend.voice.admission import active_connection
 
     if fields & (policy_fields | {"trust_level"}) and await active_connection(db, session_id):
@@ -2172,14 +2214,23 @@ async def update_session(
             "preferred_execution_agent_id" in fields
             and agent_id != item.preferred_execution_agent_id
         )
-        if selected_new_agent:
-            current_directory = (
-                payload.current_directory if "current_directory" in fields else None
+        if resolved_switch is not None:
+            target = await db.scalar(target_query.with_for_update(read=True))
+            generation = execution_agent_connections.generation(target_id)
+            if target is None or target.revoked_at is not None or generation is None:
+                raise SessionServiceError(409, "executionAgent.unavailable")
+            if target_binding != (target.revision, generation):
+                raise SessionServiceError(409, "session.workspaceChanged")
+            item.current_directory, directory_policy = resolved_switch
+        else:
+            if selected_new_agent and "current_directory" not in fields:
+                current_directory = None
+            item.current_directory, directory_policy = await validate_execution_preferences(
+                db, user.id, agent_id, current_directory,
             )
+        if selected_new_agent:
+            item.workspace_mode = "local"
             item.coding_workspace = None
-        item.current_directory, directory_policy = await validate_execution_preferences(
-            db, user.id, agent_id, current_directory
-        )
         item.preferred_execution_agent_id = agent_id
         if switch_workspace:
             item.workspace_mode = "local"

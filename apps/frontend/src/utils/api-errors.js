@@ -600,6 +600,8 @@ const messages = {
   'process.unsupportedTargetQuoting': () => 'Der Shell-Zielpfad verwendet eine nicht unterstützte Maskierung. Verwende einen festen Pfad mit normalen Anführungszeichen.',
   'process.unavailable': () => 'Die Prozessausführung ist derzeit nicht verfügbar.',
   'session.invalidWorkingDirectory': () => 'Der aktuelle Ordner ist nicht gültig.',
+  'session.chooseComputerDirectory': () => 'Wähle in den Session-Einstellungen einen Arbeitsordner auf dem Zielcomputer. Git-Worktrees werden nicht übertragen.',
+  'session.workspaceChanged': () => 'Computer oder Arbeitsverzeichnis haben sich während der Prüfung geändert. Prüfe die aktuelle Auswahl und versuche es erneut.',
   'session.automationOutputLinked': ({ params }) => `Die Session ist mit ${params?.automationCount ?? 'einer oder mehreren'} Automation${params?.automationCount === 1 ? '' : 'en'} als Ausgabeziel verknüpft.`,
   'session.automationOutputRequired': ({ params }) => `Diese Session enthält ${params?.automationCount ?? 'eine oder mehrere'} Automation${params?.automationCount === 1 ? '' : 'en'}. Bestätige das gemeinsame Löschen.`,
   'session.automationImpactChanged': () => 'Die Sessions oder verknüpften Automationen wurden zwischenzeitlich geändert. Bitte versuche es erneut.',

@@ -3710,25 +3710,50 @@ async def test_todo_collapse_state_round_trips_and_survives_layout_updates() -> 
         SessionUpdateRequest(todos_collapsed="false")
 
 
-async def test_changing_computer_preserves_terminal_preference(monkeypatch) -> None:
+@pytest.mark.parametrize("concurrent_directory_change", [False, True])
+async def test_changing_computer_preserves_terminal_preference(monkeypatch, concurrent_directory_change) -> None:
+    from mato_loop_backend.execution import (
+        DirectoryResult,
+        ExecutionClient,
+        execution_agent_connections,
+    )
+    from mato_loop_backend.models import ExecutionAgent
     from mato_loop_backend.sessions import service
 
     user = _user()
     session = ChatSession(
         id=uuid4(), user_id=user.id, title="Test", memory_mode="disabled",
         preferred_execution_agent_id=uuid4(),
+        current_directory="/project",
         control_center={"terminal_auto_attach": True, "tabs": [{"app_id": "terminal", "pinned": False}],
                         "active_app_id": "terminal"},
     )
     db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [session.id, session, False, None]
+    target = ExecutionAgent(id=uuid4(), user_id=user.id, revision=1, home_directory="/home", external_filesystem_policy="ask")
+    db.scalar.side_effect = [session, False, target, target, session, False, target, None]
     db.scalars.return_value = MagicMock(all=lambda: [])
     monkeypatch.setattr(service, "load_effective_ai", AsyncMock(return_value=AiSettings()))
-    monkeypatch.setattr(service, "validate_execution_preferences", AsyncMock(return_value=(None, None)))
     monkeypatch.setattr(service, "add_directory_grant", AsyncMock())
-    await update_session(
-        session.id, SessionUpdateRequest(preferred_execution_agent_id=uuid4()), user, db,
-    )
+    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: frozenset({"filesystem.resolve"}))
+    monkeypatch.setattr(execution_agent_connections, "generation", lambda _: 1)
+
+    async def resolve(client, operation, arguments, _model):
+        assert (client.agent_id, operation, arguments) == (target.id, "filesystem.resolve", {"path": "/project"})
+        db.execute.assert_not_awaited()
+        db.commit.assert_awaited_once()
+        if concurrent_directory_change:
+            session.current_directory = "/changed"
+        return DirectoryResult(path="/project")
+
+    monkeypatch.setattr(ExecutionClient, "request", resolve)
+    request = SessionUpdateRequest(preferred_execution_agent_id=target.id)
+    if concurrent_directory_change:
+        with pytest.raises(ApiError, match="session.workspaceChanged"):
+            await update_session(session.id, request, user, db)
+        assert session.preferred_execution_agent_id != target.id
+        return
+    await update_session(session.id, request, user, db)
+    assert (session.preferred_execution_agent_id, session.current_directory) == (target.id, "/project")
     assert session.control_center["terminal_auto_attach"] is True
     assert session.control_center["tabs"][0]["app_id"] == "terminal"
 

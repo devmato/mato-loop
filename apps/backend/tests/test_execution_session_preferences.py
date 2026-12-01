@@ -18,6 +18,7 @@ from mato_loop_backend.api.routes.sessions import (
 from mato_loop_backend.execution import (
     DirectoryResult,
     ExecutionClient,
+    ExecutionClientError,
     execution_agent_connections,
 )
 from mato_loop_backend.files.service import RootFileService
@@ -162,6 +163,24 @@ async def test_preferences_reject_denied_external_directory(monkeypatch) -> None
     with pytest.raises(SessionServiceError) as error:
         await validate_execution_preferences(db, user_id, agent.id, "/srv")
     assert error.value.code == "permission.denied"
+
+
+@pytest.mark.parametrize(("remote_error", "error_code"), [
+    ("file.pathNotFound", "session.invalidWorkingDirectory"),
+    ("executionAgent.timeout", "executionAgent.timeout"),
+])
+async def test_switch_does_not_replace_a_failed_path_with_home(monkeypatch, remote_error, error_code):
+    user_id = uuid4()
+    agent = _agent(user_id)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = agent
+    request = AsyncMock(side_effect=ExecutionClientError(remote_error))
+    monkeypatch.setattr(ExecutionClient, "request", request)
+    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: frozenset({"filesystem.resolve"}))
+
+    with pytest.raises(SessionServiceError, match=error_code):
+        await validate_execution_preferences(db, user_id, agent.id, "/project", switching_computer=True)
+    request.assert_awaited_once_with("filesystem.resolve", {"path": "/project"}, DirectoryResult)
 
 
 @pytest.mark.parametrize("zone_policy", ["auto", "ask"])
