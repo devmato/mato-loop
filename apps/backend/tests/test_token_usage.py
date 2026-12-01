@@ -19,33 +19,38 @@ from mato_loop_backend.security import require_user
 from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig
 
 
-async def test_usage_tracks_each_retry(monkeypatch):
+@pytest.mark.parametrize("accounting_fails", [False, True])
+async def test_usage_tracks_each_retry(monkeypatch, accounting_fails):
     provider = LlmProviderConfig(
         name="Provider", adapter_type="openai-compatible",
         pseudonymization_enabled=False, config={"base_url": "http://provider.test/v1"},
     )
     model = ModelConfig(provider_id=provider.id, model_id="model")
     attempts = [uuid4(), uuid4()]
-    start = AsyncMock(side_effect=attempts)
-    finish = AsyncMock()
+    failure = RuntimeError("Usage storage unavailable")
+    start = AsyncMock(side_effect=[attempts[0], failure, attempts[1]] if accounting_fails else attempts)
+    finish = AsyncMock(side_effect=failure if accounting_fails else None)
     monkeypatch.setattr(service, "start_attempt", start)
     monkeypatch.setattr(service, "finish_attempt", finish)
     monkeypatch.setattr(service.asyncio, "sleep", AsyncMock())
     monkeypatch.setattr(service, "chat_completions", AsyncMock(side_effect=[
-        ProviderError("failed", status_code=500),
+        *[ProviderError("failed", status_code=500) for _ in range(2 if accounting_fails else 1)],
         ProviderResult(content="ok", usage={"input_tokens": 10, "output_tokens": 2}),
     ]))
     context = UsageContext(uuid4(), "chat")
 
-    await service.ProviderService.complete(
+    result = await service.ProviderService.complete(
         AsyncMock(), provider=provider, model=model, messages=[], tools=[],
         usage_context=context, safety_reserve_tokens=100,
     )
 
-    assert finish.await_args_list == [
-        ((attempts[0], {}), {"status": "failed"}),
-        ((attempts[1], {"input_tokens": 10, "output_tokens": 2}), {}),
-    ]
+    if accounting_fails:
+        assert result.content == "ok"
+    else:
+        assert finish.await_args_list == [
+            ((attempts[0], {}), {"status": "failed"}),
+            ((attempts[1], {"input_tokens": 10, "output_tokens": 2}), {"status": "completed"}),
+        ]
 
 
 async def test_usage_routes_enforce_ownership_and_admin():

@@ -1000,19 +1000,28 @@ class ProviderService:
         )
         if before_transport is not None:
             await before_transport()
+
+        async def record_attempt(attempt_id: UUID, usage: dict[str, int], *, status: str) -> None:
+            try:
+                await finish_attempt(attempt_id, usage, status=status)
+            except Exception as exc:
+                logger.warning("Could not finish token usage attempt: %s", type(exc).__name__)
+
         async def accounted_operation() -> ProviderResult:
-            attempt_id = (
-                await start_attempt(usage_context, provider, model)
-                if usage_context is not None else None
-            )
+            attempt_id = None
+            if usage_context is not None:
+                try:
+                    attempt_id = await start_attempt(usage_context, provider, model)
+                except Exception as exc:
+                    logger.warning("Could not start token usage attempt: %s", type(exc).__name__)
             try:
                 result = await operation()
             except (ProviderError, httpx.RequestError):
                 if attempt_id is not None:
-                    await finish_attempt(attempt_id, {}, status="failed")
+                    await record_attempt(attempt_id, {}, status="failed")
                 raise
             if attempt_id is not None:
-                await finish_attempt(attempt_id, result.usage)
+                await record_attempt(attempt_id, result.usage, status="completed")
             return result
 
         return await finalize(await _with_retries(accounted_operation, can_retry, on_retry))
