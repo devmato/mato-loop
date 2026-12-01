@@ -422,7 +422,8 @@ class ContextManager:
             or (estimated > input_budget and has_retained_previews())
         ):
             target_tokens = min(trigger_tokens, max(256, int(input_budget * settings.compaction_target_ratio)))
-            summary_limit = max(256, min(4_096, target_tokens // 3))
+            summary_reserve = max(256, target_tokens // 3)
+            summary_overhead = math.ceil(2_256 / characters_per_token)
             # Keep more complete recent turns when they fit with the planned summary.
             # In a single long tool turn, retain the existing whole-batch boundary.
             earlier_turns = [
@@ -435,18 +436,22 @@ class ContextManager:
                     break
                 middle = (low + high) // 2
                 boundary = earlier_turns[middle]
-                _, retained_tokens = await project(latest, active_records[boundary:])
+                _, retained_tokens = await project(None, active_records[boundary:])
                 # Include room for the summary, its framing, and the evidence appendix.
-                if retained_tokens + summary_limit + math.ceil(2_256 / characters_per_token) <= target_tokens:
+                if retained_tokens + summary_reserve + summary_overhead <= target_tokens:
                     protected_start = boundary
                     high = middle - 1
                 else:
                     low = middle + 1
             prefix, suffix = active_records[:protected_start], active_records[protected_start:]
             omitted_tool_result_ids.clear()
+            # The summary must also fit the next turn. Budget against the hard
+            # limit here; the soft target only guides how much history to keep.
+            messages, estimated = await project(None, suffix)
+            await fit_new_previews(max(0, target_tokens - summary_reserve - summary_overhead))
             result = await summarize(
                 agent_projection._summary_source(latest, prefix),
-                summary_limit,
+                max(1, input_budget - estimated - summary_overhead),
             )
             content = result.content.strip()
             if not content:

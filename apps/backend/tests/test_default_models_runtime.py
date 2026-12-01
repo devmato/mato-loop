@@ -244,6 +244,23 @@ async def test_compaction_falls_back_to_active_model_after_specialist_failure(
     ]
 
 
+async def test_compaction_sends_adaptive_output_budget_and_rejects_truncation(monkeypatch, compaction_db):
+    provider = LlmProviderConfig(
+        name="Local", adapter_type="openai-compatible", config={"base_url": "https://local.test/v1"},
+    )
+    model = ModelConfig(provider_id=provider.id, model_id="compact", context_window_tokens=100_000)
+    transport = AsyncMock(return_value=ProviderResult(content=_VALID_SUMMARY, finish_reason="length"))
+    monkeypatch.setattr(service_module, "chat_completions", transport)
+
+    result = await AgentRuntime._summarize(
+        "USER: Test", 40_000,
+        ai_settings=AiSettings(providers=[provider], models=[model]), active_model=model,
+        runtime_settings=AgentRuntimeSettings(),
+    )
+
+    assert (transport.await_args.kwargs["request"].max_output_tokens, result.is_fallback) == (32_000, True)
+
+
 async def test_compaction_streams_visible_output_and_resets_failed_candidate(
     monkeypatch, compaction_db,
 ) -> None:

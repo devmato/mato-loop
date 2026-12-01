@@ -3339,7 +3339,7 @@ async def test_auto_context_trigger_applies_slack_once_without_recompacting_fitt
     projection = await _build_context(db, **kwargs)
     assert projection.compacted is compacted
     if compacted:
-        assert summarize.await_args.args[1] == 4_096
+        assert summarize.await_args.args[1] > 4_096
         db.scalar.return_value = projection.context_summary
     else:
         assert projection.estimated_input_tokens > 40_000
@@ -4711,12 +4711,14 @@ async def test_private_tool_body_size_does_not_distort_history_compaction(
     )
     assert projection.compacted is (history_length == 9_000)
     assert summarize.await_count == int(projection.compacted)
+    if projection.compacted:
+        assert summarize.await_args.args[1] > 4_096
     marker = _omitted_tool_result(records[-1].id, records[-1].content)
     baselines = [candidate for candidate in candidates if candidate[-1]["content"] == marker]
     # The bounded preview of long addresses already fits without a minimum-budget pass.
     preview_fits = history_length == 200 and email_length == 60
     assert len({json.dumps(candidate, sort_keys=True) for candidate in baselines}) == (
-        0 if preview_fits else 1 + int(projection.compacted)
+        0 if preview_fits else 1 + 2 * int(projection.compacted)
     )
     for baseline in baselines:
         full = next(candidate for candidate in candidates if candidate[:-1] == baseline[:-1])

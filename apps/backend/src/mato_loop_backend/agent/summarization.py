@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -10,7 +11,7 @@ from mato_loop_backend.agent.projection import (
     compaction_messages,
     valid_compaction_summary,
 )
-from mato_loop_backend.agent.run_support import logger
+from mato_loop_backend.agent.run_support import _OUTPUT_LIMIT_REASONS, logger
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.providers.output_budget import output_token_limit
 from mato_loop_backend.providers.reasoning import reasoning_profile
@@ -63,8 +64,8 @@ async def summarize(
                 if candidate_provider is None:
                     continue
                 attempts += 1
-                effective_output_tokens = output_token_limit(candidate, output_tokens)
-                assert effective_output_tokens is not None
+                model_limit = output_token_limit(candidate)
+                effective_output_tokens = min(output_tokens, model_limit or 32_000)
                 streamed_parts: list[str] = []
 
                 async def on_delta(text: str, parts: list[str] = streamed_parts) -> None:
@@ -107,18 +108,24 @@ async def summarize(
                     await db.rollback()
                     continue
                 content = result.content.strip()
-                if valid_compaction_summary(content):
+                finish_reason = getattr(result, "finish_reason", None)
+                valid = finish_reason not in _OUTPUT_LIMIT_REASONS and valid_compaction_summary(content)
+                budget = (getattr(result, "provider_data", None) or {}).get("output_budget", {})
+                logger.log(
+                    logging.INFO if valid else logging.WARNING,
+                    "Context compaction with model %s (valid=%s, allocated_output_tokens=%s, "
+                    "transmitted_max_output_tokens=%s, reasoning_tokens=%s, finish_reason=%s)",
+                    candidate.id,
+                    valid,
+                    budget.get("allocatedOutputTokens"),
+                    budget.get("transmittedMaxOutputTokens"),
+                    (getattr(result, "usage", None) or {}).get("reasoning_tokens"),
+                    finish_reason,
+                )
+                if valid:
                     if on_update is not None:
                         await on_update(content, False)
                     return SummaryResult(content, candidate.id)
-                logger.warning(
-                    "Context compaction with model %s returned invalid visible output "
-                    "(content=%s, reasoning=%s, finish_reason=%s)",
-                    candidate.id,
-                    bool(content),
-                    bool(getattr(result, "reasoning", None)),
-                    getattr(result, "finish_reason", None),
-                )
     except TimeoutError:
         logger.warning("Context compaction deadline expired; using deterministic summary")
     source_excerpt = source
