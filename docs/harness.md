@@ -118,7 +118,8 @@ provider behaviour may differ. Completed function-call items are dispatched
 before the whole Realtime response finishes. Incomplete calls are not dispatched;
 response completion remains a deduplicated fallback. Tool-output continuations
 are requested with tools disabled and wait until response generation and the
-provider audio buffer are idle. The direct-audio contract intentionally
+provider audio buffer are idle, even when cancellation and buffer clearing
+arrive in either order. The direct-audio contract intentionally
 invalidates the earlier voice prompt prefix for newly started calls.
 
 When the owner's debug access is active, `get_diagnostics` can filter by session

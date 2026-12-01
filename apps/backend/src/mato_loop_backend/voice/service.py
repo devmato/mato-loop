@@ -465,8 +465,9 @@ class VoiceCoordinator:
                     live.audio_buffer_response_id = None
                 self._finish_announcement(live)
                 await self._mark_interrupted(live, live.output_item)
-                if not live.user_speaking and not live.audio_buffer_pending:
+                if not live.response_active and not live.user_speaking and not live.audio_buffer_pending:
                     live.phase = "listening"
+                    await self._resume_response(live)
                     if live.result_check_pending:
                         live.result_wakeup.set()
                 return

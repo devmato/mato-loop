@@ -527,7 +527,7 @@ async def test_cancelled_responses_never_dispatch_partial_function_calls():
     coordinator._task = AsyncMock()
     live = SimpleNamespace(response_active=True, response_is_continuation=False, output_item=None,
                            user_speaking=False, audio_buffer_pending=False, announcement=None,
-                           result_check_pending=False)
+                           tool_response_pending=False, result_check_pending=False)
     await coordinator.event(live, {"type": "response.output_item.done", "item": {
         "type": "function_call", "status": "incomplete", "name": "agent_task", "arguments": "{}",
     }})
@@ -639,8 +639,12 @@ async def test_direct_answers_are_persisted_without_a_second_response():
     live.send.assert_not_awaited()
 
 
-@pytest.mark.parametrize("audio_first", [True, False])
-async def test_direct_tool_dispatch_waits_for_audio_buffer(audio_first, monkeypatch):
+@pytest.mark.parametrize(("audio_first", "cancelled"), [
+    (True, False),
+    (False, False),
+    (True, True),
+])
+async def test_direct_tool_dispatch_waits_for_audio_buffer(audio_first, cancelled, monkeypatch):
     coordinator = voice.VoiceCoordinator()
     monkeypatch.setattr(voice, "schedule_diagnostic_event", Mock())
     dispatched = asyncio.Event()
@@ -665,10 +669,17 @@ async def test_direct_tool_dispatch_waits_for_audio_buffer(audio_first, monkeypa
     dispatch = asyncio.create_task(coordinator._dispatch(live))
     try:
         await asyncio.wait_for(dispatched.wait(), 1)
-        await coordinator.event(live, {"type": "response.done", "response": {"status": "completed", "output": [call]}})
+        status = "cancelled" if cancelled else "completed"
+        done = {"type": "response.done", "response": {"status": status, "output": [call]}}
+        if not cancelled:
+            await coordinator.event(live, done)
         await coordinator.event(live, {"type": "output_audio_buffer.started", "response_id": "response"})
         live.socket.send_json.assert_not_awaited()
-        await coordinator.event(live, {"type": "output_audio_buffer.stopped", "response_id": "response"})
+        if cancelled:
+            await coordinator.event(live, {"type": "output_audio_buffer.cleared", "response_id": "response"})
+            await coordinator.event(live, done)
+        else:
+            await coordinator.event(live, {"type": "output_audio_buffer.stopped", "response_id": "response"})
         assert coordinator._task.await_count == 1 and live.socket.send_json.await_count == 1
     finally:
         dispatch.cancel()
