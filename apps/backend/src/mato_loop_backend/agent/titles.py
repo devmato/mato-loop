@@ -29,6 +29,7 @@ from mato_loop_backend.providers.base import (
 )
 from mato_loop_backend.providers.output_budget import output_token_limit
 from mato_loop_backend.providers.service import ProviderService
+from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings import (
     AgentRuntimeSettings,
     SettingsStore,
@@ -208,6 +209,7 @@ async def generate_title(
                     max_output_tokens=output_budget,
                     safety_reserve_tokens=runtime_settings.safety_reserve_tokens,
                     image_inputs=image_inputs,
+                    usage_context=UsageContext(chat_session.user_id, "title", chat_session.id, run_id),
                 )
                 title = _generated_session_title(result.content)
                 if title is not None:

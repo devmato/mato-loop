@@ -1,5 +1,9 @@
 export const settingsRoutes = [
   {
+    path: 'token-usage', name: 'settings-token-usage', component: () => import('./TokenUsagePage.vue'),
+    meta: { settingsLabel: 'Tokenverbrauch', settingsIcon: 'analytics' }
+  },
+  {
     path: 'general', name: 'settings-general', component: () => import('./UserGeneralSettingsPage.vue'),
     meta: { settingsLabel: 'Grundeinstellungen', settingsIcon: 'settings' }
   },

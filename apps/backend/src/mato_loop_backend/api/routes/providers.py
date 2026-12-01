@@ -45,6 +45,7 @@ from mato_loop_backend.providers.settings_service import (
     model,
     provider,
 )
+from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.security import (
     delete_credential,
     load_credential,
@@ -1005,6 +1006,7 @@ async def test_model(
             db,
             provider=provider,
             model=model,
+            usage_context=UsageContext(user.id, "model_test") if user is not None else None,
             messages=[{"role": "user", "content": "Reply with OK only."}],
             tools=[],
             max_output_tokens=1_024,

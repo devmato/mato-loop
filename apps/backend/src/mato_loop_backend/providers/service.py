@@ -76,6 +76,7 @@ from mato_loop_backend.providers.token_counting import (
     chat_token_count_payload,
     count_chat_tokens,
 )
+from mato_loop_backend.providers.usage import UsageContext, finish_attempt, start_attempt
 from mato_loop_backend.security import load_credential, read_credential
 from mato_loop_backend.settings.models import (
     AgentRuntimeSettings,
@@ -769,6 +770,7 @@ class ProviderService:
         prepared_request: PreparedRequest | None = None,
         turn_state: ProviderTurnState | None = None,
         before_transport: Callable[[], Awaitable[None]] | None = None,
+        usage_context: UsageContext | None = None,
     ) -> ProviderResult:
         """Complete with an adaptive budget checked after all input transformations.
 
@@ -998,4 +1000,19 @@ class ProviderService:
         )
         if before_transport is not None:
             await before_transport()
-        return await finalize(await _with_retries(operation, can_retry, on_retry))
+        async def accounted_operation() -> ProviderResult:
+            attempt_id = (
+                await start_attempt(usage_context, provider, model)
+                if usage_context is not None else None
+            )
+            try:
+                result = await operation()
+            except (ProviderError, httpx.RequestError):
+                if attempt_id is not None:
+                    await finish_attempt(attempt_id, {}, status="failed")
+                raise
+            if attempt_id is not None:
+                await finish_attempt(attempt_id, result.usage)
+            return result
+
+        return await finalize(await _with_retries(accounted_operation, can_retry, on_retry))

@@ -60,6 +60,7 @@ from mato_loop_backend.providers.output_budget import (
 )
 from mato_loop_backend.providers.reasoning import reasoning_profile
 from mato_loop_backend.providers.service import ProviderService
+from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.sessions.state import deleted_session_clause, is_session_deleted
 from mato_loop_backend.sessions.trust import effective_session_trust, session_visibility_filters
 from mato_loop_backend.settings import (
@@ -519,6 +520,7 @@ async def _corroborate_candidate(
     await active_check()
     response = await ProviderService.complete(
         db, provider=provider, model=model, tool_choice="required",
+        usage_context=UsageContext(session.user_id, "memory", session.id),
         max_output_tokens=output_token_limit(model, 2_048), timeout=90,
         reasoning_effort=_dreaming_reasoning_effort(model, reasoning_effort),
         messages=[
@@ -663,6 +665,7 @@ async def _extract_candidates(
     safety_reserve_tokens: int,
     reasoning_effort: ReasoningEffort | None = None,
     active_check: Callable[[], Awaitable[None]] | None = None,
+    usage_context: UsageContext | None = None,
 ) -> DreamCandidates:
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
@@ -676,6 +679,7 @@ async def _extract_candidates(
             await active_check()
         result = await ProviderService.complete(
             db,
+            usage_context=usage_context,
             provider=provider,
             model=model,
             messages=messages,
@@ -906,6 +910,7 @@ async def _reconcile_candidates(
     candidate_contents: tuple[str, ...] = (),
     planned_hashes: frozenset[str] = frozenset(),
     retiring_indices: frozenset[int] = frozenset(),
+    usage_context: UsageContext | None = None,
 ) -> DreamReconciliation:
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": RECONCILIATION_SYSTEM_PROMPT},
@@ -916,6 +921,7 @@ async def _reconcile_candidates(
             await active_check()
         result = await ProviderService.complete(
             db,
+            usage_context=usage_context,
             provider=provider,
             model=model,
             messages=messages,
@@ -1070,6 +1076,7 @@ async def _plan_reconciliation(
     safety_reserve_tokens: int,
     reasoning_effort: ReasoningEffort | None,
     active_check: Callable[[], Awaitable[None]],
+    usage_context: UsageContext | None = None,
 ) -> dict[int, DreamReconciliationDecision]:
     decisions: dict[int, DreamReconciliationDecision] = {}
     if len(entries) == 1:
@@ -1106,6 +1113,7 @@ async def _plan_reconciliation(
                 prior = (content, *prior)
         reconciliation = await _reconcile_candidates(
             db,
+            usage_context=usage_context,
             provider=provider,
             model=model,
             source=source,
@@ -1787,6 +1795,7 @@ class DreamingService:
             safety_reserve_tokens=runtime_settings.safety_reserve_tokens,
             reasoning_effort=ai.dreaming_reasoning_effort,
             active_check=ensure_active,
+            usage_context=UsageContext(session.user_id, "memory", session.id),
         ) if user_evidence_ids else DreamCandidates()
         if await DreamingService._cancel_if_inactive(db, run, session.user_id):
             return
@@ -1865,6 +1874,7 @@ class DreamingService:
             safety_reserve_tokens=runtime_settings.safety_reserve_tokens,
             reasoning_effort=ai.dreaming_reasoning_effort,
             active_check=ensure_active,
+            usage_context=UsageContext(session.user_id, "memory", session.id),
         )
         if await DreamingService._cancel_if_inactive(db, run, session.user_id):
             return
