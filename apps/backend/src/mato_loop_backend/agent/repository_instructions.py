@@ -54,6 +54,7 @@ async def repository_instructions_prompt(
     target_paths: tuple[str, ...] = (),
     checked_entries: dict[str, dict] | None = None,
     discovery_scope: tuple[UUID, UUID] | None = None,
+    before_remote_io: Callable[[], Awaitable[None]] | None = None,
 ) -> str:
     cwd = client.current_directory
     if not cwd:
@@ -92,7 +93,11 @@ async def repository_instructions_prompt(
         if known_missing(path):
             return None, "missing"
         status = await stat_permission(path)
-        return await request_stat(path) if status == "allowed" else (None, status)
+        if status != "allowed":
+            return None, status
+        if before_remote_io is not None:
+            await before_remote_io()
+        return await request_stat(path)
 
     async def list_directory(path: str) -> None:
         try:
@@ -202,6 +207,8 @@ async def repository_instructions_prompt(
         # A fresh complete listing proves absent names without authorizing each
         # nonexistent file. Denied, failed or truncated listings fall back to stats.
         permissions = [await stat_permission(path) for path in ordered[:MAX_DIRECTORIES]]
+        if before_remote_io is not None and "allowed" in permissions:
+            await before_remote_io()
         async with asyncio.TaskGroup() as group:
             for path, permission in zip(ordered[:MAX_DIRECTORIES], permissions, strict=True):
                 if permission == "allowed":
@@ -230,6 +237,8 @@ async def repository_instructions_prompt(
         # Authorize serially on the shared database session, then overlap only I/O.
         permissions = ["missing" if known_missing(path) else await stat_permission(path)
                        for path, _directory, _format in batch]
+        if before_remote_io is not None and "allowed" in permissions:
+            await before_remote_io()
         async with asyncio.TaskGroup() as group:
             observations = [group.create_task(scan_rules(path, permission))
                             for (path, _directory, _format), permission in zip(batch, permissions, strict=True)]
@@ -267,6 +276,8 @@ async def repository_instructions_prompt(
     # Keep authorization errors unwrapped and database access sequential.
     permissions = ["missing" if known_missing(path) else await stat_permission(path)
                    for path, _directory, _format in candidates]
+    if before_remote_io is not None and "allowed" in permissions:
+        await before_remote_io()
     observations = []
     async with asyncio.TaskGroup() as group:
         for (path, _directory, _format), status in zip(candidates, permissions, strict=True):
@@ -370,6 +381,7 @@ async def check_repository_instruction_targets(
     target_paths: tuple[str, ...] = (),
     *,
     discovery_scope: tuple[UUID, UUID] | None = None,
+    before_remote_io: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[dict | None, bool]:
     """Check host-resolved targets before effects, using the existing read policy."""
     if request.capability not in {"filesystem.write", "filesystem.delete", "shell.read", "shell.write", "shell.delete"} and not (
@@ -401,7 +413,7 @@ async def check_repository_instruction_targets(
     # Preserve the model snapshot's aggregate file budget when comparing instruction state.
     await repository_instructions_prompt(
         client, records, authorize, target_paths=paths, checked_entries=current_entries,
-        discovery_scope=discovery_scope,
+        discovery_scope=discovery_scope, before_remote_io=before_remote_io,
     )
     changed = any(
         (entry["status"] != "missing" or checked_entries.get(path, {}).get("status") == "loaded")

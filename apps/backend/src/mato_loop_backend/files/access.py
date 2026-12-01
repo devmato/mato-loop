@@ -120,13 +120,14 @@ async def read_bytes(
 ) -> bytes:
     """Read an authorized file, exporting computer bytes only on demand."""
     normalized = file_path(context, root, path, root_files=root_files)
-    data = (
-        await workspace_client(context).read_bytes(normalized, limit=limit)
-        if FileRoot(root) is FileRoot.WORKSPACE
-        else await asyncio.to_thread(
+    if FileRoot(root) is FileRoot.WORKSPACE:
+        client = workspace_client(context)
+        await context.db.commit()
+        data = await client.read_bytes(normalized, limit=limit)
+    else:
+        data = await asyncio.to_thread(
             (root_files or context.root_files).read_bytes, root, normalized, limit=limit,
         )
-    )
     if len(data) > limit:
         raise RootFileError("file.tooLarge", "File exceeds the read limit")
     return data
@@ -245,7 +246,10 @@ async def workspace_request(
     | type[WorkspaceStatResult]
     | type[WorkspaceWriteResult],
 ) -> Any:
-    return await workspace_client(context).request(operation, arguments, result_model)
+    client = workspace_client(context)
+    # End local DB work before waiting on the Agent.
+    await context.db.commit()
+    return await client.request(operation, arguments, result_model)
 
 
 async def project_read_files(

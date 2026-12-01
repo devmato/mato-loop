@@ -179,6 +179,8 @@ async def _ensure_browser(context: Any):
 
     if context.execution_client is None:
         raise ExecutionClientError("tool.unavailable")
+    # Browser access resolves live state in a separate database session.
+    await context.db.commit()
     connection = browser_coordinator.current_for(context.session.id, context.execution_client.agent_id)
     if connection is None:
         connection = await browser_coordinator.open(
@@ -365,6 +367,7 @@ async def _publish_download(arguments: BrowserDownloadsArguments, context: Any):
         connection.browser_id != context.bound_options.get("browser_id")
     ):
         raise ExecutionClientError("browser.bindingChanged")
+    await context.db.commit()
     async with connection.action_lock:
         await connection.check_access()
         listed = await connection.request(
@@ -388,6 +391,7 @@ async def _publish_download(arguments: BrowserDownloadsArguments, context: Any):
             for request in context.bound_options["browser_download_permissions"]:
                 if await context.ask_handler(request, check_only=True) != PermissionDecision.ALLOW:
                     raise ExecutionClientError("permission.denied")
+            await context.db.commit()
 
         await reauthorize()
         result = saved if saved is not None else await browser_coordinator.save_download(connection, download, authorize=reauthorize)
@@ -472,6 +476,7 @@ async def _execute_upload(arguments: BrowserUploadArguments, context: Any):
     from mato_loop_backend.permissions.policy import PermissionDecision
 
     connection = _bound_browser(context)
+    await context.db.commit()
     staging = asyncio.create_task(_stage_browser_upload(arguments, context, connection))
     try:
         file_id = await asyncio.shield(staging)
@@ -547,7 +552,7 @@ async def _authorization(arguments: BrowserActionArguments | _BrowserArguments, 
     ), approval_details={"browser": operation}) for capability in capabilities)
 
 
-async def capture_browser_approval(request, call, session, run, approval_resolution):
+async def capture_browser_approval(request, call, session, run, approval_resolution, *, before_snapshot=None):
     """Capture a page guard only after the permission engine actually requests approval."""
     from mato_loop_backend.execution.browsers import browser_coordinator
     from mato_loop_backend.tools.registry import ToolRegistry
@@ -580,6 +585,8 @@ async def capture_browser_approval(request, call, session, run, approval_resolut
     connection = check_binding()
     snapshot = approval_resolution.get("expected_snapshot")
     if snapshot is None:
+        if before_snapshot is not None:
+            await before_snapshot()
         snapshot = await browser_coordinator.snapshot(
             session.id, connection.agent_id, connection.integration_id, arguments.tab_id,
         )
@@ -630,6 +637,7 @@ async def execute_browser(arguments: BrowserActionArguments | _BrowserArguments,
             BrowserInspectionData(snapshotSha256=snapshot)
         except ValidationError as exc:
             raise ExecutionClientError("browser.bindingChanged") from exc
+    await context.db.commit()
     result = await browser_coordinator.execute(
         context.session.id, connection.agent_id, connection.integration_id,
          {**arguments.model_dump(

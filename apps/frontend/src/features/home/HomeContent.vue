@@ -23,7 +23,7 @@
                   <q-icon name="pending_actions" color="warning" size="16px" />
                   <q-badge v-if="session.status.count > 1" floating rounded color="warning" text-color="dark" :label="session.status.count" />
                 </template>
-                <q-spinner-grid v-else-if="session.status?.kind === 'active'" color="primary" size="16px" />
+                <ActivityIndicator v-else-if="session.status?.kind === 'active'" class="text-primary" :size="16" pulsing />
                 <q-icon v-else-if="session.status?.kind === 'unread'" name="fiber_manual_record" color="primary" size="12px" />
                 <q-icon v-else name="chat_bubble_outline" color="primary" size="20px" />
                 <q-tooltip v-if="session.status && $q.platform.is.mobile !== true">{{ session.status.label }}</q-tooltip>
@@ -77,6 +77,7 @@ import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import { useRoute, useRouter } from 'vue-router'
 import AppLogo from 'src/shared/ui/AppLogo.vue'
+import ActivityIndicator from 'src/shared/ui/ActivityIndicator.vue'
 import SidebarActionMenu from 'src/features/chat/components/SidebarActionMenu.vue'
 import SessionMenuItems from 'src/features/chat/components/SessionMenuItems.vue'
 import SessionDialogs from 'src/features/chat/components/SessionDialogs.vue'

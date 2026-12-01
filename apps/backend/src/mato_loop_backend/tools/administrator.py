@@ -34,6 +34,7 @@ async def authorize(context: ToolContext, request: PermissionRequest, reference=
         return False
     reference = await effective_sudo_reference(context.db, context.session, context.run_secret_refs, context.execution_client.agent_id, reference)
     if reference is None:
+        await context.db.commit()
         authentication = await context.execution_client.request(
             "administrator.run", {"operation": "authenticate", "arguments": {}}, AdministratorAuthenticationResult,
         )
@@ -85,6 +86,7 @@ async def invoke(context: ToolContext, operation: str, arguments: dict, result_t
     if isinstance(payload, ToolResult):
         return payload
     try:
+        await context.db.commit()
         return await context.execution_client.request("administrator.run", payload, result_type)
     except ExecutionClientError as exc:
         if exc.code in {"process.sudoAuthFailed", "process.sudoAuthRequired"}:

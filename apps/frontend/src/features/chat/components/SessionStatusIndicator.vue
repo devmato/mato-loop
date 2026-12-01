@@ -4,13 +4,15 @@
       <q-icon name="pending_actions" color="warning" size="16px" />
       <q-badge v-if="status.count > 1" floating rounded color="warning" text-color="dark" :label="status.count" />
     </template>
-    <q-spinner-grid v-else-if="status.kind === 'active'" color="primary" size="16px" />
+    <ActivityIndicator v-else-if="status.kind === 'active'" class="text-primary" :size="16" pulsing />
     <q-icon v-else name="fiber_manual_record" color="primary" size="12px" />
     <slot />
   </span>
 </template>
 
 <script setup>
+import ActivityIndicator from 'src/shared/ui/ActivityIndicator.vue'
+
 defineProps({ status: { type: Object, required: true } })
 </script>
 

@@ -7,18 +7,12 @@
       :aria-label="`${child.title || 'Subagent'} · ${subagentStatus(child.run)}`"
       class="subagent-row tool-call tool-call__header"
     >
-      <svg
+      <ActivityIndicator
         class="work-history__activity-icon"
         :class="isActiveSubagent(child) ? 'text-primary' : 'text-grey'"
-        width="18" height="18" viewBox="0 0 18 18" fill="none"
-        focusable="false" aria-hidden="true"
-      >
-        <rect
-          x="4.75" y="4.75" width="8.5" height="8.5" rx="1.5" stroke="currentColor" stroke-width="1.5"
-          :opacity="isActiveSubagent(child) && child.run?.status !== 'running' ? .4 : 1"
-          :class="{ 'subagent-row__pulse': child.run?.status === 'running' && !reducedMotion }"
-        />
-      </svg>
+        :muted="isActiveSubagent(child) && child.run?.status !== 'running'"
+        :pulsing="child.run?.status === 'running'"
+      />
       <span
         class="work-history__activity-title tool-call__title ellipsis"
         :class="{ 'work-history__activity-title--past': child.run?.status !== 'running' }"
@@ -32,9 +26,9 @@
 <script setup>
 import { isActiveSubagent, subagentStatus } from 'stores/subagents'
 import AgentActivityRow from 'src/features/chat/components/AgentActivityRow.vue'
+import ActivityIndicator from 'src/shared/ui/ActivityIndicator.vue'
 import { useRoute } from 'vue-router'
 const route = useRoute()
-const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 const labels = { running: 'Arbeitet', completed: 'Fertig', failed: 'Abgebrochen', cancelled: 'Abgebrochen' }
 defineProps({ children: { type: Array, default: () => [] } })
 </script>
@@ -47,20 +41,5 @@ defineProps({ children: { type: Array, default: () => [] } })
 .subagent-row :deep(.work-history__activity-line) {
   /* Keep the status visible when a long task title truncates. */
   grid-template-columns: auto minmax(0, max-content) minmax(max-content, 1fr) auto;
-}
-
-.subagent-row__pulse {
-  animation: subagent-pulse 2.8s ease-in-out infinite;
-}
-
-@keyframes subagent-pulse {
-  0%, 100% { opacity: .4; }
-  50% { opacity: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .subagent-row__pulse {
-    animation: none;
-  }
 }
 </style>

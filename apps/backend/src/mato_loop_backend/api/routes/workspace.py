@@ -252,6 +252,8 @@ async def get_git_changes(
     arguments = {"path": _normalize_agent_path(context.current_directory)}
     if file is not None:
         arguments["file"] = file
+    # The validated context contains no ORM state needed by the remote request.
+    await db.rollback()
     result = await _agent_request(context, "git.changes", arguments, timeout=60)
     try:
         if file is None:

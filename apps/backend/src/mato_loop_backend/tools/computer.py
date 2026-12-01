@@ -63,6 +63,7 @@ async def _get_system_info(
     client = files_access.workspace_client(context)
     if not await tools_access.allow(context, system_info_permission(client.agent_id)):
         return ToolResult.error("permission.denied")
+    await context.db.commit()
     result = await client.request(
         "system.info",
         {"currentDirectory": client.current_directory} if client.current_directory else {},
@@ -174,9 +175,11 @@ async def _change_directory(
     arguments: ChangeDirectoryArguments, context: ToolContext
 ) -> ToolResult:
     client = files_access.workspace_client(context)
+    path = files_access.execution_path(context, arguments.path)
+    await context.db.commit()
     result = await client.request(
         "filesystem.resolve",
-        {"path": files_access.execution_path(context, arguments.path)},
+        {"path": path},
         DirectoryResult,
     )
     assert isinstance(result, DirectoryResult)
@@ -219,6 +222,9 @@ async def _run_process(
     published_output = dict(output)
     consumed_output = {"stdout": 0, "stderr": 0}
     client = files_access.workspace_client(context)
+    # Inspection and authorization are complete. Do not retain the run's DB
+    # connection for the lifetime of the remote process or its output stream.
+    await context.db.commit()
     execution = ShellOutput(str(uuid4()), datetime.now(UTC))
     async with terminal_coordinator.capture_shell_output(
         user_id=context.session.user_id,
@@ -329,6 +335,7 @@ async def _shell_run(arguments: ShellRunArguments, context: ToolContext) -> Tool
         if not client.supports("administrator.run") or not client.supports("shell.classify"):
             return ToolResult.error("executionAgent.operationUnavailable")
         shell_arguments = {"command": arguments.command, "currentDirectory": client.current_directory}
+        await context.db.commit()
         inspection = await client.request("shell.classify", shell_arguments, ShellInspectResult)
         permissions = tuple(administrator_permission(
             client.agent_id, client.current_directory, capability=f"shell.{category}",
@@ -379,6 +386,7 @@ async def _shell_run(arguments: ShellRunArguments, context: ToolContext) -> Tool
         mode="json", exclude_none=True, exclude_defaults=True
     )
     executed = requested
+    await context.db.commit()
     inspection = await client.request(
         "shell.inspect",
         {"command": executed["command"], "currentDirectory": client.current_directory},

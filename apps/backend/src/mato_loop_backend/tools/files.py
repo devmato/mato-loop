@@ -493,6 +493,8 @@ async def _provide_file(
         return ToolResult.error("permission.denied")
     revision = None
     size = None
+    if arguments.root == "workspace":
+        await context.db.commit()
     for path in paths:
         if arguments.root == "workspace":
             stat_result = await client.request(
@@ -1051,6 +1053,7 @@ async def _copy_path(arguments: CopyPathArguments, context: ToolContext) -> Tool
         source = files_access.file_path(context, arguments.source_root, arguments.source_path)
         destination = files_access.file_path(context, arguments.destination_root, arguments.destination_path)
         client = files_access.workspace_client(context)
+        await context.db.commit()
         if arguments.source_root == "workspace":
             with await client.open_export(source, limit=MAX_EXPORT_BYTES) as stream:
                 copying = asyncio.create_task(asyncio.to_thread(

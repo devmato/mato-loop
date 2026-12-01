@@ -180,7 +180,7 @@ it('shows active-run status from summaries instead of session details', async ()
   chat.ensureSessionList().items = [{ ...a, activeRunStatus: 'running' }]
   settings.sessionTabsEnabled = true
   await nextTick()
-  expect(root.querySelector('.q-tab--active .q-spinner')).not.toBeNull()
+  expect(root.querySelector('.q-tab--active .activity-indicator__pulse')).not.toBeNull()
   chat.ensureSessionList().items = [a]
   await nextTick()
   expect(root.querySelector('.q-tab--active .session-tabs__status')).toBeNull()

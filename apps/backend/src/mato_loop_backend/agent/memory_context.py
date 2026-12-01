@@ -304,6 +304,8 @@ async def prepare_memory_context(
                     settings.automatic_memory_snippet_limit > 0
                     or (episode_query_enabled and settings.automatic_session_snippet_limit > 0)
                 ):
+                    # Preserve the loaded run state without holding a connection across the embedding call.
+                    await db.commit()
                     try:
                         query_embedding = await embedding_client.embed_query(rag_query)
                     except EmbeddingError:

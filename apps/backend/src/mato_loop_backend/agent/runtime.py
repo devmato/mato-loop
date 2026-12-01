@@ -1879,6 +1879,7 @@ class AgentRuntime:
 
             request = await capture_browser_approval(
                 request, call, chat_session, run, approval_resolution,
+                before_snapshot=db.commit,
             )
         action_grant = dict(
             session_id=origin.id, run_id=run.id, capability=request.capability,

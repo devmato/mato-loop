@@ -439,8 +439,7 @@ describe('subagent inspector navigation and presentation', () => {
       .toEqual(['$ sudo -n true', 'printf "done\\n"', 'first', 'done', 'warning'])
   })
 
-  it.each([false, true])('keeps status text neutral and only pulses working squares (reduced motion=%s)', async (reducedMotion) => {
-    vi.stubGlobal('matchMedia', () => ({ matches: reducedMotion }))
+  it('keeps status text neutral and only marks working squares for animation', async () => {
     const states = [
       ['queued', 'primary', 'Wartet'], ['running', 'primary', 'Arbeitet'],
       ['waiting_approval', 'primary', 'Wartet'], ['waiting_input', 'primary', 'Wartet'],
@@ -461,7 +460,7 @@ describe('subagent inspector navigation and presentation', () => {
       expect(rows[index].querySelector('.tool-call__summary').classList.contains('text-negative')).toBe(false)
       expect(rows[index].querySelector('.work-history__activity-icon').classList.contains(`text-${color}`)).toBe(true)
       expect(rows[index].querySelector('rect').getAttribute('opacity')).toBe(label === 'Wartet' ? '0.4' : '1')
-      expect(Boolean(rows[index].querySelector('.subagent-row__pulse'))).toBe(!reducedMotion && status === 'running')
+      expect(Boolean(rows[index].querySelector('.activity-indicator__pulse'))).toBe(status === 'running')
     }
   })
 

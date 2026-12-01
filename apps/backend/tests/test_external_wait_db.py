@@ -1,0 +1,154 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from mato_loop_backend.agent import memory_context
+from mato_loop_backend.agent.repository_instructions import repository_instructions_prompt
+from mato_loop_backend.api.routes import workspace
+from mato_loop_backend.config import get_runtime_config
+from mato_loop_backend.execution.client import ExecutionClient, ProcessResult, ShellInspectResult
+from mato_loop_backend.execution.protocol import ResponseMessage
+from mato_loop_backend.files.service import RootFileService
+from mato_loop_backend.integrations.browser.adapter import _ensure_browser
+from mato_loop_backend.memory.policy import EffectiveMemory
+from mato_loop_backend.models import ChatSession, ExecutionAgent, Message, UserAccount
+from mato_loop_backend.permissions.policy import PermissionDecision
+from mato_loop_backend.providers.base import ToolCall
+from mato_loop_backend.settings import AgentRuntimeSettings, MemorySettings
+from mato_loop_backend.settings.models import IntegrationSettings, ModelConfig, TrustLevel
+from mato_loop_backend.tools import computer
+from mato_loop_backend.tools.arguments import ShellRunArguments
+from mato_loop_backend.tools.context import ToolContext
+
+
+@pytest.mark.parametrize("path", ["shell", "git", "embedding", "repository", "browser-open", "browser-existing"])
+async def test_external_wait_leaves_connection_for_session_query(request, monkeypatch, path):
+    if not request.config.getoption("--memory-db"):
+        pytest.skip("requires migrated development PostgreSQL")
+    engine = create_async_engine(get_runtime_config().database_url, pool_size=1, max_overflow=0)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    owner_id, session_id, agent_id = uuid4(), uuid4(), uuid4()
+    entered, finish = asyncio.Event(), asyncio.Event()
+    prompt = "Explain indexing for session history."
+
+    async def hold():
+        entered.set()
+        await finish.wait()
+
+    async def agent_request(_agent_id, operation, _arguments, **_kwargs):
+        if operation == "filesystem.stat":
+            await hold()
+            return ResponseMessage(type="response", id=uuid4(), ok=False, error={"code": "file.pathNotFound"})
+        if operation == "shell.inspect":
+            result = ShellInspectResult(
+                required_categories=["read"], classification="read", analysis_complete=True,
+                read_only=True, targets=[], commands=[], inspection_revision="a" * 64,
+            ).model_dump(mode="json", by_alias=True)
+        else:
+            await hold()
+            result = {"repository": "/repo", "files": [], "truncated": False} if operation == "git.changes" else (
+                ProcessResult(exit_code=0, timed_out=False, duration_ms=1, stdout_bytes=0, stderr_bytes=0,
+                              stdout_truncated=False, stderr_truncated=False).model_dump(mode="json", by_alias=True)
+            )
+        return ResponseMessage(type="response", id=uuid4(), ok=True, result=result)
+
+    async def embed(_text):
+        await hold()
+        return None
+
+    monkeypatch.setattr(workspace.execution_agent_connections, "request", agent_request)
+    monkeypatch.setattr(workspace.execution_agent_connections, "snapshot", lambda _: frozenset({"git.changes"}))
+    monkeypatch.setattr(workspace.execution_agent_connections, "system_info", lambda _: None)
+    monkeypatch.setattr(memory_context.embedding_client, "embed_query", embed)
+    monkeypatch.setattr(memory_context.MemoryRetrievalService, "retrieve", AsyncMock(return_value=SimpleNamespace(items=[])))
+
+    async def do_work():
+        async with sessions() as db:
+            user = await db.get(UserAccount, owner_id)
+            if path == "git":
+                await workspace.get_git_changes(user, db, session_id, agent_id, "/repo")
+                return
+            session = await db.get(ChatSession, session_id)
+            if path == "embedding":
+                await memory_context.prepare_memory_context(
+                    db, session, [Message(role="user", content=prompt)], model=ModelConfig(provider_id=uuid4(), model_id="test"),
+                    trust_level=TrustLevel.PUBLIC, memory_state=EffectiveMemory(True, False, False),
+                    settings=MemorySettings(automatic_session_snippet_limit=0, recent_session_snippet_limit=0,
+                                            session_summaries_enabled=False),
+                    runtime_settings=AgentRuntimeSettings(), excluded_content_hashes=frozenset(),
+                    embedding_enabled=lambda: True, cache=memory_context.MemoryCache(),
+                )
+                return
+
+            async def authorize(_request, **_kwargs):
+                await db.scalar(select(ChatSession.id).where(ChatSession.id == session_id))
+                return PermissionDecision.ALLOW
+
+            if path == "repository":
+                client = ExecutionClient(agent_id, frozenset({"filesystem.stat", "filesystem.read"}), "/repo")
+                await repository_instructions_prompt(client, [], authorize, before_remote_io=db.commit)
+                return
+
+            if path in {"browser-open", "browser-existing"}:
+                from mato_loop_backend.execution import browsers
+
+                async def check_access():
+                    # The coordinator's live authorization takes its own DB session.
+                    async with sessions() as live_db:
+                        assert await live_db.get(ChatSession, session_id) is not None
+                    await hold()
+
+                integration_id = uuid4()
+                connection = SimpleNamespace(
+                    check_access=check_access, integration_id=integration_id, agent_id=agent_id,
+                    owner_id=owner_id, session_id=session_id, closed=False, model_available=True,
+                )
+                current = connection if path == "browser-existing" else None
+
+                async def open_browser(*_args, **_kwargs):
+                    nonlocal current
+                    await check_access()
+                    current = connection
+                    return connection
+
+                monkeypatch.setattr(browsers, "browser_coordinator", SimpleNamespace(
+                    current_for=lambda *_: current, open=open_browser,
+                ))
+                await _ensure_browser(SimpleNamespace(
+                    db=db, session=session, run_id=uuid4(), execution_client=ExecutionClient(agent_id, frozenset()),
+                    bound_options={"integration_id": str(integration_id)},
+                ))
+                return
+
+            context = ToolContext(
+                db=db, run_id=uuid4(), session=session, tool_call=ToolCall("shell", "shell_run", {}),
+                root_files=RootFileService(session_id), integration_settings=IntegrationSettings(),
+                ask_handler=authorize, execution_client=ExecutionClient(agent_id, frozenset({"shell.inspect", "shell.run"}), "/repo"),
+            )
+            assert not (await computer._shell_run(ShellRunArguments(command="pwd"), context)).is_error
+
+    try:
+        async with sessions.begin() as db:
+            db.add(UserAccount(id=owner_id, username=f"pool-test-{owner_id}"))
+            await db.flush()
+            db.add_all([ChatSession(id=session_id, user_id=owner_id, title="Pool test"),
+                        ExecutionAgent(id=agent_id, user_id=owner_id, alias="Pool test")])
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            tasks.create_task(do_work())
+            await entered.wait()
+            try:
+                async with asyncio.timeout(1), sessions() as db:
+                    assert await db.scalar(select(ChatSession.id).where(ChatSession.id == session_id)) == session_id
+            finally:
+                finish.set()
+    finally:
+        try:
+            async with sessions.begin() as db:
+                await db.execute(delete(UserAccount).where(UserAccount.id == owner_id))
+        finally:
+            await engine.dispose()

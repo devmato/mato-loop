@@ -473,6 +473,7 @@ async def execute_tool_batch(
                 request, execution_client, records, repository_authorize, repository_entries,
                 target_paths=context.repository_target_paths,
                 discovery_scope=(session.user_id, session.id),
+                before_remote_io=db.commit,
             )
             if targets is not None:
                 context.repository_target_paths = tuple(targets["paths"])

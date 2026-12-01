@@ -556,6 +556,7 @@ async def execute_loop_body(
                 execution_client, records, repository_authorize,
                 checked_entries=repository_entries,
                 discovery_scope=(chat_session.user_id, chat_session.id),
+                before_remote_io=db.commit,
             )
         workspace = chat_session.coding_workspace or {}
         assigned_worktree = None

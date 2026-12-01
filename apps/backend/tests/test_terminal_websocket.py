@@ -134,6 +134,7 @@ async def test_opening_terminal_keeps_output_when_provider_reuses_call_id_in_one
         )
 
     context = SimpleNamespace(
+        db=env.db,
         session=env.session, tool_call=SimpleNamespace(id="isolated"), run_id=uuid4(),
         execution_client=SimpleNamespace(agent_id=env.agent.id, request=execute),
     )
