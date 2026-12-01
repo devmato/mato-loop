@@ -976,8 +976,6 @@ def _projection_messages(
             if saved_context:
                 projected["content"] = prefix + projected["content"]
                 projected["image_reference_offset"] = projected.get("image_reference_offset", 0) + len(prefix)
-        if live_tool_calls is not None and item.id in live_tool_calls:
-            projected["tool_calls"] = _model_tool_calls(live_tool_calls[item.id])
         if item.role == "assistant":
             browser_inspect_calls = {
                 call["id"] for call in (projected["tool_calls"] or [])

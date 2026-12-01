@@ -634,7 +634,7 @@ def test_message_projection_never_restores_persisted_patch_text(field) -> None:
     assert "construct a new patch" in value
 
 
-def test_projection_uses_live_tool_calls_without_mutating_persisted_history() -> None:
+def test_projection_keeps_redacted_tool_arguments_with_live_calls() -> None:
     session_id = uuid4()
     assistant = _message(session_id, "assistant", "")
     assistant.tool_calls = [
@@ -672,11 +672,9 @@ def test_projection_uses_live_tool_calls_without_mutating_persisted_history() ->
         live_tool_calls={assistant.id: live_calls},
     )
 
-    assert projected[1]["tool_calls"] == live_calls
-    assert assistant.tool_calls[0]["arguments"]["oldText"] == {
-        "characters": 3,
-        "redacted": True,
-    }
+    assert projected[1]["tool_calls"][0]["arguments"]["oldText"] == (
+        "[Persisted edit text omitted: 3 characters. Read the file again before retrying.]"
+    )
 
 
 def test_message_projection_translates_historical_file_roots_for_models() -> None:
@@ -4119,12 +4117,11 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     records = [*await AgentRuntime._records(db, run.session_id), delivered, *_tool_segment(run.session_id, 0)]
     records[-1].content = json.dumps({"stdout": "source evidence " * 5_000})
     tool_message = records[-3]
-    tool_message.tool_calls[0]["arguments"] = {
-        "environment": {"Z_VAR": str(uuid4()), "A_VAR": str(uuid4())}, "command": "pwd",
-    }
     live_calls = deepcopy(tool_message.tool_calls)
-    # Simulate JSONB key reordering while the current run still has live calls.
-    tool_message.tool_calls = json.loads(json.dumps(tool_message.tool_calls, sort_keys=True))
+    live_calls[0].update(name="write_file", arguments={"root": "files", "path": "test.txt", "content": "file text"})
+    tool_message.tool_calls = [{**live_calls[0], "arguments": {
+        "path": "test.txt", "content": {"characters": 9, "redacted": True}, "root": "files",
+    }}]
     saved_reference = str(uuid4())
     secret_call = _message(run.session_id, "assistant", "")
     secret_call.tool_calls = [{"id": "sudo-input", "name": "secret_input", "arguments": {"inputs": [{
