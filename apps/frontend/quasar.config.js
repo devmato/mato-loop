@@ -43,7 +43,7 @@ export default configure(() => ({
         position: 'bottom-right',
         classes: 'app-notice-card',
         attrs: { role: 'status' },
-        actions: [{ icon: 'close', 'aria-label': 'Meldung schließen' }]
+        actions: [{ icon: 'close', 'aria-label': 'Meldung schließen', 'data-toast-dismiss': '' }]
       }
     },
     lang: 'de-DE',

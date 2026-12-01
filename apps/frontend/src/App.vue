@@ -40,6 +40,7 @@ import AppLogo from 'src/shared/ui/AppLogo.vue'
 import { useAppearanceStore } from 'src/features/settings/appearance-store'
 import { useAuthStore } from 'stores/auth'
 import { backendUnavailable, notifyError } from 'src/utils/notifications'
+import { enableToastSwipe } from 'src/app/toast-swipe'
 import {
   PWA_UPDATE_EVENT,
   consumePwaChangelog,
@@ -63,6 +64,7 @@ const outageDismissed = ref(false)
 const restarting = ref(false)
 let startupTimer = null
 let updateTimer = null
+let stopToastSwipe
 
 watch(backendUnavailable, (unavailable) => {
   if (!unavailable) outageDismissed.value = false
@@ -121,13 +123,17 @@ watch(() => route.matched.length > 0 && auth.authenticated && auth.userId, (user
 onMounted(() => {
   // Keep Quasar's notification lifecycle while sharing the overlay with app notices.
   const notifyHost = document.getElementById('q-notify')
-  if (notifyHost) noticeArea.value.append(notifyHost)
+  if (notifyHost) {
+    noticeArea.value.append(notifyHost)
+    stopToastSwipe = enableToastSwipe(notifyHost)
+  }
   startupTimer = window.setTimeout(() => { startupSlow.value = true }, 3000)
   window.addEventListener(PWA_UPDATE_EVENT, showUpdate)
   void detectWaitingUpdate()
 })
 
 onBeforeUnmount(() => {
+  stopToastSwipe?.()
   const notifyHost = noticeArea.value?.querySelector('#q-notify')
   if (notifyHost) document.body.append(notifyHost)
   window.clearTimeout(startupTimer)

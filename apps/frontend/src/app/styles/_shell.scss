@@ -88,6 +88,11 @@
     padding: 0 10px;
     min-height: 44px;
     transition: none;
+
+    // Let the toast stack handle vertical scrolling without cancelling horizontal swipes.
+    &:has(.q-notification__actions > button[data-toast-dismiss]:enabled) {
+      touch-action: pan-y pinch-zoom;
+    }
   }
 
   .q-notification__content { min-width: 0; }
