@@ -40,6 +40,7 @@ from mato_loop_backend.providers.adapters import (
     ProviderAdapter,
 )
 from mato_loop_backend.providers.base import (
+    HOST_RUNTIME_CONTEXT,
     MAX_PROVIDER_AUDIO_BYTES,
     MAX_PROVIDER_IMAGE_BYTES,
     MAX_PROVIDER_IMAGES,
@@ -236,6 +237,7 @@ async def _provider_projection(
     for message in messages:
         projected = dict(message)
         projected.pop("attachments", None)
+        projected.pop(HOST_RUNTIME_CONTEXT, None)
         projected.pop("source_message_id", None)
         projected.pop("image_reference_offset", None)
         recorded_computer = projected.pop("recorded_computer", None)

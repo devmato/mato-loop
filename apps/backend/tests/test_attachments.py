@@ -366,7 +366,7 @@ async def test_validated_text_reuses_source_revision_as_processing_input(
     attachment = await service.create_attachment(
         db,
         message,
-        b"plain text",
+        "界😀界😀 plain text".encode(),
         "text/plain",
         kind="text",
         filename="notes.txt",
@@ -375,7 +375,8 @@ async def test_validated_text_reuses_source_revision_as_processing_input(
     assert attachment.metadata_json["companionFileId"] == str(attachment.file_id)
     assert attachment.metadata_json["companionFileRevision"] == attachment.file_revision
     assert attachment.metadata_json["companionFilePath"] == attachment.file_path
-    assert service.read_derived_text(attachment, session_id) == "plain text"
+    assert service.read_derived_text(attachment, session_id) == "界😀界😀 plain text"
+    assert service.read_derived_text(attachment, session_id, max_characters=2) == "界😀界"
     files = sessions.session_path(session_id) / "files" / "attachments" / str(attachment.id)
     assert [path.name for path in files.iterdir()] == ["notes.txt"]
 
@@ -471,10 +472,10 @@ async def test_processing_companion_is_unavailable_after_source_corruption(
 
     service.revision_path(
         session_id, attachment.file_root_id, attachment.file_id, attachment.file_revision
-    ).write_bytes(b"altered!!!")
+    ).write_bytes(b"plain tex!")
 
     with pytest.raises(AttachmentError, match="attachment.notFound"):
-        service.read_derived_text(attachment, session_id)
+        service.read_derived_text(attachment, session_id, max_characters=1)
 
 
 async def test_host_image_lineage_survives_untrusted_metadata_prefix(tmp_path: Path) -> None:

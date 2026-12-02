@@ -29,6 +29,7 @@ from mato_loop_backend.media.attachments import (
 from mato_loop_backend.memory.service import memory_visible_to
 from mato_loop_backend.models import ContextSummary, Message
 from mato_loop_backend.privacy.pseudonymization import READBACK_LIMIT
+from mato_loop_backend.providers.base import latest_user_message_index
 from mato_loop_backend.settings.models import TrustLevel
 from mato_loop_backend.tools.process_output import redact_process_output
 from mato_loop_backend.tools.references import (
@@ -73,9 +74,6 @@ _TOOL_PREVIEW_METADATA = frozenset({
 _HOST_CHECKLIST_RESULT = "_matoloopChecklistResult"
 
 _HOST_RETAINED_TOOL_RESULT = "_matoloopRetainedToolResult"
-
-_HOST_RUNTIME_CONTEXT = "_matoloopRuntimeContext"
-
 
 _SUMMARY_EVIDENCE_MARKER = "\n\n[Untrusted operational tool evidence]\n"
 
@@ -559,6 +557,31 @@ def command_message_content(message: Message, *, target_trust_level: TrustLevel 
     return content
 
 
+def _attachment_text_excerpts(items, session_id, service, remaining: int, *, share_budget: bool) -> list[str]:
+    excerpts = []
+    for index, attachment in enumerate(items):
+        limit = remaining // (len(items) - index) if share_budget else remaining
+        if limit <= 0:
+            continue
+        try:
+            text = service.read_derived_text(attachment, session_id, current_only=True, max_characters=limit)
+        except AttachmentError:
+            continue
+        excerpt = text[:limit]
+        remaining -= len(excerpt)
+        marker = f"[Untrusted attachment text: {attachment.filename or attachment.id}]\n{excerpt}"
+        if len(excerpt) < len(text):
+            marker += "\n[Attachment text truncated by the host.]"
+        excerpts.append(marker + "\n[End of untrusted attachment text]")
+    return excerpts
+
+
+def upload_text_excerpts(message, service: AttachmentService | None, budget: int, pdf_context: dict | None) -> list[str]:
+    items = [item for item in model_attachments(message) if item.kind in {"text", "document"}
+             and not (item.metadata_json or {}).get("protectedInput") and str(item.id) not in (pdf_context or {})]
+    return _attachment_text_excerpts(items, message.session_id, service or AttachmentService(), budget, share_budget=True)
+
+
 def message_dict(
     message: Message,
     *,
@@ -666,27 +689,10 @@ def message_dict(
             if len(excerpt) < len(text):
                 marker += "\n[PDF observations truncated by the host; read specific pages for full details.]"
             excerpts.append(marker + "\n[End of untrusted PDF observations]")
-        text_attachments = [item for item in visible_attachments if item.kind in {"text", "document"}
-                            and (include_attachment_text or (pdf_context and str(item.id) in pdf_context))]
-        for index, attachment in enumerate(text_attachments):
-            if remaining <= 0:
-                continue
-            try:
-                text = service.read_derived_text(
-                    attachment, message.session_id, current_only=True
-                )
-            except AttachmentError:
-                continue
-            excerpt = text[:remaining // (len(text_attachments) - index) if pdf_context else remaining]
-            remaining -= len(excerpt)
-            marker = (
-                f"[Untrusted attachment text: {attachment.filename or attachment.id}]\n"
-                f"{excerpt}"
-            )
-            if len(excerpt) < len(text):
-                marker += "\n[Attachment text truncated by the host.]"
-            marker += "\n[End of untrusted attachment text]"
-            excerpts.append(marker)
+        inline = [item for item in visible_attachments if item.kind in {"text", "document"}
+                  and (include_attachment_text or str(item.id) in (pdf_context or {}))]
+        excerpts.extend(_attachment_text_excerpts(inline, message.session_id, service, remaining,
+                                                 share_budget=bool(pdf_context)))
         if excerpts:
             content = "\n\n".join(part for part in (content, *excerpts) if part)
     content = _timestamp_user_message(message, content)
@@ -2568,16 +2574,11 @@ def _strip_projection_metadata(messages: list[dict[str, Any]]) -> None:
             message.pop(key, None)
         message.pop(_HOST_CHECKLIST_RESULT, None)
         message.pop(_HOST_RETAINED_TOOL_RESULT, None)
-        message.pop(_HOST_RUNTIME_CONTEXT, None)
         message.pop(SNAPSHOT_MARKER, None)
 
 
 def _current_tool_output_indices(messages: list[dict[str, Any]]) -> list[int]:
-    latest_user_index = max(
-        (index for index, message in enumerate(messages)
-         if message.get("role") == "user" and not message.get(_HOST_RUNTIME_CONTEXT)),
-        default=-1,
-    )
+    latest_user_index = latest_user_message_index(messages)
     return [
         index
         for index, message in enumerate(messages)

@@ -68,6 +68,7 @@ from mato_loop_backend.models import (
 from mato_loop_backend.permissions.policy import PermissionDecision, execution_directory_permission
 from mato_loop_backend.providers import service as service_module
 from mato_loop_backend.providers.base import (
+    HOST_RUNTIME_CONTEXT,
     ProviderError,
     ProviderImageInput,
     ProviderMedia,
@@ -291,9 +292,10 @@ def test_user_attachment_excerpt_is_untrusted_and_strictly_budgeted() -> None:
     message.attachments = [attachment]
 
     class TextService:
-        def read_derived_text(self, _attachment, _session_id, *, current_only=False):
+        def read_derived_text(self, _attachment, _session_id, *, current_only=False, max_characters=None):
             assert current_only
-            return "x" * (MAX_ATTACHMENT_EXCERPT_CHARACTERS + 100)
+            assert max_characters == MAX_ATTACHMENT_EXCERPT_CHARACTERS
+            return "x" * (max_characters + 1)
 
     projected = message_dict(
         message,
@@ -1203,6 +1205,95 @@ async def test_recorded_computers_preserve_provider_request_prefix(serialize, hi
         bodies.append(serialize(prepared.request))
     retained = {**bodies[1], history_key: bodies[1][history_key][:len(bodies[0][history_key])]}
     assert json.dumps(retained) == json.dumps(bodies[0])
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", [
+    (service_module._chat_body, "messages", "chat_completions"),
+    (service_module._responses_body, "input", "responses"),
+])
+@pytest.mark.parametrize("reload_image", [False, True])
+async def test_chat_attachments_with_runtime_context(monkeypatch, serialize, history_key, api_type, reload_image):
+    session = _session()
+    upload = _message(session.id, "user", "Compare the uploads.")
+    image = _attach_image(upload, "attachments/upload/screenshot.png")
+    image.file_root_id, image.file_id, image.file_revision = session.id, uuid4(), 1
+    upload.attachments.append(MessageAttachment(
+        id=uuid4(), kind="text", mime_type="text/plain", filename="notes.txt", file_path="notes.txt",
+    ))
+    data_url = "data:image/png;base64,AA=="
+    monkeypatch.setattr(service_module, "_read_image_data_url", lambda _: data_url)
+    attachments = Mock(spec=AttachmentService, run_id=None)
+    attachments.read_derived_text.return_value = "ATTACHMENT EVIDENCE"
+    model = _model(context_window_tokens=32_000, supports_image_input=True)
+    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible",
+                                 config={"api_type": api_type})
+    tools = [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}]
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    records = [upload]
+    if reload_image:
+        records.extend([_message(session.id, "assistant", "Which file?"),
+                        _message(session.id, "user", "Read the earlier upload.")])
+
+    async def request():
+        projection = await _build_context(
+            db, chat_session=session, records=records, system_prompt="Stable instructions", tool_schemas=tools,
+            model=model, settings=_settings(), summarize=AsyncMock(), attachment_service=attachments,
+            runtime_context="Selected computer context",
+        )
+        prepared = await ProviderService.prepare_request(
+            provider=provider, model=model, tools=tools, messages=projection.messages, pseudonymization_enabled=False,
+        )
+        return serialize(prepared.request)
+
+    first = await request()
+    call = _message(session.id, "assistant", "")
+    call.tool_calls = [{"id": "call_read", "name": "read", "arguments": {"root": "files", "path": image.file_path}}]
+    result = _message(session.id, "tool", json.dumps({
+        "root": "files", "path": image.file_path, "imageAttachment": {"id": str(image.id)},
+    }))
+    result.tool_call_id = "call_read"
+    records.extend([call, result])
+    second = await request()
+    first_history = first[history_key][:-1] if reload_image else first[history_key][:-2]
+    assert json.dumps({**second, history_key: second[history_key][:len(first_history)]}) == json.dumps(
+        {**first, history_key: first_history}
+    )
+    assert json.dumps(first).count(data_url) == (0 if reload_image else 1)
+    assert json.dumps(second).count(data_url) == 1
+    assert ("ATTACHMENT EVIDENCE" in json.dumps(first)) is not reload_image
+    if reload_image:
+        assert data_url in json.dumps(second[history_key][len(first_history):])
+        later_call = _message(session.id, "assistant", "")
+        later_call.tool_calls = [{"id": "call_list", "name": "read", "arguments": {"root": "files", "path": "."}}]
+        later_result = _message(session.id, "tool", "Also listed: screenshot.png")
+        later_result.tool_call_id = "call_list"
+        records.extend([later_call, later_result])
+        third = await request()
+        retained = second[history_key][:-1]
+        assert json.dumps(third[history_key][:len(retained)]) == json.dumps(retained)
+    records.extend([_message(session.id, "assistant", "Done."), _message(session.id, "user", "Next question.")])
+    followup = await request()
+    assert json.dumps(followup[history_key][:len(first_history) - (0 if reload_image else 1)]) == json.dumps(
+        first_history[:len(first_history) - (0 if reload_image else 1)]
+    )
+    assert data_url not in json.dumps(followup) and "ATTACHMENT EVIDENCE" not in json.dumps(followup)
+
+
+async def test_optional_upload_text_is_not_read_without_context_headroom():
+    session = _session()
+    upload = _message(session.id, "user", "x" * 6_800)
+    upload.attachments = [MessageAttachment(id=uuid4(), kind="text", mime_type="text/plain", file_path="notes.txt")]
+    service = Mock(spec=AttachmentService, run_id=None)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    await _build_context(
+        db, chat_session=session, records=[upload], system_prompt="System",
+        tool_schemas=[{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}],
+        model=_model(context_window_tokens=8_000), settings=_settings(), summarize=AsyncMock(),
+        attachment_service=service,
+    )
+    service.read_derived_text.assert_not_called()
 
 
 @pytest.mark.parametrize("serialize, history_key, api_type", [
@@ -3345,7 +3436,7 @@ async def test_context_raw_budget_boundary_fits_provider_allocation(manual, prom
         runtime_context="Tool budget exhausted.",
     )
     projection = await _build_context(db, **kwargs)
-    assert projection.messages[-1] == reminder
+    assert projection.messages[-1] == {**reminder, HOST_RUNTIME_CONTEXT: True}
     assert projection.estimated_input_tokens == projection.input_budget_tokens == capacity
     assert projection.estimated_input_tokens == await estimate(projection.messages)
     assert allocate_output_tokens(

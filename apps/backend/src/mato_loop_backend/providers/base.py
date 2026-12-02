@@ -19,6 +19,7 @@ MAX_PROVIDER_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_PROVIDER_AUDIO_BYTES = 25 * 1024 * 1024
 MAX_PROVIDER_VIDEO_BYTES = 50 * 1024 * 1024
 MAX_PROVIDER_MEDIA_INPUTS = 4
+HOST_RUNTIME_CONTEXT = "_matoloopRuntimeContext"
 
 
 @dataclass(slots=True)
@@ -94,6 +95,11 @@ def _references_value(
     )
 
 
+def latest_user_message_index(messages: list[dict[str, Any]]) -> int:
+    return next((index for index in range(len(messages) - 1, -1, -1)
+                 if messages[index].get("role") == "user" and not messages[index].get(HOST_RUNTIME_CONTEXT)), -1)
+
+
 def select_provider_images(
     messages: list[dict[str, Any]],
     *,
@@ -118,10 +124,7 @@ def select_provider_images(
     if not references:
         return []
 
-    latest_user_index = max(
-        (index for index, message in enumerate(messages) if message.get("role") == "user"),
-        default=-1,
-    )
+    latest_user_index = latest_user_message_index(messages)
     reference_texts = [
         (index, str(message.get("content") or "")[message.get("image_reference_offset", 0):])
         for index, message in enumerate(messages)
@@ -159,7 +162,9 @@ def select_provider_images(
 
         file_path = attachment.get("file_path")
         filename = attachment.get("filename")
-        matching_indices = [
+        # Keep the first surviving reference in this turn. A later tool result
+        # mentioning the same file must not move media in the retained prefix.
+        reference_index = next((
             index
             for index, text in reference_texts
             if (
@@ -175,9 +180,9 @@ def select_provider_images(
                 and filename_counts.get(filename) == 1
                 and _references_value(text, filename, boundary_characters=r"\w.-")
             )
-        ]
-        if matching_indices:
-            candidates.append((2, -source_order, max(matching_indices), source_order, attachment))
+        ), None)
+        if reference_index is not None:
+            candidates.append((2, -source_order, reference_index, source_order, attachment))
 
     candidates.sort(key=lambda item: (item[0], item[1]))
     selected: list[tuple[int, int, int, ProviderImageSelection]] = []

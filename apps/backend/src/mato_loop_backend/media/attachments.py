@@ -8,6 +8,7 @@ import logging
 import re
 import unicodedata
 import warnings
+from codecs import getincrementaldecoder
 from copy import deepcopy
 from dataclasses import dataclass
 from io import BytesIO
@@ -1104,7 +1105,9 @@ class AttachmentService:
             .limit(1)
         )
 
-    def read_source(self, attachment, session_id: UUID, *, current_only: bool = False) -> bytes:
+    def read_source(
+        self, attachment, session_id: UUID, *, current_only: bool = False, prefix_bytes: int | None = None,
+    ) -> bytes:
         if not 0 <= attachment.size_bytes <= ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES:
             raise AttachmentError("attachment.notFound")
         run_id = getattr(attachment, "run_id", None)
@@ -1115,10 +1118,9 @@ class AttachmentService:
                 if attachment.session_id != session_id:
                     raise AttachmentError("attachment.notFound")
                 root_files = self._root_files(session_id, attachment.file_root_id, run_id=run_id)
-                with root_files.open_working_file(
+                source = root_files.open_working_file(
                     attachment.file_id, expected_sha256=attachment.sha256
-                ) as source:
-                    data = source.read(ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES + 1)
+                )
             else:
                 path = self.revision_path(
                     session_id,
@@ -1129,8 +1131,22 @@ class AttachmentService:
                     expected_sha256=attachment.sha256,
                     current_only=current_only,
                 )
-                with path.open("rb") as source:
-                    data = source.read(ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES + 1)
+                source = path.open("rb")
+            with source:
+                if prefix_bytes is not None:
+                    # Check all bytes, but keep only the prefix needed by the caller.
+                    prefix = source.read(min(prefix_bytes, attachment.size_bytes))
+                    digest = hashlib.sha256(prefix)
+                    size = len(prefix)
+                    while chunk := source.read(min(1024 * 1024, attachment.size_bytes - size + 1)):
+                        size += len(chunk)
+                        if size > attachment.size_bytes:
+                            raise AttachmentError("attachment.notFound")
+                        digest.update(chunk)
+                    if size != attachment.size_bytes or digest.hexdigest() != attachment.sha256:
+                        raise AttachmentError("attachment.notFound")
+                    return prefix
+                data = source.read(ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES + 1)
             if (
                 len(data) != attachment.size_bytes
                 or hashlib.sha256(data).hexdigest() != attachment.sha256
@@ -1467,6 +1483,7 @@ class AttachmentService:
         session_id: UUID,
         *,
         current_only: bool = False,
+        prefix_bytes: int | None = None,
     ) -> bytes | None:
         metadata = attachment.metadata_json or {}
         values = {
@@ -1510,22 +1527,29 @@ class AttachmentService:
                 ),
                 session_id,
                 current_only=current_only,
+                prefix_bytes=prefix_bytes,
             )
         except (OSError, TypeError, ValueError) as exc:
             raise AttachmentError("attachment.notFound") from exc
 
     def read_derived_text(
-        self, attachment: MessageAttachment, session_id: UUID, *, current_only: bool = False
+        self, attachment: MessageAttachment, session_id: UUID, *, current_only: bool = False,
+        max_characters: int | None = None,
     ) -> str:
         if attachment.kind not in {"text", "document"} or attachment.processing_status != "ready":
             raise AttachmentError("attachment.notFound")
-        self.read_source(attachment, session_id, current_only=current_only)
+        self.read_source(attachment, session_id, current_only=current_only, prefix_bytes=0)
+        # One extra character preserves the caller's truncation signal.
+        prefix_bytes = 4 * (max_characters + 1) if max_characters is not None else None
         data = self._verified_companion_bytes(
-            attachment, session_id, current_only=current_only
+            attachment, session_id, current_only=current_only, prefix_bytes=prefix_bytes,
         )
         if data is None:
             raise AttachmentError("attachment.notFound")
         try:
+            if max_characters is not None:
+                decoder = getincrementaldecoder("utf-8")()
+                return decoder.decode(data, final=len(data) < prefix_bytes)[:max_characters + 1]
             return data.decode("utf-8", errors="strict")
         except UnicodeDecodeError as exc:
             raise AttachmentError("attachment.notFound") from exc

@@ -22,6 +22,7 @@ from mato_loop_backend.agent.projection import (
 )
 from mato_loop_backend.media.attachments import AttachmentService
 from mato_loop_backend.models import ChatSession, ContextSummary, Message, MessageAttachment
+from mato_loop_backend.providers.base import HOST_RUNTIME_CONTEXT
 from mato_loop_backend.providers.output_budget import (
     generation_reserve,
     model_input_capacity,
@@ -91,6 +92,7 @@ def runtime_context_message(content: str) -> dict[str, Any]:
     return {
         "role": "user",
         "content": f"<system-reminder>\nHost runtime state, not a new user request:\n{content}\n</system-reminder>",
+        HOST_RUNTIME_CONTEXT: True,
     }
 
 
@@ -182,10 +184,26 @@ class ContextManager:
         # Only the projection view crosses the thread boundary; originals stay
         # attached to this session for updating omissions and compaction state.
         projection_records = {item.id: _projection_record(item) for item in records}
+        current_user = next((item for item in reversed(records) if item.role == "user"), None)
         tool_history = (agent_projection._ToolHistory(list(projection_records.values()))
                         if load_skill_results is not None else None)
 
         async def finish(messages: list[dict[str, Any]], estimated: int, *, compacted: bool = False) -> ContextProjection:
+            if tool_schemas and current_user is not None and current_user.attachments and estimated < trigger_tokens:
+                # Optional upload text must not influence history fitting or compaction.
+                remaining = min(agent_projection.MAX_ATTACHMENT_EXCERPT_CHARACTERS,
+                                int((trigger_tokens - estimated) * characters_per_token))
+                excerpts = await asyncio.to_thread(
+                    agent_projection.upload_text_excerpts, projection_records[current_user.id],
+                    attachment_service, remaining, pdf_context,
+                )
+                if excerpts:
+                    candidate = [*messages, {
+                        "role": "user", "content": "\n\n".join(excerpts), HOST_RUNTIME_CONTEXT: True,
+                    }]
+                    with_excerpts = await estimate_request(candidate)
+                    if with_excerpts <= trigger_tokens:
+                        messages, estimated = candidate, with_excerpts
             readback_limits = dict(agent_projection._shortened_readbacks(messages))
             preview_limits = {
                 UUID(message[agent_projection._HOST_TOOL_PREVIEW_ID]): message.get(agent_projection._HOST_TOOL_PREVIEW_LIMIT)
@@ -221,7 +239,6 @@ class ContextManager:
             nonlocal skill_results
             # Coverage stays contiguous. The current request is a projection-only anchor, never
             # added back to active_records or summarized a second time after reload.
-            current_user = next((item for item in reversed(records) if item.role == "user"), None)
             if current_user is not None and all(item.id != current_user.id for item in selected):
                 selected = [current_user, *selected]
             selected_records = [projection_records[item.id] for item in selected]
@@ -267,7 +284,7 @@ class ContextManager:
                     available_secret_references=available_secret_references,
                 )
                 if runtime_context:
-                    messages.append({**runtime_context_message(runtime_context), agent_projection._HOST_RUNTIME_CONTEXT: True})
+                    messages.append(runtime_context_message(runtime_context))
                 total = await estimate_request(messages)
                 if total > trigger_tokens:
                     # Leave room for the next exchange without changing context limits.
