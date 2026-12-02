@@ -12,10 +12,14 @@
       </div>
     </q-toolbar>
 
-    <q-banner v-if="loadFailed" rounded class="app-surface-tonal q-mb-md">
-      {{ notFound ? 'Der Skill wurde nicht gefunden.' : 'Der Skill konnte nicht geladen werden.' }}
+    <q-banner v-if="notFound" rounded class="app-surface-tonal q-mb-md">
+      Der Skill wurde nicht gefunden.
       <template #action><q-btn flat no-caps color="primary" label="Erneut laden" @click="load" /></template>
     </q-banner>
+    <div v-else-if="loadFailed" class="text-body2 app-muted" role="status">
+      Der Skill konnte nicht geladen werden.
+      <q-btn flat dense no-caps color="primary" label="Erneut laden" @click="load" />
+    </div>
     <q-banner v-if="loaded && readonly" rounded class="app-surface-tonal q-mb-md">Dieser Skill kann nur angesehen und heruntergeladen werden.</q-banner>
 
     <q-card v-if="loaded" flat class="app-surface">

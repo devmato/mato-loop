@@ -19,13 +19,12 @@
       />
     </header>
 
-    <q-banner v-if="settings.loadFailed" rounded class="bg-negative text-white q-mb-md">
-      <template #avatar><q-icon name="error_outline" /></template>
+    <div v-if="settings.loadFailed && !settings.loaded" class="text-body2 app-muted" role="status">
       Die Benachrichtigungseinstellungen konnten nicht geladen werden.
-      <template #action><q-btn flat no-caps color="white" label="Erneut laden" @click="load" /></template>
-    </q-banner>
+      <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="load" />
+    </div>
 
-    <q-form ref="formRef" @submit.prevent="save">
+    <q-form v-else ref="formRef" @submit.prevent="save">
       <q-card flat class="app-surface">
         <q-card-section class="row items-center q-gutter-md">
           <q-avatar color="primary" text-color="white" icon="notifications_active" />
@@ -76,7 +75,7 @@ defineOptions({ name: 'NotificationSettingsPage' })
 const $q = useQuasar()
 const settings = useWebPushSettingsStore()
 const formRef = ref(null)
-const form = reactive({ enabled: false, contactEmail: '' })
+const form = reactive({ enabled: settings.enabled, contactEmail: settings.contactEmail || '' })
 const emailRule = (value) => (
   (!form.enabled && !value)
   || /^[^@\s]+@[^@\s]+$/.test(value)
@@ -92,7 +91,7 @@ async function load() {
   try {
     assignForm(await settings.fetchSettings())
   } catch {
-    // The banner and central interceptor display the error.
+    // The initial load can be retried in place.
   }
 }
 

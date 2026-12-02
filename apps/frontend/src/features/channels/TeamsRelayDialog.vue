@@ -12,10 +12,10 @@
             MatoLoop verbindet sich ausgehend mit einem separat betriebenen HTTPS-Relay.
             Microsoft und der Relay können die übertragenen Inhalte sehen.
           </q-banner>
-          <q-banner v-if="loadFailed" rounded class="app-surface-tonal">
-            Die Konfiguration konnte nicht geladen werden.
-            <template #action><q-btn flat no-caps label="Erneut laden" @click="load" /></template>
-          </q-banner>
+          <div v-if="loadFailed" class="text-body2 app-muted" role="status">
+            <span v-if="!saved">Die Konfiguration konnte nicht geladen werden.</span>
+            <q-btn flat dense no-caps color="primary" label="Konfiguration erneut laden" @click="load" />
+          </div>
           <q-input v-model="form.relayUrl" dense outlined label="Relay-URL" placeholder="https://teams.example.org" :rules="[required]" :disable="loading" />
           <q-input v-model="form.tenantId" dense outlined label="Microsoft-Mandanten-ID" :rules="[uuidRule]" :disable="loading" />
           <q-input v-model="form.appId" dense outlined label="Microsoft-App-ID" :rules="[uuidRule]" :disable="loading" />
@@ -112,6 +112,7 @@ async function load() {
 }
 
 async function save() {
+  if (loading.value || loadFailed.value || saving.value || testing.value) return
   if (!await formRef.value?.validate()) return
   if (bindingChanged.value && !await confirm(
     'Die Konfiguration ändern und alle vorhandenen Teams-Kopplungen zurücksetzen?',

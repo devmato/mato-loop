@@ -28,12 +28,7 @@
           @virtual-scroll="handleVirtualScroll"
         >
           <template #before>
-            <q-banner v-if="olderHistoryFailed && !positionLoadFailed" dense rounded class="app-surface-tonal q-mb-md" role="alert">
-              Ältere Nachrichten konnten nicht geladen werden.
-              <template #action>
-                <q-btn flat dense no-caps color="primary" label="Erneut versuchen" :disable="historyPaused" @click="loadHistory()" />
-              </template>
-            </q-banner>
+            <q-btn v-if="olderHistoryFailed && !positionLoadFailed" flat dense no-caps color="primary" label="Ältere Nachrichten erneut laden" :disable="historyPaused" @click="loadHistory()" />
             <div v-else-if="showHistoryProgress" class="chat-transcript__history-progress" role="status">
               <q-spinner size="16px" aria-hidden="true" />
               <span class="app-sr-only">Ältere Nachrichten werden geladen</span>
@@ -64,12 +59,7 @@
             </div>
           </template>
           <template #after>
-            <q-banner v-if="newerHistoryFailed" dense rounded class="app-surface-tonal q-mt-md" role="alert">
-              Neuere Nachrichten konnten nicht geladen werden.
-              <template #action>
-                <q-btn flat dense no-caps color="primary" label="Erneut versuchen" :disable="historyPaused" @click="loadHistory(true)" />
-              </template>
-            </q-banner>
+            <q-btn v-if="newerHistoryFailed" flat dense no-caps color="primary" label="Neuere Nachrichten erneut laden" :disable="historyPaused" @click="loadHistory(true)" />
             <slot name="after" :history-window="historyWindow" :rendered="scheduleTranscriptLayout" />
           </template>
         </q-virtual-scroll>

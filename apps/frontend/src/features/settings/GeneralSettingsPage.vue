@@ -7,12 +7,11 @@
       </div>
       <q-btn unelevated no-caps color="primary" icon="save" label="Speichern" :loading="settings.saving" :disable="settings.loading || !settings.loaded" @click="save" />
     </header>
-    <q-banner v-if="settings.loadFailed" rounded class="bg-negative text-white q-mb-md">
-      <template #avatar><q-icon name="error_outline" /></template>
+    <div v-if="settings.loadFailed && !settings.loaded" class="text-body2 app-muted">
       Die Grundeinstellungen konnten nicht geladen werden.
-      <template #action><q-btn flat no-caps color="white" label="Erneut laden" @click="load" /></template>
-    </q-banner>
-    <q-form ref="formRef" @submit.prevent="save">
+      <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
+    </div>
+    <q-form v-else ref="formRef" @submit.prevent="save">
       <q-list separator class="app-surface rounded-borders">
         <q-item class="q-py-md">
           <q-item-section avatar top><q-icon name="link" color="primary" /></q-item-section>
@@ -67,8 +66,8 @@ defineOptions({ name: 'GeneralSettingsPage' })
 const settings = useGeneralSettingsStore()
 const $q = useQuasar()
 const formRef = ref(null)
-const publicBaseUrl = ref('')
-const agentAutoUpdateEnabled = ref(false)
+const publicBaseUrl = ref(settings.publicBaseUrl || '')
+const agentAutoUpdateEnabled = ref(settings.agentAutoUpdateEnabled)
 function originRule(value) {
   if (!value) return true
   try {

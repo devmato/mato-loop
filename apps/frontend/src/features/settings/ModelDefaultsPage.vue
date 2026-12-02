@@ -6,7 +6,10 @@
     </header>
     <q-tabs v-if="admin" v-model="section" dense no-caps align="left" active-color="primary" class="q-mb-lg"><q-tab name="settings" label="Einstellungen" icon="settings" /><q-tab name="management" label="Verwaltung" icon="stars" /></q-tabs>
     <PersonalSettingsGate v-if="admin && !showManagement" :model-value="store.personalSettingsEnabled" title="Persönliche Standardmodelle erlauben" description="Benutzer können eigene Modellvorgaben festlegen." :disabled="blocked" @update:model-value="setEnabled" />
-    <q-banner v-if="failed" class="app-surface-tonal q-mb-md">Standardmodelle konnten nicht geladen werden.<template #action><q-btn flat label="Erneut laden" @click="load" /></template></q-banner>
+    <div v-if="failed" class="text-body2 app-muted q-mb-md">
+      Standardmodelle konnten nicht geladen werden.
+      <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
+    </div>
     <q-banner v-if="!admin && !auth.isAdmin && !store.personalSettingsEnabled" class="app-surface-tonal q-mb-md">Persönliche Standardmodelle sind deaktiviert. Die gespeicherten Werte bleiben erhalten.</q-banner>
     <AppSelect v-if="showManagement && ready" v-model="profileId" outlined dense emit-value map-options label="Agentenprofil" class="q-mb-md" :options="profileOptions" :disable="store.loading || store.saving" />
     <q-banner v-if="showManagement && ready && profileUnavailable" rounded class="app-surface-tonal q-mb-md">Der angefragte Agent ist in diesem Bereich nicht verfügbar.</q-banner>

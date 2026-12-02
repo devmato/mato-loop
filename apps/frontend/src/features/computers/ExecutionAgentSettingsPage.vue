@@ -17,22 +17,18 @@
       </div>
     </header>
 
-    <q-banner v-if="agents.loadFailed" rounded class="app-surface-tonal q-mb-md">
-      Die Computer konnten nicht geladen werden.
-      <template #action>
-        <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
-      </template>
-    </q-banner>
-
     <q-table
       flat bordered class="app-surface" row-key="id"
       :rows="agents.items" :columns="columns" :loading="agents.loading"
-      :hide-no-data="agents.loadFailed"
       :visible-columns="$q.screen.lt.sm ? ['name', 'status', 'actions'] : undefined"
       :rows-per-page-options="[0]" :pagination="{ rowsPerPage: 0 }"
     >
       <template #no-data>
         <div v-if="agents.loading" role="status">Computer werden geladen …</div>
+        <div v-else-if="agents.loadFailed && !agents.loaded" class="text-body2 app-muted" role="status">
+          Die Computer konnten nicht geladen werden.
+          <q-btn flat dense no-caps color="primary" label="Erneut laden" @click="load" />
+        </div>
         <div v-else-if="agents.loaded" class="q-pa-md">
           <div>Noch kein Computer eingerichtet</div>
           <div class="text-caption app-muted">Füge einen Computer hinzu und verbinde ihn mit dem einmalig angezeigten Token.</div>

@@ -38,14 +38,6 @@
           />
         </header>
 
-        <q-banner v-if="profile.loadFailed" rounded class="bg-negative text-white q-mb-md">
-          <template #avatar><q-icon name="error_outline" /></template>
-          Das persönliche Profil konnte nicht geladen werden.
-          <template #action>
-            <q-btn flat no-caps color="white" label="Erneut laden" @click="load" />
-          </template>
-        </q-banner>
-
         <q-banner v-if="auth.modelTrustEnabled" rounded class="app-surface-tonal q-mb-md">
           <template #avatar><q-icon name="privacy_tip" color="primary" /></template>
           <div class="text-subtitle1 text-weight-bold">Sichtbarkeit bewusst wählen</div>
@@ -56,7 +48,11 @@
           </div>
         </q-banner>
 
-        <q-card flat class="app-surface">
+        <div v-if="profile.loadFailed && !profile.loaded" class="text-body2 app-muted q-mb-md">
+          Das persönliche Profil konnte nicht geladen werden.
+          <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
+        </div>
+        <q-card v-else flat class="app-surface">
           <q-card-section v-if="auth.modelTrustEnabled">
             <q-btn-toggle
               v-model="profileAudience"
@@ -106,7 +102,7 @@
           </q-card-section>
         </q-card>
 
-        <q-card flat class="app-surface q-mt-md">
+        <q-card v-if="!profile.loadFailed || profile.loaded" flat class="app-surface q-mt-md">
           <q-card-section>
             <h3 class="text-subtitle1 text-weight-bold q-my-none">Telefonnummern</h3>
             <p class="text-body2 app-muted q-mt-xs">Gespeicherte Nummern werden nicht an Modelle weitergegeben.</p>
@@ -399,7 +395,10 @@ async function confirmDiscardedChanges() {
   return accepted
 }
 
-onMounted(load)
+onMounted(() => {
+  if (profile.loaded) assignDraft(profile.snapshot())
+  void load()
+})
 onBeforeRouteUpdate(confirmDiscardedChanges)
 onBeforeRouteLeave(confirmDiscardedChanges)
 </script>

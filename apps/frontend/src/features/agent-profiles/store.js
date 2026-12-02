@@ -15,6 +15,7 @@ export const useAgentProfileStore = defineStore('agent-profiles', {
     personalToolPermissionsEnabled: false,
     scope: 'personal',
     loaded: false,
+    loadedScope: null,
     loadFailed: false,
     loading: false,
     loadVersion: 0,
@@ -44,6 +45,7 @@ export const useAgentProfileStore = defineStore('agent-profiles', {
         this.personalAgentsEnabled = data?.personalAgentsEnabled !== false
         this.personalToolPermissionsEnabled = data?.personalToolPermissionsEnabled === true
         this.loaded = true
+        this.loadedScope = scope
         return data
       } catch (error) {
         if (version === this.loadVersion) this.loadFailed = true

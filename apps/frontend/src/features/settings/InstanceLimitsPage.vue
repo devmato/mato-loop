@@ -19,13 +19,12 @@
       />
     </header>
 
-    <q-banner v-if="settings.loadFailed" rounded class="bg-negative text-white q-mb-md">
-      <template #avatar><q-icon name="error_outline" /></template>
+    <div v-if="settings.loadFailed && !settings.loaded" class="text-body2 app-muted">
       Die Instanzlimits konnten nicht geladen werden.
-      <template #action><q-btn flat no-caps color="white" label="Erneut laden" @click="load" /></template>
-    </q-banner>
+      <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
+    </div>
 
-    <q-form ref="formRef" @submit.prevent="save">
+    <q-form v-else ref="formRef" @submit.prevent="save">
       <q-card flat class="app-surface q-mb-md">
         <q-card-section>
           <div class="text-subtitle1 text-weight-bold">Uploads und Speicher</div>
@@ -87,7 +86,7 @@ defineOptions({ name: 'InstanceLimitsPage' })
 const $q = useQuasar()
 const settings = useInstanceLimitsStore()
 const formRef = ref(null)
-const form = reactive({ ...INSTANCE_LIMIT_DEFAULTS })
+const form = reactive(Object.fromEntries(Object.keys(INSTANCE_LIMIT_DEFAULTS).map(key => [key, settings[key]])))
 const range = (minimum, maximum) => (value) => (
   Number.isInteger(Number(value)) && Number(value) >= minimum && Number(value) <= maximum
 ) || `Wert zwischen ${minimum.toLocaleString('de')} und ${maximum.toLocaleString('de')} erforderlich.`
@@ -103,7 +102,7 @@ async function load() {
   try {
     assignForm(await settings.fetchSettings())
   } catch {
-    // The banner and central interceptor display the error.
+    // The central API interceptor displays the error.
   }
 }
 

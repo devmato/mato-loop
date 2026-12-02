@@ -8,12 +8,11 @@
       <template #avatar><q-icon name="shield" color="primary" /></template>
       Secrets werden nicht angezeigt. Agenten können einen Wert nur über eine ausdrücklich bestätigte Rückfrage speichern.
     </q-banner>
-    <q-banner v-if="variables.loadFailed" rounded class="app-surface-tonal q-mb-md">
-      Die Variablen und Secrets konnten nicht geladen werden.
-      <template #action><q-btn flat no-caps color="primary" label="Erneut laden" @click="load" /></template>
-    </q-banner>
-
     <q-card flat class="app-surface">
+      <q-card-section v-if="variables.loadFailed && !variables.loaded" class="text-body2 app-muted" role="status">
+        Die Variablen und Secrets konnten nicht geladen werden.
+        <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
+      </q-card-section>
       <q-list separator>
         <q-item v-if="variables.loaded && !visibleVariables.length" class="q-py-lg">
           <q-item-section avatar><q-avatar color="grey-7" text-color="white" icon="key" /></q-item-section>

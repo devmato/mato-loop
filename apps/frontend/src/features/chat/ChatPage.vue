@@ -27,12 +27,10 @@
         <q-btn flat no-caps color="primary" label="Archiv öffnen" :to="{ name: 'archive' }" />
       </template>
     </q-banner>
-    <q-banner v-if="!routeSubagentId && positionLoadFailed" dense class="app-surface-tonal" role="alert">
+    <div v-if="!routeSubagentId && positionLoadFailed" class="text-body2 app-muted q-px-md" role="status">
       Die gewünschte Stelle im Verlauf konnte nicht geladen werden.
-      <template #action>
-        <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="retryPositionLoad" />
-      </template>
-    </q-banner>
+      <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="retryPositionLoad" />
+    </div>
     <ChatTranscript
       ref="transcriptView"
       :active="!routeSubagentId"
@@ -92,12 +90,7 @@
         </div>
       </template>
       <template #after="{ historyWindow, rendered }">
-        <q-banner v-if="subagents.childrenError" rounded class="app-surface-tonal q-mt-md" role="alert">
-          {{ apiErrorMessage(subagents.childrenError) }}
-          <template #action>
-            <q-btn flat no-caps color="primary" label="Subagenten laden" @click="subagents.loadChildren()" />
-          </template>
-        </q-banner>
+        <q-btn v-if="subagents.childrenError && !subagents.children.length && !historyWindow" flat dense no-caps color="primary" label="Subagenten erneut laden" @click="subagents.loadChildren()" />
         <SubagentRows v-if="!historyWindow" :children="unmatchedChildren" />
         <RequestDock
           v-if="!historyWindow"

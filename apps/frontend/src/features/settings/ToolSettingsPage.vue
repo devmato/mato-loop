@@ -13,14 +13,13 @@
       <q-tab name="management" icon="verified_user" label="Berechtigungen" />
     </q-tabs>
     <AppSelect v-if="section !== 'general'" :model-value="selectedId" dense outlined emit-value map-options label="Agentenprofil" class="q-mb-md" :options="profileOptions" :disable="loading || saving" @update:model-value="selectProfile" />
-    <q-banner v-if="!canEdit && !loading" rounded class="app-surface-tonal">
+    <div v-if="loadFailed" class="text-body2 app-muted">
+      Die Tool-Einstellungen konnten nicht geladen werden.
+      <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
+    </div>
+    <q-banner v-else-if="!canEdit && !loading" rounded class="app-surface-tonal">
       <template #avatar><q-icon name="admin_panel_settings" color="primary" /></template>
       {{ !allowed ? 'Persönliche Tool-Anpassungen wurden für diese Instanz deaktiviert.' : 'Erstelle zuerst ein persönliches Agentenprofil.' }}
-    </q-banner>
-    <q-banner v-else-if="loadFailed" rounded class="bg-negative text-white q-mb-md">
-      <template #avatar><q-icon name="error_outline" /></template>
-      Die Tool-Einstellungen konnten nicht geladen werden.
-      <template #action><q-btn flat no-caps color="white" label="Erneut laden" @click="load" /></template>
     </q-banner>
     <q-form v-else-if="canEdit" ref="formRef" @submit.prevent="save">
       <q-card v-if="admin && section === 'general'" flat class="app-surface q-mb-md">

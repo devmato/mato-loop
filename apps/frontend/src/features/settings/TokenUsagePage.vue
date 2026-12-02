@@ -7,10 +7,6 @@
       </div>
     </header>
     <p v-else class="text-body2 app-muted q-mb-md">Vom Provider gemeldete Token pro Modellanfrage. Fehlende Angaben sind nicht enthalten.</p>
-    <q-banner v-if="usage.loadFailed" rounded class="bg-negative text-white q-mb-md">
-      Der Tokenverbrauch konnte nicht geladen werden.
-      <template #action><q-btn flat no-caps color="white" label="Erneut laden" @click="load" /></template>
-    </q-banner>
     <div class="row q-col-gutter-md q-mb-md">
       <div class="col-12 col-sm-6 col-lg-4">
         <AppSelect v-model="period" outlined emit-value map-options label="Zeitraum" :options="periods" :disable="usage.loading" />
@@ -28,8 +24,13 @@
         <AppSelect v-model="purpose" outlined clearable emit-value map-options label="Zweck" :options="purposes" :disable="usage.loading" />
       </div>
     </div>
-    <h3 class="text-subtitle1 text-weight-medium q-mb-sm">Summe nach Benutzer</h3>
+    <div v-if="usage.loadFailed" class="text-body2 app-muted" role="status">
+      Der Tokenverbrauch konnte nicht geladen werden.
+      <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
+    </div>
+    <h3 v-if="!usage.loadFailed" class="text-subtitle1 text-weight-medium q-mb-sm">Summe nach Benutzer</h3>
     <q-table
+      v-if="!usage.loadFailed"
       flat class="app-surface" :rows="summaryRows" :columns="summaryColumns" :loading="usage.loading"
       :grid="$q.screen.lt.md" row-key="user_id" v-model:pagination="summaryPagination"
       no-data-label="Für diesen Zeitraum liegen keine Daten vor."
@@ -43,8 +44,9 @@
         </div>
       </template>
     </q-table>
-    <h3 class="text-subtitle1 text-weight-medium q-mb-sm q-mt-lg">Nach Provider, Modell und Zweck</h3>
+    <h3 v-if="!usage.loadFailed" class="text-subtitle1 text-weight-medium q-mb-sm q-mt-lg">Nach Provider, Modell und Zweck</h3>
     <q-table
+      v-if="!usage.loadFailed"
       flat class="app-surface" :rows="rows" :columns="columns" :loading="usage.loading"
       :grid="$q.screen.lt.md" row-key="key" v-model:pagination="detailPagination"
       no-data-label="Für diesen Zeitraum liegen keine Daten vor."

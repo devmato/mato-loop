@@ -9,10 +9,14 @@
       <q-btn v-if="!accessProtected" unelevated no-caps color="primary" icon="save" label="Speichern" :loading="agents.saving" :disable="blocked || loadFailed || !dirty" @click="saveAgent" />
     </q-toolbar>
     <q-banner v-if="blocked" rounded class="app-surface-tonal q-mb-md">Persönliche Agenten wurden für diese Instanz deaktiviert.</q-banner>
-    <q-banner v-else-if="loadFailed" rounded class="app-surface-tonal q-mb-md">
-      {{ notFound ? 'Das Agentenprofil wurde nicht gefunden.' : 'Das Agentenprofil konnte nicht geladen werden.' }}
+    <q-banner v-else-if="notFound" rounded class="app-surface-tonal q-mb-md">
+      Das Agentenprofil wurde nicht gefunden.
       <template #action><q-btn flat no-caps color="primary" label="Erneut laden" @click="load" /></template>
     </q-banner>
+    <div v-else-if="loadFailed" class="text-body2 app-muted" role="status">
+      Das Agentenprofil konnte nicht geladen werden.
+      <q-btn flat dense no-caps color="primary" label="Erneut laden" @click="load" />
+    </div>
     <q-form v-else ref="formRef" @submit.prevent="saveAgent">
       <q-tabs v-model="section" dense no-caps align="left" active-color="primary">
         <q-tab name="profile" icon="badge" label="Profil" />

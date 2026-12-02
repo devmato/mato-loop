@@ -16,10 +16,10 @@
     <q-separator />
     <q-scroll-area class="col">
       <div class="q-pa-md">
-        <q-banner v-if="loadFailed" rounded class="bg-negative text-white q-mb-md">
+        <div v-if="loadFailed && (selectedId || !entries.length)" class="text-body2 app-muted" role="status">
           Die Automation konnte nicht geladen werden.
-          <template #action><q-btn flat no-caps color="white" label="Erneut laden" @click="load" /></template>
-        </q-banner>
+          <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="load" />
+        </div>
         <div v-if="loading" class="row justify-center q-pa-md" role="status"><q-spinner color="primary" size="24px" /><span class="app-sr-only">Automationen werden geladen</span></div>
         <template v-else-if="!selectedId">
           <div v-if="!entries.length && !loadFailed" class="text-center q-py-lg">

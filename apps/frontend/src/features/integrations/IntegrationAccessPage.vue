@@ -36,12 +36,10 @@
       </div>
     </q-toolbar>
 
-    <q-banner v-if="loadFailed" rounded class="app-surface-tonal q-mb-md">
+    <div v-if="loadFailed" class="text-body2 app-muted" role="status">
       Die Berechtigungen und Ressourcen konnten nicht geladen werden.
-      <template #action>
-        <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
-      </template>
-    </q-banner>
+      <q-btn flat dense no-caps color="primary" label="Erneut laden" @click="load" />
+    </div>
 
     <div v-if="loading" class="q-gutter-md" aria-label="Standardressourcen werden geladen">
       <q-card v-for="card in 3" :key="card" flat class="app-surface-tonal">

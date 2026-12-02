@@ -9,9 +9,9 @@
       <q-separator />
       <q-card-section class="col scroll">
         <q-banner rounded class="app-surface-tonal q-mb-md">Jede Chat-Sitzung verwendet einen eigenen Prozess. Beim Beenden oder nach Ablauf des Leerlaufzeitlimits geht nicht gespeicherter Zustand verloren. Laufende Aufrufe müssen erst abgeschlossen sein. Aktualisiere die Liste danach.</q-banner>
-        <q-banner v-if="loadFailed" rounded class="app-surface-tonal">Die Sitzungen konnten nicht geladen werden.</q-banner>
+        <div v-if="loadFailed && sessions === null" class="text-body2 app-muted">Die Sitzungen konnten nicht geladen werden.</div>
         <div v-else-if="loading" role="status"><q-spinner class="q-mr-sm" />Sitzungen werden geladen …</div>
-        <div v-else-if="!sessions.length" class="app-muted">Keine aktiven Sitzungen</div>
+        <div v-else-if="sessions?.length === 0" class="app-muted">Keine aktiven Sitzungen</div>
         <q-list v-else separator>
           <q-item v-for="session in sessions" :key="session.id" class="q-px-none">
             <q-item-section>
@@ -39,7 +39,7 @@ const props = defineProps({ modelValue: Boolean, server: { type: Object, default
 const emit = defineEmits(['update:modelValue'])
 const servers = useMcpServerStore()
 const { confirm } = useConfirm()
-const sessions = ref([])
+const sessions = ref(null)
 const loading = ref(false)
 const loadFailed = ref(false)
 const closingId = ref(null)
@@ -73,16 +73,19 @@ async function endSession(session) {
   if (!props.modelValue || props.server !== server || closingId.value) return
   closingId.value = session.id
   try {
-    await withRemovalNotice(() => servers.closeSession(server, session.sessionId, session.id), {
+    const closed = await withRemovalNotice(() => servers.closeSession(server, session.sessionId, session.id), {
       pending: 'MCP-Sitzung wird beendet …', success: 'MCP-Sitzung beendet'
     })
+    if (closed && props.modelValue && props.server === server && sessions.value) {
+      sessions.value = sessions.value.filter((item) => item.id !== session.id)
+    }
   } catch { /* Central API toast. */ } finally {
     if (props.modelValue && props.server === server) await load()
     closingId.value = null
   }
 }
 watch(() => [props.modelValue, props.server], () => {
-  sessions.value = []
+  sessions.value = null
   loadVersion += 1
   if (props.modelValue && props.server) void load()
 }, { immediate: true })

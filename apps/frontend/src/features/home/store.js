@@ -6,11 +6,11 @@ import { queueRefresh } from 'src/utils/queued-refresh'
 export const useHomeStore = defineStore('home', {
   state: () => ({ sessions: [], displayed: false, visitReady: false, visit: 0, loading: false, loaded: false, stale: false, loadFailed: false, loadRequest: null, revision: 0 }),
   actions: {
-    async beginVisit() {
+    async beginVisit(config) {
       const visit = ++this.visit
       this.displayed = true
       this.visitReady = false
-      await this.load()
+      await this.load(config)
       while (this.loadRequest) await this.loadRequest
       if (this.displayed && this.visit === visit) this.visitReady = true
     },

@@ -62,7 +62,7 @@ it.each([false, true])('keeps positions after recovery=%s until the next Home vi
   })
 })
 
-it('shows effective status, opens a session and lets failed or empty data be refreshed', async () => {
+it('shows effective status, keeps cached sessions on failure and offers a retry for an unavailable list', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
   const projects = [{ id: 'project-1', name: 'Mein Projekt' }]
@@ -127,7 +127,7 @@ it('shows effective status, opens a session and lets failed or empty data be ref
   await vi.waitFor(() => expect(root.querySelector('h1').textContent).toBe('Willkommen zurück, Ada Lovelace'))
   useUserProfileStore().assignProfile({})
   await vi.waitFor(() => expect(root.querySelector('h1').textContent).toBe('Willkommen zurück'))
-  expect(mocks.get).toHaveBeenCalledWith('/sessions/home', { retainedIds: [] }, {})
+  expect(mocks.get).toHaveBeenCalledWith('/sessions/home', { retainedIds: [] }, { suppressErrorToast: true })
   expect(root.textContent).not.toContain('Neue Antwort')
   expect(root.querySelector('.home-activity-row [role="status"]').getAttribute('aria-label')).toBe('Agent arbeitet')
   app.config.globalProperties.$q.screen.gt.xs = false
@@ -172,18 +172,14 @@ it('shows effective status, opens a session and lets failed or empty data be ref
   await useHomeStore().loadRequest
   failed = true
   await useHomeStore().load().catch(() => {})
-  await vi.waitFor(() => expect(root.textContent).toContain('Nicht aktuell verfügbar: Sessions.'))
   expect(root.querySelector('.home-activity-row').textContent).toContain('Ein Gespräch fortsetzen')
+  expect(root.querySelector('.q-banner')).toBeNull()
+  useHomeStore().$patch({ loaded: false, sessions: [] })
+  await vi.waitFor(() => expect(root.textContent).toContain('Sessions konnten nicht geladen werden.'))
   failed = false
   sessions = []
-  let finishRetry
-  mocks.get.mockReturnValueOnce(new Promise((resolve) => { finishRetry = resolve }))
-  root.querySelector('button').click()
-  await nextTick()
-  expect(root.querySelector('.home-activity-row').textContent).toContain('Ein Gespräch fortsetzen')
-  finishRetry({ data: { items: [] } })
+  ;[...root.querySelectorAll('button')].find(button => button.textContent.includes('Erneut versuchen')).click()
   await vi.waitFor(() => expect(root.textContent).toContain('Deine letzten Gespräche erscheinen hier.'))
-  expect(mocks.get).toHaveBeenCalledWith('/sessions/home', { retainedIds: ['session-1'] }, {})
 })
 
 it('selects, switches and clears a computer while keeping offline computers last', async () => {

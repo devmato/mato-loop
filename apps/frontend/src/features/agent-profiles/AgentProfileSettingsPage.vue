@@ -39,14 +39,13 @@
       Persönliche Agenten wurden für diese Instanz deaktiviert.
     </q-banner>
 
-    <q-banner v-if="agents.loadFailed" rounded class="bg-negative text-white q-mb-md">
-      <template #avatar><q-icon name="error_outline" /></template>
-      Die Agentenprofile konnten nicht geladen werden.
-      <template #action><q-btn flat no-caps color="white" label="Erneut laden" @click="load" /></template>
-    </q-banner>
+    <div v-if="agents.loadFailed" class="text-body2 app-muted q-mb-md" role="status">
+      <span v-if="!agents.loaded || (showManagement && !visibleAgents.length)">Die Agentenprofile konnten nicht geladen werden.</span>
+      <q-btn flat no-caps color="primary" label="Agentenprofile erneut laden" @click="load" />
+    </div>
 
     <q-card v-if="showManagement" flat class="app-surface relative-position">
-      <q-card-section v-if="agents.loaded && !visibleAgents.length" class="q-pa-xl">
+      <q-card-section v-if="agents.loadedScope === scope && !agents.loading && !agents.loadFailed && removingId === null && !visibleAgents.length" class="q-pa-xl">
         <AppStateMessage
           icon="smart_toy"
           title="Noch keine Agentenprofile"
@@ -143,7 +142,8 @@ const removingId = ref(null)
 const section = ref(admin ? 'general' : 'management')
 const showManagement = computed(() => section.value === 'management')
 const showIntegrationOverview = computed(() => section.value === 'integrations')
-const scopedAgents = computed(() => agents.manageableAgents.filter((agent) => agent.scope === (admin ? 'instance' : 'personal')))
+const scope = computed(() => admin ? 'instance' : 'personal')
+const scopedAgents = computed(() => agents.manageableAgents.filter((agent) => agent.scope === scope.value))
 const visibleAgents = computed(() => scopedAgents.value.filter((agent) => agent.id !== removingId.value))
 const personalBlocked = computed(() => !admin && !auth.isAdmin && !agents.personalAgentsEnabled)
 
@@ -155,10 +155,10 @@ function activeIntegrationCount(profileId) {
 
 async function load() {
   try {
-    agents.selectScope(admin ? 'instance' : 'personal')
-    await agents.fetchAgents(admin ? 'instance' : 'personal')
+    agents.selectScope(scope.value)
+    await agents.fetchAgents(scope.value)
   } catch {
-    agents.loadFailed = true
+    // The store tracks failures for the latest request.
   }
 }
 

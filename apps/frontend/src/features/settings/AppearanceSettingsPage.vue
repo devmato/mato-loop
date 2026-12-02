@@ -10,15 +10,15 @@
       <q-tab name="branding" icon="edit" label="Anpassung" />
       <q-tab name="themes" icon="palette" label="Themes" />
     </q-tabs>
-    <q-banner v-if="appearance.loadFailed" rounded class="app-surface-tonal q-mb-md">
-      Die Darstellungseinstellungen konnten nicht geladen werden.
-      <template #action><q-btn flat no-caps label="Erneut laden" @click="load" /></template>
-    </q-banner>
     <q-banner v-if="appearance.loaded && (appearance.defaultThemeId !== appearance.effectiveThemeId || appearance.appliedThemeId !== appearance.effectiveThemeId)" rounded class="app-surface-tonal q-mb-md">
       Das gespeicherte Theme kann momentan nicht verwendet werden. Angezeigt wird: {{ appliedThemeName }}.
       <template #action><q-btn flat no-caps label="Erneut laden" @click="load" /></template>
     </q-banner>
-    <q-tab-panels v-model="tab" class="bg-transparent">
+    <div v-if="appearance.loadFailed && !appearance.loaded" class="text-body2 app-muted">
+      Die Darstellungseinstellungen konnten nicht geladen werden.
+      <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
+    </div>
+    <q-tab-panels v-else v-model="tab" class="bg-transparent">
       <q-tab-panel name="branding" class="q-pa-none">
         <q-form @submit.prevent="saveBranding">
           <q-card flat class="app-surface">
@@ -91,7 +91,7 @@ const tab = computed({
 const appName = ref(appearance.appName)
 const description = ref(appearance.description)
 const defaultThemeId = ref(appearance.defaultThemeId)
-const disabledThemeIds = ref([])
+const disabledThemeIds = ref(appearance.themes.filter(theme => !theme.enabled).map(theme => theme.id))
 const busy = computed(() => !appearance.loaded || appearance.loading || appearance.saving)
 const enabledThemes = computed(() => appearance.themes.filter(theme => !disabledThemeIds.value.includes(theme.id)).map(theme => ({ label: theme.name, value: theme.id })))
 const appliedThemeName = computed(() => appearance.themes.find(theme => theme.id === appearance.appliedThemeId)?.name || appearance.appliedThemeId)

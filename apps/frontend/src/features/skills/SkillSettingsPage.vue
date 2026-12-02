@@ -22,16 +22,19 @@
     <q-banner v-if="loaded && personalBlocked" rounded class="app-surface-tonal q-mb-md">
       Persönliche Skills sind deaktiviert. Sie bleiben lesbar gespeichert, können aber nicht verändert werden und werden ab dem nächsten Agentenlauf nicht mehr verwendet. Globale Skills bleiben verfügbar.
     </q-banner>
-    <q-banner v-if="loadFailed" rounded class="bg-negative text-white q-mb-md">
-      <template #avatar><q-icon name="error_outline" /></template>
-      Die Skills konnten nicht geladen werden.
-      <template #action><q-btn flat no-caps color="white" label="Erneut laden" @click="load" /></template>
-    </q-banner>
+    <div v-if="loadFailed && (!showManagement || visibleSkills.length)" class="text-body2 app-muted q-mb-md" role="status">
+      <span v-if="!visibleSkills.length">Die Skills konnten nicht geladen werden.</span>
+      <q-btn flat no-caps color="primary" label="Skills erneut laden" @click="load" />
+    </div>
 
     <q-card v-if="showManagement" flat class="app-surface relative-position">
       <q-card-section v-if="skills.loading && !loaded" class="text-center q-pa-xl">
         <q-spinner color="primary" size="36px" />
         <div class="app-muted q-mt-sm">Skills werden geladen ...</div>
+      </q-card-section>
+      <q-card-section v-else-if="loadFailed && !visibleSkills.length" class="text-body2 app-muted">
+        Die Skills konnten nicht geladen werden.
+        <q-btn flat no-caps color="primary" label="Skills erneut laden" @click="load" />
       </q-card-section>
       <q-card-section v-else-if="loaded && !visibleSkills.length" class="q-pa-xl">
         <AppStateMessage icon="school" title="Noch keine Skills" :description="admin ? 'Erstelle einen Skill für alle Benutzer.' : 'Erstelle einen persönlichen Skill.'" />

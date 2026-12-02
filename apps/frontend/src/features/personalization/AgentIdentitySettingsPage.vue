@@ -11,10 +11,10 @@
       <q-tab name="general" icon="settings" label="Einstellungen" />
       <q-tab name="management" icon="face" label="Verwaltung" />
     </q-tabs>
-    <q-banner v-if="identity.settingsLoadFailed" rounded class="bg-negative text-white q-mb-md">
+    <div v-if="identity.settingsLoadFailed && !ready" class="text-body2 app-muted q-mb-md">
       Die Personas konnten nicht geladen werden.
-      <template #action><q-btn flat no-caps color="white" label="Erneut laden" @click="load" /></template>
-    </q-banner>
+      <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
+    </div>
     <div v-if="identity.settingsLoading" class="row justify-center q-pa-xl"><q-spinner color="primary" size="2.5rem" /></div>
     <template v-if="ready">
       <PersonalSettingsGate v-if="admin && section === 'general'" :model-value="identity.personalPersonasEnabled" title="Persönliche Personas erlauben" description="Benutzer können eigene Personas, persönliche Profilzuordnungen und ihren Agentennamen anpassen." :disabled="identity.settingsSaving" @update:model-value="setPersonalEnabled" />

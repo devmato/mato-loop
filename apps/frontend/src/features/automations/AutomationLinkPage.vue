@@ -1,9 +1,9 @@
 <template>
   <q-page class="q-pa-md">
-    <q-banner v-if="failed" rounded class="app-surface-tonal">
+    <div v-if="failed" class="text-body2 app-muted" role="status">
       Die Automation konnte nicht geöffnet werden.
-      <template #action><q-btn flat no-caps color="primary" label="Erneut versuchen" @click="open" /></template>
-    </q-banner>
+      <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="open" />
+    </div>
     <q-spinner v-else color="primary" size="24px" aria-label="Automation wird geöffnet" />
   </q-page>
 </template>
@@ -24,8 +24,9 @@ async function open() {
   failed.value = false
   try {
     const id = route.params.automationId || [route.query.automation].flat()[0]
-    const automation = id ? await automations.fetchAutomation(id) : null
-    const run = automation && typeof route.query.run === 'string' ? await automations.fetchRun(automation.id, route.query.run) : null
+    const quiet = { suppressErrorToast: true }
+    const automation = id ? await automations.fetchAutomation(id, quiet) : null
+    const run = automation && typeof route.query.run === 'string' ? await automations.fetchRun(automation.id, route.query.run, quiet) : null
     if (current !== version) return
     await router.replace({ name: 'chat', query: run
       ? { session: automation.executionSessionId, ...(run.messageId ? { message: run.messageId } : {}) }

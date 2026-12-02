@@ -118,11 +118,12 @@ it.each(['/', 'C:/', '/opt/mcp', String.raw`c:\mcp`, 'd:/mcp'])(
   'accepts supported absolute computer path %s', (path) => { expect(absolutePathRule(path)).toBe(true) }
 )
 
-it('only ends idle processes after destructive confirmation', async () => {
+it('only ends idle processes after confirmation and keeps other rows if the refresh fails', async () => {
   const session = { connectionId: 'local-1', sessionId: 'chat-1', id: 'process-1', idleTimeoutSeconds: 1800 }
+  const otherSession = { ...session, sessionId: 'chat-2', id: 'process-2', busy: true }
   api.get.mockResolvedValueOnce({ data: { sessions: [{ ...session, busy: true }] } })
-    .mockResolvedValueOnce({ data: { sessions: [{ ...session, busy: false }] } })
-    .mockResolvedValueOnce({ data: { sessions: [] } })
+    .mockResolvedValueOnce({ data: { sessions: [{ ...session, busy: false }, otherSession] } })
+    .mockRejectedValueOnce(new Error('Refresh failed'))
   api.post.mockResolvedValueOnce({ data: { closed: true } })
   confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
   await mount(Sessions, local)
@@ -135,7 +136,7 @@ it('only ends idle processes after destructive confirmation', async () => {
   expect(api.post).not.toHaveBeenCalled()
   button('Beenden').click()
   await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/mcp/servers/local-1/sessions/chat-1/close', { processId: 'process-1' }, { params: { scope: 'personal' } }))
-  await vi.waitUntil(() => document.body.textContent.includes('Keine aktiven Sitzungen'))
+  await vi.waitFor(() => expect([...document.querySelectorAll('.integration-dialog .q-item__label:first-child')].map((item) => item.textContent)).toEqual(['chat-2']))
 })
 
 it('allows only scoped deletion after a local server computer was removed', async () => {

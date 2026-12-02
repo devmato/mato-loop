@@ -20,19 +20,16 @@
       />
     </header>
 
-    <q-banner v-if="channels.loadFailed" rounded class="app-surface-tonal q-mb-md">
-      Die Kanäle konnten nicht geladen werden.
-      <template #action>
-        <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
-      </template>
-    </q-banner>
-
     <q-tabs v-if="admin" v-model="section" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-lg">
       <q-tab name="general" icon="settings" label="Einstellungen" />
       <q-tab name="management" icon="forum" label="Verwaltung" />
     </q-tabs>
 
-    <q-card v-if="admin && section === 'general'" flat class="app-surface">
+    <div v-if="channels.loadFailed" class="text-body2 app-muted" role="status">
+      <span v-if="!channels.loaded">Die Kanäle konnten nicht geladen werden.</span>
+      <q-btn flat dense no-caps color="primary" label="Kanäle erneut laden" @click="load" />
+    </div>
+    <q-card v-if="admin && section === 'general' && (!channels.loadFailed || channels.loaded)" flat class="app-surface">
       <q-card-section>
         <q-toggle dense :model-value="channels.enabled" color="primary" label="Kommunikationskanäle aktivieren" :disable="channels.loading || channels.loadFailed || savingSettings" @update:model-value="setEnabled" />
         <div class="text-caption app-muted q-mt-sm">Aktiviert Empfang und externe Zustellung für freigegebene Anbieter. Gilt für alle Benutzer einschließlich Administratoren.</div>

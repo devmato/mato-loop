@@ -1,5 +1,5 @@
 <template>
-  <div v-if="computers.length || agents.loadFailed">
+  <div v-if="computers.length">
     <div class="row no-wrap items-center q-gutter-xs scroll" role="group" aria-label="Computer auswählen">
       <q-btn
         v-for="computer in computers" :key="computer.id"
@@ -15,7 +15,6 @@
         <span class="text-caption">{{ agentDisplayName(computer) }}</span>
       </q-btn>
     </div>
-    <div v-if="agents.loadFailed" class="text-caption text-warning q-mt-xs" role="status">Computerstatus konnte nicht aktualisiert werden.</div>
   </div>
 </template>
 

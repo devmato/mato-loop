@@ -15,10 +15,10 @@
         <q-tab name="permissions" icon="security" label="Berechtigungen" :disable="!integration || loading || blocked || saving || testing || accessRef?.saving" />
       </q-tabs>
 
-      <q-banner v-if="loadFailed" rounded class="app-surface-tonal q-mb-md">
+      <div v-if="loadFailed" class="text-body2 app-muted" role="status">
         Die Integration konnte nicht geladen werden.
-        <template #action><q-btn flat no-caps label="Erneut laden" @click="load" /></template>
-      </q-banner>
+        <q-btn flat dense no-caps color="primary" label="Erneut laden" @click="load" />
+      </div>
       <q-banner v-else-if="blocked && !loading" rounded class="app-surface-tonal q-mb-md">Diese Integration kann hier nicht bearbeitet werden.</q-banner>
       <q-form v-if="!loading && !loadFailed && !blocked" v-show="section === 'settings'" ref="formRef" :inert="saving || testing || microsoftLoginBusy" @submit.prevent="save">
         <q-card flat class="app-surface">

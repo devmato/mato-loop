@@ -81,6 +81,8 @@ Reihenfolge, Dateiziele und Ansichten werden je Session gespeichert, Editorentw�
 
 Kurze App-Meldungen (Toasts) erscheinen auf schmalen Bildschirmen oben mittig unter der Kopfzeile, auf breiten Bildschirmen unten rechts. Das gilt auch bei geöffnetem Control Center. Schließe einen Toast mit **Meldung schließen** (`×`) oder wische ihn auf einem Touchscreen nach links oder rechts weg. Verbindungs- und Update-Hinweise bleiben unten rechts. Beim Update-Hinweis entspricht `×` der Option **Später**; die automatische Verbindungsprüfung läuft auch nach dem Schließen des Verbindungshinweises weiter.
 
+Bei einem Ausfall zeigt **Verbindung unterbrochen** den Zustand für die gesamte App. Bereits geladene Listen bleiben sichtbar. Fehlen Daten, die du zum Weiterarbeiten brauchst, versuche es direkt im betroffenen Bereich erneut.
+
 Bei längeren Aktionen zeigt eine App-Meldung den Fortschritt an, zum Beispiel wenn du eine Session verschiebst, einen Skill importierst, den Git-Arbeitsbereich wechselst oder Provider-Modelle manuell aktualisierst. Ist eine Bestätigung nötig, erscheint sie zuerst. Beim automatischen Aktualisieren der Modelle bleibt der Ladebalken direkt am Provider.
 
 Ein Punkt an der Glocke oder der schwebenden Control-Center-Schaltfläche zeigt ungelesene Hinweise an. Die genaue Anzahl steht in der chronologischen Liste unter **Benachrichtigungen**. Die schwebende Schaltfläche öffnet bei ungelesenen Hinweisen direkt diese Liste, sonst die zuletzt verwendete App.

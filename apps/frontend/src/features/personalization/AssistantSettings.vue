@@ -5,10 +5,10 @@
       <q-toggle v-if="settings?.initialized" :model-value="settings.enabled" label="Assistent aktiv" :disable="busy || !settings.automationId || !!settings.errorCode" @update:model-value="setEnabled" />
     </header>
     <q-spinner v-if="loading" color="primary" aria-label="Assistent wird geladen" />
-    <q-banner v-if="loadFailed" rounded class="bg-negative text-white">
+    <div v-if="loadFailed && !settings" class="text-body2 app-muted">
       Der Assistent konnte nicht geladen werden.
-      <template #action><q-btn flat no-caps label="Erneut laden" @click="load" /></template>
-    </q-banner>
+      <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
+    </div>
     <template v-if="settings">
       <p class="text-body2 app-muted" aria-live="polite">{{ status }}</p>
       <div class="row q-gutter-sm">

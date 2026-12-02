@@ -24,22 +24,22 @@
       <template #avatar><q-icon name="block" color="warning" /></template>
       Persönliche MCP-Server sind für diese Instanz deaktiviert.
     </q-banner>
-    <q-banner v-if="servers.settingsLoadFailed" rounded class="app-surface-tonal q-mb-md">
+    <div v-if="servers.settingsLoadFailed" class="text-body2 app-muted q-mb-md" role="status">
       Die MCP-Einstellungen konnten nicht geladen werden.
-      <template #action><q-btn flat no-caps color="primary" label="Erneut laden" @click="loadPage" /></template>
-    </q-banner>
-    <q-banner v-if="servers.loadFailed" rounded class="app-surface-tonal q-mb-md">
-      Die MCP-Server konnten nicht geladen werden.
-      <template #action><q-btn flat no-caps color="primary" label="Erneut laden" @click="load" /></template>
-    </q-banner>
+      <q-btn flat no-caps color="primary" label="Erneut laden" @click="loadPage" />
+    </div>
     <q-banner v-if="servers.oauthFinishing" rounded class="app-surface-tonal q-mb-md" role="status">
       <template #avatar><q-spinner color="primary" /></template>
       OAuth-Anmeldung wird abgeschlossen und die Tools werden geprüft.
     </q-banner>
 
     <q-card v-if="showManagement" flat class="app-surface">
+      <q-card-section v-if="servers.loadFailed && !servers.settingsLoadFailed && !visibleServers.length" class="text-body2 app-muted" role="status">
+        Die MCP-Server konnten nicht geladen werden.
+        <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
+      </q-card-section>
       <q-list separator>
-         <q-item v-if="servers.loaded && removingId === null && !visibleServers.length" class="q-py-lg">
+         <q-item v-if="servers.loaded && !servers.loadFailed && !servers.settingsLoadFailed && removingId === null && !visibleServers.length" class="q-py-lg">
           <q-item-section avatar><q-avatar color="grey-7" text-color="white" icon="hub" /></q-item-section>
           <q-item-section>
             <q-item-label>Noch kein MCP-Server konfiguriert</q-item-label>

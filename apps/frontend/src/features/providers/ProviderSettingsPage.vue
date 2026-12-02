@@ -51,12 +51,12 @@
       </q-card-section>
     </q-card>
 
-    <q-banner v-if="loadFailed" rounded class="app-surface-tonal q-mb-md">
+    <div v-if="loadFailed && (!showManagement || !providerListLoaded)" class="text-body2 app-muted q-mb-md">
       Die Provider konnten nicht geladen werden.
-      <template #action><q-btn flat no-caps color="primary" label="Erneut laden" @click="loadPage" /></template>
-    </q-banner>
+      <q-btn flat no-caps color="primary" label="Erneut laden" @click="loadPage" />
+    </div>
 
-    <q-card v-if="showManagement && !llmProviders.length && !pageLoading && !loadFailed" flat class="app-surface q-pa-lg">
+    <q-card v-if="showManagement && providerListLoaded && !llmProviders.length && !pageLoading" flat class="app-surface q-pa-lg">
       <div class="row items-center no-wrap q-gutter-md">
         <q-avatar color="grey-7" text-color="white" icon="hub" />
         <div>
@@ -339,6 +339,7 @@ const modelToggleLoading = reactive({})
 const modelSearch = reactive({})
 const pageLoading = ref(true)
 const loadFailed = ref(false)
+const providerListLoaded = ref(false)
 const listedProviders = ref([])
 const listedModels = ref([])
 const removingProviderId = ref(null)
@@ -385,6 +386,7 @@ async function loadPage() {
     if (!isCurrent()) return
     listedProviders.value = data.providers.map((provider) => ({ ...provider, scope: requestedScope }))
     listedModels.value = data.models
+    providerListLoaded.value = true
   } catch {
     if (isCurrent()) loadFailed.value = true
     // The central API interceptor displays the error.
@@ -663,6 +665,7 @@ watch(scope, () => {
   section.value = route.query.tab === 'management' ? 'management' : 'general'
   dialogOpen.value = false
   modelDialogOpen.value = false
+  providerListLoaded.value = false
   listedProviders.value = []
   listedModels.value = []
   void loadPage()

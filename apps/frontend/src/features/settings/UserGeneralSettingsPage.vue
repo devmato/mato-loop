@@ -7,10 +7,10 @@
       </div>
       <q-btn color="primary" unelevated no-caps icon="save" label="Speichern" :loading="settings.saving" :disable="settings.loading || !settings.loaded || settings.loadFailed || !dirty || !validRetention || !validSessionsPageSize || !validSessionTabsLimit" @click="save" />
     </header>
-    <q-banner v-if="settings.loadFailed" rounded class="bg-negative text-white q-mb-md">
+    <div v-if="settings.loadFailed" class="text-body2 app-muted q-mb-md">
       Die Grundeinstellungen konnten nicht geladen werden.
-      <template #action><q-btn flat no-caps color="white" label="Erneut laden" @click="load" /></template>
-    </q-banner>
+      <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
+    </div>
     <q-card flat class="app-surface">
       <q-card-section>
         <AppSelect v-model="language" outlined emit-value map-options use-input label="Bevorzugte Sprache" :options="languageOptions" :disable="settings.loading || settings.saving || !settings.loaded || settings.loadFailed" @new-value="addLanguage" />

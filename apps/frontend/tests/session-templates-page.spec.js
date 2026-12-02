@@ -18,7 +18,7 @@ afterEach(() => { app?.unmount(); root?.remove(); vi.clearAllMocks() })
 
 it('saves keyboard switching, worktree support and reasoning choices for a template', async () => {
   const template = { id: 'template', name: 'Coding', agentIds: ['plan', 'build', 'interactive'], startAgentId: 'plan', memoryMode: 'full', messageSize: 'small', worktreesEnabled: false, modelId: null, reasoningEffort: null, agentModels: {} }
-  const templates = { templates: [template], personalSettingsEnabled: true }
+  const templates = { templates: [{ ...template, scope: 'personal' }], personalSettingsEnabled: true }
   const responses = {
     '/providers': {
       providers: [{ id: 'provider', name: 'Provider', enabled: true }],

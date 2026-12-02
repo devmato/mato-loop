@@ -1,11 +1,11 @@
 <template>
   <AppSelect dense v-model="form.executionAgentId" outlined emit-value map-options label="Computer" :options="computerOptions" :loading="computers.loading" :disable="disabled" lazy-rules :rules="[requiredRule]">
-    <template #no-option><q-item><q-item-section>Kein Computer eingerichtet</q-item-section></q-item></template>
+    <template #no-option><q-item v-if="computers.loaded"><q-item-section>Kein Computer eingerichtet</q-item-section></q-item></template>
   </AppSelect>
-  <q-banner v-if="computers.loadFailed" rounded class="app-surface-tonal">
+  <div v-if="computers.loadFailed && !computers.loaded" class="text-body2 app-muted" role="status">
     Die Computer konnten nicht geladen werden.
-    <template #action><q-btn flat no-caps label="Erneut laden" :disable="disabled" @click="loadComputers" /></template>
-  </q-banner>
+    <q-btn flat no-caps color="primary" label="Erneut laden" :disable="disabled" @click="loadComputers" />
+  </div>
   <q-input dense v-model.trim="form.executable" outlined label="Ausführbare Datei" hint="Absoluter Pfad auf dem gewählten Computer; kein Shell-Befehl." persistent-hint :disable="disabled" lazy-rules :rules="[requiredRule, absolutePathRule]" />
   <q-input dense v-model="form.argsText" outlined type="textarea" autogrow label="Argumente (JSON-Array)" hint='Jedes Argument als eigene Zeichenkette, z. B. ["/opt/mcp/server.js"]. Ohne Argumente: []' persistent-hint :disable="disabled" lazy-rules :rules="[argsRule]" />
   <q-input dense v-model.trim="form.workingDirectory" outlined label="Arbeitsverzeichnis" hint="Absoluter Pfad auf dem gewählten Computer." :disable="disabled" lazy-rules :rules="[requiredRule, absolutePathRule]" />

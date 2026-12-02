@@ -618,10 +618,10 @@ describe('subagent inspector navigation and presentation', () => {
     if (finishes) {
       api.get.mockResolvedValueOnce({ data: { items: [], nextCursor: 'older' } })
       browseOlder()
-      await vi.waitFor(() => expect(inspector.textContent).toContain('Ältere Nachrichten konnten nicht geladen werden.'))
+      await vi.waitFor(() => expect(inspector.textContent).toContain('Ältere Nachrichten erneut laden'))
       browseOlder()
       expect(api.get.mock.calls.filter(([url]) => url.endsWith('/messages'))).toHaveLength(1)
-      ;[...inspector.querySelectorAll('button')].find(button => button.textContent.includes('Erneut versuchen')).click()
+      ;[...inspector.querySelectorAll('button')].find(button => button.textContent.includes('Ältere Nachrichten erneut laden')).click()
     } else browseOlder()
     await vi.waitFor(() => {
       expect(inspector.textContent).toContain('Alter Auftrag')

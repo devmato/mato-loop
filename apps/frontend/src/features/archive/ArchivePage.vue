@@ -1,10 +1,10 @@
 <template>
   <AppPage :title="isTrash ? 'Papierkorb' : 'Archiv'" :subtitle="isTrash ? 'Gelöschte Projekte und Sessions bis zur angezeigten Frist wiederherstellen oder endgültig löschen.' : 'Archivierte Gespräche bleiben erhalten. Zum Weiterarbeiten wiederherstellen.'">
-    <q-banner v-if="loadState.failed" rounded class="app-surface-tonal q-mb-md">
-      {{ isTrash ? 'Der Papierkorb' : 'Das Archiv' }} konnte nicht {{ loadState.loaded ? 'aktualisiert' : 'geladen' }} werden.
-      <template #action><q-btn flat no-caps label="Erneut laden" @click="reload" /></template>
-    </q-banner>
-    <q-spinner v-if="loadState.loading && !loadState.loaded" color="primary" size="24px" :aria-label="isTrash ? 'Papierkorb wird geladen' : 'Archiv wird geladen'" />
+    <div v-if="loadState.failed && !loadState.loaded" class="app-muted">
+      {{ isTrash ? 'Der Papierkorb' : 'Das Archiv' }} konnte nicht geladen werden.
+      <q-btn flat dense no-caps label="Erneut versuchen" @click="reload" />
+    </div>
+    <q-spinner v-else-if="!loadState.loaded" color="primary" size="24px" :aria-label="isTrash ? 'Papierkorb wird geladen' : 'Archiv wird geladen'" />
     <template v-else>
       <h2 class="text-subtitle2 app-muted q-mb-sm">Projekte</h2>
       <q-list v-if="projectItems.length" class="archive-list app-surface q-pa-xs q-mb-lg">
@@ -31,7 +31,8 @@
                   <ArchiveEntryActions :title="session.title" label="Session" :trash="isTrash" :restorable="false" :disabled="Boolean(busy)" @delete="deleteEntry('sessions', { ...session, projectId: project.id })" />
                 </q-item-section>
               </q-item>
-              <q-item v-if="!projectSessions(project.id).length"><q-item-section class="text-caption app-muted">Keine Sessions.</q-item-section></q-item>
+              <q-item v-if="projectList(project.id) && !projectSessions(project.id).length"><q-item-section class="text-caption app-muted">Keine Sessions.</q-item-section></q-item>
+              <q-btn v-else-if="!projectList(project.id)" flat dense no-caps label="Sessions erneut laden" @click="loadSessions(project.id)" />
               <q-btn v-if="projectNextCursor(project.id)" flat no-caps label="Weitere Sessions" :disable="loadState.loading" @click="loadSessions(project.id, true)" />
             </q-list>
           </div>
@@ -162,7 +163,7 @@ function refreshAfterRestore(projectId) {
     reload(), projects.fetchAll(quiet), chat.refreshSessions(quiet, projectId), automations.fetchAutomations(quiet)
   ])
 }
-watch(() => props.mode, mode => archive.load(mode), { immediate: true })
+watch(() => props.mode, mode => archive.load(mode, quiet), { immediate: true })
 </script>
 
 <style scoped>

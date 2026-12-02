@@ -43,17 +43,14 @@
               @click="automationsSectionOpen = !automationsSectionOpen"
             >
               <template #label-suffix>
-                <span class="q-ml-sm" :aria-label="automations.loadFailed ? 'Automationen konnten nicht geladen werden' : `${automations.visibleItems.length} Automationen`">
-                  <q-icon v-if="automations.loadFailed" name="error_outline" color="warning" size="16px" />
-                  <q-badge v-else-if="automations.loaded" :color="$q.dark.isActive ? 'grey-9' : 'grey-3'" :text-color="$q.dark.isActive ? 'grey-4' : 'grey-8'" :label="automations.visibleItems.length" />
-                </span>
+                <q-badge v-if="automations.loaded" class="q-ml-sm" :aria-label="`${automations.visibleItems.length} Automationen`" :color="$q.dark.isActive ? 'grey-9' : 'grey-3'" :text-color="$q.dark.isActive ? 'grey-4' : 'grey-8'" :label="automations.visibleItems.length" />
               </template>
               <template #actions>
                 <SidebarIconButton class="sidebar-section__action" icon="add" aria-label="Automation erstellen" @click="createAutomation" />
               </template>
             </SidebarNavItem>
             <q-list v-show="automationsSectionOpen" id="automation-list">
-              <SidebarNavItem v-if="automations.loadFailed" icon="refresh" label="Automationen erneut laden" @click="automations.fetchAutomations().catch(() => {})" />
+              <SidebarNavItem v-if="automations.loadFailed && !automations.loaded" icon="refresh" label="Automationen erneut laden" @click="automations.fetchAutomations({ suppressErrorToast: true }).catch(() => {})" />
               <q-item v-else-if="automations.loading && !automations.loaded" dense><q-item-section><q-skeleton type="text" /></q-item-section></q-item>
               <SidebarSessionItem
                 v-for="automation in automations.visibleItems"

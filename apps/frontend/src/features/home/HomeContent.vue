@@ -6,10 +6,6 @@
       <p class="text-body1 app-muted q-mt-none q-mb-sm">Was möchtest du tun?</p>
     </header>
     <div class="q-pa-md">
-      <q-banner v-if="failedSources.length" rounded class="app-surface-tonal q-mb-md" role="status">
-        Nicht aktuell verfügbar: {{ failedSources.join(', ') }}.
-        <template #action><q-btn flat no-caps label="Erneut laden" :loading="refreshing" @click="refresh" /></template>
-      </q-banner>
       <section aria-labelledby="home-sessions">
         <h2 id="home-sessions" class="text-weight-medium q-mt-none q-mb-xs" :class="$q.screen.lt.sm ? 'text-subtitle2' : 'text-subtitle1'">Zuletzt aktiv</h2>
         <div v-if="!home.loaded && !home.loadFailed" aria-label="Sessions werden geladen">
@@ -42,10 +38,13 @@
             </q-item-section>
           </q-item>
         </q-list>
-        <p v-else-if="home.loadFailed" class="app-muted">Sessions konnten nicht geladen werden.</p>
+        <div v-else-if="!home.loaded" class="app-muted">
+          Sessions konnten nicht geladen werden.
+          <q-btn flat dense no-caps label="Erneut versuchen" @click="retrySessions" />
+        </div>
         <p v-else class="app-muted q-mt-sm">Deine letzten Gespräche erscheinen hier.</p>
       </section>
-      <section v-if="ready(automations) && upcoming.length" class="q-mt-lg" aria-labelledby="home-automations">
+      <section v-if="automations.loaded && upcoming.length" class="q-mt-lg" aria-labelledby="home-automations">
         <h2 id="home-automations" class="text-subtitle2 app-muted q-mt-none q-mb-xs">Nächste Automationen</h2>
         <q-list>
           <q-item v-for="automation in upcoming" :key="automation.id" clickable v-ripple @click="router.push({ name: 'settings-automation-detail', params: { automationId: automation.id } })" class="home-activity-row rounded-borders q-px-sm" :class="{ 'home-activity-row--menu-open': openAutomationMenuId === automation.id }">
@@ -89,24 +88,19 @@ import { useWorkspaceStore } from 'stores/workspace'
 import { useConfirm } from 'src/composables/confirm'
 import { useApprovalStore } from 'stores/approvals'
 import { useAutomationStore } from 'stores/automations'
-import { useExecutionAgentStore } from 'stores/execution-agents'
-import { useInAppNotificationStore } from 'stores/in-app-notifications'
 import { useProjectStore } from 'stores/projects'
 import { useQuestionStore } from 'stores/questions'
 import { useUserProfileStore } from 'stores/user-profile'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from 'src/utils/date-time'
 import { sessionSidebarStatus } from 'src/features/chat/session-groups'
-import { waitForRefresh } from 'src/utils/queued-refresh'
 import { useHomeStore } from './store'
 
 const home = useHomeStore()
 const chat = useChatStore()
 const projects = useProjectStore()
 const automations = useAutomationStore()
-const computers = useExecutionAgentStore()
 const approvals = useApprovalStore()
 const questions = useQuestionStore()
-const notifications = useInAppNotificationStore()
 const profile = useUserProfileStore()
 const route = useRoute()
 const router = useRouter()
@@ -126,18 +120,13 @@ const {
   drawerOpen: ref(false), selectedProjectId: computed(() => route.query.project || null), confirmDiscardedEdit
 })
 const requiredRule = (value) => Boolean(String(value || '').trim()) || 'Pflichtfeld'
-const refreshing = ref(false)
 const ready = (store) => store.loaded && !store.loadFailed
 const greeting = computed(() => {
-  const name = ready(profile) && [profile.preferredName, profile.fullName]
+  const name = profile.loaded && [profile.preferredName, profile.fullName]
     .flatMap((field) => [field.privateOnly, field.both, field.publicOnly])
     .find((value) => value?.trim())?.trim()
   return name ? `Willkommen zurück, ${name}` : 'Willkommen zurück'
 })
-const failedSources = computed(() => [
-  ['Sessions', home], ['Projekte', projects], ['Automationen', automations],
-  ['Computer', computers], ['Freigaben', approvals], ['Rückfragen', questions], ['Benachrichtigungen', notifications], ['Profil', profile]
-].filter(([, store]) => store.loadFailed).map(([label]) => label))
 const recentSessions = computed(() => home.sessions.filter((session) => (
   !chat.removingSessionIds.has(session.id) && !projects.removingIds.has(session.projectId)
 )).map((session) => ({
@@ -156,22 +145,10 @@ const upcoming = computed(() => automations.visibleItems
   .slice(0, 2))
 const projectName = (id) => id ? projects.items.find((item) => item.id === id)?.name || 'Projekt' : 'Ohne Projekt'
 
-async function refresh() {
-  if (refreshing.value) return
-  refreshing.value = true
-  try {
-    await Promise.allSettled([
-      home.load(), projects.fetchAll(), automations.fetchAutomations(),
-      computers.fetchAll(), approvals.fetchPending(), questions.fetchPending(), notifications.fetchLatest(), profile.fetchProfile()
-    ])
-  } finally {
-    await Promise.allSettled([waitForRefresh(approvals), waitForRefresh(questions), waitForRefresh(home)])
-    refreshing.value = false
-  }
-}
+const retrySessions = () => home.load({ suppressErrorToast: true }).catch(() => {})
 
 onMounted(() => {
-  void Promise.allSettled([home.beginVisit(), approvals.ensurePending(), questions.ensurePending(), profile.fetchProfile()])
+  void Promise.allSettled([home.beginVisit({ suppressErrorToast: true }), approvals.ensurePending(), questions.ensurePending(), profile.fetchProfile()])
 })
 onBeforeUnmount(() => home.endVisit())
 </script>

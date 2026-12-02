@@ -76,12 +76,12 @@
             <div class="col"><q-skeleton type="text" width="45%" /><q-skeleton type="text" width="80%" /></div>
           </div>
         </div>
-        <q-banner v-if="notifications.loadFailed" class="bg-negative text-white q-mb-md" rounded>
+        <div v-else-if="notifications.loadFailed && !notifications.loaded" class="text-body2 app-muted" role="status">
           Die Benachrichtigungen konnten nicht geladen werden.
-          <template #action><q-btn flat no-caps color="white" label="Erneut laden" @click="refresh" /></template>
-        </q-banner>
+          <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="refresh" />
+        </div>
         <AppStateMessage
-          v-if="notifications.loaded && !notifications.loadFailed && !notifications.visibleItems.length"
+          v-if="notifications.loaded && !notifications.visibleItems.length"
           class="q-pa-xl"
           icon="notifications_none"
           title="Keine Benachrichtigungen"
@@ -120,7 +120,6 @@
             </q-item>
         </q-list>
         <div v-if="notifications.nextCursor || notifications.loadMoreFailed" class="q-pt-md">
-          <q-banner v-if="notifications.loadMoreFailed" rounded class="app-surface-tonal q-mb-sm">Weitere Hinweise konnten nicht geladen werden.</q-banner>
           <q-btn outline no-caps class="full-width" color="primary" :label="notifications.loadMoreFailed ? 'Erneut versuchen' : 'Weitere laden'" :loading="notifications.loadingMore" @click="loadMore" />
         </div>
       </div>
@@ -188,7 +187,7 @@ async function refresh() {
   if (refreshing.value) return
   refreshing.value = true
   timestampNow.value = new Date()
-  await notifications.fetchLatest().catch(() => {})
+  await notifications.fetchLatest({ suppressErrorToast: !notifications.loaded }).catch(() => {})
   refreshing.value = false
 }
 

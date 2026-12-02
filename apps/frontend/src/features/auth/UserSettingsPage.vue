@@ -16,14 +16,12 @@
     </q-tabs>
 
     <template v-if="section === 'users'">
-    <q-banner v-if="users.loadFailed" rounded class="app-surface-tonal q-mb-md">
+    <div v-if="users.loadFailed && !users.loaded" class="text-body2 app-muted" role="status">
       Die Benutzer konnten nicht geladen werden.
-      <template #action>
-        <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
-      </template>
-    </q-banner>
+      <q-btn flat dense no-caps color="primary" label="Erneut laden" @click="load" />
+    </div>
 
-    <q-card flat class="app-surface user-list-card">
+    <q-card v-else flat class="app-surface user-list-card">
       <q-list separator>
         <q-item v-for="user in visibleUsers" :key="user.id" class="settings-list-item q-py-md">
           <q-item-section avatar top>

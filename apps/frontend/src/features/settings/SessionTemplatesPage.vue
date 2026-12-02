@@ -6,7 +6,10 @@
     </header>
     <q-tabs v-if="admin" v-model="section" dense no-caps align="left" active-color="primary" class="q-mb-lg"><q-tab name="settings" label="Einstellungen" icon="settings" /><q-tab name="management" label="Verwaltung" icon="dashboard_customize" /></q-tabs>
     <PersonalSettingsGate v-if="admin && !showManagement" :model-value="store.personalSettingsEnabled" title="Persönliche Sessionvorlagen erlauben" description="Benutzer können eigene Vorlagen erstellen und verwenden." :disabled="blocked" @update:model-value="setEnabled" />
-    <q-banner v-if="failed" class="app-surface-tonal q-mb-md">Sessionvorlagen konnten nicht geladen werden.<template #action><q-btn flat label="Erneut laden" @click="load" /></template></q-banner>
+    <div v-if="failed" class="text-body2 app-muted q-mb-md" role="status">
+      <span v-if="!visibleTemplates.length">Sessionvorlagen konnten nicht geladen werden.</span>
+      <q-btn flat no-caps color="primary" label="Sessionvorlagen erneut laden" @click="load" />
+    </div>
     <q-banner v-if="personalBlocked" class="app-surface-tonal q-mb-md">Persönliche Sessionvorlagen sind deaktiviert. Vorhandene Vorlagen bleiben gespeichert.</q-banner>
     <q-card v-if="showManagement" flat class="app-surface">
       <q-list separator>
@@ -78,7 +81,7 @@ const showManagement = computed(() => !admin || section.value === 'management')
 const personalBlocked = computed(() => !admin && !auth.isAdmin && !store.personalSettingsEnabled)
 const blocked = computed(() => !ready.value || failed.value || store.loading || store.saving || personalBlocked.value)
 const removingId = ref(null)
-const visibleTemplates = computed(() => store.templates.filter((item) => item.id !== removingId.value))
+const visibleTemplates = computed(() => store.templates.filter((item) => item.scope === scope.value && item.id !== removingId.value))
 const agentOptions = computed(() => agents.agents.filter((agent) => !admin || agent.scope === 'instance').map((agent) => ({ label: agent.name, value: agent.id })))
 const selectedAgentOptions = computed(() => agentOptions.value.filter((item) => form.value.agentIds?.includes(item.value)))
 const defaults = computed(() => ({ modelId: models.effective.defaultModelId, reasoningEffort: models.effective.reasoningEffort }))

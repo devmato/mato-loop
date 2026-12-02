@@ -24,7 +24,6 @@ import { dispatchResourceChanges } from 'src/app/resource-changes'
 import { isPwaUpdateReload } from 'src/app/pwa-update'
 import { searchShortcutAction } from 'src/features/search/shortcut'
 import { randomUuid } from 'src/utils/random-id'
-import { notifyError } from 'src/utils/notifications'
 import { NOTIFICATION_SOUND_KEY, readNotificationSoundSetting, unlockNotificationSound } from 'src/features/notifications/sound'
 
 const PRESENCE_REFRESH_MS = 5000
@@ -274,8 +273,6 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     refreshing = false
     if (disposed) return
     const hasNewChanges = [...pendingChanges.values()].some(canRefreshChange)
-    const failure = results.find((result) => result.status === 'rejected')
-    if (failure && retryDelay === 1000) notifyError(failure.reason)
     let retry = false
     results.forEach((result, index) => {
       if (result.status !== 'rejected') return

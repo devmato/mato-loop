@@ -40,10 +40,6 @@
       </q-item-section>
     </q-item>
   </q-list>
-  <q-banner v-if="taskError" rounded class="app-surface-tonal q-mb-sm">
-    Sprachaufträge konnten nicht geladen werden.
-    <q-btn flat dense no-caps label="Erneut laden" @click="refreshTasks" />
-  </q-banner>
 </template>
 
 <script setup>
@@ -60,7 +56,6 @@ const chat = useChatStore(), voice = useVoiceStore()
 const { confirm } = useConfirm()
 const starting = ref(false), storedTasks = ref([])
 const hiddenTasks = ref(new Set()), expiryTimers = new Map()
-const taskError = ref(false)
 let taskRequest, refreshWhenVisible = false, disposed = false
 const taskSessionId = computed(() => chat.current?.archived || chat.current?.readOnly ? null : chat.current?.id)
 const availableTasks = computed(() => voice.active && voice.sessionId === chat.current?.id ? voice.tasks : storedTasks.value)
@@ -102,10 +97,8 @@ async function refreshTasks(config = {}) {
     const { data } = await api.get(`/sessions/${id}/voice/tasks`, { ...config, signal: request.signal })
     if (request.signal.aborted || taskSessionId.value !== id || voice.active) return
     storedTasks.value = data.tasks
-    taskError.value = false
   } catch (error) {
     if (request.signal.aborted || taskSessionId.value !== id || voice.active) return
-    taskError.value = true
     if (!error?.isAxiosError) notifyError(error)
   } finally {
     if (taskRequest === request) taskRequest = null
@@ -120,7 +113,6 @@ watch(() => chat.current?.id, (id) => {
   clearTaskExpiry()
   if (voice.active && voice.sessionId !== id) void voice.end()
   storedTasks.value = []
-  taskError.value = false
 }, { immediate: true })
 watch(availableTasks, (items) => {
   const completed = new Set(items.filter((task) => !task.active && task.status === 'completed').map((task) => task.taskId))

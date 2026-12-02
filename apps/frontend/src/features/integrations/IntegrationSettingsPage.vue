@@ -37,14 +37,11 @@
     </q-tabs>
 
     <template v-if="admin && section === 'general'">
-      <q-banner v-if="integrations.catalogLoadFailed" rounded class="app-surface-tonal q-mb-md">
-        Die verfügbaren Integrationen konnten nicht geladen werden.
-        <template #action>
-          <q-btn flat no-caps color="primary" label="Erneut laden" @click="loadCatalog" />
-        </template>
-      </q-banner>
-
       <q-card flat class="app-surface">
+        <q-card-section v-if="integrations.catalogLoadFailed" class="text-body2 app-muted" role="status">
+          <span v-if="!integrations.catalogLoaded">Die verfügbaren Integrationen konnten nicht geladen werden.</span>
+          <q-btn flat no-caps color="primary" label="Verfügbarkeit erneut laden" @click="loadCatalog" />
+        </q-card-section>
         <q-list separator>
           <q-item
             v-if="integrations.catalogLoaded && !integrations.catalog.length"
@@ -102,23 +99,9 @@
       </q-card>
     </template>
 
-    <q-banner v-if="showInstances && !personalCreatable" rounded class="app-surface-tonal q-mb-md">
+    <q-banner v-if="showInstances && integrations.catalogLoaded && !integrations.catalogLoadFailed && !personalCreatable" rounded class="app-surface-tonal q-mb-md">
       <template #avatar><q-icon name="person" color="primary" /></template>
       Die Verfügbarkeit wird je Integrationstyp festgelegt. Nur persönlich verfügbare Typen können hinzugefügt oder bearbeitet werden. Vorhandene Integrationen anderer Typen bleiben sichtbar und können gelöscht werden.
-    </q-banner>
-
-    <q-banner v-if="showInstances && integrations.loadFailed" rounded class="app-surface-tonal q-mb-md">
-      Die Integrationen konnten nicht geladen werden.
-      <template #action>
-        <q-btn flat no-caps color="primary" label="Erneut laden" @click="reload" />
-      </template>
-    </q-banner>
-
-    <q-banner v-if="showInstances && integrations.catalogLoadFailed" rounded class="app-surface-tonal q-mb-md">
-      Die Verfügbarkeit der Integrationen konnte nicht geladen werden. Es können derzeit keine Integrationen bearbeitet oder hinzugefügt werden.
-      <template #action>
-        <q-btn flat no-caps color="primary" label="Erneut laden" @click="loadCatalog" />
-      </template>
     </q-banner>
 
     <q-banner v-if="section === 'general'" rounded class="app-surface-tonal q-mb-md">
@@ -127,8 +110,15 @@
     </q-banner>
 
     <q-card v-show="showInstances" flat class="app-surface integration-list-card">
+      <q-card-section v-if="(integrations.loadFailed || integrations.catalogLoadFailed) && !integrations.loading && !integrations.catalogLoading" class="text-body2 app-muted" role="status">
+        <template v-if="!configuredIntegrations.length">
+          <span v-if="integrations.loadFailed">Die Integrationen konnten nicht geladen werden.</span>
+          <span v-else-if="!integrations.catalogLoaded">Zum Bearbeiten oder Hinzufügen muss die Verfügbarkeit geladen werden.</span>
+        </template>
+        <q-btn flat no-caps color="primary" :label="integrations.loadFailed ? 'Integrationen erneut laden' : 'Verfügbarkeit erneut laden'" @click="integrations.loadFailed ? reload() : loadCatalog()" />
+      </q-card-section>
       <q-list separator>
-        <q-item v-if="integrations.loaded && removingId === null && !configuredIntegrations.length && !integrations.loading" class="q-py-lg">
+        <q-item v-if="integrations.loaded && removingId === null && !configuredIntegrations.length && !integrations.loading && !integrations.loadFailed" class="q-py-lg">
           <q-item-section avatar>
             <q-avatar color="grey-7" text-color="white" icon="extension" />
           </q-item-section>
