@@ -33,7 +33,14 @@
       </q-item-section>
       <q-item-section>
         <q-item-label>Sprachauftrag · {{ taskStatus(task.status) }}</q-item-label>
-        <q-item-label v-if="task.requiresUi" caption>Beantworte die Freigabe oder Rückfrage hier im Chat.</q-item-label>
+        <q-item-label v-if="voice.active && task.status === 'waiting_approval' && task.approvalVoiceAllowed" caption>
+          MatoLoop fragt dich im Sprachgespräch nach Ja, Nein oder mehr Informationen.
+        </q-item-label>
+        <q-item-label v-else-if="task.requiresUi || (task.status === 'waiting_approval' && !voice.active)" caption>
+          {{ task.status === 'waiting_approval'
+            ? 'Diese Freigabe muss im Chat bestätigt werden.'
+            : 'Beantworte die Rückfrage hier im Chat.' }}
+        </q-item-label>
       </q-item-section>
       <q-item-section side>
         <q-btn v-if="task.active && task.runId" flat dense no-caps color="negative" label="Stoppen" @click="stopTask(task)" />

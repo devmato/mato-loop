@@ -112,6 +112,10 @@ describe('Realtime microphone and media lifecycle', () => {
       sessionId: 'chat', phase: 'listening', wakeLockActive: false,
       tasks: [
         { taskId: 'task', sessionId: 'chat', runId: 'run', status: 'waiting_approval', active: true, requiresUi: true },
+        {
+          taskId: 'voice-task', sessionId: 'chat', runId: 'voice-run',
+          status: 'waiting_approval', active: true, requiresUi: false, approvalVoiceAllowed: true
+        },
         { taskId: 'completed', sessionId: 'chat', status: 'completed', active: false }
       ]
     })
@@ -128,7 +132,8 @@ describe('Realtime microphone and media lifecycle', () => {
     app.component('QBtn', { props: ['label'], render() { return h('button', this.label) } })
     try {
       const panel = app.mount(root)
-      expect(root.textContent).toContain('Beantworte die Freigabe oder Rückfrage hier im Chat.')
+      expect(root.textContent).toContain('Diese Freigabe muss im Chat bestätigt werden.')
+      expect(root.textContent).toContain('MatoLoop fragt dich im Sprachgespräch')
       await vi.advanceTimersByTimeAsync(5000)
       expect(root.textContent).not.toContain('Sprachauftrag · Abgeschlossen')
       const buttons = [...root.querySelectorAll('button')]

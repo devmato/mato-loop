@@ -125,7 +125,7 @@ async def control(websocket: WebSocket, session_id: UUID, connection_id: UUID) -
             async with AsyncSessionFactory() as db:
                 await voice_coordinator.validate(db, live)
                 session = await owned_chat(db, session_id, login.user.id)
-                tasks = await tasks_for(db, session)
+                tasks = await tasks_for(db, session, trust=live.trust)
             phase = live.phase
             await websocket.send_json({"phase": phase, "errorCode": live.error_code, "tasks": tasks})
             waiters = (incoming, initialized) if phase == "starting" else (incoming,)
