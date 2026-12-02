@@ -708,15 +708,24 @@ class VoiceCoordinator:
 
     async def _task_result(self, db: AsyncSession, live: LiveConnection, task: VoiceDelegation) -> dict:
         message_id = task.result_message_id
-        if message_id is None and task.run_id:
-            run = await db.get(AgentRun, task.run_id)
+        run = await db.get(AgentRun, task.run_id) if task.run_id else None
+        if message_id is None and run is not None:
             if run and run.status not in delegation.ACTIVE:
                 message_id = run.result_message_id
         message = await db.get(Message, message_id) if message_id else None
         if message is None or not message.content:
             return {"resultUnavailable": True}
         if live.trust != TrustLevel.PRIVATE and message.trust_level != "public":
-            return {"resultAvailableInUi": True}
+            return {
+                "resultAvailableInUi": True,
+                "resultUnavailableReason": "privacy",
+                "privacy": {
+                    "voiceModel": live.model_name,
+                    "voiceTrustLevel": live.trust.value,
+                    "taskModel": run.model_name if run else None,
+                    "taskTrustLevel": message.trust_level,
+                },
+            }
         return {
             "result": message.content[:8000],
             **({"resultTruncated": True} if len(message.content) > 8000 else {}),
