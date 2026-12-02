@@ -190,6 +190,9 @@ class AgentRuntime:
         source_provider: str | None = None,
         source_endpoint_id: UUID | None = None,
         message_source: str | None = None,
+        handoff_source_id: UUID | None = None,
+        handoff_private: bool = False,
+        expected_handoff_model: list[str] | None = None,
         command_context_snapshot: dict | None = None,
         resolved_directory: ResolvedRunDirectory | None = None,
     ) -> AgentRun:
@@ -287,6 +290,13 @@ class AgentRuntime:
         model = agent_run_support._model_for_id(ai_settings, model_id)
         provider = agent_run_support._provider_for_model(ai_settings, model) if model is not None else None
         trust_level = effective_model_trust(provider, model) if provider and model else TrustLevel.PUBLIC
+        if expected_handoff_model is not None:
+            from mato_loop_backend.sessions.trust import handoff_model_binding
+
+            if handoff_model_binding(model, provider) != expected_handoff_model:
+                raise AgentRunError("session.queueContextChanged")
+        if handoff_private and (chat_session.trust_level == "public" or trust_level == TrustLevel.PUBLIC):
+            raise AgentRunError("session.handoffPrivateTarget")
         if voice_connection_id is None and chat_session.trust_level is None and not (automation_run is not None and model_id_override is not None):
             chat_session.trust_level = trust_level.value if provider and model else TrustLevel.PRIVATE.value
         pseudonymization_enabled = (
@@ -355,7 +365,9 @@ class AgentRuntime:
                 "requestId": str(run_id),
                 "executionAgentId": str(execution_agent.id) if execution_agent else None,
                 **({"codingCommand": command_data} if command_data else {}),
-                **({"source": {"type": message_source}} if message_source else {}),
+                **({"source": {"type": message_source, **(
+                    {"sessionId": str(handoff_source_id)} if handoff_source_id is not None else {}
+                )}} if message_source else {}),
                 **({"source": {
                     "type": "automationRun", "automationId": str(automation_run.automation_id),
                     "runId": str(automation_run.id), "trigger": automation_run.trigger,

@@ -564,9 +564,12 @@ def message_payload(
         ),
         "sourceType": (
             source["type"]
-            if isinstance(source, dict) and source.get("type") in {"automationRun", "codingFinish", "followup"}
+            if isinstance(source, dict) and source.get("type") in {"automationRun", "codingFinish", "followup", "sessionHandoff"}
             else None
         ),
+        **({"handoffSourceSessionId": source["sessionId"]}
+           if isinstance(source, dict) and source.get("type") == "sessionHandoff"
+           and isinstance(source.get("sessionId"), str) else {}),
         **({"automationName": source["automationName"][:240]}
            if isinstance(source, dict) and source.get("type") == "automationRun"
            and isinstance(source.get("automationName"), str) else {}),

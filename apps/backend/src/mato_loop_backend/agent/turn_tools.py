@@ -23,6 +23,7 @@ from mato_loop_backend.models import AgentRun, ChatSession, Message, Project, We
 from mato_loop_backend.providers.media import available_media_capabilities
 from mato_loop_backend.settings import AiSettings, IntegrationSettings, ToolSettings
 from mato_loop_backend.settings.models import (
+    PLAN_PROFILE_ID,
     AgentProfile,
     EffectiveAgentIdentity,
     ModelConfig,
@@ -131,6 +132,9 @@ def select_turn_tools(
     if toolset is not None:
         if not main_chat:
             toolset = toolset.without("select_execution_agent", *(name for name in toolset.tools if name.startswith("browser_")))
+        if (not main_chat or run.automation_origin or delegated
+                or (active_profile is not None and (active_profile.base_profile_id or active_profile.id) == PLAN_PROFILE_ID)):
+            toolset = toolset.without("session_handoff", "project_create")
         if ceiling is not None:
             toolset = toolset.only(*ceiling["toolNames"]).without("task")
         elif active_profile is None or not active_profile.delegation_enabled:

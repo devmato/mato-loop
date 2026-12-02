@@ -1593,8 +1593,8 @@ class PermissionPolicy:
             ):
                 return PermissionDecision.DENY
 
-        # Starting an independent session can change the acting profile and workspace.
-        if request.capability == "session.handoff":
+        # A session or project action always needs approval for the concrete destination.
+        if request.capability in {"session.handoff", "project.create"}:
             return PermissionDecision.DENY if policy == ToolExecutionPolicy.DISABLED else PermissionDecision.ASK
 
         if request.resource_type == "personal_settings":

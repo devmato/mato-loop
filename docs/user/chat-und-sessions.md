@@ -59,11 +59,11 @@ Im Webchat öffnet `/new` einen neuen Chat, `/sessions` die Session-Suche und `/
 
 Der Zusatz ist optional: `/plan` allein greift das besprochene Vorhaben auf, `/compare` kann Links aus dem Chat verwenden. Ist der Bezug nicht eindeutig, fragt der Agent nach. Antworte darauf normal im Chat, ohne den Befehl zu wiederholen. Die Befehle wechseln weder Profil noch Rechte und starten keine Umsetzung. Gib sie erst mit einem separaten Auftrag frei. Git und OpenSpec sind für die Planung nicht erforderlich.
 
-### Ein Vorhaben an ein Projekt übergeben
+### Ein Vorhaben an eine andere Session übergeben
 
-Sag zum Beispiel „Setz diese Idee in einer neuen Session im Projekt MatoLoop um“. Der Agent formuliert Titel und Startauftrag aus dem Chat. In der Web-UI siehst du in der Freigabe Zielprojekt, Titel und den genauen Auftrag. Nach deiner Freigabe erstellt MatoLoop die Session nach den Projektvorgaben und startet den Auftrag. Du bekommst einen Link. Chatverlauf, Anhänge und Freigaben werden nicht übernommen.
+Sag zum Beispiel „Plane diese Idee in einer neuen Session weiter“ oder „Leg die Idee im Chat Voice-Prototyp ab“. In der Web-UI prüfst du Ziel, Aktion und den Übergabetext samt Quelllink. **Nur ablegen** speichert eine Notiz, **Dort weiterarbeiten** startet einen Auftrag. Läuft im Ziel bereits ein Auftrag, wartet der neue in der Warteschlange. Du bleibst im Ausgangschat und bekommst einen Ziellink. Verlauf, Dateien und Freigaben werden nicht kopiert.
 
-Mit „Bereite die Übergabe vor“ bekommst du nur einen Entwurf im bisherigen Chat. „Leg dafür eine Session an“ startet keinen Auftrag. Im Plan-Profil bleibt es beim Entwurf.
+Neue Sessions entstehen standardmäßig im aktuellen Projekt. Du kannst ein anderes Projekt oder ausdrücklich „ohne Projekt“ wählen. Private Übergaben brauchen ein privates Ziel und zum Start ein privates Modell. Sag „Leg das Projekt Voice-Prototyp an“, um mit separater Freigabe ein Projekt ohne Rechner und Arbeitsverzeichnis anzulegen. „Bereite die Übergabe vor“ liefert nur einen Entwurf; im Plan-Profil bleibt es beim Entwurf.
 
 ### Eine Unterhaltung kopieren
 

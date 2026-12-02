@@ -1489,6 +1489,9 @@ async def create_session(
     title: str | None = None,
     message_source: str | None = None,
     start_implementation: bool = False,
+    handoff_note: str | None = None,
+    handoff_source_id: UUID | None = None,
+    handoff_private: bool = False,
 ) -> dict[str, Any]:
     duplicate = await duplicate_submission(db, payload.run_id, user.id)
     if duplicate is not None:
@@ -1517,12 +1520,12 @@ async def create_session(
             duplicate = await duplicate_submission(db, payload.run_id, user.id)
             if duplicate is not None:
                 return duplicate
-        if creation_id is not None and content is None:
-            existing = await get_owned_session(db, creation_id, user.id)
-            if existing is not None:
-                if existing.project_id != project.id:
-                    raise SessionServiceError(409, "http.conflict")
-                return {"session": await session_serializer(db, existing, last_message_at=None)}
+    if creation_id is not None and content is None:
+        existing = await get_owned_session(db, creation_id, user.id)
+        if existing is not None:
+            if existing.project_id != payload.project_id:
+                raise SessionServiceError(409, "http.conflict")
+            return {"session": await session_serializer(db, existing, last_message_at=None)}
     from mato_loop_backend.sessions.templates import (
         load_template,
         validate_chat_model,
@@ -1576,7 +1579,7 @@ async def create_session(
         title=title or "Neue Session",
         title_generation_status=(TitleGenerationStatus.SKIPPED if title else TitleGenerationStatus.PENDING).value,
         model_config_id=configured_model,
-        trust_level=payload.trust_level.value if payload.trust_level else None,
+        trust_level="private" if handoff_private else payload.trust_level.value if payload.trust_level else None,
         session_profile=configuration.model_dump(mode="json"),
         agent_profile_id=agent_profile_id,
         reasoning_effort=configured_reasoning.value if configured_reasoning else None,
@@ -1588,6 +1591,11 @@ async def create_session(
     )
     ai = apply_session_ai(ai, item)
     model_id = ai.default_model_id
+    if handoff_private and content is not None:
+        model = model_for_session(ai, model_id)
+        provider = provider_for_session(ai, model)
+        if model is None or provider is None or effective_model_trust(provider, model).value != "private":
+            raise SessionServiceError(409, "session.handoffPrivateTarget")
     current_directory, directory_policy = await validate_execution_preferences(
         db, user.id, agent_id, requested_directory, defer_unavailable=content is not None,
     )
@@ -1669,6 +1677,9 @@ async def create_session(
     try:
         await asyncio.to_thread(session_storage.provision, item_id, item_project_id, user_id=user.id)
         if content is None:
+            if handoff_note is not None:
+                await save_handoff_note(db, item, uuid5(item_id, "handoff-note"), handoff_note,
+                                        handoff_source_id, private=handoff_private)
             if commit:
                 await ChatHistoryService._commit(db)
             else:
@@ -1682,6 +1693,8 @@ async def create_session(
                 attachments=attachments,
                 active_file=await active_file_payload(payload.active_file, item, db),
                 **({"message_source": message_source} if message_source else {}),
+                **({"handoff_source_id": handoff_source_id, "handoff_private": handoff_private}
+                   if handoff_source_id is not None else {}),
             )
     except (OSError, SessionStorageError) as exc:
         await db.rollback()
@@ -1726,6 +1739,29 @@ async def create_session(
         "modelName": run.model_name,
         **run_timing_payload(run),
     }
+
+
+async def save_handoff_note(
+    db: AsyncSession, session: ChatSession, message_id: UUID, content: str, source_id: UUID, *, private: bool,
+) -> None:
+    if private:
+        if session.trust_level == "public":
+            raise SessionServiceError(409, "session.handoffPrivateTarget")
+        if session.trust_level is None:
+            session.trust_level = "private"
+    message = await db.get(Message, message_id)
+    if message is not None:
+        if message.session_id != session.id:
+            raise SessionServiceError(409, "http.conflict")
+        return
+    message = Message(
+        id=message_id, session_id=session.id, role="user", content=content,
+        trust_level="private" if private else "public", source_type="app",
+        provider_data={"_matoloop": {"source": {"type": "sessionHandoff", "noteOnly": True, "sessionId": str(source_id)}}},
+    )
+    db.add(message)
+    await db.flush()
+    await EpisodeIndexService.enqueue(db, message)
 
 
 async def active_file_payload(
@@ -1878,7 +1914,10 @@ async def continue_run(
 async def start_message(db: AsyncSession, item: ChatSession, content: str, profile_id: UUID, **runtime_options) -> AgentRun:
     await validate_agent_profile(db, item.user_id, profile_id)
     ai = apply_session_ai(await load_effective_ai(db, item.user_id), item, profile_id)
-    if await db.scalar(select(Message.id).where(Message.session_id == item.id).limit(1)) is None:
+    if await db.scalar(select(Message.id).where(
+        Message.session_id == item.id,
+        Message.provider_data["_matoloop"]["source"]["noteOnly"].as_boolean().is_distinct_from(True),
+    ).limit(1)) is None:
         resolved = runtime_options.get("resolved_directory")
         if resolved is None:
             directory, directory_policy = await validate_execution_preferences(

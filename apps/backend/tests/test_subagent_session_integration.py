@@ -184,18 +184,26 @@ async def test_message_submission_lookup_only_returns_owned_root_messages(tree, 
     assert child.parent_session_id == session.id
 
 
-@pytest.mark.parametrize("blocker", ["workspace", "predecessor"])
+@pytest.mark.parametrize("blocker", ["workspace", "predecessor", "handoff_project"])
 async def test_message_queue_pauses_unsafe_followups_without_losing_the_entry(tree, monkeypatch, blocker):
     from mato_loop_backend.sessions import message_queue
 
     db = tree.db
     session, predecessor, _ = tree.records[0]
     request_id = uuid4()
-    await message_queue.enqueue(db, session, request_id, {"content": "Follow up"}, after_run_id=predecessor.id)
+    payload = {"content": "Follow up"}
+    if blocker == "handoff_project":
+        payload.update(_source="sessionHandoff", _handoff_target=message_queue.handoff_binding(session))
+    await message_queue.enqueue(db, session, request_id, payload, after_run_id=None if blocker == "handoff_project" else predecessor.id)
     if blocker == "workspace":
         session.current_directory = "/changed"
-    else:
+    elif blocker == "predecessor":
         predecessor.status = "failed"
+    else:
+        project = Project(user_id=session.user_id, name="New destination")
+        db.add(project)
+        await db.flush()
+        session.project_id = project.id
     await db.commit()
     start = AsyncMock()
     monkeypatch.setattr(AgentRuntime, "start", start)
@@ -203,8 +211,52 @@ async def test_message_queue_pauses_unsafe_followups_without_losing_the_entry(tr
     await message_queue.deliver_next(session.id)
     entry = await db.get(QueuedMessage, request_id)
     assert (entry.paused, entry.error_code, start.await_count) == (
-        True, "session.queueContextChanged" if blocker == "workspace" else "session.queuePredecessorFailed", 0,
+        True, "session.queuePredecessorFailed" if blocker == "predecessor" else "session.queueContextChanged", 0,
     )
+
+
+async def test_handoff_queue_rechecks_resolved_model_at_admission(tree, monkeypatch):
+    from mato_loop_backend.sessions import message_queue, service
+    from mato_loop_backend.sessions.trust import handoff_model_binding
+
+    db = tree.db
+    session, _, _ = tree.records[0]
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
+    approved = ModelConfig(provider_id=provider.id, model_id="approved")
+    changed = ModelConfig(provider_id=provider.id, model_id="changed")
+    ai = AiSettings(providers=[provider], models=[approved, changed], default_model_id=changed.id)
+    monkeypatch.setattr(service, "load_effective_ai", AsyncMock(return_value=ai))
+    monkeypatch.setattr(mock_agent_runtime, "load_effective_ai", AsyncMock(return_value=ai))
+    monkeypatch.setattr(message_queue, "AsyncSessionFactory", lambda: nullcontext(db))
+    request_id = uuid4()
+    await message_queue.enqueue(db, session, request_id, {
+        "content": "Approved brief", "_source": "sessionHandoff",
+        "_handoff_target": message_queue.handoff_binding(session),
+        "_handoff_model": handoff_model_binding(approved, provider),
+        "_handoff_source_id": str(uuid4()), "_handoff_private": False,
+    })
+    await db.commit()
+    await message_queue.deliver_next(session.id)
+    entry = await db.get(QueuedMessage, request_id)
+    assert (entry.paused, entry.error_code) == (True, "session.queueContextChanged")
+
+
+async def test_handoff_note_does_not_skip_first_run_directory_grant(tree, monkeypatch):
+    from mato_loop_backend.sessions import service
+
+    db = tree.db
+    source, _, _ = tree.records[0]
+    target = ChatSession(user_id=tree.user.id, title="Empty destination")
+    db.add(target)
+    await db.flush()
+    await service.save_handoff_note(db, target, uuid4(), "For later", source.id, private=True)
+    monkeypatch.setattr(service, "load_effective_ai", AsyncMock(return_value=AiSettings()))
+    monkeypatch.setattr(service, "validate_execution_preferences", AsyncMock(return_value=("/workspace", "ask")))
+    grant = AsyncMock()
+    monkeypatch.setattr(service, "add_directory_grant", grant)
+    monkeypatch.setattr(AgentRuntime, "start", AsyncMock())
+    await service.start_message(db, target, "First real request", target.agent_profile_id)
+    grant.assert_awaited_once()
 
 
 async def test_database_spawn_constraints_and_message_relationships(tree):

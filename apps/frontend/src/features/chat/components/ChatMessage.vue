@@ -77,6 +77,11 @@
         </template>
       </div>
       <div v-else-if="message.content" class="chat-message__content">{{ message.commandPrompt || message.content }}</div>
+      <router-link
+        v-if="message.sourceType === 'sessionHandoff' && message.handoffSourceSessionId"
+        :to="{ name: 'chat', query: { session: message.handoffSourceSessionId } }"
+        class="text-primary"
+      >Ursprungs-Session</router-link>
     </AgentActivityPanel>
     <ChatFiles
       v-if="message.attachments?.length"
@@ -253,7 +258,8 @@ const metadata = computed(() => {
   if (message.role === 'user') {
     const source = message.sourceType === 'automationRun'
       ? `Automation${message.automationName ? ` · ${message.automationName}` : ''}`
-      : message.source?.type === 'endpoint' && message.source.provider === 'telegram' ? 'Telegram' : ''
+      : message.sourceType === 'sessionHandoff' ? 'Session-Übergabe'
+        : message.source?.type === 'endpoint' && message.source.provider === 'telegram' ? 'Telegram' : ''
     if (source) labels.push({ kind: 'source', text: source })
   }
   const firstQueuedId = chat.activeQueuedMessages[0]?.id

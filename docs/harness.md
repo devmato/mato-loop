@@ -397,7 +397,7 @@ A vision-capable model receives eligible new image uploads at the user turn. Rer
 
 Keep search and verification guidance short in the system prompt. Once a tool returns eligible research sources, add the citation instruction to request-local context, not to the system prompt or saved history. Tool-specific usage belongs in the corresponding tool contract.
 
-Main chats load Memory management and advance permission preparation through `search_tools`; routine file tools and context search remain direct. An active Memory repair keeps its required tools available. Skill catalog entries carry bounded purpose text, not full instructions.
+Main chats load Memory management, advance permission preparation, session handoff, and project creation through `search_tools`; routine file tools and context search remain direct. An active Memory repair keeps its required tools available. Skill catalog entries carry bounded purpose text, not full instructions.
 
 The implementation owners are `agent/prompts.py` (system parts/reminders), `agent/projection.py` and `agent/context.py` (turns, checkpoints, fitting), `agent/turn_context.py` (optional context/preparation), and `agent/run_support.py` (ephemeral images).
 

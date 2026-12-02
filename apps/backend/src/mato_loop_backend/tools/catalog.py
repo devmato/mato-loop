@@ -15,6 +15,7 @@ import mato_loop_backend.tools.memory as tools_memory
 import mato_loop_backend.tools.message_metadata as tools_message_metadata
 import mato_loop_backend.tools.permissions as tools_permissions
 import mato_loop_backend.tools.personal_settings as tools_personal_settings
+import mato_loop_backend.tools.project_create as tools_project_create
 import mato_loop_backend.tools.session_handoff as tools_session_handoff
 import mato_loop_backend.tools.session_state as tools_session_state
 import mato_loop_backend.tools.sessions as tools_sessions
@@ -174,6 +175,7 @@ tool_registry = ToolRegistry(
         tools_sessions.SESSION_BROWSE,
         tools_sessions.SESSION_SEARCH,
         tools_session_handoff.SESSION_HANDOFF,
+        tools_project_create.PROJECT_CREATE,
         tools_session_state.SESSION_STATE,
         tools_message_metadata.MESSAGE_METADATA,
         tools_automations.LIST_AUTOMATIONS,
