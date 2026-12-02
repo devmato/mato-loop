@@ -3825,6 +3825,7 @@ async def test_changing_computer_preserves_terminal_preference(monkeypatch, conc
     )
     db = AsyncMock(spec=AsyncSession)
     target = ExecutionAgent(id=uuid4(), user_id=user.id, revision=1, home_directory="/home", external_filesystem_policy="ask")
+    original = ExecutionAgent(id=original_agent, user_id=user.id, revision=1, home_directory="/home", external_filesystem_policy="ask")
     db.scalar.side_effect = [session, False, target, target, session, False, target, None]
     db.scalars.return_value = MagicMock(all=lambda: [])
     monkeypatch.setattr(service, "load_effective_ai", AsyncMock(return_value=AiSettings()))
@@ -3832,25 +3833,31 @@ async def test_changing_computer_preserves_terminal_preference(monkeypatch, conc
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: frozenset({"filesystem.resolve"}))
     monkeypatch.setattr(execution_agent_connections, "generation", lambda _: 1)
 
+    expected_path = "/home" if workspace_mode == "worktree" else "/project"
+
     async def resolve(client, operation, arguments, _model):
-        assert (client.agent_id, operation, arguments) == (target.id, "filesystem.resolve", {"path": "/project"})
+        path = "/project" if client.agent_id == original.id else expected_path
+        assert operation == "filesystem.resolve" and arguments == {"path": path}
         db.execute.assert_not_awaited()
         db.commit.assert_awaited_once()
         if concurrent_directory_change:
             session.current_directory = "/changed"
-        return DirectoryResult(path="/project")
+        return DirectoryResult(path=path)
 
     monkeypatch.setattr(ExecutionClient, "request", resolve)
-    request = SessionUpdateRequest(preferred_execution_agent_id=target.id, **(
-        {"current_directory": "/project"} if workspace_mode == "worktree" else {}
-    ))
+    request = SessionUpdateRequest(preferred_execution_agent_id=target.id)
     if concurrent_directory_change:
         with pytest.raises(ApiError, match="session.workspaceChanged"):
             await update_session(session.id, request, user, db)
         assert session.preferred_execution_agent_id != target.id
         return
     await update_session(session.id, request, user, db)
-    assert (session.preferred_execution_agent_id, session.current_directory) == (target.id, "/project")
+    assert (session.preferred_execution_agent_id, session.current_directory) == (target.id, expected_path)
+    if workspace_mode == "worktree":
+        db.reset_mock()
+        db.scalar.side_effect = [session, False, original, original, session, False, original, None]
+        await update_session(session.id, SessionUpdateRequest(preferred_execution_agent_id=original.id), user, db)
+        assert (session.preferred_execution_agent_id, session.current_directory) == (original.id, "/project")
     assert (session.workspace_mode, session.coding_workspace) == (workspace_mode, binding)
     assert session.control_center["terminal_auto_attach"] is True
     assert session.control_center["tabs"][0]["app_id"] == "terminal"

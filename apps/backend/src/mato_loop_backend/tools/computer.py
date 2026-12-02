@@ -130,7 +130,7 @@ async def _select_execution_agent(
         return ToolResult.error("permission.denied")
     from mato_loop_backend.sessions.service import (
         SessionServiceError,
-        validate_execution_preferences,
+        resolve_computer_switch,
     )
 
     # Revalidate after approval; the target or its connection may have changed while waiting.
@@ -143,17 +143,14 @@ async def _select_execution_agent(
     try:
         # A slow filesystem probe must not block message submission or session edits.
         run = await _workspace_run(context, for_update=False)
-        source = (run.execution_agent_id, run.current_directory_snapshot, context.session.workspace_mode)
-        if source[2] == "worktree":
-            return ToolResult.error("session.chooseComputerDirectory", field="currentDirectory")
-        directory, _policy = await validate_execution_preferences(
-            context.db, context.session.user_id, arguments.agent_id, source[1],
-            switching_computer=True,
+        source = (run.execution_agent_id, run.current_directory_snapshot, context.session.coding_workspace)
+        directory, _policy = await resolve_computer_switch(
+            context.db, context.session.user_id, arguments.agent_id, *source,
         )
         run = await _workspace_run(context)
     except SessionServiceError as exc:
         return ToolResult.error(exc.code, field=exc.field)
-    if source != (run.execution_agent_id, run.current_directory_snapshot, context.session.workspace_mode):
+    if source != (run.execution_agent_id, run.current_directory_snapshot, context.session.coding_workspace):
         return ToolResult.error("approval.targetChanged")
     agent = await context.db.scalar(target_query.with_for_update(read=True))
     snapshot = execution_agent_connections.snapshot(arguments.agent_id)
@@ -461,8 +458,8 @@ SELECT_EXECUTION_AGENT = ToolDefinition(
             "select_execution_agent",
             "Select one listed connected MatoLoop Agent for this session before using paths on another computer. "
             "Call alone. Configured policies and grants determine approval. After success, use the tools and "
-            "directory of the selected agent. If the current path cannot be used there or the session has a "
-            "Git worktree, ask the user to select a directory on that computer in session settings. "
+            "directory of the selected agent. Switching does not move an assigned Git worktree. If no directory "
+            "is selected and the task needs one, ask the user or use change_directory with a known path. "
             "Previous results keep their computer binding.",
             SelectExecutionAgentArguments, _select_execution_agent,
             group="agent", label="Computer übernehmen", icon="computer",

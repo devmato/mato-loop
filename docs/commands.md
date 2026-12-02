@@ -62,8 +62,10 @@ existing selection. A worktree is an ordinary session working directory, not a s
 lock or ownership relation. Sessions can change computer or directory through normal
 settings and tools, including leaving a missing worktree. The Git app offers registered
 worktrees as directory choices. Switching preserves the conversation and leaves all files
-in their original directory. Template worktree support gates creation and selection,
-not later template changes, directory changes or session deletion.
+in their original directory. In a session with an assigned worktree, Git shortcuts
+require that checkout on its owning computer rather than picking a different repository.
+Template worktree support gates creation and selection, not later template changes,
+directory changes or session deletion.
 Existing-session management follows the session's computer and Git inventory, even
 after project defaults change. **Lokal** is Git's main checkout; new creation still
 uses the configured project computer and repository. Initial creation rejects a

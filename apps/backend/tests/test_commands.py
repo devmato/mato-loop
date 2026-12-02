@@ -295,7 +295,7 @@ async def test_commit_option_is_rejected_for_other_git_commands(name):
 
 
 @pytest.mark.parametrize("mode", ["local", "worktree"])
-async def test_command_ignores_a_git_target_from_another_computer(monkeypatch, mode):
+async def test_command_does_not_use_an_assigned_worktree_on_another_computer(monkeypatch, mode):
     agent_id = uuid4()
     binding = {
         "mode": mode, "executionAgentId": str(uuid4()), "repository": "/project",
@@ -304,9 +304,15 @@ async def test_command_ignores_a_git_target_from_another_computer(monkeypatch, m
     }
     session = ChatSession(id=uuid4(), user_id=uuid4(), preferred_execution_agent_id=agent_id,
                           current_directory="/worktree", workspace_mode=mode, coding_workspace=binding)
-    monkeypatch.setattr("mato_loop_backend.sessions.git_commands.inspect_repository", AsyncMock(return_value=RepositoryResult(
+    inspect = AsyncMock(return_value=RepositoryResult(
         repository="/worktree", remotes=["origin"], defaultRemote="origin", defaultBranch="main", branch="session",
-    )))
+    ))
+    monkeypatch.setattr("mato_loop_backend.sessions.git_commands.inspect_repository", inspect)
+    if mode == "worktree":
+        with pytest.raises(SessionServiceError, match="git.worktreeOnOtherComputer"):
+            await prepare_command(AsyncMock(), session, parse_command("/git-review"))
+        inspect.assert_not_awaited()
+        return
     command = await prepare_command(AsyncMock(), session, parse_command("/git-review"))
     assert command["context"]["targetBranch"] == "main"
     assert session.coding_workspace == binding

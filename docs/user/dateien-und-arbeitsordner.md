@@ -20,7 +20,9 @@ Das Suchsymbol rechts in der Ordnerauswahl öffnet ein Suchfeld in der Pfadleist
 
 Neue Sessions haben ohne ausdrückliche Auswahl oder Projektvorgabe keinen Arbeitsordner. Plan und Build benötigen einen zugänglichen Arbeitsordner. Unter Linux und macOS verwendest du absolute POSIX-Pfade, unter Windows etwa `C:/Users/Ada/workspace`. Beachte unter macOS zusätzlich die [Datenschutzrechte für geschützte Ordner](computer-und-terminal.md#unter-macos-mit-apple-silicon-installieren).
 
-Beim Computerwechsel bleibt der bisherige Pfad erhalten, wenn der Ordner auf dem Zielcomputer verfügbar und erlaubt ist. Sonst wähle einen Ordner, gib seinen absoluten Pfad ein, klicke **Home verwenden** (falls angeboten) oder brich ab. Bis zur Auswahl bleibt der bisherige Computer aktiv. Bei einem zugewiesenen Git-Worktree wählst du den Zielordner immer ausdrücklich. Dateien und lokale Änderungen werden nicht übertragen, auch wenn der Pfad auf beiden Computern gleich lautet.
+Beim Computerwechsel bleibt der bisherige Pfad erhalten, wenn er auf dem Zielcomputer verfügbar und erlaubt ist und nicht zum zugewiesenen Worktree auf dem alten Computer gehört. Sonst verwendet MatoLoop denselben Startordner wie bei einer neuen Session auf dem Zielcomputer. Ist kein Startordner verfügbar, kannst du trotzdem wechseln und den Ordner bei Bedarf auswählen. Plan und Build brauchen vor dem nächsten Lauf wieder einen Arbeitsordner.
+
+Dein zugewiesener Git-Worktree und lokale Änderungen bleiben auf dem ursprünglichen Computer. Beim Zurückwechseln wird der Worktree wieder als Arbeitsordner gewählt, sofern er verfügbar und erlaubt ist. Für Git-Kurzbefehle in dieser Session wechsle zuerst dorthin. Dateien werden nicht übertragen, auch wenn der Pfad auf beiden Computern gleich lautet.
 
 Eine Ordnerauswahl erlaubt Navigation im gewählten Baum, keine Datei- oder Shell-Aktionen. Diese unterliegen ihren eigenen [Rechten und Freigaben](freigaben-und-datenfreigabe.md). Computerwechsel des Modells benötigen ebenfalls passende Rechte. Bei Verbindungsverlust erfolgt kein automatischer Wechsel oder erneuter Versuch.
 

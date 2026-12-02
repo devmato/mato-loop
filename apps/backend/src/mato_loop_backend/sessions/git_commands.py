@@ -266,6 +266,10 @@ async def prepare_git_command(db, session, command: Command, content: str | None
     from mato_loop_backend.sessions.service import SessionServiceError
 
     name = command.name
+    workspace = session.coding_workspace or {}
+    worktree_path = workspace.get("path") if workspace.get("mode") == "worktree" else None
+    if worktree_path and workspace.get("executionAgentId") != str(session.preferred_execution_agent_id):
+        raise SessionServiceError(409, "git.worktreeOnOtherComputer")
     worktree_required = name in {"git-merge", "git-pr", "git-publish-pr"}
     publishes = name in {"git-pr", "git-publish-pr", "git-publish", "git-push", "git-sync"}
     completes_locally = name in {"git-finish", "git-merge", "git-complete", "git-publish"}
@@ -304,6 +308,8 @@ async def prepare_git_command(db, session, command: Command, content: str | None
                                      session.current_directory)
             if session.preferred_execution_agent_id and session.current_directory else
             RepositoryResult(repository=None, remotes=[], defaultRemote=None, defaultBranch=None, branch=None))
+    if worktree_path and info.repository != worktree_path:
+        raise SessionServiceError(409, "git.worktreeChanged")
     binding, remote, target = resolve_git_target(session, project, info)
     if binding and ((binding.get("commonDirectory") and binding["commonDirectory"] != info.common_directory)
                     or (publishes and binding.get("remoteIdentity")

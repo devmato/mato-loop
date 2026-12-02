@@ -43,7 +43,7 @@ from mato_loop_backend.execution import (
     execution_agent_connections,
 )
 from mato_loop_backend.execution.client import _absolute_path
-from mato_loop_backend.execution.paths import within
+from mato_loop_backend.execution.paths import is_absolute_path, within
 from mato_loop_backend.files.service import RootFileError, RootFileService
 from mato_loop_backend.files.storage import SessionMoveReceipt, SessionStorageError
 from mato_loop_backend.media.attachments import AttachmentInput, AttachmentService
@@ -208,7 +208,7 @@ async def validate_agent_profile(
 
 
 async def execution_home(
-    db: AsyncSession, agent: ExecutionAgent
+    db: AsyncSession, agent: ExecutionAgent, *, switching_computer: bool = False,
 ) -> str | None:
     del db
     if agent.home_directory is None:
@@ -219,7 +219,9 @@ async def execution_home(
             result = await ExecutionClient(agent.id, snapshot).request(
                 "filesystem.resolve", {"path": agent.home_directory}, DirectoryResult
             )
-        except ExecutionClientError:
+        except ExecutionClientError as exc:
+            if switching_computer and (exc.code.startswith("executionAgent.") or exc.code == "maintenance.busy"):
+                raise SessionServiceError(409, exc.code, field="currentDirectory") from exc
             return None
         assert isinstance(result, DirectoryResult)
         return result.path if result.path == agent.home_directory else None
@@ -300,14 +302,18 @@ async def validate_execution_preferences(
             409, "executionAgent.revoked", field="preferredExecutionAgentId"
         )
     snapshot = execution_agent_connections.snapshot(agent.id) if switching_computer else None
-    if switching_computer and (snapshot is None or "filesystem.resolve" not in snapshot):
+    if switching_computer and snapshot is None:
         raise SessionServiceError(409, "executionAgent.unavailable", field="currentDirectory")
+    if switching_computer and not current_directory:
+        if agent.home_filesystem_policy == "deny" or "filesystem.resolve" not in snapshot:
+            return None, None
+        await db.commit()
+        home = await execution_home(db, agent, switching_computer=True)
+        return (home, agent.home_filesystem_policy) if home is not None else (None, None)
     selected = current_directory or (
-        agent.home_directory if switching_computer or agent.revoked_at is not None else await execution_home(db, agent)
+        agent.home_directory if agent.revoked_at is not None else await execution_home(db, agent)
     )
     if selected is None:
-        if switching_computer:
-            raise SessionServiceError(400, "session.invalidWorkingDirectory", field="currentDirectory")
         return None, None
     try:
         selected = _absolute_path(selected)
@@ -320,6 +326,8 @@ async def validate_execution_preferences(
     if snapshot is None or "filesystem.resolve" not in snapshot:
         if defer_unavailable:
             return selected, None
+        if switching_computer and snapshot is not None:
+            raise SessionServiceError(409, "executionAgent.operationUnavailable", field="currentDirectory")
         raise SessionServiceError(409, "executionAgent.unavailable", field="currentDirectory")
     # Computer switches probe first, then recheck the binding under the lock.
     if switching_computer:
@@ -341,6 +349,27 @@ async def validate_execution_preferences(
     if policy == "deny":
         raise SessionServiceError(403, "permission.denied", field="currentDirectory")
     return result.path, policy
+
+
+async def resolve_computer_switch(
+    db: AsyncSession, user_id: UUID, target_id: UUID, source_id: UUID | None,
+    current_directory: str | None, coding_workspace: dict[str, Any] | None,
+) -> tuple[str | None, str | None]:
+    binding = coding_workspace or {}
+    worktree_path = binding.get("path")
+    if binding.get("mode") == "worktree" and is_absolute_path(worktree_path):
+        if binding.get("executionAgentId") == str(target_id):
+            current_directory = worktree_path
+        elif (binding.get("executionAgentId") == str(source_id) and is_absolute_path(current_directory)
+              and within(current_directory, worktree_path)):
+            current_directory = None
+    if current_directory is not None:
+        try:
+            return await validate_execution_preferences(db, user_id, target_id, current_directory, switching_computer=True)
+        except SessionServiceError as exc:
+            if exc.code not in {"session.invalidWorkingDirectory", "permission.denied", "executionAgent.operationUnavailable"}:
+                raise
+    return await validate_execution_preferences(db, user_id, target_id, None, switching_computer=True)
 
 
 async def workspace_context(db: AsyncSession, item: ChatSession) -> dict[str, Any]:
@@ -1988,10 +2017,9 @@ async def update_session(
         source = await owned_session_query(db, session_id, user.id)
         if source is None:
             raise SessionServiceError(404, "session.notFound")
-        source_binding = (source.preferred_execution_agent_id, source.current_directory, source.workspace_mode, source.project_id)
+        source_binding = (source.preferred_execution_agent_id, source.current_directory, source.workspace_mode,
+                          source.project_id, source.coding_workspace)
         if target_id != source.preferred_execution_agent_id:
-            if source.workspace_mode == "worktree" and "current_directory" not in fields:
-                raise SessionServiceError(409, "session.chooseComputerDirectory", field="currentDirectory")
             target_query = select(ExecutionAgent).where(
                 ExecutionAgent.id == target_id, ExecutionAgent.user_id == user.id,
             ).execution_options(populate_existing=True)
@@ -1999,10 +2027,14 @@ async def update_session(
             if target is None:
                 raise SessionServiceError(404, "executionAgent.notFound", field="preferredExecutionAgentId")
             target_binding = (target.revision, execution_agent_connections.generation(target_id))
-            candidate = payload.current_directory if "current_directory" in fields else source.current_directory
-            resolved_switch = await validate_execution_preferences(
-                db, user.id, target_id, candidate, switching_computer=True,
-            )
+            if "current_directory" in fields:
+                resolved_switch = await validate_execution_preferences(
+                    db, user.id, target_id, payload.current_directory, switching_computer=True,
+                )
+            else:
+                resolved_switch = await resolve_computer_switch(
+                    db, user.id, target_id, source_binding[0], source_binding[1], source_binding[4],
+                )
     if fields & (policy_fields | {"control_center", "todos_collapsed", "trust_level"}):
         if fields & execution_fields or apply_project_defaults:
             await db.execute(select(UserAccount.id).where(UserAccount.id == user.id).with_for_update(key_share=True))
@@ -2016,7 +2048,7 @@ async def update_session(
     if item is None:
         raise SessionServiceError(404, "session.notFound")
     if source_binding is not None and source_binding != (
-        item.preferred_execution_agent_id, item.current_directory, item.workspace_mode, item.project_id,
+        item.preferred_execution_agent_id, item.current_directory, item.workspace_mode, item.project_id, item.coding_workspace,
     ):
         raise SessionServiceError(409, "session.workspaceChanged")
     from mato_loop_backend.voice.admission import active_connection

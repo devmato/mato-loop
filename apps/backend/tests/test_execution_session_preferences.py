@@ -32,6 +32,7 @@ from mato_loop_backend.permissions.policy import (
 from mato_loop_backend.sessions.service import (
     SessionServiceError,
     add_directory_grant,
+    resolve_computer_switch,
     validate_execution_preferences,
 )
 from mato_loop_backend.settings import AiSettings, SettingsStore, ToolExecutionPolicy, TrustLevel
@@ -181,6 +182,20 @@ async def test_switch_does_not_replace_a_failed_path_with_home(monkeypatch, remo
     with pytest.raises(SessionServiceError, match=error_code):
         await validate_execution_preferences(db, user_id, agent.id, "/project", switching_computer=True)
     request.assert_awaited_once_with("filesystem.resolve", {"path": "/project"}, DirectoryResult)
+
+
+@pytest.mark.parametrize("home_policy", ["auto", "deny"])
+async def test_switch_uses_new_session_start_directory_when_source_path_is_missing(monkeypatch, home_policy):
+    agent = _agent(home_filesystem_policy=home_policy)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = agent
+    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: frozenset({"filesystem.resolve"}))
+    request = AsyncMock(side_effect=[ExecutionClientError("file.pathNotFound"), DirectoryResult(path="/home/user")])
+    monkeypatch.setattr(ExecutionClient, "request", request)
+
+    result = await resolve_computer_switch(db, agent.user_id, agent.id, uuid4(), "/project", None)
+
+    assert result == (("/home/user", "auto") if home_policy == "auto" else (None, None))
 
 
 @pytest.mark.parametrize("zone_policy", ["auto", "ask"])
