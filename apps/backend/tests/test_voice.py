@@ -485,7 +485,16 @@ async def test_unknown_voice_dispatch_never_adopts_an_older_chat_run(voice_db):
 @pytest.mark.parametrize(("trust", "protected", "expected"), [
     ("public", False, {"result": "Fresh search finding"}),
     ("public", True, {"result": "<protected finding>"}),
-    ("private", False, {"resultAvailableInUi": True}),
+    ("private", False, {
+        "resultAvailableInUi": True,
+        "resultUnavailableReason": "privacy",
+        "privacy": {
+            "voiceModel": "voice",
+            "voiceTrustLevel": "public",
+            "taskModel": "worker",
+            "taskTrustLevel": "private",
+        },
+    }),
 ])
 async def test_completed_status_delivers_the_answer_before_reconciliation(voice_db, trust, protected, expected):
     tree = voice_db
@@ -499,7 +508,10 @@ async def test_completed_status_delivers_the_answer_before_reconciliation(voice_
         message = Message(session_id=tree.session.id, role="assistant", content="Fresh search finding", trust_level=trust)
         db.add(message)
         await db.flush()
-        run = AgentRun(session_id=tree.session.id, status="completed", result_message_id=message.id, completed_at=datetime.now(UTC))
+        run = AgentRun(
+            session_id=tree.session.id, status="completed", result_message_id=message.id,
+            model_name="worker", trust_level="private", completed_at=datetime.now(UTC),
+        )
         db.add(run)
         await db.flush()
         task = VoiceDelegation(
@@ -513,7 +525,11 @@ async def test_completed_status_delivers_the_answer_before_reconciliation(voice_
         "arguments": json.dumps({"action": "status", "task_id": str(task.id)}),
     })
     output = json.loads(tree.socket.send_json.call_args.args[0]["item"]["output"])
-    assert {key: output[key] for key in ("result", "resultAvailableInUi") if key in output} == expected
+    assert {
+        key: output[key]
+        for key in ("result", "resultAvailableInUi", "resultUnavailableReason", "privacy")
+        if key in output
+    } == expected
     async with tree.factory() as db:
         await delegation.reconcile(db)
     sent = tree.socket.send_json.call_count
