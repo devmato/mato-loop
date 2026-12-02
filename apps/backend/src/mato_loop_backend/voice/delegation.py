@@ -218,5 +218,4 @@ async def reconcile(
         task.status = run.status if run else "outcome_unknown"
         result = await db.get(Message, run.result_message_id) if run and run.result_message_id else None
         task.result_message_id = result.id if result else None
-        task.announced = True
     await db.commit()
