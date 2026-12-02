@@ -8,7 +8,7 @@ import { apiErrorMessage, errorDescriptor } from 'src/utils/api-errors'
 import { compareChatOutboxEntries, deleteChatOutboxEntry, deleteChatOutboxEntries, pauseChatOutboxEntries, saveChatOutboxEntry } from 'src/features/chat/outbox-storage'
 import { notifyError, withProgressNotice, withRemovalNotice } from 'src/utils/notifications'
 import { randomUuid } from 'src/utils/random-id'
-import { OUTBOX_RETRY_MS } from 'src/features/chat/model'
+import { notifyWorktreeFallback, OUTBOX_RETRY_MS } from 'src/features/chat/model'
 import { equalJson, reuseList } from 'src/utils/api-snapshot'
 
 const queueRefreshScopes = new WeakMap()
@@ -657,6 +657,7 @@ export const outboxActions = {
         const { data } = attachments.length
           ? await api.post('/sessions/with-attachments', buildAttachmentFormData(payload, attachments), ...config)
           : await api.post('/sessions', payload, ...config)
+        notifyWorktreeFallback(data)
         const userMessage = data.message || { id: `local-${Date.now()}`, role: 'user', content }
         if (runId) userMessage.renderId = runId
         const queuedEntry = this.queuedMessages[newSessionQueueKey(projectId)]?.find((entry) => entry.id === runId)

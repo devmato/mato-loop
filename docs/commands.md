@@ -69,7 +69,9 @@ directory changes or session deletion.
 Existing-session management follows the session's computer and Git inventory, even
 after project defaults change. **Lokal** is Git's main checkout; new creation still
 uses the configured project computer and repository. Initial creation rejects a
-different selected directory instead of silently replacing it.
+different selected directory instead of silently replacing it. If automatic creation
+fails on normal session start, the session keeps the regular working directory and
+the web app shows a warning. Explicit Git operations keep their usual validation.
 The Git app displays the workspace path with a copy action. Opening it in a browser
 draft does not create a session or prepare a worktree.
 

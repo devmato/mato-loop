@@ -8,7 +8,7 @@ import { compareSessions, defaultSessionOptions, lastAssistantMessage, mergeSess
 import { deleteChatOutboxEntries, saveChatOutboxEntries } from 'src/features/chat/outbox-storage'
 import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import { errorDescriptor } from 'src/utils/api-errors'
-import { SESSION_PAGE_SIZE, ACTIVE_TITLE_GENERATION_STATUSES, compareMessages, mergeMessages, sessionStateAfterMutation } from 'src/features/chat/model'
+import { SESSION_PAGE_SIZE, ACTIVE_TITLE_GENERATION_STATUSES, compareMessages, mergeMessages, notifyWorktreeFallback, sessionStateAfterMutation } from 'src/features/chat/model'
 import { useSessionTabsStore } from './session-tabs-store'
 import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 
@@ -200,6 +200,7 @@ export const sessionsActions = {
             controlCenterRequestState(controlCenterState)
           )
         })
+        notifyWorktreeFallback(data)
         const session = { ...data.session, messages: [], contextSummaries: [] }
         const list = this.ensureSessionList(projectId)
         list.version += 1

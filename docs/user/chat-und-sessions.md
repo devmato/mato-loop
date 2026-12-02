@@ -110,8 +110,6 @@ Ohne laufenden Auftrag kann eine vorgemerkte Nachricht sofort starten.
 
 Die Uhr mit **Geplant** kennzeichnet wartende Nachrichten. Der Papierflieger mit **Wird gesendet …** steht für die Übertragung. Bei **Nicht gesendet** kannst du es erneut versuchen oder die Nachricht in den Entwurf zurückholen.
 
-Wenn MatoLoop die erste Nachricht speichert, aber den neuen Worktree nicht anlegen kann, erklärt eine Host-Nachricht den Grund. Der Agent startet nicht im Hauptcheckout. Sobald der Computer wieder erreichbar ist und die Projektvorgaben passen, kannst du die Anfrage erneut versuchen. Einen anderen Arbeitsbereich wählst du in der [Git-App](git-und-worktrees.md#arbeitsbereich-oder-branch-wechseln).
-
 Mit **Nachricht rückgängig machen** holst du Text und Anhänge in den Entwurf zurück. Du kannst schon während des Sendens klicken. Die App prüft dann, ob die Nachricht bereits angekommen ist. Wartet die Nachricht noch, läuft der aktuelle Auftrag weiter. Ist sie schon im Chat angekommen, bestätige zuerst das Entfernen aus dem Chatverlauf. Dabei werden auch spätere Chatnachrichten entfernt und der laufende Auftrag gestoppt. Bereits ausgeführte Aktionen bleiben bestehen. Änderst du Computer oder Arbeitsordner, hält die Queue betroffene Nachrichten an; übernimm sie in den Entwurf, prüfe den neuen Kontext und sende erneut.
 
 **Versand unbestätigt** heißt, dass der Browser keine verlässliche Antwort erhalten hat. Die Nachricht bleibt lokal gespeichert und pausiert. Prüfe nach dem Wiederverbinden mit **Nachricht rückgängig machen** erneut, ob sie schon angekommen ist. Kopiere den Text nicht in eine neue Nachricht, solange unklar ist, ob der ursprüngliche Auftrag bereits läuft.

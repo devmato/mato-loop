@@ -253,10 +253,6 @@ async def prepare_initial_worktree(db, session, project):
     return await select_session_workspace(db, session, project, create=True)
 
 
-def needs_initial_worktree(session) -> bool:
-    return session.workspace_mode == "worktree" and (session.coding_workspace or {}).get("mode") != "worktree"
-
-
 async def select_session_workspace(db, session, project, directory=None, *, create=False, worktree_id=None, restore=False):
     from mato_loop_backend.sessions.service import (
         SessionServiceError,

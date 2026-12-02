@@ -1123,22 +1123,21 @@ async def test_initial_worktree_persists_warning_before_run(monkeypatch):
 
 
 @pytest.mark.usefixtures("mock_db_settings")
-@pytest.mark.parametrize("code", [
-    "git.projectWorkspaceRequired", "executionAgent.unavailable", "git.repositoryCheckFailed", "git.worktreeFailed",
+@pytest.mark.parametrize(("content", "code", "path"), [
+    ("Erste Nachricht", "git.worktreeFailed", "/project"),
+    ("Erste Nachricht", "git.projectWorkspaceRequired", "/agent-home"),
+    (None, "git.configurationRequired", "/project"),
 ])
-async def test_initial_worktree_failure_accepts_message_and_persists_host_error(monkeypatch, code):
-    from mato_loop_backend.agent.run_contracts import AgentRunError
+async def test_initial_worktree_failure_starts_locally(monkeypatch, content, code, path):
     from mato_loop_backend.api.routes import sessions as sessions_route
     from mato_loop_backend.execution import execution_agent_connections
     from mato_loop_backend.memory.episode_indexing import EpisodeIndexService
-    from mato_loop_backend.notifications import NotificationService
     from mato_loop_backend.settings.session_profiles import CODING_TEMPLATE_ID
 
     user = _user()
     agent = ExecutionAgent(id=uuid4(), user_id=user.id)
     project = Project(id=uuid4(), user_id=user.id, default_execution_agent_id=agent.id,
                       default_current_directory="/project", default_session_template_id=CODING_TEMPLATE_ID)
-    path = "/other" if code == "git.projectWorkspaceRequired" else "/project"
 
     async def load_settings(_db, settings_type, **_kwargs):
         if settings_type is AiProviderSettings:
@@ -1155,7 +1154,7 @@ async def test_initial_worktree_failure_accepts_message_and_persists_host_error(
     monkeypatch.setattr("mato_loop_backend.sessions.coding.select_session_workspace", select_workspace)
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: None)
     monkeypatch.setattr(EpisodeIndexService, "enqueue", AsyncMock())
-    monkeypatch.setattr(NotificationService, "create_for_message", AsyncMock())
+    monkeypatch.setattr(AgentRuntime, "_generate_title", AsyncMock())
     schedule_run = MagicMock()
     monkeypatch.setattr(AgentRuntime, "_schedule_run", schedule_run)
 
@@ -1185,38 +1184,16 @@ async def test_initial_worktree_failure_accepts_message_and_persists_host_error(
     db.add.side_effect = add
     db.add_all.side_effect = lambda items: [add(item) for item in items]
     db.scalar.side_effect = scalar
-    request_id = uuid4()
-    result = await create_session(SessionCreateRequest(content="Erste Nachricht", project_id=project.id,
-        current_directory=path, workspace_mode="worktree", run_id=request_id), user, db)
+    result = await create_session(SessionCreateRequest(content=content, project_id=project.id,
+        workspace_mode="worktree", run_id=uuid4() if content else None), user, db)
 
-    user_message, host_message = [item for item in added if isinstance(item, Message)]
-    run = next(item for item in added if isinstance(item, AgentRun))
-    assert result["message"]["id"] == str(user_message.id)
-    assert result["runId"] == str(request_id)
-    assert run.status == "failed" and run.input_message_id == user_message.id
-    assert message_payload(host_message)["origin"] == "host" and host_message.error_code == code
-    schedule_run.assert_not_called()
-    session = next(item for item in added if isinstance(item, ChatSession))
-    db.get.return_value = session
-    with pytest.raises(AgentRunError, match="git.worktreeRequired"):
-        await AgentRuntime._prepare_run(db, run)
-
-    if code == "executionAgent.unavailable":
-        db.get.side_effect = lambda model, _id: user_message if model is Message else session
-        still_offline = await AgentRuntime.retry(db, session, run, before_execution=True)
-        assert still_offline.status == "failed" and still_offline.error == code
-        schedule_run.assert_not_called()
-
-        async def create_worktree(_db, item, _project, *, create):
-            assert create
-            item.current_directory = "/new-worktree"
-            item.coding_workspace = {"mode": "worktree", "path": item.current_directory}
-
-        select_workspace.side_effect = create_worktree
-        resumed = await AgentRuntime.retry(db, session, still_offline, before_execution=True)
-        assert resumed.input_message_id == user_message.id
-        assert resumed.current_directory_snapshot == "/new-worktree"
-        schedule_run.assert_called_once_with(resumed)
+    assert (result["worktreeCreated"], result["session"]["workspaceMode"], result["session"]["currentDirectory"]) == (
+        False, "local", path,
+    )
+    if content:
+        run = next(item for item in added if isinstance(item, AgentRun))
+        assert (run.status, run.current_directory_snapshot) == ("queued", path)
+        schedule_run.assert_called_once_with(run)
 
 
 async def test_first_session_retry_returns_canonical_session_and_attachment() -> None:
