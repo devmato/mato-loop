@@ -86,6 +86,7 @@ services:
 
   embedding:
     <<: *dev-volume
+    profiles: [embeddings]
     image: michaelf34/infinity:0.0.77-cpu
     restart: unless-stopped
     environment:
@@ -150,6 +151,7 @@ services:
       MATO_LOOP_STATIC_DIR: /tmp/mato-loop-static
       MATO_LOOP_BIND_BACKEND_PORT: ${MATO_LOOP_BIND_BACKEND_PORT:-6020}
       MATO_LOOP_SESSION_COOKIE_NAME: ${MATO_LOOP_SESSION_COOKIE_NAME:-${COMPOSE_PROJECT_NAME}_session}
+      MATO_LOOP_EMBEDDING_ENABLED: ${MATO_LOOP_EMBEDDING_ENABLED:-false}
     volumes:
       - .:/workspace
       - type: volume

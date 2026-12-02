@@ -106,6 +106,23 @@ def test_worktree_paths_must_be_absolute(path, valid):
     assert (result.returncode == 0) == valid
 
 
+def test_dev_up_enables_embeddings_only_on_request():
+    dispatch = SCRIPT.read_text().split('\ncd "$PROJECT_ROOT"\n', 1)[1]
+    script = (
+        'set -euo pipefail\nunset MATO_LOOP_EMBEDDING_ENABLED\n'
+        'compose() {\n'
+        '    if [[ "$1" == --profile ]]; then profile=$2; else profile=none; fi\n'
+        '    printf "%s %s\\n" "${MATO_LOOP_EMBEDDING_ENABLED:-false}" "$profile"\n'
+        '}\n'
+        + dispatch
+    )
+    modes = [
+        subprocess.check_output(["bash", "-c", script, "test", "up", *flags], text=True).strip()
+        for flags in ([], ["--embeddings"])
+    ]
+    assert modes == ["false none", "true embeddings"]
+
+
 def test_frontend_generated_paths_use_initialized_private_subpaths():
     config = yaml.safe_load((SCRIPT.parents[1] / "docker-compose.dev.yaml").read_text())
     frontend = config["services"]["frontend"]

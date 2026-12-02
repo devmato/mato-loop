@@ -141,4 +141,4 @@ From the repository root:
 
 Checks use the Docker development wrapper. For handbook-only validation and preview refresh, see [documentation maintenance](../../docs/development.md#documentation).
 
-`test rag` uses the running development stack and verifies Infinity and pgvector with real multilingual vectors. The normal backend test skips these integration tests. New error codes require at least one contract test for the backend response. Changes to path boundaries, credentials, permissions, or provider conversion require targeted unit tests.
+`test rag` verifies Infinity and pgvector with real multilingual vectors. See [development checks](../../docs/development.md#checks-migrations-and-evaluations) for service lifecycle. The normal backend test skips these integration tests. New error codes require at least one contract test for the backend response. Changes to path boundaries, credentials, permissions, or provider conversion require targeted unit tests.

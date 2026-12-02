@@ -16,6 +16,32 @@ Requirements on the development host are Bash, Python 3, Git, sha256sum, and Doc
 
 Python and frontend sources reload from the repository mount. Agent Python changes restart its in-memory runtime, including running browsers; durable Agent data and profiles remain.
 
+### Embeddings
+
+`./scripts/dev.sh up` leaves embeddings off. Chat and keyword search in memories
+and sessions still work. Semantic retrieval and building new vectors are paused;
+existing vectors are retained. The database still uses pgvector. Production
+configuration is unchanged.
+
+Use `./scripts/dev.sh up --embeddings` to enable the worktree's Infinity service
+and backend vector processing when developing semantic retrieval or running the
+`context-search`, `project-context`, or `session-summary` retrieval evaluations.
+`./scripts/dev.sh doctor` reports `embedding: disabled` as healthy when embeddings
+are off and reports an error if they are enabled but unavailable.
+
+For an existing stack, run the following from the intended worktree to return
+to the default mode. A plain `up` does not stop a previously running embedding
+container on its own.
+
+```bash
+./scripts/dev.sh stop embedding
+./scripts/dev.sh up
+```
+
+This keeps the database, volumes, and shared model download cache. Older stacks
+that still use their original checkout can stop the service with that checkout's
+own `./scripts/dev.sh stop embedding` without migrating the stack.
+
 ## Parallel worktrees
 
 Run the same commands inside each worktree. `dev.sh` derives the project name from the checkout path; Docker assigns available host ports. `up` and `status` show the current URLs through `docker compose port`. Ports can change when containers are recreated, including after `down`. Container ports remain 6020 and 10020; set explicit host ports in `.env.dev.override` only when stable URLs are needed.
@@ -94,7 +120,7 @@ Use a new `MATO_LOOP_COMPOSE_PROJECT_NAME` for a fresh isolated instance. To ret
 ./scripts/dev.sh db upgrade head
 ```
 
-Omit the target to check/test all components. `test rag` starts PostgreSQL and Infinity and verifies real hybrid retrieval, trust filtering, and lexical fallback. Normal tests do not require that infrastructure. Rebuild an affected development image after system dependency changes; bind-mounted source does not update installed binaries.
+Omit the target to check/test all components. `test rag` starts PostgreSQL and Infinity, applies migrations, and enables embeddings in the test backend without changing the running application backend. It verifies real hybrid retrieval, trust filtering, and lexical fallback. If no other check needs Infinity, use `./scripts/dev.sh stop embedding` afterward. Normal tests do not require that infrastructure. Rebuild an affected development image after system dependency changes; bind-mounted source does not update installed binaries.
 
 Generate migrations with `./scripts/dev.sh db revision --autogenerate -m "description"`, then review the complete generated diff. See [AGENTS.md](../AGENTS.md) for validation scope and migration rules.
 

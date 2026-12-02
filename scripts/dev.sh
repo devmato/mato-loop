@@ -207,7 +207,7 @@ usage() {
         "Usage: ./scripts/dev.sh <command> [args]" \
         "" \
         "Commands:" \
-        "  up [--pwa] [--build] [-d] Start detached and wait for readiness" \
+        "  up [--pwa] [--embeddings] [--build] [-d] Start detached and wait for readiness" \
         "  stop [service]      Stop services" \
         "  down                Remove containers" \
         "  reset-storage [--yes] Delete named volumes, including Agent state, after confirmation" \
@@ -304,8 +304,9 @@ SH
 }
 
 test_rag() {
-    compose up -d --wait --wait-timeout 600 db embedding
-    run_backend "uv sync --frozen && MATO_LOOP_RAG_INTEGRATION=1 uv run pytest tests/test_memory_rag_integration.py"
+    compose --profile embeddings up -d --wait --wait-timeout 600 db embedding
+    MATO_LOOP_EMBEDDING_ENABLED=true run_backend \
+        "uv sync --frozen && uv run alembic upgrade head && MATO_LOOP_RAG_INTEGRATION=1 uv run pytest tests/test_memory_rag_integration.py"
 }
 
 format_backend() {
@@ -341,30 +342,29 @@ case "${1:-}" in
     up)
         shift
         up_args=()
-        pwa=false
+        profiles=()
         for arg in "$@"; do
-            if [[ "$arg" == "--pwa" ]]; then
-                pwa=true
-            else
-                up_args+=("$arg")
-            fi
+            case "$arg" in
+                --pwa) export MATO_LOOP_FRONTEND_MODE=pwa ;;
+                --embeddings)
+                    profiles=(--profile embeddings)
+                    export MATO_LOOP_EMBEDDING_ENABLED=true
+                    ;;
+                *) up_args+=("$arg") ;;
+            esac
         done
-        if [[ "$pwa" == true ]]; then
-            export MATO_LOOP_FRONTEND_MODE=pwa
-        fi
-        compose up --wait --wait-timeout 900 "${up_args[@]}"
+        compose "${profiles[@]}" up --wait --wait-timeout 900 "${up_args[@]}"
         ;;
-    stop) shift; compose stop "$@" ;;
-    down) shift; compose down "$@" ;;
+    stop|down) operation="$1"; shift; compose --profile embeddings "$operation" "$@" ;;
     cleanup) shift; cleanup "$@" ;;
     reset-storage)
         [[ $# == 1 || ( $# == 2 && "$2" == --yes ) ]] || { usage >&2; exit 1; }
         RESET_CONFIRMED=false
         if [[ "${2:-}" == --yes ]]; then RESET_CONFIRMED=true; fi
-        compose down --volumes
+        compose --profile embeddings down --volumes
         ;;
-    logs) shift; compose logs -f "$@" ;;
-    status) compose ps ;;
+    logs) shift; compose --profile embeddings logs -f "$@" ;;
+    status) compose --profile embeddings ps ;;
     config) shift; compose config "$@" ;;
     compose) shift; compose "$@" ;;
     teams-package)
@@ -373,8 +373,9 @@ case "${1:-}" in
         run_teams_relay "uv sync --frozen && uv run --no-sync python -m matoloop_teams_relay.package$package_args"
         ;;
     doctor)
-        compose ps --all
-        compose exec -T backend sh -lc 'curl -fsS "http://localhost:$MATO_LOOP_BIND_BACKEND_PORT/api/health"'
+        compose --profile embeddings ps --all
+        health="$(compose exec -T backend sh -lc 'curl -fsS "http://localhost:$MATO_LOOP_BIND_BACKEND_PORT/api/health"')"
+        printf '%s\n' "$health"
         compose exec -T frontend node -e 'fetch("http://localhost:" + process.env.MATO_LOOP_BIND_FRONTEND_PORT).then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))'
         compose exec -T db sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT extversion AS vector_version FROM pg_extension WHERE extname = '\''vector'\'';"'
         compose exec -T db sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT format_type(a.atttypid, a.atttypmod) AS embedding_type FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relname = '\''memory_embeddings'\'' AND a.attname = '\''embedding'\'';"'
@@ -383,7 +384,7 @@ case "${1:-}" in
         compose exec -T db sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT status, count(*) FROM memory_embeddings GROUP BY status ORDER BY status;"'
         compose exec -T db sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT count(*) AS episode_chunk_count FROM message_search_chunks;"'
         compose exec -T db sh -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT status, count(*) FROM message_search_chunks GROUP BY status ORDER BY status;"'
-        compose exec -T embedding python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:7997/health', timeout=5).read().decode())"
+        python3 -c 'import json, sys; sys.exit(0) if json.load(sys.stdin)["embedding"] in {"disabled", "ok"} else sys.exit("Embedding service is enabled but unavailable.")' <<< "$health"
         ;;
     db)
         shift

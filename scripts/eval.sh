@@ -35,9 +35,9 @@ usage() {
 case "${1:-}" in
     tool-discovery) shift; compose run --rm --no-deps --env MATO_LOOP_EVAL_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse HEAD)" backend uv run python /workspace/scripts/tool-discovery-eval.py "$@" ;;
     tool-contracts) shift; compose run --rm --no-deps --env MATO_LOOP_EVAL_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse HEAD)" backend uv run python /workspace/scripts/tool-contracts-eval.py "$@" ;;
-    context-search) shift; compose run --rm --no-deps --env MATO_LOOP_EVAL_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse HEAD)" backend uv run python /workspace/scripts/context-search-eval.py "$@" ;;
-    project-context) shift; compose run --rm --no-deps backend uv run python /workspace/scripts/project-context-eval.py "$@" ;;
-    session-summary) shift; compose run --rm --no-deps --env MATO_LOOP_EVAL_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse HEAD)" backend uv run python /workspace/scripts/session-summary-eval.py "$@" ;;
+    context-search) shift; compose run --rm --no-deps --env MATO_LOOP_EMBEDDING_ENABLED=true --env MATO_LOOP_EVAL_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse HEAD)" backend uv run python /workspace/scripts/context-search-eval.py "$@" ;;
+    project-context) shift; compose run --rm --no-deps --env MATO_LOOP_EMBEDDING_ENABLED=true backend uv run python /workspace/scripts/project-context-eval.py "$@" ;;
+    session-summary) shift; compose run --rm --no-deps --env MATO_LOOP_EMBEDDING_ENABLED=true --env MATO_LOOP_EVAL_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse HEAD)" backend uv run python /workspace/scripts/session-summary-eval.py "$@" ;;
     automation-permissions) shift; compose run --rm --no-deps backend uv run python /workspace/scripts/automation-permissions-eval.py "$@" ;;
     prompts) shift; compose run --rm --no-deps backend uv run python -m mato_loop_backend.prompt_eval "$@" ;;
     memory-extraction) shift; compose run --rm --no-deps backend uv run python /workspace/scripts/memory-extraction-eval.py "$@" ;;
