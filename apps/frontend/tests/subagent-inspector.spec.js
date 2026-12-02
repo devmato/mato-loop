@@ -19,10 +19,11 @@ vi.mock('src/features/files/components/FileViewerPanel.vue', () => ({ default: {
 import SubagentInspector from '../src/features/subagents/SubagentInspector.vue'
 import SubagentRows from '../src/features/subagents/SubagentRows.vue'
 import AgentActivityPanel from '../src/features/chat/components/AgentActivityPanel.vue'
+import SessionActivityStrip from '../src/features/chat/components/SessionActivityStrip.vue'
 import RequestDock from '../src/features/chat/components/RequestDock.vue'
 import FileChanges from '../src/features/chat/components/FileChanges.vue'
 import SubagentRequestLink from '../src/features/subagents/SubagentRequestLink.vue'
-import { useSubagentStore } from '../src/stores/subagents'
+import { isActiveSubagent, useSubagentStore } from '../src/stores/subagents'
 import { useApprovalStore } from '../src/stores/approvals'
 import { useQuestionStore } from '../src/stores/questions'
 import { useChatStore } from '../src/features/chat/store'
@@ -464,26 +465,38 @@ describe('subagent inspector navigation and presentation', () => {
     }
   })
 
-  it('shows active subagents without history only when enabled for the reply', async () => {
-    const showActiveSubagents = ref(true)
+  it('keeps both chips available while toggling a single details card', async () => {
     const child = { id: 'child', parentSessionId: 'parent', title: 'Dateien prüfen', run: { status: 'running' } }
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'chat', component: { render: () => null } }] })
     await router.push('/?session=parent')
     root = document.createElement('div')
     document.body.append(root)
-    app = createApp({ render: () => h(AgentActivityPanel, {
-      subagents: [child], showActiveSubagents: showActiveSubagents.value
+    app = createApp({ render: () => h(SessionActivityStrip, {
+      subagents: [child], todos: [{ content: 'Frontend prüfen', status: 'in_progress' }]
     }) })
     app.use(createPinia()).use(router).use(Quasar, { components })
     mountApp()
-    const initialLink = root.querySelector('a')?.getAttribute('href')
-    showActiveSubagents.value = false
-    await nextTick()
-
-    expect([initialLink, root.querySelector('a')]).toEqual(['/?session=parent&subagent=child', null])
+    const chips = [...root.querySelectorAll('button')]
+    const state = () => ({
+      expanded: chips.map(button => button.getAttribute('aria-expanded')),
+      todos: Boolean(root.querySelector('[aria-label="Aufgaben dieser Session"]')),
+      link: root.querySelector('a')?.getAttribute('href') ?? null
+    })
+    const states = [state()]
+    for (const chip of [chips[0], chips[1], chips[1]]) {
+      chip.click()
+      await nextTick()
+      states.push(state())
+    }
+    expect(states).toEqual([
+      { expanded: ['false', 'false'], todos: false, link: null },
+      { expanded: ['true', 'false'], todos: true, link: null },
+      { expanded: ['false', 'true'], todos: false, link: '/?session=parent&subagent=child' },
+      { expanded: ['false', 'false'], todos: false, link: null }
+    ])
   })
 
-  it('does not restore the start row when the delegated child finishes with history collapsed', async () => {
+  it('hides the start row as soon as the delegated child is available in collapsed history', async () => {
     const children = ref([])
     const entry = { key: 'task', type: 'tool', runId: 'run', active: true, tool: { id: 'call', name: 'task', arguments: {} } }
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'chat', component: { render: () => null } }] })
@@ -498,7 +511,7 @@ describe('subagent inspector navigation and presentation', () => {
     const initial = root.querySelector('.tool-call__title')?.textContent
     children.value = [{
       id: 'child', parentSessionId: 'parent', title: 'Dateien prüfen',
-      spawnedByRunId: 'run', spawnedByToolCallId: 'call', run: { status: 'completed' }
+      spawnedByRunId: 'run', spawnedByToolCallId: 'call', run: { status: 'running' }
     }]
     await nextTick()
 
@@ -530,9 +543,9 @@ describe('subagent inspector navigation and presentation', () => {
       setup: () => {
         const route = router.currentRoute
         return () => h('main', [
-          h('textarea', { 'aria-label': 'Elternentwurf', value: 'Mein Entwurf' }),
+          h('textarea', { 'aria-label': 'Elternentwurf', class: 'chat-composer__input', value: 'Mein Entwurf' }),
           h('div', { id: 'parent-scroll', style: 'overflow: auto' }, 'Elternverlauf'),
-          h(AgentActivityPanel, { history: { entries: [] }, subagents: store.children }),
+          h(SessionActivityStrip, { subagents: store.children.filter(isActiveSubagent) }),
           h(SubagentRequestLink, { request }),
           route.value.query.subagent ? h(SubagentInspector, { parentId: 'parent', childId: route.value.query.subagent }) : null
         ])
@@ -559,8 +572,10 @@ describe('subagent inspector navigation and presentation', () => {
     mountApp()
     const parentScroll = document.getElementById('parent-scroll')
     parentScroll.scrollTop = 123
+    root.querySelector('.session-activity button').click()
+    await nextTick()
     const row = [...root.querySelectorAll('a')].find((link) => link.getAttribute('aria-label')?.includes('Freigabe erforderlich'))
-    const returnTarget = finishes ? row.closest('.work-history').querySelector('.work-history__toggle') : row
+    const returnTarget = finishes ? root.querySelector('textarea') : row
     expect(row.textContent).toContain(child.title)
     expect(row.getAttribute('href')).toContain('session=parent')
     expect(row.getAttribute('href')).toContain('subagent=child')
@@ -1481,8 +1496,7 @@ describe('subagent inspector navigation and presentation', () => {
     app.use(pinia).use(router).use(Quasar, { components })
     mountApp()
 
-    expect([...root.querySelectorAll('[aria-label="Subagenten"] a')].map((link) => link.textContent.trim()))
-      .toEqual([expect.stringContaining(child.title)])
+    expect(root.querySelector('[aria-label="Subagenten"]')).toBeNull()
 
     root.querySelector('.work-history__toggle').click()
     await nextTick()

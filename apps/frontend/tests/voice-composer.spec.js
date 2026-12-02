@@ -28,11 +28,10 @@ vi.mock('src/features/chat/components/SessionSettingsFields.vue', () => ({ defau
 vi.mock('src/features/approvals/ApprovalCard.vue', () => ({ default: { render: () => null } }))
 vi.mock('src/features/chat/components/AgentActivityPanel.vue', () => ({ default: {
   inheritAttrs: false,
-  props: ['subagents', 'showActiveSubagents'],
+  props: ['subagents'],
   render() {
     return h('div', {
-      'data-subagents': this.subagents?.map((child) => child.id).join(','),
-      'data-show-active-subagents': this.showActiveSubagents
+      'data-subagents': this.subagents?.map((child) => child.id).join(',')
     }, this.$slots.default?.())
   }
 } }))
@@ -153,7 +152,7 @@ beforeEach(async () => {
     emits: ['click'],
     setup: (_, { emit, slots }) => () => h('button', { onClick: () => emit('click') }, slots.default?.())
   }))
-  for (const name of ['QList', 'QItemSection', 'QItemLabel']) {
+  for (const name of ['QList', 'QItemSection', 'QItemLabel', 'QLinearProgress']) {
     app.component(name, { render() { return h('div', this.$slots.default?.()) } })
   }
   app.component('QMenu', defineComponent({
@@ -1364,8 +1363,9 @@ describe('voice attachment composer', () => {
     stopGuard()
   })
 
-  it('shows active subagents on the latest assistant reply after a direct message and preserves their start history', async () => {
+  it('shows active subagents in the dock after a direct message and preserves their start history', async () => {
     const child = { id: 'child', parentSessionId: 'session-1', spawnedByRunId: 'run-1', spawnedByToolCallId: 'spawn', run: { status: 'running' } }
+    const finished = { ...child, id: 'finished', run: { status: 'completed' } }
     const messages = [
       { id: 'user', role: 'user', content: 'Prüfe die Dateien' },
       { id: 'original', role: 'assistant', runId: 'run-1', toolCalls: [{ id: 'spawn', name: 'task', arguments: {} }] },
@@ -1375,17 +1375,13 @@ describe('voice attachment composer', () => {
     chat.outboxLoaded = true
     mocks.api.get.mockImplementation(async (url) => ({ data: url === '/sessions/session-1'
       ? { id: 'session-1', messages }
-      : url.endsWith('/children') ? [child] : { items: [] } }))
+      : url.endsWith('/children') ? [child, finished] : { items: [] } }))
     showPage.value = true
 
-    await vi.waitFor(() => expect([...root.querySelectorAll('.chat-message--assistant')].map((message) => ({
-      id: message.dataset.messageId,
-      children: message.querySelector('[data-subagents]')?.dataset.subagents,
-      active: message.querySelector('[data-subagents]')?.dataset.showActiveSubagents
-    }))).toEqual([
-      { id: 'original', children: 'child', active: 'false' },
-      { id: 'latest', children: 'child', active: 'true' }
-    ]))
+    await vi.waitFor(() => expect({
+      chips: root.querySelector('.chat-input-dock .session-activity')?.textContent.trim(),
+      history: [...root.querySelectorAll('.chat-message--assistant [data-subagents]')].map(node => node.dataset.subagents)
+    }).toEqual({ chips: '1 Subagent aktiv', history: ['child,finished', ''] }))
   })
 
   it('applies the latest same-session deep link when the session finishes loading', async () => {

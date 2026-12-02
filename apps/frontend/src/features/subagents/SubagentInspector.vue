@@ -70,6 +70,7 @@ const approvals = useApprovalStore()
 const questions = useQuestionStore()
 const returnFocus = document.activeElement?.closest('[tabindex]:not([tabindex^="-"])') || document.activeElement
 const returnHistoryToggle = returnFocus?.closest('.work-history')?.querySelector('.work-history__toggle')
+const returnActivityDock = returnFocus?.closest('.session-activity')?.parentElement
 const trustedImageOrigins = ref([])
 const parentRoute = computed(() => {
   const query = { ...route.query, session: props.parentId }
@@ -127,6 +128,7 @@ onBeforeUnmount(() => {
   void nextTick(() => {
     if (!route.query.subagent && route.query.session === props.parentId) {
       const target = returnFocus?.isConnected ? returnFocus : returnHistoryToggle
+        || returnActivityDock?.querySelector('.session-activity__chip, .chat-composer__input')
       if (target?.isConnected) target.focus({ preventScroll: true })
     }
   })

@@ -98,7 +98,6 @@
       </template>
       <template #after="{ historyWindow, rendered }">
         <q-btn v-if="subagents.childrenError && !subagents.children.length && !historyWindow" flat dense no-caps color="primary" label="Subagenten erneut laden" @click="subagents.loadChildren()" />
-        <SubagentRows v-if="!historyWindow" :children="unmatchedChildren" />
         <RequestDock
           v-if="!historyWindow"
           :key="chat.current?.id"
@@ -181,11 +180,11 @@
             </AppSelect>
           </template>
         </SessionSettingsFields>
-        <SessionTodoStrip
-          :todos="chat.current?.todos || emptyItems"
-          :collapsed="chat.current?.todosCollapsed || false"
-          :saving="savingTodos"
-          @update:collapsed="setTodosCollapsed"
+        <SessionActivityStrip
+          v-if="routeSession && chat.current?.id === routeSessionId"
+          :key="routeSessionId"
+          :todos="chat.current.todos || emptyItems"
+          :subagents="activeSubagents"
         />
         <div class="chat-composer-anchor relative-position">
           <q-btn
@@ -299,12 +298,11 @@ import { readComposerDraft as parseComposerDraft } from './quote-drafts'
 import { useChatNavigation } from './useChatNavigation'
 import { useSessionTabs } from './useSessionTabs'
 import SessionTabs from './components/SessionTabs.vue'
-import SessionTodoStrip from 'src/features/chat/components/SessionTodoStrip.vue'
+import SessionActivityStrip from 'src/features/chat/components/SessionActivityStrip.vue'
 import SessionSettingsFields from 'src/features/chat/components/SessionSettingsFields.vue'
 import WorkspaceField from 'src/features/coding/WorkspaceField.vue'
 import ControlCenterPanel from 'src/app/control-center/ControlCenterPanel.vue'
 import SubagentInspector from 'src/features/subagents/SubagentInspector.vue'
-import SubagentRows from 'src/features/subagents/SubagentRows.vue'
 import { isActiveSubagent, useSubagentStore } from 'stores/subagents'
 import { useAgentProfileStore } from 'stores/agent-profiles'
 import { useApprovalStore } from 'stores/approvals'
@@ -404,18 +402,6 @@ async function openGitDiff(path) {
 }
 const transcriptView = ref(null)
 const composer = ref(null)
-const savingTodos = ref(false)
-async function setTodosCollapsed(collapsed) {
-  if (!chat.current || savingTodos.value) return
-  savingTodos.value = true
-  try {
-    await chat.setTodosCollapsed(chat.current.id, collapsed)
-  } catch {
-    // The API interceptor reports failures; keep the confirmed state.
-  } finally {
-    savingTodos.value = false
-  }
-}
 const trustedImageOriginsBySession = ref(new Map())
 const sendingMessageId = computed(() => chat.queueSendingEntryId || (
   chat.activity.phase === 'submitting' || chat.activePendingMessage?.continuationRunId
@@ -543,25 +529,19 @@ const transcript = computed(() => buildChatTranscript(
     } : null
   }
 ))
-const latestAssistantMessageId = computed(() => (
-  transcript.value.messages.findLast((message) => message.role === 'assistant')?.id
-))
+const sessionSubagents = computed(() => subagents.parentId === routeSessionId.value ? subagents.children : emptyItems)
+const activeSubagents = computed(() => sessionSubagents.value.filter(isActiveSubagent))
 const childrenByMessage = computed(() => {
   const result = new Map()
+  if (!sessionSubagents.value.length) return result
   for (const message of transcript.value.messages) {
-    const children = subagents.children.filter((child) => (
-      (message.id === latestAssistantMessageId.value && isActiveSubagent(child))
-      || (message.workHistory?.entries || []).some((entry) => (
-        entry.tool?.id === child.spawnedByToolCallId && entry.runId === child.spawnedByRunId
-      ))
-    ))
+    if (!message.workHistory?.entries.length) continue
+    const children = sessionSubagents.value.filter((child) => message.workHistory.entries.some((entry) => (
+      entry.tool?.id === child.spawnedByToolCallId && entry.runId === child.spawnedByRunId
+    )))
     if (children.length) result.set(message.id, children)
   }
   return result
-})
-const unmatchedChildren = computed(() => {
-  const matched = new Set([...childrenByMessage.value.values()].flat().map((child) => child.id))
-  return subagents.children.filter((child) => isActiveSubagent(child) && !matched.has(child.id))
 })
 const displayMessages = computed(() => withQueuedTranscriptMessages(
   transcript.value.messages,
@@ -590,7 +570,6 @@ const retryPositionLoad = () => transcriptView.value?.retryPositionLoad()
 const enableFollowMode = () => transcriptView.value?.enableFollowMode()
 const transcriptMessageProps = message => ({
   subagents: childrenByMessage.value.get(message.id) || emptyItems,
-  showActiveSubagents: message.id === latestAssistantMessageId.value,
   runPresentation: message.currentTurn ? runPresentation.value : null,
   trustedImageOrigins: trustedImageOrigins.value,
   canQuote: canQuote.value,

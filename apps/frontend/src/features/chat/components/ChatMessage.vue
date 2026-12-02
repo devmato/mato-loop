@@ -24,7 +24,6 @@
       :read-only="readOnly"
       :history="message.workHistory"
       :subagents="subagents"
-      :show-active-subagents="showActiveSubagents"
       :activity="message.currentTurn ? live.activity : null"
       :presentation="message.currentTurn ? runPresentation : null"
       :reasoning="message.currentTurn ? live.streamReasoning : null"
@@ -206,7 +205,6 @@ import MessageContent from './MessageContent.vue'
 const props = defineProps({
   message: { type: Object, required: true },
   subagents: { type: Array, default: () => [] },
-  showActiveSubagents: Boolean,
   runPresentation: { type: Object, default: null },
   trustedImageOrigins: { type: Array, default: () => [] },
   workHistoryExpanded: { type: Boolean, default: null },

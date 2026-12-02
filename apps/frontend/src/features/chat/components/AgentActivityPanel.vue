@@ -1,6 +1,5 @@
 <template>
   <template v-if="!history">
-    <SubagentRows :children="activeSubagents" class="q-mb-xs" />
     <slot />
   </template>
   <div
@@ -26,8 +25,7 @@
       </q-btn>
     </div>
 
-    <div v-if="displayEntries.length || activeSubagents.length || $slots.default" class="work-history__timeline">
-      <SubagentRows v-if="!historyExpanded" :children="activeSubagents" class="q-mb-xs" />
+    <div v-if="displayEntries.length || $slots.default" class="work-history__timeline">
       <div v-if="displayEntries.length" class="work-history__entries" role="region" aria-label="Aktivitäten der Antworterstellung">
         <AgentActivityEntry
           v-for="entry in displayEntries"
@@ -68,7 +66,6 @@
 import { computed, nextTick, ref } from 'vue'
 import AgentActivityEntry from 'src/features/chat/components/AgentActivityEntry.vue'
 import SubagentRows from 'src/features/subagents/SubagentRows.vue'
-import { isActiveSubagent } from 'stores/subagents'
 import TurnDuration from 'src/features/chat/components/TurnDuration.vue'
 import {
   toolOutputAttachments,
@@ -90,7 +87,6 @@ const props = defineProps({
   contextSummary: { type: Object, default: null },
   warnings: { type: Array, default: () => [] },
   subagents: { type: Array, default: () => [] },
-  showActiveSubagents: { type: Boolean, default: true },
   trustedImageOrigins: { type: Array, default: () => [] },
   readOnly: Boolean,
   hideProvidedFiles: Boolean,
@@ -182,15 +178,8 @@ const currentEntries = computed(() => {
 })
 const displayEntries = computed(() => {
   if (historyExpanded.value) return entries.value
-  const current = currentEntries.value.filter((entry) => !entry.subagents?.length || (props.showActiveSubagents && entry.subagents.some(isActiveSubagent))).map((entry) => ({
-    ...entry, subagents: entry.subagents?.filter(isActiveSubagent)
-  }))
+  const current = currentEntries.value.filter((entry) => !entry.subagents?.length)
   return currentBatch.value != null ? groupWorkHistoryEntries(current, null, true) : current
-})
-const activeSubagents = computed(() => {
-  if (!props.showActiveSubagents) return []
-  const visible = new Set(currentEntries.value.flatMap((entry) => (entry.subagents || []).map((child) => child.id)))
-  return props.subagents.filter((child) => isActiveSubagent(child) && !visible.has(child.id))
 })
 const items = computed(() => enrichedEntries.value.filter((entry) => entry.type === 'tool'))
 const unmatchedSubagents = computed(() => {
