@@ -153,16 +153,22 @@ const messages = {
   'git.sessionRequired': () => 'Wähle zuerst eine Coding-Session aus.',
   'git.notRepository': () => 'Im gewählten Arbeitsverzeichnis wurde kein Git-Repository erkannt.',
   'git.configurationRequired': () => 'Prüfe die Git-Konfiguration: Worktrees benötigen einen Zielbranch, Veröffentlichung und Synchronisierung zusätzlich einen Remote.',
-  'git.projectWorkspaceRequired': () => 'Verwende für den Worktree den Computer und das Repository aus den Projektvorgaben.',
+  'git.projectWorkspaceRequired': ({ params }) => params?.worktreeStart
+    ? 'Der ausgewählte Computer oder Arbeitsordner stimmt nicht mit den Projektvorgaben überein. Deshalb wurde kein Worktree angelegt und der Agent nicht gestartet.'
+    : 'Verwende für den Worktree den Computer und das Repository aus den Projektvorgaben.',
   'git.repositoryRootRequired': () => 'Wähle die Wurzel des Git-Repositorys als Projektverzeichnis.',
-  'git.repositoryCheckFailed': () => 'Das Git-Repository konnte nicht geprüft werden.',
+  'git.repositoryCheckFailed': ({ params }) => params?.worktreeStart
+    ? 'Das Git-Repository konnte nicht geprüft werden. Der Agent wurde nicht gestartet.'
+    : 'Das Git-Repository konnte nicht geprüft werden.',
   'git.remoteRequired': () => 'Der konfigurierte Git-Remote ist nicht verfügbar.',
   'git.localRemoteUnsupported': () => 'Für den Abruf eines Worktree-Ausgangsstands ist ein Netzwerk-Remote nötig. Lokale Pfad-Remotes können über die normalen Shell-Tools verwendet werden.',
   'git.localBranchRequired': () => 'Der lokale Zielbranch fehlt oder enthält noch keinen Commit. Prüfe den Zielbranch und erstelle bei Bedarf zuerst einen Commit.',
   'git.invalidBranch': () => 'Der Name des Zielbranches ist ungültig.',
   'git.invalidRemote': () => 'Remote-Name oder Adresse ist ungültig. Verwende eine Netzwerkadresse ohne eingebettete Zugangsdaten; die Anmeldung gehört auf den Computer.',
   'git.fetchFailed': () => 'Der aktuelle Zielbranch konnte nicht vom Server abgerufen werden. Prüfe Remote und Git-Anmeldung auf dem Computer.',
-  'git.worktreeFailed': () => 'Der Worktree konnte nicht vorbereitet werden. Prüfe vorhandene Worktrees vor einem erneuten Versuch.',
+  'git.worktreeFailed': ({ params }) => params?.worktreeStart
+    ? 'Der Worktree konnte nicht angelegt werden. Der Agent wurde nicht gestartet.'
+    : 'Der Worktree konnte nicht vorbereitet werden. Prüfe vorhandene Worktrees vor einem erneuten Versuch.',
   'git.worktreeRemoveFailed': () => 'Der Worktree konnte nicht entfernt werden. Prüfe seinen Zustand vor einem erneuten Versuch.',
   'git.worktreePermissionDenied': ({ params }) => `Worktree nicht entfernt: Fehlende Löschrechte${params?.path ? ` bei „${params.path}“` : ''}. Prüfe Zugriffsrechte und Eigentümer.`,
   'git.worktreeInUse': () => 'Eine andere Session oder ein laufender Auftrag verwendet diesen Worktree noch.',
@@ -299,7 +305,9 @@ const messages = {
   'executionAgent.responseTooLarge': () => 'Die Antwort des Computers ist zu groß.',
   'executionAgent.revoked': () => 'Der Zugriff dieses Computers wurde widerrufen.',
   'executionAgent.timeout': () => 'Der Computer hat nicht rechtzeitig geantwortet.',
-  'executionAgent.unavailable': () => 'Der Computer ist derzeit nicht verfügbar.',
+  'executionAgent.unavailable': ({ params }) => params?.worktreeStart
+    ? 'Der Computer für dieses Projekt ist gerade nicht erreichbar. Deine Nachricht wurde gespeichert, aber der Agent wurde nicht gestartet.'
+    : 'Der Computer ist derzeit nicht verfügbar.',
   'executionAgent.exclusiveCallRequired': () => 'Der Computerwechsel muss ohne weitere Tool-Aufrufe erfolgen.',
   'process.inspectionChanged': () => 'Der Befehl wurde nicht ausgeführt, weil sich das Ergebnis der Sicherheitsprüfung zwischen Prüfung und Start geändert hat.',
   'file.changed': () => 'Die Datei wurde seit dem Öffnen geändert. Öffne sie erneut und übernimm deine Änderungen in die aktuelle Version.',

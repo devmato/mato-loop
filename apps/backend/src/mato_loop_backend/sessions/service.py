@@ -1534,13 +1534,27 @@ async def create_session(
         db, user.id, agent_id, requested_directory, defer_unavailable=content is not None,
     )
     item.current_directory = current_directory
+    startup_error = None
     if item.workspace_mode == "worktree":
-        from mato_loop_backend.sessions.coding import select_session_workspace
+        from mato_loop_backend.sessions.coding import (
+            prepare_initial_worktree,
+            select_session_workspace,
+        )
 
-        if payload.workspace_path is None and project and current_directory != project.default_current_directory:
-            raise SessionServiceError(409, "git.projectWorkspaceRequired")
-        directory_policy = await select_session_workspace(db, item, project, payload.workspace_path, create=payload.workspace_path is None)
-        current_directory = item.current_directory
+        create_worktree = payload.workspace_path is None
+        try:
+            if create_worktree:
+                directory_policy = await prepare_initial_worktree(db, item, project)
+            else:
+                directory_policy = await select_session_workspace(db, item, project, payload.workspace_path)
+            current_directory = item.current_directory
+        except SessionServiceError as exc:
+            if content is None or command is not None or not create_worktree or project is None or exc.code not in {
+                "executionAgent.unavailable", "git.projectWorkspaceRequired",
+                "git.repositoryCheckFailed", "git.worktreeFailed",
+            }:
+                raise
+            startup_error = AgentRunError(exc.code, params={"worktreeStart": True})
     elif (project and current_directory
           and agent_id == project.default_execution_agent_id
           and current_directory == project.default_current_directory):
@@ -1564,7 +1578,7 @@ async def create_session(
     item_id = item.id
     item_project_id = item.project_id
     session_storage = storage_factory()
-    if model_available(ai, model_id):
+    if startup_error is None and model_available(ai, model_id):
         selected_model = model_for_session(ai, model_id)
         selected_provider = provider_for_session(ai, selected_model)
         assert selected_model is not None and selected_provider is not None
@@ -1611,6 +1625,7 @@ async def create_session(
                 attachments=attachments,
                 active_file=await active_file_payload(payload.active_file, item, db),
                 **({"message_source": message_source} if message_source else {}),
+                **({"startup_error": startup_error} if startup_error is not None else {}),
             )
     except (OSError, SessionStorageError) as exc:
         await db.rollback()

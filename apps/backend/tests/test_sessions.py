@@ -888,10 +888,9 @@ async def test_mark_session_read_uses_owned_assistant_message_monotonically(has_
     db.commit.assert_awaited_once()
 
 
-@pytest.mark.parametrize("content,general_template,directory,other_computer", [
-    ("Erste Nachricht", False, None, False), ("/git-init", False, None, False),
-    ("Erste Nachricht", True, None, False), ("Erste Nachricht", False, "/other", False),
-    ("Erste Nachricht", False, None, True),
+@pytest.mark.parametrize("content,general_template,other_computer", [
+    ("Erste Nachricht", False, False), ("/git-init", False, False),
+    ("Erste Nachricht", True, False), ("Erste Nachricht", False, True),
 ])
 @pytest.mark.parametrize("read_policy,external_policy,trust", [
     ("auto", "ask", "private"), ("ask", "ask", "private"),
@@ -899,7 +898,7 @@ async def test_mark_session_read_uses_owned_assistant_message_monotonically(has_
     ("auto", "ask", "public"),
 ])
 async def test_session_is_created_with_first_message_and_run(
-    monkeypatch, content, general_template, directory, other_computer, read_policy, external_policy, trust,
+    monkeypatch, content, general_template, other_computer, read_policy, external_policy, trust,
 ) -> None:
     from mato_loop_backend.api.routes import sessions as sessions_route
     from mato_loop_backend.settings.session_profiles import CODING_TEMPLATE_ID, DEFAULT_TEMPLATE_ID
@@ -952,7 +951,7 @@ async def test_session_is_created_with_first_message_and_run(
         "filesystem.read": read_policy, "working_directory.external": external_policy,
     })
     monkeypatch.setattr("mato_loop_backend.sessions.service.load_agent_profile_tools", AsyncMock(return_value=(tools, None)))
-    validate_execution = AsyncMock(return_value=(directory or "/srv/project", None))
+    validate_execution = AsyncMock(return_value=("/srv/project", None))
     monkeypatch.setattr(
         "mato_loop_backend.sessions.service.validate_execution_preferences",
         validate_execution,
@@ -971,8 +970,7 @@ async def test_session_is_created_with_first_message_and_run(
 
     payload = SessionCreateRequest(
         content=f"  {content}  ",
-        workspace_mode="worktree" if directory or content == "/git-init" else None,
-        **({"current_directory": directory} if directory else {}),
+        workspace_mode="worktree" if content == "/git-init" else None,
         **({"preferred_execution_agent_id": selected_computer, "current_directory": "/srv/project"} if other_computer else {}),
         project_id=project.id,
         session_template_id=DEFAULT_TEMPLATE_ID if general_template else None,
@@ -985,10 +983,6 @@ async def test_session_is_created_with_first_message_and_run(
             "active_app_id": "notifications",
         },
     )
-    if directory:
-        with pytest.raises(ApiError, match="git.projectWorkspaceRequired"):
-            await create_session(payload, user, db)
-        return
     result = await create_session(payload, user, db)
 
     session = db.add.call_args_list[0].args[0]
@@ -1126,6 +1120,103 @@ async def test_initial_worktree_persists_warning_before_run(monkeypatch):
     with pytest.raises(RuntimeError, match="Run boundary reached"):
         await create_session(SessionCreateRequest(content="Task", project_id=project.id,
             workspace_mode="worktree"), user, db)
+
+
+@pytest.mark.usefixtures("mock_db_settings")
+@pytest.mark.parametrize("code", [
+    "git.projectWorkspaceRequired", "executionAgent.unavailable", "git.repositoryCheckFailed", "git.worktreeFailed",
+])
+async def test_initial_worktree_failure_accepts_message_and_persists_host_error(monkeypatch, code):
+    from mato_loop_backend.agent.run_contracts import AgentRunError
+    from mato_loop_backend.api.routes import sessions as sessions_route
+    from mato_loop_backend.execution import execution_agent_connections
+    from mato_loop_backend.memory.episode_indexing import EpisodeIndexService
+    from mato_loop_backend.notifications import NotificationService
+    from mato_loop_backend.settings.session_profiles import CODING_TEMPLATE_ID
+
+    user = _user()
+    agent = ExecutionAgent(id=uuid4(), user_id=user.id)
+    project = Project(id=uuid4(), user_id=user.id, default_execution_agent_id=agent.id,
+                      default_current_directory="/project", default_session_template_id=CODING_TEMPLATE_ID)
+    path = "/other" if code == "git.projectWorkspaceRequired" else "/project"
+
+    async def load_settings(_db, settings_type, **_kwargs):
+        if settings_type is AiProviderSettings:
+            return AiSettings()
+        if settings_type is MemorySettings:
+            return MemorySettings()
+        return settings_type()
+
+    monkeypatch.setattr(SettingsStore, "load", load_settings)
+    monkeypatch.setattr(sessions_route, "SessionStorage", MagicMock)
+    monkeypatch.setattr("mato_loop_backend.sessions.service.validate_execution_preferences",
+                        AsyncMock(return_value=(path, "auto")))
+    select_workspace = AsyncMock(side_effect=SessionServiceError(409, code))
+    monkeypatch.setattr("mato_loop_backend.sessions.coding.select_session_workspace", select_workspace)
+    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: None)
+    monkeypatch.setattr(EpisodeIndexService, "enqueue", AsyncMock())
+    monkeypatch.setattr(NotificationService, "create_for_message", AsyncMock())
+    schedule_run = MagicMock()
+    monkeypatch.setattr(AgentRuntime, "_schedule_run", schedule_run)
+
+    db = AsyncMock(spec=AsyncSession)
+    added = []
+
+    def add(item):
+        if item.id is None:
+            item.id = uuid4()
+        added.append(item)
+
+    async def scalar(query):
+        column = query.column_descriptions[0]
+        model, expr = column["entity"], column["expr"]
+        if model is Project:
+            return project if expr is Project else None
+        if model is ExecutionAgent:
+            return agent
+        if model is UserAccount:
+            return True
+        if expr is ChatSession:
+            return next(item for item in added if isinstance(item, ChatSession))
+        if model is Message and "messages.role" in str(query.whereclause):
+            return next(item for item in added if isinstance(item, Message) and item.role == "user")
+        return None
+
+    db.add.side_effect = add
+    db.add_all.side_effect = lambda items: [add(item) for item in items]
+    db.scalar.side_effect = scalar
+    request_id = uuid4()
+    result = await create_session(SessionCreateRequest(content="Erste Nachricht", project_id=project.id,
+        current_directory=path, workspace_mode="worktree", run_id=request_id), user, db)
+
+    user_message, host_message = [item for item in added if isinstance(item, Message)]
+    run = next(item for item in added if isinstance(item, AgentRun))
+    assert result["message"]["id"] == str(user_message.id)
+    assert result["runId"] == str(request_id)
+    assert run.status == "failed" and run.input_message_id == user_message.id
+    assert message_payload(host_message)["origin"] == "host" and host_message.error_code == code
+    schedule_run.assert_not_called()
+    session = next(item for item in added if isinstance(item, ChatSession))
+    db.get.return_value = session
+    with pytest.raises(AgentRunError, match="git.worktreeRequired"):
+        await AgentRuntime._prepare_run(db, run)
+
+    if code == "executionAgent.unavailable":
+        db.get.side_effect = lambda model, _id: user_message if model is Message else session
+        still_offline = await AgentRuntime.retry(db, session, run, before_execution=True)
+        assert still_offline.status == "failed" and still_offline.error == code
+        schedule_run.assert_not_called()
+
+        async def create_worktree(_db, item, _project, *, create):
+            assert create
+            item.current_directory = "/new-worktree"
+            item.coding_workspace = {"mode": "worktree", "path": item.current_directory}
+
+        select_workspace.side_effect = create_worktree
+        resumed = await AgentRuntime.retry(db, session, still_offline, before_execution=True)
+        assert resumed.input_message_id == user_message.id
+        assert resumed.current_directory_snapshot == "/new-worktree"
+        schedule_run.assert_called_once_with(resumed)
 
 
 async def test_first_session_retry_returns_canonical_session_and_attachment() -> None:

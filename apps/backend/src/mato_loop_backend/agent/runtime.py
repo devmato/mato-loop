@@ -71,6 +71,7 @@ from mato_loop_backend.models import (
     ExecutionAgent,
     Message,
     PermissionGrant,
+    Project,
     QuestionRequest,
     TitleGenerationStatus,
     UserAccount,
@@ -192,6 +193,7 @@ class AgentRuntime:
         message_source: str | None = None,
         command_context_snapshot: dict | None = None,
         resolved_directory: ResolvedRunDirectory | None = None,
+        startup_error: AgentRunError | None = None,
     ) -> AgentRun:
         if (source_type, source_provider, source_endpoint_id) != ("app", None, None) and (
             source_type != "endpoint"
@@ -322,7 +324,7 @@ class AgentRuntime:
                 if execution_filesystem_policy(execution_agent, resolved_directory.path) == "deny":
                     raise AgentRunError("permission.denied")
                 current_directory = resolved_directory.path
-            elif snapshot is not None and current_directory is not None:
+            elif startup_error is None and snapshot is not None and current_directory is not None:
                 try:
                     directory = await ExecutionClient(
                         execution_agent.id, snapshot
@@ -384,9 +386,12 @@ class AgentRuntime:
             execution_operations=execution_operations,
         )
         db.add_all([message, run])
-        generate_title = voice_connection_id is None and chat_session.title_generation_status == TitleGenerationStatus.PENDING.value
-        if generate_title:
-            chat_session.title_generation_status = TitleGenerationStatus.RUNNING.value
+        pending_title = voice_connection_id is None and chat_session.title_generation_status == TitleGenerationStatus.PENDING.value
+        generate_title = pending_title and startup_error is None
+        if pending_title:
+            chat_session.title_generation_status = (
+                TitleGenerationStatus.RUNNING.value if generate_title else TitleGenerationStatus.SKIPPED.value
+            )
         created_attachments = []
         attachment_service = AttachmentService(settings=instance_limits)
 
@@ -439,6 +444,8 @@ class AgentRuntime:
                     for attachment in created_attachments
                 )
                 chat_session.title = _initial_session_title(initial_content)
+            if startup_error is not None:
+                await cls._persist_startup_failure(db, run, startup_error)
         except BaseException:
             await rollback_and_discard()
             raise
@@ -456,19 +463,20 @@ class AgentRuntime:
         except BaseException:
             await rollback_after_uncertain_commit()
             raise
-        run_task = cls._schedule_run(run)
-        if generate_title:
-            title_task = asyncio.create_task(
-                cls._generate_title(
-                    run.id,
-                    chat_session.id,
-                    message.id,
-                    chat_session.title,
-                    after=run_task,
+        if startup_error is None:
+            run_task = cls._schedule_run(run)
+            if generate_title:
+                title_task = asyncio.create_task(
+                    cls._generate_title(
+                        run.id,
+                        chat_session.id,
+                        message.id,
+                        chat_session.title,
+                        after=run_task,
+                    )
                 )
-            )
-            cls._title_tasks[title_task] = chat_session.user_id
-            title_task.add_done_callback(lambda task: cls._title_tasks.pop(task, None))
+                cls._title_tasks[title_task] = chat_session.user_id
+                title_task.add_done_callback(lambda task: cls._title_tasks.pop(task, None))
         if cancelled:
             raise asyncio.CancelledError
         return run
@@ -487,6 +495,26 @@ class AgentRuntime:
         if failed_run.session_id != chat_session.id or failed_run.status != "failed":
             raise AgentRunError("session.retryUnavailable")
         await cls._ensure_user_active(db, chat_session.user_id, for_update=True)
+        from mato_loop_backend.sessions.coding import (
+            grant_session_workspace,
+            needs_initial_worktree,
+            persist_worktree_warning,
+            prepare_initial_worktree,
+        )
+        from mato_loop_backend.sessions.service import SessionServiceError
+
+        startup_error = None
+        if before_execution and needs_initial_worktree(chat_session):
+            project = await db.scalar(select(Project).where(
+                Project.id == chat_session.project_id, Project.user_id == chat_session.user_id,
+            )) if chat_session.project_id else None
+            try:
+                policy = await prepare_initial_worktree(db, chat_session, project)
+            except SessionServiceError as exc:
+                startup_error = AgentRunError(exc.code, params={**(exc.params or {}), "worktreeStart": True})
+            else:
+                await grant_session_workspace(db, chat_session, policy)
+                await persist_worktree_warning(db, chat_session)
         ai_settings = apply_session_ai(await load_effective_ai(db, chat_session.user_id), chat_session)
         model_id = ai_settings.default_model_id if before_execution else failed_run.model_config_id
         agent_id = chat_session.preferred_execution_agent_id if before_execution else failed_run.execution_agent_id
@@ -512,7 +540,7 @@ class AgentRuntime:
             raise AgentRunError("executionAgent.unavailable")
         if execution_agent is not None and execution_agent.revoked_at is not None:
             snapshot = None
-        if snapshot is not None and current_directory is not None:
+        if startup_error is None and snapshot is not None and current_directory is not None:
             try:
                 directory = await ExecutionClient(
                     agent_id,
@@ -564,7 +592,6 @@ class AgentRuntime:
             metadata = (input_message.provider_data or {}).get("_matoloop", {})
             from mato_loop_backend.sessions.command_contracts import command_context
             from mato_loop_backend.sessions.commands import parse_command, prepare_command
-            from mato_loop_backend.sessions.service import SessionServiceError
 
             saved_command = metadata.get("codingCommand")
             try:
@@ -599,6 +626,8 @@ class AgentRuntime:
             agent_run_support._snapshot_tool_call_limit(input_message, run.id, profile.max_tool_calls if profile is not None else 25)
             run.input_message_id = input_message.id
             await db.flush()
+            if startup_error is not None:
+                await cls._persist_startup_failure(db, run, startup_error)
             commit_task = asyncio.create_task(db.commit())
             await asyncio.shield(commit_task)
         except asyncio.CancelledError:
@@ -610,12 +639,14 @@ class AgentRuntime:
             except BaseException:
                 await db.rollback()
                 raise
-            cls._schedule_run(run)
+            if startup_error is None:
+                cls._schedule_run(run)
             return run
         except BaseException:
             await db.rollback()
             raise
-        cls._schedule_run(run)
+        if startup_error is None:
+            cls._schedule_run(run)
         return run
 
     @classmethod
@@ -983,6 +1014,11 @@ class AgentRuntime:
         if await is_session_deleted(db, session):
             raise AgentRunError("session.inTrash")
         apply_run_session_settings(session, run)
+        from mato_loop_backend.sessions.coding import needs_initial_worktree
+
+        # A failed first submission keeps worktree mode but has no assigned checkout.
+        if needs_initial_worktree(session):
+            raise AgentRunError("git.worktreeRequired")
         try:
             profile = await load_agent_profile(db, session.user_id, run.agent_profile_id or session.agent_profile_id)
         except AgentProfileUnavailable as exc:
@@ -1307,10 +1343,9 @@ class AgentRuntime:
                             failed_run.error = public_error.code
                             failed_run.completed_at = datetime.now(UTC)
                             error_message = await cls._persist_error_message(
-                                db, failed_run, public_error
+                                db, failed_run, public_error, before_execution=before_execution,
                             )
                             if before_execution:
-                                error_message.provider_data = {"_matoloop": agent_run_support._run_metadata(failed_run, beforeExecution=True)}
                                 session = await db.get(ChatSession, session_id)
                                 if session is not None and session.title_generation_status == TitleGenerationStatus.RUNNING.value:
                                     session.title_generation_status = TitleGenerationStatus.SKIPPED.value
@@ -1543,12 +1578,22 @@ class AgentRuntime:
         db.add_all(list(inserted.values()))
         await db.flush()
 
+    @classmethod
+    async def _persist_startup_failure(cls, db: AsyncSession, run: AgentRun, error: AgentRunError) -> None:
+        transition_run_status(run, "failed")
+        run.error = error.code
+        run.completed_at = datetime.now(UTC)
+        await cls._persist_error_message(db, run, agent_run_support._public_run_error(error), before_execution=True)
+
     @staticmethod
     async def _persist_error_message(
         db: AsyncSession,
         run: AgentRun,
         error: ErrorDescriptor,
+        *,
+        before_execution: bool = False,
     ) -> Message:
+        metadata = {"beforeExecution": True} if before_execution else {}
         existing = await db.scalar(
             select(Message).where(Message.error_run_id == run.id).limit(1)
         )
@@ -1559,7 +1604,7 @@ class AgentRuntime:
                 **provider_data,
                 "_matoloop": agent_run_support._run_metadata(
                     run,
-                    **(runtime_data if isinstance(runtime_data, dict) else {}),
+                    **{**(runtime_data if isinstance(runtime_data, dict) else {}), **metadata},
                 ),
             }
             run.result_message_id = existing.id
@@ -1574,7 +1619,7 @@ class AgentRuntime:
             error_code=error.code,
             error_params=error.params,
             error_run_id=run.id,
-            provider_data={"_matoloop": agent_run_support._run_metadata(run)},
+            provider_data={"_matoloop": agent_run_support._run_metadata(run, **metadata)},
             created_at=datetime.now(UTC),
         )
         db.add(message)

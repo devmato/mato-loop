@@ -245,6 +245,18 @@ async def inspect_repository(db, user_id, agent_id, directory, target_branch=Non
     return result
 
 
+async def prepare_initial_worktree(db, session, project):
+    from mato_loop_backend.sessions.service import SessionServiceError
+
+    if project is not None and session.current_directory != project.default_current_directory:
+        raise SessionServiceError(409, "git.projectWorkspaceRequired")
+    return await select_session_workspace(db, session, project, create=True)
+
+
+def needs_initial_worktree(session) -> bool:
+    return session.workspace_mode == "worktree" and (session.coding_workspace or {}).get("mode") != "worktree"
+
+
 async def select_session_workspace(db, session, project, directory=None, *, create=False, worktree_id=None, restore=False):
     from mato_loop_backend.sessions.service import (
         SessionServiceError,
