@@ -47,7 +47,7 @@ export const useAppearanceStore = defineStore('appearance', {
     appName: 'MatoLoop', description: 'Deine selbst gehostete AI-Chat- und Agent-Harness',
     logoUrl: '/icons/matoloop.svg', customLogo: false,
     defaultThemeId: 'matoloop', effectiveThemeId: 'matoloop', appliedThemeId: 'matoloop',
-    stylesheetUrl: '/themes/matoloop/theme.css', themes: [],
+    stylesheetUrl: '/themes/matoloop/theme.css', themes: [], themeDefaults: { light: {}, dark: {} },
     loaded: false, loading: false, loadFailed: false, saving: false
   }),
   actions: {
@@ -75,6 +75,15 @@ export const useAppearanceStore = defineStore('appearance', {
     },
     async saveThemes(payload) {
       return this.save(() => api.put('/appearance/themes', payload))
+    },
+    async createTheme(payload) {
+      return this.save(() => api.post('/appearance/themes/custom', payload))
+    },
+    async updateTheme(id, payload) {
+      return this.save(() => api.put(`/appearance/themes/custom/${id}`, payload))
+    },
+    async deleteTheme(id) {
+      return this.save(() => api.delete(`/appearance/themes/custom/${id}`))
     },
     async uploadLogo(file) {
       const data = new FormData()

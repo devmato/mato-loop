@@ -65,7 +65,11 @@ async def test_public_bootstrap_and_admin_configuration(client):
     assert (await client.get("/api/appearance/manifest.webmanifest")).json()["name"] == "Teamchat"
 
 
-@pytest.mark.parametrize("path,method", [("branding", "PUT"), ("themes", "PUT"), ("logo", "PUT"), ("logo", "DELETE")])
+@pytest.mark.parametrize("path,method", [
+    ("branding", "PUT"), ("themes", "PUT"), ("themes/custom", "POST"),
+    ("themes/custom/matoloop", "PUT"), ("themes/custom/matoloop", "DELETE"),
+    ("logo", "PUT"), ("logo", "DELETE"),
+])
 async def test_mutations_require_admin(client, path, method):
     client, app, _settings = client
     app.dependency_overrides[require_user] = lambda: SimpleNamespace(is_admin=False)
@@ -100,6 +104,48 @@ async def test_logo_round_trip_and_reset(client):
     manifest = (await client.get("/api/appearance/manifest.webmanifest")).json()
     assert manifest["icons"][0]["src"] == uploaded.json()["logoUrl"]
     assert (await client.delete("/api/appearance/logo")).json()["customLogo"] is False
+
+
+async def test_custom_theme_create_edit_and_stylesheet(client):
+    client, app, settings = client
+    app.dependency_overrides[require_user] = lambda: SimpleNamespace(is_admin=True)
+    payload = {
+        "id": "company",
+        "name": "Company",
+        "light": {"primary": "#112233"},
+        "dark": {"primary": "#ddeeff"},
+    }
+    created = await client.post("/api/appearance/themes/custom", json=payload)
+    assert created.status_code == 201
+    company = next(theme for theme in created.json()["themes"] if theme["id"] == "company")
+    assert company["custom"] is True
+    assert company["light"]["primary"] == "#112233"
+    stylesheet = await client.get("/api/appearance/themes/company/theme.css")
+    assert stylesheet.status_code == 200
+    assert "--q-primary: #112233;" in stylesheet.text
+    assert "--q-primary: #ddeeff;" in stylesheet.text
+
+    payload["name"] = "Company updated"
+    updated = await client.put("/api/appearance/themes/custom/company", json=payload)
+    assert updated.status_code == 200
+    assert settings.custom_themes[0].name == "Company updated"
+    await client.put("/api/appearance/themes", json={"defaultThemeId": "company"})
+    conflict = await client.delete("/api/appearance/themes/custom/company")
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "appearance.themeInUse"
+
+
+async def test_rejects_invalid_custom_theme_colors_and_duplicate_ids(client):
+    client, app, _settings = client
+    app.dependency_overrides[require_user] = lambda: SimpleNamespace(is_admin=True)
+    duplicate = await client.post("/api/appearance/themes/custom", json={"id": "matoloop", "name": "Copy"})
+    assert duplicate.json()["error"]["code"] == "appearance.themeDuplicate"
+    invalid = await client.post(
+        "/api/appearance/themes/custom",
+        json={"id": "unsafe", "name": "Unsafe", "light": {"primary": "red; background:url(evil)"}},
+    )
+    assert invalid.status_code == 422
+    assert invalid.json()["error"]["code"] == "validation.invalidFormat"
 
 
 async def test_upload_limits_and_unsupported_images(client):
