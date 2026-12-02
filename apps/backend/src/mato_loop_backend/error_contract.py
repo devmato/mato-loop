@@ -329,6 +329,8 @@ _MESSAGES = {
     "integration.authenticationFailed": "The integration credentials were rejected.",
     "microsoft365.configurationInvalid": "Check the Microsoft Entra tenant, client, authentication flow, client secret and public callback URL.",
     "microsoft365.authorizationRequired": "Sign in to Microsoft 365 again to authorize mailbox access.",
+    "microsoft365.userLoginRequired": "Connect this Microsoft 365 account in personal settings.",
+    "microsoft365.personalConfigurationUnsupported": "Microsoft 365 connections are configured by an administrator.",
     "microsoft365.authorizationFailed": "Microsoft 365 authorization failed. Check the app registration and tenant policies.",
     "microsoft365.authorizationDenied": "Microsoft 365 authorization was declined.",
     "microsoft365.loginExpired": "The Microsoft 365 login expired or is unavailable. Start a new login.",

@@ -180,6 +180,7 @@ export const useIntegrationStore = defineStore('integrations', {
     adapterAvailable: (state) => (adapterType, scope = state.scope) => {
       const adapter = state.catalog.find((item) => item.adapterType === adapterType)
       if (!adapter || state.catalogLoadFailed) return false
+      if (scope === 'personal' && adapterType === 'microsoft_graph') return false
       if (scope === 'personal' && adapter.instanceOnly) return false
       if (scope === 'personal') return adapter.availability === 'full' || useAuthStore().isAdmin && adapter.availability === 'instance_only'
       return !adapter.personalOnly && adapter.executionLocation === 'backend'
@@ -209,6 +210,26 @@ export const useIntegrationStore = defineStore('integrations', {
       this.loadVersions.microsoft365 = (this.loadVersions.microsoft365 || 0) + 1
       const account = this.microsoft365.accounts.find((item) => item.id === id)
       if (account) Object.assign(account, { hasCredential: false, authStatus: 'authorization_required' })
+    },
+    async updateMicrosoft365Preferences(id, preferences) {
+      const context = scopeContext(this)
+      const { data } = await api.patch(
+        `/integrations/microsoft365/${id}/preferences`,
+        preferences,
+        scopeConfig(context.scope)
+      )
+      if (!contextIsCurrent(this, context)) return data
+      const account = this.microsoft365.accounts.find((item) => item.id === id)
+      if (account) {
+        account.config = data.config
+        if (data.authStatus === 'authorization_required') {
+          Object.assign(account, {
+            hasCredential: false,
+            authStatus: 'authorization_required'
+          })
+        }
+      }
+      return data
     },
     ...integrationActions('TbsDesk', '/integrations/support/tbs-desk', { scoped: false, prepareUpdate: withoutEmptyPassword }),
     ...integrationActions('Knowledge', '/integrations/knowledge/bases', {

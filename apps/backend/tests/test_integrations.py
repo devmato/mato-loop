@@ -191,6 +191,36 @@ async def test_visible_integrations_do_not_expose_shared_or_personal_connection_
     assert load_optional.await_args.kwargs["user_id"] == user_id
 
 
+async def test_visible_integrations_hide_legacy_personal_microsoft365_duplicates(
+    monkeypatch,
+) -> None:
+    shared = IntegrationInstance(
+        name="Shared",
+        integration_type="microsoft365",
+        adapter_type="microsoft_graph",
+        config={"user_scoped": True},
+    )
+    own = shared.model_copy(update={"id": uuid4(), "name": "Duplicate"})
+    monkeypatch.setattr(
+        SettingsStore,
+        "load",
+        AsyncMock(return_value=IntegrationSettings(instances=[shared])),
+    )
+    monkeypatch.setattr(
+        SettingsStore,
+        "load_optional",
+        AsyncMock(return_value=UserIntegrationSettings(instances=[own])),
+    )
+
+    items = await visible_instance_integrations(
+        AsyncMock(), SimpleNamespace(id=uuid4())
+    )
+
+    assert [(item["name"], item["scope"]) for item in items] == [
+        ("Shared", "instance")
+    ]
+
+
 class _StreamResponse:
     def __init__(
         self,

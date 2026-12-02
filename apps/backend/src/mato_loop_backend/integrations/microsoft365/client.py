@@ -27,6 +27,17 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_ATTACHMENT_RESPONSE_BYTES = 4 * ((SIMPLE_ATTACHMENT_BYTES + 2) // 3) + 64 * 1024
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 logger = logging.getLogger(__name__)
+MICROSOFT365_ACCESS_FIELDS = (
+    "allow_drafts",
+    "allow_send",
+    "allow_delete",
+    "read_calendar",
+    "write_calendar",
+    "delete_calendar",
+    "read_tasks",
+    "write_tasks",
+    "delete_tasks",
+)
 
 
 def _hide_upload_url(record: logging.LogRecord) -> bool:
@@ -56,6 +67,7 @@ class Microsoft365Config(BaseModel):
     tenant_id: UUID
     client_id: UUID
     auth_flow: Literal["device_code", "browser"] = "device_code"
+    user_scoped: bool = False
     allow_drafts: bool = False
     allow_send: bool = False
     allow_delete: bool = False
@@ -73,7 +85,22 @@ class Microsoft365Config(BaseModel):
         return validate_signature(value)
 
     def authorization_binding(self) -> dict:
-        return self.model_dump(mode="json", exclude={"signature_html"})
+        return self.model_dump(
+            mode="json", exclude={"signature_html", "user_scoped"}
+        )
+
+    def personalized_from(self, global_config: Microsoft365Config) -> Microsoft365Config:
+        preferences = {
+            field: bool(getattr(global_config, field)) and bool(getattr(self, field))
+            for field in MICROSOFT365_ACCESS_FIELDS
+        }
+        return global_config.model_copy(
+            update={
+                **preferences,
+                "signature_html": self.signature_html,
+                "user_scoped": True,
+            }
+        )
 
     @property
     def scopes(self) -> str:

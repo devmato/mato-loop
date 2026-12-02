@@ -98,14 +98,32 @@ async def _parallel_todo_runtime(monkeypatch, count):
         search_policy=WebSearchPolicy.DISABLED, input_budget_tokens=100_000,
     )
     db.get.return_value.user_id = instance.owner_id
+    load_settings = SettingsStore.load
     load_optional = SettingsStore.load_optional
+    delegated = oauth.OAuthCredential(
+        config=client.Microsoft365Config.model_validate({
+            **instance.config, "user_scoped": True
+        })
+    )
+
+    async def integrations(db, kind, **kwargs):
+        if kind is IntegrationSettings:
+            stored = instance.model_copy(deep=True)
+            stored.owner_id = None
+            stored.config["user_scoped"] = True
+            return IntegrationSettings(instances=[stored])
+        return await load_settings(db, kind, **kwargs)
 
     async def personal_integrations(db, kind, **kwargs):
         if kind is UserIntegrationSettings:
-            return UserIntegrationSettings(instances=[instance])
+            return None
         return await load_optional(db, kind, **kwargs)
 
+    monkeypatch.setattr(SettingsStore, "load", integrations)
     monkeypatch.setattr(SettingsStore, "load_optional", personal_integrations)
+    monkeypatch.setattr(
+        oauth, "delegated_payload", AsyncMock(return_value=(delegated, None))
+    )
     monkeypatch.setattr(tool_registry, "_execute_definition", execute)
     monkeypatch.setattr(AgentRuntime, "_authorize", AsyncMock(return_value=PermissionDecision.ALLOW))
     monkeypatch.setattr(organizer, "access_token", AsyncMock(return_value="access"))
@@ -908,6 +926,43 @@ async def test_refresh_rotates_encrypted_tokens_in_separate_owner_scoped_transac
     db.commit.assert_awaited_once()
 
 
+async def test_user_scoped_refresh_keeps_the_shared_secret_out_of_user_credentials(
+    monkeypatch, transport
+):
+    instance = account("browser")
+    instance.owner_id = uuid4()
+    instance.config["user_scoped"] = True
+    payload = oauth.apply_tokens(
+        credential(instance).model_copy(update={"client_secret": "client-secret"}),
+        tokens(access_token="old", refresh_token="old-refresh"),
+    )
+    payload.expires_at = 0
+    record = Credential(
+        id=uuid4(),
+        user_id=instance.owner_id,
+        kind=oauth.CREDENTIAL_KIND,
+        label=instance.name,
+        encrypted_payload=CredentialCipher().encrypt(payload.model_dump(mode="json")),
+        metadata_json={"integration_id": str(instance.id)},
+    )
+    db = AsyncMock()
+    db.__aenter__.return_value = db
+    monkeypatch.setattr(oauth, "AsyncSessionFactory", lambda: db)
+    monkeypatch.setattr(
+        oauth, "delegated_payload", AsyncMock(return_value=(payload, record))
+    )
+    stored = AsyncMock()
+    monkeypatch.setattr(oauth, "store_credential", stored)
+    transport(lambda _request: httpx.Response(200, json=tokens(refresh_token="rotated")))
+
+    assert await oauth.access_token(instance) == "access"
+
+    assert stored.call_args.kwargs["owner_id"] == instance.owner_id
+    assert stored.call_args.kwargs["metadata"] == {"integration_id": str(instance.id)}
+    assert stored.call_args.kwargs["payload"]["client_secret"] is None
+    assert stored.call_args.kwargs["payload"]["tokens"]["refresh_token"] == "rotated"
+
+
 @pytest.mark.parametrize("status,error", [(400, "invalid_grant"), (503, "temporarily_unavailable")])
 async def test_refresh_failures_preserve_credentials_and_only_revocation_requires_login(
     monkeypatch, transport, status, error
@@ -948,6 +1003,74 @@ def test_refresh_without_replacement_keeps_refresh_token_and_requires_mail_scope
     )
     with pytest.raises(client.Microsoft365Error, match="invalidResponse"):
         oauth.apply_tokens(previous, tokens(scope="User.Read"))
+
+
+def test_user_preferences_cannot_exceed_global_microsoft365_access():
+    global_config = client.Microsoft365Config(
+        tenant_id=uuid4(),
+        client_id=uuid4(),
+        allow_drafts=True,
+        read_calendar=False,
+    )
+    personal = global_config.model_copy(update={
+        "allow_drafts": True,
+        "read_calendar": True,
+        "signature_html": "<p>Persönlich</p>",
+    })
+
+    effective = personal.personalized_from(global_config)
+
+    assert effective.allow_drafts is True
+    assert effective.read_calendar is False
+    assert effective.signature_html == "<p>Persönlich</p>"
+    assert effective.user_scoped is True
+
+
+async def test_personal_microsoft365_access_change_requires_new_login(monkeypatch):
+    user_id = uuid4()
+    instance = account()
+    instance.owner_id = None
+    instance.config.update(user_scoped=True, allow_drafts=True)
+    settings = IntegrationSettings(instances=[instance])
+    stored = oauth.apply_tokens(
+        credential(instance), tokens(scope="Mail.ReadWrite")
+    )
+    previous = Credential(
+        id=uuid4(),
+        user_id=user_id,
+        kind=oauth.CREDENTIAL_KIND,
+        metadata_json={"integration_id": str(instance.id)},
+        encrypted_payload=CredentialCipher().encrypt(
+            stored.model_dump(mode="json")
+        ),
+    )
+    monkeypatch.setattr(
+        service, "_load_integrations", AsyncMock(return_value=settings)
+    )
+    monkeypatch.setattr(
+        service, "find_user_credential", AsyncMock(return_value=previous)
+    )
+    save = AsyncMock()
+    monkeypatch.setattr(service, "store_credential", save)
+    requested = client.Microsoft365Config.model_validate({
+        **instance.config,
+        "signature_html": "<p>Persönlich</p>",
+        "allow_drafts": False,
+    })
+
+    config, changed = await service.Microsoft365Service.save_user_preferences(
+        AsyncMock(),
+        instance.id,
+        user_id=user_id,
+        config=requested,
+    )
+
+    saved = oauth.OAuthCredential.model_validate(save.call_args.kwargs["payload"])
+    assert changed is True
+    assert config.signature_html == "<p>Persönlich</p>"
+    assert saved.tokens is None
+    assert saved.authorization_required is True
+    assert saved.client_secret is None
 
 
 async def test_graph_tools_read_own_mailbox_with_bound_pagination_and_plain_text(
@@ -1502,6 +1625,26 @@ async def test_access_changes_discard_tokens_but_signature_changes_preserve_them
     assert update.call_args.kwargs["connection_changed"] is access_change
 
 
+def test_credential_payload_preserves_tokens_for_a_signature_only_change():
+    instance = account()
+    stored = oauth.apply_tokens(credential(instance), tokens())
+    record = Credential(
+        id=instance.credential_id,
+        user_id=instance.owner_id,
+        kind=oauth.CREDENTIAL_KIND,
+        encrypted_payload=CredentialCipher().encrypt(stored.model_dump(mode="json")),
+    )
+    current = client.Microsoft365Config.model_validate({
+        **instance.config,
+        "signature_html": "<p>Neu</p>",
+    })
+
+    payload = oauth.credential_payload(record, current)
+
+    assert payload.tokens == stored.tokens
+    assert payload.config.signature_html == "<p>Neu</p>"
+
+
 @pytest.fixture
 def organizer_context(tool_context, monkeypatch):
     instance, context = tool_context
@@ -1934,12 +2077,26 @@ async def test_stale_login_cannot_persist_credentials(monkeypatch):
 async def test_missing_credentials_keep_connection_available_for_login(monkeypatch):
     instance, db = account(), AsyncMock()
     user = UserAccount(id=instance.owner_id)
-    settings = UserIntegrationSettings(instances=[instance])
-    monkeypatch.setattr(routes, "_load_scoped_integrations", AsyncMock(return_value=(settings, user.id)))
+    instance.owner_id = None
+    instance.config["user_scoped"] = True
+    settings = IntegrationSettings(instances=[instance])
+    monkeypatch.setattr(
+        routes.SettingsStore, "load", AsyncMock(return_value=IntegrationSettings())
+    )
+    monkeypatch.setattr(
+        routes, "_global_instance", AsyncMock(return_value=instance)
+    )
+    monkeypatch.setattr(
+        routes, "delegated_payload",
+        AsyncMock(return_value=(oauth.credential_payload(None, client.Microsoft365Config.model_validate(instance.config)), None)),
+    )
     monkeypatch.setattr(routes, "load_credential", AsyncMock(return_value=None))
     monkeypatch.setattr(routes, "_session_hash", lambda _request: "session")
     monkeypatch.setattr(routes.oauth_logins, "start", AsyncMock(return_value={"id": "attempt"}))
 
+    monkeypatch.setattr(
+        routes.SettingsStore, "load", AsyncMock(return_value=settings)
+    )
     listed = await routes.connections(db, user, "personal")
     connection = listed["accounts"][0]
     attempt = await routes.start_login(instance.id, None, Response(), db, user)
@@ -1998,17 +2155,122 @@ def test_browser_callback_accepts_form_posts_without_exposing_code(monkeypatch):
     assert attempt.code == "private-code"
 
 
-async def test_global_microsoft365_creation_is_rejected(monkeypatch):
+async def test_global_microsoft365_creation_is_supported(monkeypatch):
     from mato_loop_backend.api.integration_access import _load_scoped_integrations
 
     monkeypatch.setattr(routes.SettingsStore, "load", AsyncMock(return_value=IntegrationSettings()))
-    with pytest.raises(ApiError, match="personalOnly"):
-        await _load_scoped_integrations(
-            AsyncMock(),
-            "instance",
-            SimpleNamespace(is_admin=True),
-            adapter_type="microsoft_graph",
+    settings, owner_id = await _load_scoped_integrations(
+        AsyncMock(),
+        "instance",
+        SimpleNamespace(is_admin=True),
+        adapter_type="microsoft_graph",
+    )
+    assert isinstance(settings, IntegrationSettings)
+    assert owner_id is None
+
+
+async def test_global_microsoft365_save_marks_the_connection_as_user_scoped(
+    monkeypatch,
+):
+    config = client.Microsoft365Config(
+        tenant_id=uuid4(),
+        client_id=uuid4(),
+        auth_flow="browser",
+    )
+    monkeypatch.setattr(
+        service, "_load_integrations", AsyncMock(return_value=IntegrationSettings())
+    )
+    create = AsyncMock()
+    monkeypatch.setattr(service.Microsoft365Service, "_create", create)
+
+    await service.Microsoft365Service.save(
+        AsyncMock(),
+        owner_id=None,
+        integration_id=None,
+        name="Microsoft 365",
+        config=config,
+        enabled=True,
+        client_secret="client-secret",
+    )
+
+    instance = create.call_args.args[2]
+    payload = oauth.OAuthCredential.model_validate(create.call_args.args[3])
+    assert instance.config["user_scoped"] is True
+    assert payload.config.user_scoped is True
+    assert payload.client_secret == "client-secret"
+
+
+@pytest.mark.parametrize("user_scoped_config", [True, False])
+async def test_global_microsoft365_admin_cannot_start_a_user_login(
+    monkeypatch, user_scoped_config
+):
+    user = UserAccount(id=uuid4(), is_admin=True)
+    instance = account()
+    instance.owner_id = None
+    instance.config["user_scoped"] = user_scoped_config
+    settings = IntegrationSettings(instances=[instance])
+    monkeypatch.setattr(
+        routes, "_load_scoped_integrations", AsyncMock(return_value=(settings, None))
+    )
+
+    with pytest.raises(ApiError, match="userLoginRequired"):
+        await routes._login_instance(
+            AsyncMock(), instance.id, user, scope="instance"
         )
+
+
+async def test_personal_scope_cannot_create_update_or_delete_microsoft365():
+    db = AsyncMock()
+    user = UserAccount(id=uuid4())
+    payload = routes.ConnectionRequest(
+        name="Microsoft 365",
+        config=client.Microsoft365Config(
+            tenant_id=uuid4(), client_id=uuid4()
+        ),
+    )
+    integration_id = uuid4()
+
+    with pytest.raises(ApiError, match="personalConfigurationUnsupported"):
+        await routes.create_connection(payload, db, user, "personal")
+    with pytest.raises(ApiError, match="personalConfigurationUnsupported"):
+        await routes.update_connection(
+            integration_id, payload, db, user, "personal"
+        )
+    with pytest.raises(ApiError, match="adminRequired"):
+        await routes.delete_connection(integration_id, db, user, "personal")
+
+
+async def test_global_microsoft365_authorization_stores_only_the_users_tokens(
+    monkeypatch,
+):
+    user_id = uuid4()
+    instance = account()
+    instance.owner_id = None
+    instance.config["user_scoped"] = True
+    config = client.Microsoft365Config.model_validate(instance.config)
+    credential = oauth.apply_tokens(
+        oauth.OAuthCredential(config=config, client_secret="client-secret"),
+        tokens(),
+    )
+    settings = IntegrationSettings(instances=[instance])
+    monkeypatch.setattr(
+        service, "_load_integrations", AsyncMock(return_value=settings)
+    )
+    monkeypatch.setattr(
+        service, "find_user_credential", AsyncMock(return_value=None)
+    )
+    store = AsyncMock()
+    monkeypatch.setattr(service, "store_credential", store)
+    db = AsyncMock()
+    attempt = oauth.LoginAttempt(user_id, "session", instance, credential)
+
+    await service.Microsoft365Service.authorize(db, attempt)
+
+    assert store.call_args.kwargs["owner_id"] == user_id
+    assert store.call_args.kwargs["metadata"] == {"integration_id": str(instance.id)}
+    saved = oauth.OAuthCredential.model_validate(store.call_args.kwargs["payload"])
+    assert saved.tokens is not None
+    assert saved.client_secret is None
 
 
 def test_expired_login_is_removed():

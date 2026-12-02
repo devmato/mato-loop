@@ -217,7 +217,28 @@ async def load_effective_integrations(
 
     instance = (await SettingsStore.load(db, IntegrationSettings)).model_copy(deep=True)
     for item in instance.instances:
-        item.owner_id = None
+        if (
+            item.integration_type == "microsoft365"
+            and item.adapter_type == "microsoft_graph"
+            and item.owner_id is None
+        ):
+            item.config["user_scoped"] = True
+        item.owner_id = (
+            user_id
+            if item.integration_type == "microsoft365"
+            and item.adapter_type == "microsoft_graph"
+            and item.config.get("user_scoped") is True
+            else None
+        )
+        if (
+            item.integration_type == "microsoft365"
+            and item.adapter_type == "microsoft_graph"
+            and item.config.get("user_scoped") is True
+        ):
+            from mato_loop_backend.integrations.microsoft365.oauth import delegated_payload
+
+            payload, _credential = await delegated_payload(db, item, user_id)
+            item.config["signature_html"] = payload.config.signature_html
     instance.instances = [
         item
         for item in instance.instances
@@ -242,6 +263,11 @@ async def load_effective_integrations(
     ) else False
     for item in personal_instances:
         adapter = integration_adapter(item.integration_type, item.adapter_type)
+        if (
+            item.integration_type == "microsoft365"
+            and item.adapter_type == "microsoft_graph"
+        ):
+            continue
         if adapter is not None and adapter.instance_only:
             continue
         if (

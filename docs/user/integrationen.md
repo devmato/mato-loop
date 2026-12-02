@@ -1,6 +1,6 @@
 # Integrationen einrichten
 
-Verbinde hier Kalender, E-Mail und andere Dienste mit MatoLoop. Gemeinsame Verbindungen stehen unter **Administration > Integrationen**, persönliche unter **Einstellungen > Integrationen**. Computergebundene Integrationen, Microsoft 365, OpenCode und tbs.Desk sind persönlich. Generische MCP-Server haben einen eigenen Menüpunkt.
+Verbinde hier Kalender, E-Mail und andere Dienste mit MatoLoop. Gemeinsame Verbindungen stehen unter **Administration > Integrationen**, persönliche unter **Einstellungen > Integrationen**. Microsoft 365 kann die Administration einmal global einrichten; jeder Benutzer meldet anschließend sein eigenes Microsoft-Konto an. Computergebundene Integrationen, OpenCode und tbs.Desk sind persönlich. Generische MCP-Server haben einen eigenen Menüpunkt.
 
 ## Eine Verbindung anlegen und testen
 
@@ -111,9 +111,11 @@ Das erlaubt Gerätecode-Anmeldungen ohne Secret, macht dein Postfach aber nicht 
 
 Die Info-Knöpfe neben **Microsoft 365** und **Signatur (optional)** zeigen Einrichtungshinweise und Bildlimits, ohne das Formular dauerhaft zu verlängern.
 
-1. Wähle **Einstellungen > Integrationen > Verwaltung > Integration hinzufügen > Microsoft 365**. Trage Mandanten-ID, Anwendungs-ID und Anmeldeverfahren ein, bei Browser-Anmeldung auch das Secret. Wähle **Speichern**.
-2. Wähle **Bei Microsoft anmelden > Microsoft öffnen**, melde dich an und bestätige die angeforderten Rechte. Gib beim Gerätecode den angezeigten Code ein. Lass MatoLoop geöffnet, bis **Microsoft 365 ist verbunden.** erscheint. Bei Browser-Anmeldung muss die angezeigte Rückruf-URL exakt zur Entra-Registrierung passen.
-3. Wähle erst jetzt **Verbindung testen** und prüfe unter **Berechtigungen** die Aktion **E-Mails lesen** sowie die Profilverfügbarkeit.
+1. Als Administrator: Wähle **Administration > Integrationen > Verwaltung > Integration hinzufügen > Microsoft 365**. Trage Mandanten-ID, Anwendungs-ID und Anmeldeverfahren ein, bei Browser-Anmeldung auch das Secret. Wähle **Speichern**. Microsoft 365 kann nicht persönlich angelegt oder gelöscht werden; Benutzer verbinden sich mit derselben globalen Instanz.
+2. Jeder Benutzer öffnet die globale Verbindung unter **Einstellungen > Integrationen** und wählt **Bei Microsoft anmelden > Microsoft öffnen**. Melde dich mit dem eigenen Firmenkonto an und bestätige die angeforderten Rechte. Gib beim Gerätecode den angezeigten Code ein. Lass MatoLoop geöffnet, bis **Microsoft 365 ist verbunden.** erscheint. Bei Browser-Anmeldung muss die angezeigte Rückruf-URL exakt zur Entra-Registrierung passen. MatoLoop speichert das Microsoft-Token getrennt für jeden Benutzer; das Client-Secret bleibt global.
+3. Wähle unter den persönlichen Microsoft-365-Rechten nur die Funktionen, die du verwenden möchtest, und speichere deine persönliche Signatur. Funktionen, die die Administration global deaktiviert hat, sind ausgegraut und nicht auswählbar. Danach verbindest du dein Microsoft-Konto und wählst **Verbindung testen**. Eine Änderung der ausgewählten Funktionen erfordert eine neue Microsoft-Anmeldung.
+
+Die Administration verwaltet nur die gemeinsame Konfiguration sowie die global erlaubten Funktionen. Benutzeranmeldung, persönliche Rechte, Signatur und postfachbezogener Verbindungstest gehören ausschließlich zu den persönlichen Einstellungen.
 
 Im **Control Center > E-Mail** wählst du dein Konto. Start ist der Posteingang; **Unterordner** und **Übergeordnete Ordner** navigieren durch die Ordnerstruktur. Weitere Ordner, Mails und Anhänge lädst du bei Bedarf nach. Je nach Freigabe kannst du neue Mails mit Cc/Bcc und Anhängen verfassen, Antwortentwürfe speichern, vorhandene Entwürfe bearbeiten, senden und Mails löschen. Lade vor dem Bearbeiten alle Anhänge nach. Formatierte Outlook-Entwürfe zeigen unter **Nachricht (HTML)** ihren Quelltext; ändere HTML nur, wenn du mit dem Format vertraut bist. Ohne Textänderung bleiben Formatierung und Signatur unverändert. Normale Anhänge kannst du hinzufügen oder entfernen; eingebettete Bilder bleiben erhalten.
 

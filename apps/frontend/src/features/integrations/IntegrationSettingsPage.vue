@@ -169,12 +169,22 @@
                 dense
                 :model-value="integration.enabled"
                 :aria-label="`${integration.name} ${integration.enabled ? 'deaktivieren' : 'aktivieren'}`"
-                :disable="!canEditIntegration(integration) || togglingId !== null || removingId !== null"
+                :disable="!canToggleIntegration(integration) || togglingId !== null || removingId !== null"
                 @update:model-value="toggleIntegration(integration, $event)"
               />
               <div class="row items-center no-wrap q-gutter-xs">
-                <q-btn flat round dense icon="edit" :aria-label="`${integration.name} bearbeiten`" :disable="!canEditIntegration(integration)" :to="{ name: admin ? 'admin-integration-edit' : 'settings-integration-edit', params: { integrationId: integration.id } }" />
-                <q-btn flat round dense icon="delete_outline" color="negative" :aria-label="`${integration.name} löschen`" :disable="removingId !== null || togglingId !== null || (integration.scope === 'instance' && !auth.isAdmin)" @click="removeIntegration(integration)" />
+                <q-btn flat round dense :icon="canEditIntegration(integration) ? 'edit' : 'login'" :aria-label="canEditIntegration(integration) ? `${integration.name} bearbeiten` : `${integration.name} verbinden`" :disable="!canOpenIntegration(integration)" :to="{ name: admin ? 'admin-integration-edit' : 'settings-integration-edit', params: { integrationId: integration.id } }" />
+                <q-btn
+                  v-if="canRemoveIntegration(integration)"
+                  flat
+                  round
+                  dense
+                  icon="delete_outline"
+                  color="negative"
+                  :aria-label="`${integration.name} löschen`"
+                  :disable="removingId !== null || togglingId !== null"
+                  @click="removeIntegration(integration)"
+                />
               </div>
             </div>
           </q-item-section>
@@ -219,7 +229,7 @@ const section = ref(route.query.tab === 'management' ? 'management' : 'general')
 const instanceIntegrations = computed(() => [
   ...integrations.webfetch.providers,
   ...integrations.search.providers, ...integrations.calendar.accounts,
-  ...integrations.mail.accounts, ...integrations.knowledge.bases,
+  ...integrations.mail.accounts, ...integrations.microsoft365.accounts, ...integrations.knowledge.bases,
   ...integrations.recipes.accounts, ...integrations.arcane.instances, ...integrations.music.instances
 ])
 const storedPersonalIntegrations = ref([])
@@ -237,7 +247,7 @@ const personalIntegrations = computed(
   ]
 )
 const configuredIntegrations = computed(() => (admin ? instanceIntegrations.value.map((item) => ({ ...item, scope: 'instance' })) : [
-  ...personalIntegrations.value.map((item) => ({ ...item, scope: 'personal' })),
+  ...personalIntegrations.value.map((item) => ({ ...item, scope: item.scope || 'personal' })),
   ...storedPersonalIntegrations.value.filter((item) => !personalIntegrations.value.some((own) => own.id === item.id)),
 ]).filter((item) => item.id !== removingId.value))
 const backendAvailabilityOptions = [
@@ -264,6 +274,23 @@ function availabilityOptions(adapter) {
 
 function canEditIntegration(integration) {
   return (integration.scope === 'personal' || auth.isAdmin) && integrationAvailable(integration)
+}
+
+function canOpenIntegration(integration) {
+  return canEditIntegration(integration)
+    || integration.integrationType === 'microsoft365' && integration.userScoped === true
+}
+
+function canToggleIntegration(integration) {
+  return canEditIntegration(integration)
+    && !(integration.integrationType === 'microsoft365' && integration.scope === 'instance')
+}
+
+function canRemoveIntegration(integration) {
+  if (integration.integrationType === 'microsoft365' && integration.scope === 'instance') {
+    return admin && auth.isAdmin
+  }
+  return integration.scope !== 'instance' || auth.isAdmin
 }
 
 function integrationAvailable(integration) {
@@ -342,7 +369,7 @@ function executionAgentName(integration) {
 }
 
 async function removeIntegration(integration) {
-  if (removingId.value !== null) return
+  if (removingId.value !== null || !canRemoveIntegration(integration)) return
   const confirmed = await confirm(
     `Integration „${integration.name}“ vollständig löschen?`,
     'Integration löschen',
