@@ -298,7 +298,9 @@ async def test_task_completion_wakes_voice_without_maintenance(voice_db, monkeyp
 
 
 def _result_announcement_setup(monkeypatch, count):
-    tasks = [SimpleNamespace(id=uuid4(), run_id=uuid4(), status="completed", work_session_id=uuid4())
+    tasks = [SimpleNamespace(
+        id=uuid4(), run_id=uuid4(), status="completed", work_session_id=uuid4(), announced=False,
+    )
              for _ in range(count)]
 
     class DB:
@@ -306,6 +308,9 @@ def _result_announcement_setup(monkeypatch, count):
             return self
 
         async def __aexit__(self, *_args):
+            pass
+
+        async def commit(self):
             pass
 
         async def get(self, *_args):
@@ -336,7 +341,7 @@ def _result_announcement_setup(monkeypatch, count):
 @pytest.mark.parametrize("blocked_event", [
     "conversation.item.create", "response.create", "response.create-user-response", "playback",
 ])
-async def test_user_speech_during_announcement_keeps_result_pending(monkeypatch, blocked_event):
+async def test_user_speech_during_announcement_does_not_replay_result(monkeypatch, blocked_event):
     coordinator, live, tasks = _result_announcement_setup(monkeypatch, 1)
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -368,19 +373,14 @@ async def test_user_speech_during_announcement_keeps_result_pending(monkeypatch,
         await coordinator.event(live, {"type": "input_audio_buffer.speech_stopped"})
         await coordinator.event(live, {"type": "response.created", "response": {"id": "user-response"}})
     await coordinator.event(live, {"type": "response.done", "response": {"status": "completed", "output": []}})
-    worker = asyncio.create_task(coordinator._process_results(live))
-    try:
-        async def wait_for_retry():
-            while sum(call.args[0]["type"] == "conversation.item.create"
-                      for call in live.socket.send_json.await_args_list) < 2:
-                await asyncio.sleep(.01)
-
-        await asyncio.wait_for(wait_for_retry(), 2)
-    finally:
-        worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
+    message_count = sum(call.args[0]["type"] == "conversation.item.create"
+                        for call in live.socket.send_json.await_args_list)
+    await coordinator._announce(live)
     assert (
-        tasks[0].id not in live.notified_tasks and live.announcement.task_id == tasks[0].id
+        tasks[0].id in live.notified_tasks
+        and tasks[0].announced
+        and sum(call.args[0]["type"] == "conversation.item.create"
+                for call in live.socket.send_json.await_args_list) == message_count
         and (blocked_event != "conversation.item.create" or "response.create" not in sent)
         and (blocked_event != "response.create" or "response.cancel" in sent)
         and (blocked_event != "response.create-user-response" or "response.cancel" not in sent)
@@ -406,7 +406,7 @@ async def test_multiple_completed_results_are_announced_without_maintenance(monk
         await coordinator.event(live, {"type": "response.done", "response": {"status": "completed", "output": []}})
         await coordinator.event(live, {"type": "output_audio_buffer.stopped", "response_id": "first"})
         await asyncio.wait_for(wait_for_response(2), 2)
-        assert live.notified_tasks == {tasks[0].id} and live.announcement.task_id == tasks[1].id
+        assert live.notified_tasks == {tasks[0].id, tasks[1].id} and live.announcement.task_id == tasks[1].id
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
@@ -518,6 +518,8 @@ async def test_completed_status_delivers_the_answer_before_reconciliation(voice_
         await delegation.reconcile(db)
     sent = tree.socket.send_json.call_count
     await tree.coordinator._announce(live)
+    async with tree.factory() as db:
+        assert (await db.get(VoiceDelegation, task.id)).announced
     assert tree.socket.send_json.call_count == sent
 
 
