@@ -29,7 +29,7 @@ function invalidateQueueSession(store, sessionId) {
 
 export const outboxActions = {
     async send(content, { preserveDraft = false, interrupt = false, activeFile } = {}) {
-      if (this.loading || this.outboxSaving || this.historyActionPending || this.queueUndoId) return null
+      if (this.loading || this.sessionVerifying || this.cachedTranscript || this.outboxSaving || this.historyActionPending || this.queueUndoId) return null
       const sessionId = this.current?.id
       const ownerUserId = this.draftOwnerUserId
       const draft = this.drafts.newSession

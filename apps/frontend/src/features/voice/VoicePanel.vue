@@ -64,7 +64,7 @@ const { confirm } = useConfirm()
 const starting = ref(false), storedTasks = ref([])
 const hiddenTasks = ref(new Set()), expiryTimers = new Map()
 let taskRequest, refreshWhenVisible = false, disposed = false
-const taskSessionId = computed(() => chat.current?.archived || chat.current?.readOnly ? null : chat.current?.id)
+const taskSessionId = computed(() => chat.sessionVerifying || chat.current?.archived || chat.current?.readOnly ? null : chat.current?.id)
 const availableTasks = computed(() => voice.active && voice.sessionId === chat.current?.id ? voice.tasks : storedTasks.value)
 const tasks = computed(() => availableTasks.value.filter((task) => !hiddenTasks.value.has(task.taskId)))
 const canStartWhileRunning = computed(() => tasks.value.some((task) => task.active && task.sessionId === chat.current?.id))

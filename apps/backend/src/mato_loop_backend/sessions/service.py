@@ -36,6 +36,7 @@ from mato_loop_backend.agent.session_settings import RunSessionSettings
 from mato_loop_backend.agent.todos import todo_snapshot
 from mato_loop_backend.automations import automation_impact_token
 from mato_loop_backend.chat_history import ChatHistoryService
+from mato_loop_backend.diagnostics.timing import serialization_timing
 from mato_loop_backend.execution import (
     DirectoryResult,
     ExecutionClient,
@@ -97,6 +98,9 @@ ACTIVE_RUN_STATUSES = ("queued", "running", "waiting_approval", "waiting_input")
 _MESSAGE_PAGE_BYTES = 192_000
 _HISTORY_PREVIEW_SECTIONS = 6
 _HISTORY_PREVIEW_CARRIERS = 120
+_FIRST_VIEW_SECTIONS = 2
+_FIRST_VIEW_CARRIERS = 36
+_FIRST_VIEW_BYTES = 48_000
 
 
 PayloadSerializer = Callable[..., Awaitable[dict[str, Any]]]
@@ -473,6 +477,7 @@ async def session_detail_payload(
     message_serializer: MessageSerializer,
     context_summary_serializer: MessageSerializer,
     history_preview: bool = False,
+    first_view: bool = False,
 ) -> dict[str, Any]:
     messages, context_summaries, next_message_cursor = await session_message_page(
         db,
@@ -480,17 +485,10 @@ async def session_detail_payload(
         page_size=20,
         cursor=None,
         history_preview=history_preview,
+        first_view=first_view,
     )
     attributions = await message_attributions(db, messages)
-    latest_run = await db.scalar(
-        select(AgentRun)
-        .where(
-            AgentRun.session_id == item.id,
-            AgentRun.parent_run_id.is_(None),
-        )
-        .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
-        .limit(1)
-    )
+    latest_run = await _latest_root_run(db, item.id)
     active_run = latest_run if latest_run and latest_run.status in ACTIVE_RUN_STATUSES else None
     if active_run is None or active_run.status in {"waiting_approval", "waiting_input"}:
         active_run = await db.scalar(select(AgentRun).where(
@@ -518,8 +516,7 @@ async def session_detail_payload(
                         Message.session_id == item.id, Message.role == "user",
                     ))).one_or_none()
                     if input_row is not None:
-                        # Check the omitted suffix without loading message bodies. The
-                        # retry action still revalidates the complete locked history.
+                        # The retry action still revalidates the complete locked history.
                         run_id = Message.provider_data["_matoloop"]["runId"].as_string()
                         continuation = Message.provider_data["_matoloop"]["continuationRunId"].as_string()
                         conflict = await db.scalar(select(select(Message.id).where(
@@ -533,6 +530,66 @@ async def session_detail_payload(
                         ).exists()))
                         if conflict is False:
                             retry_message_id = target.id
+    if first_view:
+        session = await session_serializer(db, item)
+        metadata = {"firstView": True}
+    else:
+        session, metadata = await _session_detail_metadata(db, item, latest_run, session_serializer)
+    with serialization_timing():
+        return {
+            **session,
+            **metadata,
+            "messages": [
+                message_serializer(
+                    message,
+                    retry_available=message.id == retry_message_id,
+                    attribution=attributions.get(message.id),
+                    attribution_resolved=True,
+                )
+                for message in messages
+            ],
+            "latestRunId": str(latest_run.id) if latest_run else None,
+            "contextSummaries": [context_summary_serializer(summary) for summary in context_summaries],
+            "nextMessageCursor": next_message_cursor,
+            "activeRun": (
+                {
+                    "id": str(active_run.id),
+                    "status": active_run.status,
+                    "modelName": active_run.model_name,
+                    "agentProfileId": str(active_run.agent_profile_id) if active_run.agent_profile_id else None,
+                    "createdAt": active_run.created_at.isoformat() if active_run.created_at else None,
+                    **run_timing_payload(active_run),
+                }
+                if active_run else None
+            ),
+        }
+
+
+async def _latest_root_run(db: AsyncSession, session_id: UUID) -> AgentRun | None:
+    return await db.scalar(
+        select(AgentRun)
+        .where(
+            AgentRun.session_id == session_id,
+            AgentRun.parent_run_id.is_(None),
+        )
+        .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
+        .limit(1)
+    )
+
+
+async def session_view_metadata(
+    db: AsyncSession, item: ChatSession, serializer: PayloadSerializer,
+) -> dict[str, Any]:
+    session, metadata = await _session_detail_metadata(db, item, await _latest_root_run(db, item.id), serializer)
+    return {"viewMetadata": True, **metadata, **{key: session.get(key) for key in (
+        "archived", "readOnly", "lastMessageAt", "hasUnreadMessages", "effectiveMemoryMode",
+        "memoryToolsAvailable", "memoryUnavailableReason",
+    )}}
+
+
+async def _session_detail_metadata(
+    db: AsyncSession, item: ChatSession, latest_run: AgentRun | None, session_serializer: PayloadSerializer,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     performance_message = aliased(Message)
     performance = performance_message.provider_data["_matoloop"]["performance"]
     latest_performance_provider_data = (
@@ -587,49 +644,16 @@ async def session_detail_payload(
                 break
     finally:
         await snapshots.close()
-    return {
-        **(
-            await session_serializer(
-                db,
-                item,
-                last_message_at=last_message_at,
-                has_unread_messages=has_unread_messages(item, last_assistant_message_at),
-            )
-        ),
+    session = await session_serializer(
+        db, item,
+        last_message_at=last_message_at,
+        has_unread_messages=has_unread_messages(item, last_assistant_message_at),
+    )
+    return session, {
         "lastUserMessageAt": last_user_message_at.isoformat() if last_user_message_at else None,
-        "messages": [
-            message_serializer(
-                message,
-                retry_available=message.id == retry_message_id,
-                attribution=attributions.get(message.id),
-                attribution_resolved=True,
-            )
-            for message in messages
-        ],
         "todos": todos,
-        "latestRunId": str(latest_run.id) if latest_run else None,
-        "contextSummaries": [
-            context_summary_serializer(summary) for summary in context_summaries
-        ],
-        "nextMessageCursor": next_message_cursor,
         "userRequestCount": user_request_count,
         "latestModelContext": _latest_model_context(latest_performance_data),
-        "activeRun": (
-            {
-                "id": str(active_run.id),
-                "status": active_run.status,
-                "modelName": active_run.model_name,
-                "agentProfileId": (
-                    str(active_run.agent_profile_id)
-                    if active_run.agent_profile_id
-                    else None
-                ),
-                "createdAt": active_run.created_at.isoformat() if active_run.created_at else None,
-                **run_timing_payload(active_run),
-            }
-            if active_run
-            else None
-        ),
     }
 
 
@@ -678,6 +702,7 @@ async def session_message_page(
     cursor: UUID | None,
     history_preview: bool = False,
     newer: bool = False,
+    first_view: bool = False,
 ) -> tuple[list[Message], list[ContextSummary], str | None]:
     cursor_order: tuple[datetime, UUID] | None = None
     if cursor is not None:
@@ -706,6 +731,10 @@ async def session_message_page(
         anchors_statement = anchors_statement.where(order > cursor_order if newer else order < cursor_order)
     sort_order = (Message.created_at, Message.id) if newer else (Message.created_at.desc(), Message.id.desc())
     carrier_limit = _HISTORY_PREVIEW_CARRIERS if preview else page_size
+    section_limit = _HISTORY_PREVIEW_SECTIONS
+    byte_budget = _MESSAGE_PAGE_BYTES
+    if preview and first_view:
+        carrier_limit, section_limit, byte_budget = _FIRST_VIEW_CARRIERS, _FIRST_VIEW_SECTIONS, _FIRST_VIEW_BYTES
     anchors = (
         await db.execute(
             anchors_statement.order_by(*sort_order).limit(
@@ -718,14 +747,14 @@ async def session_message_page(
     count = size = sections = last_boundary = 0
     for anchor in anchors[:carrier_limit]:
         size += getattr(anchor, "payload_bytes", 0)
-        if count and size > _MESSAGE_PAGE_BYTES:
+        if count and size > byte_budget:
             break
         count += 1
         if preview and anchor.section_start:
             sections += 1
             last_boundary = count
-            # Keep short sessions whole; otherwise, stop at the target section.
-            if sections >= _HISTORY_PREVIEW_SECTIONS and len(anchors) > page_size:
+            # Only the existing preview keeps short sessions whole by default.
+            if sections >= section_limit and (first_view or len(anchors) > page_size):
                 break
     if preview and last_boundary and count < len(anchors):
         # If the budget cuts an older section in half, leave that section for

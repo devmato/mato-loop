@@ -60,6 +60,7 @@ import { useToolSettingsStore } from '../src/stores/tool-settings'
 import { useInstanceLimitsStore } from '../src/stores/instance-limits'
 import { useQuestionStore } from '../src/stores/questions'
 import { useControlCenterStore } from '../src/stores/control-center'
+import { useExecutionAgentStore } from '../src/features/computers/store'
 
 let app, root, chat, session, stopResolve, showPage, router, sentMessages, stoppedCount, composer, commentBridge
 const file = (name = 'aufnahme.wav') => new File(['wav'], name, { type: 'audio/wav' })
@@ -453,6 +454,28 @@ describe('voice attachment composer', () => {
     expect(skeleton.isConnected).toBe(false)
   })
 
+  it('reconciles a failed cached transcript from its retry button', async () => {
+    const message = { id: 'cached', role: 'user', content: 'Cached', createdAt: '2026-01-01T00:00:00Z' }
+    const target = document.createElement('div')
+    Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { value: 400 } })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    mocks.scrollTarget = target
+    chat.cacheSessionWindow({ id: 'session-1', messages: [message], nextMessageCursor: message.id })
+    let rejectLoad
+    const load = vi.fn().mockReturnValueOnce(new Promise((_, reject) => { rejectLoad = reject }))
+      .mockResolvedValue({ id: 'session-1', messages: [{ ...message, content: 'Reconciled' }] })
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1' ? await load() : { items: [] } }))
+    showPage.value = true
+    await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) [data-message-id="cached"]')).not.toBeNull())
+    target.dispatchEvent(new WheelEvent('wheel', { deltaY: -30 }))
+    await nextTick()
+    expect(root.textContent).not.toContain('Ältere Nachrichten konnten nicht geladen werden.')
+    rejectLoad(new Error('Interrupted'))
+    await vi.waitFor(() => expect(chat.cachedTranscript).toBe(true))
+    await click('Verlauf abgleichen')
+    await vi.waitFor(() => expect([chat.cachedTranscript, chat.current?.messages[0]?.content]).toEqual([false, 'Reconciled']))
+  })
+
   it('reveals a warm reading position before REST and preserves it as the preview reconciles', async () => {
     const target = document.createElement('div')
     Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { value: 1400 } })
@@ -481,13 +504,40 @@ describe('voice attachment composer', () => {
     const savedOffset = () => root.querySelector('.chat-transcript:not(.invisible) [data-message-id="saved"]')?.getBoundingClientRect().top
     try {
       showPage.value = true
-      await vi.waitFor(() => expect([savedOffset(), chat.loading]).toEqual([-20, true]))
+      await vi.waitFor(() => expect([savedOffset(), chat.loading, chat.sessionVerifying]).toEqual([-20, false, true]))
       releaseSession({ id: 'session-1', messages: [newest], nextMessageCursor: newest.id })
       await vi.waitFor(() => expect([savedOffset(), chat.current.messages.map(m => m.id), chat.current.nextMessageCursor])
         .toEqual([-20, ['earlier', 'saved', 'bridge', 'newest'], 'earlier']))
     } finally {
       bounds.mockRestore()
     }
+  })
+
+  it('offers an inline diff for a deleted workspace file with the Control Center closed', async () => {
+    vi.unstubAllGlobals()
+    const sessionId = '550e8400-e29b-41d4-a716-446655440000'
+    const executionAgentId = '550e8400-e29b-41d4-a716-446655440003'
+    const currentDirectory = '/repo'
+    const path = '/repo/old.txt'
+    const query = new URLSearchParams({ scope: 'filesystem', path, session_id: sessionId,
+      execution_agent_id: executionAgentId, current_directory: currentDirectory })
+    const action = { operation: 'delete', kind: 'file', root: 'workspace', filename: 'old.txt', path,
+      executionAgentId, currentDirectory, downloadUrl: `/api/workspace/files/download?${query}` }
+    const messages = [
+      { id: 'user', role: 'user', content: 'Remove the file' },
+      { id: 'tool', role: 'assistant', toolCalls: [{ id: 'call', name: 'delete_path', arguments: {} }] },
+      { id: 'result', role: 'tool', toolCallId: 'call', fileActions: [action] },
+      { id: 'final', role: 'assistant', content: 'Done' }
+    ]
+    useExecutionAgentStore().$patch({ loaded: true, items: [{ id: executionAgentId, connected: true, operations: ['git.changes'] }] })
+    await router.push(`/?session=${sessionId}`)
+    mocks.api.get.mockImplementation(async url => ({ data: url === `/sessions/${sessionId}`
+      ? { id: sessionId, preferredExecutionAgentId: executionAgentId, currentDirectory, messages }
+      : url === '/workspace/git-changes'
+        ? { repository: currentDirectory, files: [{ path: 'old.txt', status: 'deleted', additions: 0, deletions: 1 }] }
+        : { items: [] } }))
+    showPage.value = true
+    await vi.waitFor(() => expect(root.querySelector('[aria-label="Diff öffnen: /repo/old.txt"]')).not.toBeNull())
   })
 
   it('opens a cold section directly and scrolls forward one page at a time into the live tail', async () => {
@@ -762,7 +812,7 @@ describe('voice attachment composer', () => {
     expect(latest()).not.toBeNull()
     expect(target.scrollTop).toBe(0)
     expect(older).not.toHaveBeenCalled()
-    expect(mocks.api.get).toHaveBeenCalledWith('/sessions/session-1', expect.objectContaining({ params: { historyPreview: true } }))
+    expect(mocks.api.get).toHaveBeenCalledWith('/sessions/session-1', expect.objectContaining({ params: { historyPreview: true, firstView: true } }))
 
     const getBounds = HTMLElement.prototype.getBoundingClientRect
     const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {

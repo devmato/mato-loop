@@ -4,21 +4,26 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from functools import partial
 from typing import Annotated
 from uuid import UUID
 
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.types import Send
 
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.change_events import (
+    MAX_BATCH_CHANGES,
     PROJECT_RESOURCES,
     SUMMARY_RESOURCES,
     ChangeBatch,
+    ChangeDelivery,
     ChangeSummaries,
     SummaryMap,
     change_events,
@@ -34,6 +39,18 @@ router = APIRouter(prefix="/events")
 logger = logging.getLogger(__name__)
 
 
+class ChangeStreamResponse(StreamingResponse):
+    body_iterator: AsyncGenerator[str]
+
+    async def stream_response(self, send: Send) -> None:
+        try:
+            await super().stream_response(send)
+        finally:
+            # A failed ASGI send can leave the generator suspended at yield.
+            with CancelScope(shield=True):
+                await self.body_iterator.aclose()
+
+
 class ChangeHint(BaseModel):
     resource: str
     session_id: UUID | None = Field(default=None, alias="sessionId")
@@ -41,9 +58,10 @@ class ChangeHint(BaseModel):
     summary: dict | None = None
 
 
-def _event(kind: str, hints: list[ChangeHint]) -> str:
+def _event(kind: str, hints: list[ChangeHint], cursor: str | None = None) -> str:
     payload = [hint.model_dump(mode="json", by_alias=True, exclude_unset=True) for hint in hints]
-    return f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
+    checkpoint = f"id: {cursor}\n" if cursor is not None else ""
+    return f"{checkpoint}event: {kind}\ndata: {json.dumps(payload)}\n\n"
 
 
 def _hint(resource: str, resource_id: UUID | None) -> ChangeHint:
@@ -81,13 +99,28 @@ async def change_summaries(user_id: UUID, changes: ChangeBatch) -> ChangeSummari
 
 async def _load_summaries(user_id: UUID, changes: ChangeBatch) -> ChangeSummaries:
     try:
-        # Keep a stalled projection from blocking later approvals and questions on this stream.
+        # Bound DB work and preserve the scoped REST recovery path if it fails.
         async with asyncio.timeout(3):
             return await change_summaries(user_id, changes)
     except Exception:
         # Unenriched hints retain the REST recovery path.
         logger.exception("Failed to build change event summaries")
         return {}, {}
+
+
+def _summary_hints(changes: ChangeBatch, summaries: ChangeSummaries) -> list[ChangeHint]:
+    sessions, projects = summaries
+    result = []
+    for resource, resource_id in changes:
+        if resource not in SUMMARY_RESOURCES:
+            continue
+        hint = _hint(resource, resource_id)
+        mapping = projects if resource == "project_summaries" else sessions
+        key = str(resource_id)
+        if key in mapping:
+            hint.summary = mapping[key]
+        result.append(hint)
+    return result
 
 
 @router.get("")
@@ -98,37 +131,111 @@ async def stream_changes(
 ) -> StreamingResponse:
     user_id = user.id
     token = request.cookies.get(get_runtime_config().session_cookie_name)
+    cursor = request.headers.get("last-event-id") or request.query_params.get("cursor")
     await db.rollback()
 
     async def events():
         next_auth_check = time.monotonic() + 15
-        async with aclosing(change_events.subscribe(user_id)) as stream:
-            async for changes in stream:
-                if time.monotonic() >= next_auth_check:
-                    async with AsyncSessionFactory() as auth_db:
-                        try:
-                            current_user = await require_user(auth_db, token)
-                        except ApiError:
-                            return
-                        if current_user.id != user_id:
-                            return
-                    next_auth_check = time.monotonic() + 15
-                payload = [_hint(resource, resource_id) for resource, resource_id in changes]
-                summary_hints = [hint for hint in payload if hint.resource in SUMMARY_RESOURCES]
-                other_hints = [hint for hint in payload if hint.resource not in SUMMARY_RESOURCES]
-                if other_hints or not changes:
-                    yield _event("changed" if changes else "keepalive", other_hints)
-                if summary_hints:
-                    sessions, projects = await changes.project(partial(_load_summaries, user_id, changes))
-                    for hint in summary_hints:
-                        if hint.resource == "project_summaries":
-                            summaries, target = projects, str(hint.project_id)
-                        else:
-                            summaries, target = sessions, str(hint.session_id)
-                        if target in summaries:
-                            hint.summary = summaries[target]
-                    yield _event("changed", summary_hints)
 
-    return StreamingResponse(events(), media_type="text/event-stream", headers={
+        async def authorized() -> bool:
+            nonlocal next_auth_check
+            if time.monotonic() < next_auth_check:
+                return True
+            async with AsyncSessionFactory() as auth_db:
+                try:
+                    current_user = await require_user(auth_db, token)
+                except ApiError:
+                    return False
+            next_auth_check = time.monotonic() + 15
+            return current_user.id == user_id
+
+        async with aclosing(change_events.subscribe(user_id, cursor)) as stream:
+            next_batch = asyncio.ensure_future(anext(stream))
+            projecting: tuple[ChangeDelivery, asyncio.Task[ChangeSummaries]] | None = None
+            discarded = False
+            queued: ChangeDelivery | None = None
+
+            def project(delivery: ChangeDelivery):
+                changes = delivery.changes
+                return delivery, changes.acquire_projection(partial(_load_summaries, user_id, changes))
+
+            try:
+                while next_batch is not None or projecting is not None:
+                    await asyncio.wait(
+                        [task for task in (next_batch, projecting[1] if projecting else None) if task is not None],
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if not await authorized():
+                        return
+                    if discarded and projecting is not None and projecting[1].done():
+                        previous, task = projecting
+                        previous.changes.release_projection(task)
+                        projecting = None
+                        discarded = False
+                    if next_batch is not None and next_batch.done():
+                        try:
+                            delivery = next_batch.result()
+                        except StopAsyncIteration:
+                            next_batch = None
+                        else:
+                            next_batch = asyncio.ensure_future(anext(stream))
+                            changes = delivery.changes
+                            if ("all", None) in changes:
+                                # Reset covers older hints, but the outstanding task still occupies the slot.
+                                discarded = projecting is not None
+                                queued = None
+                                yield _event("changed", [_hint("all", None)], delivery.cursor)
+                            else:
+                                other = [_hint(resource, target) for resource, target in changes if resource not in SUMMARY_RESOURCES]
+                                has_summaries = len(other) < len(changes)
+                                if discarded:
+                                    other.extend(_summary_hints(changes, ({}, {})))
+                                elif projecting is not None and has_summaries:
+                                    summaries = ChangeBatch(change for change in changes if change[0] in SUMMARY_RESOURCES)
+                                    merged = summaries if queued is None else ChangeBatch(queued.changes | summaries)
+                                    if len(merged) > MAX_BATCH_CHANGES:
+                                        # Backpressure fallback stays scoped to the affected summaries.
+                                        other.extend(_summary_hints(ChangeBatch(projecting[0].changes | merged), ({}, {})))
+                                        discarded = True
+                                        queued = None
+                                    else:
+                                        queued = ChangeDelivery(merged, delivery.cursor)
+                                elif has_summaries:
+                                    # Project the original broker batch so live streams share its task.
+                                    projecting = project(delivery)
+                                elif queued is not None:
+                                    queued = ChangeDelivery(queued.changes, delivery.cursor)
+                                elif projecting is not None:
+                                    projecting = ChangeDelivery(projecting[0].changes, delivery.cursor), projecting[1]
+                                # Fast hints may pass pending summaries, but their IDs must not.
+                                checkpoint = delivery.cursor if projecting is None or discarded else None
+                                if not changes:
+                                    yield _event("keepalive", [], checkpoint)
+                                for offset in range(0, len(other), MAX_BATCH_CHANGES):
+                                    end = offset + MAX_BATCH_CHANGES
+                                    yield _event("changed", other[offset:end], checkpoint if end >= len(other) else None)
+                    if not discarded and projecting is not None and projecting[1].done():
+                        if not await authorized():
+                            return
+                        delivery, result = projecting
+                        delivery.changes.release_projection(result)
+                        projecting = project(queued) if queued is not None else None
+                        queued = None
+                        summaries = ({}, {}) if result.cancelled() else result.result()
+                        yield _event("changed", _summary_hints(delivery.changes, summaries), delivery.cursor)
+            finally:
+                # Close the iterator only after its outstanding read has finished.
+                if next_batch is not None:
+                    next_batch.cancel()
+                pending = [next_batch] if next_batch is not None else []
+                if projecting is not None:
+                    delivery, result = projecting
+                    if delivery.changes.release_projection(result):
+                        pending.append(result)
+                with CancelScope(shield=True):
+                    if pending:
+                        await asyncio.gather(*pending, return_exceptions=True)
+
+    return ChangeStreamResponse(events(), media_type="text/event-stream", headers={
         "Cache-Control": "no-cache", "X-Accel-Buffering": "no",
     })

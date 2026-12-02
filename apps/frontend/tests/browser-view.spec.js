@@ -89,6 +89,19 @@ it('does not draw an image which finishes after a tab change or disconnect', () 
   expect(view.canvas.getContext('2d').drawImage).not.toHaveBeenCalled()
 })
 
+it('decodes only the latest parked frame when the same remote view becomes visible', () => {
+  view.receive(packet(frame).buffer)
+  view.watchFrame(false)
+  images[0].onload()
+  expect(view.canvas.getContext('2d').drawImage).not.toHaveBeenCalled()
+  view.receive(packet({ ...frame, data: 'bGFzdA==' }).buffer)
+  expect(images).toHaveLength(1)
+  view.watchFrame(true)
+  expect(images[1].src).toBe('data:image/jpeg;base64,bGFzdA==')
+  images[1].onload()
+  expect(view.canvas.getContext('2d').drawImage).toHaveBeenCalledOnce()
+})
+
 it('connects and answers a website dialog before the first image', () => {
   view.addEventListener('connect', () => view.send({ kind: 'dialog', accept: true }))
   view.receive(packet({ ...frame, type: 'state', dialog: { type: 'alert', message: 'Hello' } }).buffer)

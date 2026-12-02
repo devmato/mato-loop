@@ -915,7 +915,8 @@ class VoiceCoordinator:
     async def _listen_for_results(self, live: LiveConnection) -> None:
         try:
             async with aclosing(change_events.subscribe(live.user_id)) as changes:
-                async for batch in changes:
+                async for delivery in changes:
+                    batch = delivery.changes
                     if ("all", None) in batch or ("voice_tasks", live.session_id) in batch or ("voice_tasks", None) in batch:
                         live.result_check_pending = True
                         live.result_wakeup.set()

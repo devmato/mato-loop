@@ -623,8 +623,7 @@ async def test_user_speech_during_announcement_does_not_replay_result(monkeypatc
 
 async def test_multiple_completed_results_are_announced_without_maintenance(monkeypatch):
     coordinator, live, tasks = _result_announcement_setup(monkeypatch, 2)
-    live.result_check_pending = True
-    live.result_wakeup.set()
+    listener = asyncio.create_task(coordinator._listen_for_results(live))
     worker = asyncio.create_task(coordinator._process_results(live))
     try:
         async def wait_for_response(count):
@@ -642,8 +641,9 @@ async def test_multiple_completed_results_are_announced_without_maintenance(monk
         await asyncio.wait_for(wait_for_response(2), 2)
         assert live.notified_tasks == {tasks[0].id, tasks[1].id} and live.announcement.task_id == tasks[1].id
     finally:
+        listener.cancel()
         worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
+        await asyncio.gather(listener, worker, return_exceptions=True)
 
 
 @pytest.mark.parametrize(("error", "admitted"), [

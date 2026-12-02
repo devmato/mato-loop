@@ -1567,8 +1567,50 @@ def test_session_payload_ignores_invalid_persisted_file_view() -> None:
     }
 
 
+def test_first_view_keeps_session_state_without_loading_detail_metadata() -> None:
+    from mato_loop_backend.api.routes import sessions as sessions_route
+
+    user = _user()
+    session = ChatSession(
+        id=uuid4(), user_id=user.id, title="Test", parent_session_id=uuid4(), project_id=uuid4(),
+        memory_mode="full", current_directory="/work",
+    )
+    latest = AgentRun(id=uuid4(), session_id=session.id, status="waiting_input")
+    running = AgentRun(id=uuid4(), session_id=session.id, status="running")
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.side_effect = [session, latest, running, session.project_id]
+    db.execute.return_value = MagicMock(all=MagicMock(return_value=[]))
+
+    app = FastAPI()
+    app.include_router(sessions_route.router, prefix="/api")
+    app.dependency_overrides[get_db_session] = lambda: db
+    app.dependency_overrides[require_user] = lambda: user
+    with TestClient(app) as client:
+        response = client.get(f"/api/sessions/{session.id}", params={"historyPreview": "true", "firstView": "true"})
+
+    assert response.status_code == 200
+    assert [metric.split(";", 1)[0] for metric in response.headers["Server-Timing"].split(", ")] == [
+        "app", "db_checkout", "db_sql", "serialize",
+    ]
+    result = response.json()
+
+    assert result["firstView"] is True
+    assert result["readOnly"] and result["archived"]
+    assert result["currentDirectory"] == "/work"
+    assert result["memoryMode"] == "full"
+    assert result["latestRunId"] == str(latest.id)
+    assert result["activeRun"]["id"] == str(running.id)
+    assert not result.keys() & {
+        "lastMessageAt", "hasUnreadMessages", "lastUserMessageAt", "todos", "userRequestCount",
+        "latestModelContext", "effectiveMemoryMode", "memoryToolsAvailable", "memoryUnavailableReason",
+    }
+    assert db.execute.await_count == 1  # Only transcript anchors; no aggregates or settings queries.
+    db.stream_scalars.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("history_preview", "first_view"), [(False, False), (False, True), (True, True)])
 @pytest.mark.parametrize("input_outside_page", [False, True])
-async def test_session_payload_marks_latest_restart_error_retryable(input_outside_page) -> None:
+async def test_session_payload_marks_latest_restart_error_retryable(input_outside_page, history_preview, first_view) -> None:
     user = _user()
     session = ChatSession(
         id=uuid4(),
@@ -1602,9 +1644,9 @@ async def test_session_payload_marks_latest_restart_error_retryable(input_outsid
     summaries.all.return_value = []
     anchors = MagicMock()
     anchors.all.return_value = [
-        SimpleNamespace(created_at=created_at, id=error_message.id, payload_bytes=2_000),
-        SimpleNamespace(created_at=created_at, id=user_message.id, payload_bytes=192_000),
-    ] if input_outside_page else [SimpleNamespace(created_at=created_at, id=user_message.id)]
+        SimpleNamespace(created_at=created_at, id=error_message.id, payload_bytes=2_000, section_start=False),
+        SimpleNamespace(created_at=created_at, id=user_message.id, payload_bytes=192_000, section_start=True),
+    ] if input_outside_page else [SimpleNamespace(created_at=created_at, id=user_message.id, section_start=True)]
     aggregate = MagicMock()
     aggregate.one.return_value = (created_at, created_at, 1, None, created_at)
     direct_links = MagicMock()
@@ -1626,23 +1668,28 @@ async def test_session_payload_marks_latest_restart_error_retryable(input_outsid
     db.scalar.side_effect = [session, None, None, False] if input_outside_page else [session, None, None]
     input_result = MagicMock()
     input_result.one_or_none.return_value = SimpleNamespace(created_at=created_at, id=user_message.id)
+    lightweight = history_preview and first_view
     db.execute.side_effect = [anchors, direct_links, no_automation_links] + (
         [input_result] if input_outside_page else []
-    ) + [aggregate]
+    ) + ([] if lightweight else [aggregate])
 
-    result = await get_session(session.id, user, db)
+    result = await get_session(session.id, user, db, history_preview=history_preview, first_view=first_view)
 
     assert [message["retryAvailable"] for message in result["messages"]] == (
         [True] if input_outside_page else [False, True]
     )
+    assert result.get("firstView", False) is lightweight
+    if lightweight:
+        db.stream_scalars.assert_not_awaited()
 
 
-@pytest.mark.parametrize(("page_size", "neighbor_bytes", "continuation", "scripted", "newer"), [
-    (1, 2_000, False, False, False), (2, 192_000, False, False, False), (1, 2_000, True, False, False),
-    (1, 2_000, False, True, False), (2, 192_000, True, False, True),
+@pytest.mark.parametrize(("page_size", "neighbor_bytes", "continuation", "scripted", "newer", "first_view"), [
+    (1, 2_000, False, False, False, False), (2, 192_000, False, False, False, False),
+    (1, 2_000, True, False, False, False), (1, 2_000, False, True, False, False),
+    (2, 192_000, True, False, True, False), (20, 50_000, False, True, False, True),
 ])
 async def test_session_message_page_keeps_non_tool_anchor_with_results_and_cursor(
-    page_size, neighbor_bytes, continuation, scripted, newer,
+    page_size, neighbor_bytes, continuation, scripted, newer, first_view,
 ) -> None:
     session_id = uuid4()
     created_at = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
@@ -1667,8 +1714,8 @@ async def test_session_message_page_keeps_non_tool_anchor_with_results_and_curso
         message.attachments = []
     anchors = MagicMock()
     anchors.all.return_value = [
-        SimpleNamespace(created_at=created_at, id=assistant.id, payload_bytes=2_000),
-        SimpleNamespace(created_at=neighbor.created_at, id=neighbor.id, payload_bytes=neighbor_bytes),
+        SimpleNamespace(created_at=created_at, id=assistant.id, payload_bytes=2_000, section_start=False),
+        SimpleNamespace(created_at=neighbor.created_at, id=neighbor.id, payload_bytes=neighbor_bytes, section_start=True),
     ]
     messages = MagicMock()
     messages.all.return_value = [assistant]
@@ -1700,13 +1747,17 @@ async def test_session_message_page_keeps_non_tool_anchor_with_results_and_curso
         page_size=page_size,
         cursor=continuation_id if continuation else None,
         newer=newer,
+        history_preview=first_view,
+        first_view=first_view,
     )
 
     assert [message.id for message in items] == [assistant.id, tool_result.id]
     assert context_summaries == [summary]
     assert next_cursor == str(assistant.id)
     anchor_query = db.execute.await_args.args[0]
-    assert list(anchor_query.selected_columns.keys()) == ["created_at", "id", "payload_bytes"]
+    assert list(anchor_query.selected_columns.keys()) == ["created_at", "id", "payload_bytes"] + (
+        ["section_start"] if first_view else []
+    )
     assert "chat_sessions" not in str(anchor_query)
     assert "messages.role !=" in str(anchor_query)
     message_query, result_query = [call.args[0] for call in db.scalars.await_args_list[:2]]
@@ -1766,6 +1817,24 @@ async def test_session_message_page_omits_legacy_orphan_results() -> None:
     db.scalars.assert_not_awaited()
 
 
+async def test_first_view_keeps_latest_complete_sections_instead_of_entire_short_history() -> None:
+    session_id = uuid4()
+    now = datetime.now(UTC)
+    anchors = [SimpleNamespace(
+        id=uuid4(), created_at=now - timedelta(seconds=index), payload_bytes=2_000, section_start=index % 2 == 1,
+    ) for index in range(8)]
+    db = AsyncMock(spec=AsyncSession)
+    db.execute.return_value = MagicMock(all=MagicMock(return_value=anchors))
+    db.scalars.return_value = MagicMock(all=MagicMock(return_value=[]))
+
+    _, _, cursor = await session_message_page(
+        db, session_id, page_size=20, cursor=None, history_preview=True, first_view=True,
+    )
+
+    assert cursor == str(anchors[3].id)
+    assert [row.id for row in anchors[:4]] in db.scalars.await_args_list[0].args[0].compile().params.values()
+
+
 async def test_message_window_loads_only_the_requested_tool_carrier_section() -> None:
     session_id = uuid4()
     now = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
@@ -1794,7 +1863,8 @@ async def test_message_window_loads_only_the_requested_tool_carrier_section() ->
     assert (next_turn.created_at, next_turn.id) not in db.scalars.await_args_list[1].args[0].compile().params.values()
 
 
-async def test_session_owner_cannot_read_another_users_session() -> None:
+@pytest.mark.parametrize("first_view", [False, True])
+async def test_session_owner_cannot_read_another_users_session(first_view) -> None:
     owner = _user()
     other = _user()
     session = ChatSession(id=uuid4(), user_id=owner.id, title="Privat")
@@ -1802,7 +1872,7 @@ async def test_session_owner_cannot_read_another_users_session() -> None:
     db.scalar.return_value = None
 
     with pytest.raises(ApiError) as exc_info:
-        await get_session(session.id, other, db, history_preview=True)
+        await get_session(session.id, other, db, history_preview=True, first_view=first_view)
 
     assert exc_info.value.code == "session.notFound"
     db.scalars.assert_not_awaited()

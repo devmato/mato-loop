@@ -1345,10 +1345,25 @@ describe('chat drafts', () => {
     api.get.mockReturnValueOnce(new Promise((resolve) => { finishLoad = resolve }))
     const first = chat.loadSession('session-1')
     const second = chat.loadSession('session-1')
-    const opening = [chat.current.messages[0].id, chat.loading, await chat.loadOlderMessages(), api.get.mock.calls.length]
+    const opening = [chat.current.messages[0].id, chat.loading, chat.sessionVerifying, await chat.loadOlderMessages(), api.get.mock.calls.length]
     finishLoad({ data: { id: 'session-1', messages: [{ id: 'fresh' }] } })
     await Promise.all([first, second])
-    expect([opening, chat.current.messages[0].id]).toEqual([['cached', true, [], 1], 'fresh'])
+    expect([opening, chat.current.messages[0].id]).toEqual([['cached', false, true, [], 1], 'fresh'])
+  })
+
+  it('does not send history mutations from an unverified transcript', async () => {
+    const chat = useChatStore()
+    const user = { id: 'cached', role: 'user' }
+    const failure = { id: 'failure', role: 'assistant', kind: 'runtime_error' }
+    chat.applySessionResult({ id: 'session-1', messages: [user, failure] })
+    let rejectLoad
+    api.get.mockReturnValueOnce(new Promise((_, reject) => { rejectLoad = reject }))
+    const opening = chat.loadSession('session-1')
+    const mutate = () => Promise.all([chat.undoUserMessage(user), chat.retryFailedMessage(failure)])
+    const verifying = await mutate()
+    rejectLoad(new Error('Network unavailable'))
+    await opening
+    expect([verifying, await mutate(), api.post.mock.calls]).toEqual([[null, null], [null, null], []])
   })
 
   it('drops cached details and pending session responses when the owner changes', async () => {

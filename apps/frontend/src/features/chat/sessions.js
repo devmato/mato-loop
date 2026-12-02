@@ -10,11 +10,14 @@ import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import { errorDescriptor } from 'src/utils/api-errors'
 import { SESSION_PAGE_SIZE, ACTIVE_TITLE_GENERATION_STATUSES, compareMessages, mergeMessages, notifyWorktreeFallback, sessionStateAfterMutation } from 'src/features/chat/model'
 import { useSessionTabsStore } from './session-tabs-store'
-import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
+import { MAX_SESSION_TABS_LIMIT, useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 
 const summarySyncs = new WeakMap()
 const SESSION_CACHE_LIMIT = 180
+const SESSION_CACHE_BYTES = 8 * 1024 * 1024
 const REOPEN_HISTORY_PAGE_LIMIT = 2
+const detailFields = ['lastMessageAt', 'lastUserMessageAt', 'hasUnreadMessages', 'todos', 'userRequestCount',
+  'latestModelContext', 'effectiveMemoryMode', 'memoryToolsAvailable', 'memoryUnavailableReason']
 
 const sessionAccessFailed = error => [401, 403, 404, 410].includes(error?.response?.status)
 
@@ -459,7 +462,7 @@ export const sessionsActions = {
       }
     },
     async loadSession(id) {
-      if (id && this.selectedSessionId === id && this.loading && this.sessionLoadPromise) {
+      if (id && this.selectedSessionId === id && this.sessionLoadPromise) {
         return this.sessionLoadPromise
       }
       this.sessionRequestController?.abort()
@@ -472,15 +475,18 @@ export const sessionsActions = {
       const loadVersion = this.sessionLoadVersion
       const controller = id ? markRaw(new AbortController()) : null
       this.sessionRequestController = controller
-      this.loading = Boolean(id)
       const tabs = useSessionTabsStore()
       const known = [this.findCachedSession(id), tabs.summaries[id]]
       const cached = id && this.draftOwnerUserId && !known.some(session => session?.archived || session?.archivedAt || session?.readOnly)
         ? this.sessionDetails.find(session => session.id === id && Array.isArray(session.messages)
           && !session.archived && !session.readOnly)
         : null
-      this.current = cached && !cached.historyStale && !this.sessionHistorySyncInterrupted
+      this.current = cached && !cached.historyStale
         ? { ...cached, messages: [...cached.messages], contextSummaries: [...(cached.contextSummaries || [])] } : null
+      const warm = Boolean(this.current)
+      this.loading = Boolean(id) && !warm
+      this.sessionVerifying = Boolean(id)
+      this.cachedTranscript = warm && this.sessionHistorySyncInterrupted
       this.olderMessagesLoading = false
       this.olderMessagesLoadFailed = false
       this.olderMessagesPromise = null
@@ -520,7 +526,7 @@ export const sessionsActions = {
       const request = (async () => {
         try {
           const { data: session } = await api.get(`/sessions/${id}`, {
-            signal: controller.signal, params: { historyPreview: true }
+            signal: controller.signal, params: { historyPreview: true, firstView: true }
           })
           if (!stillSelected()) return
           if (session.readOnly && session.parentSessionId) {
@@ -528,9 +534,9 @@ export const sessionsActions = {
             this.sessionDetails = this.sessionDetails.filter(item => item.id !== id)
             return session
           }
-          // Bridge nearby cached rows with contiguous authoritative pages. A
-          // distant reading position is restored separately via a history window.
-          const boundary = !session.archived && !session.readOnly && cached?.messages?.find(message => message.role !== 'tool')
+          // A cold open never waits for paging. A warm view can bridge the
+          // gap behind the scenes while its already positioned window is visible.
+          const boundary = warm && !session.archived && !session.readOnly && cached.messages.find(message => message.role !== 'tool')
           const seenCursors = new Set()
           let historyFailed = false
           while (boundary?.createdAt && session.nextMessageCursor && seenCursors.size < REOPEN_HISTORY_PAGE_LIMIT) {
@@ -562,27 +568,59 @@ export const sessionsActions = {
           controlCenter.syncSession(session)
           this.currentHistoryRevision = historyRevision
           this.applySessionResult(session)
+          this.cachedTranscript = false
+          this.sessionVerifying = false
+          this.loading = false
           this.olderMessagesLoadFailed = historyFailed
           if (session.activeRun && this.runId !== session.activeRun.id) {
             this.watchRun(id, session.activeRun.id, session.activeRun)
           } else if (!session.activeRun && !this.running) {
             this.clearActivity()
           }
+          if (session.firstView) this.scheduleSessionDetails(id)
           return session
         } catch (error) {
           if (!stillSelected()) return
+          if (warm && !sessionAccessFailed(error) && this.current?.id === id) {
+            this.cachedTranscript = true
+            return this.current
+          }
           this.clearFailedSessionLoad(id, error)
           throw error
         } finally {
           if (this.sessionRequestController === controller) this.sessionRequestController = null
           if (this.sessionLoadVersion === loadVersion) {
             this.loading = false
+            this.sessionVerifying = false
             this.sessionLoadPromise = null
           }
         }
       })()
       this.sessionLoadPromise = markRaw(request)
       return request
+    },
+    scheduleSessionDetails(id) {
+      const version = this.sessionLoadVersion
+      // Start after the initial transcript has had a chance to paint. Detail
+      // hydration carries no history and must not overwrite live run state.
+      setTimeout(async () => {
+        const current = () => this.current?.id === id && this.sessionLoadVersion === version
+          && this.current.firstView && !this.sessionRefreshPromise
+        if (!current()) return
+        try {
+          const { data } = await api.get(`/sessions/${id}`, {
+            params: { viewMetadata: true }, suppressErrorToast: true
+          })
+          if (!current() || !data.viewMetadata) return
+          for (const field of detailFields) this.current[field] = data[field]
+          for (const field of ['archived', 'readOnly']) this.current[field] = data[field]
+          delete this.current.firstView
+          this.updateSessionSummary(this.current)
+          this.cacheSessionWindow(this.current)
+        } catch (error) {
+          if (current() && sessionAccessFailed(error)) this.clearFailedSessionLoad(id, error)
+        }
+      }, 120)
     },
     clearFailedSessionLoad(id, error) {
       this.sessionRequestController?.abort()
@@ -591,6 +629,8 @@ export const sessionsActions = {
       this.sessionDetails = this.sessionDetails.filter(session => session.id !== id)
       this.loadError = error
       this.loading = false
+      this.sessionVerifying = false
+      this.cachedTranscript = false
       this.sessionLoadPromise = null
     },
     async refreshMessage(sessionId, messageId) {
@@ -684,6 +724,7 @@ export const sessionsActions = {
             }
             this.currentHistoryRevision = historyRevision
             this.applySessionResult(session)
+            this.cachedTranscript = false
             useControlCenterStore().syncBrowserTab(session)
             this.loadError = null
             if (session.activeRun && this.runId !== session.activeRun.id) {
@@ -760,7 +801,7 @@ export const sessionsActions = {
       return true
     },
     async loadOlderMessages(id = this.current?.id, pageSize = SESSION_PAGE_SIZE) {
-      if (this.loading) return []
+      if (this.loading || this.transcriptUnverified) return []
       const session = this.current
       const cursor = session?.id === id ? session.nextMessageCursor : null
       if (this.olderMessagesPromise) return await this.olderMessagesPromise
@@ -800,7 +841,7 @@ export const sessionsActions = {
       }
     },
     async updateActive(patch, { draftOnly = false } = {}) {
-      if (this.loading) return
+      if (this.loading || this.sessionVerifying || this.cachedTranscript) return
       if (this.current) {
         const sessionId = this.current.id
         const profileSelection = Object.hasOwn(patch, 'agent_profile_id') || Object.hasOwn(patch, 'session_template_id')
@@ -1062,7 +1103,6 @@ export const sessionsActions = {
     setSessionHistorySyncInterrupted(interrupted) {
       if (this.sessionHistorySyncInterrupted === interrupted) return
       this.sessionHistorySyncInterrupted = interrupted
-      this.invalidateSessionHistory()
     },
     cacheSessionWindow(session) {
       // Pagination and responses started before an incoming change cannot validate the tail.
@@ -1070,13 +1110,18 @@ export const sessionsActions = {
         && this.currentHistoryRevision !== this.sessionHistoryRevision)) return
       const others = this.sessionDetails.filter(item => item.id !== session.id)
       const { messages, contextSummaries, nextMessageCursor } = session
+      const size = Array.isArray(messages) && messages.length + (contextSummaries?.length || 0) <= SESSION_CACHE_LIMIT
+        ? JSON.stringify([messages, contextSummaries]).length * 2 : Infinity
       // Never slice a cursor window: the cursor would skip dropped carriers, and
       // a slice could separate an assistant section from its tool results.
-      this.sessionDetails = !session.archived && !session.readOnly && Array.isArray(messages)
-        && messages.length + (contextSummaries?.length || 0) <= SESSION_CACHE_LIMIT
-        && (!nextMessageCursor || messages.some(message => message.id === nextMessageCursor))
-        ? [{ ...session, messages: [...messages], contextSummaries: [...(contextSummaries || [])] }, ...others].slice(0, 5)
-        : others
+      if (session.archived || session.readOnly) { this.sessionDetails = others; return }
+      if (!Number.isFinite(size) || size > SESSION_CACHE_BYTES
+        || (nextMessageCursor && !messages.some(message => message.id === nextMessageCursor))) return
+      const open = new Set(useSessionTabsStore().items.map(tab => tab.sessionId))
+      const ordered = [...others.filter(item => open.has(item.id)), ...others.filter(item => !open.has(item.id)).slice(0, 4)]
+      let remaining = SESSION_CACHE_BYTES - size
+      this.sessionDetails = [{ ...session, messages: [...messages], contextSummaries: [...(contextSummaries || [])], cacheBytes: size },
+        ...ordered.filter(item => (remaining -= item.cacheBytes || 0) >= 0)].slice(0, MAX_SESSION_TABS_LIMIT + 1)
     },
     async markSessionRead(session) {
       if (!session?.id) return
@@ -1094,6 +1139,8 @@ export const sessionsActions = {
     },
     async undoUserMessage(message, { session = this.current, files, outboxId } = {}) {
       if (!session || message?.role !== 'user' || this.historyActionPending) return null
+      const verifyingSession = () => this.transcriptUnverified && this.selectedSessionId === session.id
+      if (verifyingSession()) return null
       const owner = this.draftOwnerUserId
       this.historyActionPending = true
       try {
@@ -1103,7 +1150,7 @@ export const sessionsActions = {
           notifyError(error, 'Die Anhänge konnten nicht wiederhergestellt werden.')
           throw error
         }
-        if (owner !== this.draftOwnerUserId) return null
+        if (owner !== this.draftOwnerUserId || verifyingSession()) return null
         const replacementError = this.attachmentReplacementError(
           files,
           session.id,
@@ -1164,6 +1211,8 @@ export const sessionsActions = {
           this.sessionLoadVersion += 1
           this.sessionLoadPromise = null
           this.loading = false
+          this.sessionVerifying = false
+          this.cachedTranscript = false
           this.clearRunTracking()
         }
         delete this.drafts.sessionMessages[session.id]
@@ -1195,7 +1244,7 @@ export const sessionsActions = {
     },
     async retryFailedMessage(message) {
       const session = this.current
-      if (!session || this.loading || message?.kind !== 'runtime_error' || this.historyActionPending) return null
+      if (!session || this.loading || this.transcriptUnverified || message?.kind !== 'runtime_error' || this.historyActionPending) return null
       this.historyActionPending = true
       try {
         let data
@@ -1247,12 +1296,8 @@ export const sessionsActions = {
           updatedSession ||= (await api.get(`/sessions/${session.id}`)).data
         } catch (error) {
           if (this.current?.id === session.id && this.sessionLoadVersion === version) {
-            this.sessionRequestController?.abort()
+            this.clearFailedSessionLoad(session.id, error)
             this.sessionLoadVersion += 1
-            this.clearRunTracking()
-            this.current = null
-            this.sessionDetails = this.sessionDetails.filter((item) => item.id !== session.id)
-            this.loadError = error
           }
           throw error
         }
@@ -1261,6 +1306,9 @@ export const sessionsActions = {
         if (stillSelected) {
           this.sessionRequestController?.abort()
           this.sessionLoadVersion += 1
+          this.sessionLoadPromise = null
+          this.sessionVerifying = false
+          this.cachedTranscript = false
           this.clearRunTracking()
           this.applySessionResult(updatedSession)
           if (activeRun) this.watchRun(session.id, data.runId, activeRun)

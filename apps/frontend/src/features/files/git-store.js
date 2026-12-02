@@ -50,13 +50,13 @@ export const useGitChangesStore = defineStore('git-changes', {
     setOverviewContext(context) {
       if (gitContextKey(context) !== gitContextKey(this.overview)) this.overview = contextState(context)
     },
-    async refresh(state = this.current) {
+    async refresh(state = this.current, config = {}) {
       if (!state) return
       const version = ++state.listVersion
       state.loading = true
       state.error = null
       try {
-        const { data } = await api.get('/workspace/git-changes', { params: params(state) })
+        const { data } = await api.get('/workspace/git-changes', { ...config, params: params(state) })
         if (version !== state.listVersion) return
         Object.assign(state, data, { loaded: true })
       } catch (error) {

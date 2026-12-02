@@ -273,8 +273,8 @@ const metadata = computed(() => {
     canRecover: (message.deliveryStatus === 'failed' && message.outboxId === firstQueuedId)
       || Boolean(message.queueRecoveryId && message.queueRecoveryId === firstQueuedId),
     actionLoading: props.messageActionId === message.id,
-    undoDisabled: chat.historyActionPending || chat.queueUndoId !== null || props.messageActionId !== null,
-    actionDisabled: chat.loading || chat.queueUndoId !== null
+    undoDisabled: chat.transcriptUnverified || chat.historyActionPending || chat.queueUndoId !== null || props.messageActionId !== null,
+    actionDisabled: chat.loading || chat.transcriptUnverified || chat.queueUndoId !== null
       || (props.messageActionId !== null && props.messageActionId !== message.id)
   }
 })

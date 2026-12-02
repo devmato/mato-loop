@@ -39,6 +39,7 @@ from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.chat_history import ChatHistoryError, ChatHistoryService
 from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.diagnostics.timing import TimedJSONResponse, TimedRoute, serialization_timing
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.events import run_events
 from mato_loop_backend.execution import execution_agent_connections
@@ -115,7 +116,10 @@ from mato_loop_backend.settings import (
 from mato_loop_backend.settings.models import ReasoningEffort, TrustLevel
 from mato_loop_backend.settings.session_profiles import SessionProfileSnapshot
 
-router = APIRouter(prefix="/sessions", dependencies=[Depends(require_user)])
+router = APIRouter(
+    prefix="/sessions", dependencies=[Depends(require_user)],
+    route_class=TimedRoute, default_response_class=TimedJSONResponse,
+)
 logger = logging.getLogger(__name__)
 
 _model_available = session_service.model_available
@@ -341,6 +345,7 @@ async def _attachment_uploads(
     return attachments
 
 
+@serialization_timing()
 def session_payload(
     item: ChatSession,
     *,
@@ -414,6 +419,12 @@ async def _session_payload(
         last_message_at=last_message_at,
         has_unread_messages=has_unread_messages,
     ), "archived": archived}
+
+
+async def _first_view_session_payload(db: AsyncSession, item: ChatSession) -> dict[str, Any]:
+    archived = await is_session_archived(db, item)
+    workspace_context = await session_service.workspace_context(db, item)
+    return {**session_payload(item, workspace_context=workspace_context), "archived": archived}
 
 
 async def _session_list_serializer(
@@ -818,17 +829,23 @@ async def get_session(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     history_preview: Annotated[bool, Query(alias="historyPreview")] = False,
+    first_view: Annotated[bool, Query(alias="firstView")] = False,
+    view_metadata: Annotated[bool, Query(alias="viewMetadata")] = False,
 ) -> dict:
     item = await _owned_session(db, session_id, user.id)
     if item is None:
         raise ApiError(404, "session.notFound")
+    if view_metadata:
+        return await session_service.session_view_metadata(db, item, _session_payload)
+    first_view = first_view and history_preview
     return await session_service.session_detail_payload(
         db,
         item,
-        session_serializer=_session_payload,
+        session_serializer=_first_view_session_payload if first_view else _session_payload,
         message_serializer=partial(message_payload, compact=True),
         context_summary_serializer=context_summary_payload,
         history_preview=history_preview,
+        first_view=first_view,
     )
 
 
@@ -856,21 +873,22 @@ async def get_session_messages(
     except session_service.SessionServiceError as exc:
         _raise_api_error(exc)
     attributions = await session_service.message_attributions(db, messages)
-    return {
-        "items": [
-            message_payload(
-                message,
-                attribution=attributions.get(message.id),
-                attribution_resolved=True,
-                compact=True,
-            )
-            for message in messages
-        ],
-        "contextSummaries": [
-            context_summary_payload(summary) for summary in context_summaries
-        ],
-        "nextCursor": next_cursor,
-    }
+    with serialization_timing():
+        return {
+            "items": [
+                message_payload(
+                    message,
+                    attribution=attributions.get(message.id),
+                    attribution_resolved=True,
+                    compact=True,
+                )
+                for message in messages
+            ],
+            "contextSummaries": [
+                context_summary_payload(summary) for summary in context_summaries
+            ],
+            "nextCursor": next_cursor,
+        }
 
 
 @router.get("/{session_id}/messages/{message_id}/window")
@@ -890,19 +908,20 @@ async def get_session_message_window(
         return {"requiresPaging": True}
     messages, summaries, next_cursor, newer_cursor = window
     attributions = await session_service.message_attributions(db, messages)
-    return {
-        "items": [
-            message_payload(
-                message, attribution=attributions.get(message.id),
-                attribution_resolved=True, compact=True,
-            )
-            for message in messages
-        ],
-        "contextSummaries": [context_summary_payload(summary) for summary in summaries],
-        "nextCursor": next_cursor,
-        "hasNewer": newer_cursor is not None,
-        "newerCursor": newer_cursor,
-    }
+    with serialization_timing():
+        return {
+            "items": [
+                message_payload(
+                    message, attribution=attributions.get(message.id),
+                    attribution_resolved=True, compact=True,
+                )
+                for message in messages
+            ],
+            "contextSummaries": [context_summary_payload(summary) for summary in summaries],
+            "nextCursor": next_cursor,
+            "hasNewer": newer_cursor is not None,
+            "newerCursor": newer_cursor,
+        }
 
 
 @router.get("/{session_id}/children")

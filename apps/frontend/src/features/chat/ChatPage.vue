@@ -27,6 +27,10 @@
         <q-btn flat no-caps color="primary" label="Archiv öffnen" :to="{ name: 'archive' }" />
       </template>
     </q-banner>
+    <div v-if="!routeSubagentId && chat.cachedTranscript && chat.current?.id === routeSessionId" class="text-body2 app-muted q-px-md" role="status">
+      Gespeicherter Verlauf · noch nicht abgeglichen
+      <q-btn flat dense no-caps color="primary" label="Verlauf abgleichen" :disable="chat.sessionVerifying" @click="loadRouteSession" />
+    </div>
     <div v-if="!routeSubagentId && positionLoadFailed" class="text-body2 app-muted q-px-md" role="status">
       Die gewünschte Stelle im Verlauf konnte nicht geladen werden.
       <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="retryPositionLoad" />
@@ -42,10 +46,13 @@
       :message-actions="transcriptMessageActions"
       :show-messages="showTranscript"
       :load-error="Boolean(chat.loadError)"
+      :history-paused="chat.transcriptUnverified"
+      :git-agent-id="currentGitContext?.executionAgentId"
       :message-size="chat.activeContext.sessionProfile?.messageSize"
       :sending-message-id="sendingMessageId"
       :content-class="$q.screen.lt.md && showHome && !runPresentation.showActivity && !chat.loading && !chat.loadError
         ? 'chat-page__scroll-content chat-page__scroll-content--mobile-home' : 'chat-page__scroll-content'"
+      @inline-git="inlineGitNeeded = $event"
     >
       <template #default="{ resizeStart, resized }">
         <div
@@ -371,15 +378,20 @@ const currentGit = computed(() => {
     ? state
     : null
 })
+const inlineGitNeeded = ref(false)
+const needsGit = computed(() => controlCenter.open || inlineGitNeeded.value || Boolean(chat.current?.projectId && !controlCenter.gitAutoAdded))
 watch([currentGit, () => controlCenter.gitAutoAdded, () => chat.loading], ([state]) => {
   if (chat.loading || !chat.current?.projectId || state?.currentDirectory !== chat.current.currentDirectory) return
   void controlCenter.autoAddGit(state?.repository).catch(() => {})
 })
 watch([
-  () => gitContextKey(currentGitContext.value), gitAvailable, () => chat.running
-], ([key, available, running], [oldKey, oldAvailable, oldRunning] = []) => {
+  () => gitContextKey(currentGitContext.value), gitAvailable, () => chat.running, needsGit,
+  () => !chat.loading && !chat.sessionVerifying && !chat.cachedTranscript
+], ([key, available, running, needed, transcriptReady], [oldKey, oldAvailable, oldRunning, oldNeeded, oldReady] = []) => {
   git.setContext(available ? currentGitContext.value : null)
-  if (available && (key !== oldKey || !oldAvailable || (!running && oldRunning))) void git.refresh()
+  if (available && needed && transcriptReady && (key !== oldKey || !oldAvailable || !oldNeeded || !oldReady || (!running && oldRunning))) {
+    void git.refresh(git.current, { suppressErrorToast: !controlCenter.open })
+  }
 }, { immediate: true })
 
 async function openGitDiff(path) {
@@ -451,7 +463,7 @@ const pendingDraft = computed(() => {
   ))
 })
 const composerActionsDisabled = computed(() => !composerHasDraftScope.value || !composerMatchesActive.value
-  || chat.loading || changingDraftProject.value || !chat.outboxLoaded || chat.outboxSaving
+  || chat.loading || chat.sessionVerifying || chat.cachedTranscript || changingDraftProject.value || !chat.outboxLoaded || chat.outboxSaving
   || chat.historyActionPending || Boolean(chat.queueUndoId) || pendingDraft.value
   || (!routeSessionId.value && chat.activeQueuedMessages.length > 0))
 const composerDraftDisabled = computed(() => !composerHasDraftScope.value || pendingDraft.value
@@ -593,7 +605,7 @@ const transcriptMessageActions = {
   'prepared-reply': sendPreparedAnswer, 'trust-image-origin': trustImageOrigin
 }
 watch(() => transcriptView.value && !transcriptView.value.transcriptPreparing && !transcriptView.value.historyWindow && followingBottom.value
-  && !chat.loadError && chat.current?.id === routeSessionId.value ? routeSessionId.value : null,
+  && !chat.loadError && !chat.cachedTranscript && !chat.sessionVerifying && chat.current?.id === routeSessionId.value ? routeSessionId.value : null,
 id => { chat.liveTranscriptSessionId = id }, { immediate: true, flush: 'post' })
 const sessionLoadErrorMessage = computed(() => (
   apiErrorMessage(chat.loadError, 'Die Session konnte nicht geladen werden.')
@@ -700,11 +712,12 @@ function undoBlockedByAudio() {
 }
 
 async function undoMessage(message) {
-  if (undoBlockedByAudio()) return
+  if (chat.transcriptUnverified || undoBlockedByAudio()) return
   const session = chat.current
+  const version = chat.sessionLoadVersion
   messageActionId.value = message.id
   try {
-    if (!await confirmHistoryUndo(chat.running) || chat.current?.id !== session?.id) return
+    if (!await confirmHistoryUndo(chat.running) || chat.current?.id !== session?.id || chat.sessionLoadVersion !== version) return
     await chat.undoUserMessage(message)
     await nextTick()
     composer.value?.focus()
@@ -714,7 +727,7 @@ async function undoMessage(message) {
 }
 
 async function undoQueuedMessage(id) {
-  if (messageActionId.value !== null || undoBlockedByAudio()) return
+  if (chat.transcriptUnverified || messageActionId.value !== null || undoBlockedByAudio()) return
   const key = chat.activeQueueKey
   const pending = chat.activePendingMessage
   const hasDraft = (pending?.id !== id || pending.preserveDraft) && Boolean(
@@ -736,14 +749,16 @@ async function undoQueuedMessage(id) {
 }
 
 async function retryMessage(message) {
+  if (chat.transcriptUnverified) return
+  const sessionId = chat.current?.id
+  const version = chat.sessionLoadVersion
   const accepted = await confirm(
     'Die Anfrage wird erneut gestartet. Bereits ausgeführte Aktionen werden nicht rückgängig gemacht '
       + 'und können erneut ausgeführt werden.',
     'Antwort erneut versuchen?',
     { okLabel: 'Erneut versuchen', okColor: 'primary' }
   )
-  if (!accepted) return
-  const sessionId = chat.current?.id
+  if (!accepted || chat.current?.id !== sessionId || chat.sessionLoadVersion !== version || chat.transcriptUnverified) return
   enableFollowMode()
   messageActionId.value = message.id
   try {

@@ -3,46 +3,93 @@
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
+from collections import OrderedDict, deque
 from collections.abc import AsyncIterator, Callable, Coroutine
+from dataclasses import dataclass
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 Change = tuple[str, UUID | None]
 SummaryMap = dict[str, dict[str, Any] | None]
 SUMMARY_RESOURCES = frozenset({"sessions", "messages", "session_read", "project_summaries"})
 PROJECT_RESOURCES = frozenset({"project_summaries", "coding_plans", "coding_executions", "coding_files", "coding_models"})
 ChangeSummaries = tuple[SummaryMap, SummaryMap]
+MAX_BATCH_CHANGES = 128
+_FULL_REFRESH = frozenset({("all", None)})
 
 
 class ChangeBatch(frozenset[Change]):
     _projection: asyncio.Task[ChangeSummaries] | None = None
+    _projection_readers = 0
 
-    async def project(self, load: Callable[[], Coroutine[Any, Any, ChangeSummaries]]) -> ChangeSummaries:
-        if self._projection is None:
+    def acquire_projection(self, load: Callable[[], Coroutine[Any, Any, ChangeSummaries]]) -> asyncio.Task[ChangeSummaries]:
+        if self._projection is None or (not self._projection_readers and self._projection.cancelled()):
             self._projection = asyncio.create_task(load())
-        return await asyncio.shield(self._projection)
+        self._projection_readers += 1
+        return self._projection
+
+    def release_projection(self, task: asyncio.Task[ChangeSummaries]) -> bool:
+        """Cancel a pending task only when its last reader leaves; that reader drains it."""
+        assert self._projection is task and self._projection_readers > 0
+        self._projection_readers -= 1
+        return not self._projection_readers and not task.done() and task.cancel()
+
+
+@dataclass(frozen=True, slots=True)
+class ChangeDelivery:
+    changes: ChangeBatch
+    cursor: str
+
+
+class _OwnerStream:
+    def __init__(self, replay_size: int) -> None:
+        # Unique per owner and process lifetime (including eviction/recreation).
+        self.epoch = uuid4().hex
+        self.revision = 0
+        self.history: deque[frozenset[Change]] = deque(maxlen=replay_size)
+        self.live_batch: ChangeBatch | None = None
+        self.updated = asyncio.Event()
+        self.subscribers = 0
+
+    def delivery(self, changes: ChangeBatch, revision: int) -> ChangeDelivery:
+        return ChangeDelivery(changes, f"{self.epoch}:{revision}")
+
+    def parse(self, cursor: str | None) -> int | None:
+        if cursor is None:
+            return None
+        epoch, _, value = cursor.partition(":")
+        if epoch != self.epoch or not (value.isascii() and value.isdecimal() and len(value) <= 20):
+            return None
+        revision = int(value)
+        if self.revision - len(self.history) <= revision <= self.revision:
+            return revision
+        return None
 
 
 class ChangeEventBroker:
-    def __init__(self, *, coalesce_seconds: float = 0) -> None:
-        self._subscribers: dict[UUID, set[asyncio.Queue[ChangeBatch]]] = defaultdict(set)
+    def __init__(self, *, coalesce_seconds: float = 0, replay_size: int = 128, idle_owners: int = 128) -> None:
+        self._owners: dict[UUID, _OwnerStream] = {}
+        self._idle: OrderedDict[UUID, None] = OrderedDict()
         self._coalesce_seconds = coalesce_seconds
+        self._replay_size = replay_size
+        self._idle_owners = idle_owners
         self._pending: dict[UUID, set[Change]] = {}
         self._timers: dict[UUID, asyncio.TimerHandle] = {}
 
-    @staticmethod
-    def _merge(pending: set[Change], changes: set[Change] | ChangeBatch) -> set[Change]:
-        pending.update(changes)
-        return {("all", None)} if len(pending) > 128 or ("all", None) in pending else pending
-
     def publish(self, user_id: UUID | None, changes: set[Change]) -> None:
-        owners = (user_id,) if user_id is not None else tuple(self._subscribers)
+        if not changes:
+            return
+        owners = (user_id,) if user_id is not None else tuple(self._owners)
         for owner in owners:
-            if owner not in self._subscribers:
+            if owner not in self._owners:
                 continue
-            self._pending[owner] = self._merge(self._pending.get(owner, set()), changes)
-            if self._coalesce_seconds and all(resource in SUMMARY_RESOURCES for resource, _ in self._pending[owner]):
+            pending = self._pending.get(owner, set())
+            pending.update(changes)
+            if ("all", None) in pending:
+                pending = set(_FULL_REFRESH)
+            self._pending[owner] = pending
+            if (self._coalesce_seconds and len(pending) < MAX_BATCH_CHANGES
+                    and all(resource in SUMMARY_RESOURCES for resource, _ in pending)):
                 if owner not in self._timers:
                     self._timers[owner] = asyncio.get_running_loop().call_later(self._coalesce_seconds, self._flush, owner)
             else:
@@ -52,31 +99,70 @@ class ChangeEventBroker:
         timer = self._timers.pop(owner, None)
         if timer is not None:
             timer.cancel()
-        batch = ChangeBatch(self._pending.pop(owner, ()))
-        for queue in self._subscribers.get(owner, ()):
-            if queue.empty():
-                queue.put_nowait(batch)
-            else:
-                pending = self._merge(set(queue.get_nowait()), batch)
-                queue.put_nowait(batch if pending == batch else ChangeBatch(pending))
+        changes = self._pending.pop(owner, None)
+        state = self._owners[owner]
+        if not changes:
+            return
+        while changes:
+            batch = frozenset(changes.pop() for _ in range(min(len(changes), MAX_BATCH_CHANGES)))
+            state.history.append(batch)
+            state.revision += 1
+            state.live_batch = ChangeBatch(batch) if state.subscribers else None
+        state.updated.set()
+        state.updated = asyncio.Event()
 
-    async def subscribe(self, user_id: UUID) -> AsyncIterator[ChangeBatch]:
-        queue: asyncio.Queue[ChangeBatch] = asyncio.Queue(maxsize=1)
-        self._subscribers[user_id].add(queue)
+    async def subscribe(self, user_id: UUID, cursor: str | None = None) -> AsyncIterator[ChangeDelivery]:
+        state = self._owners.get(user_id)
+        if state is None:
+            state = self._owners[user_id] = _OwnerStream(self._replay_size)
+        self._idle.pop(user_id, None)
+        state.subscribers += 1
         try:
-            # Subscribe before reconciliation so concurrent commits cannot fall into a gap.
-            yield ChangeBatch({("all", None)})
+            revision = state.parse(cursor)
+            # Register before initial reconciliation so commits can't fall into a gap.
+            if revision is None:
+                revision = state.revision
+                yield state.delivery(ChangeBatch(_FULL_REFRESH), revision)
+            elif revision == state.revision:
+                yield state.delivery(ChangeBatch(), revision)
             while True:
-                try:
-                    yield await asyncio.wait_for(queue.get(), timeout=15)
-                except TimeoutError:
-                    yield ChangeBatch()
+                first = state.revision - len(state.history)
+                if revision < first:
+                    revision = state.revision
+                    yield state.delivery(ChangeBatch(_FULL_REFRESH), revision)
+                elif revision < state.revision:
+                    # Merge covered revisions without inventing a broad invalidation. An
+                    # actual `all` already covers all preceding changes in the range.
+                    if revision + 1 == state.revision and state.live_batch is not None:
+                        revision += 1
+                        yield state.delivery(state.live_batch, revision)
+                        continue
+                    merged: set[Change] = set()
+                    while revision < state.revision:
+                        changes = state.history[revision - first]
+                        if merged and len(merged | changes) > MAX_BATCH_CHANGES:
+                            break
+                        merged.update(changes)
+                        revision += 1
+                        if changes == _FULL_REFRESH:
+                            merged = set(_FULL_REFRESH)
+                            break
+                    yield state.delivery(ChangeBatch(merged), revision)
+                else:
+                    try:
+                        await asyncio.wait_for(state.updated.wait(), timeout=15)
+                    except TimeoutError:
+                        yield state.delivery(ChangeBatch(), revision)
         finally:
-            self._subscribers[user_id].discard(queue)
-            if not self._subscribers[user_id]:
-                self._subscribers.pop(user_id, None)
-                self._flush(user_id)
+            state.subscribers -= 1
+            if not state.subscribers:
+                state.live_batch = None
+                self._idle[user_id] = None
+                while len(self._idle) > self._idle_owners:
+                    evicted, _ = self._idle.popitem(last=False)
+                    self._flush(evicted)
+                    del self._owners[evicted]
 
 
-# shortcut: delivery is process-local like run streaming; share events before supporting multiple workers.
+# This acceleration layer is process-local, not a durable or multi-worker event bus.
 change_events = ChangeEventBroker(coalesce_seconds=0.1)
