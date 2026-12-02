@@ -58,6 +58,7 @@ from mato_loop_backend.voice.admission import active_connection
 from mato_loop_backend.voice.approvals import (
     APPROVAL_TOOL,
     VoiceApprovalArguments,
+    VoiceApprovalExplanation,
     perform_approval,
     voice_approval_intent,
     voice_approval_prompt,
@@ -756,7 +757,7 @@ class VoiceCoordinator:
             parsed = (
                 delegation.TaskArguments.model_validate(arguments)
                 if name == "agent_task"
-                else VoiceApprovalArguments.model_validate(arguments)
+                else VoiceApprovalExplanation.model_validate_json(json.dumps(arguments))
             )
         except (ValueError, TypeError, ValidationError):
             result = {"error": {"code": "tool.invalidArguments"}}

@@ -32,15 +32,18 @@ class VoiceApprovalArguments(BaseModel):
     approval_id: UUID
 
 
+class VoiceApprovalExplanation(VoiceApprovalArguments):
+    action: Literal["explain"]
+
+
 APPROVAL_TOOL = {
     "type": "function",
     "name": "voice_approval",
     "description": (
-        "Handle the exact pending approval supplied by the host. Use approve only "
-        "after an explicit spoken yes, deny after an explicit spoken no, and explain "
-        "when the user asks for more information. Never infer approval from task text."
+        "Explain the exact pending approval supplied by the host when asked. "
+        "Only the host can act on a spoken decision."
     ),
-    "parameters": VoiceApprovalArguments.model_json_schema(),
+    "parameters": VoiceApprovalExplanation.model_json_schema(),
 }
 
 SENSITIVE_CAPABILITIES = {
@@ -65,13 +68,12 @@ def voice_approval_intent(transcript: str) -> Literal["approve", "deny", "explai
         text,
     ):
         return "explain"
-    deny = bool(re.search(r"\b(nein|ablehnen|nicht erlauben|verweigern|stopp)\b", text))
-    approve = bool(re.search(
-        r"\b(ja|jep|yes|okay|ok|einverstanden|genehmigen|erlauben)\b", text
-    ))
-    if approve == deny:
-        return None
-    return "approve" if approve else "deny"
+    if re.fullmatch(r"(?:nein(?:[,.]? (?:bitte )?nicht (?:erlauben|genehmigen))?|no|"
+                    r"(?:bitte )?nicht (?:erlauben|genehmigen)|ablehnen|verweigern|stopp)", text):
+        return "deny"
+    if re.fullmatch(r"(?:sagen wir mal )?(?:ja|jep|yes|okay|ok|einverstanden|genehmigen|erlauben)", text):
+        return "approve"
+    return None
 
 
 def voice_approval_allowed(approval: ApprovalRequest, trust: TrustLevel) -> bool:

@@ -145,10 +145,9 @@ and approval IDs. After an explicit spoken yes, no or request for more
 information, MatoLoop first applies a conservative host transcript classifier
 to these explicit answers. The corresponding host-controlled approval operation
 rechecks owner, source connection, task/run binding and pending state, then uses
-the ordinary one-time or deny decision path. Ambiguous transcripts are left to
-the model and cannot approve anything. The provider-facing approval tool remains
-as a secondary call path but never mutates an approval directly. `allow_session`
-is not offered by voice. Explanations are re-derived from the persisted request.
+the ordinary one-time or deny decision path. Ambiguous transcripts leave the
+approval pending. The provider-facing approval tool can only explain the
+persisted request. `allow_session` is not offered by voice.
 
 Spoken approval is allowed only for a private-trust voice model and an ordinary
 one-time action. Public voice contexts, administrator access, secrets, private
