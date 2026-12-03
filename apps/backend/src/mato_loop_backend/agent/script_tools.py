@@ -29,6 +29,7 @@ DIRECT_ONLY = frozenset({
     SCRIPT_TOOL, "question", "secret_input", "variable_write", "request_session_permissions",
     "select_execution_agent", "change_directory", "load_skill", "edit_skill", "search_tools",
     "task", "update_agent_identity", "update_user_profile", "customize_matoloop",
+    "session_handoff", "project_create",
 })
 
 

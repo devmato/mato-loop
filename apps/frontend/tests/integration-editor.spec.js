@@ -7,7 +7,7 @@ import { Quasar } from 'quasar'
 import { quasarOptions } from './quasar-options'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
-vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }))
+vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn() } }))
 vi.mock('src/features/browser/BrowserSetupDialog.vue', () => ({ default: { render: () => null } }))
 const { confirm } = vi.hoisted(() => ({ confirm: vi.fn() }))
 vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm }) }))
@@ -65,7 +65,10 @@ async function mountEditor(scope, create = false, type = 'calendar', provider) {
   await router.push(create ? { name: `${prefix}-integration-create`, query: { type, provider, name: 'Neu' } } : `/integrations/${account.id}/edit`)
   let page
   mount(() => h(RouterView, null, { default: ({ Component }) => Component && h(Component, { ref: (value) => { page = value?.$?.setupState } }) }), pinia, router)
-  await vi.waitUntil(() => root.querySelector('form'))
+  await vi.waitUntil(() => (
+    root.querySelector('form')
+    || root.textContent.includes('Persönliche Microsoft-365-Rechte')
+  ))
   return { router, page: () => page }
 }
 
@@ -124,12 +127,12 @@ it('pastes Outlook tables and formatting without loading missing images or keepi
   expect(app.config.globalProperties.$q.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }))
 })
 
-it.each(['device_code', 'browser'])('saves Microsoft 365 %s settings before offering login', async (flow) => {
+it.each(['device_code', 'browser'])('saves global Microsoft 365 %s settings without a user login', async (flow) => {
   const originalGet = api.get.getMockImplementation()
   let connection = null
   api.get.mockImplementation(async (url, ...args) => {
     if (url === '/integrations/catalog') return { data: { adapters: [
-      ...adapters, { integrationType: 'microsoft365', adapterType: 'microsoft_graph', executionLocation: 'backend', availability: 'full', personalOnly: true }
+      ...adapters, { integrationType: 'microsoft365', adapterType: 'microsoft_graph', executionLocation: 'backend', availability: 'full' }
     ] } }
     if (url === '/integrations/microsoft365') return { data: { accounts: connection ? [connection] : [] } }
     return originalGet(url, ...args)
@@ -138,7 +141,8 @@ it.each(['device_code', 'browser'])('saves Microsoft 365 %s settings before offe
     connection = { id: 'microsoft365', integrationType: 'microsoft365', providerType: 'microsoft_graph', ...payload, hasClientSecret: flow === 'browser' }
     return { data: { status: 'ok' } }
   })
-  const { router } = await mountEditor('personal', true, 'microsoft365')
+  const { router } = await mountEditor('instance', true, 'microsoft365')
+  expect(root.textContent).not.toContain('Signatur (optional)')
   await fill('Mandanten-ID (Tenant-ID)', '11111111-1111-4111-8111-111111111111')
   await fill('Anwendungs-ID (Client-ID)', '22222222-2222-4222-8222-222222222222')
   if (flow === 'browser') {
@@ -171,8 +175,135 @@ it.each(['device_code', 'browser'])('saves Microsoft 365 %s settings before offe
     name: 'Neu', enabled: true,
     config: { tenant_id: '11111111-1111-4111-8111-111111111111', client_id: '22222222-2222-4222-8222-222222222222', auth_flow: flow, allow_drafts: flow === 'browser', allow_send: flow === 'browser', allow_delete: flow === 'browser', signature_html: '', read_calendar: flow === 'browser', write_calendar: flow === 'browser', delete_calendar: flow === 'browser', read_tasks: flow === 'browser', write_tasks: flow === 'browser', delete_tasks: flow === 'browser' },
     ...(flow === 'browser' ? { client_secret: 'test-client-secret' } : {})
-  }, { params: { scope: 'personal' } })
-  await vi.waitFor(() => expect(button('Bei Microsoft anmelden')).toBeTruthy())
+  }, { params: { scope: 'instance' } })
+  expect(button('Bei Microsoft anmelden')).toBeUndefined()
+})
+
+it('opens a global Microsoft 365 connection read-only for the personal login', async () => {
+  const connection = {
+    id: account.id,
+    integrationType: 'microsoft365',
+    providerType: 'microsoft_graph',
+    name: 'Microsoft 365',
+    enabled: true,
+    scope: 'instance',
+    userScoped: true,
+    hasCredential: false,
+    authStatus: 'authorization_required',
+    config: {
+      tenant_id: '11111111-1111-4111-8111-111111111111',
+      client_id: '22222222-2222-4222-8222-222222222222',
+      auth_flow: 'device_code',
+      user_scoped: true
+    },
+    globalConfig: {
+      allow_drafts: true,
+      allow_send: false,
+      allow_delete: false,
+      read_calendar: true,
+      write_calendar: false,
+      delete_calendar: false,
+      read_tasks: false,
+      write_tasks: false,
+      delete_tasks: false
+    }
+  }
+  const originalGet = api.get.getMockImplementation()
+  api.get.mockImplementation(async (url, ...args) => {
+    if (url === '/integrations/catalog') return { data: { adapters: [
+      ...adapters,
+      {
+        integrationType: 'microsoft365',
+        adapterType: 'microsoft_graph',
+        executionLocation: 'backend',
+        availability: 'instance_only',
+        instanceOnly: true
+      }
+    ] } }
+    if (url === '/integrations/microsoft365') {
+      return { data: { accounts: [connection] } }
+    }
+    if (url === '/integrations/calendar') {
+      return { data: { accounts: [] } }
+    }
+    return originalGet(url, ...args)
+  })
+
+  await mountEditor('personal')
+
+  expect(root.textContent).toContain('Globale Verbindung · persönliche Anmeldung')
+  expect(root.textContent).toContain('nur dein eigenes Microsoft-Konto')
+  expect(root.querySelector('form')).toBeNull()
+  expect(button('Speichern')).toBeTruthy()
+  expect(button('Verbindung testen')).toBeTruthy()
+  expect(button('Bei Microsoft anmelden')).toBeTruthy()
+  const draftToggle = [...root.querySelectorAll('.q-toggle')].find((item) => item.textContent.includes('E-Mail-Entwürfe'))
+  const sendToggle = [...root.querySelectorAll('.q-toggle')].find((item) => item.textContent.includes('E-Mails senden'))
+  expect(draftToggle.classList.contains('disabled')).toBe(false)
+  expect(sendToggle.classList.contains('disabled')).toBe(true)
+  api.patch.mockResolvedValue({
+    data: {
+      config: { ...connection.config, allow_drafts: true },
+      authStatus: 'authorization_required'
+    }
+  })
+  draftToggle.click()
+  await nextTick()
+  button('Speichern').click()
+  await vi.waitFor(() => expect(api.patch).toHaveBeenCalledWith(
+    '/integrations/microsoft365/calendar-1/preferences',
+    expect.objectContaining({
+      allow_drafts: true,
+      allow_send: false,
+      signature_html: ''
+    }),
+    { params: { scope: 'personal' } }
+  ))
+})
+
+it.each([true, false])('keeps user Microsoft 365 authentication out of administration (userScoped=%s)', async (userScoped) => {
+  const connection = {
+    id: account.id,
+    integrationType: 'microsoft365',
+    providerType: 'microsoft_graph',
+    name: 'Microsoft 365',
+    enabled: true,
+    scope: 'instance',
+    userScoped,
+    hasCredential: false,
+    authStatus: 'authorization_required',
+    config: {
+      tenant_id: '11111111-1111-4111-8111-111111111111',
+      client_id: '22222222-2222-4222-8222-222222222222',
+      auth_flow: 'device_code',
+      ...(userScoped ? { user_scoped: true } : {})
+    }
+  }
+  const originalGet = api.get.getMockImplementation()
+  api.get.mockImplementation(async (url, ...args) => {
+    if (url === '/integrations/catalog') return { data: { adapters: [
+      ...adapters,
+      {
+        integrationType: 'microsoft365',
+        adapterType: 'microsoft_graph',
+        executionLocation: 'backend',
+        availability: 'instance_only',
+        instanceOnly: true
+      }
+    ] } }
+    if (url === '/integrations/calendar') return { data: { accounts: [] } }
+    if (url === '/integrations/microsoft365') return { data: { accounts: [connection] } }
+    return originalGet(url, ...args)
+  })
+
+  await mountEditor('instance')
+
+  expect(root.textContent).toContain('Globale Verbindung')
+  expect(root.textContent).not.toContain('Signatur (optional)')
+  expect(button('Speichern')).toBeTruthy()
+  expect(button('Verbindung testen')).toBeUndefined()
+  expect(button('Bei Microsoft anmelden')).toBeUndefined()
+  expect(button('Verbindung trennen')).toBeUndefined()
 })
 
 it.each(['instance', 'personal'])('edits and tests the saved %s connection without replacing its password', async (scope) => {

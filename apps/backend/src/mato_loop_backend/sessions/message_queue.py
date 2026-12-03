@@ -59,6 +59,11 @@ def workspace_binding(session):
             session.current_directory, list(binding) if binding else None]
 
 
+def handoff_binding(session):
+    return [str(value) if value is not None else None
+            for value in (session.project_id, session.agent_profile_id, session.model_config_id)]
+
+
 async def enqueue(db, session, request_id, payload, attachments=(), *, after_run_id=None):
     from mato_loop_backend.sessions.commands import parse_command, prepare_command
     from mato_loop_backend.sessions.service import SessionServiceError
@@ -172,6 +177,8 @@ async def deliver_next(session_id):
             if blocked := await session_work_blocked(db, session):
                 raise SessionServiceError(409, blocked)
             payload = entry.payload
+            if payload.get("_source") == "sessionHandoff" and payload.get("_handoff_target") != handoff_binding(session):
+                raise AgentRunError("session.queueContextChanged")
             workspace = workspace_binding(session)
             saved = payload["_workspace"]
             # Entries queued before the worktree snapshot only store computer and directory.
@@ -202,7 +209,9 @@ async def deliver_next(session_id):
                 session, entry = await _lock_queue_head(db, session_id, owner_id)
                 if entry is None or entry.id != entry_id or entry.paused or entry.payload != payload:
                     return
-                if workspace_binding(session) != workspace:
+                if workspace_binding(session) != workspace or (
+                    payload.get("_source") == "sessionHandoff" and payload["_handoff_target"] != handoff_binding(session)
+                ):
                     raise AgentRunError("session.queueContextChanged")
                 if blocked := await session_work_blocked(db, session):
                     raise AgentRunError(blocked)
@@ -223,6 +232,11 @@ async def deliver_next(session_id):
                 agent_profile_id_override=profile_id,
                 active_file=payload.get("active_file"), message_source=payload.get("_source"),
                 command_context_snapshot=payload.get("_command_context"),
+                **({
+                    "expected_handoff_model": payload["_handoff_model"],
+                    "handoff_source_id": UUID(payload["_handoff_source_id"]),
+                    "handoff_private": payload["_handoff_private"],
+                } if payload.get("_source") == "sessionHandoff" else {}),
                 **({"resolved_directory": resolved_directory} if resolved_directory is not None else {}))
         except Exception as exc:
             code = exc.code if isinstance(exc, (AgentRunError, SessionServiceError, AttachmentError)) else "agent.failed"

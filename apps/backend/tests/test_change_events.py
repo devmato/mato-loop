@@ -8,18 +8,34 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from sqlalchemy import ForeignKey, create_engine, delete, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, load_only, mapped_column
 from sqlalchemy.pool import NullPool
+from starlette.requests import ClientDisconnect
 
 from mato_loop_backend.api.routes.events import router
-from mato_loop_backend.change_events import ChangeBatch, ChangeEventBroker
+from mato_loop_backend.change_events import (
+    MAX_BATCH_CHANGES,
+    ChangeBatch,
+    ChangeDelivery,
+    ChangeEventBroker,
+)
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db import changes
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.security import require_user
+
+
+async def sse_response(route, user_id, cursor=None):
+    query = b"" if cursor is None else f"cursor={cursor}".encode()
+    request = Request({"type": "http", "headers": [], "query_string": query})
+    return await route.stream_changes(request, SimpleNamespace(id=user_id), AsyncMock())
+
+
+def sse_hints(frame):
+    return json.loads(next(line.removeprefix("data: ") for line in frame.splitlines() if line.startswith("data: ")))
 
 
 class Base(DeclarativeBase):
@@ -55,31 +71,89 @@ async def test_changes_are_coalesced_and_isolated_by_owner():
     broker = ChangeEventBroker()
     alice, bob, session_id = uuid4(), uuid4(), uuid4()
     async with aclosing(broker.subscribe(alice)) as first, aclosing(broker.subscribe(bob)) as second:
-        assert await anext(first) == await anext(second) == {("all", None)}
+        assert (await anext(first)).changes == (await anext(second)).changes == {("all", None)}
         broker.publish(alice, {("sessions", session_id)})
         broker.publish(alice, {("permissions", session_id)})
         broker.publish(bob, {("notifications", None)})
-        assert (await anext(first), await anext(second)) == (
+        assert ((await anext(first)).changes, (await anext(second)).changes) == (
             {("sessions", session_id), ("permissions", session_id)}, {("notifications", None)},
         )
-    assert not broker._subscribers
 
 
-async def test_connected_tabs_share_one_projection_for_six_sessions():
-    broker = ChangeEventBroker(coalesce_seconds=0.001)
+async def test_reconnect_replays_scoped_changes_while_disconnected_until_history_is_lost():
+    broker = ChangeEventBroker(replay_size=2)
+    alice, bob, target = uuid4(), uuid4(), uuid4()
+    async with aclosing(broker.subscribe(alice)) as stream:
+        initial = await anext(stream)
+        assert initial.changes == {("all", None)}
+    broker.publish(alice, {("messages", target)})
+    broker.publish(bob, {("permissions", target)})
+    broker.publish(None, {("notifications", None)})
+    async with aclosing(broker.subscribe(alice, initial.cursor)) as stream:
+        replayed = await anext(stream)
+        assert replayed.changes == {("messages", target), ("notifications", None)}
+    async with aclosing(broker.subscribe(alice, replayed.cursor)) as stream:
+        assert not (await anext(stream)).changes
+
+    broker.publish(alice, {("questions", None)})
+    async with aclosing(broker.subscribe(alice, initial.cursor)) as stale:
+        assert (await anext(stale)).changes == {("all", None)}
+    async with aclosing(broker.subscribe(bob, replayed.cursor)) as foreign:
+        assert (await anext(foreign)).changes == {("all", None)}
+    async with aclosing(ChangeEventBroker().subscribe(alice, replayed.cursor)) as restarted:
+        assert (await anext(restarted)).changes == {("all", None)}
+
+
+async def test_reconnect_keeps_large_retained_batches_scoped():
+    broker = ChangeEventBroker()
+    owner = uuid4()
+    async with aclosing(broker.subscribe(owner)) as stream:
+        cursor = (await anext(stream)).cursor
+    changes = {("messages", uuid4()) for _ in range(MAX_BATCH_CHANGES + 1)}
+    broker.publish(owner, changes)
+    async with aclosing(broker.subscribe(owner, cursor)) as stream:
+        first, second = (await anext(stream)).changes, (await anext(stream)).changes
+        assert first | second == changes
+
+
+async def test_connected_streams_share_one_projection_until_last_disconnect(monkeypatch):
+    from mato_loop_backend.api.routes import events as route
+
+    broker = ChangeEventBroker()
+    monkeypatch.setattr(route, "change_events", broker)
     user_id = uuid4()
-    changes = {("sessions", uuid4()) for _ in range(6)}
-    load = AsyncMock(return_value=({}, {}))
-    async with aclosing(broker.subscribe(user_id)) as first, aclosing(broker.subscribe(user_id)) as second:
-        await anext(first)
-        await anext(second)
-        for change in changes:
-            broker.publish(user_id, {change})
-        batch, other = await anext(first), await anext(second)
-        assert batch == other == changes
-        await batch.project(load)
-        await other.project(load)
-        load.assert_awaited_once()
+    stopped = asyncio.Event()
+
+    async def stalled_projection(*_args):
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    load = AsyncMock(side_effect=stalled_projection)
+    monkeypatch.setattr(route, "change_summaries", load)
+    first, second = [await sse_response(route, user_id) for _ in range(2)]
+    async with aclosing(first.body_iterator) as stream, aclosing(second.body_iterator) as other:
+        await anext(stream)
+        await anext(other)
+        changes = {("sessions", uuid4()) for _ in range(6)} | {("notifications", None)}
+        broker.publish(user_id, changes)
+        for reader in (stream, other):
+            assert "notifications" in await asyncio.wait_for(anext(reader), 1)
+        await stream.aclose()
+        assert not stopped.is_set()
+        load.assert_awaited_once_with(user_id, changes)
+
+        # A broken transport can fail while sending a fast hint, outside the generator.
+        broker.publish(user_id, {("approvals", None)})
+
+        async def send(message):
+            if message["type"] == "http.response.body":
+                raise OSError("connection closed")
+
+        with pytest.raises(ClientDisconnect):
+            await asyncio.wait_for(second({"type": "http", "asgi": {"spec_version": "2.4"}}, AsyncMock(), send), 1)
+        assert stopped.is_set()
 
 
 async def test_stalled_status_projection_falls_back_to_hints(monkeypatch):
@@ -206,19 +280,21 @@ async def test_stream_requires_authentication_and_subscribes_only_to_the_current
     project = {"id": str(project_id), "hasUnreadMessages": True, "sessionCount": 1}
     projection = AsyncMock(return_value=({str(session_id): summary}, {str(project_id): project}))
 
-    async def stream(owner_id):
-        subscribe(owner_id)
-        yield ChangeBatch({("all", None)})
-        yield ChangeBatch({("voice_tasks", session_id), ("coding_executions", project_id), ("execution_agent_status", None)})
-        yield ChangeBatch({("project_summaries", project_id), ("messages", session_id)})
+    async def stream(owner_id, cursor):
+        subscribe(owner_id, cursor)
+        yield ChangeDelivery(ChangeBatch({("all", None)}), "initial")
+        yield ChangeDelivery(ChangeBatch({
+            ("voice_tasks", session_id), ("coding_executions", project_id), ("execution_agent_status", None),
+        }), "other")
+        yield ChangeDelivery(ChangeBatch({("project_summaries", project_id), ("messages", session_id)}), "summary")
 
     monkeypatch.setattr("mato_loop_backend.api.routes.events.change_events.subscribe", stream)
     monkeypatch.setattr("mato_loop_backend.api.routes.events.change_summaries", projection)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
         assert (await client.get("/events")).status_code == 401
         app.dependency_overrides[require_user] = lambda: SimpleNamespace(id=user_id)
-        response = await client.get("/events")
-    subscribe.assert_called_once_with(user_id)
+        response = await client.get("/events?cursor=probe", headers={"Last-Event-ID": "resume"})
+    subscribe.assert_called_once_with(user_id, "resume")
     assert response.status_code == 200
     assert '"resource": "all"' in response.text
     payload = [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")]
@@ -232,6 +308,83 @@ async def test_stream_requires_authentication_and_subscribes_only_to_the_current
         "messages": {"resource": "messages", "sessionId": str(session_id), "summary": summary},
     }
     projection.assert_awaited_once_with(user_id, {("project_summaries", project_id), ("messages", session_id)})
+
+
+async def test_notification_passes_stalled_projection_without_skipping_replay(monkeypatch):
+    from mato_loop_backend.api.routes import events as route
+
+    broker = ChangeEventBroker()
+    monkeypatch.setattr(route, "change_events", broker)
+    user_id, session_id = uuid4(), uuid4()
+    started, finish = asyncio.Event(), asyncio.Event()
+    summary = {"id": str(session_id)}
+
+    async def project(*_args):
+        started.set()
+        await finish.wait()
+        return {str(session_id): summary}, {}
+
+    monkeypatch.setattr(route, "change_summaries", project)
+    try:
+        async with aclosing((await sse_response(route, user_id)).body_iterator) as stream:
+            initial = await anext(stream)
+            cursor = initial.splitlines()[0].removeprefix("id: ")
+            broker.publish(user_id, {("messages", session_id)})
+            pending = asyncio.create_task(anext(stream))
+            await asyncio.wait_for(started.wait(), 1)
+            broker.publish(user_id, {("notifications", None)})
+            immediate = await asyncio.wait_for(pending, 1)
+            assert immediate.startswith("event: changed\n") and "notifications" in immediate
+        # If the stream dies before enrichment there must still be a scoped replay for both hints.
+        async with aclosing((await sse_response(route, user_id, cursor)).body_iterator) as stream:
+            immediate = await asyncio.wait_for(anext(stream), 1)
+            assert immediate.startswith("event: changed\n") and "notifications" in immediate
+            finish.set()
+            enriched = await asyncio.wait_for(anext(stream), 1)
+            assert enriched.startswith("id: ") and '"summary": ' in enriched and str(session_id) in enriched
+    finally:
+        finish.set()
+
+
+@pytest.mark.parametrize("fallback", ["reset", "overflow"])
+async def test_stream_fallback_does_not_start_another_summary_query(monkeypatch, fallback):
+    from mato_loop_backend.api.routes import events as route
+
+    broker = ChangeEventBroker()
+    monkeypatch.setattr(route, "change_events", broker)
+    user_id, initial_id, later_id = uuid4(), uuid4(), uuid4()
+    started = asyncio.Event()
+
+    async def stalled_projection(*_args):
+        started.set()
+        await asyncio.Future()
+
+    load = AsyncMock(side_effect=stalled_projection)
+    monkeypatch.setattr(route, "change_summaries", load)
+    async with aclosing((await sse_response(route, user_id)).body_iterator) as stream, asyncio.timeout(1):
+        await anext(stream)
+        broker.publish(user_id, {("messages", initial_id)})
+        first = asyncio.create_task(anext(stream))
+        await started.wait()
+        if fallback == "reset":
+            broker.publish(user_id, {("all", None)})
+            assert sse_hints(await first) == [{"resource": "all", "sessionId": None}]
+        else:
+            queued = {("messages", uuid4()) for _ in range(MAX_BATCH_CHANGES)}
+            broker.publish(user_id, queued)
+            broker.publish(user_id, {("messages", later_id)})
+            first_frame, last_frame = await first, await anext(stream)
+            assert not first_frame.startswith("id:") and last_frame.startswith("id:")
+            first_hints, last_hints = sse_hints(first_frame), sse_hints(last_frame)
+            assert max(len(first_hints), len(last_hints)) <= MAX_BATCH_CHANGES
+            assert {(hint["resource"], UUID(hint["sessionId"])) for hint in first_hints + last_hints} == (
+                queued | {("messages", initial_id), ("messages", later_id)}
+            )
+
+        broker.publish(user_id, {("messages", later_id)})
+        later = await anext(stream)
+        assert later.startswith("id:") and sse_hints(later) == [{"resource": "messages", "sessionId": str(later_id)}]
+        load.assert_awaited_once()
 
 
 @pytest.mark.parametrize("role", ["user", "assistant", "tool"])
@@ -277,7 +430,7 @@ async def test_native_session_and_bulk_message_changes(request, monkeypatch, rol
             if role == "assistant":
                 db.add(run)
             await db.commit()
-            created = await anext(stream)
+            created = (await anext(stream)).changes
             if role == "assistant":
                 async def overview(batch):
                     sessions, projects = await route.change_summaries(user_id, ChangeBatch(batch))
@@ -292,17 +445,17 @@ async def test_native_session_and_bulk_message_changes(request, monkeypatch, rol
                     user_id=user_id, source_session_id=session_id, work_session_id=session_id, run_id=run.id,
                 ))
                 await db.commit()
-                assert await anext(stream) == {("voice_tasks", session_id)}
+                assert (await anext(stream)).changes == {("voice_tasks", session_id)}
                 run.status = "completed"
                 await db.commit()
-                completed = await anext(stream)
+                completed = (await anext(stream)).changes
                 assert ("voice_tasks", session_id) in completed
                 assert await overview(completed | {("project_summaries", project_id)}) == (None, True, True)
                 await db.execute(update(ChatSession).where(ChatSession.id == session_id).values(
                     last_read_at=message.created_at,
                 ).execution_options(matoloop_session_read=True))
                 await db.commit()
-                assert await overview(await anext(stream)) == (None, False, False)
+                assert await overview((await anext(stream)).changes) == (None, False, False)
             publish.reset_mock()
             await db.execute(delete(Message).where(Message.session_id == session_id))
             await db.commit()
@@ -332,11 +485,11 @@ async def test_stream_rechecks_auth_before_sending_more_changes(monkeypatch, cod
         db.get.return_value = SimpleNamespace(is_active=False)
         yield db
 
-    async def stream(_owner_id):
+    async def stream(_owner_id, _cursor):
         nonlocal clock
-        yield {("all", None)}
+        yield ChangeDelivery(ChangeBatch({("all", None)}), "initial")
         clock = 16
-        yield {("sessions", secret_session_id)}
+        yield ChangeDelivery(ChangeBatch({("sessions", secret_session_id)}), "private")
 
     monkeypatch.setattr(route, "AsyncSessionFactory", session_factory)
     monkeypatch.setattr(route, "time", SimpleNamespace(monotonic=lambda: clock))

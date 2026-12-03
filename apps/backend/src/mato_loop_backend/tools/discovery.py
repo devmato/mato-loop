@@ -30,6 +30,7 @@ DEFERRED_BUILTINS = frozenset({
     "list_automations", "get_automation", "create_automation", "edit_automation",
     "run_automation", "delete_automation", "save_skill", "edit_skill",
     "session_state", "message_metadata", "memory_browse", "memory_write", "request_session_permissions",
+    "session_handoff", "project_create",
 })
 NOTICE_TOOLS = frozenset({"notify", "silence"})
 

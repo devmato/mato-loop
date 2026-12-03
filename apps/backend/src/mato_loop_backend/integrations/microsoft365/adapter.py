@@ -823,7 +823,7 @@ MICROSOFT365_ADAPTER = IntegrationAdapterDefinition(
     integration_type="microsoft365",
     adapter_type="microsoft_graph",
     config_model=Microsoft365Config,
-    personal_only=True,
+    personal_only=False,
     resource_actions=(READ, DRAFTS, SEND, DELETE, CALENDAR_READ, *ORGANIZER_ACTIONS),
     shared_tools=(
         _tool(

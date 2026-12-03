@@ -388,7 +388,7 @@ def test_live_access_revocation_closes_browser(env, monkeypatch, change):
             assert event["type"] == "error"
 
 
-@pytest.mark.parametrize("failure_check", [1, 2], ids=["first-check", "navigation-check"])
+@pytest.mark.parametrize("failure_check", [1, 2], ids=["before-navigation", "before-downloads"])
 def test_transient_background_access_timeout_keeps_the_same_browser(env, monkeypatch, failure_check):
     validate = execution.validate_browser_access
     watched = None
@@ -434,6 +434,77 @@ def test_transient_background_access_timeout_keeps_the_same_browser(env, monkeyp
             assert other.receive()["code"] == 4401
             after = control.receive_json()
             assert (after["browserId"], after["busy"]) == (before["browserId"], False)
+
+
+def test_queued_resize_runs_between_browser_monitor_polls(env, monkeypatch):
+    monkeypatch.setattr(execution, "ACCESS_INTERVAL", 0.01)
+
+    async def scenario():
+        navigation_started, finish_navigation, downloads_started = (asyncio.Event() for _ in range(3))
+
+        async def reply(operation, _arguments):
+            if operation == "integration.browser.navigation":
+                navigation_started.set()
+                await finish_navigation.wait()
+            elif operation == "integration.browser.files":
+                downloads_started.set()
+
+        env.reply = reply
+        connection = await env.coordinator.open(env.user.id, env.instance.id, env.session.id, env.login.id, AsyncMock())
+        connection.navigation = execution.BrowserNavigationResult.model_validate(env.navigation)
+        view_id = next(iter(connection.sockets))
+        try:
+            async with asyncio.timeout(1), asyncio.TaskGroup() as tasks:
+                await navigation_started.wait()
+                tasks.create_task(env.coordinator.resize(connection, 1000, 800, view_id=view_id))
+                await asyncio.sleep(0)  # Queue resize at the action lock before returning the navigation reply.
+                finish_navigation.set()
+                await downloads_started.wait()
+            browser_calls = [operation for operation, _ in env.calls]
+            assert browser_calls.index("integration.browser.resize") < browser_calls.index("integration.browser.files")
+        finally:
+            finish_navigation.set()
+
+    env.client.portal.call(scenario)
+
+
+def test_identical_view_monitors_share_only_the_inflight_query(env, monkeypatch):
+    async def scenario():
+        connection = await env.coordinator.open(env.user.id, env.instance.id, env.session.id, env.login.id, AsyncMock())
+        view_id = next(iter(connection.sockets))
+        duplicate = uuid4()
+        connection.sockets[duplicate] = (AsyncMock(), env.login.id)
+        started, finish = asyncio.Event(), asyncio.Event()
+        validate = execution.validate_browser_access
+        calls = 0
+
+        async def check(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                result = await validate(*args, **kwargs)
+                started.set()
+                await finish.wait()
+                return result
+            return await validate(*args, **kwargs)
+
+        monkeypatch.setattr(execution, "validate_browser_access", check)
+        first = asyncio.create_task(connection.check_view(view_id, monitor=True))
+        await asyncio.wait_for(started.wait(), 1)
+        second = asyncio.create_task(connection.check_view(duplicate, monitor=True))
+        try:
+            await asyncio.sleep(0)
+            env.login.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            with pytest.raises(ExecutionClientError, match="auth.sessionExpired"):
+                await connection.check_view(view_id)
+        finally:
+            finish.set()
+            await asyncio.gather(first, second)
+        with pytest.raises(ExecutionClientError, match="auth.sessionExpired"):
+            await connection.check_view(view_id, monitor=True)
+        assert calls == 3
+
+    env.client.portal.call(scenario)
 
 
 def test_view_disconnect_during_action_does_not_cancel_rpc(env):

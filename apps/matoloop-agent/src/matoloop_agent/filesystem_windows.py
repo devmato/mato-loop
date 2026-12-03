@@ -14,7 +14,7 @@ from typing import BinaryIO
 
 from . import windows_handles as handles
 from .config import AgentConfig
-from .errors import AgentError
+from .errors import AgentError, incomplete_patch_error
 from .file_text import apply_hunks, decode_text, edited_text, parse_patch, read_result
 from .windows_paths import absolute, native
 
@@ -265,17 +265,12 @@ class WindowsFilesystem:
                             content = apply_hunks(decode_text(data), item.hunks)
                             result = self.write(path, content, digest)
                 except Exception as exc:
-                    raise AgentError(
-                        "file.patchIncomplete",
-                        "Patch did not complete. Files may have changed, including in the failed "
-                        "operation. Reread the affected paths before retrying.",
-                        {
-                            "completedOperations": len(results),
-                            "totalOperations": len(prepared),
-                            "failedOperationIndex": len(results),
-                            "path": path,
-                            **({"destination": destination} if destination else {}),
-                        },
+                    raise incomplete_patch_error(
+                        exc,
+                        completed=len(results),
+                        total=len(prepared),
+                        path=path,
+                        destination=destination,
                     ) from exc
                 results.append(
                     {

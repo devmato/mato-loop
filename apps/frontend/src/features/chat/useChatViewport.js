@@ -219,7 +219,7 @@ export function useChatViewport({
         if (messageId) {
           searchIndex = findTarget()
           if (searchIndex < 0) {
-            if (chat.loading) return
+            if (chat.loading || chat.transcriptUnverified) return
             if (historyCursor.value || chat.current?.messages?.some(message => message.id === messageId)) {
               const result = await jumpToMessageWindow(messageId, request)
               if (!isCurrent(request)) return
@@ -238,7 +238,7 @@ export function useChatViewport({
         }
         if (!isCurrent(request)) return
         if (searchIndex < 0 && (opening || restoreReconciledAnchor) && !followingBottom.value) {
-          if (chat.loading && findAnchorIndex(anchor) < 0) return
+          if ((chat.loading || chat.transcriptUnverified) && findAnchorIndex(anchor) < 0) return
           const index = await loadReadingAnchor(anchor, request)
           if (!isCurrent(request)) return
           if (index < 0) {
@@ -655,6 +655,9 @@ export function useChatViewport({
     if (loading) cancelLayout()
     else scheduleTranscriptLayout()
   }, { flush: 'sync' })
+  watch(() => chat.transcriptUnverified, unverified => {
+    if (!unverified) scheduleTranscriptLayout()
+  })
   watch(() => chat.olderMessagesLoading, loading => {
     if (!loading) scheduleTranscriptLayout()
   })

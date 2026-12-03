@@ -124,6 +124,16 @@ Omit the target to check/test all components. `test rag` starts PostgreSQL and I
 
 Generate migrations with `./scripts/dev.sh db revision --autogenerate -m "description"`, then review the complete generated diff. See [AGENTS.md](../AGENTS.md) for validation scope and migration rules.
 
+### Measure session first view
+
+`GET /api/sessions/{id}?historyPreview=true&firstView=true` returns the session identity, archive and read-only state, stored composer settings, Control Center and workspace state, `latestRunId`, `activeRun`, and a smaller initial transcript (`messages`, `contextSummaries`, `nextMessageCursor`). The response is marked with `firstView: true`. `firstView` has no effect without `historyPreview=true`; both existing detail variants are unchanged.
+
+The first-view transcript targets two latest sections, up to 36 non-tool rows and an estimated 48 kB of anchor payload. It preserves tool carriers and their matching results, including scripted calls, and uses the existing compact message serializer and retry checks. The budget is not a hard response-size cap: the newest anchor is always included, tool groups are atomic, and context summaries and auxiliary message fields are not counted. Use `GET /api/sessions/{id}/messages?cursor={nextMessageCursor}` to fetch earlier history.
+
+First view omits `lastMessageAt`, `hasUnreadMessages`, `lastUserMessageAt`, `todos`, `userRequestCount`, `latestModelContext`, `effectiveMemoryMode`, `memoryToolsAvailable`, and `memoryUnavailableReason`. Omitted fields are unknown, not empty or disabled. The UI requests `GET /api/sessions/{id}?viewMetadata=true` separately to obtain these fields without fetching another transcript. The normal detail endpoint still returns the combined payload.
+
+Inspect the session API's `Server-Timing` response header to compare equivalent requests. `app` covers routing dependencies through response construction, `db_checkout` covers pool acquisition (including connection setup and pre-ping, not just queue wait), `db_sql` covers driver statement execution and reports the statement count, and `serialize` covers explicitly instrumented payload building and JSON rendering. All durations are in milliseconds. These metrics do not measure transport, streaming bodies, deferred cursor fetches, or all ORM work. Shared background processors log the same timings at `INFO` for iterations taking at least 250 ms and at `DEBUG` otherwise. Timing includes no query text, bindings, request URLs, or user data.
+
 ### Teams relay
 
 The `teams-relay` profile is opt-in. Its checks/tests need no Microsoft credentials,

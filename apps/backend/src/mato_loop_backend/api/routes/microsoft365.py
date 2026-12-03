@@ -22,16 +22,25 @@ from mato_loop_backend.integrations.microsoft365.client import (
 from mato_loop_backend.integrations.microsoft365.oauth import (
     CALLBACK_PATH,
     LoginAttempt,
+    OAuthCredential,
     access_token,
     credential_payload,
+    delegated_payload,
     oauth_logins,
+    user_scoped,
 )
 from mato_loop_backend.integrations.microsoft365.service import Microsoft365Service
 from mato_loop_backend.integrations.service import IntegrationSettingsError
 from mato_loop_backend.models import UserAccount
 from mato_loop_backend.public_url import resolve_public_base_url
 from mato_loop_backend.security import hash_token, load_credential, require_user
-from mato_loop_backend.settings import GeneralSettings, IntegrationInstance, SettingsStore
+from mato_loop_backend.settings import (
+    GeneralSettings,
+    IntegrationAdapterAvailability,
+    IntegrationInstance,
+    IntegrationSettings,
+    SettingsStore,
+)
 
 router = APIRouter(prefix="/integrations/microsoft365", dependencies=[Depends(require_user)])
 callback_router = APIRouter(prefix="/integrations/microsoft365")
@@ -47,6 +56,21 @@ class ConnectionRequest(BaseModel):
     config: Microsoft365Config
     enabled: bool = True
     client_secret: str | None = Field(default=None, min_length=1, max_length=10_000)
+
+
+class UserPreferencesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    signature_html: str = Field(default="", max_length=750_000)
+    allow_drafts: bool = False
+    allow_send: bool = False
+    allow_delete: bool = False
+    read_calendar: bool = False
+    write_calendar: bool = False
+    delete_calendar: bool = False
+    read_tasks: bool = False
+    write_tasks: bool = False
+    delete_tasks: bool = False
 
 
 def _api_error(exc: Microsoft365Error | IntegrationSettingsError) -> ApiError:
@@ -102,18 +126,45 @@ async def _callback_uri(db: AsyncSession, request: Request) -> str:
         raise Microsoft365Error("microsoft365.configurationInvalid") from exc
 
 
-async def _payload(db, instance: IntegrationInstance) -> dict:
+async def _payload(
+    db, instance: IntegrationInstance, *, user_id: UUID, scope: str
+) -> dict:
     config = Microsoft365Config.model_validate(instance.config)
-    record = await load_credential(db, instance.credential_id, owner_id=instance.owner_id)
-    credential = credential_payload(record, config)
+    if user_scoped(instance):
+        shared = credential_payload(
+            await load_credential(
+                db, instance.credential_id, owner_id=None, populate_existing=True
+            ),
+            config.model_copy(update={"signature_html": ""}),
+        )
+        if scope == "instance":
+            credential = OAuthCredential(
+                config=config.model_copy(
+                    update={"signature_html": "", "user_scoped": True}
+                )
+            )
+        else:
+            credential, _record = await delegated_payload(db, instance, user_id)
+    else:
+        record = await load_credential(
+            db, instance.credential_id, owner_id=instance.owner_id
+        )
+        shared = credential = credential_payload(record, config)
     return {
         "id": str(instance.id),
         "name": instance.name,
         "integrationType": "microsoft365",
         "providerType": "microsoft_graph",
         "enabled": instance.enabled,
-        "config": config.model_dump(mode="json"),
-        "hasClientSecret": bool(credential.client_secret),
+        "config": credential.config.model_dump(mode="json")
+        if user_scoped(instance)
+        else config.model_dump(mode="json"),
+        "globalConfig": config.model_dump(mode="json")
+        if user_scoped(instance)
+        else None,
+        "scope": scope,
+        "userScoped": user_scoped(instance),
+        "hasClientSecret": bool(shared.client_secret),
         "hasCredential": credential.tokens is not None,
         "authStatus": "authorized"
         if credential.tokens and not credential.authorization_required
@@ -121,17 +172,70 @@ async def _payload(db, instance: IntegrationInstance) -> dict:
     }
 
 
+async def _global_instance(db: AsyncSession, integration_id: UUID):
+    settings = await SettingsStore.load(db, IntegrationSettings)
+    instance = Microsoft365Service._find(settings, integration_id)
+    if instance is not None:
+        instance.owner_id = None
+    return instance
+
+
+async def _login_instance(
+    db: AsyncSession,
+    integration_id: UUID,
+    user: UserAccount,
+    *,
+    scope: SettingsApiScope,
+) -> tuple[IntegrationInstance, UUID | None]:
+    if scope == "instance":
+        if not user.is_admin:
+            raise ApiError(403, "auth.adminRequired")
+        settings, _owner_id = await _settings(db, scope, user)
+        _instance(settings, integration_id)
+        raise ApiError(409, "microsoft365.userLoginRequired")
+
+    availability = (
+        await SettingsStore.load(db, IntegrationSettings)
+    ).availability_for("microsoft_graph")
+    if availability == IntegrationAdapterAvailability.DISABLED:
+        raise ApiError(409, "integration.adapterDisabled")
+    instance = await _global_instance(db, integration_id)
+    if (
+        instance is None
+        or not user_scoped(instance)
+        or not (
+            availability == IntegrationAdapterAvailability.FULL
+            or user.is_admin
+            or availability == IntegrationAdapterAvailability.INSTANCE_ONLY
+        )
+    ):
+        raise ApiError(404, "integration.notFound")
+    return instance, None
+
+
 @router.get("")
 async def connections(db: Db, user: User, scope: SettingsApiScope = "personal"):
-    # The common settings loader also requests empty collections in the global view.
+    availability = (await SettingsStore.load(db, IntegrationSettings)).availability_for(
+        "microsoft_graph"
+    )
+    if availability == IntegrationAdapterAvailability.DISABLED:
+        raise ApiError(409, "integration.adapterDisabled")
     if scope == "instance":
-        await _load_scoped_integrations(db, scope, user)
-        return {"configured": False, "accounts": []}
-    settings, _owner = await _load_scoped_integrations(db, scope, user)
+        settings, _owner = await _load_scoped_integrations(db, scope, user)
+        items = [(item, "instance") for item in settings.instances]
+    else:
+        global_settings = await SettingsStore.load(db, IntegrationSettings)
+        items = [
+            (item, "instance")
+            for item in global_settings.instances
+            if item.integration_type == "microsoft365"
+            and item.adapter_type == "microsoft_graph"
+            and user_scoped(item)
+        ]
     try:
         accounts = [
-            await _payload(db, item)
-            for item in settings.instances
+            await _payload(db, item, user_id=user.id, scope=item_scope)
+            for item, item_scope in items
             if item.integration_type == "microsoft365" and item.adapter_type == "microsoft_graph"
         ]
     except Microsoft365Error as exc:
@@ -143,6 +247,8 @@ async def connections(db: Db, user: User, scope: SettingsApiScope = "personal"):
 async def create_connection(
     payload: ConnectionRequest, db: Db, user: User, scope: SettingsApiScope = "personal"
 ):
+    if scope == "personal":
+        raise ApiError(409, "microsoft365.personalConfigurationUnsupported")
     _current, owner_id = await _settings(db, scope, user, mutation=True)
     try:
         await Microsoft365Service.save(
@@ -166,6 +272,8 @@ async def update_connection(
     user: User,
     scope: SettingsApiScope = "personal",
 ):
+    if scope == "personal":
+        raise ApiError(409, "microsoft365.personalConfigurationUnsupported")
     _current, owner_id = await _settings(db, scope, user, mutation=True)
     try:
         await Microsoft365Service.save(
@@ -181,10 +289,51 @@ async def update_connection(
     return {"status": "ok"}
 
 
+@router.patch("/{integration_id}/preferences")
+async def update_preferences(
+    integration_id: UUID,
+    payload: UserPreferencesRequest,
+    db: Db,
+    user: User,
+    scope: SettingsApiScope = "personal",
+):
+    if scope != "personal":
+        raise ApiError(409, "microsoft365.userLoginRequired")
+    instance, owner_id = await _login_instance(
+        db, integration_id, user, scope=scope
+    )
+    if owner_id is not None:
+        raise ApiError(422, "microsoft365.configurationInvalid")
+    try:
+        config = Microsoft365Config.model_validate({
+            **instance.config,
+            **payload.model_dump(),
+        })
+        config, authorization_changed = await Microsoft365Service.save_user_preferences(
+            db, integration_id, user_id=user.id, config=config
+        )
+    except (Microsoft365Error, IntegrationSettingsError) as exc:
+        await db.rollback()
+        raise _api_error(exc) from exc
+    except ValueError as exc:
+        await db.rollback()
+        raise _api_error(
+            Microsoft365Error("microsoft365.configurationInvalid")
+        ) from exc
+    return {
+        "config": config.model_dump(mode="json"),
+        "authStatus": "authorization_required"
+        if authorization_changed
+        else "unchanged",
+    }
+
+
 @router.delete("/{integration_id}", status_code=204)
 async def delete_connection(
     integration_id: UUID, db: Db, user: User, scope: SettingsApiScope = "personal"
 ):
+    if scope == "personal":
+        raise ApiError(403, "auth.adminRequired")
     _current, owner_id = await _settings(db, scope, user, mutation=True)
     try:
         await Microsoft365Service.delete(db, integration_id, owner_id=owner_id)
@@ -197,9 +346,11 @@ async def delete_connection(
 async def disconnect(
     integration_id: UUID, db: Db, user: User, scope: SettingsApiScope = "personal"
 ):
-    _current, owner_id = await _settings(db, scope, user, mutation=True)
+    instance, owner_id = await _login_instance(db, integration_id, user, scope=scope)
     try:
-        await Microsoft365Service.disconnect(db, integration_id, owner_id=owner_id)
+        await Microsoft365Service.disconnect(
+            db, integration_id, owner_id=owner_id, user_id=user.id
+        )
     except (Microsoft365Error, IntegrationSettingsError) as exc:
         await db.rollback()
         raise _api_error(exc) from exc
@@ -210,8 +361,9 @@ async def disconnect(
 async def test_connection(
     integration_id: UUID, db: Db, user: User, scope: SettingsApiScope = "personal"
 ):
-    settings, _owner = await _settings(db, scope, user)
-    instance = _instance(settings, integration_id)
+    instance, _owner_id = await _login_instance(db, integration_id, user, scope=scope)
+    if user_scoped(instance):
+        instance.owner_id = user.id
     await db.rollback()
     try:
         await GraphClient(await access_token(instance)).get(
@@ -233,12 +385,18 @@ async def start_login(
     scope: SettingsApiScope = "personal",
 ):
     response.headers["Cache-Control"] = "no-store"
-    settings, owner_id = await _settings(db, scope, user, mutation=True)
-    instance = _instance(settings, integration_id)
+    instance, owner_id = await _login_instance(db, integration_id, user, scope=scope)
+    if not instance.enabled:
+        raise ApiError(422, "microsoft365.configurationInvalid")
     try:
         config = Microsoft365Config.model_validate(instance.config)
-        record = await load_credential(db, instance.credential_id, owner_id=owner_id)
-        payload = credential_payload(record, config)
+        if user_scoped(instance):
+            payload, _record = await delegated_payload(db, instance, user.id)
+        else:
+            record = await load_credential(
+                db, instance.credential_id, owner_id=owner_id
+            )
+            payload = credential_payload(record, config)
         if config.auth_flow == "browser" and not payload.client_secret:
             raise Microsoft365Error("microsoft365.configurationInvalid")
         callback_uri = await _callback_uri(db, request) if config.auth_flow == "browser" else None
@@ -288,13 +446,25 @@ async def finish_login(attempt_id: str, request: Request, response: Response, db
         if attempt.lock.locked():
             return {"status": "pending", "interval": attempt.interval}
         async with attempt.lock:
-            await _settings(db, "personal", user, mutation=True)
             await db.rollback()
             if not await oauth_logins.poll(attempt):
                 return {"status": "pending", "interval": attempt.interval}
             # Recheck live availability and the full original binding before saving tokens.
             await db.refresh(user)
-            await _settings(db, "personal", user, mutation=True)
+            availability = (
+                await SettingsStore.load(db, IntegrationSettings)
+            ).availability_for("microsoft_graph")
+            if availability == IntegrationAdapterAvailability.DISABLED or (
+                not user_scoped(attempt.instance)
+                and availability != IntegrationAdapterAvailability.FULL
+                and not user.is_admin
+            ):
+                raise ApiError(
+                    409,
+                    "integration.adapterDisabled"
+                    if availability == IntegrationAdapterAvailability.DISABLED
+                    else "integration.personalAdapterDisabled",
+                )
             await Microsoft365Service.authorize(db, attempt)
             oauth_logins.attempts.pop(attempt.id, None)
             return {"status": "authorized", "integrationId": str(attempt.instance.id)}

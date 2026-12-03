@@ -36,6 +36,7 @@ from mato_loop_backend.agent.session_settings import RunSessionSettings
 from mato_loop_backend.agent.todos import todo_snapshot
 from mato_loop_backend.automations import automation_impact_token
 from mato_loop_backend.chat_history import ChatHistoryService
+from mato_loop_backend.diagnostics.timing import serialization_timing
 from mato_loop_backend.execution import (
     DirectoryResult,
     ExecutionClient,
@@ -97,6 +98,9 @@ ACTIVE_RUN_STATUSES = ("queued", "running", "waiting_approval", "waiting_input")
 _MESSAGE_PAGE_BYTES = 192_000
 _HISTORY_PREVIEW_SECTIONS = 6
 _HISTORY_PREVIEW_CARRIERS = 120
+_FIRST_VIEW_SECTIONS = 2
+_FIRST_VIEW_CARRIERS = 36
+_FIRST_VIEW_BYTES = 48_000
 
 
 PayloadSerializer = Callable[..., Awaitable[dict[str, Any]]]
@@ -473,6 +477,7 @@ async def session_detail_payload(
     message_serializer: MessageSerializer,
     context_summary_serializer: MessageSerializer,
     history_preview: bool = False,
+    first_view: bool = False,
 ) -> dict[str, Any]:
     messages, context_summaries, next_message_cursor = await session_message_page(
         db,
@@ -480,17 +485,10 @@ async def session_detail_payload(
         page_size=20,
         cursor=None,
         history_preview=history_preview,
+        first_view=first_view,
     )
     attributions = await message_attributions(db, messages)
-    latest_run = await db.scalar(
-        select(AgentRun)
-        .where(
-            AgentRun.session_id == item.id,
-            AgentRun.parent_run_id.is_(None),
-        )
-        .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
-        .limit(1)
-    )
+    latest_run = await _latest_root_run(db, item.id)
     active_run = latest_run if latest_run and latest_run.status in ACTIVE_RUN_STATUSES else None
     if active_run is None or active_run.status in {"waiting_approval", "waiting_input"}:
         active_run = await db.scalar(select(AgentRun).where(
@@ -518,8 +516,7 @@ async def session_detail_payload(
                         Message.session_id == item.id, Message.role == "user",
                     ))).one_or_none()
                     if input_row is not None:
-                        # Check the omitted suffix without loading message bodies. The
-                        # retry action still revalidates the complete locked history.
+                        # The retry action still revalidates the complete locked history.
                         run_id = Message.provider_data["_matoloop"]["runId"].as_string()
                         continuation = Message.provider_data["_matoloop"]["continuationRunId"].as_string()
                         conflict = await db.scalar(select(select(Message.id).where(
@@ -533,6 +530,66 @@ async def session_detail_payload(
                         ).exists()))
                         if conflict is False:
                             retry_message_id = target.id
+    if first_view:
+        session = await session_serializer(db, item)
+        metadata = {"firstView": True}
+    else:
+        session, metadata = await _session_detail_metadata(db, item, latest_run, session_serializer)
+    with serialization_timing():
+        return {
+            **session,
+            **metadata,
+            "messages": [
+                message_serializer(
+                    message,
+                    retry_available=message.id == retry_message_id,
+                    attribution=attributions.get(message.id),
+                    attribution_resolved=True,
+                )
+                for message in messages
+            ],
+            "latestRunId": str(latest_run.id) if latest_run else None,
+            "contextSummaries": [context_summary_serializer(summary) for summary in context_summaries],
+            "nextMessageCursor": next_message_cursor,
+            "activeRun": (
+                {
+                    "id": str(active_run.id),
+                    "status": active_run.status,
+                    "modelName": active_run.model_name,
+                    "agentProfileId": str(active_run.agent_profile_id) if active_run.agent_profile_id else None,
+                    "createdAt": active_run.created_at.isoformat() if active_run.created_at else None,
+                    **run_timing_payload(active_run),
+                }
+                if active_run else None
+            ),
+        }
+
+
+async def _latest_root_run(db: AsyncSession, session_id: UUID) -> AgentRun | None:
+    return await db.scalar(
+        select(AgentRun)
+        .where(
+            AgentRun.session_id == session_id,
+            AgentRun.parent_run_id.is_(None),
+        )
+        .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
+        .limit(1)
+    )
+
+
+async def session_view_metadata(
+    db: AsyncSession, item: ChatSession, serializer: PayloadSerializer,
+) -> dict[str, Any]:
+    session, metadata = await _session_detail_metadata(db, item, await _latest_root_run(db, item.id), serializer)
+    return {"viewMetadata": True, **metadata, **{key: session.get(key) for key in (
+        "archived", "readOnly", "lastMessageAt", "hasUnreadMessages", "effectiveMemoryMode",
+        "memoryToolsAvailable", "memoryUnavailableReason",
+    )}}
+
+
+async def _session_detail_metadata(
+    db: AsyncSession, item: ChatSession, latest_run: AgentRun | None, session_serializer: PayloadSerializer,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     performance_message = aliased(Message)
     performance = performance_message.provider_data["_matoloop"]["performance"]
     latest_performance_provider_data = (
@@ -587,49 +644,16 @@ async def session_detail_payload(
                 break
     finally:
         await snapshots.close()
-    return {
-        **(
-            await session_serializer(
-                db,
-                item,
-                last_message_at=last_message_at,
-                has_unread_messages=has_unread_messages(item, last_assistant_message_at),
-            )
-        ),
+    session = await session_serializer(
+        db, item,
+        last_message_at=last_message_at,
+        has_unread_messages=has_unread_messages(item, last_assistant_message_at),
+    )
+    return session, {
         "lastUserMessageAt": last_user_message_at.isoformat() if last_user_message_at else None,
-        "messages": [
-            message_serializer(
-                message,
-                retry_available=message.id == retry_message_id,
-                attribution=attributions.get(message.id),
-                attribution_resolved=True,
-            )
-            for message in messages
-        ],
         "todos": todos,
-        "latestRunId": str(latest_run.id) if latest_run else None,
-        "contextSummaries": [
-            context_summary_serializer(summary) for summary in context_summaries
-        ],
-        "nextMessageCursor": next_message_cursor,
         "userRequestCount": user_request_count,
         "latestModelContext": _latest_model_context(latest_performance_data),
-        "activeRun": (
-            {
-                "id": str(active_run.id),
-                "status": active_run.status,
-                "modelName": active_run.model_name,
-                "agentProfileId": (
-                    str(active_run.agent_profile_id)
-                    if active_run.agent_profile_id
-                    else None
-                ),
-                "createdAt": active_run.created_at.isoformat() if active_run.created_at else None,
-                **run_timing_payload(active_run),
-            }
-            if active_run
-            else None
-        ),
     }
 
 
@@ -678,6 +702,7 @@ async def session_message_page(
     cursor: UUID | None,
     history_preview: bool = False,
     newer: bool = False,
+    first_view: bool = False,
 ) -> tuple[list[Message], list[ContextSummary], str | None]:
     cursor_order: tuple[datetime, UUID] | None = None
     if cursor is not None:
@@ -706,6 +731,10 @@ async def session_message_page(
         anchors_statement = anchors_statement.where(order > cursor_order if newer else order < cursor_order)
     sort_order = (Message.created_at, Message.id) if newer else (Message.created_at.desc(), Message.id.desc())
     carrier_limit = _HISTORY_PREVIEW_CARRIERS if preview else page_size
+    section_limit = _HISTORY_PREVIEW_SECTIONS
+    byte_budget = _MESSAGE_PAGE_BYTES
+    if preview and first_view:
+        carrier_limit, section_limit, byte_budget = _FIRST_VIEW_CARRIERS, _FIRST_VIEW_SECTIONS, _FIRST_VIEW_BYTES
     anchors = (
         await db.execute(
             anchors_statement.order_by(*sort_order).limit(
@@ -718,14 +747,14 @@ async def session_message_page(
     count = size = sections = last_boundary = 0
     for anchor in anchors[:carrier_limit]:
         size += getattr(anchor, "payload_bytes", 0)
-        if count and size > _MESSAGE_PAGE_BYTES:
+        if count and size > byte_budget:
             break
         count += 1
         if preview and anchor.section_start:
             sections += 1
             last_boundary = count
-            # Keep short sessions whole; otherwise, stop at the target section.
-            if sections >= _HISTORY_PREVIEW_SECTIONS and len(anchors) > page_size:
+            # Only the existing preview keeps short sessions whole by default.
+            if sections >= section_limit and (first_view or len(anchors) > page_size):
                 break
     if preview and last_boundary and count < len(anchors):
         # If the budget cuts an older section in half, leave that section for
@@ -1460,6 +1489,9 @@ async def create_session(
     title: str | None = None,
     message_source: str | None = None,
     start_implementation: bool = False,
+    handoff_note: str | None = None,
+    handoff_source_id: UUID | None = None,
+    handoff_private: bool = False,
 ) -> dict[str, Any]:
     duplicate = await duplicate_submission(db, payload.run_id, user.id)
     if duplicate is not None:
@@ -1488,12 +1520,12 @@ async def create_session(
             duplicate = await duplicate_submission(db, payload.run_id, user.id)
             if duplicate is not None:
                 return duplicate
-        if creation_id is not None and content is None:
-            existing = await get_owned_session(db, creation_id, user.id)
-            if existing is not None:
-                if existing.project_id != project.id:
-                    raise SessionServiceError(409, "http.conflict")
-                return {"session": await session_serializer(db, existing, last_message_at=None)}
+    if creation_id is not None and content is None:
+        existing = await get_owned_session(db, creation_id, user.id)
+        if existing is not None:
+            if existing.project_id != payload.project_id:
+                raise SessionServiceError(409, "http.conflict")
+            return {"session": await session_serializer(db, existing, last_message_at=None)}
     from mato_loop_backend.sessions.templates import (
         load_template,
         validate_chat_model,
@@ -1547,7 +1579,7 @@ async def create_session(
         title=title or "Neue Session",
         title_generation_status=(TitleGenerationStatus.SKIPPED if title else TitleGenerationStatus.PENDING).value,
         model_config_id=configured_model,
-        trust_level=payload.trust_level.value if payload.trust_level else None,
+        trust_level="private" if handoff_private else payload.trust_level.value if payload.trust_level else None,
         session_profile=configuration.model_dump(mode="json"),
         agent_profile_id=agent_profile_id,
         reasoning_effort=configured_reasoning.value if configured_reasoning else None,
@@ -1559,11 +1591,16 @@ async def create_session(
     )
     ai = apply_session_ai(ai, item)
     model_id = ai.default_model_id
+    if handoff_private and content is not None:
+        model = model_for_session(ai, model_id)
+        provider = provider_for_session(ai, model)
+        if model is None or provider is None or effective_model_trust(provider, model).value != "private":
+            raise SessionServiceError(409, "session.handoffPrivateTarget")
     current_directory, directory_policy = await validate_execution_preferences(
         db, user.id, agent_id, requested_directory, defer_unavailable=content is not None,
     )
     item.current_directory = current_directory
-    startup_error = None
+    worktree_warning = {}
     if item.workspace_mode == "worktree":
         from mato_loop_backend.sessions.coding import (
             prepare_initial_worktree,
@@ -1578,13 +1615,12 @@ async def create_session(
                 directory_policy = await select_session_workspace(db, item, project, payload.workspace_path)
             current_directory = item.current_directory
         except SessionServiceError as exc:
-            if content is None or command is not None or not create_worktree or project is None or exc.code not in {
-                "executionAgent.unavailable", "git.projectWorkspaceRequired",
-                "git.repositoryCheckFailed", "git.worktreeFailed",
-            }:
+            if command is not None or not create_worktree:
                 raise
-            startup_error = AgentRunError(exc.code, params={"worktreeStart": True})
-    elif (project and current_directory
+            logger.info("Starting session %s without a worktree: %s", item.id, exc.code)
+            item.workspace_mode = "local"
+            worktree_warning = {"worktreeCreated": False}
+    if (item.workspace_mode == "local" and not item.coding_workspace and project and current_directory
           and agent_id == project.default_execution_agent_id
           and current_directory == project.default_current_directory):
         item.coding_workspace = {
@@ -1607,7 +1643,7 @@ async def create_session(
     item_id = item.id
     item_project_id = item.project_id
     session_storage = storage_factory()
-    if startup_error is None and model_available(ai, model_id):
+    if model_available(ai, model_id):
         selected_model = model_for_session(ai, model_id)
         selected_provider = provider_for_session(ai, selected_model)
         assert selected_model is not None and selected_provider is not None
@@ -1641,6 +1677,9 @@ async def create_session(
     try:
         await asyncio.to_thread(session_storage.provision, item_id, item_project_id, user_id=user.id)
         if content is None:
+            if handoff_note is not None:
+                await save_handoff_note(db, item, uuid5(item_id, "handoff-note"), handoff_note,
+                                        handoff_source_id, private=handoff_private)
             if commit:
                 await ChatHistoryService._commit(db)
             else:
@@ -1654,7 +1693,8 @@ async def create_session(
                 attachments=attachments,
                 active_file=await active_file_payload(payload.active_file, item, db),
                 **({"message_source": message_source} if message_source else {}),
-                **({"startup_error": startup_error} if startup_error is not None else {}),
+                **({"handoff_source_id": handoff_source_id, "handoff_private": handoff_private}
+                   if handoff_source_id is not None else {}),
             )
     except (OSError, SessionStorageError) as exc:
         await db.rollback()
@@ -1686,9 +1726,10 @@ async def create_session(
         raise
     await db.refresh(item)
     if content is None:
-        return {"session": await session_serializer(db, item, last_message_at=None)}
+        return {"session": await session_serializer(db, item, last_message_at=None), **worktree_warning}
     user_message = await latest_user_message(db, item.id)
     return {
+        **worktree_warning,
         "session": await session_serializer(
             db, item, last_message_at=user_message.created_at
         ),
@@ -1698,6 +1739,29 @@ async def create_session(
         "modelName": run.model_name,
         **run_timing_payload(run),
     }
+
+
+async def save_handoff_note(
+    db: AsyncSession, session: ChatSession, message_id: UUID, content: str, source_id: UUID, *, private: bool,
+) -> None:
+    if private:
+        if session.trust_level == "public":
+            raise SessionServiceError(409, "session.handoffPrivateTarget")
+        if session.trust_level is None:
+            session.trust_level = "private"
+    message = await db.get(Message, message_id)
+    if message is not None:
+        if message.session_id != session.id:
+            raise SessionServiceError(409, "http.conflict")
+        return
+    message = Message(
+        id=message_id, session_id=session.id, role="user", content=content,
+        trust_level="private" if private else "public", source_type="app",
+        provider_data={"_matoloop": {"source": {"type": "sessionHandoff", "noteOnly": True, "sessionId": str(source_id)}}},
+    )
+    db.add(message)
+    await db.flush()
+    await EpisodeIndexService.enqueue(db, message)
 
 
 async def active_file_payload(
@@ -1850,7 +1914,10 @@ async def continue_run(
 async def start_message(db: AsyncSession, item: ChatSession, content: str, profile_id: UUID, **runtime_options) -> AgentRun:
     await validate_agent_profile(db, item.user_id, profile_id)
     ai = apply_session_ai(await load_effective_ai(db, item.user_id), item, profile_id)
-    if await db.scalar(select(Message.id).where(Message.session_id == item.id).limit(1)) is None:
+    if await db.scalar(select(Message.id).where(
+        Message.session_id == item.id,
+        Message.provider_data["_matoloop"]["source"]["noteOnly"].as_boolean().is_distinct_from(True),
+    ).limit(1)) is None:
         resolved = runtime_options.get("resolved_directory")
         if resolved is None:
             directory, directory_policy = await validate_execution_preferences(

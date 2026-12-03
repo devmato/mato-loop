@@ -60,8 +60,9 @@ bundled instructions changes the active skill prefix for subsequent runs. Runnin
 catalogs and historical requests remain fixed.
 
 Shipped defaults define their initial enabled state individually: `writing-style`
-starts enabled, while `weather`, `assistant` and `github-repo-ops` start disabled. They support reset and cannot be
-deleted. Personal skills may be disabled instance-wide, with the existing administrator exception.
+starts enabled, while `weather`, `assistant`, `github-repo-ops`, and `forgejo-repo-ops`
+start disabled. They support reset and cannot be deleted. Personal skills may be disabled
+instance-wide, with the existing administrator exception.
 Back up the database and `/data` together; the database alone does not contain skills.
 
 The bundled `assistant` skill (ID `00000000-0000-4000-8000-000000000103`)
@@ -161,6 +162,11 @@ as computer paths. After switching computers, load with `on_computer=true` again
 the old computer base path is no longer offered in the active prompt. Preparing
 a package does not grant filesystem, external-directory, shell, or credential
 access. Working-copy changes do not modify the central library.
+
+The opt-in `github-repo-ops` and `forgejo-repo-ops` packages contain instructions only.
+They can use an existing `gh` or a suitable, configured `fj` or `tea` for reads and
+fall back to the respective REST API. No CLI is installed automatically. Missing CI
+logs are reported explicitly. Bundling Forgejo does not replace a personal override.
 
 ## Select saved credentials
 

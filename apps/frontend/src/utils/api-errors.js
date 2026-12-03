@@ -314,7 +314,13 @@ const messages = {
   'file.changed': () => 'Die Datei wurde seit dem Öffnen geändert. Öffne sie erneut und übernimm deine Änderungen in die aktuelle Version.',
   'file.accessDenied': () => 'Der Zugriff auf die Datei wurde verweigert.',
   'file.patchContextMismatch': () => 'Der Patch passt nicht mehr zum aktuellen Dateiinhalt. Lies die Datei erneut ein.',
-  'file.patchIncomplete': () => 'Der Patch wurde nicht vollständig ausgeführt. Dateien können bereits geändert worden sein, auch durch den fehlgeschlagenen Schritt. Lies die betroffenen Pfade vor einem erneuten Versuch erneut ein.',
+  'file.patchIncomplete': ({ params }) => {
+    const warning = 'Der Patch wurde nicht vollständig ausgeführt. Dateien können bereits geändert worden sein, auch durch den fehlgeschlagenen Schritt. Lies die betroffenen Pfade vor einem erneuten Versuch erneut ein.'
+    const code = params?.causeCode
+    return typeof code === 'string' && code.startsWith('file.') && code !== 'file.patchIncomplete' && Object.hasOwn(messages, code)
+      ? `${warning} Ursache: ${messages[code]({})}`
+      : warning
+  },
   'file.activeDirty': () => 'Die Datei enthält ungespeicherte Änderungen und kann vom Agenten nicht überschrieben werden.',
   'file.directoryNotEmpty': () => 'Der Ordner ist nicht leer. Aktiviere das rekursive Löschen ausdrücklich.',
   'file.directoryNotFound': () => 'Der Ordner wurde im ausgewählten Datei-Root nicht gefunden.',
@@ -340,6 +346,7 @@ const messages = {
   'file.previewUnavailable': () => 'Für diese Datei ist keine Vorschau verfügbar.',
   'file.revisionInvalid': () => 'Der Versionsverlauf dieser Datei ist ungültig.',
   'file.revisionNotFound': () => 'Die ausgewählte Dateiversion wurde nicht gefunden.',
+  'file.readOnlyFilesystem': () => 'Das Zieldateisystem ist schreibgeschützt.',
   'file.renameUnavailable': () => 'Dateien können auf diesem System nicht umbenannt werden.',
   'file.sessionRequired': () => 'Für Sessiondateien muss die Session zuerst gespeichert werden.',
   'file.sessionMutationForbidden': () => 'Im Session-Root können nur Pfade unter „files“ verändert werden.',
@@ -376,6 +383,8 @@ const messages = {
   'integration.authenticationFailed': () => 'Die Integration hat die Zugangsdaten abgelehnt.',
   'microsoft365.configurationInvalid': () => 'Prüfe Mandanten-ID, Client-ID, Anmeldeverfahren, Client-Secret und die öffentliche Rückruf-URL in Microsoft Entra.',
   'microsoft365.authorizationRequired': () => 'Melde dich erneut bei Microsoft 365 an, um den Postfachzugriff zu erlauben.',
+  'microsoft365.userLoginRequired': () => 'Verbinde dieses Microsoft-365-Konto in deinen persönlichen Einstellungen.',
+  'microsoft365.personalConfigurationUnsupported': () => 'Microsoft 365 wird von der Administration zentral konfiguriert.',
   'microsoft365.authorizationFailed': () => 'Die Microsoft-365-Anmeldung ist fehlgeschlagen. Prüfe die App-Registrierung und eure Firmenrichtlinien.',
   'microsoft365.authorizationDenied': () => 'Die Microsoft-365-Anmeldung wurde abgelehnt.',
   'microsoft365.loginExpired': () => 'Die Microsoft-365-Anmeldung ist abgelaufen oder nicht mehr verfügbar. Starte sie erneut.',
@@ -632,7 +641,8 @@ const messages = {
   'session.retryUnavailable': () => 'Diese fehlgeschlagene Antwort kann nicht mehr erneut versucht werden.',
   'session.runAlreadyActive': () => 'In dieser Session läuft bereits eine Anfrage.',
   'session.runInactive': () => 'Der Agent-Run kann nicht mehr gestoppt werden.',
-  'session.queueContextChanged': () => 'Computer oder Arbeitsverzeichnis wurde nach dem Vormerken geändert. Stelle die Nachricht zum Bearbeiten wieder her und sende sie erneut.',
+  'session.queueContextChanged': () => 'Die Einstellungen im Ziel haben sich geändert. Prüfe das Ziel und reiche den Auftrag erneut ein.',
+  'session.handoffPrivateTarget': () => 'Eine private Übergabe braucht eine private Ziel-Session und beim Start ein privates Modell.',
   'session.queuePredecessorFailed': () => 'Der vorherige Auftrag wurde nicht erfolgreich abgeschlossen. Der automatische Folgeauftrag bleibt angehalten.',
   'session.runNotFound': () => 'Der Agent-Run wurde nicht gefunden.',
   'session.storageUnavailable': () => 'Der interne Dateispeicher dieser Session ist derzeit nicht verfügbar.',

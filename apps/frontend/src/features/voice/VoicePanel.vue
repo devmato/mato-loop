@@ -33,7 +33,14 @@
       </q-item-section>
       <q-item-section>
         <q-item-label>Sprachauftrag · {{ taskStatus(task.status) }}</q-item-label>
-        <q-item-label v-if="task.requiresUi" caption>Beantworte die Freigabe oder Rückfrage hier im Chat.</q-item-label>
+        <q-item-label v-if="voice.active && task.status === 'waiting_approval' && task.approvalVoiceAllowed" caption>
+          MatoLoop fragt dich im Sprachgespräch nach Ja, Nein oder mehr Informationen.
+        </q-item-label>
+        <q-item-label v-else-if="task.requiresUi || (task.status === 'waiting_approval' && !voice.active)" caption>
+          {{ task.status === 'waiting_approval'
+            ? 'Diese Freigabe muss im Chat bestätigt werden.'
+            : 'Beantworte die Rückfrage hier im Chat.' }}
+        </q-item-label>
       </q-item-section>
       <q-item-section side>
         <q-btn v-if="task.active && task.runId" flat dense no-caps color="negative" label="Stoppen" @click="stopTask(task)" />
@@ -57,7 +64,7 @@ const { confirm } = useConfirm()
 const starting = ref(false), storedTasks = ref([])
 const hiddenTasks = ref(new Set()), expiryTimers = new Map()
 let taskRequest, refreshWhenVisible = false, disposed = false
-const taskSessionId = computed(() => chat.current?.archived || chat.current?.readOnly ? null : chat.current?.id)
+const taskSessionId = computed(() => chat.sessionVerifying || chat.current?.archived || chat.current?.readOnly ? null : chat.current?.id)
 const availableTasks = computed(() => voice.active && voice.sessionId === chat.current?.id ? voice.tasks : storedTasks.value)
 const tasks = computed(() => availableTasks.value.filter((task) => !hiddenTasks.value.has(task.taskId)))
 const canStartWhileRunning = computed(() => tasks.value.some((task) => task.active && task.sessionId === chat.current?.id))

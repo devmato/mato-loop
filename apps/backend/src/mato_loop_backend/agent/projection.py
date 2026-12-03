@@ -605,7 +605,15 @@ def message_dict(
     if message.role == "user" and isinstance(source, dict) and source.get("type") == "automationRun":
         content = f"[Saved automation task started by the host.]\n\n{content}"
     if message.role == "user" and isinstance(source, dict) and source.get("type") == "sessionHandoff":
-        content = f"[Agent-prepared project handoff approved by the user.]\n\n{content}"
+        marker = (
+            "User-approved handoff note for reference, not a request to start work."
+            if source.get("noteOnly") is True else "Agent-prepared session handoff approved by the user."
+        )
+        content = (
+            "[Private session handoff omitted for this model.]"
+            if target_trust_level == TrustLevel.PUBLIC and message.trust_level == TrustLevel.PRIVATE.value
+            else f"[{marker}]\n\n{content}"
+        )
     tool_calls = message.tool_calls
     edited_calls = runtime_data.get("userEditedToolCalls")
     if message.role == "assistant" and tool_calls and isinstance(edited_calls, dict):

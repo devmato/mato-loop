@@ -74,6 +74,7 @@ class WindowsRuntimeTests(unittest.TestCase):
         with self.assertRaises(AgentError) as caught:
             self.filesystem.patch(text, {source: revision})
         self.assertEqual(caught.exception.params["destination"], destination)
+        self.assertEqual(caught.exception.params["causeCode"], "path.exists")
         self.assertEqual((self.home / "source.txt").read_bytes(), b"old\r\n")
         self.assertEqual((self.home / "destination.txt").read_bytes(), b"existing\r\n")
         self.filesystem.delete(destination, False)

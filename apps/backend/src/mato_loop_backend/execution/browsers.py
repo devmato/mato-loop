@@ -261,6 +261,7 @@ class BrowserConnection:
     task: asyncio.Task | None = None
     action_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _monitor_checks: dict[tuple[UUID | None, UUID | None], asyncio.Task] = field(default_factory=dict)
 
     def diagnostic(self, event: str, reason: str, *, error_code: str | None = None) -> None:
         schedule_diagnostic_event(
@@ -310,17 +311,45 @@ class BrowserConnection:
         self.origins[token] = (origin, self.control_epoch)
         return {"origin": token, "controlEpoch": self.control_epoch}
 
-    async def check_access(self, *, login_id: UUID | None = None, monitor: bool = False) -> None:
+    async def check_access(self, *, login_id: UUID | None = None, monitor: bool = False,
+                           allow_suspended: bool = False) -> None:
         if self.closed or execution_agent_connections.generation(self.agent_id) != self.generation:
             raise ExecutionClientError("browser.notConnected")
-        if not monitor and self.access_suspended.is_set():
+        if not allow_suspended and self.access_suspended.is_set():
             raise ExecutionClientError("browser.accessUnavailable")
-        instance, self.model_available = await validate_browser_access(
-            self.owner_id, self.integration_id, session_id=self.session_id,
-            run_id=self.run_id, login_id=login_id,
-        )
+        run_id = self.run_id
+        if monitor and login_id is not None:
+            key = (run_id, login_id)
+            pending = self._monitor_checks.get(key)
+            if pending is None or pending.done():
+                # Only concurrent monitor queries share work; never reuse an authorization result.
+                async def check():
+                    try:
+                        return await validate_browser_access(
+                            self.owner_id, self.integration_id, session_id=self.session_id,
+                            run_id=run_id, login_id=login_id,
+                        )
+                    finally:
+                        self._monitor_checks.pop(key, None)
+
+                pending = asyncio.create_task(check())
+                self._monitor_checks[key] = pending
+                # A cancelled waiter must not cancel the query or leave its exception unobserved.
+                pending.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+            instance, model_available = await asyncio.shield(pending)
+        else:
+            instance, model_available = await validate_browser_access(
+                self.owner_id, self.integration_id, session_id=self.session_id,
+                run_id=run_id, login_id=login_id,
+            )
         if self.closed or instance.execution_agent_id != self.agent_id:
             raise ExecutionClientError("browser.bindingChanged")
+        if execution_agent_connections.generation(self.agent_id) != self.generation:
+            raise ExecutionClientError("browser.notConnected")
+        if not monitor:
+            if not allow_suspended and self.access_suspended.is_set():
+                raise ExecutionClientError("browser.accessUnavailable")
+            self.model_available = model_available
 
     async def check_manual(self, *, view_id: UUID | None = None) -> None:
         if view_id is None:
@@ -332,11 +361,11 @@ class BrowserConnection:
         if self.busy or not self.manual_enabled:
             raise ExecutionClientError("browser.busy")
 
-    async def check_view(self, view_id: UUID) -> None:
+    async def check_view(self, view_id: UUID, *, monitor: bool = False) -> None:
         binding = self.sockets.get(view_id)
         if binding is None:
             raise ExecutionClientError("browser.notConnected")
-        await self.check_access(login_id=binding[1])
+        await self.check_access(login_id=binding[1], monitor=monitor)
         if self.closed or self.sockets.get(view_id) is not binding:
             raise ExecutionClientError("browser.notConnected")
 
@@ -571,12 +600,12 @@ class BrowserCoordinator:
         async def recheck_access() -> bool:
             try:
                 with browser_transport_phase("watch.access"):
-                    await connection.check_access(monitor=True)
+                    await connection.check_access(allow_suspended=True)
                 if connection.access_suspended.is_set():
                     for socket, login_id in list(connection.sockets.values()):
                         try:
                             with browser_transport_phase("watch.login"):
-                                await connection.check_access(login_id=login_id, monitor=True)
+                                await connection.check_access(login_id=login_id, monitor=True, allow_suspended=True)
                         except ExecutionClientError as exc:
                             if exc.code != "auth.sessionExpired":
                                 raise
@@ -596,38 +625,47 @@ class BrowserCoordinator:
         try:
             while not connection.closed:
                 await asyncio.sleep(ACCESS_INTERVAL)
-                if not await recheck_access():
+                if connection.action_lock.locked():
+                    # Check revocation even during a long-running action; don't queue polling behind it.
+                    await recheck_access()
                     continue
-                if (not connection.manual_enabled
-                        and not connection.action_lock.locked()):
-                    raise ExecutionClientError("browser.actionFailed")
-                if connection.sockets and connection.navigation is not None and not connection.action_lock.locked():
-                    try:
-                        with browser_transport_phase("watch.navigation"):
-                            await self.navigate(connection, BrowserNavigationArguments(action="state"))
-                    except (SQLAlchemyError, TimeoutError) as exc:
-                        await suspend_access(exc)
-                        continue
-                    except ExecutionClientError:
-                        # Command failures have their own reply; transient observations retain state.
-                        pass
-                if not connection.action_lock.locked():
+                if connection.sockets and connection.navigation is not None:
                     async with connection.action_lock:
                         if not await recheck_access():
                             continue
+                        if not connection.manual_enabled:
+                            raise ExecutionClientError("browser.actionFailed")
                         try:
-                            with browser_transport_phase("watch.downloads"):
-                                changed = await self.poll_downloads(connection)
+                            with browser_transport_phase("watch.navigation"):
+                                await self._navigate_locked(connection, BrowserNavigationArguments(action="state"))
                         except (SQLAlchemyError, TimeoutError) as exc:
                             await suspend_access(exc)
                             continue
-                        except ExecutionClientError as exc:
-                            if exc.code == "browser.notConnected":
-                                raise
-                            # A failed background observation need not end a live browser.
-                            continue
-                    if changed:
-                        await connection.state()
+                        except ExecutionClientError:
+                            # Command failures have their own reply; transient observations retain state.
+                            pass
+                    # Let queued actions take the lock before starting another poll.
+                    await asyncio.sleep(0)
+                    if connection.action_lock.locked():
+                        continue
+                async with connection.action_lock:
+                    if not await recheck_access():
+                        continue
+                    if not connection.manual_enabled:
+                        raise ExecutionClientError("browser.actionFailed")
+                    try:
+                        with browser_transport_phase("watch.downloads"):
+                            changed = await self.poll_downloads(connection)
+                    except (SQLAlchemyError, TimeoutError) as exc:
+                        await suspend_access(exc)
+                        continue
+                    except ExecutionClientError as exc:
+                        if exc.code == "browser.notConnected":
+                            raise
+                        # A failed background observation need not end a live browser.
+                        continue
+                if changed:
+                    await connection.state()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -747,8 +785,9 @@ class BrowserCoordinator:
                      *, view_id: UUID | None = None) -> BrowserResizeResult:
         dimensions = BrowserResizeResult(width=width, height=height)
         async with connection.action_lock:
-            await connection.check_access()
-            if view_id is not None:
+            if view_id is None:
+                await connection.check_access()
+            else:
                 await connection.check_view(view_id)
             if self.connections.get((connection.session_id, connection.agent_id)) is not connection or not connection.sockets:
                 raise ExecutionClientError("browser.notConnected")
@@ -763,29 +802,34 @@ class BrowserCoordinator:
     async def navigate(self, connection: BrowserConnection, arguments: BrowserNavigationArguments,
                        *, completed: bool = False, view_id: UUID | None = None) -> BrowserNavigationResult:
         async with connection.action_lock:
-            await connection.check_access()
-            if view_id is not None:
+            if view_id is None:
+                await connection.check_access()
+            else:
                 await connection.check_view(view_id)
-            if self.connections.get((connection.session_id, connection.agent_id)) is not connection or not connection.sockets:
-                raise ExecutionClientError("browser.notConnected")
-            if arguments.action != "state" and (
-                connection.busy or not connection.manual_enabled
-                or (view_id is not None and view_id not in connection.view_sockets)
-            ):
-                raise ExecutionClientError("browser.busy")
-            result = await connection.request(
-                "integration.browser.navigation",
-                {"browserId": str(connection.browser_id),
-                 **arguments.model_dump(mode="json", exclude_unset=True)},
-                BrowserNavigationResult, timeout=30,
-            )
-            if result != connection.navigation or completed:
-                connection.navigation = result
-                for key in list(connection.sockets):
-                    await connection.send({"type": "navigation", "browserId": str(connection.browser_id),
-                                           "completed": completed and key == view_id,
-                                           **result.model_dump(mode="json")}, view_id=key)
-            return result
+            return await self._navigate_locked(connection, arguments, completed=completed, view_id=view_id)
+
+    async def _navigate_locked(self, connection: BrowserConnection, arguments: BrowserNavigationArguments,
+                               *, completed: bool = False, view_id: UUID | None = None) -> BrowserNavigationResult:
+        if self.connections.get((connection.session_id, connection.agent_id)) is not connection or not connection.sockets:
+            raise ExecutionClientError("browser.notConnected")
+        if arguments.action != "state" and (
+            connection.busy or not connection.manual_enabled
+            or (view_id is not None and view_id not in connection.view_sockets)
+        ):
+            raise ExecutionClientError("browser.busy")
+        result = await connection.request(
+            "integration.browser.navigation",
+            {"browserId": str(connection.browser_id),
+             **arguments.model_dump(mode="json", exclude_unset=True)},
+            BrowserNavigationResult, timeout=30,
+        )
+        if result != connection.navigation or completed:
+            connection.navigation = result
+            for key in list(connection.sockets):
+                await connection.send({"type": "navigation", "browserId": str(connection.browser_id),
+                                       "completed": completed and key == view_id,
+                                       **result.model_dump(mode="json")}, view_id=key)
+        return result
 
     async def snapshot(self, session_id, agent_id, integration_id, tab_id) -> str:
         with _browser_latency("snapshot", session_id) as timings:

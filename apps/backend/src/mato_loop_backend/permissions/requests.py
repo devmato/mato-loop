@@ -143,6 +143,7 @@ async def request_approval(
                 else None
             ),
             "trustLevel": run.trust_level,
+            "sensitiveAccess": permission.sensitive_access,
             "sessionGrants": grant_payload,
             "grantOptions": session_grant_options_payload(permission) if "allow_session" in available_decisions else [],
             "runActionScope": agent_run_support._run_action_scope(permission, call),

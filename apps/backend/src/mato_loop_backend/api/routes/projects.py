@@ -29,6 +29,7 @@ from mato_loop_backend.models import (
     ProjectPlanExecution,
     UserAccount,
 )
+from mato_loop_backend.project_creation import persist_project
 from mato_loop_backend.project_status import (
     ProjectStatusResponse,
     project_status_rows,
@@ -388,7 +389,8 @@ async def create_project(
         )
     except SessionServiceError as exc:
         raise ApiError(exc.status_code, exc.code, field=exc.field, params=exc.params) from exc
-    project = Project(
+    project = await persist_project(
+        db,
         user_id=user.id,
         name=payload.name,
         icon_initials=payload.icon_initials,
@@ -402,8 +404,6 @@ async def create_project(
         git_workspace_mode=payload.git_workspace_mode,
         git_fetch_before_actions=payload.git_fetch_before_actions,
     )
-    db.add(project)
-    await db.commit()
     return _payload(project, 0)
 
 

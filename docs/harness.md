@@ -109,10 +109,11 @@ assistant transcripts are canonical messages; provider item IDs deduplicate
 final/late events. Interrupted generated text is marked potentially unheard.
 MatoLoop does not archive voice audio.
 
-The only model-facing voice tool is `agent_task`: delegate, status, explicit
-correction or stop. It revalidates the live source binding before effects and
-uses durable call-operation deduplication. At most one linked task is active
-per source chat. User turns generate audio directly with the task tool available.
+The model-facing voice tools are `agent_task` for delegate, status, explicit
+correction or stop, and `voice_approval` for an exact host-announced approval.
+Both revalidate the live source binding before effects and use durable
+call-operation deduplication. At most one linked task is active per source
+chat. User turns generate audio directly with the tools available.
 The model is instructed to call the tool before an acknowledgement, although
 provider behaviour may differ. Completed function-call items are dispatched
 before the whole Realtime response finishes. Incomplete calls are not dispatched;
@@ -138,14 +139,33 @@ retention and access rules.
 
 Work runs through normal agent admission in that same chat,
 using its profile, model policy, project, permissions and computer/directory.
+Pending agent-action approvals are announced at the next quiet boundary for the
+active voice task. The host supplies only a bounded summary and the exact task
+and approval IDs. After an explicit spoken yes, no or request for more
+information, MatoLoop first applies a conservative host transcript classifier
+to these explicit answers. The corresponding host-controlled approval operation
+rechecks owner, source connection, task/run binding and pending state, then uses
+the ordinary one-time or deny decision path. Ambiguous transcripts leave the
+approval pending. The provider-facing approval tool can only explain the
+persisted request. `allow_session` is not offered by voice.
+
+Spoken approval is allowed only for a private-trust voice model and an ordinary
+one-time action. Public voice contexts, administrator access, secrets, private
+data release, sensitive reads, deletion, skill writes and session handoff remain
+UI-only for approval. The voice flow can still reject those requests or explain
+the available host information. Public voice models receive no detailed approval
+content. Decisions already made elsewhere are unavailable to a late voice call,
+and normal argument-revision and run-inactive checks remain binding.
+
 Only the live connection with a persisted, exact task/run reservation may bypass
 the normal voice/run exclusion. Spoken task text is not parsed as a profile-switch
 command and cannot turn Plan into Build. Later voice conversation is excluded
 from the executing run's turn; only explicit task corrections reach it. This
 preserves tool-call/result ordering and the retained provider prefix as voice
 continues. Late transcript updates to earlier history can invalidate that prefix.
-It is not a native child/subagent lifecycle. Pending approvals and structured
-questions are handled here in the normal chat UI; spoken consent never resolves them.
+It is not a native child/subagent lifecycle. Structured questions remain in the
+normal chat UI; eligible approvals can be decided by the bound voice flow while
+all approval types remain visible there as the audit and fallback surface.
 Voice corrections recheck pending UI state against a fresh run under normal
 continuation-admission locks before a continuation can supersede a waiter.
 Committed voice-task changes wake result reconciliation immediately. If a
@@ -283,7 +303,7 @@ A host registry owns unique tool names, concise descriptions, typed Pydantic inp
 
 Tool validation errors identify the affected field and a controlled `error.params.reason`, with expected types, bounds or host-defined correction hints when available. Custom argument rules, post-resolution checks and execution-agent errors retain these details instead of collapsing to an unexplained `tool.invalidArguments`. Patch syntax errors include a 1-based patch line when known; exact, unique context matching remains required. Rejected values, raw validation messages and credential contents are never included. Built-in tools and dynamic MCP schemas use the same error details, including nested settings validation. Remote HTTP failures retain the status code, distinguish remote request rejection from local argument validation, and never expose response bodies. MCP `isError` results retain their original content and are recorded as `mcp.callFailed`, not successful tool calls. An error does not prove that a remote operation had no effects; unknown outcomes still require inspection before retrying.
 
-File mutation inputs follow OpenCode's compact contract: `edit_file` takes `path`, `oldString`, `newString` and optional `replaceAll`; `write_file` takes `path` and complete `content`; `apply_patch` takes `patchText`. Ordinary file content is always a string, including serialized JSON. Secret-containing text uses separate [protected text fields](protected-tool-text.md), with exactly one ordinary or protected field per input. Edit/write default to `root=computer`; explicit `root=files` and administrator options remain available. Parent directories must exist. Writing creates or overwrites; use exact-text editing for partial changes. Models do not supply revision hashes. Changes apply to the current tool-execution state, not a whole-file revision retained from an earlier model read. The Agent retains its mutation lock and publication-time revision checks for edits/patches; external changes can still race, and a multi-file patch can partially apply. Dirty active files, no-follow boundaries and all permission checks remain binding. Direct user editor/API saves still require their expected revision.
+File mutation inputs follow OpenCode's compact contract: `edit_file` takes `path`, `oldString`, `newString` and optional `replaceAll`; `write_file` takes `path` and complete `content`; `apply_patch` takes `patchText`. Ordinary file content is always a string, including serialized JSON. Secret-containing text uses separate [protected text fields](protected-tool-text.md), with exactly one ordinary or protected field per input. Edit/write default to `root=computer`; explicit `root=files` and administrator options remain available. Parent directories must exist. Writing creates or overwrites; use exact-text editing for partial changes. Models do not supply revision hashes. Changes apply to the current tool-execution state, not a whole-file revision retained from an earlier model read. The Agent retains its mutation lock and publication-time revision checks for edits/patches; external changes can still race, and a multi-file patch can partially apply. `file.patchIncomplete` retains the failed paths and, when recognized, a stable filesystem `error.params.causeCode`. Even with zero completed operations, inspect the affected paths before trying again; the failed operation itself may have changed them. Dirty active files, no-follow boundaries and all permission checks remain binding. Direct user editor/API saves still require their expected revision.
 
 `delete_path(elevated=true)` uses the existing administrator authentication and separate `filesystem.delete` authorization for one computer path. Its approval shows whether deletion is recursive; the structured administrator worker calls the normal no-follow filesystem deletion, not a shell command. The Agent must support this administrator operation. Deletion is irreversible and recursive deletion can partially complete before an error or interruption. Ordinary deletion remains the default; known OS permission failures may justify explicit elevation, but do not authorize it.
 
@@ -377,7 +397,7 @@ A vision-capable model receives eligible new image uploads at the user turn. Rer
 
 Keep search and verification guidance short in the system prompt. Once a tool returns eligible research sources, add the citation instruction to request-local context, not to the system prompt or saved history. Tool-specific usage belongs in the corresponding tool contract.
 
-Main chats load Memory management and advance permission preparation through `search_tools`; routine file tools and context search remain direct. An active Memory repair keeps its required tools available. Skill catalog entries carry bounded purpose text, not full instructions.
+Main chats load Memory management, advance permission preparation, session handoff, and project creation through `search_tools`; routine file tools and context search remain direct. An active Memory repair keeps its required tools available. Skill catalog entries carry bounded purpose text, not full instructions.
 
 The implementation owners are `agent/prompts.py` (system parts/reminders), `agent/projection.py` and `agent/context.py` (turns, checkpoints, fitting), `agent/turn_context.py` (optional context/preparation), and `agent/run_support.py` (ephemeral images).
 

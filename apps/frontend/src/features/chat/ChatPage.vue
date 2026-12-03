@@ -27,6 +27,10 @@
         <q-btn flat no-caps color="primary" label="Archiv öffnen" :to="{ name: 'archive' }" />
       </template>
     </q-banner>
+    <div v-if="!routeSubagentId && chat.cachedTranscript && chat.current?.id === routeSessionId" class="text-body2 app-muted q-px-md" role="status">
+      Gespeicherter Verlauf · noch nicht abgeglichen
+      <q-btn flat dense no-caps color="primary" label="Verlauf abgleichen" :disable="chat.sessionVerifying" @click="loadRouteSession" />
+    </div>
     <div v-if="!routeSubagentId && positionLoadFailed" class="text-body2 app-muted q-px-md" role="status">
       Die gewünschte Stelle im Verlauf konnte nicht geladen werden.
       <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="retryPositionLoad" />
@@ -42,10 +46,13 @@
       :message-actions="transcriptMessageActions"
       :show-messages="showTranscript"
       :load-error="Boolean(chat.loadError)"
+      :history-paused="chat.transcriptUnverified"
+      :git-agent-id="currentGitContext?.executionAgentId"
       :message-size="chat.activeContext.sessionProfile?.messageSize"
       :sending-message-id="sendingMessageId"
       :content-class="$q.screen.lt.md && showHome && !runPresentation.showActivity && !chat.loading && !chat.loadError
         ? 'chat-page__scroll-content chat-page__scroll-content--mobile-home' : 'chat-page__scroll-content'"
+      @inline-git="inlineGitNeeded = $event"
     >
       <template #default="{ resizeStart, resized }">
         <div
@@ -91,7 +98,6 @@
       </template>
       <template #after="{ historyWindow, rendered }">
         <q-btn v-if="subagents.childrenError && !subagents.children.length && !historyWindow" flat dense no-caps color="primary" label="Subagenten erneut laden" @click="subagents.loadChildren()" />
-        <SubagentRows v-if="!historyWindow" :children="unmatchedChildren" />
         <RequestDock
           v-if="!historyWindow"
           :key="chat.current?.id"
@@ -174,11 +180,11 @@
             </AppSelect>
           </template>
         </SessionSettingsFields>
-        <SessionTodoStrip
-          :todos="chat.current?.todos || emptyItems"
-          :collapsed="chat.current?.todosCollapsed || false"
-          :saving="savingTodos"
-          @update:collapsed="setTodosCollapsed"
+        <SessionActivityStrip
+          v-if="routeSession && chat.current?.id === routeSessionId"
+          :key="routeSessionId"
+          :todos="chat.current.todos || emptyItems"
+          :subagents="activeSubagents"
         />
         <div class="chat-composer-anchor relative-position">
           <q-btn
@@ -292,12 +298,11 @@ import { readComposerDraft as parseComposerDraft } from './quote-drafts'
 import { useChatNavigation } from './useChatNavigation'
 import { useSessionTabs } from './useSessionTabs'
 import SessionTabs from './components/SessionTabs.vue'
-import SessionTodoStrip from 'src/features/chat/components/SessionTodoStrip.vue'
+import SessionActivityStrip from 'src/features/chat/components/SessionActivityStrip.vue'
 import SessionSettingsFields from 'src/features/chat/components/SessionSettingsFields.vue'
 import WorkspaceField from 'src/features/coding/WorkspaceField.vue'
 import ControlCenterPanel from 'src/app/control-center/ControlCenterPanel.vue'
 import SubagentInspector from 'src/features/subagents/SubagentInspector.vue'
-import SubagentRows from 'src/features/subagents/SubagentRows.vue'
 import { isActiveSubagent, useSubagentStore } from 'stores/subagents'
 import { useAgentProfileStore } from 'stores/agent-profiles'
 import { useApprovalStore } from 'stores/approvals'
@@ -371,15 +376,20 @@ const currentGit = computed(() => {
     ? state
     : null
 })
+const inlineGitNeeded = ref(false)
+const needsGit = computed(() => controlCenter.open || inlineGitNeeded.value || Boolean(chat.current?.projectId && !controlCenter.gitAutoAdded))
 watch([currentGit, () => controlCenter.gitAutoAdded, () => chat.loading], ([state]) => {
   if (chat.loading || !chat.current?.projectId || state?.currentDirectory !== chat.current.currentDirectory) return
   void controlCenter.autoAddGit(state?.repository).catch(() => {})
 })
 watch([
-  () => gitContextKey(currentGitContext.value), gitAvailable, () => chat.running
-], ([key, available, running], [oldKey, oldAvailable, oldRunning] = []) => {
+  () => gitContextKey(currentGitContext.value), gitAvailable, () => chat.running, needsGit,
+  () => !chat.loading && !chat.sessionVerifying && !chat.cachedTranscript
+], ([key, available, running, needed, transcriptReady], [oldKey, oldAvailable, oldRunning, oldNeeded, oldReady] = []) => {
   git.setContext(available ? currentGitContext.value : null)
-  if (available && (key !== oldKey || !oldAvailable || (!running && oldRunning))) void git.refresh()
+  if (available && needed && transcriptReady && (key !== oldKey || !oldAvailable || !oldNeeded || !oldReady || (!running && oldRunning))) {
+    void git.refresh(git.current, { suppressErrorToast: !controlCenter.open })
+  }
 }, { immediate: true })
 
 async function openGitDiff(path) {
@@ -392,18 +402,6 @@ async function openGitDiff(path) {
 }
 const transcriptView = ref(null)
 const composer = ref(null)
-const savingTodos = ref(false)
-async function setTodosCollapsed(collapsed) {
-  if (!chat.current || savingTodos.value) return
-  savingTodos.value = true
-  try {
-    await chat.setTodosCollapsed(chat.current.id, collapsed)
-  } catch {
-    // The API interceptor reports failures; keep the confirmed state.
-  } finally {
-    savingTodos.value = false
-  }
-}
 const trustedImageOriginsBySession = ref(new Map())
 const sendingMessageId = computed(() => chat.queueSendingEntryId || (
   chat.activity.phase === 'submitting' || chat.activePendingMessage?.continuationRunId
@@ -451,7 +449,7 @@ const pendingDraft = computed(() => {
   ))
 })
 const composerActionsDisabled = computed(() => !composerHasDraftScope.value || !composerMatchesActive.value
-  || chat.loading || changingDraftProject.value || !chat.outboxLoaded || chat.outboxSaving
+  || chat.loading || chat.sessionVerifying || chat.cachedTranscript || changingDraftProject.value || !chat.outboxLoaded || chat.outboxSaving
   || chat.historyActionPending || Boolean(chat.queueUndoId) || pendingDraft.value
   || (!routeSessionId.value && chat.activeQueuedMessages.length > 0))
 const composerDraftDisabled = computed(() => !composerHasDraftScope.value || pendingDraft.value
@@ -531,25 +529,19 @@ const transcript = computed(() => buildChatTranscript(
     } : null
   }
 ))
-const latestAssistantMessageId = computed(() => (
-  transcript.value.messages.findLast((message) => message.role === 'assistant')?.id
-))
+const sessionSubagents = computed(() => subagents.parentId === routeSessionId.value ? subagents.children : emptyItems)
+const activeSubagents = computed(() => sessionSubagents.value.filter(isActiveSubagent))
 const childrenByMessage = computed(() => {
   const result = new Map()
+  if (!sessionSubagents.value.length) return result
   for (const message of transcript.value.messages) {
-    const children = subagents.children.filter((child) => (
-      (message.id === latestAssistantMessageId.value && isActiveSubagent(child))
-      || (message.workHistory?.entries || []).some((entry) => (
-        entry.tool?.id === child.spawnedByToolCallId && entry.runId === child.spawnedByRunId
-      ))
-    ))
+    if (!message.workHistory?.entries.length) continue
+    const children = sessionSubagents.value.filter((child) => message.workHistory.entries.some((entry) => (
+      entry.tool?.id === child.spawnedByToolCallId && entry.runId === child.spawnedByRunId
+    )))
     if (children.length) result.set(message.id, children)
   }
   return result
-})
-const unmatchedChildren = computed(() => {
-  const matched = new Set([...childrenByMessage.value.values()].flat().map((child) => child.id))
-  return subagents.children.filter((child) => isActiveSubagent(child) && !matched.has(child.id))
 })
 const displayMessages = computed(() => withQueuedTranscriptMessages(
   transcript.value.messages,
@@ -578,7 +570,6 @@ const retryPositionLoad = () => transcriptView.value?.retryPositionLoad()
 const enableFollowMode = () => transcriptView.value?.enableFollowMode()
 const transcriptMessageProps = message => ({
   subagents: childrenByMessage.value.get(message.id) || emptyItems,
-  showActiveSubagents: message.id === latestAssistantMessageId.value,
   runPresentation: message.currentTurn ? runPresentation.value : null,
   trustedImageOrigins: trustedImageOrigins.value,
   canQuote: canQuote.value,
@@ -593,7 +584,7 @@ const transcriptMessageActions = {
   'prepared-reply': sendPreparedAnswer, 'trust-image-origin': trustImageOrigin
 }
 watch(() => transcriptView.value && !transcriptView.value.transcriptPreparing && !transcriptView.value.historyWindow && followingBottom.value
-  && !chat.loadError && chat.current?.id === routeSessionId.value ? routeSessionId.value : null,
+  && !chat.loadError && !chat.cachedTranscript && !chat.sessionVerifying && chat.current?.id === routeSessionId.value ? routeSessionId.value : null,
 id => { chat.liveTranscriptSessionId = id }, { immediate: true, flush: 'post' })
 const sessionLoadErrorMessage = computed(() => (
   apiErrorMessage(chat.loadError, 'Die Session konnte nicht geladen werden.')
@@ -700,11 +691,12 @@ function undoBlockedByAudio() {
 }
 
 async function undoMessage(message) {
-  if (undoBlockedByAudio()) return
+  if (chat.transcriptUnverified || undoBlockedByAudio()) return
   const session = chat.current
+  const version = chat.sessionLoadVersion
   messageActionId.value = message.id
   try {
-    if (!await confirmHistoryUndo(chat.running) || chat.current?.id !== session?.id) return
+    if (!await confirmHistoryUndo(chat.running) || chat.current?.id !== session?.id || chat.sessionLoadVersion !== version) return
     await chat.undoUserMessage(message)
     await nextTick()
     composer.value?.focus()
@@ -714,7 +706,7 @@ async function undoMessage(message) {
 }
 
 async function undoQueuedMessage(id) {
-  if (messageActionId.value !== null || undoBlockedByAudio()) return
+  if (chat.transcriptUnverified || messageActionId.value !== null || undoBlockedByAudio()) return
   const key = chat.activeQueueKey
   const pending = chat.activePendingMessage
   const hasDraft = (pending?.id !== id || pending.preserveDraft) && Boolean(
@@ -736,14 +728,16 @@ async function undoQueuedMessage(id) {
 }
 
 async function retryMessage(message) {
+  if (chat.transcriptUnverified) return
+  const sessionId = chat.current?.id
+  const version = chat.sessionLoadVersion
   const accepted = await confirm(
     'Die Anfrage wird erneut gestartet. Bereits ausgeführte Aktionen werden nicht rückgängig gemacht '
       + 'und können erneut ausgeführt werden.',
     'Antwort erneut versuchen?',
     { okLabel: 'Erneut versuchen', okColor: 'primary' }
   )
-  if (!accepted) return
-  const sessionId = chat.current?.id
+  if (!accepted || chat.current?.id !== sessionId || chat.sessionLoadVersion !== version || chat.transcriptUnverified) return
   enableFollowMode()
   messageActionId.value = message.id
   try {

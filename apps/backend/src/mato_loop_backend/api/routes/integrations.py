@@ -705,6 +705,11 @@ async def visible_instance_integrations(
         if settings is not None
         for item in settings.instances
         if item.integration_type != "mcp"
+        and not (
+            scope == "personal"
+            and item.integration_type == "microsoft365"
+            and item.adapter_type == "microsoft_graph"
+        )
     ]
 
 

@@ -89,6 +89,8 @@ export const draftActions = {
       this.current = null
       this.selectedSessionId = null
       this.loading = false
+      this.sessionVerifying = false
+      this.cachedTranscript = false
       this.cancelQueueDrain()
       this.clearAllAttachmentDrafts()
       this.draftOwnerUserId = ownerUserId

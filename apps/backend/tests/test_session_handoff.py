@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from mato_loop_backend.agent.interaction_context import run_records
 from mato_loop_backend.agent.projection import message_dict
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.messaging.approvals import build_approval_actions, build_approval_prompt_text
@@ -24,7 +25,8 @@ from mato_loop_backend.permissions.policy import (
 )
 from mato_loop_backend.sessions import service, templates
 from mato_loop_backend.sessions.contracts import SessionCreateRequest
-from mato_loop_backend.settings import AiSettings
+from mato_loop_backend.sessions.serialization import message_payload
+from mato_loop_backend.settings import AiSettings, TrustLevel
 from mato_loop_backend.settings.models import (
     BUILD_PROFILE_ID,
     PLAN_PROFILE_ID,
@@ -33,6 +35,8 @@ from mato_loop_backend.settings.models import (
 )
 from mato_loop_backend.settings.session_profiles import CODING_TEMPLATE_ID, SessionTemplatesSettings
 from mato_loop_backend.tools import access
+from mato_loop_backend.tools import session_handoff as handoff_tools
+from mato_loop_backend.tools.project_create import ProjectCreateArguments, _create_project
 from mato_loop_backend.tools.session_handoff import SessionHandoffArguments, _handoff
 
 
@@ -63,12 +67,62 @@ async def test_handoff_approves_the_exact_effect_and_reuses_project_session_crea
     result = await _handoff(arguments, context)
     request = allow.await_args.args[1]
     assert request.available_decisions == ("allow_once", "deny")
-    assert [item.value for item in request.display_items][3:] == ([brief] if brief else [])
+    assert [item.value for item in request.display_items][3:] == ([f"/chat?session={context.session.id}", brief] if brief else [])
     payload = create.await_args.args[0]
     assert payload.project_id == project.id and payload.content == brief
     assert payload.model_fields_set == {"project_id", "content", "run_id"}
     assert create.await_args.kwargs["start_implementation"] == (mode == "implement")
     assert json.loads(result.content)["url"].startswith("/chat?session=")
+
+
+@pytest.mark.parametrize("default_project,standalone", [(True, False), (True, True), (False, False)])
+async def test_handoff_creates_a_note_without_starting_work(handoff, default_project, standalone):
+    context, _, project, _, create = handoff
+    context.session.project_id = project.id if default_project else None
+    result = await _handoff(SessionHandoffArguments(title="Notes", standalone=standalone, mode="note", brief="Idea"), context)
+    assert not result.is_error
+    args, kwargs = create.await_args
+    assert args[0].project_id == (project.id if default_project and not standalone else None)
+    assert args[0].content is args[0].run_id is None
+    assert kwargs["handoff_note"] == "Idea"
+    assert kwargs["handoff_source_id"] == context.session.id
+
+
+@pytest.mark.parametrize("mode", ["note", "start", "changed"])
+async def test_existing_handoff_rechecks_target_and_only_queues_an_explicit_start(handoff, monkeypatch, mode):
+    context, _, _, allow, create = handoff
+    target = ChatSession(id=uuid4(), title="Target", agent_profile_id=BUILD_PROFILE_ID)
+    current = ChatSession(id=target.id, title="Changed", agent_profile_id=BUILD_PROFILE_ID) if mode == "changed" else target
+    lookup = AsyncMock(side_effect=[target, current])
+    note, enqueue, schedule = AsyncMock(), AsyncMock(), Mock()
+    monkeypatch.setattr(handoff_tools, "_existing_target", lookup)
+    model = [str(uuid4()), str(uuid4()), "local", "private"]
+    monkeypatch.setattr(handoff_tools, "_target_model", AsyncMock(return_value=(model, "Local")))
+    monkeypatch.setattr(service, "save_handoff_note", note)
+    monkeypatch.setattr(handoff_tools, "enqueue", enqueue)
+    monkeypatch.setattr(handoff_tools, "schedule_delivery", schedule)
+    result = await _handoff(SessionHandoffArguments(
+        session_id=target.id, mode="start" if mode == "start" else "note", brief="Idea",
+    ), context)
+    create.assert_not_awaited()
+    assert lookup.await_args.kwargs == {"for_update": True}
+    assert allow.await_args.args[1].display_items[-2].value == f"/chat?session={context.session.id}"
+    if mode == "changed":
+        assert result.is_error
+        note.assert_not_awaited()
+        enqueue.assert_not_awaited()
+        schedule.assert_not_called()
+    elif mode == "note":
+        assert json.loads(result.content)["runId"] is None
+        assert note.await_args.args[1] is target
+        enqueue.assert_not_awaited()
+        schedule.assert_not_called()
+    else:
+        assert json.loads(result.content)["queued"]
+        assert enqueue.await_args.args[3]["_handoff_target"] == [None, str(BUILD_PROFILE_ID), None]
+        assert enqueue.await_args.args[3]["_handoff_model"] == model
+        note.assert_not_awaited()
+        schedule.assert_called_once_with(target.id)
 
 
 @pytest.mark.parametrize("blocked", ["denied", "ambiguous", "plan", "automation", "subagent"])
@@ -103,11 +157,71 @@ def test_model_sees_the_approved_handoff_as_such():
     message = Message(role="user", content="Exact brief", provider_data={
         "_matoloop": {"source": {"type": "sessionHandoff"}},
     })
-    assert message_dict(message)["content"] == "[Agent-prepared project handoff approved by the user.]\n\nExact brief"
+    assert message_dict(message)["content"] == "[Agent-prepared session handoff approved by the user.]\n\nExact brief"
 
 
-async def test_handoff_requires_action_approval_even_with_automatic_policy():
-    request = PermissionRequest("session.handoff", "session_handoff", "scope", "session_handoff", "medium", "Title", "Summary")
+@pytest.mark.parametrize("mode", ["note", "start"])
+async def test_private_handoff_rejects_public_chat_before_approval(handoff, monkeypatch, mode):
+    context, run, _, allow, _ = handoff
+    run.trust_level = "private"
+    target = ChatSession(id=uuid4(), trust_level="public")
+    monkeypatch.setattr(handoff_tools, "_existing_target", AsyncMock(return_value=target))
+    result = await _handoff(SessionHandoffArguments(session_id=target.id, mode=mode, brief="Private idea"), context)
+    assert json.loads(result.content)["error"]["code"] == "session.handoffPrivateTarget"
+    allow.assert_not_awaited()
+
+
+async def test_stored_private_note_keeps_its_source_link_outside_the_brief(monkeypatch):
+    session = ChatSession(id=uuid4())
+    db = AsyncMock()
+    db.get.return_value = None
+    db.add = Mock()
+    monkeypatch.setattr(service.EpisodeIndexService, "enqueue", AsyncMock())
+    source_id = uuid4()
+    await service.save_handoff_note(db, session, uuid4(), "Private idea", source_id, private=True)
+    message = db.add.call_args.args[0]
+    assert session.trust_level == "private"
+    assert message_payload(message)["handoffSourceSessionId"] == str(source_id)
+    assert message.content == "Private idea"
+    assert "Private idea" not in message_dict(message, target_trust_level=TrustLevel.PUBLIC)["content"]
+
+
+def test_handoff_note_is_context_for_later_runs_only():
+    first = Message(id=uuid4(), role="user", content="Ongoing work")
+    note = Message(id=uuid4(), role="user", content="Note", provider_data={
+        "_matoloop": {"source": {"type": "sessionHandoff", "noteOnly": True}},
+    })
+    next_turn = Message(id=uuid4(), role="user", content="New work")
+    assert run_records([first, note], AgentRun(id=uuid4(), input_message_id=first.id)) == [first]
+    assert run_records([first, note, next_turn], AgentRun(id=uuid4(), input_message_id=next_turn.id))[1] is note
+    assert "not a request to start work" in message_dict(note)["content"]
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+async def test_create_project_requires_approval_and_only_sets_name(handoff, allowed):
+    context, source, _, allow, _ = handoff
+    source_id = source.id
+    context.db.add = Mock()
+    context.db.get.side_effect = lambda model, *_args, **_kwargs: {
+        AgentRun: source, UserAccount: UserAccount(id=context.session.user_id, is_active=True),
+    }.get(model)
+    allow.return_value = allowed
+    result = await _create_project(ProjectCreateArguments(name=" Voice "), context)
+    assert allow.await_args.args[1].available_decisions == ("allow_once", "deny")
+    if not allowed:
+        context.db.add.assert_not_called()
+        assert result.is_error
+    else:
+        project = context.db.add.call_args.args[0]
+        assert (project.user_id, project.name, project.default_execution_agent_id, project.default_current_directory) == (
+            context.session.user_id, "Voice", None, None,
+        )
+        assert str(project.id) in json.loads(result.content)["url"] and project.id != source_id
+
+
+@pytest.mark.parametrize("capability", ["session.handoff", "project.create"])
+async def test_management_requires_action_approval_even_with_automatic_policy(capability):
+    request = PermissionRequest(capability, "test", "scope", "test", "medium", "Title", "Summary")
     assert await PermissionPolicy.evaluate(
         AsyncMock(), ChatSession(id=uuid4()), request, Mock(), ToolExecutionPolicy.AUTO,
     ) == PermissionDecision.ASK

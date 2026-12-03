@@ -5,14 +5,14 @@
         <q-avatar color="primary" text-color="white" :icon="dialogIcon" />
         <div class="col q-px-sm">
           <div class="text-h6 text-weight-bold">{{ integration?.name || 'Integration hinzufügen' }}</div>
-          <div class="text-body2 app-muted">{{ selectedProvider?.label }} · {{ scope === 'instance' ? 'Globale Verbindung' : 'Persönliche Verbindung' }}</div>
+          <div class="text-body2 app-muted">{{ selectedProvider?.label }} · {{ readOnly ? 'Globale Verbindung · persönliche Anmeldung' : scope === 'instance' ? 'Globale Verbindung' : 'Persönliche Verbindung' }}</div>
         </div>
         <q-btn unelevated no-caps color="primary" icon="save" label="Speichern" :loading="saving || accessRef?.saving" :disable="blocked || loading || loadFailed || testing || microsoftLoginBusy || (section === 'permissions' ? !accessRef?.canSave : !dirty)" @click="section === 'permissions' ? accessRef?.save() : save()" />
       </q-toolbar>
 
       <q-tabs v-model="section" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-md">
         <q-tab name="settings" icon="settings" label="Einstellungen" :disable="saving || testing || accessRef?.saving" />
-        <q-tab name="permissions" icon="security" label="Berechtigungen" :disable="!integration || loading || blocked || saving || testing || accessRef?.saving" />
+        <q-tab v-if="!readOnly" name="permissions" icon="security" label="Berechtigungen" :disable="!integration || loading || blocked || saving || testing || accessRef?.saving" />
       </q-tabs>
 
       <div v-if="loadFailed" class="text-body2 app-muted" role="status">
@@ -20,7 +20,10 @@
         <q-btn flat dense no-caps color="primary" label="Erneut laden" @click="load" />
       </div>
       <q-banner v-else-if="blocked && !loading" rounded class="app-surface-tonal q-mb-md">Diese Integration kann hier nicht bearbeitet werden.</q-banner>
-      <q-form v-if="!loading && !loadFailed && !blocked" v-show="section === 'settings'" ref="formRef" :inert="saving || testing || microsoftLoginBusy" @submit.prevent="save">
+      <q-banner v-if="readOnly" rounded class="app-surface-tonal q-mb-md">
+        Die Verbindung wird global von der Administration verwaltet. Hier verbindest du nur dein eigenes Microsoft-Konto.
+      </q-banner>
+      <q-form v-if="!loading && !loadFailed && !blocked && !readOnly" v-show="section === 'settings'" ref="formRef" :inert="saving || testing || microsoftLoginBusy" @submit.prevent="save">
         <q-card flat class="app-surface">
         <q-card-section class="q-gutter-md">
             <q-banner v-if="['search', 'webfetch'].includes(form.integration_type)" rounded class="app-surface-tonal">
@@ -55,6 +58,9 @@
                 <div class="text-subtitle2 col">Microsoft 365</div>
                 <q-btn flat round dense icon="info_outline" aria-label="Hinweise zur Microsoft-365-Einrichtung" @click="microsoftInfoOpen = true" />
               </div>
+              <div v-if="adminManagedMicrosoft" class="text-caption app-muted">
+                Die ausgewählten Funktionen sind die globale Obergrenze. Jeder Benutzer wählt darunter seine eigenen Rechte aus.
+              </div>
               <div class="row q-col-gutter-md">
                 <q-input dense v-model.trim="form.microsoftTenantId" outlined hide-bottom-space label="Mandanten-ID (Tenant-ID)" class="col-12 col-sm-6" lazy-rules :rules="[requiredRule]" />
                 <q-input dense v-model.trim="form.microsoftClientId" outlined hide-bottom-space label="Anwendungs-ID (Client-ID)" class="col-12 col-sm-6" lazy-rules :rules="[requiredRule]" />
@@ -84,7 +90,7 @@
               <div class="text-caption app-muted">
                 Geänderte Zugangsdaten oder Zugriffsoptionen erfordern eine neue Anmeldung und setzen Zugriffsfreigaben zurück.
               </div>
-              <MailSignatureEditor v-model="form.microsoftSignatureHtml" />
+              <MailSignatureEditor v-if="scope !== 'instance'" v-model="form.microsoftSignatureHtml" />
             </template>
             <template v-if="form.integration_type === 'mail'">
               <div class="text-subtitle2 text-weight-medium">Posteingang (IMAP)</div>
@@ -305,15 +311,41 @@
             </template>
         </q-card-section>
         <q-separator />
-        <q-card-section>
+        <q-card-section v-if="!adminManagedMicrosoft">
           <q-btn outline no-caps icon="network_check" label="Verbindung testen" :loading="testing" :disable="!integration || saving || dirty || microsoftLoginBusy" @click="testConnection" />
           <div v-if="!integration || dirty" class="text-caption app-muted q-mt-sm">Speichere die Konfiguration vor dem Verbindungstest.</div>
           <div v-if="testResult" class="text-body2 q-mt-sm" role="status">{{ testResult }}</div>
         </q-card-section>
         </q-card>
       </q-form>
-      <Microsoft365Login v-if="integration?.integrationType === 'microsoft365' && !loading && !loadFailed && !blocked" v-show="section === 'settings'" :key="integration.id" :integration="integration" :disabled="dirty || saving || testing" @busy="microsoftLoginBusy = $event" @changed="load" />
-      <IntegrationAccessPage v-if="integration && accessOpened && !loading && !loadFailed && !blocked" v-show="section === 'permissions'" ref="accessRef" :key="integration.id" embedded />
+      <q-card v-if="readOnly" flat class="app-surface q-mt-md">
+        <q-card-section class="q-gutter-md">
+          <div>
+            <div class="text-subtitle2">Persönliche Microsoft-365-Rechte</div>
+            <div class="text-caption app-muted">Du kannst nur Rechte wählen, die die Administration für diese Verbindung freigegeben hat.</div>
+          </div>
+          <div class="row q-col-gutter-sm">
+            <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftAllowDrafts" label="E-Mail-Entwürfe in Outlook erstellen" :disable="!globallyAllowed('allow_drafts')" /></div>
+            <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftAllowSend" label="E-Mails senden" :disable="!globallyAllowed('allow_send')" /></div>
+            <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftAllowDelete" label="E-Mails und Entwürfe löschen" :disable="!globallyAllowed('allow_delete')" /></div>
+            <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftReadCalendar" label="Kalender lesen" :disable="!globallyAllowed('read_calendar')" /></div>
+            <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftWriteCalendar" label="Termine erstellen und ändern" :disable="!globallyAllowed('write_calendar')" /></div>
+            <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftDeleteCalendar" label="Termine löschen" :disable="!globallyAllowed('delete_calendar')" /></div>
+            <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftReadTasks" label="Microsoft To Do lesen" :disable="!globallyAllowed('read_tasks')" /></div>
+            <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftWriteTasks" label="Aufgaben, Listen und Anhänge erstellen und ändern" :disable="!globallyAllowed('write_tasks')" /></div>
+            <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftDeleteTasks" label="Aufgaben, Listen und Anhänge löschen" :disable="!globallyAllowed('delete_tasks')" /></div>
+          </div>
+          <div>
+            <div class="text-subtitle2">Persönliche E-Mail-Signatur</div>
+            <div class="text-caption app-muted">Die Signatur gehört zu deinem Microsoft-Konto und wird nicht global verwaltet.</div>
+          </div>
+          <MailSignatureEditor v-model="form.microsoftSignatureHtml" />
+          <q-btn outline no-caps icon="network_check" label="Verbindung testen" :loading="testing" :disable="saving || microsoftLoginBusy" @click="testConnection" />
+          <div v-if="testResult" class="text-body2 q-mt-sm" role="status">{{ testResult }}</div>
+        </q-card-section>
+      </q-card>
+      <Microsoft365Login v-if="integration?.integrationType === 'microsoft365' && !adminManagedMicrosoft && !loading && !loadFailed && !blocked" v-show="section === 'settings'" :key="integration.id" :integration="integration" :disabled="dirty || saving || testing" @busy="microsoftLoginBusy = $event" @changed="load" />
+      <IntegrationAccessPage v-if="integration && accessOpened && !loading && !loadFailed && !blocked && !readOnly" v-show="section === 'permissions'" ref="accessRef" :key="integration.id" embedded />
       <q-inner-loading :showing="loading" />
       <q-dialog v-model="microsoftInfoOpen" :transition-duration="0" :maximized="$q.screen.lt.sm" aria-labelledby="microsoft-info-title">
         <q-card class="app-surface column no-wrap full-width" style="max-width: 40rem">
@@ -332,7 +364,8 @@
               <p><code style="overflow-wrap: anywhere">{{ microsoftCallbackUrl }}</code></p>
               <p>Maßgeblich ist die konfigurierte öffentliche Basis-URL. Die Anmeldung zeigt Microsoft die tatsächlich verwendete URL.</p>
             </template>
-            <p>Speichere zuerst die Einstellungen und melde dich danach bei Microsoft an.</p>
+            <p v-if="scope === 'instance'">Speichere die globale Konfiguration. Jeder Benutzer meldet sich anschließend unter seinen persönlichen Integrations-Einstellungen bei Microsoft an.</p>
+            <p v-else>Speichere zuerst die Einstellungen und melde dich danach bei Microsoft an.</p>
             <h3 class="text-subtitle2 q-mb-sm">Optionale Zugriffe</h3>
             <ul class="q-pl-md q-my-sm">
               <li>Entwürfe, Versand und Löschen: <code>Mail.ReadWrite</code> statt <code>Mail.Read</code>; auch größere Versandanhänge werden über einen Entwurf hochgeladen. MatoLoop schaltet die Aktionen separat frei.</li>
@@ -380,13 +413,23 @@ const testResult = ref('')
 const scope = computed(() => String(route.name).startsWith('admin-') ? 'instance' : 'personal')
 const listRoute = computed(() => scope.value === 'instance' ? 'admin-integrations' : 'settings-integrations')
 const isEditing = computed(() => Boolean(route.params.integrationId))
+const delegatedMicrosoft = computed(() => integration.value?.integrationType === 'microsoft365'
+  && integration.value?.scope === 'instance'
+  && integration.value?.userScoped === true)
+const readOnly = computed(() => scope.value === 'personal' && delegatedMicrosoft.value)
+const adminManagedMicrosoft = computed(() => scope.value === 'instance'
+  && integration.value?.integrationType === 'microsoft365')
 const section = computed({
   get: () => isEditing.value && route.query.tab === 'permissions' ? 'permissions' : 'settings',
   set: (tab) => router.replace({ query: { ...route.query, tab } })
 })
 const accessRef = ref(null)
 const accessOpened = ref(false)
-const blocked = computed(() => scope.value === 'instance' && !auth.isAdmin || !integrations.adapterAvailable(form.provider_type, scope.value) || isEditing.value && !integration.value)
+const blocked = computed(() => (
+  scope.value === 'instance' && !auth.isAdmin
+  || !readOnly.value && !integrations.adapterAvailable(form.provider_type, scope.value)
+  || isEditing.value && !integration.value
+))
 const dirty = computed(() => Boolean(saved.value) && JSON.stringify(form) !== saved.value)
 let loadVersion = 0
 const executionAgents = useExecutionAgentStore()
@@ -433,6 +476,10 @@ const discoveryStatus = computed(() => {
   const available = availability === true || availability === 'available'
   return available ? 'OpenSCAD wurde gefunden.' : 'OpenSCAD wurde nicht gefunden.'
 })
+
+function globallyAllowed(field) {
+  return integration.value?.globalConfig?.[field] === true
+}
 
 function defaultForm() {
   return {
@@ -561,7 +608,7 @@ function urlRule(value) {
 
 async function save() {
   if (blocked.value || loading.value || saving.value || testing.value || microsoftLoginBusy.value || loadFailed.value) return
-  if (!await formRef.value?.validate()) return
+  if (formRef.value && !await formRef.value.validate()) return
   integrations.selectScope(scope.value)
   const previousIds = new Set(integrations.configuredIntegrations.map((item) => item.id))
   saving.value = true
@@ -579,6 +626,19 @@ async function save() {
       }
       if (integration.value) await integrations.updateOpenScad(integration.value.id, payload)
       else await integrations.createOpenScad(payload)
+    } else if (form.integration_type === 'microsoft365' && readOnly.value) {
+      await integrations.updateMicrosoft365Preferences(integration.value.id, {
+        signature_html: form.microsoftSignatureHtml,
+        allow_drafts: form.microsoftAllowDrafts,
+        allow_send: form.microsoftAllowSend,
+        allow_delete: form.microsoftAllowDelete,
+        read_calendar: form.microsoftReadCalendar,
+        write_calendar: form.microsoftWriteCalendar,
+        delete_calendar: form.microsoftDeleteCalendar,
+        read_tasks: form.microsoftReadTasks,
+        write_tasks: form.microsoftWriteTasks,
+        delete_tasks: form.microsoftDeleteTasks
+      })
     } else if (form.integration_type === 'microsoft365') {
       const payload = {
         name: form.name.trim(), enabled: form.enabled,
