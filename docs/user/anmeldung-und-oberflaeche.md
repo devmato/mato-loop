@@ -122,7 +122,7 @@ Das Benutzermenü schaltet den Farbmodus um. Die Dokumentation hat einen eigenen
 
 Unter **Administration > Darstellung** ändern Administratoren Name und Beschreibung der Anwendung sowie Logo und Theme. **Anpassung** erlaubt einen Namen bis 80 Zeichen, Beschreibung bis 500 Zeichen und ein PNG-, JPEG- oder WebP-Logo bis 1 MiB; das Logo wird als quadratisches 512-Pixel-PNG normalisiert. Speichern und Zurücksetzen wirken auf die Instanz, einschließlich der Anmeldung.
 
-Unter **Themes** wählst du ein aktiviertes Standardtheme. Der aktuelle Standard kann erst deaktiviert werden, wenn ein anderer gewählt wird. Derzeit ist nur MatoLoop mitgeliefert; eigene Theme-Auswahl je Benutzer oder Uploads gibt es nicht. Theme, Hell/Dunkel-Modus und Name/Persona des Assistenten sind getrennte Einstellungen. Andere geöffnete Browser laden die neue Darstellung beim nächsten Seitenaufruf.
+Unter **Themes** wählst du ein aktiviertes Standardtheme. Der aktuelle Standard kann erst deaktiviert werden, wenn ein anderer gewählt wird. Mit **Theme erstellen** legst du eigene Farbthemes an: Du kannst Name, Primärfarbe, Flächen, Text- und Statusfarben getrennt für **Hell** und **Dunkel** festlegen. Über das Bearbeiten-Symbol passt du ein eigenes Theme später an; das Löschen ist erst nach der Wahl eines anderen Standardthemes möglich. Bis zu 20 eigene Themes werden mit den Instanzeinstellungen gesichert. Eigenes CSS, Schriftarten oder Theme-Uploads unterstützt MatoLoop dafür nicht. Theme, Hell/Dunkel-Modus und Name/Persona des Assistenten sind getrennte Einstellungen. Andere geöffnete Browser laden die neue Darstellung beim nächsten Seitenaufruf.
 
 ## Ungespeicherte Änderungen
 

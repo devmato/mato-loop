@@ -48,14 +48,28 @@
               <p class="text-caption app-muted q-mt-sm q-mb-none">Gilt für alle Benutzer und die Anmeldung. Das gewählte Standard-Theme bleibt aktiviert.</p>
               <p class="text-caption app-muted q-mb-none">Aktuell angezeigt: {{ appliedThemeName }}</p>
             </q-card-section>
+            <q-card-section class="row items-center justify-between q-gutter-sm">
+              <div>
+                <div class="text-subtitle1 text-weight-medium">Verfügbare Themes</div>
+                <div class="text-caption app-muted">Eigene Themes basieren ausschließlich auf anpassbaren Farben.</div>
+              </div>
+              <q-btn outline no-caps color="primary" icon="add" label="Theme erstellen" :disable="busy" @click="openThemeEditor()" />
+            </q-card-section>
             <q-list separator>
               <q-item v-for="theme in appearance.themes" :key="theme.id" class="settings-list-item q-py-md">
                 <q-item-section class="col-12 col-sm">
                   <q-item-label class="settings-list-name">{{ theme.name }}</q-item-label>
-                  <q-item-label caption>{{ theme.id === defaultThemeId ? 'Standard-Theme' : disabledThemeIds.includes(theme.id) ? 'Deaktiviert' : 'Aktiviert' }}</q-item-label>
+                  <q-item-label caption>
+                    {{ theme.id === defaultThemeId ? 'Standard-Theme' : disabledThemeIds.includes(theme.id) ? 'Deaktiviert' : 'Aktiviert' }}
+                    <span v-if="theme.custom"> · Eigenes Theme</span>
+                  </q-item-label>
                 </q-item-section>
                 <q-item-section side top class="settings-list-actions">
-                  <q-toggle dense color="primary" :model-value="!disabledThemeIds.includes(theme.id)" :disable="busy || theme.id === defaultThemeId" :aria-label="`${theme.name} ${disabledThemeIds.includes(theme.id) ? 'aktivieren' : 'deaktivieren'}`" @update:model-value="setEnabled(theme.id, $event)" />
+                  <div class="row no-wrap items-center q-gutter-xs">
+                    <q-btn v-if="theme.custom" flat round dense icon="edit" :aria-label="`${theme.name} bearbeiten`" :disable="busy" @click="openThemeEditor(theme)" />
+                    <q-btn v-if="theme.custom" flat round dense color="negative" icon="delete" :aria-label="`${theme.name} löschen`" :disable="busy || theme.id === defaultThemeId" @click="removeTheme(theme)" />
+                    <q-toggle dense color="primary" :model-value="!disabledThemeIds.includes(theme.id)" :disable="busy || theme.id === defaultThemeId" :aria-label="`${theme.name} ${disabledThemeIds.includes(theme.id) ? 'aktivieren' : 'deaktivieren'}`" @update:model-value="setEnabled(theme.id, $event)" />
+                  </div>
                 </q-item-section>
               </q-item>
             </q-list>
@@ -66,6 +80,14 @@
         </q-form>
       </q-tab-panel>
     </q-tab-panels>
+    <ThemeEditorDialog
+      v-if="themeEditorOpen"
+      v-model:open="themeEditorOpen"
+      :theme="editingTheme"
+      :defaults="appearance.themeDefaults"
+      :busy="appearance.saving"
+      @save="saveCustomTheme"
+    />
   </section>
 </template>
 
@@ -77,6 +99,7 @@ import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { useConfirm } from 'src/composables/confirm'
 import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import { useAppearanceStore } from './appearance-store'
+import ThemeEditorDialog from './ThemeEditorDialog.vue'
 
 defineOptions({ name: 'AppearanceSettingsPage' })
 const appearance = useAppearanceStore()
@@ -92,6 +115,8 @@ const appName = ref(appearance.appName)
 const description = ref(appearance.description)
 const defaultThemeId = ref(appearance.defaultThemeId)
 const disabledThemeIds = ref(appearance.themes.filter(theme => !theme.enabled).map(theme => theme.id))
+const themeEditorOpen = ref(false)
+const editingTheme = ref(null)
 const busy = computed(() => !appearance.loaded || appearance.loading || appearance.saving)
 const enabledThemes = computed(() => appearance.themes.filter(theme => !disabledThemeIds.value.includes(theme.id)).map(theme => ({ label: theme.name, value: theme.id })))
 const appliedThemeName = computed(() => appearance.themes.find(theme => theme.id === appearance.appliedThemeId)?.name || appearance.appliedThemeId)
@@ -108,6 +133,15 @@ async function load() {
 function setEnabled(id, enabled) {
   disabledThemeIds.value = enabled ? disabledThemeIds.value.filter(value => value !== id) : [...disabledThemeIds.value, id]
 }
+function openThemeEditor(theme = null) {
+  editingTheme.value = theme ? {
+    id: theme.id,
+    name: theme.name,
+    light: { ...theme.light },
+    dark: { ...theme.dark }
+  } : null
+  themeEditorOpen.value = true
+}
 async function saveBranding() {
   try {
     await appearance.saveBranding({ appName: appName.value, description: description.value })
@@ -118,6 +152,26 @@ async function saveThemes() {
   try {
     await appearance.saveThemes({ defaultThemeId: defaultThemeId.value, disabledThemeIds: disabledThemeIds.value })
     $q.notify({ type: 'positive', message: 'Theme-Einstellungen gespeichert.' })
+  } catch { /* Central API toast. */ }
+}
+async function saveCustomTheme(payload) {
+  try {
+    if (editingTheme.value) await appearance.updateTheme(editingTheme.value.id, payload)
+    else await appearance.createTheme(payload)
+    themeEditorOpen.value = false
+    defaultThemeId.value = appearance.defaultThemeId
+    disabledThemeIds.value = appearance.themes.filter(theme => !theme.enabled).map(theme => theme.id)
+    $q.notify({ type: 'positive', message: editingTheme.value ? 'Theme gespeichert.' : 'Theme erstellt.' })
+  } catch { /* Central API toast. */ }
+}
+async function removeTheme(theme) {
+  if (!await confirm(`Soll das Theme „${theme.name}“ dauerhaft gelöscht werden?`, 'Theme löschen?', { okLabel: 'Löschen' })) return
+  try {
+    await withRemovalNotice(() => appearance.deleteTheme(theme.id), {
+      pending: 'Theme wird gelöscht …', success: 'Theme gelöscht.'
+    })
+    defaultThemeId.value = appearance.defaultThemeId
+    disabledThemeIds.value = appearance.themes.filter(item => !item.enabled).map(item => item.id)
   } catch { /* Central API toast. */ }
 }
 async function uploadLogo(file) {

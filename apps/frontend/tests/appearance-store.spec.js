@@ -2,7 +2,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-const { api, notifyError } = vi.hoisted(() => ({ api: { get: vi.fn(), put: vi.fn(), delete: vi.fn() }, notifyError: vi.fn() }))
+const { api, notifyError } = vi.hoisted(() => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() }, notifyError: vi.fn() }))
 vi.mock('src/boot/axios', () => ({ api }))
 vi.mock('src/utils/notifications', () => ({ notifyError }))
 import { applyBranding, applyTheme, useAppearanceStore } from '../src/features/settings/appearance-store'
