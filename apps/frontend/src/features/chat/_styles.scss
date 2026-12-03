@@ -340,7 +340,8 @@
 .chat-transcript-overlay {
   position: absolute;
   z-index: 3;
-  inset: auto 0 4px;
+  // Use the dock's top padding without resizing the scroll viewport.
+  inset: auto 0 -8px;
   width: min(900px, 100%);
   margin-inline: auto;
   padding-inline: 16px;

@@ -111,7 +111,7 @@ const completedCount = computed(() => props.todos.filter((todo) => todo.status =
   min-height: 30px;
   padding-inline: 8px;
   border: 1px solid var(--app-surface-border);
-  background: var(--app-surface-tonal);
+  background: var(--app-surface);
   color: var(--app-text);
 }
 
@@ -143,7 +143,6 @@ const completedCount = computed(() => props.todos.filter((todo) => todo.status =
 
 .session-activity__chip[aria-expanded='true'] {
   border-color: var(--q-primary);
-  background: color-mix(in srgb, var(--q-primary) 14%, var(--app-surface));
 }
 
 .session-activity__chip :deep(.q-btn__content) {

@@ -25,7 +25,7 @@
           <q-icon :name="change.kind === 'directory' ? 'folder' : attachmentIcon(change)" size="12px" />
         </q-item-section>
         <q-item-section>
-          <q-item-label class="ellipsis" :title="change.path">
+          <q-item-label class="ellipsis" :title="gitFiles ? change.path : undefined">
             {{ compact ? change.filename || change.path : change.path }}
           </q-item-label>
         </q-item-section>
@@ -42,10 +42,6 @@
         <q-item-section v-if="canOpen(change)" side class="q-pl-xs">
           <q-icon name="open_in_new" size="12px" />
         </q-item-section>
-        <q-tooltip v-if="!gitFiles">
-          <span v-if="change.sourcePath">{{ change.sourcePath }} → </span>{{ change.path }}
-          · {{ change.root === 'session' ? 'Session-Ablage' : agents.byId(change.executionAgentId)?.name || change.executionAgentId }}
-        </q-tooltip>
       </q-item>
     </q-list>
     <q-btn
@@ -61,7 +57,6 @@
 <script setup>
 import { computed, nextTick, ref } from 'vue'
 import { attachmentIcon } from 'src/features/files/attachments'
-import { useExecutionAgentStore } from 'src/features/computers/store'
 
 const props = defineProps({
   actions: { type: Array, default: () => [] }, readOnly: Boolean,
@@ -70,7 +65,6 @@ const props = defineProps({
   gitFiles: { type: Array, default: null }
 })
 const emit = defineEmits(['open-file', 'open-diff', 'resize-start', 'resized'])
-const agents = useExecutionAgentStore()
 const expanded = ref(false)
 const labels = { write: 'Geändert', create: 'Erstellt', edit: 'Geändert', delete: 'Gelöscht', mkdir: 'Ordner erstellt', copy: 'Kopiert', move: 'Verschoben' }
 const changes = computed(() => {

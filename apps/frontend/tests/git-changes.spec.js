@@ -33,11 +33,13 @@ it('keeps the fallback and shows deleted or uncounted Git files', async () => {
     onResized: () => resizeRows.push(root.querySelectorAll('button').length)
   }) })
   app.use(createPinia())
-  for (const name of ['QList', 'QItemSection', 'QItemLabel', 'QIcon', 'QTooltip', 'QBtn']) {
+  for (const name of ['QList', 'QItemSection', 'QItemLabel', 'QIcon', 'QBtn']) {
     app.component(name, { render() { return h('div', this.$attrs, this.$slots.default?.()) } })
   }
+  app.component('QTooltip', { render() { return h('div', { role: 'tooltip' }, this.$slots.default?.()) } })
   app.component('QItem', { render() { return h('button', this.$attrs, this.$slots.default?.()) } })
   app.mount(root)
+  expect(root.querySelector('button').querySelector('[title], [role="tooltip"]')).toBeNull()
   root.querySelector('button').click()
   expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({ path: '/repo/code.py' }))
   expect(root.textContent).not.toContain('Aktueller Git-Stand')
