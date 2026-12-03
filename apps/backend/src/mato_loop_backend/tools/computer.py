@@ -128,8 +128,11 @@ async def _select_execution_agent(
         return ToolResult.json({"id": str(agent.id), "alias": agent.display_name, "selected": True})
     if not await tools_access.allow(context, execution_agent_select_permission(agent.id, agent.display_name)):
         return ToolResult.error("permission.denied")
+    from mato_loop_backend.agent.runtime import AgentRuntime
+    from mato_loop_backend.agent.session_settings import apply_run_session_settings
     from mato_loop_backend.sessions.service import (
         SessionServiceError,
+        remember_computer_directory,
         resolve_computer_switch,
     )
 
@@ -144,13 +147,17 @@ async def _select_execution_agent(
         # A slow filesystem probe must not block message submission or session edits.
         run = await _workspace_run(context, for_update=False)
         source = (run.execution_agent_id, run.current_directory_snapshot, context.session.coding_workspace)
-        directory, _policy = await resolve_computer_switch(
+        target_key = str(arguments.agent_id)
+        remembered_directory = (context.session.computer_directories or {}).get(target_key)
+        directory, _, _ = await resolve_computer_switch(
             context.db, context.session.user_id, arguments.agent_id, *source,
+            remembered_directory=remembered_directory,
         )
         run = await _workspace_run(context)
     except SessionServiceError as exc:
         return ToolResult.error(exc.code, field=exc.field)
-    if source != (run.execution_agent_id, run.current_directory_snapshot, context.session.coding_workspace):
+    if (source != (run.execution_agent_id, run.current_directory_snapshot, context.session.coding_workspace)
+            or remembered_directory != (context.session.computer_directories or {}).get(target_key)):
         return ToolResult.error("approval.targetChanged")
     agent = await context.db.scalar(target_query.with_for_update(read=True))
     snapshot = execution_agent_connections.snapshot(arguments.agent_id)
@@ -158,13 +165,17 @@ async def _select_execution_agent(
         return ToolResult.error("executionAgent.unavailable")
     if agent.revision != revision or execution_agent_connections.generation(agent.id) != generation:
         return ToolResult.error("approval.targetChanged")
+    computer_directories = remember_computer_directory(
+        context.session.computer_directories, run.execution_agent_id, run.current_directory_snapshot,
+    )
     run.execution_agent_id = agent.id
     run.execution_agent_revision = agent.revision
     run.current_directory_snapshot = directory
     run.execution_operations = sorted(snapshot)
-    from mato_loop_backend.agent.session_settings import apply_run_session_settings
-
+    if (settings := AgentRuntime._session_settings.get(run.id)) is not None:
+        settings.computer_directories = computer_directories
     if not apply_run_session_settings(context.session, run):
+        context.session.computer_directories = computer_directories
         context.session.preferred_execution_agent_id = agent.id
         context.session.control_center = {
             key: value for key, value in (context.session.control_center or {}).items()

@@ -18,6 +18,7 @@ class RunSessionSettings(BaseModel):
     web_search_policy: WebSearchPolicy
     workspace_mode: str | None = None
     coding_workspace: dict[str, Any] | None = None
+    computer_directories: dict[str, str] | None = None
 
 
 def apply_run_session_settings(session: ChatSession, run: AgentRun) -> bool:

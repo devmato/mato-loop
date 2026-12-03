@@ -3881,11 +3881,12 @@ async def test_changing_computer_preserves_terminal_preference(monkeypatch, conc
 
     user = _user()
     original_agent = uuid4()
+    original_directory = "/project/src" if workspace_mode == "worktree" else "/project"
     binding = {"mode": workspace_mode, "executionAgentId": str(original_agent),
                "repository": "/repo", "path": "/project" if workspace_mode == "worktree" else "/repo"}
     session = ChatSession(
         id=uuid4(), user_id=user.id, title="Test", memory_mode="disabled",
-        preferred_execution_agent_id=original_agent, current_directory="/project",
+        preferred_execution_agent_id=original_agent, current_directory=original_directory,
         workspace_mode=workspace_mode, coding_workspace=binding,
         control_center={"terminal_auto_attach": True, "tabs": [{"app_id": "terminal", "pinned": False}],
                         "active_app_id": "terminal"},
@@ -3896,14 +3897,15 @@ async def test_changing_computer_preserves_terminal_preference(monkeypatch, conc
     db.scalar.side_effect = [session, False, target, target, session, False, target, None]
     db.scalars.return_value = MagicMock(all=lambda: [])
     monkeypatch.setattr(service, "load_effective_ai", AsyncMock(return_value=AiSettings()))
-    monkeypatch.setattr(service, "add_directory_grant", AsyncMock())
+    add_directory_grant = AsyncMock()
+    monkeypatch.setattr(service, "add_directory_grant", add_directory_grant)
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: frozenset({"filesystem.resolve"}))
     monkeypatch.setattr(execution_agent_connections, "generation", lambda _: 1)
 
-    expected_path = "/home" if workspace_mode == "worktree" else "/project"
+    expected_path = "/home" if workspace_mode == "worktree" else "/other"
 
     async def resolve(client, operation, arguments, _model):
-        path = "/project" if client.agent_id == original.id else expected_path
+        path = original_directory if client.agent_id == original.id else expected_path
         assert operation == "filesystem.resolve" and arguments == {"path": path}
         db.execute.assert_not_awaited()
         db.commit.assert_awaited_once()
@@ -3912,19 +3914,23 @@ async def test_changing_computer_preserves_terminal_preference(monkeypatch, conc
         return DirectoryResult(path=path)
 
     monkeypatch.setattr(ExecutionClient, "request", resolve)
-    request = SessionUpdateRequest(preferred_execution_agent_id=target.id)
+    request = SessionUpdateRequest(
+        preferred_execution_agent_id=target.id,
+        **({"current_directory": expected_path} if workspace_mode == "local" else {}),
+    )
     if concurrent_directory_change:
         with pytest.raises(ApiError, match="session.workspaceChanged"):
             await update_session(session.id, request, user, db)
         assert session.preferred_execution_agent_id != target.id
+        assert session.computer_directories is None
         return
     await update_session(session.id, request, user, db)
     assert (session.preferred_execution_agent_id, session.current_directory) == (target.id, expected_path)
-    if workspace_mode == "worktree":
-        db.reset_mock()
-        db.scalar.side_effect = [session, False, original, original, session, False, original, None]
-        await update_session(session.id, SessionUpdateRequest(preferred_execution_agent_id=original.id), user, db)
-        assert (session.preferred_execution_agent_id, session.current_directory) == (original.id, "/project")
+    db.reset_mock()
+    db.scalar.side_effect = [session, False, original, original, session, False, original, None]
+    result = await update_session(session.id, SessionUpdateRequest(preferred_execution_agent_id=original.id), user, db)
+    assert (result["preferredExecutionAgentId"], result["currentDirectory"]) == (str(original.id), original_directory)
+    add_directory_grant.assert_awaited_once()  # The initial switch only, not the automatic restore.
     assert (session.workspace_mode, session.coding_workspace) == (workspace_mode, binding)
     assert session.control_center["terminal_auto_attach"] is True
     assert session.control_center["tabs"][0]["app_id"] == "terminal"

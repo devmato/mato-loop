@@ -607,7 +607,10 @@ async def test_workspace_tools_allow_changes_while_another_session_uses_the_dest
     assert json.loads(result.content)["currentDirectory"] == "/reserved"
 
 
-async def test_execution_agent_switch_leaves_and_returns_to_assigned_worktree(monkeypatch, tmp_path):
+@pytest.mark.parametrize("frozen_settings", [False, True])
+async def test_execution_agent_switch_leaves_and_restores_worktree_subdirectory(monkeypatch, tmp_path, frozen_settings):
+    from mato_loop_backend.agent.runtime import AgentRuntime
+    from mato_loop_backend.agent.session_settings import RunSessionSettings
     from mato_loop_backend.execution import DirectoryResult, ExecutionClient
 
     agent_id, previous = uuid4(), uuid4()
@@ -618,10 +621,14 @@ async def test_execution_agent_switch_leaves_and_returns_to_assigned_worktree(mo
     context.session.preferred_execution_agent_id = previous
     binding = {"mode": "worktree", "executionAgentId": str(previous), "path": "/worktree"}
     context.session.coding_workspace = binding
-    run = AgentRun(id=context.run_id, execution_agent_id=previous, current_directory_snapshot="/worktree")
+    run = AgentRun(id=context.run_id, execution_agent_id=previous, current_directory_snapshot="/worktree/src")
+    if frozen_settings:
+        monkeypatch.setattr(AgentRuntime, "_session_settings", {run.id: RunSessionSettings(
+            session_profile={}, memory_mode="disabled", web_search_policy="available", coding_workspace=binding,
+        )})
     context.db.get.return_value = run
     context.db.scalar.return_value = ExecutionAgent(id=agent_id, user_id=context.session.user_id, home_directory="/home/user", home_filesystem_policy="auto")
-    resolve = AsyncMock(side_effect=[DirectoryResult(path="/home/user"), DirectoryResult(path="/worktree")])
+    resolve = AsyncMock(side_effect=[DirectoryResult(path="/home/user"), DirectoryResult(path="/worktree/src")])
     monkeypatch.setattr(ExecutionClient, "request", resolve)
     monkeypatch.setattr(mock_tools_access, "allow", AsyncMock(return_value=True))
     monkeypatch.setattr(mock_tools_computer.execution_agent_connections, "snapshot", lambda _id: frozenset({"filesystem.resolve"}))
@@ -631,8 +638,8 @@ async def test_execution_agent_switch_leaves_and_returns_to_assigned_worktree(mo
     back = ToolCall("back", "select_execution_agent", {"agent_id": str(previous)})
     context.db.scalar.return_value = ExecutionAgent(id=previous, user_id=context.session.user_id, external_filesystem_policy="ask")
     result = await tool_registry.execute(back, context)
-    assert (run.execution_agent_id, json.loads(result.content)["currentDirectory"], context.session.coding_workspace) == (previous, "/worktree", binding)
-    assert [call.args[1] for call in resolve.await_args_list] == [{"path": "/home/user"}, {"path": "/worktree"}]
+    assert (run.execution_agent_id, json.loads(result.content)["currentDirectory"], context.session.coding_workspace) == (previous, "/worktree/src", binding)
+    assert [call.args[1] for call in resolve.await_args_list] == [{"path": "/home/user"}, {"path": "/worktree/src"}]
 
 
 async def test_execution_agent_switch_rechecks_connection_after_approval(monkeypatch, tmp_path) -> None:

@@ -355,10 +355,24 @@ async def validate_execution_preferences(
     return result.path, policy
 
 
+def remember_computer_directory(
+    directories: dict[str, str] | None, agent_id: UUID | None, directory: str | None,
+) -> dict[str, str] | None:
+    if agent_id is None:
+        return directories
+    updated = dict(directories or {})
+    if directory is None:
+        updated.pop(str(agent_id), None)
+    else:
+        updated[str(agent_id)] = directory
+    return updated or None
+
+
 async def resolve_computer_switch(
     db: AsyncSession, user_id: UUID, target_id: UUID, source_id: UUID | None,
     current_directory: str | None, coding_workspace: dict[str, Any] | None,
-) -> tuple[str | None, str | None]:
+    *, remembered_directory: str | None = None,
+) -> tuple[str | None, str | None, bool]:
     binding = coding_workspace or {}
     worktree_path = binding.get("path")
     if binding.get("mode") == "worktree" and is_absolute_path(worktree_path):
@@ -367,13 +381,17 @@ async def resolve_computer_switch(
         elif (binding.get("executionAgentId") == str(source_id) and is_absolute_path(current_directory)
               and within(current_directory, worktree_path)):
             current_directory = None
-    if current_directory is not None:
+    for candidate in dict.fromkeys((remembered_directory, current_directory)):
+        if candidate is None:
+            continue
         try:
-            return await validate_execution_preferences(db, user_id, target_id, current_directory, switching_computer=True)
+            path, policy = await validate_execution_preferences(db, user_id, target_id, candidate, switching_computer=True)
+            return path, policy, candidate == remembered_directory
         except SessionServiceError as exc:
             if exc.code not in {"session.invalidWorkingDirectory", "permission.denied", "executionAgent.operationUnavailable"}:
                 raise
-    return await validate_execution_preferences(db, user_id, target_id, None, switching_computer=True)
+    path, policy = await validate_execution_preferences(db, user_id, target_id, None, switching_computer=True)
+    return path, policy, False
 
 
 async def workspace_context(db: AsyncSession, item: ChatSession) -> dict[str, Any]:
@@ -2078,6 +2096,8 @@ async def update_session(
     }
     source_binding = None
     resolved_switch = None
+    remembered_directory = None
+    restored_directory = False
     target_id = payload.preferred_execution_agent_id
     # Probe the target before taking the session row lock. Project defaults use their existing move flow.
     if "preferred_execution_agent_id" in fields and target_id is not None and not apply_project_defaults:
@@ -2099,9 +2119,12 @@ async def update_session(
                     db, user.id, target_id, payload.current_directory, switching_computer=True,
                 )
             else:
-                resolved_switch = await resolve_computer_switch(
+                remembered_directory = (source.computer_directories or {}).get(str(target_id))
+                directory, directory_policy, restored_directory = await resolve_computer_switch(
                     db, user.id, target_id, source_binding[0], source_binding[1], source_binding[4],
+                    remembered_directory=remembered_directory,
                 )
+                resolved_switch = directory, directory_policy
     if fields & (policy_fields | {"control_center", "todos_collapsed", "trust_level"}):
         if fields & execution_fields or apply_project_defaults:
             await db.execute(select(UserAccount.id).where(UserAccount.id == user.id).with_for_update(key_share=True))
@@ -2115,8 +2138,12 @@ async def update_session(
     if item is None:
         raise SessionServiceError(404, "session.notFound")
     if source_binding is not None and source_binding != (
-        item.preferred_execution_agent_id, item.current_directory, item.workspace_mode, item.project_id, item.coding_workspace,
+        item.preferred_execution_agent_id, item.current_directory, item.workspace_mode, item.project_id,
+        item.coding_workspace,
     ):
+        raise SessionServiceError(409, "session.workspaceChanged")
+    if (resolved_switch is not None and "current_directory" not in fields
+            and remembered_directory != (item.computer_directories or {}).get(str(target_id))):
         raise SessionServiceError(409, "session.workspaceChanged")
     from mato_loop_backend.voice.admission import active_connection
 
@@ -2328,6 +2355,7 @@ async def update_session(
             "preferred_execution_agent_id" in fields
             and agent_id != item.preferred_execution_agent_id
         )
+        previous_directory = item.current_directory
         if resolved_switch is not None:
             target = await db.scalar(target_query.with_for_update(read=True))
             generation = execution_agent_connections.generation(target_id)
@@ -2342,6 +2370,10 @@ async def update_session(
             item.current_directory, directory_policy = await validate_execution_preferences(
                 db, user.id, agent_id, current_directory,
             )
+        if selected_new_agent and not apply_project_defaults:
+            item.computer_directories = remember_computer_directory(
+                item.computer_directories, item.preferred_execution_agent_id, previous_directory,
+            )
         # Selecting where tools run does not reassign the session's Git checkout.
         item.preferred_execution_agent_id = agent_id
         if switch_workspace:
@@ -2351,19 +2383,21 @@ async def update_session(
                 "remote": target_project.git_remote, "targetBranch": target_project.git_target_branch,
                 "executionAgentId": str(agent_id),
             } if item.current_directory else None
-        await add_directory_grant(
-            db,
-            item.id,
-            agent_id,
-            item.current_directory,
-            directory_policy,
-            item.agent_profile_id,
-            (
-                effective_model_trust(provider, model).value
-                if model is not None and provider is not None
-                else None
-            ),
-        )
+        # A remembered path is not consent to recreate a navigation grant.
+        if not restored_directory:
+            await add_directory_grant(
+                db,
+                item.id,
+                agent_id,
+                item.current_directory,
+                directory_policy,
+                item.agent_profile_id,
+                (
+                    effective_model_trust(provider, model).value
+                    if model is not None and provider is not None
+                    else None
+                ),
+            )
     storage = storage_factory()
     move_receipt: SessionMoveReceipt | None = None
 
