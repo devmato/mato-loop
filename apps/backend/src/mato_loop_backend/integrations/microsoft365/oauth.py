@@ -13,6 +13,8 @@ from uuid import UUID
 
 from cryptography.fernet import InvalidToken
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.integrations.microsoft365.client import (
@@ -49,19 +51,113 @@ class OAuthCredential(BaseModel):
     authorization_required: bool = False
 
 
-def credential_payload(record: Credential | None, config: Microsoft365Config) -> OAuthCredential:
+def credential_payload(
+    record: Credential | None,
+    config: Microsoft365Config,
+    *,
+    preserve_user_preferences: bool = False,
+) -> OAuthCredential:
     if record is None:
         return OAuthCredential(config=config)
     if record.kind != CREDENTIAL_KIND:
         raise Microsoft365Error("microsoft365.authorizationRequired")
     try:
         payload = OAuthCredential.model_validate(read_credential(record))
-        if payload.config != config:
+        if payload.config.authorization_binding() != config.authorization_binding():
             raise ValueError("Credential binding mismatch")
-        return payload
+        effective_config = (
+            payload.config.personalized_from(config)
+            if preserve_user_preferences
+            else config
+        )
+        return payload.model_copy(update={"config": effective_config})
     except (InvalidToken, ValueError, UnicodeError) as exc:
         logger.warning("Invalid Microsoft 365 credential: %s", type(exc).__name__)
         raise Microsoft365Error("microsoft365.configurationInvalid") from exc
+
+
+def user_scoped(instance: IntegrationInstance) -> bool:
+    return (
+        instance.config.get("user_scoped") is True
+        or (
+            instance.owner_id is None
+            and instance.integration_type == "microsoft365"
+            and instance.adapter_type == "microsoft_graph"
+        )
+    )
+
+
+async def find_user_credential(
+    db: AsyncSession,
+    instance: IntegrationInstance,
+    user_id: UUID,
+    *,
+    for_update: bool = False,
+) -> Credential | None:
+    statement = (
+        scoped_credentials(user_id)
+        .where(Credential.kind == CREDENTIAL_KIND)
+        .execution_options(populate_existing=True)
+    )
+    credentials = list((await db.scalars(statement.with_for_update() if for_update else statement)).all())
+    return next(
+        (
+            credential
+            for credential in credentials
+            if credential.metadata_json.get("integration_id") == str(instance.id)
+        ),
+        None,
+    )
+
+
+async def delete_user_credentials(
+    db: AsyncSession,
+    integration_id: UUID,
+    *,
+    user_id: UUID | None = None,
+) -> int:
+    statement = select(Credential).where(Credential.kind == CREDENTIAL_KIND)
+    if user_id is not None:
+        statement = statement.where(Credential.user_id == user_id)
+    credentials = list((await db.scalars(statement)).all())
+    matching = [
+        credential
+        for credential in credentials
+        if credential.metadata_json.get("integration_id") == str(integration_id)
+    ]
+    for credential in matching:
+        await db.delete(credential)
+    return len(matching)
+
+
+async def delegated_payload(
+    db: AsyncSession,
+    instance: IntegrationInstance,
+    user_id: UUID,
+    *,
+    for_update: bool = False,
+) -> tuple[OAuthCredential, Credential | None]:
+    config = Microsoft365Config.model_validate(instance.config)
+    config = config.model_copy(update={"signature_html": "", "user_scoped": True})
+    template = (
+        await db.get(Credential, instance.credential_id, populate_existing=True)
+        if instance.credential_id is not None
+        else None
+    )
+    if (
+        template is None
+        or template.user_id is not None
+        or template.kind != CREDENTIAL_KIND
+    ):
+        raise Microsoft365Error("microsoft365.configurationInvalid")
+    shared = credential_payload(template, config)
+    credential = await find_user_credential(
+        db, instance, user_id, for_update=for_update
+    )
+    personal = credential_payload(
+        credential, config, preserve_user_preferences=True
+    )
+    return personal.model_copy(update={"client_secret": shared.client_secret}), credential
 
 
 def _oauth_error(error: object) -> Microsoft365Error:
@@ -129,12 +225,20 @@ async def access_token(instance: IntegrationInstance) -> str:
     config = Microsoft365Config.model_validate(instance.config)
     # Commit refresh rotation independently of the caller's application transaction.
     async with AsyncSessionFactory() as db:
-        record = await db.scalar(
-            scoped_credentials(instance.owner_id)
-            .where(Credential.id == instance.credential_id)
-            .with_for_update()
-        )
-        payload = credential_payload(record, config)
+        delegated = user_scoped(instance)
+        if delegated:
+            if instance.owner_id is None:
+                raise Microsoft365Error("microsoft365.authorizationRequired")
+            payload, record = await delegated_payload(
+                db, instance, instance.owner_id, for_update=True
+            )
+        else:
+            record = await db.scalar(
+                scoped_credentials(instance.owner_id)
+                .where(Credential.id == instance.credential_id)
+                .with_for_update()
+            )
+            payload = credential_payload(record, config)
         if payload.authorization_required or payload.tokens is None:
             raise Microsoft365Error("microsoft365.authorizationRequired")
         if payload.expires_at <= time.time() + 60:
@@ -156,7 +260,8 @@ async def access_token(instance: IntegrationInstance) -> str:
                         kind=CREDENTIAL_KIND,
                         label=instance.name,
                         credential=record,
-                        payload=payload.model_dump(mode="json"),
+                        metadata=record.metadata_json if record else None,
+                        payload=payload.model_copy(update={"client_secret": None} if delegated else {}).model_dump(mode="json"),
                     )
                     await db.commit()
                 raise error
@@ -167,7 +272,8 @@ async def access_token(instance: IntegrationInstance) -> str:
                 kind=CREDENTIAL_KIND,
                 label=instance.name,
                 credential=record,
-                payload=payload.model_dump(mode="json"),
+                metadata=record.metadata_json if record else None,
+                payload=payload.model_copy(update={"client_secret": None} if delegated else {}).model_dump(mode="json"),
             )
             await db.commit()
         return payload.tokens.access_token

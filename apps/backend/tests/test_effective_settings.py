@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.api.integration_access import _load_scoped_integrations
+from mato_loop_backend.integrations.microsoft365 import client, oauth
 from mato_loop_backend.settings import (
     AiProviderSettings,
     AiSettings,
@@ -180,6 +181,47 @@ async def test_effective_integrations_adds_only_allowed_personal_instances(monke
     assert [item.id for item in effective.instances] == [global_item.id, allowed.id]
     assert [item.owner_id for item in effective.instances] == [None, user_id]
     assert "execution_agents.user_id" in str(db.scalars.await_args.args[0])
+
+
+async def test_effective_integrations_ignores_legacy_personal_microsoft365(
+    monkeypatch,
+) -> None:
+    user_id = uuid4()
+    shared = IntegrationInstance(
+        name="Shared Microsoft 365",
+        integration_type="microsoft365",
+        adapter_type="microsoft_graph",
+        config={"tenant_id": str(uuid4()), "client_id": str(uuid4())},
+    )
+    legacy = shared.model_copy(update={"id": uuid4(), "name": "Legacy personal"})
+    monkeypatch.setattr(
+        SettingsStore,
+        "load",
+        AsyncMock(return_value=IntegrationSettings(instances=[shared])),
+    )
+    monkeypatch.setattr(
+        SettingsStore,
+        "load_optional",
+        AsyncMock(return_value=UserIntegrationSettings(instances=[legacy])),
+    )
+    monkeypatch.setattr(
+        "mato_loop_backend.integrations.microsoft365.oauth.delegated_payload",
+        AsyncMock(
+            return_value=(
+                oauth.OAuthCredential(
+                    config=client.Microsoft365Config.model_validate(shared.config)
+                ),
+                None,
+            )
+        ),
+    )
+
+    effective = await load_effective_integrations(
+        AsyncMock(spec=AsyncSession), user_id
+    )
+
+    assert [item.id for item in effective.instances] == [shared.id]
+    assert effective.instances[0].owner_id == user_id
 
 
 async def test_effective_integrations_excludes_unowned_agent_bindings(monkeypatch) -> None:

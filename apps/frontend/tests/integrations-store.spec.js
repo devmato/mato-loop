@@ -207,6 +207,20 @@ describe('integration store', () => {
     expect([store.adapterAvailable('jina', 'instance'), store.adapterAvailable('jina', 'personal')]).toEqual([true, false])
   })
 
+  it('keeps Microsoft 365 configuration global', () => {
+    useAuthStore().isAdmin = true
+    const store = useIntegrationStore()
+    store.catalog = [{
+      integrationType: 'microsoft365',
+      adapterType: 'microsoft_graph',
+      executionLocation: 'backend',
+      availability: 'full'
+    }]
+
+    expect(store.adapterAvailable('microsoft_graph', 'instance')).toBe(true)
+    expect(store.adapterAvailable('microsoft_graph', 'personal')).toBe(false)
+  })
+
   it('manages personal OpenCode integrations without exposing blank passwords', async () => {
     api.get.mockResolvedValue({ data: codingResponse })
     api.post.mockResolvedValue({ data: codingResponse })
