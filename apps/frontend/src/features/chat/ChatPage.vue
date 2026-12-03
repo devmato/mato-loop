@@ -45,6 +45,7 @@
       :git-agent-id="currentGitContext?.executionAgentId"
       :message-size="chat.activeContext.sessionProfile?.messageSize"
       :sending-message-id="sendingMessageId"
+      :reserve-overlay-space="!composerReadOnly && showActivityChips"
       :content-class="$q.screen.lt.md && showHome && !runPresentation.showActivity && !chat.loading && !chat.loadError
         ? 'chat-page__scroll-content chat-page__scroll-content--mobile-home' : 'chat-page__scroll-content'"
       @inline-git="inlineGitNeeded = $event"
@@ -102,6 +103,27 @@
           @open-approval-draft="openApprovalDraft"
           @rendered="rendered()"
         />
+      </template>
+      <template #overlay>
+        <SessionActivityStrip
+          v-if="!composerReadOnly && (showActivityChips || showScrollToBottom)"
+          :key="routeSessionId"
+          :todos="showActivityChips ? chat.current.todos || emptyItems : emptyItems"
+          :subagents="showActivityChips ? activeSubagents : emptyItems"
+        >
+          <template #end>
+            <q-btn
+              v-if="showScrollToBottom"
+              class="chat-scroll-to-bottom"
+              round
+              unelevated
+              size="sm"
+              icon="keyboard_arrow_down"
+              aria-label="Zu den neuesten Nachrichten"
+              @click="enableFollowMode"
+            />
+          </template>
+        </SessionActivityStrip>
       </template>
     </ChatTranscript>
 
@@ -175,45 +197,27 @@
             </AppSelect>
           </template>
         </SessionSettingsFields>
-        <SessionActivityStrip
-          v-if="routeSession && chat.current?.id === routeSessionId"
-          :key="routeSessionId"
-          :todos="chat.current.todos || emptyItems"
-          :subagents="activeSubagents"
+        <ChatComposer
+          ref="composer"
+          :autofocus="!composerDraftDisabled && !showHome && !routeMessageId"
+          :session="routeSessionId ? routeSession : composerMatchesActive && !chat.loading ? chat.activeContext : null"
+          :draft-scope-key="composerScopeKey"
+          :read-draft="readComposerDraft"
+          :draft-disabled="composerDraftDisabled"
+          :disabled="composerActionsDisabled"
+          :running="composerMatchesActive && !chat.loading && chat.running"
+          :stopping="chat.stopping"
+          :queue-mode="chat.messageQueueActive"
+          :attachments="!composerMatchesActive || chat.loading || pendingDraft ? emptyItems : chat.activeAttachmentDraft"
+          @add-attachments="addAttachmentFiles"
+          @open-file-comment="openFileComment"
+          @remove-attachment="!composerActionsDisabled && chat.removeAttachmentFile($event)"
+          @send="send"
+          @session-command="runSessionCommand"
+          @stop="chat.stop"
+          @update="!composerActionsDisabled && chat.updateActive($event)"
+          @update:draft="updateComposerDraft"
         />
-        <div class="chat-composer-anchor relative-position">
-          <q-btn
-            v-if="showTranscript && transcriptView?.showScrollToBottom"
-            class="chat-scroll-to-bottom"
-            round
-            unelevated
-            size="sm"
-            icon="keyboard_arrow_down"
-            aria-label="Zu den neuesten Nachrichten"
-            @click="enableFollowMode"
-          />
-          <ChatComposer
-            ref="composer"
-            :autofocus="!composerDraftDisabled && !showHome && !routeMessageId"
-            :session="routeSessionId ? routeSession : composerMatchesActive && !chat.loading ? chat.activeContext : null"
-            :draft-scope-key="composerScopeKey"
-            :read-draft="readComposerDraft"
-            :draft-disabled="composerDraftDisabled"
-            :disabled="composerActionsDisabled"
-            :running="composerMatchesActive && !chat.loading && chat.running"
-            :stopping="chat.stopping"
-            :queue-mode="chat.messageQueueActive"
-            :attachments="!composerMatchesActive || chat.loading || pendingDraft ? emptyItems : chat.activeAttachmentDraft"
-            @add-attachments="addAttachmentFiles"
-            @open-file-comment="openFileComment"
-            @remove-attachment="!composerActionsDisabled && chat.removeAttachmentFile($event)"
-            @send="send"
-            @session-command="runSessionCommand"
-            @stop="chat.stop"
-            @update="!composerActionsDisabled && chat.updateActive($event)"
-            @update:draft="updateComposerDraft"
-          />
-        </div>
       </div>
     </div>
     <span v-show="!routeSubagentId" class="app-sr-only" role="status" aria-live="polite" aria-atomic="true">
@@ -538,6 +542,9 @@ const trustedImageOrigins = computed(() => (
 ))
 const showTranscript = computed(() => !chat.loadError && Boolean(routeSessionId.value
   ? chat.current?.id === routeSessionId.value : chat.current || chat.activeQueuedMessages.length))
+const showActivityChips = computed(() => Boolean(showTranscript.value && routeSession.value
+  && (chat.current.todos?.length || activeSubagents.value.length)))
+const showScrollToBottom = computed(() => showTranscript.value && transcriptView.value?.showScrollToBottom)
 const followingBottom = computed(() => transcriptView.value?.followingBottom ?? true)
 const positionLoadFailed = computed(() => transcriptView.value?.positionLoadFailed)
 const retryPositionLoad = () => transcriptView.value?.retryPositionLoad()

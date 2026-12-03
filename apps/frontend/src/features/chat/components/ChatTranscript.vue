@@ -13,7 +13,10 @@
         ref="scrollContent"
         class="chat-transcript-content"
         :class="[contentClass, { 'chat-messages--small': messageSize === 'small' }]"
-        :style="{ paddingBottom: historyBottomSpace ? `${historyBottomSpace}px` : undefined }"
+        :style="{
+          paddingBottom: historyBottomSpace ? `${historyBottomSpace}px` : undefined,
+          '--chat-activity-overlay-height': reserveOverlaySpace ? `${overlayHeight}px` : undefined
+        }"
       >
         <q-virtual-scroll
           v-if="showMessages"
@@ -68,6 +71,10 @@
         <slot v-else :resize-start="beginActivityResize" :resized="scheduleTranscriptLayout" />
       </div>
     </q-scroll-area>
+    <div v-if="$slots.overlay" class="chat-transcript-overlay">
+      <slot name="overlay" />
+      <q-resize-observer @resize="overlayHeight = $event.height" />
+    </div>
     <div v-if="showLoading" class="chat-transcript chat-history-loading chat-page__session-loading q-pa-md" role="status" aria-label="Session wird geladen">
       <div v-for="width in ['42%', '86%', '64%']" :key="width" class="chat-session-skeleton" aria-hidden="true">
         <q-skeleton type="text" width="88px" />
@@ -99,6 +106,7 @@ const props = defineProps({
   historyPaused: Boolean,
   active: { type: Boolean, default: true },
   readOnly: Boolean,
+  reserveOverlaySpace: Boolean,
   scrollId: { type: String, default: 'chat-scroll-area' },
   label: { type: String, default: 'Chatverlauf' },
   contentClass: { type: String, default: '' },
@@ -110,6 +118,7 @@ const emit = defineEmits(['inline-git'])
 const scrollArea = ref(null)
 const scrollContent = ref(null)
 const virtualScroll = ref(null)
+const overlayHeight = ref(0)
 const historyWindow = shallowRef(null)
 const expandedWorkHistoryIds = shallowRef(new Set())
 function setWorkHistoryExpanded(id, expanded) {

@@ -337,22 +337,20 @@
   flex: 0 0 auto;
 }
 
-.chat-composer-anchor {
-  --chat-scroll-button-size: 40px;
-}
-
-.session-activity + .chat-composer-anchor:has(.chat-scroll-to-bottom) {
-  margin-top: calc(var(--chat-scroll-button-size) / 2);
+.chat-transcript-overlay {
+  position: absolute;
+  z-index: 3;
+  inset: auto 0 4px;
+  width: min(900px, 100%);
+  margin-inline: auto;
+  padding-inline: 16px;
+  pointer-events: none;
 }
 
 .chat-scroll-to-bottom {
-  position: absolute;
-  z-index: 3;
-  top: 0;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: var(--chat-scroll-button-size);
-  height: var(--chat-scroll-button-size);
+  width: 40px;
+  height: 40px;
+  pointer-events: auto;
   border: 1px solid var(--app-surface-border);
   background: var(--app-surface);
   color: var(--app-text);
@@ -773,7 +771,8 @@
   overflow-anchor: none;
   margin: 0 auto;
   padding-top: 28px;
-  padding-bottom: 32px;
+  // Keep the last line above the overlay, without shrinking the scroll viewport.
+  padding-bottom: max(32px, calc(var(--chat-activity-overlay-height, 0px) + 12px));
 }
 
 .chat-transcript > .q-virtual-scroll__padding {

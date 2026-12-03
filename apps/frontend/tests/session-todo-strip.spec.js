@@ -34,7 +34,7 @@ it('shows every task and updates progress as tasks change', async () => {
   await nextTick()
 
   expect(root.querySelectorAll('[role="listitem"]')).toHaveLength(4)
-  expect(chip.getAttribute('aria-label')).toBe('Aufgaben · Umsetzen · 2 von 4 erledigt')
+  expect(chip.getAttribute('aria-label')).toBe('Aufgaben · 2 von 4 erledigt')
   expect(root.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')).toBe('0.5')
 
   todos.value = todos.value.map(todo => ({ ...todo, status: 'completed' }))
@@ -48,7 +48,7 @@ it('shows every task and updates progress as tasks change', async () => {
   expect(root.querySelector('.session-activity')).toBeNull()
 })
 
-it('keeps progress and the current step on the chip while the card is closed', async () => {
+it('keeps progress on the chip and shows the task title only in the details', async () => {
   const todos = ref([{ content: 'Prüfen', status: 'pending' }])
   const chip = mount(todos)
   expect(chip.textContent).toContain('0/1')
@@ -57,7 +57,7 @@ it('keeps progress and the current step on the chip while the card is closed', a
 
   todos.value = [{ content: 'Umsetzen', status: 'in_progress' }]
   await nextTick()
-  expect(chip.textContent).toContain('Umsetzen')
+  expect(chip.textContent).not.toContain('Umsetzen')
   expect(root.querySelector('[role="progressbar"]')).toBeNull()
 
   chip.click()

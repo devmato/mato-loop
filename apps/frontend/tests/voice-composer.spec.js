@@ -1415,9 +1415,9 @@ describe('voice attachment composer', () => {
     showPage.value = true
 
     await vi.waitFor(() => expect({
-      chips: root.querySelector('.chat-input-dock .session-activity')?.textContent.trim(),
+      chips: root.querySelector('.chat-transcript-overlay .session-activity__chip')?.getAttribute('aria-label'),
       history: [...root.querySelectorAll('.chat-message--assistant [data-subagents]')].map(node => node.dataset.subagents)
-    }).toEqual({ chips: '1 Subagent aktiv', history: ['child,finished', ''] }))
+    }).toEqual({ chips: 'Subagenten · 1 aktiv', history: ['child,finished', ''] }))
   })
 
   it('applies the latest same-session deep link when the session finishes loading', async () => {
