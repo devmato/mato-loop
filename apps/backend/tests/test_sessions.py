@@ -1123,22 +1123,21 @@ async def test_initial_worktree_persists_warning_before_run(monkeypatch):
 
 
 @pytest.mark.usefixtures("mock_db_settings")
-@pytest.mark.parametrize("code", [
-    "git.projectWorkspaceRequired", "executionAgent.unavailable", "git.repositoryCheckFailed", "git.worktreeFailed",
+@pytest.mark.parametrize(("content", "code", "path"), [
+    ("Erste Nachricht", "git.worktreeFailed", "/project"),
+    ("Erste Nachricht", "git.projectWorkspaceRequired", "/agent-home"),
+    (None, "git.configurationRequired", "/project"),
 ])
-async def test_initial_worktree_failure_accepts_message_and_persists_host_error(monkeypatch, code):
-    from mato_loop_backend.agent.run_contracts import AgentRunError
+async def test_initial_worktree_failure_starts_locally(monkeypatch, content, code, path):
     from mato_loop_backend.api.routes import sessions as sessions_route
     from mato_loop_backend.execution import execution_agent_connections
     from mato_loop_backend.memory.episode_indexing import EpisodeIndexService
-    from mato_loop_backend.notifications import NotificationService
     from mato_loop_backend.settings.session_profiles import CODING_TEMPLATE_ID
 
     user = _user()
     agent = ExecutionAgent(id=uuid4(), user_id=user.id)
     project = Project(id=uuid4(), user_id=user.id, default_execution_agent_id=agent.id,
                       default_current_directory="/project", default_session_template_id=CODING_TEMPLATE_ID)
-    path = "/other" if code == "git.projectWorkspaceRequired" else "/project"
 
     async def load_settings(_db, settings_type, **_kwargs):
         if settings_type is AiProviderSettings:
@@ -1155,7 +1154,7 @@ async def test_initial_worktree_failure_accepts_message_and_persists_host_error(
     monkeypatch.setattr("mato_loop_backend.sessions.coding.select_session_workspace", select_workspace)
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: None)
     monkeypatch.setattr(EpisodeIndexService, "enqueue", AsyncMock())
-    monkeypatch.setattr(NotificationService, "create_for_message", AsyncMock())
+    monkeypatch.setattr(AgentRuntime, "_generate_title", AsyncMock())
     schedule_run = MagicMock()
     monkeypatch.setattr(AgentRuntime, "_schedule_run", schedule_run)
 
@@ -1185,38 +1184,16 @@ async def test_initial_worktree_failure_accepts_message_and_persists_host_error(
     db.add.side_effect = add
     db.add_all.side_effect = lambda items: [add(item) for item in items]
     db.scalar.side_effect = scalar
-    request_id = uuid4()
-    result = await create_session(SessionCreateRequest(content="Erste Nachricht", project_id=project.id,
-        current_directory=path, workspace_mode="worktree", run_id=request_id), user, db)
+    result = await create_session(SessionCreateRequest(content=content, project_id=project.id,
+        workspace_mode="worktree", run_id=uuid4() if content else None), user, db)
 
-    user_message, host_message = [item for item in added if isinstance(item, Message)]
-    run = next(item for item in added if isinstance(item, AgentRun))
-    assert result["message"]["id"] == str(user_message.id)
-    assert result["runId"] == str(request_id)
-    assert run.status == "failed" and run.input_message_id == user_message.id
-    assert message_payload(host_message)["origin"] == "host" and host_message.error_code == code
-    schedule_run.assert_not_called()
-    session = next(item for item in added if isinstance(item, ChatSession))
-    db.get.return_value = session
-    with pytest.raises(AgentRunError, match="git.worktreeRequired"):
-        await AgentRuntime._prepare_run(db, run)
-
-    if code == "executionAgent.unavailable":
-        db.get.side_effect = lambda model, _id: user_message if model is Message else session
-        still_offline = await AgentRuntime.retry(db, session, run, before_execution=True)
-        assert still_offline.status == "failed" and still_offline.error == code
-        schedule_run.assert_not_called()
-
-        async def create_worktree(_db, item, _project, *, create):
-            assert create
-            item.current_directory = "/new-worktree"
-            item.coding_workspace = {"mode": "worktree", "path": item.current_directory}
-
-        select_workspace.side_effect = create_worktree
-        resumed = await AgentRuntime.retry(db, session, still_offline, before_execution=True)
-        assert resumed.input_message_id == user_message.id
-        assert resumed.current_directory_snapshot == "/new-worktree"
-        schedule_run.assert_called_once_with(resumed)
+    assert (result["worktreeCreated"], result["session"]["workspaceMode"], result["session"]["currentDirectory"]) == (
+        False, "local", path,
+    )
+    if content:
+        run = next(item for item in added if isinstance(item, AgentRun))
+        assert (run.status, run.current_directory_snapshot) == ("queued", path)
+        schedule_run.assert_called_once_with(run)
 
 
 async def test_first_session_retry_returns_canonical_session_and_attachment() -> None:
@@ -1590,8 +1567,50 @@ def test_session_payload_ignores_invalid_persisted_file_view() -> None:
     }
 
 
+def test_first_view_keeps_session_state_without_loading_detail_metadata() -> None:
+    from mato_loop_backend.api.routes import sessions as sessions_route
+
+    user = _user()
+    session = ChatSession(
+        id=uuid4(), user_id=user.id, title="Test", parent_session_id=uuid4(), project_id=uuid4(),
+        memory_mode="full", current_directory="/work",
+    )
+    latest = AgentRun(id=uuid4(), session_id=session.id, status="waiting_input")
+    running = AgentRun(id=uuid4(), session_id=session.id, status="running")
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.side_effect = [session, latest, running, session.project_id]
+    db.execute.return_value = MagicMock(all=MagicMock(return_value=[]))
+
+    app = FastAPI()
+    app.include_router(sessions_route.router, prefix="/api")
+    app.dependency_overrides[get_db_session] = lambda: db
+    app.dependency_overrides[require_user] = lambda: user
+    with TestClient(app) as client:
+        response = client.get(f"/api/sessions/{session.id}", params={"historyPreview": "true", "firstView": "true"})
+
+    assert response.status_code == 200
+    assert [metric.split(";", 1)[0] for metric in response.headers["Server-Timing"].split(", ")] == [
+        "app", "db_checkout", "db_sql", "serialize",
+    ]
+    result = response.json()
+
+    assert result["firstView"] is True
+    assert result["readOnly"] and result["archived"]
+    assert result["currentDirectory"] == "/work"
+    assert result["memoryMode"] == "full"
+    assert result["latestRunId"] == str(latest.id)
+    assert result["activeRun"]["id"] == str(running.id)
+    assert not result.keys() & {
+        "lastMessageAt", "hasUnreadMessages", "lastUserMessageAt", "todos", "userRequestCount",
+        "latestModelContext", "effectiveMemoryMode", "memoryToolsAvailable", "memoryUnavailableReason",
+    }
+    assert db.execute.await_count == 1  # Only transcript anchors; no aggregates or settings queries.
+    db.stream_scalars.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("history_preview", "first_view"), [(False, False), (False, True), (True, True)])
 @pytest.mark.parametrize("input_outside_page", [False, True])
-async def test_session_payload_marks_latest_restart_error_retryable(input_outside_page) -> None:
+async def test_session_payload_marks_latest_restart_error_retryable(input_outside_page, history_preview, first_view) -> None:
     user = _user()
     session = ChatSession(
         id=uuid4(),
@@ -1625,9 +1644,9 @@ async def test_session_payload_marks_latest_restart_error_retryable(input_outsid
     summaries.all.return_value = []
     anchors = MagicMock()
     anchors.all.return_value = [
-        SimpleNamespace(created_at=created_at, id=error_message.id, payload_bytes=2_000),
-        SimpleNamespace(created_at=created_at, id=user_message.id, payload_bytes=192_000),
-    ] if input_outside_page else [SimpleNamespace(created_at=created_at, id=user_message.id)]
+        SimpleNamespace(created_at=created_at, id=error_message.id, payload_bytes=2_000, section_start=False),
+        SimpleNamespace(created_at=created_at, id=user_message.id, payload_bytes=192_000, section_start=True),
+    ] if input_outside_page else [SimpleNamespace(created_at=created_at, id=user_message.id, section_start=True)]
     aggregate = MagicMock()
     aggregate.one.return_value = (created_at, created_at, 1, None, created_at)
     direct_links = MagicMock()
@@ -1649,23 +1668,28 @@ async def test_session_payload_marks_latest_restart_error_retryable(input_outsid
     db.scalar.side_effect = [session, None, None, False] if input_outside_page else [session, None, None]
     input_result = MagicMock()
     input_result.one_or_none.return_value = SimpleNamespace(created_at=created_at, id=user_message.id)
+    lightweight = history_preview and first_view
     db.execute.side_effect = [anchors, direct_links, no_automation_links] + (
         [input_result] if input_outside_page else []
-    ) + [aggregate]
+    ) + ([] if lightweight else [aggregate])
 
-    result = await get_session(session.id, user, db)
+    result = await get_session(session.id, user, db, history_preview=history_preview, first_view=first_view)
 
     assert [message["retryAvailable"] for message in result["messages"]] == (
         [True] if input_outside_page else [False, True]
     )
+    assert result.get("firstView", False) is lightweight
+    if lightweight:
+        db.stream_scalars.assert_not_awaited()
 
 
-@pytest.mark.parametrize(("page_size", "neighbor_bytes", "continuation", "scripted", "newer"), [
-    (1, 2_000, False, False, False), (2, 192_000, False, False, False), (1, 2_000, True, False, False),
-    (1, 2_000, False, True, False), (2, 192_000, True, False, True),
+@pytest.mark.parametrize(("page_size", "neighbor_bytes", "continuation", "scripted", "newer", "first_view"), [
+    (1, 2_000, False, False, False, False), (2, 192_000, False, False, False, False),
+    (1, 2_000, True, False, False, False), (1, 2_000, False, True, False, False),
+    (2, 192_000, True, False, True, False), (20, 50_000, False, True, False, True),
 ])
 async def test_session_message_page_keeps_non_tool_anchor_with_results_and_cursor(
-    page_size, neighbor_bytes, continuation, scripted, newer,
+    page_size, neighbor_bytes, continuation, scripted, newer, first_view,
 ) -> None:
     session_id = uuid4()
     created_at = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
@@ -1690,8 +1714,8 @@ async def test_session_message_page_keeps_non_tool_anchor_with_results_and_curso
         message.attachments = []
     anchors = MagicMock()
     anchors.all.return_value = [
-        SimpleNamespace(created_at=created_at, id=assistant.id, payload_bytes=2_000),
-        SimpleNamespace(created_at=neighbor.created_at, id=neighbor.id, payload_bytes=neighbor_bytes),
+        SimpleNamespace(created_at=created_at, id=assistant.id, payload_bytes=2_000, section_start=False),
+        SimpleNamespace(created_at=neighbor.created_at, id=neighbor.id, payload_bytes=neighbor_bytes, section_start=True),
     ]
     messages = MagicMock()
     messages.all.return_value = [assistant]
@@ -1723,13 +1747,17 @@ async def test_session_message_page_keeps_non_tool_anchor_with_results_and_curso
         page_size=page_size,
         cursor=continuation_id if continuation else None,
         newer=newer,
+        history_preview=first_view,
+        first_view=first_view,
     )
 
     assert [message.id for message in items] == [assistant.id, tool_result.id]
     assert context_summaries == [summary]
     assert next_cursor == str(assistant.id)
     anchor_query = db.execute.await_args.args[0]
-    assert list(anchor_query.selected_columns.keys()) == ["created_at", "id", "payload_bytes"]
+    assert list(anchor_query.selected_columns.keys()) == ["created_at", "id", "payload_bytes"] + (
+        ["section_start"] if first_view else []
+    )
     assert "chat_sessions" not in str(anchor_query)
     assert "messages.role !=" in str(anchor_query)
     message_query, result_query = [call.args[0] for call in db.scalars.await_args_list[:2]]
@@ -1789,6 +1817,24 @@ async def test_session_message_page_omits_legacy_orphan_results() -> None:
     db.scalars.assert_not_awaited()
 
 
+async def test_first_view_keeps_latest_complete_sections_instead_of_entire_short_history() -> None:
+    session_id = uuid4()
+    now = datetime.now(UTC)
+    anchors = [SimpleNamespace(
+        id=uuid4(), created_at=now - timedelta(seconds=index), payload_bytes=2_000, section_start=index % 2 == 1,
+    ) for index in range(8)]
+    db = AsyncMock(spec=AsyncSession)
+    db.execute.return_value = MagicMock(all=MagicMock(return_value=anchors))
+    db.scalars.return_value = MagicMock(all=MagicMock(return_value=[]))
+
+    _, _, cursor = await session_message_page(
+        db, session_id, page_size=20, cursor=None, history_preview=True, first_view=True,
+    )
+
+    assert cursor == str(anchors[3].id)
+    assert [row.id for row in anchors[:4]] in db.scalars.await_args_list[0].args[0].compile().params.values()
+
+
 async def test_message_window_loads_only_the_requested_tool_carrier_section() -> None:
     session_id = uuid4()
     now = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
@@ -1817,7 +1863,8 @@ async def test_message_window_loads_only_the_requested_tool_carrier_section() ->
     assert (next_turn.created_at, next_turn.id) not in db.scalars.await_args_list[1].args[0].compile().params.values()
 
 
-async def test_session_owner_cannot_read_another_users_session() -> None:
+@pytest.mark.parametrize("first_view", [False, True])
+async def test_session_owner_cannot_read_another_users_session(first_view) -> None:
     owner = _user()
     other = _user()
     session = ChatSession(id=uuid4(), user_id=owner.id, title="Privat")
@@ -1825,7 +1872,7 @@ async def test_session_owner_cannot_read_another_users_session() -> None:
     db.scalar.return_value = None
 
     with pytest.raises(ApiError) as exc_info:
-        await get_session(session.id, other, db, history_preview=True)
+        await get_session(session.id, other, db, history_preview=True, first_view=first_view)
 
     assert exc_info.value.code == "session.notFound"
     db.scalars.assert_not_awaited()

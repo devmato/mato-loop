@@ -28,11 +28,10 @@ vi.mock('src/features/chat/components/SessionSettingsFields.vue', () => ({ defau
 vi.mock('src/features/approvals/ApprovalCard.vue', () => ({ default: { render: () => null } }))
 vi.mock('src/features/chat/components/AgentActivityPanel.vue', () => ({ default: {
   inheritAttrs: false,
-  props: ['subagents', 'showActiveSubagents'],
+  props: ['subagents'],
   render() {
     return h('div', {
-      'data-subagents': this.subagents?.map((child) => child.id).join(','),
-      'data-show-active-subagents': this.showActiveSubagents
+      'data-subagents': this.subagents?.map((child) => child.id).join(',')
     }, this.$slots.default?.())
   }
 } }))
@@ -60,6 +59,7 @@ import { useToolSettingsStore } from '../src/stores/tool-settings'
 import { useInstanceLimitsStore } from '../src/stores/instance-limits'
 import { useQuestionStore } from '../src/stores/questions'
 import { useControlCenterStore } from '../src/stores/control-center'
+import { useExecutionAgentStore } from '../src/features/computers/store'
 
 let app, root, chat, session, stopResolve, showPage, router, sentMessages, stoppedCount, composer, commentBridge
 const file = (name = 'aufnahme.wav') => new File(['wav'], name, { type: 'audio/wav' })
@@ -152,7 +152,7 @@ beforeEach(async () => {
     emits: ['click'],
     setup: (_, { emit, slots }) => () => h('button', { onClick: () => emit('click') }, slots.default?.())
   }))
-  for (const name of ['QList', 'QItemSection', 'QItemLabel']) {
+  for (const name of ['QList', 'QItemSection', 'QItemLabel', 'QLinearProgress']) {
     app.component(name, { render() { return h('div', this.$slots.default?.()) } })
   }
   app.component('QMenu', defineComponent({
@@ -453,6 +453,28 @@ describe('voice attachment composer', () => {
     expect(skeleton.isConnected).toBe(false)
   })
 
+  it('reconciles a failed cached transcript from its retry button', async () => {
+    const message = { id: 'cached', role: 'user', content: 'Cached', createdAt: '2026-01-01T00:00:00Z' }
+    const target = document.createElement('div')
+    Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { value: 400 } })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    mocks.scrollTarget = target
+    chat.cacheSessionWindow({ id: 'session-1', messages: [message], nextMessageCursor: message.id })
+    let rejectLoad
+    const load = vi.fn().mockReturnValueOnce(new Promise((_, reject) => { rejectLoad = reject }))
+      .mockResolvedValue({ id: 'session-1', messages: [{ ...message, content: 'Reconciled' }] })
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1' ? await load() : { items: [] } }))
+    showPage.value = true
+    await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) [data-message-id="cached"]')).not.toBeNull())
+    target.dispatchEvent(new WheelEvent('wheel', { deltaY: -30 }))
+    await nextTick()
+    expect(root.textContent).not.toContain('Ältere Nachrichten konnten nicht geladen werden.')
+    rejectLoad(new Error('Interrupted'))
+    await vi.waitFor(() => expect(chat.cachedTranscript).toBe(true))
+    await click('Verlauf abgleichen')
+    await vi.waitFor(() => expect([chat.cachedTranscript, chat.current?.messages[0]?.content]).toEqual([false, 'Reconciled']))
+  })
+
   it('reveals a warm reading position before REST and preserves it as the preview reconciles', async () => {
     const target = document.createElement('div')
     Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { value: 1400 } })
@@ -481,13 +503,40 @@ describe('voice attachment composer', () => {
     const savedOffset = () => root.querySelector('.chat-transcript:not(.invisible) [data-message-id="saved"]')?.getBoundingClientRect().top
     try {
       showPage.value = true
-      await vi.waitFor(() => expect([savedOffset(), chat.loading]).toEqual([-20, true]))
+      await vi.waitFor(() => expect([savedOffset(), chat.loading, chat.sessionVerifying]).toEqual([-20, false, true]))
       releaseSession({ id: 'session-1', messages: [newest], nextMessageCursor: newest.id })
       await vi.waitFor(() => expect([savedOffset(), chat.current.messages.map(m => m.id), chat.current.nextMessageCursor])
         .toEqual([-20, ['earlier', 'saved', 'bridge', 'newest'], 'earlier']))
     } finally {
       bounds.mockRestore()
     }
+  })
+
+  it('offers an inline diff for a deleted workspace file with the Control Center closed', async () => {
+    vi.unstubAllGlobals()
+    const sessionId = '550e8400-e29b-41d4-a716-446655440000'
+    const executionAgentId = '550e8400-e29b-41d4-a716-446655440003'
+    const currentDirectory = '/repo'
+    const path = '/repo/old.txt'
+    const query = new URLSearchParams({ scope: 'filesystem', path, session_id: sessionId,
+      execution_agent_id: executionAgentId, current_directory: currentDirectory })
+    const action = { operation: 'delete', kind: 'file', root: 'workspace', filename: 'old.txt', path,
+      executionAgentId, currentDirectory, downloadUrl: `/api/workspace/files/download?${query}` }
+    const messages = [
+      { id: 'user', role: 'user', content: 'Remove the file' },
+      { id: 'tool', role: 'assistant', toolCalls: [{ id: 'call', name: 'delete_path', arguments: {} }] },
+      { id: 'result', role: 'tool', toolCallId: 'call', fileActions: [action] },
+      { id: 'final', role: 'assistant', content: 'Done' }
+    ]
+    useExecutionAgentStore().$patch({ loaded: true, items: [{ id: executionAgentId, connected: true, operations: ['git.changes'] }] })
+    await router.push(`/?session=${sessionId}`)
+    mocks.api.get.mockImplementation(async url => ({ data: url === `/sessions/${sessionId}`
+      ? { id: sessionId, preferredExecutionAgentId: executionAgentId, currentDirectory, messages }
+      : url === '/workspace/git-changes'
+        ? { repository: currentDirectory, files: [{ path: 'old.txt', status: 'deleted', additions: 0, deletions: 1 }] }
+        : { items: [] } }))
+    showPage.value = true
+    await vi.waitFor(() => expect(root.querySelector('[aria-label="Diff öffnen: /repo/old.txt"]')).not.toBeNull())
   })
 
   it('opens a cold section directly and scrolls forward one page at a time into the live tail', async () => {
@@ -762,7 +811,7 @@ describe('voice attachment composer', () => {
     expect(latest()).not.toBeNull()
     expect(target.scrollTop).toBe(0)
     expect(older).not.toHaveBeenCalled()
-    expect(mocks.api.get).toHaveBeenCalledWith('/sessions/session-1', expect.objectContaining({ params: { historyPreview: true } }))
+    expect(mocks.api.get).toHaveBeenCalledWith('/sessions/session-1', expect.objectContaining({ params: { historyPreview: true, firstView: true } }))
 
     const getBounds = HTMLElement.prototype.getBoundingClientRect
     const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
@@ -1314,8 +1363,9 @@ describe('voice attachment composer', () => {
     stopGuard()
   })
 
-  it('shows active subagents on the latest assistant reply after a direct message and preserves their start history', async () => {
+  it('shows active subagents in the dock after a direct message and preserves their start history', async () => {
     const child = { id: 'child', parentSessionId: 'session-1', spawnedByRunId: 'run-1', spawnedByToolCallId: 'spawn', run: { status: 'running' } }
+    const finished = { ...child, id: 'finished', run: { status: 'completed' } }
     const messages = [
       { id: 'user', role: 'user', content: 'Prüfe die Dateien' },
       { id: 'original', role: 'assistant', runId: 'run-1', toolCalls: [{ id: 'spawn', name: 'task', arguments: {} }] },
@@ -1325,17 +1375,13 @@ describe('voice attachment composer', () => {
     chat.outboxLoaded = true
     mocks.api.get.mockImplementation(async (url) => ({ data: url === '/sessions/session-1'
       ? { id: 'session-1', messages }
-      : url.endsWith('/children') ? [child] : { items: [] } }))
+      : url.endsWith('/children') ? [child, finished] : { items: [] } }))
     showPage.value = true
 
-    await vi.waitFor(() => expect([...root.querySelectorAll('.chat-message--assistant')].map((message) => ({
-      id: message.dataset.messageId,
-      children: message.querySelector('[data-subagents]')?.dataset.subagents,
-      active: message.querySelector('[data-subagents]')?.dataset.showActiveSubagents
-    }))).toEqual([
-      { id: 'original', children: 'child', active: 'false' },
-      { id: 'latest', children: 'child', active: 'true' }
-    ]))
+    await vi.waitFor(() => expect({
+      chips: root.querySelector('.chat-input-dock .session-activity')?.textContent.trim(),
+      history: [...root.querySelectorAll('.chat-message--assistant [data-subagents]')].map(node => node.dataset.subagents)
+    }).toEqual({ chips: '1 Subagent aktiv', history: ['child,finished', ''] }))
   })
 
   it('applies the latest same-session deep link when the session finishes loading', async () => {

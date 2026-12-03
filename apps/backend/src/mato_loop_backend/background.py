@@ -4,6 +4,8 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
+from mato_loop_backend.diagnostics.timing import background_timing
+
 logger = logging.getLogger(__name__)
 
 
@@ -37,7 +39,8 @@ class BackgroundProcessing:
     async def _repeat(name: str, process: Callable[[], Awaitable[None]], interval: float) -> None:
         while True:
             try:
-                await process()
+                with background_timing(name):
+                    await process()
             except Exception as exc:
                 # Exception payloads may contain pending messages or upload bytes.
                 logger.error("Background processing failed: %s (%s)", name, type(exc).__name__)

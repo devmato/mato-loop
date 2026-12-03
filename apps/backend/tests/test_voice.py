@@ -22,6 +22,7 @@ from mato_loop_backend.db.base import Base
 from mato_loop_backend.db.changes import ChangeTrackingSession
 from mato_loop_backend.models import (
     AgentRun,
+    ApprovalRequest,
     ChatSession,
     ContextSummary,
     Message,
@@ -43,6 +44,8 @@ from mato_loop_backend.settings.models import (
     ModelDefaultsSettings,
     TrustLevel,
 )
+from mato_loop_backend.voice import approvals as voice_approvals
+from mato_loop_backend.voice import context as voice_context
 from mato_loop_backend.voice import delegation
 from mato_loop_backend.voice import service as voice
 
@@ -61,6 +64,54 @@ def test_non_realtime_models_skip_inventory_comparisons(monkeypatch):
     comparisons.assert_not_called()
 
 
+def test_task_tool_turn_forbids_duplicate_spoken_acknowledgement():
+    assert "entire response must be the agent_task function call" in voice_context.INSTRUCTIONS
+    assert "do not emit any audio or text acknowledgement" in delegation.TASK_TOOL["description"].casefold()
+
+
+@pytest.mark.parametrize(
+    ("capability", "resource_type", "payload", "expected"),
+    [
+        ("filesystem.read", "root_path", {}, True),
+        ("secrets.access", "personal_variable_collection", {}, False),
+        ("shell.write", "shell_command", {"shellCategories": ["write", "delete"]}, False),
+        ("filesystem.write", "root_path", {"sensitiveAccess": True}, False),
+        ("memory.write", "memory_collection", {}, False),
+    ],
+)
+def test_voice_approval_policy(capability, resource_type, payload, expected):
+    approval = ApprovalRequest(
+        user_id=uuid4(),
+        request_type="agent_action",
+        action_kind="shell_run",
+        risk_level="medium",
+        title="Aktion",
+        summary="Zusammenfassung",
+        capability=capability,
+        resource_type=resource_type,
+        resource_scope="scope",
+        payload=payload,
+        available_decisions=["allow_once", "deny"],
+        status="pending",
+    )
+    assert voice_approvals.voice_approval_allowed(approval, TrustLevel.PRIVATE) is expected
+    assert voice_approvals.voice_approval_allowed(approval, TrustLevel.PUBLIC) is False
+
+
+@pytest.mark.parametrize(
+    ("text", "intent"),
+    [
+        ("Sagen wir mal ja.", "approve"),
+        ("Nein, nicht erlauben.", "deny"),
+        ("Ja, aber bitte nicht genehmigen.", None),
+        ("Gib mir mehr Informationen dazu.", "explain"),
+        ("Vielleicht später.", None),
+    ],
+)
+def test_voice_approval_transcript_intent(text, intent):
+    assert voice_approvals.voice_approval_intent(text) == intent
+
+
 @pytest.fixture
 async def voice_db(request, monkeypatch, tmp_path):
     if not request.config.getoption("--voice-db"):
@@ -71,6 +122,7 @@ async def voice_db(request, monkeypatch, tmp_path):
     engine = create_async_engine(config.database_url, poolclass=NullPool, connect_args={"server_settings": {"search_path": f"{schema},public"}})
     factory = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(voice, "AsyncSessionFactory", factory)
+    monkeypatch.setattr(voice, "schedule_diagnostic_event", Mock())
     monkeypatch.setattr(config, "data_dir", tmp_path)
     monkeypatch.setattr(config, "embedding_enabled", False)
     monkeypatch.setattr(AgentRuntime, "_schedule_run", Mock())
@@ -98,7 +150,8 @@ async def voice_db(request, monkeypatch, tmp_path):
             credential = await store_credential(db, owner_id=None, kind="azure-openai-realtime-api-key", label="Test", payload={"api_key": "test-key"})
             provider = LlmProviderConfig(name="Voice", adapter_type="azure-openai-realtime", credential_id=credential.id,
                                          config={"base_url": "https://voice.openai.azure.com/openai/v1"}, pseudonymization_enabled=False)
-            model = ModelConfig(provider_id=provider.id, model_id="voice-deployment", capabilities={ModelCapability.REALTIME_AUDIO})
+            model = ModelConfig(provider_id=provider.id, model_id="voice-deployment", capabilities={ModelCapability.REALTIME_AUDIO},
+                                trust_level=getattr(request, "param", None))
             worker_provider = LlmProviderConfig(name="Worker", adapter_type="openai-compatible", pseudonymization_enabled=False, config={"base_url": "https://worker.example/v1"})
             worker = ModelConfig(provider_id=worker_provider.id, model_id="worker")
             await SettingsStore.save(db, AiProviderSettings(providers=[provider, worker_provider], models=[model, worker]))
@@ -120,7 +173,11 @@ async def begin(tree):
         result = await tree.coordinator.start(db, tree.session.id, tree.user.id, "v=0\r\n", tree.model.id)
     live = next(iter(tree.coordinator.live.values()))
     await tree.queue.put(SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps({
-        "type": "session.updated", "session": {"audio": {"input": {"turn_detection": {"type": "server_vad"}}}, "output_modalities": ["audio"], "tools": [delegation.TASK_TOOL]},
+        "type": "session.updated", "session": {
+            "audio": {"input": {"turn_detection": {"type": "server_vad"}}},
+            "output_modalities": ["audio"],
+            "tools": [delegation.TASK_TOOL, voice.APPROVAL_TOOL],
+        },
     })))
     for _ in range(100):
         if live.phase != "starting":
@@ -181,7 +238,8 @@ async def test_voice_initialization_wakes_browser_without_waiting_for_poll(voice
             raise WebSocketDisconnect()
         tree.queue.put_nowait(SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps({
             "type": "session.updated", "session": {"audio": {"input": {"turn_detection": {"type": "server_vad"}}},
-                                                "output_modalities": ["audio"], "tools": [delegation.TASK_TOOL]},
+                                                "output_modalities": ["audio"],
+                                                "tools": [delegation.TASK_TOOL, voice.APPROVAL_TOOL]},
         })))
 
     socket = SimpleNamespace(
@@ -245,6 +303,179 @@ async def test_voice_tasks_stay_in_chat_are_idempotent_and_do_not_accept_spoken_
     announcements = [call.args[0]["item"] for call in tree.socket.send_json.call_args_list
                      if call.args[0].get("item", {}).get("type") == "message"]
     assert str(task.id) in announcements[-1]["content"][0]["text"]
+
+
+async def _await_voice_approval_announcement(live):
+    live.result_check_pending = True
+    live.result_wakeup.set()
+    async with asyncio.timeout(3):
+        while live.speech_request is None or live.speech_request.origin != "approval":
+            await asyncio.sleep(.01)
+
+
+@pytest.mark.parametrize("voice_db", [TrustLevel.PRIVATE], indirect=True)
+async def test_voice_approval_model_tool_can_explain_but_not_approve(
+    voice_db, monkeypatch
+):
+    tree = voice_db
+    live, _ = await begin(tree)
+    async with tree.factory() as db:
+        run = AgentRun(session_id=tree.session.id, status="waiting_approval")
+        db.add(run)
+        await db.flush()
+        task = VoiceDelegation(
+            user_id=tree.user.id,
+            source_session_id=tree.session.id,
+            work_session_id=tree.session.id,
+            run_id=run.id,
+            status="waiting_approval",
+        )
+        approval = ApprovalRequest(
+            user_id=tree.user.id,
+            session_id=tree.session.id,
+            run_id=run.id,
+            request_type="agent_action",
+            action_kind="read_file",
+            risk_level="medium",
+            title="Seite erstellen?",
+            reason="Ich lege das Rezept „Einfacher Rührteig“ im Buch „Backen“ an.",
+            summary="Der Agent möchte eine Seite in diesem Buch erstellen.",
+            capability="knowledge.write",
+            resource_type="integration_operation",
+            resource_scope="book:21",
+            payload={"resourceDisplay": "book:21 · Wissensdatenbank BookStack"},
+            available_decisions=["allow_once", "deny"],
+        )
+        db.add_all([task, approval])
+        await db.commit()
+        task_id, approval_id = task.id, approval.id
+    await _await_voice_approval_announcement(live)
+    host_requests = [
+        call.args[0]["item"]["content"][0]["text"]
+        for call in tree.socket.send_json.call_args_list
+        if call.args[0].get("item", {}).get("type") == "message"
+        and "Host approval request" in call.args[0]["item"]["content"][0].get("text", "")
+    ]
+    assert len(host_requests) == 1
+    announced = json.loads(host_requests[0].split("\n", 1)[1])
+    assert announced["actionSummary"] == "Ich lege das Rezept „Einfacher Rührteig“ im Buch „Backen“ an."
+    assert announced["reason"] == "Ich lege das Rezept „Einfacher Rührteig“ im Buch „Backen“ an."
+
+    decide = AsyncMock()
+    monkeypatch.setattr(voice_approvals, "decide_agent_action", decide)
+    for action in ("approve", "explain"):
+        await tree.coordinator._task(live, {
+            "name": "voice_approval",
+            "call_id": f"approval-{action}",
+            "arguments": json.dumps({
+                "action": action, "task_id": str(task_id), "approval_id": str(approval_id),
+            }),
+        })
+    outputs = [
+        json.loads(call.args[0]["item"]["output"])
+        for call in tree.socket.send_json.call_args_list
+        if call.args[0].get("item", {}).get("type") == "function_call_output"
+    ]
+    assert outputs[0]["error"]["code"] == "tool.invalidArguments"
+    assert outputs[1]["status"] == "pending" and "details" in outputs[1]
+    decide.assert_not_awaited()
+
+
+async def test_accepted_task_suppresses_second_start_acknowledgement():
+    live = voice.LiveConnection(
+        id=uuid4(), session_id=uuid4(), user_id=uuid4(), model_id=uuid4(),
+        endpoint=transport.RealtimeEndpoint("https://voice.example/v1", "openai-realtime"),
+        api_key="secret", binding="", instructions="", history=[], protector=None,
+        trust=TrustLevel.PRIVATE, model_name="voice", tools_enabled=True,
+        socket=SimpleNamespace(closed=False, send_json=AsyncMock()),
+    )
+    live.turn_audio_started = True
+    coordinator = voice.VoiceCoordinator()
+    coordinator._resume_response = AsyncMock()
+    coordinator._task = AsyncMock(side_effect=lambda *_: setattr(
+        live, "suppress_tool_response", True
+    ))
+    live.batches.put_nowait([{"name": "agent_task", "call_id": "call-one"}])
+
+    dispatcher = asyncio.create_task(coordinator._dispatch(live))
+    try:
+        for _ in range(100):
+            if coordinator._resume_response.await_count:
+                break
+            await asyncio.sleep(.01)
+        assert live.tool_response_pending is False
+        coordinator._resume_response.assert_awaited_once()
+    finally:
+        dispatcher.cancel()
+        await asyncio.gather(dispatcher, return_exceptions=True)
+
+
+@pytest.mark.parametrize("voice_db", [TrustLevel.PRIVATE], indirect=True)
+@pytest.mark.parametrize(("answer", "expected"), [
+    ("Sagen wir mal ja.", "allow_once"),
+    ("Nein, nicht erlauben.", "deny"),
+])
+async def test_spoken_approval_uses_host_decision_without_model_tool(
+    voice_db, monkeypatch, answer, expected,
+):
+    tree = voice_db
+    live, _ = await begin(tree)
+    async with tree.factory() as db:
+        run = AgentRun(session_id=tree.session.id, status="waiting_approval")
+        db.add(run)
+        await db.flush()
+        task = VoiceDelegation(
+            user_id=tree.user.id,
+            source_session_id=tree.session.id,
+            work_session_id=tree.session.id,
+            run_id=run.id,
+            status="waiting_approval",
+        )
+        approval = ApprovalRequest(
+            user_id=tree.user.id,
+            session_id=tree.session.id,
+            run_id=run.id,
+            request_type="agent_action",
+            action_kind="integration_operation",
+            risk_level="medium",
+            title="Seite erstellen?",
+            reason="Ich speichere das Rezept „Einfacher Teig“ im Rezeptbuch „Backen“.",
+            summary="Der Agent möchte eine Seite in diesem Buch erstellen.",
+            capability="knowledge.write",
+            resource_type="integration_operation",
+            resource_scope="book:21",
+            payload={"sensitiveAccess": False},
+            available_decisions=["allow_once", "deny"],
+        )
+        db.add_all([task, approval])
+        await db.commit()
+        approval_id = approval.id
+    await _await_voice_approval_announcement(live)
+    live.response_active = True
+
+    async def decide(db, current, decision):
+        assert current.id == approval_id and decision == expected
+        current.status = "denied" if decision == "deny" else "approved"
+        current.decision = decision
+        current.resolved_at = datetime.now(UTC)
+        await db.commit()
+        return {"status": current.status, "decision": decision}
+
+    monkeypatch.setattr(voice_approvals, "decide_agent_action", decide)
+    await tree.coordinator._transcript(
+        live, "spoken-details", "Gib mir mehr Informationen dazu.", "user"
+    )
+    assert live.active_voice_approval is not None
+    assert live.pending_approval_result is not None
+    assert '"details": "Freigabe erforderlich' in live.pending_approval_result
+    live.pending_approval_result = None
+    live.response_active = True
+    await tree.coordinator._transcript(
+        live, "spoken-approval", answer, "user"
+    )
+    assert live.active_voice_approval is None
+    assert live.pending_approval_result is not None
+    assert json.loads(live.pending_approval_result)["decision"] == expected
 
 
 @pytest.mark.parametrize("busy", [False, True])
@@ -315,6 +546,9 @@ def _result_announcement_setup(monkeypatch, count):
 
         async def get(self, *_args):
             return SimpleNamespace(created_at=datetime.now(UTC))
+
+        async def scalar(self, *_args):
+            return None
 
         async def scalars(self, *_args):
             return SimpleNamespace(all=lambda: tasks)
@@ -389,8 +623,7 @@ async def test_user_speech_during_announcement_does_not_replay_result(monkeypatc
 
 async def test_multiple_completed_results_are_announced_without_maintenance(monkeypatch):
     coordinator, live, tasks = _result_announcement_setup(monkeypatch, 2)
-    live.result_check_pending = True
-    live.result_wakeup.set()
+    listener = asyncio.create_task(coordinator._listen_for_results(live))
     worker = asyncio.create_task(coordinator._process_results(live))
     try:
         async def wait_for_response(count):
@@ -408,8 +641,9 @@ async def test_multiple_completed_results_are_announced_without_maintenance(monk
         await asyncio.wait_for(wait_for_response(2), 2)
         assert live.notified_tasks == {tasks[0].id, tasks[1].id} and live.announcement.task_id == tasks[1].id
     finally:
+        listener.cancel()
         worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
+        await asyncio.gather(listener, worker, return_exceptions=True)
 
 
 @pytest.mark.parametrize(("error", "admitted"), [
@@ -485,11 +719,23 @@ async def test_unknown_voice_dispatch_never_adopts_an_older_chat_run(voice_db):
 @pytest.mark.parametrize(("trust", "protected", "expected"), [
     ("public", False, {"result": "Fresh search finding"}),
     ("public", True, {"result": "<protected finding>"}),
-    ("private", False, {"resultAvailableInUi": True}),
+    ("private", False, {
+        "resultAvailableInUi": True,
+        "resultUnavailableReason": "privacy",
+        "privacy": {
+            "voiceModel": "voice-deployment",
+            "voiceTrustLevel": "public",
+            "taskModel": "worker",
+            "taskTrustLevel": "private",
+        },
+    }),
 ])
 async def test_completed_status_delivers_the_answer_before_reconciliation(voice_db, trust, protected, expected):
     tree = voice_db
     live, _ = await begin(tree)
+    assert live.result_worker is not None
+    live.result_worker.cancel()
+    await asyncio.gather(live.result_worker, return_exceptions=True)
     if protected:
         live.protector = SimpleNamespace(
             restore_value=lambda value: value,
@@ -499,7 +745,10 @@ async def test_completed_status_delivers_the_answer_before_reconciliation(voice_
         message = Message(session_id=tree.session.id, role="assistant", content="Fresh search finding", trust_level=trust)
         db.add(message)
         await db.flush()
-        run = AgentRun(session_id=tree.session.id, status="completed", result_message_id=message.id, completed_at=datetime.now(UTC))
+        run = AgentRun(
+            session_id=tree.session.id, status="completed", result_message_id=message.id,
+            model_name="worker", trust_level="private", completed_at=datetime.now(UTC),
+        )
         db.add(run)
         await db.flush()
         task = VoiceDelegation(
@@ -512,8 +761,16 @@ async def test_completed_status_delivers_the_answer_before_reconciliation(voice_
         "name": "agent_task", "call_id": "completed-status",
         "arguments": json.dumps({"action": "status", "task_id": str(task.id)}),
     })
-    output = json.loads(tree.socket.send_json.call_args.args[0]["item"]["output"])
-    assert {key: output[key] for key in ("result", "resultAvailableInUi") if key in output} == expected
+    output = next(
+        json.loads(item["output"])
+        for call in tree.socket.send_json.await_args_list
+        if (item := call.args[0].get("item", {})).get("call_id") == "completed-status"
+    )
+    assert {
+        key: output[key]
+        for key in ("result", "resultAvailableInUi", "resultUnavailableReason", "privacy")
+        if key in output
+    } == expected
     async with tree.factory() as db:
         await delegation.reconcile(db)
     sent = tree.socket.send_json.call_count
@@ -529,7 +786,8 @@ async def test_cancelled_responses_never_dispatch_partial_function_calls():
     coordinator._task = AsyncMock()
     live = SimpleNamespace(response_active=True, response_is_continuation=False, output_item=None,
                            user_speaking=False, audio_buffer_pending=False, announcement=None,
-                           tool_response_pending=False, result_check_pending=False)
+                           tool_response_pending=False, result_check_pending=False,
+                           task_lock=asyncio.Lock(), batches=asyncio.Queue(), pending_approval_result=None)
     await coordinator.event(live, {"type": "response.output_item.done", "item": {
         "type": "function_call", "status": "incomplete", "name": "agent_task", "arguments": "{}",
     }})
@@ -595,7 +853,7 @@ async def test_slow_task_dispatch_does_not_block_speech_events():
         batches=asyncio.Queue(), task_lock=asyncio.Lock(), user_speaking=False,
         phase="thinking", instructions="", send=AsyncMock(), diagnostic=Mock(),
         turn_id=None, speech_stopped_at=None, response_started_at=None, audio_buffer_pending=False,
-        result_check_pending=False, announcement=None,
+        result_check_pending=False, announcement=None, pending_approval_result=None, suppress_tool_response=False,
     )
     call = {"type": "function_call", "status": "completed", "name": "agent_task", "call_id": "early-call", "arguments": "{}"}
     await coordinator.event(live, {"type": "response.output_item.done", "item": call})
@@ -628,7 +886,7 @@ async def test_direct_answers_are_persisted_without_a_second_response():
         task_lock=asyncio.Lock(), batches=asyncio.Queue(), user_speaking=False,
         phase="thinking", instructions="", send=AsyncMock(), diagnostic=Mock(),
         turn_id=None, speech_stopped_at=None, audio_buffer_pending=False, result_check_pending=False,
-        announcement=None,
+        announcement=None, pending_approval_result=None,
     )
     await coordinator.event(live, {"type": "response.created", "response": {"metadata": None}})
     await coordinator.event(live, {"type": "response.output_item.added", "item": {

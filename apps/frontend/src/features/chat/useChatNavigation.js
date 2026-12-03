@@ -87,7 +87,8 @@ export function useChatNavigation({ chat, route, router, composer, controlCenter
     void loadRouteSession()
   }, { immediate: true })
   watch(routeProjectId, () => { void reconcileProject() })
-  watch(routeSessionId, id => { void subagents.loadChildren(id) }, { immediate: true })
+  watch(() => routeSessionId.value === chat.current?.id && !chat.sessionVerifying && !chat.cachedTranscript
+    ? routeSessionId.value : null, id => { void subagents.loadChildren(id) }, { immediate: true })
   watch(() => chat.createdSessionResult, async result => {
     if (!result) return
     if (!routeSessionId.value) useSessionTabsStore().attachDraft(result.sessionId, result.projectId || routeProjectId.value)

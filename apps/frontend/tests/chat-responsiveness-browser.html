@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>MatoLoop Live Browser fixture</title>
+<style>
+  body { margin: 0; background: #e82727; color: #141414; font: 16px system-ui; }
+  main { width: fit-content; margin: 16px; padding: 12px; background: white; }
+  label { display: block; }
+</style>
+<main>
+  <strong>MatoLoop Live Browser fixture</strong>
+  <div>Page instance: <output id="instance"></output></div>
+  <div>Frame marker: <output id="tick"></output></div>
+  <label>Unsaved marker (do not submit): <input autocomplete="off"></label>
+</main>
+<script>
+  const colors = ['#e82727', '#27c827', '#2727e8']
+  document.querySelector('#instance').textContent = Math.random().toString(36).slice(2, 10)
+  const tick = document.querySelector('#tick')
+  let step = 0
+  function draw() {
+    document.body.style.backgroundColor = colors[step % colors.length]
+    tick.value = String(step++)
+  }
+  draw()
+  setInterval(draw, 250)
+</script>
+</html>

@@ -24,7 +24,6 @@
       :read-only="readOnly"
       :history="message.workHistory"
       :subagents="subagents"
-      :show-active-subagents="showActiveSubagents"
       :activity="message.currentTurn ? live.activity : null"
       :presentation="message.currentTurn ? runPresentation : null"
       :reasoning="message.currentTurn ? live.streamReasoning : null"
@@ -78,6 +77,11 @@
         </template>
       </div>
       <div v-else-if="message.content" class="chat-message__content">{{ message.commandPrompt || message.content }}</div>
+      <router-link
+        v-if="message.sourceType === 'sessionHandoff' && message.handoffSourceSessionId"
+        :to="{ name: 'chat', query: { session: message.handoffSourceSessionId } }"
+        class="text-primary"
+      >Ursprungs-Session</router-link>
     </AgentActivityPanel>
     <ChatFiles
       v-if="message.attachments?.length"
@@ -206,7 +210,6 @@ import MessageContent from './MessageContent.vue'
 const props = defineProps({
   message: { type: Object, required: true },
   subagents: { type: Array, default: () => [] },
-  showActiveSubagents: Boolean,
   runPresentation: { type: Object, default: null },
   trustedImageOrigins: { type: Array, default: () => [] },
   workHistoryExpanded: { type: Boolean, default: null },
@@ -255,7 +258,8 @@ const metadata = computed(() => {
   if (message.role === 'user') {
     const source = message.sourceType === 'automationRun'
       ? `Automation${message.automationName ? ` · ${message.automationName}` : ''}`
-      : message.source?.type === 'endpoint' && message.source.provider === 'telegram' ? 'Telegram' : ''
+      : message.sourceType === 'sessionHandoff' ? 'Session-Übergabe'
+        : message.source?.type === 'endpoint' && message.source.provider === 'telegram' ? 'Telegram' : ''
     if (source) labels.push({ kind: 'source', text: source })
   }
   const firstQueuedId = chat.activeQueuedMessages[0]?.id
@@ -273,8 +277,8 @@ const metadata = computed(() => {
     canRecover: (message.deliveryStatus === 'failed' && message.outboxId === firstQueuedId)
       || Boolean(message.queueRecoveryId && message.queueRecoveryId === firstQueuedId),
     actionLoading: props.messageActionId === message.id,
-    undoDisabled: chat.historyActionPending || chat.queueUndoId !== null || props.messageActionId !== null,
-    actionDisabled: chat.loading || chat.queueUndoId !== null
+    undoDisabled: chat.transcriptUnverified || chat.historyActionPending || chat.queueUndoId !== null || props.messageActionId !== null,
+    actionDisabled: chat.loading || chat.transcriptUnverified || chat.queueUndoId !== null
       || (props.messageActionId !== null && props.messageActionId !== message.id)
   }
 })

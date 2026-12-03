@@ -271,7 +271,7 @@
   --chat-scroll-button-size: 40px;
 }
 
-.session-todos + .chat-composer-anchor {
+.session-activity + .chat-composer-anchor:has(.chat-scroll-to-bottom) {
   margin-top: calc(var(--chat-scroll-button-size) / 2);
 }
 

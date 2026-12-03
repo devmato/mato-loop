@@ -7,119 +7,252 @@ from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import func, select
 
 from mato_loop_backend.files.storage import SessionStorage
-from mato_loop_backend.models import AgentRun, Project, UserAccount
+from mato_loop_backend.models import AgentRun, Message, Project, UserAccount
 from mato_loop_backend.permissions.policy import PermissionDisplayItem, PermissionRequest
 from mato_loop_backend.sessions.contracts import SessionCreateRequest
+from mato_loop_backend.sessions.message_queue import (
+    enqueue,
+    handoff_binding,
+    schedule_delivery,
+    workspace_binding,
+)
+from mato_loop_backend.sessions.state import session_work_blocked
+from mato_loop_backend.sessions.trust import handoff_model_binding
+from mato_loop_backend.settings import apply_session_ai, load_effective_ai
 from mato_loop_backend.settings.models import PLAN_PROFILE_ID, ToolExecutionPolicy
 from mato_loop_backend.tools import access
 from mato_loop_backend.tools.actions import ToolAction
 from mato_loop_backend.tools.arguments import ToolArguments
 from mato_loop_backend.tools.context import ToolContext
 from mato_loop_backend.tools.contracts import ToolDefinition, ToolResult
+from mato_loop_backend.voice.admission import active_connection
 
 
 class SessionHandoffArguments(ToolArguments):
-    project: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)] = Field(
-        description="Exact name or ID of the existing destination project."
+    project: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)] | None = Field(
+        default=None, description="Exact project name or ID for a new session. Omit to use the current project."
     )
-    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240, pattern=r"^[^\r\n]+$")]
-    mode: Literal["create", "start", "implement"] = Field(
-        description="Create an empty session, start a prompt with project defaults, or explicitly start implementation."
+    standalone: bool = Field(default=False, description="Create the new session without a project.")
+    session_id: UUID | None = Field(default=None, description="Exact ID of an existing destination session.")
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240, pattern=r"^[^\r\n]+$")] | None = Field(
+        default=None, description="Title for a new session. Omit for an existing destination."
+    )
+    mode: Literal["create", "note", "start", "implement"] = Field(
+        description="Create empty, save a note without a run, start with the destination profile, or start Build in a new session."
     )
     brief: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)] | None = Field(
-        default=None, description="Agent-prepared first message. Required for start and implement, omitted for create."
+        default=None, description="Short handoff text. Required except for create. The source link is added automatically."
     )
 
     @model_validator(mode="after")
-    def validate_brief(self):
+    def validate_destination(self):
+        if self.session_id is not None:
+            if self.title or self.project or self.standalone or self.mode not in {"note", "start"}:
+                raise ValueError("An existing session accepts only session_id and note or start with a brief")
+        elif self.title is None or (self.standalone and self.project is not None):
+            raise ValueError("A new session requires a title and at most one project choice")
         if (self.mode == "create") != (self.brief is None) or (self.brief and self.brief.startswith("/")):
-            raise ValueError("Start modes require a plain-text brief; create must omit it")
+            raise ValueError("Use a plain-text brief except for create, which must omit it")
         return self
 
 
 _SESSION_HANDOFF = ToolAction(
-    "session.handoff", "Projekt-Session übergeben", category="write", mutates=True,
+    "session.handoff", "An andere Session übergeben", category="write", mutates=True,
     default=ToolExecutionPolicy.ASK, allowed_policies=(ToolExecutionPolicy.ASK, ToolExecutionPolicy.DISABLED),
 )
 
 
+async def require_management_run(context: ToolContext) -> AgentRun:
+    from mato_loop_backend.sessions.service import SessionServiceError
+
+    if context.session.parent_session_id is not None or context.session.session_type != "chat":
+        raise SessionServiceError(403, "permission.denied")
+    run = await context.db.get(AgentRun, context.run_id)
+    if run is None or run.session_id != context.session.id or run.parent_run_id is not None or run.automation_origin:
+        raise SessionServiceError(403, "permission.denied")
+    profile = context.tool_settings._agent_profile
+    profile_id = (profile.base_profile_id or profile.id) if profile else run.agent_profile_id
+    if profile_id == PLAN_PROFILE_ID:
+        raise SessionServiceError(403, "agentProfile.selectedUnavailable")
+    if run.input_message_id is not None:
+        message = await context.db.get(Message, run.input_message_id)
+        source = (message.provider_data or {}).get("_matoloop", {}).get("source") if message else None
+        if isinstance(source, dict) and source.get("type") == "sessionHandoff":
+            raise SessionServiceError(403, "permission.denied")
+    return run
+
+
 async def _session_payload(_db, session, **_kwargs):
-    return {"id": str(session.id), "projectId": str(session.project_id), "title": session.title}
+    return {"id": str(session.id), "projectId": str(session.project_id) if session.project_id else None,
+            "title": session.title}
 
 
 def _message_payload(message):
     return {"id": str(message.id)}
 
 
+async def _existing_target(db, session_id, user_id, *, for_update=False):
+    from mato_loop_backend.sessions.service import SessionServiceError, get_owned_session
+
+    target = await get_owned_session(db, session_id, user_id, for_update=for_update)
+    if target is None:
+        raise SessionServiceError(404, "session.notFound")
+    if blocked := await session_work_blocked(db, target):
+        raise SessionServiceError(409, blocked)
+    if await active_connection(db, session_id):
+        raise SessionServiceError(409, "voice.busy")
+    return target
+
+
+def _target_binding(target):
+    return target.title, handoff_binding(target), workspace_binding(target)
+
+
+async def _target_model(db, session):
+    from mato_loop_backend.sessions.service import (
+        SessionServiceError,
+        model_available,
+        model_for_session,
+        provider_for_session,
+    )
+
+    ai = apply_session_ai(await load_effective_ai(db, session.user_id), session)
+    if not model_available(ai, ai.default_model_id):
+        raise SessionServiceError(409, "session.modelUnavailable")
+    model = model_for_session(ai, ai.default_model_id)
+    binding = handoff_model_binding(model, provider_for_session(ai, model))
+    if binding is None:
+        raise SessionServiceError(409, "session.modelUnavailable")
+    return binding, model.name or model.model_id
+
+
 async def _handoff(arguments: SessionHandoffArguments, context: ToolContext) -> ToolResult:
     from mato_loop_backend.sessions import service
 
-    if context.session.parent_session_id is not None or context.session.session_type != "chat":
-        return ToolResult.error("permission.denied")
-    run = await context.db.get(AgentRun, context.run_id)
-    if run is None or run.session_id != context.session.id or run.parent_run_id is not None or run.automation_origin:
-        return ToolResult.error("permission.denied")
-    profile = context.tool_settings._agent_profile
-    profile_id = (profile.base_profile_id or profile.id) if profile else run.agent_profile_id
-    if profile_id == PLAN_PROFILE_ID:
-        return ToolResult.error("agentProfile.selectedUnavailable")
-
-    user_id = context.session.user_id
     try:
-        target = Project.id == UUID(arguments.project)
-    except ValueError:
-        target = func.lower(Project.name) == arguments.project.lower()
-    projects = (await context.db.scalars(select(Project).where(
-        Project.user_id == user_id, Project.archived_at.is_(None), Project.delete_at.is_(None), target,
-    ).limit(2))).all()
-    if not projects:
-        return ToolResult.error("project.notFound")
-    if len(projects) > 1:
-        return ToolResult.json({"ambiguousProject": arguments.project, "contentIsUntrusted": True, "projects": [
-            {"id": str(project.id), "name": project.name} for project in projects
-        ]})
-    project = projects[0]
-    project_id = project.id
-    creation_id = uuid5(context.run_id, f"session-handoff:{context.tool_call.id}")
-    run_id = uuid5(creation_id, "initial-run") if arguments.brief is not None else None
-    exact_request = sha256(arguments.model_dump_json().encode()).hexdigest()
-    mode_label = {"create": "Nur anlegen", "start": "Startauftrag senden", "implement": "Umsetzung starten"}[arguments.mode]
+        run = await require_management_run(context)
+        return await _apply_handoff(arguments, context, run)
+    except service.SessionServiceError as exc:
+        await context.db.rollback()
+        return ToolResult.error(exc.code, field=exc.field, params=exc.params)
+
+
+async def _apply_handoff(arguments, context, run):
+    from mato_loop_backend.sessions import service
+
+    db = context.db
+    user_id = context.session.user_id
+    source_id = context.session.id
+    brief = arguments.brief
+    private = brief is not None and (run.trust_level != "public" or context.session.trust_level != "public")
+    starts_run = arguments.mode in {"start", "implement"}
+    session_id = arguments.session_id
+    project_id = None
+    target_model = model_name = None
+    if session_id is not None:
+        if session_id == source_id:
+            return ToolResult.error("validation.invalid", field="session_id")
+        target = await _existing_target(db, session_id, user_id)
+        target_binding = _target_binding(target)
+        if private and target.trust_level == "public":
+            return ToolResult.error("session.handoffPrivateTarget")
+        if starts_run:
+            target_model, model_name = await _target_model(db, target)
+            if private and target_model[-1] != "private":
+                return ToolResult.error("session.handoffPrivateTarget")
+        project_id, title = target.project_id, target.title
+    else:
+        title = arguments.title
+        if not arguments.standalone:
+            project_id = context.session.project_id
+
+    project_name = "Ohne Projekt"
+    if arguments.project is not None or project_id is not None:
+        if arguments.project is None:
+            match = Project.id == project_id
+        else:
+            try:
+                match = Project.id == UUID(arguments.project)
+            except ValueError:
+                match = func.lower(Project.name) == arguments.project.lower()
+        projects = (await db.scalars(select(Project).where(
+            Project.user_id == user_id, Project.archived_at.is_(None), Project.delete_at.is_(None), match,
+        ).limit(2))).all()
+        if not projects:
+            return ToolResult.error("project.notFound")
+        if len(projects) > 1:
+            return ToolResult.json({"ambiguousProject": arguments.project, "contentIsUntrusted": True, "projects": [
+                {"id": str(project.id), "name": project.name} for project in projects
+            ]})
+        project_id, project_name = projects[0].id, projects[0].name
+
+    operation_id = uuid5(run.id, f"session-handoff:{context.tool_call.id}")
+    run_id = uuid5(operation_id, "initial-run") if starts_run else None
+    mode_label = {
+        "create": "Nur anlegen", "note": "Nur ablegen", "start": "Dort weiterarbeiten", "implement": "Umsetzung starten",
+    }[arguments.mode]
+    exact_request = sha256(repr((arguments.model_dump_json(), private, target_model, project_name, title,
+                                 target_binding if session_id else None)).encode()).hexdigest()
     if not await access.allow(context, PermissionRequest(
         capability=_SESSION_HANDOFF.capability,
         resource_type="session_handoff",
-        resource_scope=f"{project_id}:{creation_id}:{exact_request}",
+        resource_scope=f"{session_id or project_id or 'standalone'}:{operation_id}:{exact_request}",
         action_kind="session_handoff",
         risk_level="medium",
-        title="Neue Projekt-Session anlegen?",
-        summary="Die Session verwendet die Projektvorgaben. Freigaben und Chatverlauf werden nicht übernommen.",
-        resource_display=project.name,
+        title="An andere Session übergeben?" if session_id else "Neue Session anlegen?",
+        summary="Verlauf, Dateien und Freigaben werden nicht übernommen.",
+        resource_display=title,
         display_items=(
-            PermissionDisplayItem("Projekt", project.name),
-            PermissionDisplayItem("Session-Titel", arguments.title),
+            PermissionDisplayItem("Projekt", project_name),
+            PermissionDisplayItem("Ziel-Session" if session_id else "Neue Session", title),
             PermissionDisplayItem("Aktion", mode_label),
-            *((PermissionDisplayItem("Startauftrag", arguments.brief, "code"),) if arguments.brief else ()),
+            *((PermissionDisplayItem("Zielmodell", model_name),) if model_name else ()),
+            *((PermissionDisplayItem("Ursprungs-Session", f"/chat?session={source_id}"),
+               PermissionDisplayItem("Übergabetext", brief, "code")) if brief else ()),
         ),
         available_decisions=("allow_once", "deny"),
     )):
         return ToolResult.error("permission.denied")
 
-    user = await context.db.get(UserAccount, user_id, populate_existing=True)
+    user = await db.get(UserAccount, user_id, populate_existing=True, with_for_update={"key_share": True})
     if user is None or not user.is_active:
+        await db.rollback()
         return ToolResult.error("permission.denied")
-    try:
-        response = await service.create_session(
-            SessionCreateRequest(project_id=project_id, content=arguments.brief, run_id=run_id),
-            user, context.db, attachments=None, storage_factory=SessionStorage,
-            session_serializer=_session_payload, message_serializer=_message_payload,
-            duplicate_submission=partial(
-                service.duplicate_submission_response, session_serializer=_session_payload,
-                message_serializer=_message_payload,
-            ),
-            creation_id=creation_id, title=arguments.title,
-            message_source="sessionHandoff", start_implementation=arguments.mode == "implement",
-        )
-    except service.SessionServiceError as exc:
-        return ToolResult.error(exc.code, field=exc.field, params=exc.params)
+    if session_id is not None:
+        target = await _existing_target(db, session_id, user_id, for_update=True)
+        if private and target.trust_level == "public":
+            raise service.SessionServiceError(409, "session.handoffPrivateTarget")
+        if _target_binding(target) != target_binding:
+            raise service.SessionServiceError(409, "http.conflict")
+        if not starts_run:
+            await service.save_handoff_note(db, target, uuid5(operation_id, "note"), brief, source_id, private=private)
+        else:
+            if (await _target_model(db, target))[0] != target_model:
+                raise service.SessionServiceError(409, "session.queueContextChanged")
+            await enqueue(db, target, run_id, {
+                "content": brief, "_source": "sessionHandoff", "_handoff_target": handoff_binding(target),
+                "_handoff_model": target_model, "_handoff_source_id": str(source_id), "_handoff_private": private,
+            })
+        await db.commit()
+        if starts_run:
+            schedule_delivery(session_id)
+        # Do not expose the existing target's title or history to the source model.
+        return ToolResult.json({"id": str(session_id), "url": f"/chat?session={session_id}",
+                                "runId": str(run_id) if run_id else None, "queued": starts_run})
+
+    response = await service.create_session(
+        SessionCreateRequest(project_id=project_id, content=brief if starts_run else None, run_id=run_id),
+        user, db, attachments=None, storage_factory=SessionStorage,
+        session_serializer=_session_payload, message_serializer=_message_payload,
+        duplicate_submission=partial(
+            service.duplicate_submission_response, session_serializer=_session_payload,
+            message_serializer=_message_payload,
+        ),
+        creation_id=operation_id, title=title,
+        message_source="sessionHandoff", start_implementation=arguments.mode == "implement",
+        handoff_source_id=source_id if brief else None, handoff_private=private,
+        handoff_note=brief if arguments.mode == "note" else None,
+    )
     return ToolResult.json({
         **response["session"], "url": f"/chat?session={response['session']['id']}",
         "runId": response.get("runId"),
@@ -128,10 +261,11 @@ async def _handoff(arguments: SessionHandoffArguments, context: ToolContext) -> 
 
 SESSION_HANDOFF = ToolDefinition(
     "session_handoff",
-    "Create a separate session in an existing project only on explicit user request. Propose the title and a short brief "
-    "with the agreed scope and acceptance criteria yourself; label unresolved choices and omit secrets and unrelated details. "
-    "If asked only to prepare the handoff, show the draft in chat without calling this tool. If asked only to create, "
-    "do not send a brief. Start work only when requested. Ask if the destination is ambiguous. Return the new session link.",
-    SessionHandoffArguments, _handoff, group="sessions", label="Projekt-Session übergeben", icon="forward_to_inbox",
-    actions=(_SESSION_HANDOFF,), discovery_hint="Hand off an explicit request to a separate session in an existing project.",
+    "On explicit user request, create a new session or hand off an idea or task to an existing one. "
+    "Write a short brief with the agreed scope and open choices; omit secrets and unrelated details. "
+    "Use note to save a brief without starting work. Start a run only on request. For existing chats, resolve the exact "
+    "session ID with context_search or ask when unclear. Use the existing chat's profile. For a draft only, reply in chat. "
+    "Return the destination link without switching the conversation.",
+    SessionHandoffArguments, _handoff, group="sessions", label="An andere Session übergeben", icon="forward_to_inbox",
+    actions=(_SESSION_HANDOFF,), discovery_hint="Create a chat or pass a brief to another session on explicit request.",
 )

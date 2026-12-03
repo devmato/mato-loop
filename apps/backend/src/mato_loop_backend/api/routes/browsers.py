@@ -186,7 +186,7 @@ async def browser_control(websocket: WebSocket, integration_id: UUID) -> None:
                 if connection.access_suspended.is_set():
                     continue
                 with browser_transport_phase("control.recheckLogin"):
-                    await connection.check_view(view_id)
+                    await connection.check_view(view_id, monitor=True)
 
         async def controls():
             nonlocal resize_pending

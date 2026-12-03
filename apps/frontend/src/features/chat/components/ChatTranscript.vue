@@ -93,6 +93,7 @@ const props = defineProps({
   messageActions: { type: Object, default: () => ({}) },
   showMessages: Boolean,
   loadError: Boolean,
+  gitAgentId: { type: String, default: null },
   historyPaused: Boolean,
   active: { type: Boolean, default: true },
   readOnly: Boolean,
@@ -102,6 +103,7 @@ const props = defineProps({
   messageSize: { type: String, default: 'standard' },
   sendingMessageId: { type: String, default: null }
 })
+const emit = defineEmits(['inline-git'])
 
 const scrollArea = ref(null)
 const scrollContent = ref(null)
@@ -123,6 +125,10 @@ const displayMessages = computed(() => {
     return blocks.some(block => block.type === 'quote') ? { ...message, quotedContent: blocks } : message
   })
 })
+watch(() => Boolean(props.gitAgentId && props.active && props.showMessages && !props.readOnly
+  && displayMessages.value.some(message => message.fileChanges?.some(change => (
+    change.root === 'workspace' && change.executionAgentId === props.gitAgentId
+  )))), needed => emit('inline-git', needed), { immediate: true })
 const {
   followingBottom, transcriptPreparing, highlightedMessageId, positionLoadFailed, retryPositionLoad,
   scheduleTranscriptLayout, loadHistory, olderHistoryFailed, newerHistoryFailed,

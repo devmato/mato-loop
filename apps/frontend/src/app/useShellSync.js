@@ -55,7 +55,9 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   const terminalContextState = computed(() => terminalControlCenterState(chat.current, executionAgents))
   let presenceTimer = null
   let changeSource = null
+  let changeCursor = ''
   let heartbeatTimer = null
+  let homeRefreshTimer = null
   let refreshTimer = null
   let retryDelay = 1000
   let retryWaiting = false
@@ -162,7 +164,8 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
       pendingChanges.delete(key)
       pendingChanges.set(key, change)
     }
-    if (pendingChanges.size > 128 || changes.some(change => change.resource === 'all')) {
+    if (pendingChanges.size > 4096 || changes.some(change => change.resource === 'all')) {
+      if (pendingChanges.size > 4096) chat.invalidateSessionHistory()
       pendingChanges.clear()
       pendingChanges.set('all:', { resource: 'all' })
       pendingChanges.set('notifications:', { resource: 'notifications' })
@@ -238,10 +241,21 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
       else if (resources.has('execution_agent_status')) reload('execution_agent_status', executionAgents.fetchStatus(config))
     }
     if (refreshAllLists || resources.has('projects')) reload('sessions', chat.refreshTabSummaries())
-    if ((sessionsChanged || resources.has('session_read') || resources.has('home') || resources.has('projects') || resources.has('approvals') || resources.has('questions'))
+    const readChanges = listChanges.filter(change => change.resource === 'session_read')
+    const refreshHomeReads = readChanges.length > 0 && (home.loadRequest
+      || readChanges.some(change => !change.sessionId || typeof change.summary?.hasUnreadMessages !== 'boolean'))
+    if (home.loaded && readChanges.length && !refreshHomeReads) home.applyReadStatus(readChanges)
+    if ((sessionsChanged || refreshHomeReads || resources.has('home') || resources.has('projects'))
       && (home.loaded || home.loadRequest)) {
-      if (home.displayed) reload('home', home.load(config))
-      else if (!home.stale || home.loadRequest) home.invalidate()
+      if (home.displayed) {
+        // Home ordering is not part of chat navigation. Batch bursts without
+        // delaying updates to the selected transcript, approvals or questions.
+        homeRefreshTimer ??= window.setTimeout(() => {
+          homeRefreshTimer = null
+          if (home.displayed && document.visibilityState === 'visible') void home.load(config).catch(() => {})
+          else if (!home.stale || home.loadRequest) home.invalidate()
+        }, 500)
+      } else if (!home.stale || home.loadRequest) home.invalidate()
     }
     if (sessionsChanged || resources.has('session_read')) {
       if (route.name === 'chat' && routeSessionId.value
@@ -266,10 +280,8 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     if ((all || resources.has('permissions')) && controlCenterVisible.value && controlCenter.activeContentId === 'session'
       && chat.current?.id && (all || sessionIds.has(chat.current.id))) reload('permissions', approvals.fetchGrants(config, chat.current.id), chat.current.id)
     refreshing = true
-    const [results] = await Promise.all([
-      Promise.allSettled(requests.map((item) => item.request)),
-      document.visibilityState === 'visible' ? dispatchResourceChanges(changes, all) : null
-    ])
+    if (document.visibilityState === 'visible') void dispatchResourceChanges(changes, all)
+    const results = await Promise.allSettled(requests.map((item) => item.request))
     refreshing = false
     if (disposed) return
     const hasNewChanges = [...pendingChanges.values()].some(canRefreshChange)
@@ -293,7 +305,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     if (disposed) return
     chat.setSessionHistorySyncInterrupted(true)
     changeSource?.close()
-    const source = new EventSource('/api/events')
+    const source = new EventSource(changeCursor ? `/api/events?cursor=${encodeURIComponent(changeCursor)}` : '/api/events')
     changeSource = source
     const heartbeat = () => {
       if (disposed || changeSource !== source) return
@@ -302,17 +314,26 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     }
     source.onopen = () => {
       if (disposed || changeSource !== source) return
-      chat.setSessionHistorySyncInterrupted(false)
       heartbeat()
     }
     source.onerror = () => {
       if (!disposed && changeSource === source) chat.setSessionHistorySyncInterrupted(true)
     }
-    source.addEventListener('keepalive', heartbeat)
+    function received(event) {
+      if (event.lastEventId) {
+        changeCursor = event.lastEventId
+        chat.setSessionHistorySyncInterrupted(false)
+      }
+      heartbeat()
+    }
+    source.addEventListener('keepalive', event => {
+      if (disposed || changeSource !== source) return
+      received(event)
+    })
     source.addEventListener('changed', (event) => {
       if (disposed || changeSource !== source) return
-      heartbeat()
       queueChanges(JSON.parse(event.data))
+      received(event)
     })
     heartbeat()
   }
@@ -410,6 +431,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     changeSource?.close()
     window.clearTimeout(heartbeatTimer)
     window.clearTimeout(refreshTimer)
+    window.clearTimeout(homeRefreshTimer)
     applyBranding(appearance)
     window.removeEventListener('keydown', handleSearchShortcut)
     window.removeEventListener('focus', refreshAppPresence)

@@ -73,11 +73,14 @@ def _agent(user_id=None, **values):
     ("operations", "session.computerOperationsMissing"), ("directory", "session.directoryRequired"),
     ("unreachable", "session.directoryUnavailable"), ("foreign", "executionAgent.unavailable"),
     ("revoked", "executionAgent.unavailable"),
+    ("unassigned_worktree", "git.worktreeRequired"),
 ])
 async def test_coding_preflight_requires_usable_owned_computer(monkeypatch, profile, problem, code):
     from mato_loop_backend.execution import ExecutionClientError
 
     session = ChatSession(id=uuid4(), user_id=uuid4(), agent_profile_id=profile.id)
+    if problem == "unassigned_worktree":
+        session.workspace_mode = "worktree"
     agent = _agent(session.user_id if problem != "foreign" else uuid4())
     if problem == "revoked":
         agent.revoked_at = datetime.now(UTC)

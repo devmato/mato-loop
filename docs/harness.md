@@ -109,10 +109,11 @@ assistant transcripts are canonical messages; provider item IDs deduplicate
 final/late events. Interrupted generated text is marked potentially unheard.
 MatoLoop does not archive voice audio.
 
-The only model-facing voice tool is `agent_task`: delegate, status, explicit
-correction or stop. It revalidates the live source binding before effects and
-uses durable call-operation deduplication. At most one linked task is active
-per source chat. User turns generate audio directly with the task tool available.
+The model-facing voice tools are `agent_task` for delegate, status, explicit
+correction or stop, and `voice_approval` for an exact host-announced approval.
+Both revalidate the live source binding before effects and use durable
+call-operation deduplication. At most one linked task is active per source
+chat. User turns generate audio directly with the tools available.
 The model is instructed to call the tool before an acknowledgement, although
 provider behaviour may differ. Completed function-call items are dispatched
 before the whole Realtime response finishes. Incomplete calls are not dispatched;
@@ -138,14 +139,33 @@ retention and access rules.
 
 Work runs through normal agent admission in that same chat,
 using its profile, model policy, project, permissions and computer/directory.
+Pending agent-action approvals are announced at the next quiet boundary for the
+active voice task. The host supplies only a bounded summary and the exact task
+and approval IDs. After an explicit spoken yes, no or request for more
+information, MatoLoop first applies a conservative host transcript classifier
+to these explicit answers. The corresponding host-controlled approval operation
+rechecks owner, source connection, task/run binding and pending state, then uses
+the ordinary one-time or deny decision path. Ambiguous transcripts leave the
+approval pending. The provider-facing approval tool can only explain the
+persisted request. `allow_session` is not offered by voice.
+
+Spoken approval is allowed only for a private-trust voice model and an ordinary
+one-time action. Public voice contexts, administrator access, secrets, private
+data release, sensitive reads, deletion, skill writes and session handoff remain
+UI-only for approval. The voice flow can still reject those requests or explain
+the available host information. Public voice models receive no detailed approval
+content. Decisions already made elsewhere are unavailable to a late voice call,
+and normal argument-revision and run-inactive checks remain binding.
+
 Only the live connection with a persisted, exact task/run reservation may bypass
 the normal voice/run exclusion. Spoken task text is not parsed as a profile-switch
 command and cannot turn Plan into Build. Later voice conversation is excluded
 from the executing run's turn; only explicit task corrections reach it. This
 preserves tool-call/result ordering and the retained provider prefix as voice
 continues. Late transcript updates to earlier history can invalidate that prefix.
-It is not a native child/subagent lifecycle. Pending approvals and structured
-questions are handled here in the normal chat UI; spoken consent never resolves them.
+It is not a native child/subagent lifecycle. Structured questions remain in the
+normal chat UI; eligible approvals can be decided by the bound voice flow while
+all approval types remain visible there as the audit and fallback surface.
 Voice corrections recheck pending UI state against a fresh run under normal
 continuation-admission locks before a continuation can supersede a waiter.
 Committed voice-task changes wake result reconciliation immediately. If a
@@ -377,7 +397,7 @@ A vision-capable model receives eligible new image uploads at the user turn. Rer
 
 Keep search and verification guidance short in the system prompt. Once a tool returns eligible research sources, add the citation instruction to request-local context, not to the system prompt or saved history. Tool-specific usage belongs in the corresponding tool contract.
 
-Main chats load Memory management and advance permission preparation through `search_tools`; routine file tools and context search remain direct. An active Memory repair keeps its required tools available. Skill catalog entries carry bounded purpose text, not full instructions.
+Main chats load Memory management, advance permission preparation, session handoff, and project creation through `search_tools`; routine file tools and context search remain direct. An active Memory repair keeps its required tools available. Skill catalog entries carry bounded purpose text, not full instructions.
 
 The implementation owners are `agent/prompts.py` (system parts/reminders), `agent/projection.py` and `agent/context.py` (turns, checkpoints, fitting), `agent/turn_context.py` (optional context/preparation), and `agent/run_support.py` (ephemeral images).
 

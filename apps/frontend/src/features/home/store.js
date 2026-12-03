@@ -24,6 +24,13 @@ export const useHomeStore = defineStore('home', {
       this.revision += 1
       this.loading = false
     },
+    applyReadStatus(changes) {
+      const unread = new Map(changes.filter(change => typeof change.summary?.hasUnreadMessages === 'boolean')
+        .map(change => [change.sessionId, change.summary.hasUnreadMessages]))
+      if (unread.size) this.sessions = this.sessions.map(session => unread.has(session.id)
+        && unread.get(session.id) !== session.hasUnreadMessages
+        ? { ...session, hasUnreadMessages: unread.get(session.id) } : session)
+    },
     removeSessions({ id, projectId }) {
       this.invalidate()
       this.sessions = this.sessions.filter((session) => id ? session.id !== id : session.projectId !== projectId)

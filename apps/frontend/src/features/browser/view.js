@@ -106,13 +106,15 @@ export class BrowserView extends EventTarget {
   }
 
   draw() {
-    if (this.drawing || !this.pending || this.closed) return
+    if (this.visible === false || this.drawing || !this.pending || this.closed) return
     const frame = this.pending
     this.pending = null
     this.drawing = true
     const image = new Image()
     image.onload = () => {
-      if (!this.closed && this.state.inputEpoch === frame.inputEpoch && this.state.tabId === frame.tabId) {
+      const current = !this.closed && this.state.inputEpoch === frame.inputEpoch && this.state.tabId === frame.tabId
+      if (current && this.visible === false) this.pending ??= frame
+      if (current && this.visible !== false) {
         if (this.canvas.width !== image.naturalWidth) this.canvas.width = image.naturalWidth
         if (this.canvas.height !== image.naturalHeight) this.canvas.height = image.naturalHeight
         this.context ??= this.canvas.getContext('2d')
@@ -131,7 +133,11 @@ export class BrowserView extends EventTarget {
   }
 
   watchFrame(visible = this.visible) {
+    const restored = this.visible === false && visible === true
     this.visible = visible
+    // Keep only the latest encoded frame while hidden; the remote page and
+    // control connection stay alive, including on idle/static pages.
+    if (restored) this.draw()
     // Static pages need no new image. A website dialog can pause the screencast.
     const waiting = visible && !this.closed && !this.state?.dialog
       && (!this.state || (this.state.tabId && !this.hasCurrentFrame))

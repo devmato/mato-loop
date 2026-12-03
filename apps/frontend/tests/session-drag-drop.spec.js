@@ -105,7 +105,7 @@ vi.mock('src/features/chat/store', async () => {
 })
 vi.mock('stores/projects', () => ({ useProjectStore: () => projects }))
 vi.mock('src/features/home/store', () => {
-  const store = { loaded: false, displayed: false, load: vi.fn().mockResolvedValue(), invalidate: vi.fn() }
+  const store = { loaded: false, displayed: false, load: vi.fn().mockResolvedValue(), invalidate: vi.fn(), applyReadStatus: vi.fn() }
   return { useHomeStore: () => store }
 })
 vi.mock('stores/approvals', () => ({ useApprovalStore: () => pending }))
@@ -190,7 +190,7 @@ beforeEach(async () => {
       this.constructor.instances.push(this)
     }
     addEventListener(name, callback) { this.listeners[name] = callback }
-    emit(changes) { this.listeners.changed({ data: JSON.stringify(changes) }) }
+    emit(changes, lastEventId = '') { this.listeners.changed({ data: JSON.stringify(changes), lastEventId }) }
   })
   root = document.createElement('div')
   app = createApp(MainLayout)
@@ -340,9 +340,33 @@ it.each([false, true])('refreshes displayed Home and only invalidates hidden Hom
   useRoute().query = { session: 'standalone' }
   try {
     EventSource.instances[0].emit([{ resource: 'projects' }])
-    await vi.advanceTimersByTimeAsync(50)
+    await vi.advanceTimersByTimeAsync(550)
     expect([load.mock.calls.length, home.invalidate.mock.calls.length]).toEqual(displayed ? [1, 0] : [0, 1])
   } finally { home.displayed = false; load.mockRestore(); visibility.mockRestore() }
+})
+
+it.each(['enriched', 'missing', 'in flight'])('reconciles Home for a %s read hint', async (kind) => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const home = useHomeStore()
+  const load = vi.spyOn(home, 'load').mockResolvedValue()
+  Object.assign(home, { loaded: true, displayed: true, loadRequest: kind === 'in flight' ? Promise.resolve() : null })
+  try {
+    const change = { resource: 'session_read', sessionId: 'standalone' }
+    if (kind !== 'missing') change.summary = { id: change.sessionId, hasUnreadMessages: false }
+    EventSource.instances[0].emit([change])
+    await vi.advanceTimersByTimeAsync(550)
+    if (kind === 'enriched') {
+      expect(home.applyReadStatus).toHaveBeenCalledExactlyOnceWith([change])
+      expect(load).not.toHaveBeenCalled()
+    } else {
+      expect(home.applyReadStatus).not.toHaveBeenCalled()
+      expect(load).toHaveBeenCalledExactlyOnceWith({ suppressErrorToast: true })
+    }
+  } finally {
+    Object.assign(home, { displayed: false, loadRequest: null })
+    load.mockRestore()
+    visibility.mockRestore()
+  }
 })
 
 it.each([
@@ -489,6 +513,13 @@ it('refreshes every affected project summary without reloading the project list'
       [[['a', 'b'], { suppressErrorToast: true }]], []
     ])
   } finally { visibility.mockRestore() }
+})
+
+it('resumes the account stream from its cursor when the watchdog replaces it', async () => {
+  const source = EventSource.instances[0]
+  source.emit([{ resource: 'notifications' }], 'epoch:42')
+  await vi.advanceTimersByTimeAsync(45_000)
+  expect(EventSource.instances.at(-1).url).toBe('/api/events?cursor=epoch%3A42')
 })
 
 it('retries a failed notification reload without polling unrelated resources', async () => {

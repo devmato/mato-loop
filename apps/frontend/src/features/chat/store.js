@@ -28,6 +28,8 @@ export const useChatStore = defineStore('chat', {
     sessionHistoryRevision: 0,
     currentHistoryRevision: 0,
     sessionHistorySyncInterrupted: false,
+    cachedTranscript: false,
+    sessionVerifying: false,
     loading: false,
     running: false,
     stopping: false,
@@ -96,6 +98,7 @@ export const useChatStore = defineStore('chat', {
     createdSessionResult: null
   }),
   getters: {
+    transcriptUnverified: (state) => state.sessionVerifying || state.cachedTranscript,
     activeSessionList: (state) => state.sessionLists[sessionScopeKey(state.sessionsProjectId)]
       || emptySessionList(),
     sessions() {

@@ -3,22 +3,34 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import httpx
 import pytest
+from fastapi import FastAPI, WebSocket
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from mato_loop_backend.agent import memory_context
 from mato_loop_backend.agent.repository_instructions import repository_instructions_prompt
+from mato_loop_backend.api import workspace_service
+from mato_loop_backend.api.routes import sessions as session_routes
 from mato_loop_backend.api.routes import workspace
 from mato_loop_backend.config import get_runtime_config
+from mato_loop_backend.db import session as db_session
 from mato_loop_backend.execution.client import ExecutionClient, ProcessResult, ShellInspectResult
-from mato_loop_backend.execution.protocol import ResponseMessage
+from mato_loop_backend.execution.manager import ExecutionAgentConnectionManager
+from mato_loop_backend.execution.protocol import (
+    PROTOCOL_VERSION,
+    HelloMessage,
+    RequestMessage,
+    ResponseMessage,
+)
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.integrations.browser.adapter import _ensure_browser
 from mato_loop_backend.memory.policy import EffectiveMemory
 from mato_loop_backend.models import ChatSession, ExecutionAgent, Message, UserAccount
 from mato_loop_backend.permissions.policy import PermissionDecision
 from mato_loop_backend.providers.base import ToolCall
+from mato_loop_backend.security import create_login_session
 from mato_loop_backend.settings import AgentRuntimeSettings, MemorySettings
 from mato_loop_backend.settings.models import IntegrationSettings, ModelConfig, TrustLevel
 from mato_loop_backend.tools import computer
@@ -158,6 +170,51 @@ async def test_external_wait_leaves_connection_for_session_query(one_connection,
                 assert await db.scalar(select(ChatSession.id).where(ChatSession.id == session_id)) == session_id
         finally:
             finish.set()
+
+
+async def test_unrelated_session_detail_does_not_wait_for_workspace_git_reply(one_connection, monkeypatch):
+    sessions, owner_id, workspace_id, agent_id = one_connection
+    chat_id = uuid4()
+    async with sessions.begin() as db:
+        db.add(ChatSession(id=chat_id, user_id=owner_id, title="Unrelated chat"))
+        await db.flush()
+        db.add(Message(session_id=chat_id, role="user", content="Ready to read"))
+        login_token, _ = await create_login_session(db, await db.get(UserAccount, owner_id))
+
+    # Keep real authentication, route handling, the single-connection pool, and wire correlation.
+    monkeypatch.setattr(db_session, "AsyncSessionFactory", sessions)
+    manager = ExecutionAgentConnectionManager()
+    monkeypatch.setattr(workspace_service, "execution_agent_connections", manager)
+    sent = asyncio.Queue()
+    agent_socket = AsyncMock(spec=WebSocket)
+    agent_socket.send_text.side_effect = sent.put
+    await manager.register(HelloMessage(
+        type="hello", protocol_version=PROTOCOL_VERSION, agent_id=agent_id, agent_version="test",
+        computer_name="slow agent", platform="linux", operations=["git.changes"], home_directory="/repo",
+    ), agent_socket, owner_id=owner_id)
+
+    app = FastAPI()
+    app.include_router(workspace.router, prefix="/api")
+    app.include_router(session_routes.router, prefix="/api")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test",
+        cookies={get_runtime_config().session_cookie_name: login_token},
+    ) as client, asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        pending_git = tasks.create_task(client.get("/api/workspace/git-changes", params={
+            "session_id": str(workspace_id), "execution_agent_id": str(agent_id), "current_directory": "/repo",
+        }))
+        wire = RequestMessage.model_validate_json(await sent.get())
+        assert (wire.operation, wire.arguments) == ("git.changes", {"path": "/repo"})
+        async with asyncio.timeout(1):
+            detail = (await client.get(f"/api/sessions/{chat_id}")).raise_for_status().json()
+        assert (detail["id"], [message["content"] for message in detail["messages"]]) == (
+            str(chat_id), ["Ready to read"],
+        )
+        assert not pending_git.done()
+        await manager.receive(agent_id, agent_socket, ResponseMessage(
+            type="response", id=wire.id, ok=True, result={"repository": "/repo", "files": [], "truncated": False},
+        ).model_dump_json(by_alias=True))
+        assert (await pending_git).raise_for_status().json()["repository"] == "/repo"
 
 
 @pytest.mark.parametrize("outcome", ["start", "changed", "missing", "removed"])

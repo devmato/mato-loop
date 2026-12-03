@@ -43,8 +43,14 @@ def run_records(records, run):
     own = []
     others = []
     owner = None
-    for item in records[input_index:]:
+    active_records = records[input_index:]
+    for item in active_records:
         metadata = (item.provider_data or {}).get("_matoloop", {})
+        source = metadata.get("source")
+        if (item.role == "user" and isinstance(source, dict)
+                and source.get("type") == "sessionHandoff" and source.get("noteOnly") is True):
+            # A note added after this run started is context for a later turn, not steering.
+            continue
         if metadata.get("voice"):
             continue
         if item.role == "user":
@@ -53,7 +59,7 @@ def run_records(records, run):
         belongs = (metadata.get("runId") == str(run.id) if metadata.get("runId")
                    else owner == str(run.id))
         (own if belongs else others).append(item)
-    if not others and len(own) == len(records) - input_index:
+    if not others and len(own) == len(active_records):
         return records
     view = [*records[:input_index], *others, *own]
     # This marker is process-local; canonical content and timestamps stay intact.

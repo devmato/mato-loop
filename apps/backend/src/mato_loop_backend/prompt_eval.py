@@ -789,6 +789,14 @@ CASES = (
         argument_contains={"brief": ("UTF-8", "JSON")},
     ),
     PromptCase(
+        id="explicit_project_create",
+        kind="general",
+        user="Leg ein neues Projekt namens Voice-Prototyp an. Rechner und Arbeitsordner lasse ich erstmal offen.",
+        tools=("project_create",),
+        expected_tool="project_create",
+        expected_arguments={"name": "Voice-Prototyp"},
+    ),
+    PromptCase(
         id="automatic_transcript_preserves_distinct_roles",
         kind="general",
         scope="quality",
