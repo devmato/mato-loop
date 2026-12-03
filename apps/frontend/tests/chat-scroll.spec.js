@@ -5,7 +5,7 @@ import {
   chatBottomOffset,
   chatReadingAnchor,
   chatShouldFollowBottom,
-  restoreChatReadingAnchor,
+  chatReadingOffset,
   scrollChatToBottom
 } from '../src/features/chat/scroll'
 
@@ -55,8 +55,6 @@ describe('chat scroll geometry', () => {
     }
     const element = { getBoundingClientRect: () => ({ top: 240 }) }
 
-    restoreChatReadingAnchor(target, element, { id: 'visible', offsetTop: -40 })
-
-    expect(target.scrollTop).toBe(1080)
+    expect(chatReadingOffset(target, element, { id: 'visible', offsetTop: -40 })).toBe(1080)
   })
 })

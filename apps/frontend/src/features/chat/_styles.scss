@@ -231,6 +231,24 @@
   box-sizing: border-box;
 }
 
+// Let short live transcripts use the spare space above the messages, without
+// reversing the list or adding scroll range that Quasar has to account for.
+.chat-page__content--live .q-scrollarea__content {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.chat-page__content--live .chat-transcript-content {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+
+.chat-page__content--live .chat-transcript {
+  margin-block-start: auto;
+}
+
 .chat-session-state {
   width: min(560px, 100%);
   margin: max(64px, 12vh) auto 0;

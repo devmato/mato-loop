@@ -31,20 +31,14 @@ export function chatReadingAnchor(target, elements = []) {
   return null
 }
 
-export function restoreChatReadingAnchor(target, element, anchor) {
-  if (!target || !element || !anchor) return
+export function chatReadingOffset(target, element, anchor) {
+  if (!target || !element || !anchor) return null
   const viewportTop = target.getBoundingClientRect().top
-  target.scrollTop += element.getBoundingClientRect().top - viewportTop - anchor.offsetTop
+  return target.scrollTop + element.getBoundingClientRect().top - viewportTop - anchor.offsetTop
 }
 
 export function chatHistoryNearTop(target) {
   return target?.clientHeight > 0 && target.scrollTop <= target.clientHeight
-}
-
-export function chatHistoryBottomSpace(target, content) {
-  // Keep a short preview at the same offset when older rows are inserted above it.
-  if (!target || !content || target.scrollHeight > target.clientHeight) return 0
-  return Math.max(0, target.clientHeight - content.getBoundingClientRect().height)
 }
 
 export function chatScrollWheel(event) {

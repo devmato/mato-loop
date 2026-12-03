@@ -4,12 +4,14 @@
       :id="scrollId"
       ref="scrollArea"
       class="chat-page__content fit"
+      :class="{ 'chat-page__content--live': showMessages && !readOnly && !historyWindow && displayMessages.length }"
       :aria-busy="loading ? 'true' : 'false'"
       @keydown="handleScrollKey"
       @mousedown="handleScrollAreaMouseDown"
     >
       <div
         ref="scrollContent"
+        class="chat-transcript-content"
         :class="[contentClass, { 'chat-messages--small': messageSize === 'small' }]"
         :style="{ paddingBottom: historyBottomSpace ? `${historyBottomSpace}px` : undefined }"
       >
