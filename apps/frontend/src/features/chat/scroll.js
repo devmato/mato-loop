@@ -31,10 +31,18 @@ export function chatReadingAnchor(target, elements = []) {
   return null
 }
 
-export function chatReadingOffset(target, element, anchor) {
+export function chatReadingOffset(target, element, anchor, reopening = false) {
   if (!target || !element || !anchor) return null
   const viewportTop = target.getBoundingClientRect().top
-  return target.scrollTop + element.getBoundingClientRect().top - viewportTop - anchor.offsetTop
+  const { top, bottom } = element.getBoundingClientRect()
+  const height = bottom - top
+  // On reopen, do not restore an offset showing only a row's footer. While
+  // reading, retain even a small visible portion instead of jumping to the top.
+  const minVisible = Math.min(height, target.clientHeight, reopening ? 48 : 1)
+  const offsetTop = height > 0 && target.clientHeight > 0
+    && (anchor.offsetTop + height < minVisible || anchor.offsetTop > target.clientHeight - minVisible)
+    ? 0 : anchor.offsetTop
+  return target.scrollTop + top - viewportTop - offsetTop
 }
 
 export function chatHistoryNearTop(target) {

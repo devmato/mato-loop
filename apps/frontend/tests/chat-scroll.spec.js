@@ -57,4 +57,13 @@ describe('chat scroll geometry', () => {
 
     expect(chatReadingOffset(target, element, { id: 'visible', offsetTop: -40 })).toBe(1080)
   })
+
+  it('only realigns a partially visible footer when reopening the transcript', () => {
+    const target = { clientHeight: 400, scrollTop: 480, getBoundingClientRect: () => ({ top: 0 }) }
+    const element = { getBoundingClientRect: () => ({ top: -480, bottom: 20 }) }
+    const anchor = { offsetTop: -480 }
+
+    expect([chatReadingOffset(target, element, anchor), chatReadingOffset(target, element, anchor, true)])
+      .toEqual([480, 0])
+  })
 })

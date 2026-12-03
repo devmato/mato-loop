@@ -14,7 +14,6 @@
         class="chat-transcript-content"
         :class="[contentClass, { 'chat-messages--small': messageSize === 'small' }]"
         :style="{
-          paddingBottom: historyBottomSpace ? `${historyBottomSpace}px` : undefined,
           '--chat-activity-overlay-height': reserveOverlaySpace ? `${overlayHeight}px` : undefined
         }"
       >
@@ -143,7 +142,7 @@ watch(() => Boolean(props.gitAgentId && props.active && props.showMessages && !p
 const {
   followingBottom, transcriptPreparing, highlightedMessageId, positionLoadFailed, retryPositionLoad,
   scheduleTranscriptLayout, loadHistory, olderHistoryFailed, newerHistoryFailed,
-  showHistoryProgress, historyBottomSpace, showScrollToBottom, enableFollowMode,
+  showHistoryProgress, showScrollToBottom, enableFollowMode,
   beginActivityResize, handleVirtualScroll, handleScrollKey, handleScrollAreaMouseDown, scrollToTop
 } = useChatViewport({
   chat: props.source, tabs: props.readOnly ? null : useSessionTabsStore(),

@@ -674,38 +674,35 @@ describe('voice attachment composer', () => {
     expect([cached(), chat.sessionDetails]).toEqual([null, []])
   })
 
-  it('opens at the bottom when the saved reading anchor cannot be found', async () => {
+  it('opens at the bottom without fetching a saved reading anchor outside the loaded history', async () => {
     const target = document.createElement('div')
     Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { value: 1400 } })
     target.scrollTop = 250
     mocks.scrollTarget = target
     const deleted = '550e8400-e29b-41d4-a716-446655440001'
     useSessionTabsStore().readingPositions['session-1'] = { id: deleted, messageId: deleted, offsetTop: 0 }
-    mocks.api.get.mockImplementation(async url => {
-      if (url.endsWith(`${deleted}/window`)) throw { response: { status: 404, data: { error: { code: 'session.messageNotFound' } } } }
-      return { data: url === '/sessions/session-1'
-        ? { id: 'session-1', messages: [{ id: 'latest', role: 'user', content: 'Latest' }], nextMessageCursor: 'older' }
-        : { items: [] } }
-    })
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
+      ? { id: 'session-1', messages: [{ id: 'latest', role: 'user', content: 'Latest' }], nextMessageCursor: 'older' }
+      : { items: [] } }))
     showPage.value = true
     await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) [data-message-id="latest"]') && target.scrollTop).toBe(1000))
     expect(mocks.api.get.mock.calls.map(([url]) => url).filter(url => url.startsWith('/sessions/session-1/messages')))
-      .toEqual([`/sessions/session-1/messages/${deleted}/window`])
+      .toEqual([])
   })
 
-  it('continues restoring a saved message after retrying a failed history page', async () => {
+  it('reveals an explicit message link after retrying a failed history page', async () => {
     const target = document.createElement('div')
     Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { value: 1400 } })
     target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
     mocks.scrollTarget = target
     const id = '550e8400-e29b-41d4-a716-446655440002'
+    await router.push(`/?session=session-1&message=${id}`)
     const getBounds = HTMLElement.prototype.getBoundingClientRect
     const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
       if (this.dataset.messageId === id) return { top: 120 - target.scrollTop, bottom: 300 - target.scrollTop }
       return getBounds.call(this)
     })
-    const saved = { id, role: 'user', content: 'Saved reading position' }
-    useSessionTabsStore().readingPositions['session-1'] = { id, messageId: id, offsetTop: -20 }
+    const saved = { id, role: 'user', content: 'Linked message' }
     let fail = true
     mocks.api.get.mockImplementation(async (url, config) => {
       if (url === '/sessions/session-1') return { data: { id: 'session-1', messages: [{ id: 'latest', role: 'user' }], nextMessageCursor: 'first' } }
@@ -724,15 +721,15 @@ describe('voice attachment composer', () => {
       await vi.waitFor(() => expect(root.textContent).toContain('Die gewünschte Stelle im Verlauf konnte nicht geladen werden.'))
       fail = false
       await click('Erneut versuchen')
-      await vi.waitFor(() => expect(root.querySelector(`.chat-transcript:not(.invisible) [data-message-id="${id}"]`)?.getBoundingClientRect().top).toBe(-20))
+      await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) .chat-message--search-target')?.dataset.messageId).toBe(id))
     } finally {
       bounds.mockRestore()
     }
   })
 
-  it('restores a warm reading offset in a historical window too short to scroll', async () => {
+  it('keeps a shortened cached message visible and falls back when reconciliation removes it', async () => {
     const target = document.createElement('div')
-    const contentHeight = () => (chat.loading ? 500 : 160)
+    const contentHeight = () => 160
       + (Number.parseFloat(root.querySelector('.chat-page__scroll-content')?.style.paddingBottom) || 0)
     let scrollTop = 0
     Object.defineProperties(target, {
@@ -751,18 +748,18 @@ describe('voice attachment composer', () => {
       return getBounds.call(this)
     })
     chat.cacheSessionWindow({ id: 'session-1', messages: [saved] })
-    useSessionTabsStore().readingPositions['session-1'] = { id, messageId: id, offsetTop: -20 }
+    useSessionTabsStore().readingPositions['session-1'] = { id, messageId: id, offsetTop: -350 }
     let releaseSession
     mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
       ? await new Promise(resolve => { releaseSession = resolve })
-      : url.endsWith('/window') ? { items: [saved], newerCursor: saved.id } : { items: [], nextCursor: newest.id } }))
+      : { items: [] } }))
     try {
       showPage.value = true
-      await vi.waitFor(() => expect(target.scrollTop).toBe(50))
+      await vi.waitFor(() => expect(root.querySelector(`.chat-transcript:not(.invisible) [data-message-id="${id}"]`)
+        ?.getBoundingClientRect().bottom).toBe(120))
       releaseSession({ id: 'session-1', messages: [newest], nextMessageCursor: newest.id })
-      await vi.waitFor(() => expect([chat.current?.messages[0]?.id,
-        root.querySelector(`.chat-transcript:not(.invisible) [data-message-id="${id}"]`)?.getBoundingClientRect().top])
-        .toEqual([newest.id, -20]))
+      await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) [data-message-id="latest"]')).not.toBeNull())
+      expect(mocks.api.get.mock.calls.some(([url]) => url.endsWith('/window'))).toBe(false)
     } finally {
       bounds.mockRestore()
     }
