@@ -1,12 +1,12 @@
 <template>
   <div v-if="todos.length || subagents.length" class="session-activity q-mb-xs">
-    <div class="row no-wrap items-center session-activity__chips">
+    <div class="column no-wrap items-start session-activity__chips">
       <q-btn
         v-if="todos.length"
         type="button"
         dense no-caps rounded unelevated
         icon="checklist"
-        class="session-activity__chip session-activity__chip--todos text-caption"
+        class="session-activity__chip text-caption"
         :aria-label="`Aufgaben · ${activeTodo ? `${activeTodo.content} · ` : ''}${completedCount} von ${todos.length} erledigt`"
         :aria-expanded="selected === 'todos'"
         :aria-controls="selected === 'todos' ? detailsId : undefined"
@@ -20,12 +20,14 @@
         type="button"
         dense no-caps rounded unelevated
         icon="account_tree"
-        class="session-activity__chip col-auto text-caption"
-        :label="`${subagents.length} ${subagents.length === 1 ? 'Subagent' : 'Subagents'} aktiv`"
+        class="session-activity__chip text-caption"
         :aria-expanded="selected === 'subagents'"
         :aria-controls="selected === 'subagents' ? detailsId : undefined"
         @click="toggle('subagents')"
-      />
+      >
+        <span class="col-auto">{{ `${subagents.length} ` }}</span>
+        <span class="ellipsis">{{ subagents.length === 1 ? 'Subagent' : 'Subagents' }} aktiv</span>
+      </q-btn>
     </div>
     <q-card v-if="selected" :id="detailsId" flat class="app-surface overflow-hidden q-mt-xs">
       <template v-if="selected === 'todos'">
@@ -91,11 +93,18 @@ const activeTodo = computed(() => props.todos.find((todo) => todo.status === 'in
 </script>
 
 <style scoped>
+.session-activity {
+  container-type: inline-size;
+}
+
 .session-activity__chips {
-  gap: 6px;
+  --activity-chip-gap: 6px;
+  gap: var(--activity-chip-gap);
 }
 
 .session-activity__chip {
+  min-width: 0;
+  max-width: 100%;
   min-height: 30px;
   padding-inline: 8px;
   border: 1px solid var(--app-surface-border);
@@ -103,22 +112,30 @@ const activeTodo = computed(() => props.todos.find((todo) => todo.status === 'in
   color: var(--app-text);
 }
 
+@container (min-width: 20rem) {
+  .session-activity__chips {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .session-activity__chip {
+    max-width: calc((100% - var(--activity-chip-gap)) / 2);
+  }
+}
+
 .session-activity__chip[aria-expanded='true'] {
   border-color: var(--q-primary);
   background: color-mix(in srgb, var(--q-primary) 14%, var(--app-surface));
 }
 
-.session-activity__chip--todos,
-.session-activity__chip--todos :deep(.q-btn__content) {
-  min-width: 0;
-}
-
 .session-activity__chip :deep(.q-btn__content) {
+  min-width: 0;
   flex-wrap: nowrap;
   gap: 4px;
 }
 
 .session-activity__chip :deep(.q-icon.on-left) {
+  flex-shrink: 0;
   margin-right: 0;
 }
 

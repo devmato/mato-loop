@@ -146,7 +146,7 @@ beforeEach(async () => {
     setup: (props, { slots }) => () => h('button', {
       'data-icon': props.icon,
       disabled: props.disable || props.loading
-    }, props.label || (props.icon === 'arrow_drop_down' ? slots.default?.() : null))
+    }, props.label || (['arrow_drop_down', 'account_tree'].includes(props.icon) ? slots.default?.() : null))
   }))
   app.component('QItem', defineComponent({
     emits: ['click'],
