@@ -130,7 +130,7 @@
         flat
         round
         class="control-center__resize"
-        :icon="maximized ? 'fullscreen_exit' : 'fullscreen'"
+        :icon="maximized ? symOutlinedLeftPanelOpen : symOutlinedLeftPanelClose"
         :aria-label="maximizeLabel"
         @click="emit('toggle-maximized')"
       >
@@ -250,13 +250,15 @@ import {
   terminalControlCenterState
 } from 'src/app/control-center/manifest'
 
+import { symOutlinedLeftPanelClose, symOutlinedLeftPanelOpen } from '@quasar/extras/material-symbols-outlined'
+
 defineOptions({ name: 'ControlCenterPanel' })
 
 const props = defineProps({ maximizable: Boolean, maximized: Boolean })
 const emit = defineEmits(['close', 'toggle-maximized'])
 const maximizeLabel = computed(() => props.maximized
-  ? 'Geteilte Ansicht wiederherstellen'
-  : 'Control Center maximieren')
+  ? 'Chat wieder einblenden'
+  : 'Chat einklappen')
 
 function toggleFromTabBarBackground({ target, currentTarget }) {
   if (props.maximizable && (target === currentTarget

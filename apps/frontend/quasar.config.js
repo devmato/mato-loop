@@ -11,7 +11,7 @@ export default configure(() => ({
   store: true,
   build: {
     target: {
-      browser: ['es2022', 'firefox115', 'chrome115', 'safari14'],
+      browser: ['es2022', 'firefox115', 'chrome115', 'safari16'],
       node: 'node22'
     },
     vueRouterMode: 'history',

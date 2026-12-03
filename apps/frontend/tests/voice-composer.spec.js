@@ -176,7 +176,6 @@ beforeEach(async () => {
   app.component('QBanner', { render() { return h('div', [this.$slots.default?.(), this.$slots.action?.()]) } })
   app.directive('close-popup', {})
   app.component('QPage', { render() { return h('div', this.$slots.default?.()) } })
-  app.component('QSplitter', { render() { return h('div', this.$slots.before?.()) } })
   app.component('QScrollArea', { methods: { getScrollTarget() { return mocks.scrollTarget } }, render() { return h('div', this.$slots.default?.()) } })
   app.component('QVirtualScroll', {
     props: ['items'],

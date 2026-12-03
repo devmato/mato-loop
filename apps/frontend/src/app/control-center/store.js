@@ -13,7 +13,7 @@ import { randomUuid } from 'src/utils/random-id'
 import { absoluteComputerPath } from 'src/features/files/state'
 
 export const DEFAULT_CONTROL_CENTER_SPLIT_RATIO = 60
-export const MIN_CONTROL_CENTER_SPLIT_RATIO = 30
+export const MIN_CONTROL_CENTER_SPLIT_RATIO = 25
 export const MAX_CONTROL_CENTER_SPLIT_RATIO = 70
 const SPLIT_STORAGE_KEY = 'matoLoopWorkspaceSplitRatio'
 const visibilityMode = () => Screen.lt.md ? 'mobile' : 'desktop'

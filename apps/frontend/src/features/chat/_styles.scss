@@ -22,27 +22,89 @@
 }
 
 .chat-workspace-splitter,
-.chat-workspace-splitter .q-splitter__before,
-.chat-workspace-splitter .q-splitter__after,
+.chat-workspace-splitter__before,
+.chat-workspace-splitter__after,
 .chat-page__pane,
 .chat-workspace-pane {
   min-width: 0;
   min-height: 0;
 }
 
+.chat-workspace-splitter__before,
+.chat-workspace-splitter__after {
+  position: relative;
+  overflow: auto;
+}
+
+.chat-workspace-splitter__before {
+  flex: none;
+  overflow: hidden;
+}
+
+.chat-workspace-splitter {
+  container-type: inline-size;
+}
+
+.chat-workspace-splitter__before > .chat-page__pane {
+  min-width: calc(var(--chat-workspace-min) * 1cqw);
+}
+
 .chat-workspace-splitter__handle {
-  width: 24px;
-  height: 100%;
+  width: 16px;
+  flex: none;
   color: var(--app-muted);
   cursor: col-resize;
-  transition: color 150ms ease, background-color 150ms ease;
+  touch-action: none;
+  user-select: none;
 }
 
 .chat-workspace-splitter__handle:hover,
+.chat-workspace-splitter__handle:active,
+.chat-workspace-splitter__handle:focus-visible,
+.chat-workspace-splitter--snap-preview .chat-workspace-splitter__handle {
+  color: var(--q-primary);
+}
+
 .chat-workspace-splitter__handle:focus-visible {
   outline: none;
+}
+
+.chat-workspace-splitter__handle:not(.chat-workspace-splitter__handle--edge):is(:hover, :active, :focus-visible) .q-icon {
+  border-radius: 4px;
+  padding-block: 4px;
   background: var(--app-active);
-  color: var(--q-primary);
+}
+
+.chat-workspace-splitter__handle--edge {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  z-index: 2;
+  width: 24px;
+  height: 48px;
+  justify-content: flex-start;
+  transform: translateY(-50%);
+
+  .q-icon {
+    width: 16px;
+    height: 28px;
+    border: 1px solid var(--app-surface-border);
+    border-left: 0;
+    border-radius: 0 6px 6px 0;
+    background: var(--app-surface);
+  }
+}
+
+.chat-workspace-splitter--snap-preview:not(.chat-workspace-splitter--maximized) > .chat-workspace-splitter__before::after,
+.chat-workspace-splitter--snap-preview.chat-workspace-splitter--maximized > .chat-workspace-splitter__after::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: calc(var(--chat-workspace-min) * 1cqw);
+  z-index: 1;
+  pointer-events: none;
+  background: var(--app-active);
 }
 
 .chat-workspace-pane {
@@ -50,18 +112,8 @@
   border-left: 1px solid var(--app-surface-border);
 }
 
-.chat-workspace-splitter--maximized {
-  isolation: isolate;
-
-  .q-splitter__after {
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-  }
-
-  .chat-workspace-pane {
-    border-left: 0;
-  }
+.chat-workspace-splitter--maximized .chat-workspace-pane {
+  border-left: 0;
 }
 
 .control-center {

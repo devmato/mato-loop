@@ -1,18 +1,13 @@
 <template>
   <q-page class="chat-page column no-wrap" style="min-height: 0">
-    <q-splitter
-      v-model="splitPosition"
-      class="chat-workspace-splitter col relative-position"
-      :class="{ 'chat-workspace-splitter--maximized': controlCenterMaximized }"
-      :limits="splitLimits"
-      :disable="!splitterHandleVisible"
-      separator-class="bg-transparent"
-      :separator-style="splitterHandleVisible
-        ? { width: '12px', margin: '0 6px' }
-        : { display: 'none' }"
+    <ChatWorkspaceSplitter
+      v-model:maximized="controlCenterMaximized"
+      :open="desktopControlCenterOpen"
+      :split-ratio="controlCenter.splitRatio"
+      @update:split-ratio="controlCenter.setSplitRatio"
     >
       <template #before>
-        <div class="chat-page__pane relative-position full-height" :inert="controlCenterMaximized">
+        <div class="chat-page__pane relative-position full-height">
           <SubagentInspector
             v-if="routeSessionId && routeSubagentId"
             class="absolute-full"
@@ -228,24 +223,6 @@
         </div>
       </template>
 
-      <template #separator>
-        <div
-          v-if="splitterHandleVisible"
-          class="chat-workspace-splitter__handle flex flex-center"
-          role="separator"
-          aria-label="Breite des Chat-Bereichs ändern"
-          aria-orientation="vertical"
-          :aria-valuemin="MIN_CONTROL_CENTER_SPLIT_RATIO"
-          :aria-valuemax="MAX_CONTROL_CENTER_SPLIT_RATIO"
-          :aria-valuenow="controlCenter.splitRatio"
-          :aria-valuetext="`${controlCenter.splitRatio} Prozent Chat, ${100 - controlCenter.splitRatio} Prozent Control Center`"
-          tabindex="0"
-          @keydown="resizeWorkspacePane"
-        >
-          <q-icon name="drag_indicator" size="18px" />
-        </div>
-      </template>
-
       <template #after>
         <aside
           v-if="desktopControlCenterOpen"
@@ -272,7 +249,7 @@
           </ControlCenterPanel>
         </aside>
       </template>
-    </q-splitter>
+    </ChatWorkspaceSplitter>
     <SessionTabs v-if="sessionTabsEnabled" enabled :tabs="sessionTabs" :active-key="activeSessionTabKey" :position="sessionTabsPosition" />
     <SkillDraftPreview ref="skillDraftPreview" />
     <ProjectDialog v-if="draftProjectDialogOpen" v-model="draftProjectDialogOpen" @created="selectCreatedDraftProject" />
@@ -288,6 +265,7 @@ import RequestDock from 'src/features/chat/components/RequestDock.vue'
 import SkillDraftPreview from 'src/features/approvals/SkillDraftPreview.vue'
 import AgentActivityPanel from 'src/features/chat/components/AgentActivityPanel.vue'
 import ChatTranscript from 'src/features/chat/components/ChatTranscript.vue'
+import ChatWorkspaceSplitter from 'src/features/chat/components/ChatWorkspaceSplitter.vue'
 import HomeContent from 'src/features/home/HomeContent.vue'
 import ComputerChoiceStrip from 'src/features/chat/components/ComputerChoiceStrip.vue'
 import ProjectDialog from 'src/features/projects/ProjectDialog.vue'
@@ -307,11 +285,7 @@ import { isActiveSubagent, useSubagentStore } from 'stores/subagents'
 import { useAgentProfileStore } from 'stores/agent-profiles'
 import { useApprovalStore } from 'stores/approvals'
 import { useChatStore } from 'src/features/chat/store'
-import {
-  MAX_CONTROL_CENTER_SPLIT_RATIO,
-  MIN_CONTROL_CENTER_SPLIT_RATIO,
-  useControlCenterStore
-} from 'stores/control-center'
+import { useControlCenterStore } from 'stores/control-center'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useIntegrationStore } from 'stores/integrations'
 import { useProviderStore } from 'stores/providers'
@@ -595,35 +569,9 @@ const { maximized: controlCenterMaximized, showNavigation: showControlCenterNavi
   () => ({ maximized: ref(false) }),
   true
 )
-const splitterHandleVisible = computed(() => desktopControlCenterOpen.value && !controlCenterMaximized.value)
 watch(desktopControlCenterOpen, (open) => {
   if (!open) controlCenterMaximized.value = false
 })
-const splitLimits = computed(() => (
-  desktopControlCenterOpen.value
-    ? [MIN_CONTROL_CENTER_SPLIT_RATIO, MAX_CONTROL_CENTER_SPLIT_RATIO]
-    : [100, 100]
-))
-const splitPosition = computed({
-  get: () => desktopControlCenterOpen.value ? controlCenter.splitRatio : 100,
-  set: (value) => {
-    if (splitterHandleVisible.value) controlCenter.setSplitRatio(value)
-  }
-})
-
-function resizeWorkspacePane(event) {
-  let ratio = controlCenter.splitRatio
-  if (event.key === 'ArrowLeft') ratio -= 2
-  else if (event.key === 'ArrowRight') ratio += 2
-  else if (event.key === 'Home') ratio = MIN_CONTROL_CENTER_SPLIT_RATIO
-  else if (event.key === 'End') ratio = MAX_CONTROL_CENTER_SPLIT_RATIO
-  else return
-  event.preventDefault()
-  controlCenter.setSplitRatio(Math.min(
-    MAX_CONTROL_CENTER_SPLIT_RATIO,
-    Math.max(MIN_CONTROL_CENTER_SPLIT_RATIO, ratio)
-  ))
-}
 
 async function openToolFile(action) {
   const sessionId = action?.sessionId

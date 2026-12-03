@@ -66,7 +66,6 @@ async function mountPage({ actionKind = 'build_skill', rootIdentity, reply, loca
   app = createApp({ render: () => h(ChatPage) })
   app.use(pinia).use(router).use(Quasar, { components: { QAvatar, QBanner, QBtn, QCard, QCardActions, QCardSection, QCheckbox, QChip, QDialog, QExpansionItem, QForm, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QScrollArea, QSelect, QSeparator, QSkeleton, QSpace, QSpinner, QSpinnerGrid, QToggle, QTooltip } })
   app.component('QPage', { render() { return h('div', this.$slots.default?.()) } })
-  app.component('QSplitter', { render() { return h('div', this.$slots.before?.()) } })
   app.component('QVirtualScroll', { render() { return h('div', this.$slots.after?.()) } })
   app.mount(root)
   if (location.includes('session=parent')) {

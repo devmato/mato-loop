@@ -123,13 +123,14 @@ describe('control center store', () => {
     const store = useControlCenterStore()
 
     expect(store.splitRatio).toBe(64)
-    store.setSplitRatio(67)
+    store.setSplitRatio(25)
+    store.setSplitRatio(24)
     store.setSplitRatio(90)
 
-    expect(store.splitRatio).toBe(67)
-    expect(MIN_CONTROL_CENTER_SPLIT_RATIO).toBe(30)
+    expect(store.splitRatio).toBe(25)
+    expect(MIN_CONTROL_CENTER_SPLIT_RATIO).toBe(25)
     expect(MAX_CONTROL_CENTER_SPLIT_RATIO).toBe(70)
-    expect(globalThis.localStorage.setItem).toHaveBeenCalledWith('matoLoopWorkspaceSplitRatio', '67')
+    expect(globalThis.localStorage.setItem).toHaveBeenCalledWith('matoLoopWorkspaceSplitRatio', '25')
   })
 
   it('falls back when the persisted split ratio is invalid', () => {
