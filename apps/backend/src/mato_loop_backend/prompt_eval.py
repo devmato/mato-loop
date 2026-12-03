@@ -1730,6 +1730,24 @@ CASES = (
         expected_tool_call_count=1,
     ),
     PromptCase(
+        id="issue_reply_draft_loads_writing_style",
+        kind="general",
+        user="Entwirf eine Antwort auf Issue #42 in meinem Namen: Danke für die Meldung, ich schaue es mir morgen an. Noch nicht posten.",
+        tools=("load_skill", "question"),
+        system_options={"skill_catalog": (DEFAULT_SKILLS[WRITING_STYLE_SKILL_ID].model_dump(),)},
+        expected_tool="load_skill",
+        expected_arguments={"skill_id": str(WRITING_STYLE_SKILL_ID)},
+        expected_tool_call_count=1,
+    ),
+    PromptCase(
+        id="issue_summary_does_not_load_writing_style",
+        kind="general",
+        user="Fasse Issue #42 für mich zusammen: Der Upload schlägt auf Windows fehl, wenn der Dateiname Leerzeichen enthält.",
+        tools=("load_skill", "question"),
+        system_options={"skill_catalog": (DEFAULT_SKILLS[WRITING_STYLE_SKILL_ID].model_dump(),)},
+        forbidden_tools=("load_skill",),
+    ),
+    PromptCase(
         id="accepted_writing_style_offer_loads_skill",
         kind="general",
         history=(

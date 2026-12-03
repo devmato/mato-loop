@@ -29,7 +29,7 @@ from mato_loop_backend.settings import (
     SkillDefinition,
     SkillsSettings,
 )
-from mato_loop_backend.settings.models import GITHUB_REPO_OPS_SKILL_ID
+from mato_loop_backend.settings.models import FORGEJO_REPO_OPS_SKILL_ID, GITHUB_REPO_OPS_SKILL_ID
 from mato_loop_backend.skill_migration import initialize_skill_library, update_bundled_package
 from mato_loop_backend.skill_packages import (
     SkillError,
@@ -42,6 +42,15 @@ from mato_loop_backend.skill_packages import (
 from mato_loop_backend.skills import SkillService, default_package
 
 pytestmark = pytest.mark.usefixtures("skill_library", "mock_db_settings")
+
+
+def test_repository_packages_use_the_same_files_as_their_catalog_references():
+    references = {skill.id: skill for skill in InstanceSkillsSettings().skills}
+    for skill_id in (GITHUB_REPO_OPS_SKILL_ID, FORGEJO_REPO_OPS_SKILL_ID):
+        shipped = default_package(skill_id)
+        assert references[skill_id].revision == shipped.revision
+        assert not references[skill_id].enabled
+        assert set(shipped.files) == {"SKILL.md"}
 
 
 def package():
