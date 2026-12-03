@@ -1038,9 +1038,15 @@ async def test_apply_patch_resolves_paths_and_checks_each_permission(tmp_path, m
           if moving else ["filesystem.write", "filesystem.write"])
 
 
-@pytest.mark.parametrize("invalid", [False, "remote", "envelope"])
+@pytest.mark.parametrize("invalid,cause,expected_cause", [
+    (False, None, None),
+    (False, "path.accessDenied", "file.accessDenied"),
+    (False, "private unrecognized value", None),
+    ("remote", None, None),
+    ("envelope", None, None),
+])
 async def test_patch_error_details_propagate_through_registry(
-    tmp_path, monkeypatch, invalid,
+    tmp_path, monkeypatch, invalid, cause, expected_cause,
 ) -> None:
     params = {
         "completedOperations": 1,
@@ -1056,7 +1062,10 @@ async def test_patch_error_details_propagate_through_registry(
         "type": "response",
         "id": uuid4(),
         "ok": False,
-        "error": {"code": "request.invalid" if invalid else "file.patchIncomplete", "params": params},
+        "error": {
+            "code": "request.invalid" if invalid else "file.patchIncomplete",
+            "params": {**params, **({"causeCode": cause} if cause and not invalid else {})},
+        },
     }))
     monkeypatch.setattr(
         "mato_loop_backend.execution.client.execution_agent_connections.request", request
@@ -1077,7 +1086,9 @@ async def test_patch_error_details_propagate_through_registry(
         assert descriptor == {"code": "tool.invalidArguments", "message": describe_error("tool.invalidArguments").message, "field": "patchText", "params": {key: value for key, value in params.items() if key != "field"}}
         return
     assert descriptor["code"] == "file.patchIncomplete"
-    assert descriptor["params"] == params
+    assert descriptor["params"] == {
+        **params, **({"causeCode": expected_cause} if expected_cause else {}),
+    }
     assert "Reread the affected paths before retrying" in descriptor["message"]
     request.assert_awaited_once()
 

@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from .browser_contracts import BROWSER_ARGUMENT_MODELS, BrowserProfileArguments
 from .config import AgentConfig
-from .errors import AgentError, argument_details
+from .errors import AgentError, argument_details, filesystem_error_code
 from .maintenance_results import replay_maintenance_results
 from .platform import RuntimeServices, TransferAdapter, current_platform
 from .protocol import (
@@ -689,9 +689,8 @@ class MatoLoopAgent:
                             error=Error(
                                 code="browser.actionFailed"
                                 if request.operation in BROWSER_ARGUMENT_MODELS
-                                else "path.accessDenied"
-                                if isinstance(exc, PermissionError)
-                                and request.operation.startswith("filesystem.")
+                                else filesystem_error_code(exc)
+                                if request.operation.startswith("filesystem.")
                                 else "operation.failed"
                             ),
                         )

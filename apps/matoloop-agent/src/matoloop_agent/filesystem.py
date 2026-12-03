@@ -17,7 +17,7 @@ from typing import BinaryIO
 from uuid import uuid4
 
 from .config import AgentConfig
-from .errors import AgentError
+from .errors import AgentError, incomplete_patch_error
 from .file_text import apply_hunks, decode_text, edited_text, parse_patch, read_result
 
 _RENAME_NOREPLACE = 1
@@ -106,10 +106,20 @@ def _fsync(fd: int) -> None:
     os.fsync(fd)
 
 
+def _atomic_rename_error(number: int) -> Exception:
+    if number in {errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}:
+        return AgentError(
+            "file.renameUnavailable", "Atomic rename is unavailable for this operation"
+        )
+    if number == errno.ENOENT:
+        return AgentError("path.notFound", "Source or destination parent is unavailable")
+    return OSError(number, os.strerror(number))
+
+
 def _rename_no_replace(source_fd: int, source: str, destination_fd: int, destination: str) -> None:
     rename = _renameatx_np if sys.platform == "darwin" else _renameat2
     if rename is None:
-        raise AgentError("agent.unsupported", "Atomic rename is unavailable on this host")
+        raise _atomic_rename_error(errno.ENOSYS)
     result = rename(
         source_fd,
         os.fsencode(source),
@@ -122,15 +132,13 @@ def _rename_no_replace(source_fd: int, source: str, destination_fd: int, destina
     number = ctypes.get_errno()
     if number == errno.EEXIST:
         raise AgentError("path.exists", "Destination already exists")
-    if number == errno.EXDEV:
-        raise OSError(number, os.strerror(number))
-    raise AgentError("path.notFound", "Source or destination parent is unavailable")
+    raise _atomic_rename_error(number)
 
 
 def _rename_exchange(source_fd: int, source: str, destination_fd: int, destination: str) -> None:
     rename = _renameatx_np if sys.platform == "darwin" else _renameat2
     if rename is None:
-        raise AgentError("agent.unsupported", "Atomic rename is unavailable on this host")
+        raise _atomic_rename_error(errno.ENOSYS)
     result = rename(
         source_fd,
         os.fsencode(source),
@@ -140,10 +148,7 @@ def _rename_exchange(source_fd: int, source: str, destination_fd: int, destinati
     )
     if result == 0:
         return
-    number = ctypes.get_errno()
-    if number == errno.EXDEV:
-        raise OSError(number, os.strerror(number))
-    raise AgentError("path.notFound", "Source or destination is unavailable")
+    raise _atomic_rename_error(ctypes.get_errno())
 
 
 class Filesystem:
@@ -1011,20 +1016,12 @@ class Filesystem:
                         if item.destination is not None:
                             self._move_revision(item.path, item.destination, digest)
                 except Exception as exc:
-                    # Index is zero-based; only fully returned operations count as completed.
-                    params: dict[str, str | bool | int | float] = {
-                        "completedOperations": len(results),
-                        "totalOperations": len(prepared),
-                        "failedOperationIndex": len(results),
-                        "path": item.path,
-                    }
-                    if item.destination is not None:
-                        params["destination"] = item.destination
-                    raise AgentError(
-                        "file.patchIncomplete",
-                        "The patch did not complete. Files may have changed, including in the "
-                        "failed operation. Reread the affected paths before retrying.",
-                        params,
+                    raise incomplete_patch_error(
+                        exc,
+                        completed=len(results),
+                        total=len(prepared),
+                        path=item.path,
+                        destination=item.destination,
                     ) from exc
                 result = {"operation": item.operation, "path": item.path}
                 if item.destination is not None:

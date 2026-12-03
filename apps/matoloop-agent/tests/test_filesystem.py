@@ -458,7 +458,11 @@ class FilesystemTests(unittest.TestCase):
         source.write_text("source\n")
         destination = self.path("destination")
         revision = hashlib.sha256(source.read_bytes()).hexdigest()
-        for failure in (AgentError("file.changed", "private detail"), OSError("private detail")):
+        failures = (
+            (AgentError("file.changed", "private detail"), "file.changed"),
+            (OSError(errno.ENOSPC, "private detail"), "file.storageFull"),
+        )
+        for failure, cause_code in failures:
             with self.subTest(failure=type(failure).__name__):
                 added = self.root / type(failure).__name__
                 patch_text = (
@@ -478,6 +482,7 @@ class FilesystemTests(unittest.TestCase):
                         "failedOperationIndex": 1,
                         "path": str(source),
                         "destination": destination,
+                        "causeCode": cause_code,
                     },
                 )
                 self.assertNotIn("private detail", str(caught.exception))
@@ -504,6 +509,7 @@ class FilesystemTests(unittest.TestCase):
                 "totalOperations": 2,
                 "failedOperationIndex": 0,
                 "path": str(first),
+                "causeCode": "operation.failed",
             },
         )
         self.assertIn("including in the failed operation", str(caught.exception))

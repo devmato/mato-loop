@@ -50,6 +50,9 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _AGENT_ERROR_CODES = {
     "file.changed": (409, "file.changed"),
     "file.invalidEncoding": (400, "file.invalidEncoding"),
+    "file.readOnlyFilesystem": (403, "file.readOnlyFilesystem"),
+    "file.renameUnavailable": (409, "file.renameUnavailable"),
+    "file.storageFull": (507, "file.storageFull"),
     "file.tooLarge": (413, "file.tooLarge"),
     "operation.tooLarge": (413, "file.operationTooLarge"),
     "path.exists": (409, "file.pathAlreadyExists"),

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import errno
+
 from pydantic import ValidationError
 
 
@@ -70,3 +72,39 @@ class AgentError(Exception):
                 **({"line": line} if line is not None else {}),
             },
         )
+
+
+def filesystem_error_code(exc: Exception) -> str:
+    if isinstance(exc, AgentError):
+        return exc.code
+    if isinstance(exc, PermissionError):
+        return "path.accessDenied"
+    if isinstance(exc, OSError):
+        return {
+            errno.ENOENT: "path.notFound",
+            errno.ENOTDIR: "path.notDirectory",
+            errno.EEXIST: "path.exists",
+            errno.ENOTEMPTY: "path.notEmpty",
+            errno.EROFS: "file.readOnlyFilesystem",
+            errno.ENOSPC: "file.storageFull",
+            getattr(errno, "EDQUOT", -1): "file.storageFull",
+        }.get(exc.errno, "operation.failed")
+    return "operation.failed"
+
+
+def incomplete_patch_error(
+    exc: Exception, *, completed: int, total: int, path: str, destination: str | None
+) -> AgentError:
+    return AgentError(
+        "file.patchIncomplete",
+        "The patch did not complete. Files may have changed, including in the "
+        "failed operation. Reread the affected paths before retrying.",
+        {
+            "completedOperations": completed,
+            "totalOperations": total,
+            "failedOperationIndex": completed,  # Only fully returned operations count.
+            "path": path,
+            "causeCode": filesystem_error_code(exc),
+            **({"destination": destination} if destination is not None else {}),
+        },
+    )

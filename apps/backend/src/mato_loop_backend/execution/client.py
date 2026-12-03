@@ -326,6 +326,9 @@ _REMOTE_ERROR_CODES = {
     "file.invalidEncoding": "file.invalidEncoding",
     "file.patchContextMismatch": "file.patchContextMismatch",
     "file.patchIncomplete": "file.patchIncomplete",
+    "file.readOnlyFilesystem": "file.readOnlyFilesystem",
+    "file.renameUnavailable": "file.renameUnavailable",
+    "file.storageFull": "file.storageFull",
     "file.tooLarge": "file.tooLarge",
     "cache.exportFailed": "cache.exportFailed",
     "cache.invalidContent": "cache.invalidContent",
@@ -585,11 +588,17 @@ class ExecutionClient:
                 mapped_code = _REMOTE_ERROR_CODES.get(
                     code or "", "executionAgent.protocolError"
                 )
-            raise ExecutionClientError(
-                mapped_code,
+            params = (
                 response.error.params if response.error is not None
-                and not operation.startswith(("integration.browser.", "integration.mcp.")) else None,
+                and not operation.startswith(("integration.browser.", "integration.mcp.")) else None
             )
+            if mapped_code == "file.patchIncomplete" and params is not None and "causeCode" in params:
+                params = dict(params)
+                cause = params.pop("causeCode")
+                mapped_cause = _REMOTE_ERROR_CODES.get(cause, "") if isinstance(cause, str) else ""
+                if mapped_cause.startswith("file.") and mapped_cause != mapped_code:
+                    params["causeCode"] = mapped_cause
+            raise ExecutionClientError(mapped_code, params)
         try:
             return result_model.model_validate(response.result)
         except ValidationError as exc:

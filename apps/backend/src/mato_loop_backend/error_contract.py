@@ -216,6 +216,7 @@ _MESSAGES = {
     "file.pathAlreadyExists": "The destination path already exists.",
     "file.notAFile": "The target is not a regular file.",
     "file.previewUnavailable": "A preview is not available for this file.",
+    "file.readOnlyFilesystem": "The target filesystem is read-only.",
     "file.renameUnavailable": "Files cannot be renamed on this system.",
     "file.rootMutationForbidden": "The file root itself cannot be changed.",
     "file.revisionInvalid": "The file revision history is invalid.",

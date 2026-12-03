@@ -314,7 +314,13 @@ const messages = {
   'file.changed': () => 'Die Datei wurde seit dem Öffnen geändert. Öffne sie erneut und übernimm deine Änderungen in die aktuelle Version.',
   'file.accessDenied': () => 'Der Zugriff auf die Datei wurde verweigert.',
   'file.patchContextMismatch': () => 'Der Patch passt nicht mehr zum aktuellen Dateiinhalt. Lies die Datei erneut ein.',
-  'file.patchIncomplete': () => 'Der Patch wurde nicht vollständig ausgeführt. Dateien können bereits geändert worden sein, auch durch den fehlgeschlagenen Schritt. Lies die betroffenen Pfade vor einem erneuten Versuch erneut ein.',
+  'file.patchIncomplete': ({ params }) => {
+    const warning = 'Der Patch wurde nicht vollständig ausgeführt. Dateien können bereits geändert worden sein, auch durch den fehlgeschlagenen Schritt. Lies die betroffenen Pfade vor einem erneuten Versuch erneut ein.'
+    const code = params?.causeCode
+    return typeof code === 'string' && code.startsWith('file.') && code !== 'file.patchIncomplete' && Object.hasOwn(messages, code)
+      ? `${warning} Ursache: ${messages[code]({})}`
+      : warning
+  },
   'file.activeDirty': () => 'Die Datei enthält ungespeicherte Änderungen und kann vom Agenten nicht überschrieben werden.',
   'file.directoryNotEmpty': () => 'Der Ordner ist nicht leer. Aktiviere das rekursive Löschen ausdrücklich.',
   'file.directoryNotFound': () => 'Der Ordner wurde im ausgewählten Datei-Root nicht gefunden.',
@@ -340,6 +346,7 @@ const messages = {
   'file.previewUnavailable': () => 'Für diese Datei ist keine Vorschau verfügbar.',
   'file.revisionInvalid': () => 'Der Versionsverlauf dieser Datei ist ungültig.',
   'file.revisionNotFound': () => 'Die ausgewählte Dateiversion wurde nicht gefunden.',
+  'file.readOnlyFilesystem': () => 'Das Zieldateisystem ist schreibgeschützt.',
   'file.renameUnavailable': () => 'Dateien können auf diesem System nicht umbenannt werden.',
   'file.sessionRequired': () => 'Für Sessiondateien muss die Session zuerst gespeichert werden.',
   'file.sessionMutationForbidden': () => 'Im Session-Root können nur Pfade unter „files“ verändert werden.',

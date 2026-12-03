@@ -124,13 +124,15 @@ describe('API error messages', () => {
     )
   })
   it('warns that an incomplete patch may have mutated even its failed operation', () => {
+    const warning = 'Der Patch wurde nicht vollständig ausgeführt. Dateien können bereits geändert worden sein, auch durch den fehlgeschlagenen Schritt. Lies die betroffenen Pfade vor einem erneuten Versuch erneut ein.'
     expect(apiErrorMessage({ error: {
       code: 'file.patchIncomplete',
       message: 'private remote detail',
       params: { completedOperations: 0, totalOperations: 2, failedOperationIndex: 0, path: '/tmp/first' }
-    } })).toBe(
-      'Der Patch wurde nicht vollständig ausgeführt. Dateien können bereits geändert worden sein, auch durch den fehlgeschlagenen Schritt. Lies die betroffenen Pfade vor einem erneuten Versuch erneut ein.'
-    )
+    } })).toBe(warning)
+    expect(apiErrorMessage({ error: {
+      code: 'file.patchIncomplete', params: { causeCode: 'file.storageFull' }
+    } })).toBe(`${warning} Ursache: Für diese Datei ist nicht genügend Speicherplatz verfügbar.`)
   })
 
   it('distinguishes denied and unavailable file access', () => {
