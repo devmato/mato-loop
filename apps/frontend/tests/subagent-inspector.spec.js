@@ -596,9 +596,9 @@ describe('subagent inspector navigation and presentation', () => {
     const target = transcript.closest('.q-scrollarea__container')
     Object.defineProperty(target, 'clientHeight', { value: 400 })
     const height = vi.spyOn(target, 'scrollHeight', 'get').mockImplementation(() =>
-      historyHeader.getAttribute('aria-expanded') === 'true' ? 475 : 400)
+      historyHeader.getAttribute('aria-expanded') === 'true' ? 1075 : 1000)
     historyHeader.click()
-    await vi.waitFor(() => expect(target.scrollTop).toBe(75))
+    await vi.waitFor(() => expect(target.scrollTop).toBe(675))
     height.mockRestore()
     target.scrollTop = 0
     expect(inspector.textContent).toContain('Ich prüfe die Datei.')

@@ -575,6 +575,33 @@ describe('voice attachment composer', () => {
     await vi.waitFor(() => expect(chat.liveTranscriptSessionId).toBe('session-1'))
   })
 
+  it('loads newer history after an older prefetch without a second scroll gesture', async () => {
+    const id = '550e8400-e29b-41d4-a716-446655440003'
+    const message = (id, minute) => ({ id, role: 'user', content: id, createdAt: `2026-01-01T00:0${minute}:00Z` })
+    const target = document.createElement('div')
+    Object.defineProperties(target, {
+      clientHeight: { value: 400 }, scrollHeight: { value: 400 }, scrollTop: { get: () => 0, set: () => {} }
+    })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    const older = Promise.withResolvers()
+    mocks.scrollTarget = target
+    await router.push(`/?session=session-1&message=${id}`)
+    mocks.api.get.mockImplementation(async (url, config) => ({
+      data: url === '/sessions/session-1' ? { id: 'session-1', messages: [message('latest', 3)], nextMessageCursor: 'latest' }
+        : url.endsWith('/window') ? { items: [message(id, 2)], nextCursor: id, newerCursor: id }
+          : url.endsWith('/messages') ? config.params.newer ? { items: [message('latest', 3)] } : await older.promise
+            : { items: [] }
+    }))
+    const pageRequests = () => mocks.api.get.mock.calls.filter(([url]) => url.endsWith('/messages')).map(([, config]) => Boolean(config.params.newer))
+    showPage.value = true
+    await vi.waitUntil(() => pageRequests().length === 1)
+    target.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }))
+    expect(pageRequests()).toEqual([false])
+    older.resolve({ items: [message('earlier', 1)] })
+    await vi.waitFor(() => expect(root.querySelector('[data-message-id="latest"]')).not.toBeNull())
+    expect(pageRequests()).toEqual([false, true])
+  })
+
   it('hides the down arrow at the bottom even after the scroll gesture ends', async () => {
     const target = document.createElement('div')
     Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { value: 1400 } })
@@ -779,7 +806,7 @@ describe('voice attachment composer', () => {
     expect(target.scrollTop).toBe(300)
   })
 
-  it('keeps a collapsed opening preview still and preloads on an upward gesture', async () => {
+  it('fills a collapsed opening preview without waiting for a scroll gesture', async () => {
     const older = vi.fn(async () => {
       await new Promise(resolve => setTimeout(resolve, 120))
       return { data: {
@@ -802,32 +829,42 @@ describe('voice attachment composer', () => {
     mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
       ? { id: 'session-1', messages, nextMessageCursor: 'older' }
       : url === '/sessions/session-1/messages' ? (await older()).data : { items: [] } }))
-    vi.useFakeTimers()
-    showPage.value = true
-    await nextTick()
-    await vi.advanceTimersByTimeAsync(1000)
-    const latest = () => root.querySelector('.chat-transcript:not(.invisible) [data-message-id="reply-59"]')
-    expect(latest()).not.toBeNull()
-    expect(target.scrollTop).toBe(0)
-    expect(older).not.toHaveBeenCalled()
-    expect(mocks.api.get).toHaveBeenCalledWith('/sessions/session-1', expect.objectContaining({ params: { historyPreview: true, firstView: true } }))
-
     const getBounds = HTMLElement.prototype.getBoundingClientRect
     const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
       const top = 75 + earlierHeight() - target.scrollTop
       return this.dataset.messageId === 'reply-59' ? { top, bottom: top + 50 } : getBounds.call(this)
     })
     try {
-      target.dispatchEvent(new WheelEvent('wheel', { deltaY: -30 }))
-      // A fast request still in flight must not flash a spinner.
-      await vi.advanceTimersByTimeAsync(100)
-      expect(root.querySelector('.chat-transcript__history-progress')).toBeNull()
+      vi.useFakeTimers()
+      showPage.value = true
+      await nextTick()
       await vi.advanceTimersByTimeAsync(1000)
-      expect(older).toHaveBeenCalledTimes(1) // A stalled cursor does not retry on layout.
-      expect(latest()?.getBoundingClientRect().top).toBe(75)
+      const latest = root.querySelector('.chat-transcript:not(.invisible) [data-message-id="reply-59"]')
+      expect([older.mock.calls.length, latest?.getBoundingClientRect().top]).toEqual([1, 75])
     } finally {
       bounds.mockRestore()
     }
+  })
+
+  it('keeps the newest message in view after resizing while older history is pending', async () => {
+    const target = document.createElement('div')
+    let height = 400, resize
+    Object.defineProperties(target, { clientHeight: { get: () => height }, scrollHeight: { value: 500 } })
+    mocks.scrollTarget = target
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback) { resize = callback }
+      observe() {}
+      disconnect() {}
+    })
+    const older = vi.fn(() => new Promise(() => {}))
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
+      ? { id: 'session-1', messages: [{ id: 'latest', role: 'user' }], nextMessageCursor: 'older' }
+      : url.endsWith('/messages') ? await older() : { items: [] } }))
+    showPage.value = true
+    await vi.waitUntil(() => older.mock.calls.length === 1)
+    height = 250
+    resize()
+    await vi.waitFor(() => expect(target.scrollTop).toBe(250))
   })
 
   it('keeps an older partial section outside the preview on a background refresh', async () => {
