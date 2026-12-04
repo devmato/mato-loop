@@ -103,7 +103,7 @@ This file defines the mandatory working rules for coding agents in MatoLoop.
 
 - Follow `docs/harness.md#prompt-construction-and-cache-stability`. Keep stable host contracts before changing context; do not prepend changing counters, timestamps, or inventories to the reusable prefix.
 - Preserve turn-local history: replay profile reminders, Memory envelopes, reasoning, and tool images at their original user turn or source exchange. Do not rebuild old turns from today's state merely for presentation.
-- Keep wire serialization, schema order and adapter routing stable. Never cache permission decisions, skip post-approval checks, or revive revoked sources for cache reuse. Keep privacy and restoration authority isolated as specified in the harness.
+- Keep wire serialization, schema order and adapter routing stable. The selected model can see the session's stored history. Never silently substitute another chat model. New reads of private Memory, profile fields and other sessions remain access-controlled. Never cache permission decisions or skip post-approval checks; keep pseudonymization and restoration authority isolated.
 - Before changing repository discovery, read [its cache contract](docs/harness.md#repository-instructions). For any affected cache boundary, run the linked regressions and compare serialized prefixes across tool rounds and persisted follow-ups. Document intentional invalidation; never promise cache hits.
 
 ## Error Contract

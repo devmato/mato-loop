@@ -1271,8 +1271,8 @@ describe('chat drafts', () => {
     })
   })
 
-  it('applies effective defaults when a persisted model is removed', async () => {
-    api.post.mockResolvedValue({ data: { effectiveMemoryMode: 'read_only', memoryToolsAvailable: true, memoryUnavailableReason: null } })
+  it('preserves a persisted selection when the model is unavailable', async () => {
+    api.post.mockResolvedValue({ data: { effectiveMemoryMode: 'disabled', memoryToolsAvailable: false, memoryUnavailableReason: 'session.modelUnavailable' } })
     const chat = useChatStore()
     chat.sessionDefaults = {
       modelId: 'default-model',
@@ -1288,14 +1288,14 @@ describe('chat drafts', () => {
       memoryUnavailableReason: 'session.modelUnavailable'
     })
 
-    await chat.reconcileNewSession(['default-model'])
+    await chat.fetchDefaults()
 
     expect(chat.activeContext).toMatchObject({
-      modelId: 'default-model',
+      modelId: 'removed-model',
       memoryMode: 'read_only',
-      effectiveMemoryMode: 'read_only',
-      memoryToolsAvailable: true,
-      memoryUnavailableReason: null
+      effectiveMemoryMode: 'disabled',
+      memoryToolsAvailable: false,
+      memoryUnavailableReason: 'session.modelUnavailable'
     })
   })
 

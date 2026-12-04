@@ -83,6 +83,16 @@ def test_budget_is_reserved_before_each_send(tmp_path):
         session_cache_eval.reserve(path, 'copilot', 'model')
 
 
+def test_first_checkpoint_requires_cache_reads_on_the_result_that_was_kept():
+    accepted = {"acceptedPrefix": True, "cachedInputTokens": None}
+    rows = [{"acceptedSummaries": [accepted], "compactionUsage": [{"cachedInputTokens": 123_000}]}]
+    assert not session_cache_eval._accepted_summaries_hit_cache(rows)
+    accepted["cachedInputTokens"] = 0
+    assert not session_cache_eval._accepted_summaries_hit_cache(rows)
+    accepted["cachedInputTokens"] = 123_000
+    assert session_cache_eval._accepted_summaries_hit_cache(rows)
+
+
 async def test_backend_rejects_eval_ledger_outside_dev(monkeypatch, tmp_path):
     from mato_loop_backend import app
 

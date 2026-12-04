@@ -8,8 +8,14 @@
   >
     <q-card-section class="model-runtime-grid q-px-none q-pb-none">
       <div class="model-runtime-context-field">
+        <AppSelect
+          v-model="form.contextWindowMode"
+          outlined emit-value map-options
+          label="Kontextlimit"
+          :options="contextWindowOptions"
+        />
         <q-input dense
-          v-model.number="form.contextWindowTokens"
+          v-model.number="contextWindowTokens"
           outlined
           hide-bottom-space
           type="number"
@@ -17,17 +23,10 @@
           step="1"
           label="Kontextfenster (Tokens)"
           :hint="contextWindowHint"
-          :disable="form.useDiscoveredContextWindow && form.discoveredContextWindowTokens != null"
+          :readonly="form.contextWindowMode !== 'custom' && form.discoveredContextWindowTokens != null"
           lazy-rules
-          :rules="[positiveIntegerRule, value => Number(value) >= 2 || 'Das Kontextfenster muss mindestens 2 Tokens umfassen.']"
-        />
-        <q-btn
-          v-if="form.discoveredContextWindowTokens != null"
-          flat
-          no-caps
-          color="primary"
-          :label="form.useDiscoveredContextWindow ? 'Manuell festlegen' : 'Providerwert verwenden'"
-          @click="toggleProviderContextWindow"
+          :rules="[positiveIntegerRule, value => Number(value) >= 2 || 'Das Kontextfenster muss mindestens 2 Tokens umfassen.',
+            value => Number(value) <= (form.discoveredContextWindowTokens ?? 10000000) || 'Das Kontextfenster überschreitet das Maximum.']"
         />
       </div>
       <div>
@@ -35,7 +34,7 @@
           :model-value="form.maxOutputTokens == null"
           color="primary"
           label="Ausgabelimit: Auto"
-          @update:model-value="form.maxOutputTokens = $event ? null : (form.discoveredMaxOutputTokens ?? form.contextWindowTokens)"
+          @update:model-value="form.maxOutputTokens = $event ? null : (form.discoveredMaxOutputTokens ?? contextWindowTokens)"
         />
         <div v-if="generationOptionsOmitted" class="text-caption app-muted q-mb-sm">
           Bei ChatGPT Codex wird kein Ausgabelimit übertragen. Die Einstellung beeinflusst nur die interne Kontextplanung; die Ausgabe begrenzt der Provider.
@@ -164,6 +163,7 @@
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { computed } from 'vue'
+import { effectiveContextWindow } from './model-runtime'
 
 defineOptions({ name: 'ModelRuntimeFields' })
 
@@ -207,15 +207,18 @@ function selectTrust(value) {
   form.value.trustLevel = value === 'inherit' ? null : value
   if (value === 'public') form.value.pseudonymizationEnabled = true
 }
-const contextWindowHint = computed(() => {
-  if (form.value.discoveredContextWindowTokens == null) {
-    return 'Der Provider meldet kein Kontextfenster; der konfigurierte Wert wird verwendet.'
-  }
-  if (form.value.useDiscoveredContextWindow) {
-    return `Automatisch vom Provider erkannt: ${form.value.discoveredContextWindowTokens.toLocaleString('de-DE')} Tokens.`
-  }
-  return `Manueller Override; Providerwert: ${form.value.discoveredContextWindowTokens.toLocaleString('de-DE')} Tokens.`
+const contextWindowOptions = computed(() => [
+  { label: 'Empfohlen', value: 'recommended' },
+  { label: 'Maximal', value: 'maximum', disable: form.value.discoveredContextWindowTokens == null },
+  { label: 'Eigener Wert', value: 'custom' }
+])
+const contextWindowTokens = computed({
+  get: () => effectiveContextWindow(form.value),
+  set: (value) => { form.value.contextWindowTokens = value }
 })
+const contextWindowHint = computed(() => form.value.discoveredContextWindowTokens == null
+  ? 'Der Provider meldet kein Kontextfenster.'
+  : `Maximum laut Provider: ${form.value.discoveredContextWindowTokens.toLocaleString('de-DE')} Tokens.`)
 const outputLimitHint = computed(() => form.value.discoveredMaxOutputTokens == null
   ? 'Provider-Ausgabelimit unbekannt. Auto überträgt kein Limit; die Ausgabe begrenzt der Provider.'
   : `Gemeldetes Provider-Ausgabelimit: ${form.value.discoveredMaxOutputTokens.toLocaleString('de-DE')} Tokens.`)
@@ -228,12 +231,4 @@ function positiveNumberRule(value) {
   return Number.isFinite(Number(value)) && Number(value) > 0 || 'Bitte gib eine positive Zahl ein.'
 }
 
-function toggleProviderContextWindow() {
-  if (form.value.useDiscoveredContextWindow) {
-    form.value.useDiscoveredContextWindow = false
-    return
-  }
-  form.value.useDiscoveredContextWindow = true
-  form.value.contextWindowTokens = form.value.discoveredContextWindowTokens
-}
 </script>

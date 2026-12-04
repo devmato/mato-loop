@@ -73,7 +73,7 @@ async def test_unresolved_tool_placeholder_repair(monkeypatch, repair_fails) -> 
 
     assert (
         attempts,
-        ["Regenerate the needed calls" in (item["runtime_context"] or "") for item in projections],
+        ["Regenerate the needed calls" in item["revocable_context"] for item in projections],
         [event["code"] for event in events if event["type"] == "run.warning"],
         [event["type"] for event in events if event["type"] == "message.continued"],
         [call.args[0].id for call in tool_registry._execute_definition.await_args_list],

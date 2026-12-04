@@ -9,7 +9,6 @@ from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.models import UserAccount
 from mato_loop_backend.providers.settings_service import (
     DEFAULT_MODEL_FIELDS,
-    first_available_agent_model,
     model_reference_available,
 )
 from mato_loop_backend.security import require_admin, require_user
@@ -42,12 +41,10 @@ async def get_defaults(user: Annotated[UserAccount, Depends(require_user)], db: 
     instance = await SettingsStore.load(db, ModelDefaultsSettings)
     configured = instance if scope == "instance" else await SettingsStore.load(db, UserModelDefaultsSettings, user_id=user.id)
     effective = await load_effective_ai(db, user.id, include_personal=scope == "personal")
-    automatic_model_id = first_available_agent_model(effective)
     fields = set(ModelDefaults.model_fields)
     profiles = await load_effective_agent_profiles(db, user.id, include_personal=scope == "personal", include_integrations=scope == "personal")
     return {
         "personalSettingsEnabled": instance.personal_settings_enabled,
-        "automaticModelId": str(automatic_model_id) if automatic_model_id else None,
         "configured": configured.model_dump(mode="json", by_alias=True, include=fields),
         "inherited": instance.model_dump(mode="json", by_alias=True, include=fields) if scope == "personal" else ModelDefaults().model_dump(mode="json", by_alias=True),
         "effective": effective.model_dump(mode="json", by_alias=True, include=fields),
@@ -76,7 +73,7 @@ async def save_defaults(payload: ModelDefaults, user: Annotated[UserAccount, Dep
         if voice not in speech_model.discovery_metadata.get("speech_voices", []):
             raise ApiError(422, "validation.invalidChoice", field="speechGenerationVoices")
     try:
-        inherited_model_id = (instance.default_model_id if scope == "personal" else None) or first_available_agent_model(ai)
+        inherited_model_id = instance.default_model_id if scope == "personal" else None
         validate_chat_model(ai, ChatModelOverride(model_id=payload.default_model_id, reasoning_effort=payload.reasoning_effort), inherited_model_id)
         choices = payload.profile_models if "profile_models" in payload.model_fields_set else configured.profile_models
         if choices:
@@ -90,7 +87,7 @@ async def save_defaults(payload: ModelDefaults, user: Annotated[UserAccount, Dep
                     raise ApiError(422, "agentProfile.selectedUnavailable", field="profileModels")
                 inherited = instance.profile_models.get(profile_id) if scope == "personal" else None
                 candidates = ((inherited.model_id if inherited else None), payload.default_model_id, inherited_model_id)
-                profile_model_id = next((model_id for model_id in candidates if model_id is not None and model_reference_available(ai, "default_model_id", model_id)), None)
+                profile_model_id = next((model_id for model_id in candidates if model_id is not None), None)
                 validate_chat_model(ai, choice, profile_model_id, defer_unavailable=unchanged)
     except SessionServiceError as exc:
         raise ApiError(exc.status_code, exc.code, field=exc.field) from exc

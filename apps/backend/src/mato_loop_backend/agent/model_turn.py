@@ -227,7 +227,13 @@ async def complete_model_turn(
     if projection.compacted:
         diagnostic.pop("warning", None)
         diagnostic["comparison"] = "compaction"
-    elif diagnostic.get("warning") == "low-cache-reuse":
+        diagnostic["reason"] = projection.checkpoint_reason
+    if diagnostic and diagnostic.get("comparison") not in {None, "append", "first-observation"}:
+        # Content-free: kinds and counts only, so intended and unexpected breaks are distinguishable.
+        logger.info("Provider prefix changed: comparison=%s reason=%s matchingItems=%s previousKind=%s currentKind=%s",
+                    diagnostic["comparison"], diagnostic.get("reason"), diagnostic.get("matchingHistoryItems"),
+                    diagnostic.get("previousItemKind"), diagnostic.get("currentItemKind"))
+    if diagnostic and diagnostic.get("warning") == "low-cache-reuse":
         logger.warning("Low provider cache reuse: comparison=%s matchingItems=%d",
                        diagnostic["comparison"], diagnostic["matchingHistoryItems"])
     if await runtime._await_continuations(run.id):
@@ -267,6 +273,7 @@ async def persist_model_response(
     research_source_titles: dict[str, str],
     live_tool_calls: dict[UUID, list[dict[str, Any]]],
     hold_response: bool,
+    chat_usage_sample: dict | None = None,
 ) -> tuple[Message, bool]:
     starts_memory_workflow = any(
         call.name == "memory_write"
@@ -294,6 +301,7 @@ async def persist_model_response(
         runtime_state = {}
     provider_data["_matoloop"] = {
         **runtime_state,
+        **({'chatUsageSample': chat_usage_sample} if chat_usage_sample else {}),
         **run_support._run_metadata(run),
         **({"dispatchedToolCallIds": routed_ids} if (routed_ids := [call.id for call in calls if call.via_dispatch]) else {}),
         **({"completionCause": "agent.toolCallLimitReached"} if tool_budget_exhausted else {}),

@@ -11,7 +11,7 @@ from tool_helpers import _context
 
 import mato_loop_backend.agent.loop as agent_loop
 from mato_loop_backend.agent.context import ContextManager
-from mato_loop_backend.agent.projection import _projection_messages
+from mato_loop_backend.agent.projection import CHECKPOINT_HEADER, _projection_messages
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.agent.tool_round import persist_tool_result
 from mato_loop_backend.files.service import RootFileService
@@ -113,6 +113,10 @@ async def test_followup_reuses_only_current_authorized_skill_context(monkeypatch
         return PermissionDecision.ALLOW
 
     monkeypatch.setattr(AgentRuntime, "_authorize", authorize)
+    async def scalar(statement):
+        return None if statement.column_descriptions[0].get("entity") is ContextSummary else db.scalar.return_value
+
+    db.scalar.side_effect = scalar
     await AgentRuntime._execute_loop(db, run)
 
     assert len(requests) == 1
@@ -147,7 +151,8 @@ async def test_followup_reuses_only_current_authorized_skill_context(monkeypatch
             assert second[key][:len(retained)] == retained
             assert second["tools"] == first["tools"]
 
-        summary = ContextSummary(covered_through_message_id=results[-1].id, content="Wrote an update.")
+        summary = ContextSummary(covered_through_message_id=results[-1].id,
+                                 content=CHECKPOINT_HEADER + '{"dependencies":null}\nWrote an update.')
         db.scalar.side_effect = None
         db.scalar.return_value = summary
         read_bytes = AsyncMock(side_effect=AssertionError("Compacted reference should not be read"))

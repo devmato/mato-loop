@@ -571,14 +571,15 @@ async def test_continuation_rejects_coding_commands_before_run_reservation(monke
     reserve.assert_not_called()
 
 
-def test_command_task_survives_compaction_and_model_session_retrieval():
+def test_command_checkpoint_keeps_user_text_not_workflow_instructions():
     marker = "Target: origin/develop; merge review before publishing."
     message = Message(id=uuid4(), role="user", content="/git-merge", provider_data={"_matoloop": {
         "codingCommand": {"instructions": marker},
     }})
     summary = _summary_source(None, [message])
     retrieved, _ = _message_item(message, 12_000, {}, TrustLevel.PRIVATE, reference_tool_results=False)
-    assert all(marker in text for text in (summary, retrieved["content"]))
+    assert "/git-merge" in summary and marker not in summary
+    assert marker in retrieved["content"]
 
 
 @pytest.mark.parametrize("name", list(OUTPUT_FORMATS))

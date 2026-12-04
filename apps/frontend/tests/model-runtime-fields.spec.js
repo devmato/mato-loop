@@ -47,7 +47,7 @@ it('keeps pseudonymization active with private models when the trust selector is
 })
 
 it('toggles Auto, validates manual ceilings independently and never edits them on context changes', async () => {
-  const form = reactive(modelRuntimeForm({ discoveredContextWindowTokens: 4096 }))
+  const form = reactive(modelRuntimeForm({ discoveredContextWindowTokens: 4096, recommendedContextWindowTokens: 2048 }))
   let qform
   root = document.createElement('div')
   document.body.append(root)
@@ -65,9 +65,17 @@ it('toggles Auto, validates manual ceilings independently and never edits them o
   await nextTick()
   expect(form.maxOutputTokens).toBe(128000)
   form.maxOutputTokens = 64000
-  root.querySelector('.model-runtime-context-field button').click()
+  root.querySelector('.model-runtime-context-field .q-select input').click()
+  const option = () => [...document.querySelectorAll('[role="option"] .q-item__label')]
+    .find((item) => item.textContent === 'Empfohlen')
+  await vi.waitUntil(option)
+  option().click()
   await nextTick()
-  expect(form.contextWindowTokens).toBe(4096)
+  expect(form.contextWindowMode).toBe('recommended')
+  expect(root.querySelector('.model-runtime-context-field input[type="number"]').value).toBe('2048')
+  form.contextWindowMode = 'maximum'
+  await nextTick()
+  expect(root.querySelector('.model-runtime-context-field input[type="number"]').value).toBe('4096')
   expect(form.maxOutputTokens).toBe(64000)
   expect(await qform.validate()).toBe(true)
   form.maxOutputTokens = 0
@@ -83,7 +91,7 @@ it('toggles Auto, validates manual ceilings independently and never edits them o
   toggle.click()
   await nextTick()
   expect(form.maxOutputTokens).toBe(8192)
-  form.useDiscoveredContextWindow = false
+  form.contextWindowMode = 'custom'
   form.contextWindowTokens = 1
   form.maxOutputTokens = null
   await nextTick()

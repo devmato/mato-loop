@@ -154,10 +154,6 @@ def select_provider_images(
                            and source_role == "user" and attachment.get("category") == "user_upload"
                            and not attachment.get("historical") and type(attachment.get("file_revision")) is int
                            and attachment["file_revision"] > 0)
-        if retained_upload and attachment.get("trust_level") not in (
-            {"public", "private"} if target_trust_level == "private" else {"public"}
-        ):
-            continue
         if isinstance(attachment_id, str) and attachment_id in required_order:
             candidates.append(
                 (-1, required_order[attachment_id], message_index, source_order, attachment)

@@ -8,6 +8,7 @@ import os
 import sqlite3
 import time
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -15,10 +16,18 @@ from uuid import UUID, uuid4
 import httpx
 from sqlalchemy import func, select
 
+from mato_loop_backend.agent.projection import checkpoint_header
 from mato_loop_backend.auth.sessions import create_login_session, remove_login_session
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory, engine
-from mato_loop_backend.models import AgentRun, ChatSession, Message, TokenUsage, UserAccount
+from mato_loop_backend.models import (
+    AgentRun,
+    ChatSession,
+    ContextSummary,
+    Message,
+    TokenUsage,
+    UserAccount,
+)
 from mato_loop_backend.sessions.service import ACTIVE_RUN_STATUSES
 from mato_loop_backend.settings import (
     effective_model_pseudonymization,
@@ -63,6 +72,12 @@ def _cache_metrics(
         }
     )
     return values
+
+
+def _accepted_summaries_hit_cache(rows):
+    accepted = [item for row in rows for item in row['acceptedSummaries']]
+    return bool(accepted) and all(item.get('acceptedPrefix') and (item.get('cachedInputTokens') or 0) > 0
+                                  for item in accepted)
 
 
 class SessionCacheEvaluator:
@@ -254,8 +269,6 @@ class SessionCacheEvaluator:
             "sessionId": str(session_id),
             "runId": str(run_id),
             "passed": normalized_answer == expected,
-            "expected": expected,
-            "answer": message.content,
             "runTrustLevel": run.trust_level,
             "runPseudonymization": run.pseudonymization_enabled,
             "inputTokens": input_tokens,
@@ -264,6 +277,7 @@ class SessionCacheEvaluator:
             "cacheWriteInputTokens": cache_write_tokens,
             **cache,
             "modelRequest": performance.get("modelRequest"),
+            "cacheComparison": performance.get("cacheComparison"),
             "effectiveToolCount": performance.get("effectiveToolCount"),
             "offeredToolCount": performance.get("offeredToolCount"),
             "estimatedInputTokens": performance.get("estimatedInputTokens"),
@@ -272,6 +286,65 @@ class SessionCacheEvaluator:
             "providerDurationMs": performance.get("providerDurationMs"),
             "elapsedSeconds": round(time.monotonic() - started, 3),
         }
+
+    async def long_history(self):
+        defaults = await self._json('POST', '/sessions/defaults', payload={'model_id': str(self.model_id)})
+        computer = defaults['preferredExecutionAgentId']
+        session = await self._json('POST', '/sessions', payload={'content': None, 'model_id': str(self.model_id),
+            'memory_mode': 'disabled', 'preferred_execution_agent_id': computer,
+            **({'current_directory': defaults['currentDirectory']} if computer else {}),
+            **({'reasoning_effort': self.reasoning_effort} if self.reasoning_effort else {})})
+        sid = UUID(session['session']['id'])
+        self.session_ids.append(sid)
+        await self._json('PATCH', f'/sessions/{sid}', payload={'title': 'Long synthetic cache check'})
+        # Seed completed exchanges only; every measured follow-up goes through ordinary admission and transport.
+        messages = []
+        for i in range(self.args.history_batches):
+            name = 'shell_run'
+            evidence = '\n'.join(f'Row {i}.{n}: rack {n % 9}, units {i+n}, checked.' for n in range(135))
+            messages.extend([('user', {'content': 'Inspect this synthetic inventory batch.'}),
+                ('assistant', {'tool_calls': [{'id': f'call_{i}', 'name': name, 'arguments': {
+                    'command': 'printf "synthetic inventory\\n"'}}]}),
+                ('tool', {'content': json.dumps({'exitCode': 0, 'output': {'stdout': evidence}}),
+                          'tool_call_id': f'call_{i}', 'provider_data': {'_matoloop': {
+                              'toolName': name, 'contextPreviewCharacters': None}}}),
+                ('assistant', {'content': 'Batch checked.'})])
+        async with AsyncSessionFactory() as db:
+            start = datetime.now(UTC) - timedelta(hours=1)
+            db.add_all([Message(session_id=sid, role=role, trust_level='public', created_at=start + timedelta(seconds=i),
+                                **{'content': '', **fields}) for i, (role, fields) in enumerate(messages)])
+            await db.commit()
+        rows = []
+        extras = [''] * self.args.history_turns
+        extras[min(2, len(extras) - 1)] = 'inventory checks passed.\n' * 1600
+        for i, extra in enumerate(extras):
+            started = time.monotonic()
+            rid = await self._send(sid, extra + 'Reply with only OK. Do not call tools.')
+            row = await self._record(turn=i+1, phase='long_history', expected='OK', session_id=sid, run_id=rid,
+                                     started=started, previous=rows[-1] if rows else None)
+            async with AsyncSessionFactory() as db:
+                active_run = await db.get(AgentRun, rid)
+                row['executionAgentId'] = str(active_run.execution_agent_id) if active_run.execution_agent_id else None
+                row['passed'] &= row['executionAgentId'] == computer
+                summaries = list(await db.scalars(select(ContextSummary.content).where(ContextSummary.session_id == sid)
+                                                 .order_by(ContextSummary.created_at, ContextSummary.id)))
+                row['checkpoints'] = len(summaries)
+                previous_checkpoints = rows[-1]['checkpoints'] if rows else 0
+                row['phase'] = ('first_post_checkpoint' if len(summaries) > previous_checkpoints else
+                                'warm_post_checkpoint' if len(summaries) else 'long_history')
+                row['acceptedSummaries'] = [{key: header.get(key) for key in ('acceptedPrefix', 'cachedInputTokens')}
+                    for content in summaries[rows[-1]['checkpoints'] if rows else 0:]
+                    for header in [checkpoint_header(content)]]
+                attempts = (await db.scalars(select(TokenUsage).where(
+                    TokenUsage.run_id == rid, TokenUsage.purpose == 'compaction',
+                ).order_by(TokenUsage.created_at, TokenUsage.id))).all()
+                row['compactionUsage'] = [{
+                    'status': attempt.status, 'inputTokens': attempt.input_tokens,
+                    'cachedInputTokens': attempt.cached_input_tokens, 'outputTokens': attempt.output_tokens,
+                } for attempt in attempts]
+            rows.append(row)
+            print(json.dumps({k: row[k] for k in ('turn', 'inputTokens', 'cachedInputTokens', 'checkpoints', 'reusablePrefixCoverage')}), flush=True)
+        return rows
 
     async def scenario(self, ledger: str):
         from PIL import Image
@@ -394,9 +467,17 @@ async def run(args: argparse.Namespace) -> int:
         raise RuntimeError('Run against the local dev backend with its cache-eval ledger enabled.')
     try:
         await evaluator.prepare()
-        rows = await evaluator.scenario(ledger)
+        rows = await evaluator.long_history() if args.long_history else await evaluator.scenario(ledger)
         passed = all(row['passed'] for row in rows) and all(
-            (row['reusablePrefixCoverage'] or 0) >= 0.95 for row in rows[1:])
+            (row['reusablePrefixCoverage'] or 0) >= 0.95 for previous, row in zip(rows, rows[1:], strict=False)
+            if previous.get('checkpoints') == row.get('checkpoints'))
+        if args.long_history:
+            passed &= max(row['inputTokens'] or 0 for row in rows) > 100_000
+            passed &= _accepted_summaries_hit_cache(rows)
+            passed &= any(row['phase'] == 'warm_post_checkpoint' for row in rows)
+            passed &= all((row['cacheComparison'] or {}).get('comparison') == 'append'
+                          for previous, row in zip(rows, rows[1:], strict=False)
+                          if previous['checkpoints'] == row['checkpoints'])
     finally:
         failures = await evaluator.cleanup()
         await engine.dispose()
@@ -445,6 +526,8 @@ def install(path):
             provider = "codex"
         elif host in {"api.github.com", "github.com"} or host.endswith(".githubcopilot.com"):
             provider = "copilot"
+        elif host == os.environ.get("MATO_LOOP_CACHE_EVAL_COMPATIBLE_HOST") or request.url.path.endswith(("/responses", "/chat/completions")):
+            provider = "compatible"
         else:
             provider = None
         if provider:
@@ -476,6 +559,10 @@ def parser() -> argparse.ArgumentParser:
     value.add_argument('--title-timeout', type=float, default=60)
     value.add_argument('--output', default='/workspace/data/session-cache.json')
     value.add_argument('--marker', help='Expected contents of cache-marker.txt on the second test computer')
+    value.add_argument('--long-history', action='store_true', help='Measure repeated turns near the compaction boundary')
+    value.add_argument('--history-batches', type=int, default=34, help='Synthetic exchange count for --long-history')
+    value.add_argument('--history-turns', type=int, default=5, choices=range(2, 6),
+                       help='Measured --long-history turns; the third, or last, adds growth that triggers compaction')
     return value
 
 
@@ -484,7 +571,7 @@ def main() -> None:
     args = argument_parser.parse_args()
     if not args.model and args.adapter not in DEFAULT_MODELS:
         argument_parser.error(f"--model is required for --adapter {args.adapter}")
-    if not args.marker:
+    if not args.marker and not args.long_history:
         argument_parser.error('--marker is required')
     raise SystemExit(asyncio.run(run(args)))
 

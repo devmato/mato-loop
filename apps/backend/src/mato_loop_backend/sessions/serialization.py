@@ -637,10 +637,12 @@ def message_payload(
 
 
 def context_summary_payload(item: ContextSummary) -> dict[str, Any]:
+    from mato_loop_backend.agent.projection import checkpoint_text
+
     return {
         "id": str(item.id),
         "coveredThroughMessageId": str(item.covered_through_message_id),
-        "content": item.content,
+        "content": checkpoint_text(item.content),
         "isFallback": item.is_fallback,
         "createdAt": item.created_at.isoformat() if item.created_at else None,
     }

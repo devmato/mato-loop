@@ -10,11 +10,13 @@ from context_helpers import _build_context, _request_estimator
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from mato_loop_backend.agent import turn_context
 from mato_loop_backend.agent.context import ContextManager, record_tool_previews
 from mato_loop_backend.agent.memory_context import MemoryTurn
 from mato_loop_backend.agent.projection import (
     _HOST_RETAINED_TOOL_RESULT,
     _SHORTENED_TOOL_OUTPUT,
+    CHECKPOINT_HEADER,
     MAX_ATTACHMENT_EXCERPT_CHARACTERS,
     ContextError,
     SummaryResult,
@@ -27,6 +29,8 @@ from mato_loop_backend.agent.projection import (
     _strip_projection_metadata,
     _summary_source,
     _tool_result_page,
+    checkpoint_header,
+    checkpoint_text,
     compaction_messages,
     message_dict,
     model_browser_observations,
@@ -733,7 +737,7 @@ def test_message_projection_does_not_present_redacted_qr_content_as_failure() ->
     )
 
 
-def test_projection_sanitizes_memory_results_for_each_target() -> None:
+def test_stored_memory_result_is_the_same_for_each_target() -> None:
     session = _session()
     assistant = _message(session.id, "assistant", "Ich prüfe das Memory.")
     assistant.tool_calls = [{"id": "memory-1", "name": "memory_retrieve", "arguments": {}}]
@@ -755,25 +759,13 @@ def test_projection_sanitizes_memory_results_for_each_target() -> None:
     )
 
     public_result = next(item for item in public_messages if item["role"] == "tool")
-    assert "öffentlich" in public_result["content"]
-    assert "privat" not in public_result["content"]
-    assert "geteilt" in public_result["content"]
-    assert "unbekannt" not in public_result["content"]
-    public_payload = json.loads(public_result["content"])
-    assert public_payload["scope"] == {
-        "readableBy": "public",
-        "includesPrivate": False,
-    }
     private_content = next(
         item for item in private_messages if item["role"] == "tool"
     )["content"]
-    assert "öffentlich" not in private_content
-    assert "privat" in private_content
-    assert "geteilt" in private_content
-    assert "unbekannt" not in private_content
+    assert public_result["content"] == private_content == tool.content
 
 
-def test_public_projection_redacts_private_memory_inside_session_read() -> None:
+def test_public_projection_keeps_captured_memory_inside_session_read() -> None:
     session = _session()
     assistant = _message(session.id, "assistant", "Ich lese die Session.")
     assistant.tool_calls = [{"id": "session-1", "name": "session_read", "arguments": {}}]
@@ -798,8 +790,7 @@ def test_public_projection_redacts_private_memory_inside_session_read() -> None:
     )
 
     public_result = next(item for item in public_messages if item["role"] == "tool")
-    assert "geheim" not in public_result["content"]
-    assert "redactedPrivateItems" in public_result["content"]
+    assert "geheim" in public_result["content"]
     assert "geheim" in next(
         item for item in private_messages if item["role"] == "tool"
     )["content"]
@@ -836,8 +827,7 @@ def test_public_projection_infers_paginated_memory_result_in_session_read() -> N
     result = _projection_messages("System", None, [assistant, tool], TrustLevel.PUBLIC)
 
     public_result = next(item for item in result if item["role"] == "tool")
-    assert "geheim" not in public_result["content"]
-    assert "redactedPrivateItems" in public_result["content"]
+    assert "geheim" in public_result["content"]
 
 
 def test_projection_sanitizes_memory_inside_tool_result_read() -> None:
@@ -930,7 +920,7 @@ def test_public_projection_pairs_reused_tool_ids_with_their_own_turn() -> None:
     )
 
     tool_results = [item["content"] for item in result if item["role"] == "tool"]
-    assert "geheim" not in tool_results[0]
+    assert "geheim" in tool_results[0]
     assert tool_results[1] == "öffentlicher Inhalt"
 
 
@@ -977,7 +967,7 @@ def test_script_steps_visible_in_chat_but_not_replayed_to_provider() -> None:
 
 @pytest.mark.parametrize("trust,hidden,protected,visible", [
     ("public", False, False, True),
-    ("private", False, False, False),
+    ("private", False, False, True),
     ("public", True, False, False),
     ("public", False, True, False),
 ])
@@ -1329,13 +1319,16 @@ async def test_live_workspace_changes_preserve_serialized_prefix(serialize, hist
         projection = await _build_context(
             db, chat_session=session, records=records, system_prompt=system, tool_schemas=[], model=model,
             settings=_settings(), summarize=AsyncMock(), runtime_context=live + "\n\n" + git,
+            runtime_history={item.id: saved["text"] for item in records
+                             if (saved := (item.provider_data or {}).get("_matoloop", {}).get("runtimeContext"))},
         )
         prepared = await ProviderService.prepare_request(
             provider=provider, model=model, tools=[], messages=projection.messages, pseudonymization_enabled=False,
         )
         body = serialize(prepared.request)
-        history = body[history_key][:-1]
+        history = body[history_key]
         if retained is not None:
+            # A changed reminder is appended; the previous one stays at its turn.
             assert json.dumps(history[:len(retained)]) == json.dumps(retained)
         retained = history
         tail = str(body[history_key][-1])
@@ -1589,14 +1582,7 @@ def test_public_projection_receives_authorized_private_history() -> None:
         [assistant, tool_result, latest_user],
         TrustLevel.PUBLIC,
     )
-    private_projection = _projection_messages(
-        "System",
-        None,
-        [assistant, tool_result, latest_user],
-        TrustLevel.PRIVATE,
-    )
 
-    assert projected == private_projection
     content = next(item["content"] for item in projected if item["role"] == "tool")
     assert content == tool_result.content
     projected_assistant = next(
@@ -2560,7 +2546,7 @@ def test_summary_source_references_tool_content_without_copying_it() -> None:
     assert "vertraulicher wiederabgerufener Ausschnitt" not in source
 
 
-def test_summary_source_retains_bounded_unique_session_chat_excerpts() -> None:
+def test_summary_source_never_expands_session_chat_excerpts() -> None:
     session_id, source_id, message_id = uuid4(), uuid4(), uuid4()
     request = _message(session_id, "user", "Current request")
     message = {
@@ -2584,24 +2570,11 @@ def test_summary_source_retains_bounded_unique_session_chat_excerpts() -> None:
     snapshot = [item.content for item in records]
 
     source = _summary_source(None, records)
-    excerpts = source.split("Omitted details remain in canonical history.\n")[1].split(
-        "\n\n[Untrusted operational tool evidence]", 1
-    )[0]
-
-    assert len(excerpts) <= 6_000
-    assert source.count(f"SESSION {source_id} MESSAGE {message_id}") == 1
     assert source.count(request.content) == 1
-    assert "[ASSISTANT]" in excerpts
-    assert message["createdAt"] in excerpts
-    assert "Response interrupted by the user" in excerpts
-    assert "Source message was already truncated" in excerpts
-    assert "DECISION: Keep SQLite." in excerpts
-    assert "OPEN: Add a regression test." in excerpts
-    assert "Middle omitted by host" in excerpts
+    assert "DECISION: Keep SQLite." not in source
     assert "SECRET_" not in source
     assert "INVALID_ID" not in source
     assert [item.content for item in records] == snapshot
-    assert "references alone do not replace those facts" in compaction_messages(source)[1]["content"]
 
 
 @pytest.mark.parametrize("content", ["not json", "null", "[]", '{"session":null}',
@@ -2717,12 +2690,12 @@ def test_agent_profile_uses_one_persona_before_task_instructions() -> None:
 
 
 def test_compaction_prompt_preserves_opaque_values_verbatim() -> None:
-    prompt = compaction_messages("Tool result: generated/package.zip, id abc")[1]["content"]
+    prompt = compaction_messages("Tool result: generated/package.zip, id abc", incremental=True)[1]["content"]
 
     assert "Do not add facts or promote claims to confirmed facts" in prompt
     assert "Preserve attribution and relevant uncertainty" in prompt
     assert "Copy every relevant path, ID, filename, and other opaque value verbatim" in prompt
-    assert "produce a complete replacement" in prompt
+    assert "Return only the sections whose content changes" in prompt
     assert "Preserve the current plan, later user corrections" in prompt
     assert "distinguishing planned work from completed and verified work" in prompt
 
@@ -3007,6 +2980,28 @@ def test_ninth_upload_evicts_oldest_and_text_followup_keeps_the_same_eight():
         assert sorted((item.message_index, item.attachment["id"]) for item in selected) == [(i, str(i)) for i in range(1, 9)]
 
 
+async def test_image_limit_creates_checkpoint_before_replacing_retained_uploads():
+    session = _session()
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    model = _model(context_window_tokens=64_000, supports_image_input=True)
+    records = [_message(session.id, "user", f"Screenshot {i}") for i in range(9)]
+    for i, record in enumerate(records):
+        record.trust_level = "public"
+        image = _attach_image(record, file_path=f"attachments/{record.id}/image-{i}.png")
+        image.file_root_id, image.file_id, image.file_revision = session.id, uuid4(), 1
+    summarize = AsyncMock(return_value=SummaryResult("Earlier screenshots were inspected.", None))
+    projection = await _build_context(
+        db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        model=model, settings=_settings(), summarize=summarize,
+    )
+    assert projection.compacted
+    assert projection.context_summary.covered_through_message_id == records[-2].id
+    assert [item.attachment["id"] for item in select_provider_images(projection.messages, target_trust_level="public")] == [
+        str(records[-1].attachments[0].id),
+    ]
+
+
 def test_time_and_research_usage_do_not_change_the_cached_prompt_prefix() -> None:
     session_id = uuid4()
     previous = _message(session_id, "user", "Vorher")
@@ -3152,6 +3147,81 @@ async def test_repository_instructions_fit_small_model_request_budget(monkeypatc
         client, records, authorize, checked_entries,
     )
     assert deferred == changed
+
+
+@pytest.mark.parametrize("api_type,serialize,history_key", [
+    ("chat_completions", service_module._chat_body, "messages"),
+    ("responses", service_module._responses_body, "input"),
+])
+async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, api_type, serialize, history_key):
+    session = _session()
+    run = AgentRun(id=uuid4(), session_id=session.id)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    model = _model(context_window_tokens=12_000)
+    pseudonymization_enabled = api_type == "chat_completions"
+    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible",
+                                 pseudonymization_enabled=pseudonymization_enabled, config={"api_type": api_type})
+    tools = [{"type": "function", "function": {"name": "shell_run", "parameters": {"type": "object"}}}]
+    privacy_options = {"pseudonymization_key": b"r" * 32, "pseudonymization_cache": service_module.ProtectionCache()}
+    records = [_message(session.id, role, text) for role, text in [
+        ("user", "Earlier question for person@example.org" if pseudonymization_enabled else "Earlier question"),
+        ("assistant", ""), ("tool", "a" * 4_900),
+        ("assistant", "Quoted tool content."), ("user", "Continue."),
+    ]]
+    records[1].tool_calls = [{"id": "fetch", "name": "shell_run", "arguments": {"command": "printf synthetic"}}]
+    records[2].tool_call_id = "fetch"
+    records[2].provider_data = {"_matoloop": {"toolName": "shell_run", "contextPreviewCharacters": None}}
+    for record in records:
+        record.trust_level = "public"
+    complete = AsyncMock(return_value=ProviderResult(
+        content="Goal\nFacts\nDecisions\nTool effects\nOpen items\nSource message IDs",
+        usage={"cached_input_tokens": 4900},
+    ))
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
+    monkeypatch.setattr(ProviderService, "complete", complete)
+    monkeypatch.setattr(turn_context, "AsyncSessionFactory", lambda: db)
+    monkeypatch.setattr(turn_context.run_support, "_publish_run_phase", AsyncMock())
+    monkeypatch.setattr(turn_context.run_events, "publish", AsyncMock())
+
+    async def build():
+        projection, _, _ = await build_turn_context(
+            None, db, run, session, ai_settings=AiSettings(providers=[provider], models=[model]), model=model,
+            trust_level=TrustLevel.PUBLIC, settings=_settings(protected_recent_turns=1, compaction_trigger_ratio=0.6), instance_limits=InstanceLimits(),
+            records=records, system_prompt="System", runtime_instructions="", schemas=tools,
+            offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)],
+                historical_contexts={records[0].id: "Earlier authorized Memory"}),
+            memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": tools,
+                                                        "tool_choice": "auto", **privacy_options},
+            live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+            runtime_history={records[0].id: "Historical profile reminder"},
+            revocable_context="Authorized skill catalog",
+            session_contexts={records[0].id: {"session": "", "selection": "Selected computer"}},
+        )
+        return projection
+
+    first = await build()
+    assert not first.compacted
+    complete.assert_not_awaited()
+    records.append(_message(session.id, "assistant", "b" * 7_200))
+    checkpoint = (await build()).context_summary
+    assert checkpoint is not None
+    assert checkpoint_header(checkpoint.content)["cachedInputTokens"] == 4900
+    complete.assert_awaited_once()
+    kwargs = complete.await_args.kwargs
+    assert kwargs["usage_context"].purpose == "compaction"
+    assert kwargs["tools"] == tools
+    assert kwargs["tool_choice"] == "auto"
+    summary_request = await ProviderService.prepare_request(**privacy_options, **{
+        key: kwargs[key] for key in ("provider", "model", "tools", "tool_choice", "messages")
+    })
+    before = serialize(first.prepared_request.request)[history_key]
+    after = serialize(summary_request.request)[history_key]
+    payload = json.dumps(after)
+    assert json.dumps(after[:-1]) == json.dumps(before[:len(after) - 1])
+    assert all(text in payload for text in ("a" * 4_900, "Selected computer", "Earlier authorized Memory", "Historical profile reminder"))
+    if pseudonymization_enabled:
+        assert "person@example.org" not in payload
 
 
 @pytest.mark.parametrize("serialize,history_key", [
@@ -3481,7 +3551,7 @@ async def test_auto_context_trigger_applies_slack_once_without_recompacting_fitt
     current = _message(session.id, "user", "x" * 2_000)
     summary = ContextSummary(
         id=uuid4(), session_id=session.id, covered_through_message_id=covered.id,
-        content="x" * summary_size, estimated_tokens=summary_size, is_fallback=False,
+        content=CHECKPOINT_HEADER + '{"dependencies":null}\n' + "x" * summary_size, estimated_tokens=summary_size, is_fallback=False,
     )
     model = _model(context_window_tokens=65_536, max_output_tokens=None)
     settings = _settings(safety_reserve_tokens=4096)
@@ -3560,13 +3630,15 @@ async def test_first_turn_shortens_tool_output_before_compaction(
         summarize=summarize,
     )
 
-    assert not projection.compacted
-    summarize.assert_not_awaited()
     assert projection.estimated_input_tokens <= raw_input_budget(3_900)
     assert [item.content for item in records] == original_contents
     if cleared:
-        assert json.loads(projection.messages[3]["content"])["toolResultOmitted"] is True
+        assert projection.compacted
+        assert projection.context_summary.covered_through_message_id == records[2].id
+        summarize.assert_awaited_once()
     else:
+        assert not projection.compacted
+        summarize.assert_not_awaited()
         assert len(projection.messages[-1]["content"]) < len(records[-1].content)
         db.add.assert_not_called()
 
@@ -3708,7 +3780,8 @@ async def test_large_current_tool_output_does_not_compact_older_history() -> Non
     assert projection.estimated_input_tokens <= raw_input_budget(3_900)
 
 
-async def test_existing_summary_boundary_excludes_covered_history() -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_existing_summary_boundary_excludes_covered_history(legacy) -> None:
     session = _session()
     covered = _message(session.id, "assistant", "bereits zusammengefasst")
     records = [
@@ -3721,7 +3794,7 @@ async def test_existing_summary_boundary_excludes_covered_history() -> None:
         session_id=session.id,
         covered_through_message_id=covered.id,
         previous_summary_id=None,
-        content="Kurzfassung",
+        content="Kurzfassung" if legacy else CHECKPOINT_HEADER + '{"dependencies":null}\nKurzfassung',
         estimated_tokens=20,
         model_config_id=None,
         is_fallback=False,
@@ -3753,6 +3826,28 @@ async def test_existing_summary_boundary_excludes_covered_history() -> None:
     summarize.assert_not_awaited()
 
 
+async def test_public_projection_replays_own_private_history() -> None:
+    session = _session()
+    call = _message(session.id, "assistant", "Historical private answer")
+    call.tool_calls = [{"id": "script", "name": "run_tool_script", "arguments": {}}]
+    result = _message(session.id, "tool", '{"result":"Historical private script result"}')
+    result.tool_call_id = "script"
+    private = _message(session.id, "assistant", "Later private answer")
+    for item in (call, result, private):
+        item.trust_level = "private"
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    projection = await _build_context(
+        db, chat_session=session, records=[_message(session.id, "user", "Earlier"), call, result,
+            private, _message(session.id, "user", "Continue")], system_prompt="System", tool_schemas=[],
+        model=_model(context_window_tokens=16_000), settings=_settings(), summarize=AsyncMock(),
+    )
+    replay = str(projection.messages)
+    assert "Historical private answer" in replay
+    assert "Historical private script result" in replay
+    assert "Later private answer" in replay
+
+
 async def test_existing_summary_is_recompacted_for_smaller_context_window() -> None:
     session = _session()
     covered = _message(session.id, "assistant", "bereits zusammengefasst")
@@ -3762,10 +3857,10 @@ async def test_existing_summary_is_recompacted_for_smaller_context_window() -> N
         session_id=session.id,
         covered_through_message_id=covered.id,
         previous_summary_id=None,
-        content="x" * 1_000,
+        content=CHECKPOINT_HEADER + '{"dependencies":null}\n' + "Goal\nFacts and earlier context\n" + "x" * 1_000,
         estimated_tokens=1_000,
         model_config_id=None,
-        is_fallback=False,
+        is_fallback=True,
     )
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = summary
@@ -3784,14 +3879,34 @@ async def test_existing_summary_is_recompacted_for_smaller_context_window() -> N
 
     assert projection.compacted is True
     source = summarize.await_args.args[0]
-    assert "PREVIOUS SUMMARY" in source
-    assert summary.content in source
+    assert source.startswith("PREVIOUS SUMMARY\n")
+    assert checkpoint_text(summary.content) in source
     replacement = db.add.call_args.args[0]
     assert projection.context_summary is replacement
     assert replacement.previous_summary_id == summary.id
     assert replacement.covered_through_message_id == covered.id
-    assert replacement.content == "Neue Kurzfassung"
+    assert checkpoint_text(replacement.content) == "<summary>\nNeue Kurzfassung\n</summary>"
     assert projection.messages[-1]["content"] == "aktuelle Frage"
+
+
+async def test_expired_runtime_reference_is_not_saved_or_replayed() -> None:
+    session = _session()
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    records = [_message(session.id, "user", "First turn")]
+    kwargs = dict(chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+                  model=_model(context_window_tokens=16_384), settings=_settings(), summarize=AsyncMock(),
+                  runtime_context="Stable computer context")
+    first = await _build_context(db, **kwargs, revocable_context="EXPIRED_VALUE_REF")
+    assert "EXPIRED_VALUE_REF" in str(first.messages)
+    assert "EXPIRED_VALUE_REF" not in str(records[0].provider_data)
+    history = turn_context.saved_runtime_history(records)
+    records.append(_message(session.id, "user", "After expiry"))
+    second = await _build_context(db, **kwargs, runtime_history=history)
+    assert "EXPIRED_VALUE_REF" not in str(second.messages)
+    assert [item["content"] for item in second.messages if item.get(HOST_RUNTIME_CONTEXT)] == [
+        next(item["content"] for item in first.messages if "Stable computer context" in item["content"]),
+    ]
 
 
 def test_message_dict_contains_only_internal_attachment_reference() -> None:
@@ -3964,11 +4079,10 @@ async def test_compaction_preserves_history_and_records_stable_summary_boundary(
     summary = db.add.call_args.args[0]
     assert isinstance(summary, ContextSummary)
     assert summary.covered_through_message_id == records[1].id
-    assert summary.content == "Verdichteter Verlauf"
+    assert checkpoint_text(summary.content) == "<summary>\nVerdichteter Verlauf\n</summary>"
     db.commit.assert_awaited_once()
     source = summarize.await_args.args[0]
     assert str(records[0].id) in source
-    assert str(records[1].id) in source
     assert str(records[2].id) not in source
     assert str(records[1].attachments[0].id) not in source
     assert records[1].attachments[0].file_path not in source
@@ -4000,18 +4114,24 @@ async def test_completed_crossed_review_compacts_and_reloads_at_canonical_bounda
     assert "tool.executionInterrupted" not in str(reload.messages) and "current request" in str(reload.messages)
 
 
-async def test_large_old_tool_output_is_pruned_without_mutating_message_history() -> None:
+async def test_large_old_tool_output_moves_behind_checkpoint_without_mutating_history() -> None:
     session = _session()
-    original_content = "x" * 3_000
+    original_content = "x" * 4_000
+    original_user = _message(session.id, "user", "Read the file")
+    call = _message(session.id, "assistant", "")
+    call.tool_calls = [{"id": "read", "name": "read", "arguments": {"path": "CONFIDENTIAL_ARGUMENT"}}]
+    result = _message(session.id, "tool", original_content)
+    result.tool_call_id = "read"
+    result.provider_data = {"_matoloop": {"contextPreviewCharacters": None}}
     records = [
-        _message(session.id, "tool", original_content),
-        _message(session.id, "assistant", "weiter"),
+        original_user, call, result,
+        _message(session.id, "assistant", "Quoted file line: CONFIDENTIAL_QUOTE"),
         _message(session.id, "user", "frage"),
         _message(session.id, "assistant", "antwort"),
     ]
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
-    summarize = AsyncMock()
+    summarize = AsyncMock(return_value=SummaryResult("Earlier file read.", None))
 
     projection = await _build_context(
         db,
@@ -4024,23 +4144,13 @@ async def test_large_old_tool_output_is_pruned_without_mutating_message_history(
         summarize=summarize,
     )
 
-    projected_tool = next(message for message in projection.messages if message["role"] == "tool")
-    assert len(projected_tool["content"]) < len(original_content)
-    payload = json.loads(projected_tool["content"])
-    assert payload["toolResultOmitted"] is True
-    assert payload["toolResultReference"]["arguments"] == {
-        "message_id": str(records[0].id),
-        "offset": 0,
-    }
-    assert "_matoloopToolResultReference" not in projected_tool
-    assert records[0].content == original_content
+    assert projection.compacted and all(message["role"] != "tool" for message in projection.messages)
+    assert result.content == original_content
+    source = summarize.await_args.args[0]
+    assert str(result.id) in projection.context_summary.content
+    assert original_content not in source and "CONFIDENTIAL_ARGUMENT" not in source
+    assert "CONFIDENTIAL_QUOTE" not in source + projection.context_summary.content
     assert projection.estimated_input_tokens <= projection.input_budget_tokens
-    summarize.assert_not_awaited()
-    later = await _build_context(
-        db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
-        model=_model(context_window_tokens=16_384), settings=_settings(), summarize=summarize,
-    )
-    assert next(message["content"] for message in later.messages if message["role"] == "tool") == projected_tool["content"]
 
 
 async def test_context_window_must_leave_an_input_budget() -> None:
@@ -4399,7 +4509,7 @@ def _session_read_segment(session_id, source_id, messages) -> list[Message]:
     return [assistant, result]
 
 
-async def test_compaction_carries_retrieved_session_facts_through_reload() -> None:
+async def test_compaction_does_not_make_revocable_session_facts_durable() -> None:
     session = _session()
     source_id, message_id = uuid4(), uuid4()
     fact = "Keep SQLite; deleting a project with issues must return 409."
@@ -4408,7 +4518,9 @@ async def test_compaction_carries_retrieved_session_facts_through_reload() -> No
         *_session_read_segment(session.id, source_id, [{
             "id": str(message_id), "role": "user", "content": fact,
         }]),
+        _message(session.id, "assistant", "According to the other session: " + fact),
     ]
+    records[0].provider_data = {"_matoloop": {"memoryContext": {"memories": {str(uuid4()): 1}}}}
     for index in range(10):
         records.extend(_tool_segment(session.id, index))
     snapshot = deepcopy([(item.content, item.tool_calls) for item in records])
@@ -4416,9 +4528,8 @@ async def test_compaction_carries_retrieved_session_facts_through_reload() -> No
     db.scalar.return_value = None
 
     async def summarize_source(source, _limit):
-        assert fact in source
-        assert f"SESSION {source_id} MESSAGE {message_id}" in source
-        return SummaryResult(f"Facts\n{fact}\nSource message IDs\n{source_id} / {message_id}", None)
+        assert fact not in source
+        return SummaryResult("Facts\nPrior session evidence can be read from its original source.", None)
 
     summarize = AsyncMock(side_effect=summarize_source)
     kwargs = dict(
@@ -4428,8 +4539,9 @@ async def test_compaction_carries_retrieved_session_facts_through_reload() -> No
     projection = await _build_context(db, **kwargs)
 
     assert projection.compacted
-    assert fact in projection.context_summary.content
-    assert fact in projection.messages[1]["content"]
+    assert fact not in projection.context_summary.content
+    assert records[0].content in summarize.await_args.args[0] + projection.context_summary.content
+    assert fact not in projection.messages[1]["content"]
     db.scalar.return_value = projection.context_summary
     reloaded = await _build_context(db, **kwargs)
     assert not reloaded.compacted

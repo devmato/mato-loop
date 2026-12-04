@@ -33,7 +33,8 @@ export const DEFAULT_MODEL_RUNTIME = Object.freeze({
   inputModalities: Object.freeze(['text']),
   contextWindowTokens: 128000,
   discoveredContextWindowTokens: null,
-  useDiscoveredContextWindow: false,
+  recommendedContextWindowTokens: null,
+  contextWindowMode: 'custom',
   contextWindowSource: 'override',
   maxOutputTokens: null,
   discoveredMaxOutputTokens: null,
@@ -83,11 +84,9 @@ export function modelRuntimeForm(model) {
       'discoveredContextWindowTokens',
       'discovered_context_window_tokens'
     ),
-    useDiscoveredContextWindow: modelValue(
-      model,
-      'useDiscoveredContextWindow',
-      'use_discovered_context_window'
-    ),
+    recommendedContextWindowTokens: model?.recommendedContextWindowTokens ?? null,
+    contextWindowMode: model?.contextWindowMode ?? model?.context_window_mode
+      ?? (modelValue(model, 'useDiscoveredContextWindow', 'use_discovered_context_window') ? 'recommended' : 'custom'),
     contextWindowSource: modelValue(model, 'contextWindowSource', 'context_window_source'),
     maxOutputTokens: modelValue(model, 'maxOutputTokens', 'max_output_tokens'),
     discoveredMaxOutputTokens: model?.discoveredMaxOutputTokens ?? model?.discovered_max_output_tokens ?? null,
@@ -105,6 +104,14 @@ export function modelRuntimeForm(model) {
   }
 }
 
+export function effectiveContextWindow(form) {
+  if (form.contextWindowMode === 'custom') return form.contextWindowTokens
+  const maximum = form.discoveredContextWindowTokens ?? form.contextWindowTokens
+  return form.contextWindowMode === 'recommended'
+    ? Math.min(maximum, form.recommendedContextWindowTokens ?? Infinity)
+    : maximum
+}
+
 export function modelRuntimePayload(form) {
   const supportsImageInput = Array.isArray(form.inputModalities)
     ? form.inputModalities.includes('image')
@@ -115,7 +122,7 @@ export function modelRuntimePayload(form) {
       ? [...new Set(form.inputModalities.filter((modality) => INPUT_MODALITIES.has(modality)))]
       : supportsImageInput ? ['text', 'image'] : ['text'],
     context_window_tokens: Number(form.contextWindowTokens),
-    use_discovered_context_window: Boolean(form.useDiscoveredContextWindow),
+    context_window_mode: form.contextWindowMode || 'custom',
     max_output_tokens: form.maxOutputTokens == null ? null : Number(form.maxOutputTokens),
     characters_per_token: Number(form.charactersPerToken),
     supports_tools: Boolean(form.supportsTools),

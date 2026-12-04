@@ -349,10 +349,8 @@ const audioScope = computed(() => ({
 const currentDictation = computed(() => props.session && chat.getAudioDictation(audioScope.value.sessionId, audioScope.value.projectId))
 const recordingDuration = computed(() => formatAttachmentDuration(recordingDurationMs.value) || '0:00')
 const effectiveModelId = computed(() => sessionModel(props.session, providers, chat.activeAgentProfileId).modelId)
-const selectedModelConfig = computed(() => providers.models.find((model) => (
-  model.id === effectiveModelId.value
-)))
-const modelSupportsTools = computed(() => selectedModelConfig.value?.supportsTools !== false)
+const modelAvailable = computed(() => providers.selectionOptions(null, true)
+  .some((option) => option.value === effectiveModelId.value && !option.disable))
 const transcriptionModelAvailable = computed(() => (
   Boolean(providers.modelDefaults.audioTranscriptionModelId)
   && providers.capabilityOptions('audio_transcription')
@@ -387,7 +385,7 @@ const showVoiceStart = computed(() => !providers.loading && providers.lastLoadCo
 const voiceSendLabel = computed(() => queueSend.value ? 'Aufnahme beenden und vormerken' : 'Aufnahme beenden und senden')
 const canFinishAndSend = computed(() => (
   recording.value && !inputDisabled.value && !starting.value && !finalizing.value && !sendingRecording.value
-  && editingQuote.value === null && modelSupportsTools.value && (!props.running || props.queueMode)
+  && editingQuote.value === null && modelAvailable.value && (!props.running || props.queueMode)
 ))
 const sendDisabled = computed(() => (
   inputDisabled.value
@@ -397,7 +395,7 @@ const sendDisabled = computed(() => (
   || recording.value
   || finalizing.value
   || sendingRecording.value
-  || (!modelSupportsTools.value && !webSessionCommand.value)
+  || (!modelAvailable.value && !webSessionCommand.value)
   || !draftHasContent.value
 ))
 const canSendDuringRun = computed(() => props.running && (voiceActivity.value || (

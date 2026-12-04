@@ -13,7 +13,7 @@ from uuid import UUID
 import httpx
 
 from mato_loop_backend.providers.base import ProviderRequest
-from mato_loop_backend.providers.openai_compatible import _chat_body
+from mato_loop_backend.providers.openai_compatible import _chat_body, _responses_body
 from mato_loop_backend.settings.models import LlmProviderConfig
 
 _unavailable_until: dict[tuple[UUID, str, UUID | None, str], float] = {}
@@ -26,31 +26,49 @@ def chat_token_count_payload(request: ProviderRequest) -> dict[str, Any]:
 
 @dataclass(frozen=True, slots=True)
 class ChatUsageSample:
-    """Conservative calibration for an append-only text request within a turn."""
+    """Conservative calibration for an unchanged, authorized text prefix."""
 
     message_count: int
     fingerprint: bytes
     estimate: int
     actual: int
 
-    @staticmethod
-    def _fingerprint(request: ProviderRequest, prefix_length: int | None = None) -> tuple[int, bytes]:
-        payload = chat_token_count_payload(request)
-        if prefix_length is not None:
-            payload["messages"] = payload["messages"][:prefix_length]
-        binding = [request.continuation_scope, request.reasoning_effort, request.tool_choice, payload]
-        serialized = json.dumps(binding, ensure_ascii=False, separators=(",", ":")).encode()
-        return len(payload["messages"]), hashlib.sha256(serialized).digest()
+    def snapshot(self) -> dict:
+        return {'count': self.message_count, 'digest': self.fingerprint.hex(), 'estimate': self.estimate, 'actual': self.actual}
 
     @classmethod
-    def record(cls, request: ProviderRequest, estimate: int, actual: int | None) -> ChatUsageSample | None:
+    def restore(cls, saved: Any) -> ChatUsageSample | None:
+        if not isinstance(saved, dict) or not all(type(saved.get(k)) is int and saved[k] > 0 for k in ('count', 'estimate', 'actual')):
+            return None
+        digest = saved.get('digest')
+        if not isinstance(digest, str) or len(digest) != 64:
+            return None
+        try:
+            return cls(saved['count'], bytes.fromhex(digest), saved['estimate'], saved['actual'])
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _fingerprint(request: ProviderRequest, prefix_length: int | None = None, *, responses: bool = False) -> tuple[int, bytes]:
+        history_key = "input" if responses else "messages"
+        payload = _responses_body(request) if responses else chat_token_count_payload(request)
+        # Completion assigns this after preparation; it does not change the input.
+        payload.pop("max_output_tokens", None)
+        if prefix_length is not None:
+            payload[history_key] = payload[history_key][:prefix_length]
+        binding = [request.continuation_scope, request.reasoning_effort, request.tool_choice, payload]
+        serialized = json.dumps(binding, ensure_ascii=False, separators=(",", ":")).encode()
+        return len(payload[history_key]), hashlib.sha256(serialized).digest()
+
+    @classmethod
+    def record(cls, request: ProviderRequest, estimate: int, actual: int | None, *, responses: bool = False) -> ChatUsageSample | None:
         if request.media or type(actual) is not int or actual <= estimate or estimate <= 0:
             return None
-        count, fingerprint = cls._fingerprint(request)
+        count, fingerprint = cls._fingerprint(request, responses=responses)
         return cls(count, fingerprint, estimate, actual)
 
-    def calibrated_tokens(self, request: ProviderRequest, estimate: int) -> int:
-        if request.media or self._fingerprint(request, self.message_count) != (self.message_count, self.fingerprint):
+    def calibrated_tokens(self, request: ProviderRequest, estimate: int, *, responses: bool = False) -> int:
+        if request.media or self._fingerprint(request, self.message_count, responses=responses) != (self.message_count, self.fingerprint):
             return estimate
         return self.actual + max(0, estimate - self.estimate)
 

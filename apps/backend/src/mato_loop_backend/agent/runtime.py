@@ -295,6 +295,10 @@ class AgentRuntime:
 
             if handoff_model_binding(model, provider) != expected_handoff_model:
                 raise AgentRunError("session.queueContextChanged")
+        if model is None or provider is None:
+            raise AgentRunError("session.modelUnavailable")
+        if not model.supports_tools:
+            raise AgentRunError("session.modelToolsUnavailable")
         if handoff_private and (chat_session.trust_level == "public" or trust_level == TrustLevel.PUBLIC):
             raise AgentRunError("session.handoffPrivateTarget")
         if voice_connection_id is None and chat_session.trust_level is None and not (automation_run is not None and model_id_override is not None):
@@ -506,6 +510,10 @@ class AgentRuntime:
         agent_id = chat_session.preferred_execution_agent_id if before_execution else failed_run.execution_agent_id
         model = agent_run_support._model_for_id(ai_settings, model_id)
         provider = agent_run_support._provider_for_model(ai_settings, model) if model is not None else None
+        if model is None or provider is None:
+            raise AgentRunError("session.modelUnavailable")
+        if not model.supports_tools:
+            raise AgentRunError("session.modelToolsUnavailable")
         snapshot = (
             execution_agent_connections.snapshot(agent_id)
             if agent_id is not None
@@ -1735,7 +1743,7 @@ class AgentRuntime:
     @classmethod
     async def _summarize(
         cls,
-        source: str,
+        source: str | Callable[[int], str],
         output_tokens: int,
         *,
         ai_settings: AiSettings,
@@ -1745,10 +1753,12 @@ class AgentRuntime:
         session_id: UUID | None = None,
         run_id: UUID | None = None,
         on_update: Callable[[str, bool], Awaitable[None]] | None = None,
+        max_requests: int | None = None,
+        pseudonymization_enabled: bool | None = None,
     ) -> SummaryResult:
         from mato_loop_backend.agent.summarization import summarize
 
-        return await summarize(cls, source, output_tokens, ai_settings=ai_settings, active_model=active_model, runtime_settings=runtime_settings, on_update=on_update, user_id=user_id, session_id=session_id, run_id=run_id)
+        return await summarize(cls, source, output_tokens, ai_settings=ai_settings, active_model=active_model, runtime_settings=runtime_settings, on_update=on_update, user_id=user_id, session_id=session_id, run_id=run_id, max_requests=max_requests, pseudonymization_enabled=pseudonymization_enabled)
 
     @staticmethod
     async def _generate_title(

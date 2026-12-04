@@ -26,6 +26,7 @@ from mato_loop_backend.agent.pdf_attachments import prepare_pdf_attachments
 from mato_loop_backend.agent.project_worktrees import prepare_project_worktrees
 from mato_loop_backend.agent.projection import ContextError
 from mato_loop_backend.agent.prompts import (
+    RESEARCH_CITATION_HINT,
     agent_profile_runtime_instructions,
     computer_runtime_prompt,
     general_system_prompt,
@@ -60,7 +61,7 @@ from mato_loop_backend.agent.subagents import (
     wait_for_children,
 )
 from mato_loop_backend.agent.tool_round import execute_tool_batch
-from mato_loop_backend.agent.turn_context import build_turn_context
+from mato_loop_backend.agent.turn_context import build_turn_context, saved_runtime_history
 from mato_loop_backend.agent.turn_tools import select_turn_tools
 from mato_loop_backend.auth.credentials import CredentialCipher
 from mato_loop_backend.automations import AutomationService
@@ -421,6 +422,12 @@ async def execute_loop_body(
         current_user = next((item for item in reversed(records) if item.role == "user"), None)
         if current_user is not None and current_user.id != provider_turn_message_id:
             provider_turn_state = ProviderTurnState()
+            from mato_loop_backend.providers.token_counting import ChatUsageSample
+
+            previous = next((item for item in reversed(records) if item.role == 'assistant'), None)
+            if previous is not None:
+                provider_turn_state.chat_usage = ChatUsageSample.restore(
+                    (previous.provider_data or {}).get('_matoloop', {}).get('chatUsageSample'))
             provider_turn_message_id = current_user.id
         if current_user is not None:
             data = current_user.provider_data or {}
@@ -567,14 +574,13 @@ async def execute_loop_body(
         current_workspace = ((current_user.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}).get("binding")
                              if current_user is not None else None)
         separate_selection = (main_chat and connected
-            and (model_trust_level != TrustLevel.PUBLIC or current_user.trust_level == "public")
             and current_workspace == {"executionAgentId": str(run.execution_agent_id),
                                       "currentDirectory": run.current_directory_snapshot})
         if separate_selection:
             # A selection belongs to its user turn. Replay a label only while its owner binding is still valid.
             known = {selected_execution_agent.id: selected_execution_agent}
             for record in records:
-                if record.role != "user" or (model_trust_level == TrustLevel.PUBLIC and record.trust_level != "public"):
+                if record.role != "user":
                     continue
                 data = record.provider_data or {}
                 host = data.get("_matoloop", {})
@@ -595,7 +601,10 @@ async def execute_loop_body(
                 selection = json.dumps({"executionAgentId": str(agent.id), "currentDirectory": workspace.get("currentDirectory"),
                                         "name": label}, ensure_ascii=False, sort_keys=True)
                 saved = session_contexts.get(record.id, "")
-                session_contexts[record.id] = {**(saved if isinstance(saved, dict) else {"session": saved}), "selection": selection}
+                session_contexts[record.id] = {
+                    **(saved if isinstance(saved, dict) else {"session": saved} if saved else {}),
+                    "selection": selection,
+                }
         computer_context = computer_runtime_prompt(
             chat_session.id,
             execution_agent_id=run.execution_agent_id,
@@ -684,7 +693,9 @@ async def execute_loop_body(
         )
 
         turn_context_parts: list[str] = []
+        revocable_context_parts: list[str] = []
         system_prompt = render_system_prompt(turn_context_parts=turn_context_parts,
+            revocable_context_parts=revocable_context_parts,
             inactive_capability_groups=(), tool_call_limit=None)
         finalization_context = (
             "Tool execution stopped after repeated failed calls. Answer using the evidence already collected. "
@@ -747,15 +758,14 @@ async def execute_loop_body(
                 runtime_instructions=turn_profile,
                 session_contexts=session_contexts,
                 load_skill_results=load_skill_results,
-                runtime_context="\n\n".join(part for part in (computer_context, git_context, review_context,
+                runtime_history=saved_runtime_history(records),
+                revocable_context="\n\n".join(filter(None, (*revocable_context_parts, review_context, finalization_context, model_repair_hint))),
+                runtime_context="\n\n".join(part for part in (computer_context, git_context,
                     *turn_context_parts,
                     tool_budget_prompt(
                     None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),
-                ), finalization_context, model_repair_hint, (
-                    "Cite eligible sources beside the claims they support, using the exact returned URL and title. "
-                    "Use the hostname if no title was returned. Never invent citations."
-                    if research_sources else None
-                )) if part) or None,
+                ),
+                    RESEARCH_CITATION_HINT if research_sources else None) if part) or None,
                 schemas=schemas,
                 offered_tool_names=frozenset(effective_toolset.tools if effective_toolset else ()),
                 tool_snapshots=collect_tool_snapshots(
@@ -869,6 +879,7 @@ async def execute_loop_body(
             value for value in provider_timing.values() if isinstance(value, int)
         ]
         performance = {
+            **({'cacheComparison': result.cache_diagnostic} if get_runtime_config().cache_eval_ledger else {}),
             "modelRequest": model_requests,
             "toolCallsUsed": tool_calls_used,
             "researchToolCallsUsed": research_tool_calls_used,
@@ -1016,6 +1027,7 @@ async def execute_loop_body(
             privacy_repair_notice_pending = False
         assistant, continued = await persist_model_response(
             cls, db, run, chat_session, visible_response,
+            chat_usage_sample=provider_turn_state.chat_usage.snapshot() if provider_turn_state.chat_usage else None,
             result=result,
             calls=normalized_calls,
             serialized_calls=serialized_calls,

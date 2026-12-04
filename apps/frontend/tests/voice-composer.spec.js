@@ -90,6 +90,9 @@ beforeEach(async () => {
   providers.lastLoadComplete = true
   providers.providers = [{ id: 'realtime-provider', enabled: true, adapterType: 'openai-realtime', hasCredential: true }]
   providers.models = [{ id: 'realtime', providerId: 'realtime-provider', enabled: true, capabilities: ['realtime_audio'], executableCapabilities: ['realtime_audio'] }]
+  providers.providers.push({ id: 'local', enabled: true, adapterType: 'openai-compatible' })
+  providers.models.push({ id: 'chat', providerId: 'local', enabled: true, supportsTools: true, capabilities: ['chat'] })
+  providers.modelDefaults.defaultModelId = 'chat'
   const capabilityOptions = providers.capabilityOptions
   vi.spyOn(providers, 'capabilityOptions', 'get').mockReturnValue((capability) => (
     capability === 'realtime_audio' ? capabilityOptions(capability) : [{ value: 'audio' }]
@@ -216,6 +219,18 @@ it('submits a fully typed bare command directly but only completes an unfinished
 })
 
 describe('voice attachment composer', () => {
+  it('blocks sending the draft until the unavailable chat model is replaced', async () => {
+    session.value.modelId = 'removed'
+    chat.setDraft('Continue')
+    await nextTick()
+    await click('Nachricht senden')
+    expect(sentMessages).toHaveLength(0)
+    session.value.modelId = 'chat'
+    await nextTick()
+    await click('Nachricht senden')
+    expect(sentMessages.map(({ content }) => content)).toEqual(['Continue'])
+  })
+
   it('replaces the send action with the headset only while voice is available and the composer is empty', async () => {
     const icons = []
     const providers = useProviderStore()

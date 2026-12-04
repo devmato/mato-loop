@@ -175,6 +175,7 @@ class ModelRuntimeRequest(ApiRequest):
     )
     context_window_tokens: int = Field(default=128_000, ge=2, le=10_000_000)
     use_discovered_context_window: bool = False
+    context_window_mode: Literal["recommended", "maximum", "custom"] | None = None
     max_output_tokens: int | None = Field(default=None, strict=True, gt=0)
     characters_per_token: float = Field(default=4.0, gt=0, le=100)
     supports_tools: bool = True
@@ -421,6 +422,8 @@ def _settings_payload(
                 ),
                 "contextWindowTokens": model.context_window_tokens,
                 "discoveredContextWindowTokens": model.discovered_context_window_tokens,
+                "recommendedContextWindowTokens": model.recommended_context_window_tokens(providers_by_id[model.provider_id].adapter_type),
+                "contextWindowMode": model.context_window_mode,
                 "useDiscoveredContextWindow": model.use_discovered_context_window,
                 "contextWindowSource": model.context_window_source,
                 "maxOutputTokens": model.max_output_tokens,
@@ -917,7 +920,7 @@ async def create_manual_model(
             settings,
             owner_id,
             provider_id,
-            payload.model_dump(exclude={"enabled"}),
+            payload.model_dump(exclude={"enabled"} | ({"context_window_mode"} if payload.context_window_mode is None else set())),
             payload.enabled,
         )
     )
@@ -941,7 +944,7 @@ async def update_model(
             settings,
             owner_id,
             model_id,
-            payload.model_dump(exclude={"enabled"}, exclude_unset=True),
+            payload.model_dump(exclude={"enabled"} | ({"context_window_mode"} if payload.context_window_mode is None else set()), exclude_unset=True),
             payload.enabled,
         )
     )

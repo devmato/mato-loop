@@ -44,10 +44,7 @@ if TYPE_CHECKING:
 
 def apply_session_ai(settings: AiSettings, session: ChatSession, profile_id: UUID | None = None) -> AiSettings:
     from mato_loop_backend.providers.reasoning import reasoning_profile
-    from mato_loop_backend.providers.settings_service import (
-        available_model,
-        model_reference_available,
-    )
+    from mato_loop_backend.providers.settings_service import available_model
 
     effective = settings.model_copy(deep=True)
     configuration = SessionProfileSnapshot.model_validate(session.session_profile or {})
@@ -55,14 +52,10 @@ def apply_session_ai(settings: AiSettings, session: ChatSession, profile_id: UUI
     override = configuration.agent_models.get(agent_id, ChatModelOverride())
     profile_override = settings.profile_models.get(agent_id, ChatModelOverride())
     candidates = (override.model_id, session.model_config_id, profile_override.model_id, settings.default_model_id)
-    effective.default_model_id = next((
-        model_id for model_id in candidates
-        if model_id is not None and model_reference_available(settings, "default_model_id", model_id)
-    ), None)
+    effective.default_model_id = next((model_id for model_id in candidates if model_id is not None), None)
     effective.reasoning_effort = override.reasoning_effort or session.reasoning_effort or profile_override.reasoning_effort or effective.reasoning_effort
-    configured_model_id = next((model_id for model_id in candidates if model_id is not None), None)
     inherited_reasoning = override.reasoning_effort is None and session.reasoning_effort is None
-    if effective.reasoning_effort is not None and (inherited_reasoning or effective.default_model_id != configured_model_id):
+    if effective.reasoning_effort is not None and inherited_reasoning:
         model = available_model(settings, effective.default_model_id)
         provider = next((item for item in settings.providers if model and item.id == model.provider_id), None)
         profile = reasoning_profile(model.model_id, model.discovery_metadata) if model else None
@@ -159,11 +152,6 @@ async def load_effective_agent_identity(
 
 
 async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal: bool = True) -> AiSettings:
-    from mato_loop_backend.providers.settings_service import (
-        first_available_agent_model,
-        model_reference_available,
-    )
-
     inventory = await SettingsStore.load(db, AiProviderSettings)
     defaults = await SettingsStore.load_optional(db, ModelDefaultsSettings) or ModelDefaultsSettings()
     values = defaults.model_dump(include=set(ModelDefaults.model_fields), exclude_none=True)
@@ -192,13 +180,8 @@ async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal
     if personal_defaults is not None:
         for profile_id, choice in personal_defaults.profile_models.items():
             fields = choice.model_dump(exclude_none=True)
-            if choice.model_id is not None and not model_reference_available(instance, "default_model_id", choice.model_id):
-                fields.pop("model_id")
             inherited = instance.profile_models.get(profile_id, ChatModelOverride())
             instance.profile_models[profile_id] = inherited.model_copy(update=fields)
-
-    if instance.default_model_id is None:
-        instance.default_model_id = first_available_agent_model(instance)
 
     general = await SettingsStore.load_optional(db, GeneralSettings) or GeneralSettings()
     if not general.model_trust_enabled:

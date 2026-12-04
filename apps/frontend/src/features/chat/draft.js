@@ -213,16 +213,6 @@ export const draftActions = {
       const scope = sessionScopeKey(projectId)
       while (this.draftPreviewRequests[scope]) await this.draftPreviewRequests[scope]
     },
-    async reconcileNewSession(validModelIds) {
-      const options = this.drafts.newSession.options
-      if (options.modelId && !validModelIds.includes(options.modelId)) {
-        options.modelId = validModelIds.includes(this.sessionDefaults.modelId)
-          ? this.sessionDefaults.modelId
-          : null
-        await this.fetchDefaults()
-      }
-      this.persistDrafts()
-    },
     setDraft(message, { defer = false, sessionId = this.current?.id, projectId = this.sessionsProjectId } = {}) {
       const scope = sessionScopeKey(projectId)
       if (sessionId) this.drafts.sessionMessages[sessionId] = message

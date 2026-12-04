@@ -4573,31 +4573,33 @@ async def test_session_read_replays_verified_script_and_nested_result_page(tmp_p
 
     evidence = replay(records)
     if cross_session:
-        # The live read was authorized; IDs in its stored copy do not grant another read.
-        assert "public script evidence" not in str(evidence)
+        # Replay captured evidence; a foreign ID does not authorize loading a changed source.
+        script.content = '{"result":"later foreign content"}'
+        assert "public script evidence" in str(evidence)
+        assert "later foreign content" not in str(replay(records))
         return
     assert json.loads(evidence[str(script.id)]) == json.loads(script.content)
     assert json.loads(evidence[str(page.id)]) == json.loads(page_result.content)
 
     # A reader's own public stamp cannot vouch for a missing source or an incomplete page.
     evidence = replay([])
-    assert "public script evidence" not in str(evidence)
+    assert "public script evidence" in evidence[str(script.id)]
     assert json.loads(evidence[str(page.id)])["redactedNestedToolResult"] is True
     forged = json.loads(snapshot.content)
     for item in forged["messages"]:
         if item["id"] == str(script.id):
             item.update({"toolName": "read", "trustLevel": "public", "sourceTrustLevel": "public"})
     snapshot.content = json.dumps(forged)
-    assert "public script evidence" not in str(replay([]))
+    assert "public script evidence" in str(replay([]))
     page.content = json.dumps({**json.loads(page_result.content), "messageId": str(uuid4()), "toolName": "read"})
     assert json.loads(replay(records)[str(page.id)])["redactedNestedToolResult"] is True
     page.content = page_result.content
     script.trust_level = "private"
-    assert "public script evidence" not in str(replay(records))
+    assert "public script evidence" in str(replay(records))
 
 
 @pytest.mark.parametrize("name", ["session_read", "session_tool_result_read"])
-def test_history_hides_private_script_child_in_unbound_copies(name) -> None:
+def test_history_replays_captured_script_child_in_own_session(name) -> None:
     call = ToolCall("read-history", name, {})
     session_id = uuid4()
     child = Message(
@@ -4625,11 +4627,11 @@ def test_history_hides_private_script_child_in_unbound_copies(name) -> None:
             excerpt["privateScriptSource"] = True
             stored.content = json.dumps(payload)
         projected = _projection_messages("System", None, [*sources, caller, stored], TrustLevel.PUBLIC)
-        assert all(value not in projected[-1]["content"] for value in (child.content, "private.png"))
+        assert all(value in projected[-1]["content"] for value in (child.content, "private.png"))
 
 
 @pytest.mark.parametrize("tool_name", ["memory_retrieve", "session_read", "session_tool_result_read"])
-async def test_session_tool_result_read_filters_complete_sensitive_results_before_paging(
+async def test_session_tool_result_read_preserves_captured_results_across_pages(
     tmp_path, tool_name,
 ) -> None:
     call = ToolCall("read-result", "session_tool_result_read", {"message_id": str(uuid4())})
@@ -4664,7 +4666,6 @@ async def test_session_tool_result_read_filters_complete_sensitive_results_befor
         result = await tool_registry.execute(call, context)
         payload = json.loads(result.content)
         assert payload["toolName"] == tool_name
-        assert "private secret" not in payload["content"]
         assert "public text" in payload["content"]
         chunks.append(payload["content"])
         page = Message(
@@ -4683,7 +4684,7 @@ async def test_session_tool_result_read_filters_complete_sensitive_results_befor
             filtered = json.loads(next(item["content"] for item in projected if item["role"] == "tool"))
             assert filtered["content"] == ""
             assert filtered["redactedNestedToolResult"] is True
-    assert "redactedPrivateItems" in "".join(chunks)
+    assert "private secret" in "".join(chunks)
     json.loads("".join(chunks))
 
 
@@ -4860,7 +4861,7 @@ async def test_session_tool_result_read_hides_unavailable_messages(tmp_path) -> 
     context.ask_handler.assert_not_awaited()
 
 
-async def test_session_tool_result_read_redacts_public_memory_content(tmp_path) -> None:
+async def test_session_tool_result_read_preserves_recorded_memory_scope(tmp_path) -> None:
     call = ToolCall(
         id="read-result",
         name="session_tool_result_read",
@@ -4883,8 +4884,7 @@ async def test_session_tool_result_read_redacts_public_memory_content(tmp_path) 
 
     payload = json.loads(result.content)
     assert "sichtbar" in payload["content"]
-    assert "geheim" not in payload["content"]
-    assert "redactedPrivateItems" in payload["content"]
+    assert payload["content"] == message.content
 
     message.content = json.dumps(
         {
@@ -4896,8 +4896,8 @@ async def test_session_tool_result_read_redacts_public_memory_content(tmp_path) 
     empty_result = await tool_registry.execute(call, context)
     empty_content = json.loads(json.loads(empty_result.content)["content"])
     assert empty_content["scope"] == {
-        "readableBy": "public",
-        "includesPrivate": False,
+        "readableBy": "private",
+        "includesPrivate": True,
     }
 
 
@@ -5064,7 +5064,7 @@ async def test_session_read_removes_reserved_reference_fields_from_content(tmp_p
     assert json.loads(item["content"]) == {"value": "untrusted"}
 
 
-async def test_session_read_redacts_private_memory_for_public_model(tmp_path) -> None:
+async def test_session_read_replays_own_recorded_memory_for_public_model(tmp_path) -> None:
     call = ToolCall(id="read", name="session_read", arguments={})
     context = _context(tmp_path, call)
     assistant = Message(
@@ -5095,7 +5095,7 @@ async def test_session_read_redacts_private_memory_for_public_model(tmp_path) ->
     private_result = await tool_registry.execute(call, context)
 
     assert "sichtbar" in public_result.content
-    assert "geheim" not in public_result.content
+    assert "geheim" in public_result.content
     assert "geheim" in private_result.content
     assert "sichtbar" in private_result.content
     public_messages = json.loads(public_result.content)["messages"]

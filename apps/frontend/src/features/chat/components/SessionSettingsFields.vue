@@ -188,15 +188,14 @@ const executionAgentMessage = computed(() => {
 const effectiveSelection = computed(() => sessionModel(props.session, providers, displayedAgentProfileId.value))
 const effectiveModelId = computed(() => effectiveSelection.value.modelId)
 const modelSelectionOptions = computed(() => providers.selectionOptions(effectiveModelId.value, true))
-const selectedModelLabel = computed(() => {
-  const option = modelSelectionOptions.value.find((item) => item.value === effectiveModelId.value)
-  return option?.primaryLabel || option?.label || 'Modell wählen'
-})
+const selectedModelOption = computed(() => modelSelectionOptions.value.find((item) => item.value === effectiveModelId.value))
+const selectedModelLabel = computed(() => selectedModelOption.value?.primaryLabel || selectedModelOption.value?.label || 'Modell wählen')
 const selectedModelConfig = computed(() => providers.models.find((model) => model.id === effectiveModelId.value))
 const selectedModelTrustIcon = computed(() => selectedModelConfig.value?.effectiveTrustLevel === 'private' ? 'lock' : 'public')
 const sessionTrust = computed(() => props.session?.trustLevel || selectedModelConfig.value?.effectiveTrustLevel || 'private')
 const reasoningEffortOptions = computed(() => modelReasoningEffortOptions(selectedModelConfig.value))
-const modelSupportsTools = computed(() => selectedModelConfig.value?.supportsTools !== false)
+const modelAvailable = computed(() => Boolean(selectedModelOption.value && !selectedModelOption.value.disable))
+const modelWarning = computed(() => apiErrorMessage({ error: { code: selectedModelConfig.value?.supportsTools === false ? 'session.modelToolsUnavailable' : 'session.modelUnavailable' } }))
 const memoryModeOptions = [
   { label: 'Vollständig', value: 'full', icon: 'memory', description: 'Vorherige Chats und Erinnerungen nutzen; neue Erinnerungen speichern' },
   { label: 'Lesen', value: 'read_only', icon: 'visibility', description: 'Vorherige Chats und Erinnerungen nutzen; nichts speichern' },
@@ -217,8 +216,8 @@ const memoryModeIcon = computed(() => ({ full: 'memory', read_only: 'visibility'
 const searchAvailable = computed(() => integrations.search.effectiveEnabled)
 const webSearchOptions = computed(() => [
   {
-    label: searchAvailable.value && modelSupportsTools.value ? 'Bei Bedarf' : 'Nicht verfügbar',
-    shortLabel: searchAvailable.value && modelSupportsTools.value ? 'Auto' : 'Nicht verfügbar',
+    label: searchAvailable.value && modelAvailable.value ? 'Bei Bedarf' : 'Nicht verfügbar',
+    shortLabel: searchAvailable.value && modelAvailable.value ? 'Auto' : 'Nicht verfügbar',
     value: 'available',
     icon: 'public',
     description: 'Das Modell entscheidet über die Websuche'
@@ -230,7 +229,7 @@ const webSearchIcon = computed(() => ({
   disabled: 'public_off'
 })[props.session?.webSearchPolicy] || 'public')
 const webSearchTooltip = computed(() => {
-  if (!modelSupportsTools.value) return 'Das ausgewählte Modell unterstützt keine Tools.'
+  if (!modelAvailable.value) return modelWarning.value
   if (!searchAvailable.value) {
     return integrations.search.unavailableReason === 'integration.disabled'
       ? 'Websuche ist deaktiviert'
@@ -252,7 +251,7 @@ const warning = computed(() => {
   const profile = agentProfiles.byId(displayedAgentProfileId.value)
   if (['00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000006'].includes(profile?.baseProfileId || displayedAgentProfileId.value)
     && !props.session?.preferredExecutionAgentId) warnings.push('Plan, Build und Interactive benötigen einen Computer und ein Arbeitsverzeichnis.')
-  if (!modelSupportsTools.value) warnings.push('Wähle ein Agentmodell mit Tool-Unterstützung.')
+  if (has('model') && !modelAvailable.value) warnings.push(modelWarning.value)
   if (
     props.session?.memoryMode !== 'disabled'
     && props.session?.memoryUnavailableReason !== 'session.modelUnavailable'
@@ -357,7 +356,7 @@ const ModelField = defineComponent(() => () => h(AppSelect, selectProps({
   hideBottomSpace: props.compact,
   displayValue: props.compact || !effectiveModelId.value ? selectedModelLabel.value : undefined,
   class: props.compact ? 'composer-select composer-model col-auto rounded-borders q-px-sm' : undefined,
-  hint: props.compact ? undefined : modelSupportsTools.value ? 'Modell für diesen Agenten in dieser Session.' : 'Das ausgewählte Modell unterstützt keine Tools.',
+  hint: props.compact ? undefined : modelAvailable.value ? 'Modell für diesen Agenten in dieser Session.' : modelWarning.value,
   persistentHint: !props.compact,
   clearable: !props.compact,
   'onUpdate:modelValue': selectModel

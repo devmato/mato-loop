@@ -94,12 +94,17 @@ async def test_server_token_count_uses_protected_request_and_caches_failures(mon
         assert (first, second, len(requests)) == (None, None, 1)
 
 
-def test_chat_usage_calibration_requires_matching_serialized_prefix():
-    request = ProviderRequest(model="model", messages=[{"role": "user", "content": "Original"}])
-    sample = token_counting.ChatUsageSample.record(request, 100, 125)
+@pytest.mark.parametrize("responses", [False, True])
+def test_chat_usage_calibration_requires_matching_serialized_prefix(responses):
+    request = ProviderRequest(model="model", messages=[{"role": "user", "content": "Original"}],
+                              max_output_tokens=256)
+    sample = token_counting.ChatUsageSample.record(request, 100, 125, responses=responses)
     assert sample is not None
-    appended = replace(request, messages=[*request.messages, {"role": "assistant", "content": "Reply"}])
-    assert sample.calibrated_tokens(appended, 110) == 135
+    sample = token_counting.ChatUsageSample.restore(sample.snapshot())
+    assert sample is not None
+    appended = replace(request, max_output_tokens=None,
+                       messages=[*request.messages, {"role": "assistant", "content": "Reply"}])
+    assert sample.calibrated_tokens(appended, 110, responses=responses) == 135
     for changed in (
         replace(appended, messages=[{"role": "user", "content": "Compacted"}]),
         replace(appended, model="different"),
@@ -107,7 +112,7 @@ def test_chat_usage_calibration_requires_matching_serialized_prefix():
         replace(appended, tools=[{"name": "read", "parameters": {"type": "object"}}]),
         replace(appended, reasoning_effort=ReasoningEffort.HIGH),
     ):
-        assert sample.calibrated_tokens(changed, 110) == 110
+        assert sample.calibrated_tokens(changed, 110, responses=responses) == 110
 
 
 async def test_stale_server_count_cannot_bypass_final_budget():

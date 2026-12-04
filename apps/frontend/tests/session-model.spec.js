@@ -17,6 +17,6 @@ it('resolves each agent override above session and effective defaults', () => {
   providers.models[1].supportsTools = false
   selections.push(sessionModel(session, providers, 'plan'))
   expect(selections).toEqual([
-    { modelId: 'plan-model', reasoningEffort: 'high' }, { modelId: 'session', reasoningEffort: null }, { modelId: 'global', reasoningEffort: 'low' }, { modelId: 'build-model', reasoningEffort: 'high' }, { modelId: 'global', reasoningEffort: null }
+    { modelId: 'plan-model', reasoningEffort: 'high' }, { modelId: 'session', reasoningEffort: null }, { modelId: 'global', reasoningEffort: 'low' }, { modelId: 'build-model', reasoningEffort: 'high' }, { modelId: 'plan-model', reasoningEffort: 'high' }
   ])
 })

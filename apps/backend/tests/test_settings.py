@@ -35,7 +35,7 @@ def test_missing_settings_fields_use_defaults() -> None:
 
     assert not removed.keys() & settings.model_dump().keys()
     assert settings.request_timeout_seconds == 300
-    assert settings.compaction_trigger_ratio == 0.8
+    assert AgentRuntimeSettings.model_validate(settings.model_dump()).compaction_trigger_ratio is None
     assert settings.compaction_target_ratio == 0.6
     assert settings.safety_reserve_tokens == 4_096
     assert settings.protected_recent_turns == 2
@@ -237,13 +237,27 @@ def test_discovered_context_window_can_drive_effective_runtime_limit() -> None:
     assert model.context_window_source == "provider"
 
 
+@pytest.mark.parametrize("model_id,expected", [
+    ("openai-codex/gpt-6.2-sol", 500_000), ("openai-codex/gpt-6-sol-fast", 272_000),
+    ("gpt-6.2-astra", 272_000),
+])
+def test_codex_provider_value_uses_the_recommended_window(model_id, expected) -> None:
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-codex")
+    values = {"provider_id": provider.id, "model_id": model_id, "discovered_context_window_tokens": 872_000}
+    assert AiSettings(providers=[provider], models=[ModelConfig(**values, use_discovered_context_window=True)]).models[0].context_window_tokens == expected
+    assert AiSettings(providers=[provider], models=[ModelConfig(**values, context_window_mode="maximum")]).models[0].context_window_tokens == 872_000
+    gateway = provider.model_copy(update={"adapter_type": "openai-compatible"})
+    assert AiSettings(providers=[gateway], models=[ModelConfig(**values, context_window_mode="recommended")]).models[0].context_window_tokens == 872_000
+    assert ModelConfig(**values, context_window_tokens=900_000).context_window_tokens == 872_000
+
+
 def test_existing_context_window_remains_a_manual_override() -> None:
     model = ModelConfig.model_validate(
         {
             "provider_id": uuid4(),
             "model_id": "existing",
             "contextWindowTokens": 64_000,
-            "discoveredContextWindowTokens": 32_000,
+            "discoveredContextWindowTokens": 128_000,
         }
     )
 

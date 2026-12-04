@@ -12,6 +12,7 @@ from sqlalchemy import any_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent.context import _model_order
+from mato_loop_backend.agent.projection import CHECKPOINT_HEADER
 from mato_loop_backend.agent.run_support import (
     AUTOMATIC_EPISODE_EXCERPT_MAX_CHARACTERS,
     AUTOMATIC_EPISODE_MAX_DISTANCE,
@@ -106,7 +107,7 @@ async def historical_memory_contexts(
     current_user_id = next((item.id for item in reversed(records) if item.role == "user"), None)
     covered_id = await db.scalar(
         select(ContextSummary.covered_through_message_id)
-        .where(ContextSummary.session_id == session.id)
+        .where(ContextSummary.session_id == session.id, ContextSummary.content.startswith(CHECKPOINT_HEADER))
         .order_by(ContextSummary.created_at.desc(), ContextSummary.id.desc()).limit(1)
     )
     boundary = next((index + 1 for index, item in enumerate(records) if item.id == covered_id), 0)

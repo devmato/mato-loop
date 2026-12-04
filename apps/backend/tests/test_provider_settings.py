@@ -366,7 +366,7 @@ async def test_provider_transport_change_invalidates_discovered_models(monkeypat
 
     assert provider.models_last_synced_at is None
     assert model.availability == ModelAvailability.MISSING
-    assert defaults.default_model_id is None
+    assert defaults.default_model_id == model.id
 
 
 async def test_update_openai_provider_rejects_other_adapter(monkeypatch) -> None:
@@ -450,7 +450,7 @@ async def test_sync_adds_updates_and_marks_discovered_models_missing(monkeypatch
     assert added.use_discovered_context_window is True
     assert added.max_output_tokens is None
     assert added.discovered_max_output_tokens is None
-    assert defaults.default_model_id is None
+    assert defaults.default_model_id == missing.id
     assert provider.models_last_synced_at is not None
     assert result["models"][-1]["modelId"] == "opaque/vendor:model@1"
 
@@ -570,7 +570,7 @@ async def test_codex_sync_adds_discovered_models(monkeypatch, limits, expected_c
     assert model.model_id == "openai-codex/gpt-test"
     assert model.origin == ModelOrigin.DISCOVERED
     assert model.enabled is False
-    assert model.context_window_tokens == (expected_context or 128_000)
+    assert model.context_window_tokens == min(expected_context or 128_000, 500_000)
     assert model.discovered_context_window_tokens == expected_context
     assert model.discovery_metadata == discovered[0].metadata
     assert result["models"][0]["contextWindowSource"] == (
@@ -633,7 +633,7 @@ async def test_codex_rediscovery_updates_context_without_replacing_override(
 
     result = await sync_provider_models(provider.id, _db())
 
-    assert model.context_window_tokens == (872_000 if follow_provider else 64_000)
+    assert model.context_window_tokens == (500_000 if follow_provider else 64_000)
     assert model.discovered_context_window_tokens == 872_000
     assert model.use_discovered_context_window is follow_provider
     assert model.discovery_metadata == discovered.metadata
@@ -681,7 +681,7 @@ async def test_lemonade_sync_updates_capabilities_without_replacing_context_over
     await sync_provider_models(provider.id, _db())
 
     assert discovered.capabilities == {ModelCapability.AUDIO_TRANSCRIPTION}
-    assert discovered.context_window_tokens == 32_000
+    assert discovered.context_window_tokens == 8_192
     assert discovered.discovered_context_window_tokens == 8_192
     assert discovered.context_window_source == "override"
     assert discovered.supports_tools is True
@@ -823,7 +823,7 @@ async def test_manual_model_crud_and_toggles(monkeypatch) -> None:
 
     await set_model_enabled(model.id, EnabledRequest(enabled=False), db)
     assert model.enabled is False
-    assert defaults.default_model_id is None
+    assert defaults.default_model_id == model.id
     assert defaults.compaction_model_id is None
     assert defaults.title_generation_model_id is None
 
@@ -846,7 +846,7 @@ async def test_manual_model_crud_and_toggles(monkeypatch) -> None:
     assert updated.supports_parallel_tool_calls is False
 
     await set_provider_enabled(provider.id, EnabledRequest(enabled=False), db)
-    assert defaults.default_model_id is None
+    assert defaults.default_model_id == model.id
 
     provider.enabled = True
     await delete_model(updated.id, db)
@@ -890,8 +890,7 @@ async def test_instance_model_disable_removes_default_references_for_all_users(
 
     overrides = [instance, *(document for _, document in user_documents)]
     assert all(
-        not override.profile_models and not set(override.model_dump(exclude_none=True)) & {
-            "default_model_id",
+        override.profile_models[profile_id].model_id == model.id and not set(override.model_dump(exclude_none=True)) & {
             "compaction_model_id",
             "title_generation_model_id",
         }
@@ -921,7 +920,7 @@ async def test_personal_model_delete_cleans_only_owner_defaults(
     await ProviderSettingsService.delete_model(db, ai, owner_id, model.id)
 
     assert instance.default_model_id == model.id
-    assert personal.default_model_id is None
+    assert personal.default_model_id == model.id
     load_optional.assert_awaited_once_with(
         db, UserModelDefaultsSettings, user_id=owner_id, for_update=True
     )
@@ -1031,12 +1030,10 @@ async def test_model_delete_clears_defaults_and_sessions_in_its_scope(
     await delete_model(model.id, db, scope=scope, user=user)
 
     assert settings.models == []
-    assert all(getattr(defaults, field) is None for field in default_fields)
+    assert defaults.default_model_id == model.id
+    assert all(getattr(defaults, field) is None for field in default_fields if field != 'default_model_id')
     assert defaults.dreaming_reasoning_effort is None
-    statement = db.execute.await_args.args[0]
-    sql = str(statement)
-    assert ("chat_sessions.user_id" in sql) is (scope == "personal")
-    assert user.id in statement.compile().params.values() if scope == "personal" else True
+    db.execute.assert_not_awaited()
 
 
 async def test_model_specific_test_uses_selected_model(monkeypatch) -> None:
@@ -1088,7 +1085,7 @@ async def test_provider_delete_clears_default_without_selecting_another(monkeypa
     await delete_provider(first_provider.id, _db())
 
     assert settings.models == [second_model]
-    assert defaults.default_model_id is None
+    assert defaults.default_model_id == first_model.id
     assert defaults.compaction_model_id is None
     assert defaults.title_generation_model_id is None
 
@@ -1298,10 +1295,7 @@ async def test_provider_deletion_clears_sessions_and_credentials_in_its_scope(
 
     await delete_provider(provider.id, db, scope=scope, user=user)
 
-    statement = db.execute.await_args.args[0]
-    sql = str(statement)
-    assert ("chat_sessions.user_id" in sql) is (scope == "personal")
-    assert user.id in statement.compile().params.values() if scope == "personal" else True
+    db.execute.assert_not_awaited()
     delete_credential.assert_awaited_once_with(
         db, provider.credential_id, owner_id=user.id if scope == "personal" else None
     )

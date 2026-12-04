@@ -764,7 +764,7 @@ async function changeDraftProject(projectId) {
 }
 
 async function loadBackgroundData() {
-  const [providerResult, , integrationResult, , , defaultsResult] = await Promise.allSettled([
+  await Promise.allSettled([
     providers.fetchEffective(),
     templates.load(),
     integrations.fetchEffectiveSearch(),
@@ -775,18 +775,6 @@ async function loadBackgroundData() {
     instanceLimits.fetchSettings(),
     agentProfiles.fetchAgents()
   ])
-  if (
-    providerResult.status === 'fulfilled'
-    && providers.lastLoadComplete
-    && integrationResult.status === 'fulfilled'
-    && defaultsResult.status === 'fulfilled'
-  ) {
-    await chat.reconcileNewSession(
-      providers.selectionOptions(null, true)
-        .filter((option) => !option.disable)
-        .map((option) => option.value)
-    ).catch(() => {})
-  }
 }
 
 async function send(content, options) {

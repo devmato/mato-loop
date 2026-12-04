@@ -189,7 +189,7 @@ async def test_standard_model_change_revalidates_preserved_profile_reasoning(doc
 
 
 @pytest.mark.parametrize("unavailable", ["missing", "providers_disabled"])
-async def test_unavailable_personal_profile_model_keeps_global_profile_fallback(documents, unavailable):
+async def test_unavailable_personal_profile_model_keeps_selection(documents, unavailable):
     user_id = uuid4()
     provider = LlmProviderConfig(name="Global", adapter_type="openai-compatible")
     standard, profile = [ModelConfig(provider_id=provider.id, model_id=name) for name in ("standard", "profile")]
@@ -202,7 +202,7 @@ async def test_unavailable_personal_profile_model_keeps_global_profile_fallback(
     db = AsyncMock(spec=AsyncSession)
     db.get.return_value = UserAccount(id=user_id, is_admin=False)
     selected = apply_session_ai(await load_effective_ai(db, user_id), ChatSession(agent_profile_id=PLAN_PROFILE_ID))
-    assert selected.default_model_id == profile.id
+    assert selected.default_model_id == personal.id
 
 
 @pytest.mark.parametrize("invalid", ["profile", "model", "tools", "reasoning"])
@@ -250,7 +250,7 @@ async def test_preview_inherits_project_template_unless_explicit(documents, expl
 
 
 @pytest.mark.parametrize("explicit", [False, True])
-async def test_agent_model_fallback_skips_ineligible_models_and_preserves_explicit_choices(documents, explicit):
+async def test_agent_model_requires_configured_selection(documents, explicit):
     provider = LlmProviderConfig(name="Provider", adapter_type="openai-compatible")
     models = [ModelConfig(provider_id=provider.id, model_id=name, **options) for name, options in [
         ("disabled", {"enabled": False}), ("plain-chat", {"supports_tools": False}),
@@ -259,7 +259,7 @@ async def test_agent_model_fallback_skips_ineligible_models_and_preserves_explic
     documents[AiProviderSettings, None] = AiProviderSettings(providers=[provider], models=models)
     documents[ModelDefaultsSettings, None] = ModelDefaultsSettings(default_model_id=models[0].id if explicit else None)
     effective = await load_effective_ai(AsyncMock(spec=AsyncSession), uuid4())
-    assert effective.default_model_id == models[0 if explicit else 2].id
+    assert effective.default_model_id == (models[0].id if explicit else None)
 
 
 @pytest.mark.parametrize("scope,allowed,admin,available", [
@@ -275,8 +275,7 @@ async def test_automatic_model_display_respects_scope_and_provider_gate(document
     db = AsyncMock(spec=AsyncSession)
     db.get.return_value = user
     result = await get_defaults(user, db, scope)
-    expected = str(model.id) if available else None
-    assert (result["automaticModelId"], result["effective"]["defaultModelId"], result["configured"]["defaultModelId"]) == (expected, expected, None)
+    assert result["effective"]["defaultModelId"] is result["configured"]["defaultModelId"] is None
 
 
 def test_default_templates_and_invalid_agent_selection():

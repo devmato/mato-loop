@@ -91,12 +91,13 @@ def _message_item(
     available_secret_references: set[str] | None = None,
 ) -> tuple[dict[str, Any], int]:
     content_limit = min(SESSION_TOOL_RESULT_CHUNK_CHARACTERS, max(0, remaining))
-    content = command_message_content(message, target_trust_level=target_trust_level)
+    content = command_message_content(message, target_trust_level=TrustLevel.PRIVATE if reference_tool_results else target_trust_level)
     tool_name = tool_names.get(message.id)
     if message.role == "tool":
         content = _history_tool_result(
             message, tool_name, target_trust_level, history=history,
             available_secret_references=available_secret_references or set(),
+            same_session=reference_tool_results,
         )
     full_content = content
     if len(full_content) > content_limit and message.role == "tool":
@@ -127,7 +128,7 @@ def _message_item(
         item["toolCalls"] = [
             {"id": call.get("id"), "name": call.get("name")} for call in message.tool_calls
         ]
-    if not _script_result_hidden(message, tool_name, target_trust_level) and (attachments := _attachment_items(message)):
+    if (reference_tool_results or not _script_result_hidden(message, tool_name, target_trust_level)) and (attachments := _attachment_items(message)):
         item["attachments"] = attachments
     return item, remaining - len(content)
 
@@ -178,12 +179,12 @@ async def _session_tool_result_read(
         message, tool_name, arguments.offset, context.memory_trust_level,
         content_override=replacement,
         history=history,
+        same_session=True,
         available_secret_references=await available_secret_references(
             context.db, context.session, context.one_time_secrets,
         ),
     )
-    if (not _script_result_hidden(message, tool_name, context.memory_trust_level)
-            and (attachments := _attachment_items(message))):
+    if attachments := _attachment_items(message):
         payload["attachments"] = attachments
     return _history_result(
         "session_tool_result_read", payload, context.memory_trust_level,

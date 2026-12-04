@@ -6,10 +6,9 @@ from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.models import ChatSession, Credential, UserAccount
+from mato_loop_backend.models import Credential, UserAccount
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.media import media_model_available
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
@@ -179,10 +178,6 @@ def model_reference_available(
     )
 
 
-def first_available_agent_model(settings: AiSettingsBase) -> UUID | None:
-    return next((item.id for item in settings.models if model_reference_available(settings, "default_model_id", item.id)), None)
-
-
 def _ensure_unique_model_id(
     settings: AiSettingsBase,
     *,
@@ -207,22 +202,9 @@ def _discovered_context_window(metadata: dict[str, Any]) -> int | None:
     return None
 
 
-def _apply_discovered_context_window(value: ModelConfig, discovered: int | None) -> None:
+def _apply_discovered_context_window(value: ModelConfig, discovered: int | None, adapter_type: str) -> None:
     value.discovered_context_window_tokens = discovered
-    if not value.use_discovered_context_window or discovered is None:
-        return
-    value.context_window_tokens = discovered
-
-
-async def _clear_sessions(
-    db: AsyncSession, model_ids: set[UUID], owner_id: UUID | None
-) -> None:
-    if not model_ids:
-        return
-    statement = update(ChatSession).where(ChatSession.model_config_id.in_(model_ids))
-    if owner_id is not None:
-        statement = statement.where(ChatSession.user_id == owner_id)
-    await db.execute(statement.values(model_config_id=None))
+    value.resolve_context_window(adapter_type)
 
 
 async def clear_invalid_model_defaults(
@@ -241,17 +223,13 @@ async def clear_invalid_model_defaults(
             continue
         changed = False
         for field in DEFAULT_MODEL_FIELDS:
+            if field == "default_model_id":
+                continue  # Keep the unavailable chat selection until its owner replaces it.
             value = getattr(document, field)
             if value in candidate_ids and not model_reference_available(settings, field, value):
                 setattr(document, field, None)
-                if field == "default_model_id":
-                    document.reasoning_effort = None
-                elif field == "dreaming_model_id":
+                if field == "dreaming_model_id":
                     document.dreaming_reasoning_effort = None
-                changed = True
-        for profile_id, choice in list(document.profile_models.items()):
-            if choice.model_id in candidate_ids and not model_reference_available(settings, "default_model_id", choice.model_id):
-                del document.profile_models[profile_id]
                 changed = True
         for model_id, voice in list(document.speech_generation_voices.items()):
             if model_id not in candidate_ids:
@@ -557,8 +535,7 @@ class ProviderSettingsService:
                 input_modalities = discovered_model.metadata.get("input_modalities")
                 supports_image = discovered_model.metadata.get("supports_image_input")
                 is_lemonade = provider_config.adapter_type == "lemonade"
-                settings.models.append(
-                    ModelConfig(
+                value = ModelConfig(
                         provider_id=provider_config.id,
                         model_id=external_id,
                         name=name if isinstance(name, str) else None,
@@ -572,7 +549,7 @@ class ProviderSettingsService:
                         capabilities=discovered_model.capabilities,
                         context_window_tokens=context_window,
                         discovered_context_window_tokens=discovered_context,
-                        use_discovered_context_window=True,
+                        context_window_mode="recommended",
                         discovered_max_prompt_tokens=prompt_cap,
                         discovered_max_output_tokens=output_cap,
                         supports_parallel_tool_calls=(
@@ -597,8 +574,9 @@ class ProviderSettingsService:
                                 else [ModelInputModality.TEXT]
                             )
                         ),
-                    )
                 )
+                value.resolve_context_window(provider_config.adapter_type)
+                settings.models.append(value)
             elif value.origin == ModelOrigin.DISCOVERED:
                 value.availability = ModelAvailability.AVAILABLE
                 value.last_seen_at = synced_at
@@ -633,7 +611,7 @@ class ProviderSettingsService:
                     value.capabilities = discovered_model.capabilities
                 value.discovery_metadata = discovery_metadata
                 _apply_discovered_context_window(
-                    value, _discovered_context_window(discovered_model.metadata)
+                    value, _discovered_context_window(discovered_model.metadata), provider_config.adapter_type,
                 )
                 input_modalities = discovered_model.metadata.get("input_modalities")
                 supports_image = discovered_model.metadata.get("supports_image_input")
@@ -698,14 +676,14 @@ class ProviderSettingsService:
         _ensure_unique_model_id(
             settings, provider_id=provider_id, model_id=values["model_id"]
         )
-        settings.models.append(
-            ModelConfig(
+        value = ModelConfig(
                 provider_id=provider_id,
                 origin=ModelOrigin.MANUAL,
                 enabled=enabled if enabled is not None else True,
                 **values,
-            )
         )
+        value.resolve_context_window(owner.adapter_type)
+        settings.models.append(value)
         await cls.save(db, settings, owner_id)
         await db.commit()
 
@@ -729,6 +707,10 @@ class ProviderSettingsService:
             )
         candidate = current.model_dump()
         candidate.update(values)
+        if (candidate["provider_id"], candidate["model_id"]) != (current.provider_id, current.model_id):
+            candidate["discovered_context_window_tokens"] = None
+        if "use_discovered_context_window" in values and "context_window_mode" not in values:
+            candidate.pop("context_window_mode", None)
         if enabled is not None:
             if enabled and current.availability == ModelAvailability.MISSING:
                 raise ProviderSettingsError("provider.modelUnavailable")
@@ -761,6 +743,7 @@ class ProviderSettingsService:
                 key: value for key, value in validated.discovery_metadata.items()
                 if key not in {"api_model_id", "service_tier", "supports_reasoning_effort_updates"}
             }
+        validated.resolve_context_window(model_provider.adapter_type)
         settings.models[settings.models.index(current)] = validated
         await clear_invalid_model_defaults(
             db, settings, owner_id, {validated.id}
@@ -797,12 +780,6 @@ class ProviderSettingsService:
     ) -> None:
         value = model(settings, model_id)
         settings.models.remove(value)
-        statement = update(ChatSession).where(
-            ChatSession.model_config_id == value.id
-        )
-        if owner_id is not None:
-            statement = statement.where(ChatSession.user_id == owner_id)
-        await db.execute(statement.values(model_config_id=None))
         await clear_invalid_model_defaults(
             db, settings, owner_id, {value.id}
         )
@@ -829,7 +806,6 @@ class ProviderSettingsService:
         settings.models = [
             item for item in settings.models if item.provider_id != provider_id
         ]
-        await _clear_sessions(db, removed_model_ids, owner_id)
         await clear_invalid_model_defaults(
             db, settings, owner_id, removed_model_ids
         )

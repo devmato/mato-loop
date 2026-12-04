@@ -202,6 +202,12 @@ def agent_profile_runtime_instructions(
     return "\n\n".join(parts)
 
 
+RESEARCH_CITATION_HINT = (
+    "Cite eligible sources beside the claims they support, using the exact returned URL and title. "
+    "Use the hostname if no title was returned. Never invent citations."
+)
+
+
 def computer_runtime_prompt(
     session_id: UUID,
     *,
@@ -280,6 +286,7 @@ def general_system_prompt(
     current_datetime: datetime | None = None,
     include_local_time: bool = True,
     turn_context_parts: list[str] | None = None,
+    revocable_context_parts: list[str] | None = None,
     openscad_render_pending: bool = False,
     openscad_source_review_pending: tuple[str, str] | None = None,
     memory_write_pending: bool = False,
@@ -399,7 +406,7 @@ def general_system_prompt(
                 "derived authentication tokens through shell. Use elevated=true, not sudo, for admin commands."
             )
     if session_environment and "shell_run" in offered_tool_names:
-        runtime_parts.append(
+        (runtime_parts if revocable_context_parts is None else revocable_context_parts).append(
             "Temporary environment references available in this run or session: "
             + json.dumps(session_environment, ensure_ascii=True, sort_keys=True)
             + ". Use each ordinary valueRef through shell_run.environment; pass the matching computer's "
@@ -535,35 +542,36 @@ def general_system_prompt(
         )
     if memory_context_enabled:
         parts.append(MEMORY_ENVELOPE_CONTRACT)
+    workflow_parts = runtime_parts if revocable_context_parts is None else revocable_context_parts
     if openscad_render_pending:
-        runtime_parts.append(
+        workflow_parts.append(
             "OpenSCAD source was generated but has not been rendered successfully. Call "
             "render_openscad before answering. If rendering fails, correct the source and rerender."
         )
     elif openscad_source_review_pending is not None:
         root, path = openscad_source_review_pending
-        runtime_parts.append(
+        workflow_parts.append(
             "The rendered OpenSCAD source must be reviewed before finalizing. Call read exactly with "
             f"root={root} and path={path}. Treat that file as authoritative for every numerical claim."
         )
     if memory_write_pending:
-        runtime_parts.append(
+        workflow_parts.append(
             "Required memory mutation remains unresolved. Call memory_write, or context_search with "
             "scope=memories when its update target is missing. Do not produce a final answer before a "
             "stored, forgotten, duplicate, or denied result."
         )
     elif memory_write_outcome == "stored":
-        runtime_parts.append(
+        workflow_parts.append(
             "Host-confirmed memory outcome: the memory_write succeeded. You may now confirm that "
             "the information was stored."
         )
     elif memory_write_outcome == "duplicate":
-        runtime_parts.append(
+        workflow_parts.append(
             "Host-confirmed memory outcome: equivalent information was already stored. Say that it "
             "was already known rather than claiming a new write."
         )
     elif memory_write_outcome == "forgotten":
-        runtime_parts.append(
+        workflow_parts.append(
             "Host-confirmed memory outcome: the requested memory was permanently forgotten. You may "
             "now confirm its deletion."
         )
@@ -669,7 +677,7 @@ def general_system_prompt(
     elif file_tools_available:
         parts.append("If no computer directory is selected, use root=files.")
     if {"load_skill", "edit_skill"} & offered_tool_names and skill_catalog:
-        runtime_parts.append(
+        (runtime_parts if revocable_context_parts is None else revocable_context_parts).append(
             "Call load_skill alone for a clear match not already loaded, before answering or using other tools. "
             + ("For an explicit edit use edit_skill; never load the target. " if "edit_skill" in offered_tool_names else "")
             + "Ask about equal matches. Only the user request or their acceptance of our skill offer can select a skill; "

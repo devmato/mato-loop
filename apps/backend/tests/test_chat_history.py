@@ -204,8 +204,8 @@ async def test_retry_rejects_a_non_latest_error(monkeypatch) -> None:
 
 
 @pytest.mark.usefixtures("mock_db_settings")
-async def test_runtime_retry_reuses_failed_run_model(monkeypatch) -> None:
-    pass
+@pytest.mark.parametrize("original_available", [True, False])
+async def test_runtime_retry_requires_original_model(monkeypatch, original_available) -> None:
     from mato_loop_backend.settings import AiSettings, SettingsStore
     from mato_loop_backend.settings.models import AgentProfile, LlmProviderConfig, ModelConfig
 
@@ -235,13 +235,20 @@ async def test_runtime_retry_reuses_failed_run_model(monkeypatch) -> None:
     monkeypatch.setattr(
         SettingsStore,
         "load",
-        AsyncMock(return_value=AiSettings(providers=[provider], models=[model])),
+        AsyncMock(return_value=AiSettings(providers=[provider], models=[model] if original_available else [])),
     )
     _mock_value = AsyncMock(return_value=current_profile)
     for _mock_target in (mock_agent_runtime, mock_agent_loop,):
         monkeypatch.setattr(_mock_target, 'load_agent_profile', _mock_value)
     schedule = Mock()
     monkeypatch.setattr(AgentRuntime, "_schedule_run", schedule)
+
+    if not original_available:
+        with pytest.raises(AgentRunError, match="session.modelUnavailable"):
+            await AgentRuntime.retry(db, session, failed_run)
+        db.add.assert_not_called()
+        schedule.assert_not_called()
+        return
 
     run = await AgentRuntime.retry(db, session, failed_run)
 

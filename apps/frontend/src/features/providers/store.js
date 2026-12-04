@@ -3,7 +3,6 @@ import { api } from 'src/boot/axios'
 import { useAuthStore } from 'stores/auth'
 import {
   isModelEffective,
-  isModelPresent,
   modelOption,
   modelSupportsCapability
 } from 'src/features/providers/models'
@@ -137,11 +136,11 @@ export const useProviderStore = defineStore('providers', {
       const models = state.availableModels || state.models
       const providers = state.availableProviders || state.providers
       const selectedModel = models.find((model) => model.id === modelId)
-      if (isModelPresent(selectedModel)) {
+      if (selectedModel) {
         const provider = providers.find((item) => item.id === selectedModel.providerId)
         return [modelOption(selectedModel, provider, true), ...options]
       }
-      return options
+      return [{ label: 'Modell nicht verfügbar', primaryLabel: 'Modell nicht verfügbar', value: modelId, disable: true }, ...options]
     }
   },
   actions: {

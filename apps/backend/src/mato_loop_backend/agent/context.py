@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import math
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
@@ -23,7 +24,12 @@ from mato_loop_backend.agent.projection import (
 )
 from mato_loop_backend.media.attachments import AttachmentService
 from mato_loop_backend.models import ChatSession, ContextSummary, Message, MessageAttachment
-from mato_loop_backend.providers.base import HOST_RUNTIME_CONTEXT
+from mato_loop_backend.providers.base import (
+    HOST_RUNTIME_CONTEXT,
+    MAX_PROVIDER_IMAGE_BYTES,
+    MAX_PROVIDER_IMAGES,
+    select_provider_images,
+)
 from mato_loop_backend.providers.output_budget import (
     generation_reserve,
     model_input_capacity,
@@ -33,6 +39,7 @@ from mato_loop_backend.settings.models import AgentRuntimeSettings, ModelConfig,
 from mato_loop_backend.tools.snapshots import SNAPSHOT_MARKER
 
 SummaryCallback = Callable[[str, int], Awaitable[SummaryResult]]
+PrefixSummaryCallback = Callable[[str, int, list[dict[str, Any]]], Awaitable[SummaryResult | None]]
 
 
 EstimateCallback = Callable[[list[dict[str, Any]]], Awaitable[int]]
@@ -153,6 +160,8 @@ class ContextManager:
         settings: AgentRuntimeSettings,
         summarize: SummaryCallback,
         estimate_request: EstimateCallback,
+        summarize_fitted: Callable[[Callable[[int], str], int], Awaitable[SummaryResult]] | None = None,
+        summarize_prefix: PrefixSummaryCallback | None = None,
         target_trust_level: TrustLevel = TrustLevel.PUBLIC,
         memory_context: str | None = None,
         memory_contexts: dict[UUID, str] | None = None,
@@ -167,6 +176,8 @@ class ContextManager:
         pdf_context: dict[str, dict] | None = None,
         pseudonymization_enabled: bool = False,
         available_secret_references: set[str] | None = None,
+        runtime_history: dict[UUID, str] | None = None,
+        revocable_context: str = "",
     ) -> ContextProjection:
         """Budget original projections with raw request estimates, before slack and safety."""
         provider_estimate = estimate_request
@@ -196,9 +207,15 @@ class ContextManager:
             input_budget,
             raw_input_budget(model_input_capacity(
                 model, reserved_output_tokens, settings.safety_reserve_tokens,
-                ratio=settings.compaction_trigger_ratio,
+                ratio=settings.compaction_trigger_ratio or 1.0,
             )),
         )
+        # OpenCode headroom: 15% of the window, at least 16,000 tokens once the window can spare it.
+        # An explicit ratio keeps the configured policy; the hard input budget always applies.
+        capacity = min(model.context_window_tokens, model.discovered_max_prompt_tokens or model.context_window_tokens)
+        if settings.compaction_trigger_ratio is None:
+            reserve = max(math.floor(capacity * 0.15), 16_000 if capacity >= 32_000 else 0)
+            trigger_tokens = min(input_budget, max(1, capacity - reserve))
         latest = await db.scalar(
             select(ContextSummary)
             .where(ContextSummary.session_id == chat_session.id)
@@ -206,6 +223,7 @@ class ContextManager:
             .limit(1)
         )
         active_records = records
+
         if latest is not None:
             boundary = next(
                 (
@@ -230,6 +248,8 @@ class ContextManager:
         projection_records = {item.id: _projection_record(item) for item in records}
         current_user = next((item for item in reversed(records) if item.role == "user"), None)
         runtime_stamp = None
+        revocable_stamp = None
+        reminders = {str(message_id): text for message_id, text in (runtime_history or {}).items()}
         tool_history = (agent_projection._ToolHistory(list(projection_records.values()))
                         if load_skill_results is not None else None)
 
@@ -249,7 +269,7 @@ class ContextManager:
                     with_excerpts = await estimate_request(candidate)
                     if with_excerpts <= trigger_tokens:
                         messages, estimated = candidate, with_excerpts
-            readback_limits = dict(agent_projection._shortened_readbacks(messages))
+            readback_limits = dict(agent_projection._readback_limits(messages))
             preview_limits = {
                 UUID(message[agent_projection._HOST_TOOL_PREVIEW_ID]): message.get(agent_projection._HOST_TOOL_PREVIEW_LIMIT)
                 for message in messages if agent_projection._HOST_TOOL_PREVIEW_ID in message
@@ -259,9 +279,22 @@ class ContextManager:
                 data = current_user.provider_data or {}
                 host = data.get("_matoloop", {})
                 anchors = host.get("turnContextAnchors", {})
-                if anchors.get("runtime") != runtime_stamp:
-                    current_user.provider_data = {**data, "_matoloop": {**host,
-                                                                        "turnContextAnchors": {**anchors, "runtime": runtime_stamp}}}
+                updated_anchors = dict(anchors)
+                if runtime_stamp:
+                    updated_anchors["runtime"] = runtime_stamp
+                if revocable_stamp:
+                    updated_anchors["access"] = revocable_stamp
+                if updated_anchors != anchors:
+                    current_user.provider_data = {**data, "_matoloop": {**host, "turnContextAnchors": updated_anchors}}
+                    changed = True
+                data = current_user.provider_data or {}
+                host = data.get("_matoloop", {})
+                # Keep this turn's reminder so later state changes append instead of moving it.
+                saved = ({"text": runtime_context, "replaySafe": True}
+                         if runtime_stamp and runtime_stamp[1] == str(current_user.id) else host.get("runtimeContext"))
+                updated_host = {**host, **({"runtimeContext": saved} if saved else {})}
+                if updated_host != host:
+                    current_user.provider_data = {**data, "_matoloop": updated_host}
                     changed = True
             affected = omitted_tool_result_ids | readback_limits.keys()
             for item in (active_records if affected else ()):
@@ -280,8 +313,12 @@ class ContextManager:
             if changed or pending_summary is not None:
                 await db.commit()
             agent_projection._strip_projection_metadata(messages)
+            for message in messages:
+                if message["role"] == "tool":
+                    message.pop("source_message_id", None)
             return ContextProjection(
                 messages, estimated, input_budget, compacted=compacted, context_summary=pending_summary,
+                checkpoint_reason=(("image-limit" if media_checkpoint else "context-limit") if compacted else None),
                 reserved_output_tokens=reserved_output_tokens,
                 tool_preview_limits=preview_limits,
             )
@@ -289,7 +326,7 @@ class ContextManager:
         async def project(
             summary: ContextSummary | None, selected: list[Message]
         ) -> tuple[list[dict[str, Any]], int]:
-            nonlocal skill_results, runtime_stamp
+            nonlocal skill_results, runtime_stamp, revocable_stamp
             # Coverage stays contiguous. The current request is a projection-only anchor, never
             # added back to active_records or summarized a second time after reload.
             if current_user is not None and all(item.id != current_user.id for item in selected):
@@ -305,7 +342,7 @@ class ContextManager:
                 readers = tool_history.reader_sources
                 references.update(readers[item][0].id for item in list(references) if item in readers)
                 skill_results = await load_skill_results(references)
-            projected_summary = (SimpleNamespace(content=summary.content,
+            projected_summary = (SimpleNamespace(content=agent_projection.checkpoint_text(summary.content),
                                  covered_through_message_id=summary.covered_through_message_id) if summary else None)
             attachment_characters = agent_projection.MAX_ATTACHMENT_EXCERPT_CHARACTERS
             while True:
@@ -336,8 +373,20 @@ class ContextManager:
                     track_tool_previews=True,
                     available_secret_references=available_secret_references,
                 )
+                if reminders:
+                    replayed = []
+                    for message in messages:
+                        replayed.append(message)
+                        if message["role"] == "user" and (text := reminders.get(message.get("source_message_id"))):
+                            replayed.append(runtime_context_message(text))
+                    messages = replayed
                 if runtime_context:
-                    messages, runtime_stamp = place_turn_context(messages, records, "runtime", runtime_context)
+                    runtime_stamp = context_stamp(records, "runtime", runtime_context)
+                    anchor = runtime_stamp[1] if runtime_stamp else None
+                    if anchor not in reminders or not any(message.get("source_message_id") == anchor for message in messages):
+                        messages, runtime_stamp = place_turn_context(messages, records, "runtime", runtime_context)
+                if revocable_context:
+                    messages, revocable_stamp = place_turn_context(messages, records, "access", revocable_context)
                 total = await estimate_request(messages)
                 if total > trigger_tokens:
                     # Leave room for the next exchange without changing context limits.
@@ -353,7 +402,18 @@ class ContextManager:
                 ))
 
         messages, estimated = await project(latest, active_records)
-        if estimated <= max(1, trigger_tokens):
+        def image_pressure(candidate: list[dict[str, Any]]) -> bool:
+            if not model.supports_image_input:
+                return False
+            images = select_provider_images(
+                candidate, target_trust_level=target_trust_level.value,
+                max_images=MAX_PROVIDER_IMAGES + 1, max_bytes=2**63 - 1,
+            )
+            return (len(images) > MAX_PROVIDER_IMAGES
+                    or sum(image.attachment["size_bytes"] for image in images) > MAX_PROVIDER_IMAGE_BYTES)
+
+        media_checkpoint = image_pressure(messages)
+        if estimated <= max(1, trigger_tokens) and not media_checkpoint:
             return await finish(messages, estimated)
 
         def has_retained_previews() -> bool:
@@ -410,10 +470,10 @@ class ContextManager:
         extending_previews = has_retained_previews() and any(
             message.get(agent_projection._HOST_NEW_TOOL_PREVIEW) for message in messages
         )
-        if extending_previews and estimated <= input_budget:
+        if extending_previews and estimated <= input_budget and not media_checkpoint:
             return await finish(messages, estimated)
         await fit_new_previews(trigger_tokens)
-        if estimated <= trigger_tokens or (extending_previews and estimated <= input_budget):
+        if not media_checkpoint and (estimated <= trigger_tokens or (extending_previews and estimated <= input_budget)):
             return await finish(messages, estimated)
 
         async def estimate_minimum_request(indices: list[int]) -> int:
@@ -453,21 +513,15 @@ class ContextManager:
             protected_start = agent_projection._compaction_boundary(active_records, protected_start - 1, within_turn=False)
         prefix = active_records[:protected_start]
         suffix = active_records[protected_start:]
-        # Clear an old batch only under budget pressure, and never expand it on a later run.
+        # A completed turn belongs to the old prefix. Replace it at a summary boundary,
+        # rather than changing previously sent result pages in place to fit the next turn.
         prefix_tool_names = agent_projection._tool_names_by_message_id(prefix)
-        omitted_tool_result_ids.update(
-            item.id for item in prefix if item.role == "tool"
-            and prefix_tool_names.get(item.id) != "todo_write"
-            and "contextPreviewCharacters" not in (item.provider_data or {}).get("_matoloop", {})
-            and not (prefix_tool_names.get(item.id) == "load_skill"
-                     and '"authorizedSkill"' in (skill_results or {}).get(item.id, ""))
-            and not (item.provider_data or {}).get("_matoloop", {}).get("contextOutputOmitted")
+        checkpoint_due = estimated > input_budget and any(
+            ("contextPreviewCharacters" in host or prefix_tool_names.get(item.id) == "session_tool_result_read")
+            and not host.get("contextOutputOmitted")
+            for item in prefix if item.role == "tool"
+            for host in [(item.provider_data or {}).get("_matoloop", {})]
         )
-        if omitted_tool_result_ids:
-            messages, estimated = await project(latest, active_records)
-            await fit_new_previews(trigger_tokens)
-            if estimated <= trigger_tokens:
-                return await finish(messages, estimated)
         current_tool_indices = agent_projection._current_tool_output_indices(messages)
         minimum_request_tokens = await estimate_minimum_request(current_tool_indices)
         protected_tool_call_ids = {
@@ -488,60 +542,87 @@ class ContextManager:
         )
         compacted = False
         if (prefix or latest is not None) and (
-            compaction_request_tokens > trigger_tokens
+            media_checkpoint or checkpoint_due or compaction_request_tokens > trigger_tokens
             or (estimated > input_budget and has_retained_previews())
         ):
             target_tokens = min(trigger_tokens, max(256, int(input_budget * settings.compaction_target_ratio)))
             summary_reserve = max(256, target_tokens // 3)
             summary_overhead = math.ceil(2_256 / characters_per_token)
-            # Keep more complete recent turns when they fit with the planned summary.
-            # In a single long tool turn, retain the existing whole-batch boundary.
-            earlier_turns = [
-                index for index in safe if 0 < index < protected_start
-                and active_records[index].role == "user"
-            ]
-            low, high = 0, len(earlier_turns) - 1
-            for _ in range(5):
-                if low > high:
-                    break
-                middle = (low + high) // 2
-                boundary = earlier_turns[middle]
-                _, retained_tokens = await project(None, active_records[boundary:])
-                # Include room for the summary, its framing, and the evidence appendix.
-                if retained_tokens + summary_reserve + summary_overhead <= target_tokens:
-                    protected_start = boundary
-                    high = middle - 1
-                else:
-                    low = middle + 1
+            base_messages = messages
             prefix, suffix = active_records[:protected_start], active_records[protected_start:]
             omitted_tool_result_ids.clear()
             # The summary must also fit the next turn. Budget against the hard
             # limit here; the soft target only guides how much history to keep.
             messages, estimated = await project(None, suffix)
             await fit_new_previews(max(0, target_tokens - summary_reserve - summary_overhead))
-            result = await summarize(
-                agent_projection._summary_source(latest, prefix),
-                max(1, input_budget - estimated - summary_overhead),
+            # Like OpenCode, keep the newest completed messages as bounded text beside the summary
+            # and summarize only what precedes them.
+            tail_tokens = max(0, min(15_000, target_tokens - estimated - summary_reserve - summary_overhead))
+            # Use only what the normal projection made visible, never raw canonical text.
+            wire_history = {message.get("source_message_id"): message
+                            for message in agent_projection.model_browser_observations(base_messages)}
+            transcript = []
+            raw_results: set[UUID | tuple[UUID, str]] = set()
+            for item in prefix:
+                if wire := wire_history.get(str(item.id)):
+                    entry = _projection_record(item)
+                    entry.content = wire.get("content") or ""
+                    entry.tool_calls = wire.get("tool_calls") or []
+                    entry.created_at = None  # The projected user text already contains its timestamp.
+                    entry.provider_data = {}
+                    transcript.append(entry)
+                    raw_results.add(item.id)
+            tail_start = agent_projection._checkpoint_tail_start(
+                transcript, int(tail_tokens * characters_per_token), raw_results=raw_results,
+                keep_all=bool(latest is not None and agent_projection._CHECKPOINT_RECENT_OPEN in latest.content),
             )
+            recent = agent_projection._checkpoint_recent_text(transcript[tail_start:], raw_results)
+            def projected_prefix(boundary):
+                cut = next((i for i, message in enumerate(base_messages)
+                            if boundary is not None and message.get("source_message_id") == str(boundary.id)), 0)
+                result = [dict(message) for message in base_messages[:cut]]
+                agent_projection._strip_projection_metadata(result)
+                return result
+
+            # First try all completed exchanges, including the last request's exact wire history.
+            summary_prefix = projected_prefix(suffix[0] if suffix else None)
+            if current_user is not None and any(item.id == current_user.id for item in prefix):
+                summary_prefix = []
+            def fit_source(limit: int) -> str:
+                return agent_projection._summary_source(latest, transcript[:tail_start], max_characters=limit,
+                                                        raw_results=raw_results)
+
+            source = fit_source(int(max(0, input_budget - summary_overhead - reserved_output_tokens) * characters_per_token))
+            output_tokens = max(1, input_budget - estimated - summary_overhead
+                                - agent_projection.estimate_tokens(recent, characters_per_token))
+            result = await summarize_prefix(source, output_tokens, summary_prefix) if summarize_prefix else None
+            if result is None:
+                result = (await summarize_fitted(fit_source, output_tokens) if summarize_fitted is not None
+                          else await summarize(source, output_tokens))
             content = result.content.strip()
             if not content:
                 raise ContextError("agent.compactionFailed")
+            if latest is not None and source.startswith(agent_projection.INCREMENTAL_SUMMARY) and not result.is_fallback and agent_projection.valid_compaction_summary(
+                content, incremental=True,
+            ):
+                content = agent_projection.merge_compaction_summary(agent_projection.checkpoint_text(latest.content), content)
             if prefix:
                 covered_through_message_id = max(prefix, key=lambda item: canonical_positions[item.id]).id
             else:
                 assert latest is not None
                 covered_through_message_id = latest.covered_through_message_id
-            covered_position = canonical_positions[covered_through_message_id]
-            content = content.split(_SUMMARY_EVIDENCE_MARKER, 1)[0].rstrip()
-            content += agent_projection._summary_evidence([
-                item for item in records if canonical_positions[item.id] <= covered_position
-            ])
+            content = "<summary>\n" + content.split(_SUMMARY_EVIDENCE_MARKER, 1)[0].strip() + "\n</summary>"
+            content += agent_projection._summary_evidence(transcript, earlier=records[0])
+            content = agent_projection.CHECKPOINT_HEADER + json.dumps({
+                "acceptedPrefix": result.used_prefix,
+                "cachedInputTokens": result.cached_input_tokens,
+            }) + "\n" + content
             pending_summary = ContextSummary(
                 session_id=chat_session.id,
                 covered_through_message_id=covered_through_message_id,
                 previous_summary_id=latest.id if latest else None,
-                content=content,
-                estimated_tokens=agent_projection.estimate_tokens(content, characters_per_token),
+                content=content + recent,
+                estimated_tokens=agent_projection.estimate_tokens(content + recent, characters_per_token),
                 model_config_id=result.model_config_id,
                 is_fallback=result.is_fallback,
             )
@@ -551,7 +632,7 @@ class ContextManager:
             await fit_new_previews(target_tokens)
             current_tool_indices = agent_projection._current_tool_output_indices(messages)
 
-        fitting_goal = target_tokens if compacted else trigger_tokens
+        fitting_goal = trigger_tokens
         # Adopt old results without a saved recipe once, after fitting fresh output.
         # Otherwise ordinary fitting can resize them on every request.
         await fit_previews(fitting_goal, [
@@ -563,6 +644,7 @@ class ContextManager:
         untracked_indices = [
             index for index in current_tool_indices
             if agent_projection._HOST_TOOL_PREVIEW_ID not in messages[index]
+            and not messages[index].get(agent_projection._HOST_FIXED_READBACK)
         ]
         minimum_request_tokens = await estimate_minimum_request(untracked_indices)
         current_tool_budget = max(0, fitting_goal - minimum_request_tokens)

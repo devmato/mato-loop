@@ -125,6 +125,7 @@ async def test_authorized_result_is_persisted_and_reused_after_compaction(monkey
         model=ModelConfig(provider_id=uuid4(), model_id="test", context_window_tokens=32_000),
         settings=AgentRuntimeSettings(), summarize=AsyncMock(), estimate_request=estimate,
         tool_snapshots=snapshots,
+        target_trust_level=TrustLevel.PRIVATE,
     )
     pinned = [item for item in projection.messages if item["content"].startswith(SNAPSHOT_BEGIN)]
     assert len(pinned) == 1 and '"name":"Home"' in pinned[0]["content"]

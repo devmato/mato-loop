@@ -660,8 +660,8 @@ async def test_generated_openscad_source_requires_a_successful_render(monkeypatc
         "required",
         "auto",
     ]
-    assert "has not been rendered successfully" in projections[1]["runtime_context"]
-    assert "must be reviewed before finalizing" in projections[4]["runtime_context"]
+    assert "has not been rendered successfully" in projections[1]["revocable_context"]
+    assert "must be reviewed before finalizing" in projections[4]["revocable_context"]
     assert not any(
         "cube(1)" in message.content for message in _assistant_messages(db)
     )
@@ -1840,7 +1840,7 @@ async def test_direct_message_reloads_expired_memories_after_rollback(monkeypatc
 
     monkeypatch.setattr(SettingsStore, "load", load)
     def _mock_value():
-        return SimpleNamespace(embedding_enabled=False)
+        return SimpleNamespace(embedding_enabled=False, cache_eval_ledger='')
     for _mock_target in (mock_agent_loop,):
         monkeypatch.setattr(_mock_target, 'get_runtime_config', _mock_value)
     monkeypatch.setattr(mock_memory_context.MemoryService, "scope", AsyncMock(return_value=SimpleNamespace(total=0, pinned=0)))
@@ -2233,8 +2233,8 @@ async def test_empty_response_after_search_is_repaired(monkeypatch) -> None:
 
     assert len(requests) == 3
     assert projections[2]["system_prompt"] == projections[1]["system_prompt"]
-    assert "previous model turn returned neither" not in (projections[1]["runtime_context"] or "")
-    assert "previous model turn returned neither" in projections[2]["runtime_context"]
+    assert "previous model turn returned neither" not in projections[1]["revocable_context"]
+    assert "previous model turn returned neither" in projections[2]["revocable_context"]
     assert sum(event["type"] == "message.continued" for event in events) == 1
     final_messages = [message for message in _assistant_messages(db) if not message.tool_calls]
     assert [message.content for message in final_messages] == [answer]

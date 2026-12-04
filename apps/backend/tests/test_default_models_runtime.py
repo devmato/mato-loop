@@ -107,7 +107,7 @@ async def test_compaction_uses_global_model_before_session_model(
         models=[active, compaction],
         compaction_model_id=compaction.id,
     )
-    complete = AsyncMock(return_value=SimpleNamespace(content=_VALID_SUMMARY))
+    complete = AsyncMock(return_value=ProviderResult(content=_VALID_SUMMARY))
     monkeypatch.setattr(ProviderService, "complete", complete)
     timeout = Mock(wraps=asyncio.timeout)
     monkeypatch.setattr(mock_agent_runtime.asyncio, "timeout", timeout)
@@ -223,7 +223,7 @@ async def test_compaction_falls_back_to_active_model_after_specialist_failure(
         compaction_model_id=compaction.id,
     )
     complete = AsyncMock(
-        side_effect=[RuntimeError("kaputt"), SimpleNamespace(content=_VALID_SUMMARY)]
+        side_effect=[RuntimeError("kaputt"), ProviderResult(content=_VALID_SUMMARY)]
     )
     monkeypatch.setattr(ProviderService, "complete", complete)
 

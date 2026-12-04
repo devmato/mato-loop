@@ -1016,7 +1016,7 @@ async def test_voice_diagnostics_measure_direct_response_and_audio_without_conte
     }
 
 
-async def test_public_voice_context_excludes_private_history(monkeypatch):
+async def test_public_voice_context_includes_own_private_history(monkeypatch):
     from mato_loop_backend.voice import context
 
     db = AsyncMock()
@@ -1031,10 +1031,10 @@ async def test_public_voice_context_excludes_private_history(monkeypatch):
         db, ChatSession(id=uuid4(), user_id=uuid4()), ModelConfig(provider_id=uuid4(), model_id="voice"),
         TrustLevel.PUBLIC, None,
     )
-    assert history == [{"role": "user", "content": "Public detail"}]
+    assert history == [{"role": "user", "content": "Public detail"}, {"role": "user", "content": "Private detail"}]
 
 
-async def test_public_voice_omits_private_summary_and_maintained_context(voice_db):
+async def test_public_voice_replays_checkpoint_but_not_private_maintained_context(voice_db):
     from mato_loop_backend.voice.context import project_context
 
     tree = voice_db
@@ -1042,7 +1042,7 @@ async def test_public_voice_omits_private_summary_and_maintained_context(voice_d
         source = await db.get(ChatSession, tree.session.id)
         source.session_profile = {"context_state": {
             "revision": 1, "trust_level": "private",
-            "blocks": [{"key": "notes", "text": "private-token"}],
+            "blocks": [{"key": "notes", "text": "maintained-token"}],
         }}
         message = Message(session_id=source.id, role="user", content="private-token", trust_level="private")
         db.add(message)
@@ -1051,4 +1051,5 @@ async def test_public_voice_omits_private_summary_and_maintained_context(voice_d
                               content="private-token", estimated_tokens=10))
         await db.commit()
         instructions, history = await project_context(db, source, tree.model, TrustLevel.PUBLIC, None)
-        assert "private-token" not in json.dumps([instructions, history])
+        assert "private-token" in instructions and "private-token" in str(history)
+        assert "maintained-token" not in instructions

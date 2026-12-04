@@ -293,7 +293,7 @@ async def test_effective_ai_ignores_legacy_personal_default(monkeypatch) -> None
 
     effective = await load_effective_ai(AsyncMock(spec=AsyncSession), user_id)
 
-    assert effective.default_model_id == model.id
+    assert effective.default_model_id is None
 
 
 async def test_effective_tools_uses_personal_snapshot_with_instance_web_access_limits(

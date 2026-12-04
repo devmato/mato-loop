@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 from collections.abc import Awaitable, Callable
@@ -16,24 +17,37 @@ from mato_loop_backend.agent.context import (
 )
 from mato_loop_backend.agent.memory_context import MemoryTurn, memory_context_snapshot
 from mato_loop_backend.agent.projection import (
+    INCREMENTAL_SUMMARY,
     ContextError,
     ContextProjection,
     SummaryResult,
+    checkpoint_text,
+    compaction_messages,
     model_browser_observations,
+    valid_compaction_summary,
 )
 from mato_loop_backend.agent.prompts import automation_context_prompt, memory_context_prompt
+from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.events import run_events
 from mato_loop_backend.media.attachments import AttachmentService
 from mato_loop_backend.models import AgentRun, ChatSession, Message
-from mato_loop_backend.providers.base import ProviderImageInput
+from mato_loop_backend.providers.base import ProviderError, ProviderImageInput
+from mato_loop_backend.providers.output_budget import allocate_output_tokens, output_token_limit
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.token_counting import ChatUsageSample
+from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings import AgentRuntimeSettings, AiSettings, InstanceLimits
 from mato_loop_backend.settings.models import (
     ModelConfig,
     TrustLevel,
     effective_model_pseudonymization,
 )
+
+
+def saved_runtime_history(records: list[Message]) -> dict[UUID, str]:
+    return {item.id: saved["text"] for item in records if item.role == "user"
+            and isinstance(saved := (item.provider_data or {}).get("_matoloop", {}).get("runtimeContext"), dict)
+            and saved.get("replaySafe") is True and isinstance(saved.get("text"), str)}
 
 
 async def build_turn_context(
@@ -63,12 +77,16 @@ async def build_turn_context(
     repository_context_loader: Callable[..., Awaitable[str]] | None = None,
     pdf_context: dict[str, dict] | None = None,
     runtime_context: str | None = None,
+    revocable_context: str = "",
+    runtime_history: dict[UUID, str] | None = None,
     session_contexts: dict[UUID, str | dict[str, str]] | None = None,
     load_skill_results: SkillResultsLoader | None = None,
     previous_chat_usage: ChatUsageSample | None = None,
     available_secret_references: set[str] | None = None,
 ) -> tuple[ContextProjection, int, int]:
-    async def summarize(source: str, output_tokens: int) -> SummaryResult:
+    prefix_attempts = 0
+
+    async def summarize(source: str | Callable[[int], str], output_tokens: int) -> SummaryResult:
         await run_support._publish_run_phase(run.id, "compacting_context")
         last_summary_publish_at = 0.0
 
@@ -89,12 +107,62 @@ async def build_turn_context(
             ai_settings=ai_settings, active_model=model,
             runtime_settings=settings, on_update=on_update,
             user_id=session.user_id, session_id=session.id, run_id=run.id,
+            **({"pseudonymization_enabled": True} if pseudonymization_enabled else {}),
+            **({"max_requests": max(0, settings.max_compaction_requests - prefix_attempts)} if prefix_attempts else {}),
         )
 
     token_ratio = 1.0
     pseudonymization_enabled = request_options.get("pseudonymization_enabled")
     if pseudonymization_enabled is None:
         pseudonymization_enabled = effective_model_pseudonymization(request_options["provider"], model)
+
+    async def prefix_summary(source, limit, prefix):
+        nonlocal prefix_attempts
+        if ai_settings.compaction_model_id not in (None, model.id):
+            reason = "helper-model"
+        elif not prefix or prefix_attempts >= settings.max_compaction_requests:
+            reason = "unavailable"
+        elif any(message.get("attachments") for message in prefix):
+            reason = "attachments"
+        else:
+            reason = None
+        if reason is not None:
+            run_support.logger.info("Prefix compaction skipped: %s", reason)
+            return None
+        # Changing tool_choice can remove the tool schema from the provider's rendered prefix.
+        # This path only consumes text; it rejects tool-call results without dispatching them.
+        incremental = source.startswith(INCREMENTAL_SUMMARY)
+        prompt = compaction_messages("", incremental=incremental)[-1]
+        prompt = {**prompt, "content": prompt["content"].replace("conversation below", "conversation above").rstrip()
+                  + "\nDo not call tools. Return only the summary."}
+        messages = [*model_browser_observations(prefix), prompt]
+        await run_support._publish_run_phase(run.id, "compacting_context")
+        try:
+            chat = await ProviderService.prepare_request(messages=messages, **request_options)
+            estimated = (math.ceil(chat.estimated_input_tokens * token_ratio) if counting_available
+                         else usage_estimate(chat))
+            reserve = min(output_token_limit(model, limit) or limit, 256)
+            allocate_output_tokens(model, estimated, requested=limit, reserved_output_tokens=reserve,
+                                   safety_reserve_tokens=settings.safety_reserve_tokens)
+            prefix_attempts += 1
+            async with asyncio.timeout(settings.request_timeout_seconds), AsyncSessionFactory() as summary_db:
+                result = await ProviderService.complete(
+                    summary_db, **request_options, messages=messages, max_output_tokens=limit,
+                    estimated_input_tokens=estimated, reserved_output_tokens=reserve,
+                    safety_reserve_tokens=settings.safety_reserve_tokens,
+                    usage_context=UsageContext(session.user_id, "compaction", session.id, run.id),
+                )
+        except Exception as exc:
+            run_support.logger.info("Prefix compaction unavailable: %s", exc.code if isinstance(exc, ProviderError) else type(exc).__name__)
+            return None
+        accepted = (not result.tool_calls and result.finish_reason not in run_support._OUTPUT_LIMIT_REASONS
+                    and valid_compaction_summary(result.content, incremental=incremental))
+        cached = result.usage.get("cached_input_tokens")
+        run_support.logger.info("Prefix compaction: comparison=%s input=%s cacheRead=%s accepted=%s",
+                                result.cache_diagnostic, result.usage.get("input_tokens"), cached, accepted)
+        if accepted:
+            return SummaryResult(result.content.strip(), model.id, cached_input_tokens=cached, used_prefix=True)
+        return None
     server_counts: dict[str, int] = {}
     counting_available: bool | None = None
     prepared_request = None
@@ -130,8 +198,8 @@ async def build_turn_context(
 
     def usage_estimate(prepared) -> int:
         estimate = prepared.estimated_input_tokens
-        if previous_chat_usage is not None and prepared.input_token_fingerprint is not None:
-            return previous_chat_usage.calibrated_tokens(prepared.request, estimate)
+        if previous_chat_usage is not None and prepared.api_type in {"responses", "chat_completions"}:
+            return previous_chat_usage.calibrated_tokens(prepared.request, estimate, responses=prepared.api_type == "responses")
         return estimate
 
     async def estimate_request(messages: list[dict[str, Any]]) -> int:
@@ -180,6 +248,7 @@ async def build_turn_context(
                     system_prompt=system_prompt,
                     runtime_instructions=runtime_instructions,
                     runtime_context=runtime_context,
+                    revocable_context=revocable_context,
                     memory_context=memory_context,
                     memory_contexts=memory_turn.historical_contexts,
                     session_contexts=session_contexts,
@@ -193,9 +262,12 @@ async def build_turn_context(
                     pdf_context=pdf_context,
                     pseudonymization_enabled=pseudonymization_enabled,
                     summarize=summarize,
+                    summarize_fitted=summarize,
+                    summarize_prefix=prefix_summary,
                     estimate_request=estimate_request,
                     live_tool_calls=live_tool_calls,
                     available_secret_references=available_secret_references,
+                    runtime_history=runtime_history,
                 )
                 memory_count = candidate_memory_count
                 episode_count = candidate_episode_count
@@ -296,7 +368,7 @@ async def build_turn_context(
             "summary": {
                 "id": str(summary.id),
                 "coveredThroughMessageId": str(summary.covered_through_message_id),
-                "content": summary.content,
+                "content": checkpoint_text(summary.content),
                 "isFallback": summary.is_fallback,
                 "createdAt": summary.created_at.isoformat() if summary.created_at else None,
             },

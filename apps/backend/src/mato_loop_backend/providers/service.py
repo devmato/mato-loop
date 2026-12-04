@@ -808,7 +808,7 @@ class ProviderService:
         request = prepared.request
         request.turn_state = turn_state
         snapshot = None
-        if usage_context and usage_context.purpose == "chat" and usage_context.session_id:
+        if usage_context and usage_context.purpose in {"chat", "compaction"} and usage_context.session_id:
             from mato_loop_backend.providers import cache_diagnostics
 
             def observe_body(body):
@@ -933,13 +933,15 @@ class ProviderService:
         async def finalize(result: ProviderResult) -> ProviderResult:
             if snapshot is not None:
                 scope = (usage_context.user_id, usage_context.session_id, provider.id, provider.credential_id, model.id)
-                diagnostic = cache_diagnostics.observe(scope, snapshot, result.usage)
+                diagnostic = cache_diagnostics.observe(scope, snapshot, result.usage,
+                                                       compaction=usage_context.purpose == "compaction")
                 result.cache_diagnostic = diagnostic
             result.provider_data["output_budget"] = output_budget
             if turn_state is not None:
                 turn_state.chat_usage = (
-                    ChatUsageSample.record(request, prepared.estimated_input_tokens, result.usage.get("input_tokens"))
-                    if api_type == "chat_completions" and adapter.adapter_type == "openai-compatible" else None
+                    ChatUsageSample.record(request, prepared.estimated_input_tokens, result.usage.get("input_tokens"),
+                                           responses=api_type == "responses")
+                    if api_type in {"responses", "chat_completions"} else None
                 )
             if request.reasoning_configuration is not None:
                 result.provider_data["reasoning_configuration"] = request.reasoning_configuration

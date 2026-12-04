@@ -73,7 +73,7 @@ async def test_automatic_assistant_context_never_requests_approval(monkeypatch):
     assert await context.prepare_session_contexts(db, session, [current], run_id=uuid4(), profile=general_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize) == {}
     assert current.provider_data["_matoloop"]["sessionContext"]["sources"] == []
 @pytest.mark.parametrize("tool_name", ["session_state", "message_metadata"])
-@pytest.mark.parametrize("live,source_trust,visible", [(True, "private", True), (False, "private", False), (False, "public", True)])
+@pytest.mark.parametrize("live,source_trust,visible", [(True, "private", True), (False, "private", True), (False, "public", True)])
 def test_context_results_use_host_trust_and_live_call_provenance(tool_name, live, source_trust, visible):
     from mato_loop_backend.agent.projection import _projection_messages
 

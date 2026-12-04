@@ -58,9 +58,9 @@ const profileUnavailable = computed(() => Boolean(profileId.value) && !store.pro
 const modelChoice = computed(() => profileId.value ? form.value.profileModels?.[profileId.value] || {} : { modelId: form.value.defaultModelId, reasoningEffort: form.value.reasoningEffort })
 const inheritedChoice = computed(() => {
   const inherited = store.inherited
-  if (!profileId.value) return { modelId: inherited.defaultModelId || store.automaticModelId, reasoningEffort: inherited.reasoningEffort }
+  if (!profileId.value) return { modelId: inherited.defaultModelId, reasoningEffort: inherited.reasoningEffort }
   const profile = inherited.profileModels?.[profileId.value]
-  return { modelId: profile?.modelId || form.value.defaultModelId || inherited.defaultModelId || store.automaticModelId, reasoningEffort: profile?.reasoningEffort || form.value.reasoningEffort || inherited.reasoningEffort }
+  return { modelId: profile?.modelId || form.value.defaultModelId || inherited.defaultModelId, reasoningEffort: profile?.reasoningEffort || form.value.reasoningEffort || inherited.reasoningEffort }
 })
 const dreamingChoice = computed(() => ({ modelId: form.value.dreamingModelId, reasoningEffort: form.value.dreamingReasoningEffort }))
 const azureSpeechModel = computed(() => {
@@ -94,7 +94,7 @@ function setSpeechVoice(voice) {
   else delete voices[azureSpeechModel.value.id]
 }
 const inheritedDreamingChoice = computed(() => ({
-  modelId: store.inherited.dreamingModelId || form.value.defaultModelId || store.inherited.defaultModelId || store.automaticModelId,
+  modelId: store.inherited.dreamingModelId || form.value.defaultModelId || store.inherited.defaultModelId,
   reasoningEffort: store.inherited.dreamingReasoningEffort
 }))
 const fields = [

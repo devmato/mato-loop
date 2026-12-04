@@ -1056,17 +1056,12 @@ async def test_start_persists_effective_run_policy_snapshot(
 
 
 @pytest.mark.usefixtures("mock_db_settings")
-async def test_start_accepts_unavailable_model_for_persisted_host_failure(monkeypatch) -> None:
+async def test_unavailable_selection_blocks_run_before_scheduling(monkeypatch) -> None:
     missing_model_id = uuid4()
     settings = AiSettings(models=[], default_model_id=missing_model_id)
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=settings))
-    task = Mock()
-
-    def create_task(coroutine):
-        coroutine.close()
-        return task
-
-    monkeypatch.setattr(asyncio, "create_task", create_task)
+    schedule = Mock()
+    monkeypatch.setattr(AgentRuntime, "_schedule_run", schedule)
     session = ChatSession(
         id=uuid4(),
         user_id=uuid4(),
@@ -1076,9 +1071,11 @@ async def test_start_accepts_unavailable_model_for_persisted_host_failure(monkey
     db = AsyncMock(spec=AsyncSession)
     db.scalar.side_effect = [session, False, None, True, True]
     monkeypatch.setattr(mock_agent_runtime.EpisodeIndexService, "enqueue", AsyncMock())
-    run = await AgentRuntime.start(db, session, "Nachricht")
-    assert run.model_config_id is None
-    db.commit.assert_awaited_once()
+    with pytest.raises(AgentRunError, match="session.modelUnavailable"):
+        await AgentRuntime.start(db, session, "Nachricht")
+    db.add_all.assert_not_called()
+    db.commit.assert_not_awaited()
+    schedule.assert_not_called()
 
 
 async def test_start_rejects_disabled_profile_before_persisting(monkeypatch) -> None:

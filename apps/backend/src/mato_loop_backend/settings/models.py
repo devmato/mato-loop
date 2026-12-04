@@ -30,6 +30,7 @@ _MODEL_RUNTIME_KEYS = {
     "context_window_tokens": "contextWindowTokens",
     "discovered_context_window_tokens": "discoveredContextWindowTokens",
     "use_discovered_context_window": "useDiscoveredContextWindow",
+    "context_window_mode": "contextWindowMode",
     "max_output_tokens": "maxOutputTokens",
     "characters_per_token": "charactersPerToken",
     "supports_tools": "supportsTools",
@@ -811,11 +812,9 @@ class ModelConfig(BaseModel):
             "discovered_context_window_tokens", "discoveredContextWindowTokens"
         ),
     )
-    use_discovered_context_window: bool = Field(
-        default=False,
-        validation_alias=AliasChoices(
-            "use_discovered_context_window", "useDiscoveredContextWindow"
-        ),
+    context_window_mode: Literal["recommended", "maximum", "custom"] = Field(
+        default="custom",
+        validation_alias=AliasChoices("context_window_mode", "contextWindowMode"),
     )
     discovered_max_prompt_tokens: int | None = Field(default=None, strict=True, gt=0)
     max_output_tokens: int | None = Field(
@@ -893,15 +892,14 @@ class ModelConfig(BaseModel):
             )
         values.pop("supports_image_input", None)
         values.pop("supportsImageInput", None)
+        if "context_window_mode" not in values and "contextWindowMode" not in values:
+            if values.get("use_discovered_context_window", values.get("useDiscoveredContextWindow")) is True:
+                values["context_window_mode"] = "recommended"
         return values
 
     @model_validator(mode="after")
     def validate_runtime_limits(self) -> Self:
-        if (
-            self.use_discovered_context_window
-            and self.discovered_context_window_tokens is not None
-        ):
-            self.context_window_tokens = self.discovered_context_window_tokens
+        self.resolve_context_window()
         if not self.supports_tools:
             self.supports_parallel_tool_calls = False
             self.scripted_tools_enabled = False
@@ -911,6 +909,28 @@ class ModelConfig(BaseModel):
     @property
     def supports_image_input(self) -> bool:
         return ModelInputModality.IMAGE in self.input_modalities
+
+    def recommended_context_window_tokens(self, adapter_type: str) -> int | None:
+        if adapter_type != "openai-codex" or ModelCapability.CHAT not in self.capabilities:
+            return None
+        # OpenCode parity: larger ChatGPT-plan requests use more of the plan than its default windows.
+        api_id = self.discovery_metadata.get("api_model_id") or self.model_id.removeprefix("openai-codex/")
+        match = re.match(r"gpt-(\d+)(?:\.(\d+))?", api_id)
+        if match and ("-astra" in api_id or (int(match[1]), int(match[2] or 0)) < (6, 1)):
+            return 272_000
+        return 500_000
+
+    def resolve_context_window(self, adapter_type: str = "") -> None:
+        maximum = self.discovered_context_window_tokens
+        if maximum is not None:
+            self.context_window_tokens = (maximum if self.use_discovered_context_window
+                                          else min(self.context_window_tokens, maximum))
+        if self.context_window_mode == "recommended" and (recommendation := self.recommended_context_window_tokens(adapter_type)):
+            self.context_window_tokens = min(self.context_window_tokens, recommendation)
+
+    @property
+    def use_discovered_context_window(self) -> bool:
+        return self.context_window_mode != "custom"
 
     @property
     def context_window_source(self) -> str:
@@ -1359,6 +1379,13 @@ class AiSettingsBase(SettingsDocument):
     providers: list[LlmProviderConfig] = Field(default_factory=list)
     models: list[ModelConfig] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def resolve_model_windows(self) -> Self:
+        adapters = {provider.id: provider.adapter_type for provider in self.providers}
+        for model in self.models:
+            model.resolve_context_window(adapters.get(model.provider_id, ""))
+        return self
+
 
 class AiProviderSettings(AiSettingsBase):
     settings_key = "ai"
@@ -1468,7 +1495,7 @@ class AgentRuntimeSettings(SettingsDocument):
     settings_key = "agent-runtime"
 
     request_timeout_seconds: int = Field(default=300, ge=10, le=3600)
-    compaction_trigger_ratio: float = Field(default=0.8, ge=0.5, le=0.95)
+    compaction_trigger_ratio: float | None = Field(default=None, ge=0.5, le=0.95)
     compaction_target_ratio: float = Field(default=0.6, ge=0.1, le=0.9)
     safety_reserve_tokens: int = Field(default=4_096, ge=0, le=131_072)
     protected_recent_turns: int = Field(default=2, ge=1, le=100)
@@ -1477,7 +1504,7 @@ class AgentRuntimeSettings(SettingsDocument):
 
     @model_validator(mode="after")
     def validate_compaction_ratios(self) -> Self:
-        if self.compaction_target_ratio >= self.compaction_trigger_ratio:
+        if self.compaction_trigger_ratio is not None and self.compaction_target_ratio >= self.compaction_trigger_ratio:
             raise ValueError("compaction_target_ratio must be less than compaction_trigger_ratio")
         return self
 
