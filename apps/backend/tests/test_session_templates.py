@@ -13,7 +13,7 @@ from mato_loop_backend.api.routes.session_templates import delete_template, save
 from mato_loop_backend.api.routes.sessions import SessionOptionsRequest, session_defaults
 from mato_loop_backend.models import ChatSession, Project, UserAccount
 from mato_loop_backend.providers import azure_speech
-from mato_loop_backend.providers.codex_oauth import CODEX_IMAGE_MODEL_ID
+from mato_loop_backend.providers.codex.oauth import CODEX_IMAGE_MODEL_ID
 from mato_loop_backend.sessions.service import SessionServiceError
 from mato_loop_backend.sessions.templates import available_templates, load_template
 from mato_loop_backend.settings import SettingsStore, load_effective_ai

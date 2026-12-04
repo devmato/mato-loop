@@ -10,10 +10,10 @@ import pytest
 from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.providers import codex_images
 from mato_loop_backend.providers import media as media_module
 from mato_loop_backend.providers.base import ProviderError
-from mato_loop_backend.providers.codex_oauth import (
+from mato_loop_backend.providers.codex import images as codex_images
+from mato_loop_backend.providers.codex.oauth import (
     CODEX_IMAGES_EDITS_URL,
     CODEX_IMAGES_GENERATIONS_URL,
 )

@@ -1023,9 +1023,8 @@ def test_script_child_media_replays_on_parent_exchange(trust, hidden, protected,
     # for an unrelated follow-up, so the media-bearing prefix is different.
     chat = _chat_messages(live)
     assert json.dumps(_chat_messages(replay)[:len(chat)]) == json.dumps(chat)
-    instructions, responses = _responses_input(live)
-    replay_instructions, replay_responses = _responses_input(replay)
-    assert json.dumps((replay_instructions, replay_responses[:len(responses)])) == json.dumps((instructions, responses))
+    responses = _responses_input(live)
+    assert json.dumps(_responses_input(replay)[:len(responses)]) == json.dumps(responses)
     if visible:
         image_url = "data:image/png;base64,AA=="
         media = [ProviderMedia(len(live) - 1, "image/png", data_url=image_url, status="ready")]
@@ -1256,28 +1255,26 @@ async def test_chat_attachments_with_runtime_context(monkeypatch, serialize, his
     records.extend([call, result])
     second = await request()
     first_history = first[history_key][:-1] if reload_image else first[history_key][:-2]
-    assert json.dumps({**second, history_key: second[history_key][:len(first_history)]}) == json.dumps(
-        {**first, history_key: first_history}
-    )
-    assert json.dumps(first).count(data_url) == (0 if reload_image else 1)
+    assert {**second, history_key: second[history_key][:len(first[history_key])]} == first
+    assert json.dumps(first).count(data_url) == 1
     assert json.dumps(second).count(data_url) == 1
     assert ("ATTACHMENT EVIDENCE" in json.dumps(first)) is not reload_image
     if reload_image:
-        assert data_url in json.dumps(second[history_key][len(first_history):])
+        assert data_url in json.dumps(first_history)
         later_call = _message(session.id, "assistant", "")
         later_call.tool_calls = [{"id": "call_list", "name": "read", "arguments": {"root": "files", "path": "."}}]
         later_result = _message(session.id, "tool", "Also listed: screenshot.png")
         later_result.tool_call_id = "call_list"
         records.extend([later_call, later_result])
         third = await request()
-        retained = second[history_key][:-1]
+        retained = second[history_key]
         assert json.dumps(third[history_key][:len(retained)]) == json.dumps(retained)
     records.extend([_message(session.id, "assistant", "Done."), _message(session.id, "user", "Next question.")])
     followup = await request()
     assert json.dumps(followup[history_key][:len(first_history) - (0 if reload_image else 1)]) == json.dumps(
         first_history[:len(first_history) - (0 if reload_image else 1)]
     )
-    assert data_url not in json.dumps(followup) and "ATTACHMENT EVIDENCE" not in json.dumps(followup)
+    assert data_url in json.dumps(followup[history_key][:len(first_history)]) and "ATTACHMENT EVIDENCE" not in json.dumps(followup)
 
 
 async def test_optional_upload_text_is_not_read_without_context_headroom():
@@ -2990,6 +2987,26 @@ def test_general_system_prompt_contains_local_datetime(
     assert "prior knowledge remains stale" in prompt
 
 
+def test_offline_rejection_does_not_move_unchanged_runtime_context():
+    from mato_loop_backend.agent.context import context_stamp
+
+    sid = uuid4()
+    first, offline, retry = [_message(sid, "user", name) for name in ("first", "offline", "retry")]
+    stamp = context_stamp([first], "runtime", "available")
+    first.provider_data = {"_matoloop": {"turnContextAnchors": {"runtime": stamp}}}
+    assert context_stamp([first, offline, retry], "runtime", "available") == stamp
+
+
+def test_ninth_upload_evicts_oldest_and_text_followup_keeps_the_same_eight():
+    turns = [{"role": "user", "content": "screenshot", "attachments": [{
+        "id": str(i), "kind": "image", "trust_level": "public", "category": "user_upload",
+        "source_role": "user", "file_revision": 1, "size_bytes": 100,
+    }]} for i in range(9)]
+    for history in (turns, [*turns, {"role": "user", "content": "continue"}]):
+        selected = select_provider_images(history, target_trust_level="public")
+        assert sorted((item.message_index, item.attachment["id"]) for item in selected) == [(i, str(i)) for i in range(1, 9)]
+
+
 def test_time_and_research_usage_do_not_change_the_cached_prompt_prefix() -> None:
     session_id = uuid4()
     previous = _message(session_id, "user", "Vorher")
@@ -3126,7 +3143,8 @@ async def test_repository_instructions_fit_small_model_request_budget(monkeypatc
             client, records, authorize, checked_entries=checked_entries,
         ),
     )
-    assert "Some repository instructions could not be loaded." in projection.messages[0]["content"]
+    assert projection.messages[0]["content"] == "System"
+    assert "Some repository instructions could not be loaded." in projection.messages[-1]["content"]
     if changed:
         content = "Use updated conventions."
     _, deferred = await check_repository_instruction_targets(
@@ -4242,12 +4260,12 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
         codingCommand={"name": "git-finish", "instructions": "Review, commit and merge the completed task."},
     )
     previous.provider_data = {"_matoloop": {
-        "workspaceContext": {"executionAgentId": None, "currentDirectory": "/previous"},
+        "turnWorkspace": {"binding": {"executionAgentId": None, "currentDirectory": "/previous"}},
         "parallelWork": {"otherRuns": [{"runId": str(uuid4()), "directory": "/previous", "status": "running"}], "truncated": False},
         "delegationSource": {"sessionId": str(uuid4()), "runId": str(uuid4()), "toolCallId": "delegate"},
     }}
     records[-1].provider_data["_matoloop"].update(
-        workspaceContext=previous.provider_data["_matoloop"]["workspaceContext"], workspaceContextRunId=str(uuid4()),
+        turnWorkspace={**previous.provider_data["_matoloop"]["turnWorkspace"], "runId": str(uuid4())},
     )
     records.insert(0, previous)
     await AgentRuntime._execute_loop(db, run)
@@ -4328,6 +4346,19 @@ def test_custom_profile_instructions_have_no_id_based_host_workflow() -> None:
     assert stored.instructions in prompt
     assert "Plan workflow:" not in prompt
     assert "Build workflow:" not in prompt
+
+
+def test_profile_reminders_follow_retained_changes_only():
+    session = _session()
+    records = []
+    for profile in (build_profile(), build_profile(), plan_profile(), build_profile()):
+        user = _message(session.id, "user", "Continue.")
+        user.provider_data = {"_matoloop": {"agentProfileInstructions": agent_profile_runtime_instructions(profile)}}
+        records.append(user)
+    for start, expected in [(0, [True, False, True, True]), (1, [True, True, True])]:
+        projected = _projection_messages("Host", None, records[start:], TrustLevel.PUBLIC)
+        assert ["Agent profile instructions for this user turn" in item["content"]
+                for item in projected if item["role"] == "user"] == expected
 
 
 def test_question_contract_allows_follow_up_for_new_required_decisions() -> None:

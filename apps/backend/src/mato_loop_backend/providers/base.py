@@ -148,6 +148,16 @@ def select_provider_images(
         if not isinstance(source_order, int) or isinstance(source_order, bool):
             source_order = message_index
         attachment_id = attachment.get("id")
+        # A retained user upload stays at its source turn. Compacted references and
+        # tool-generated media still need the existing explicit reread policy.
+        retained_upload = (message_index < latest_user_index and messages[message_index].get("role") == "user"
+                           and source_role == "user" and attachment.get("category") == "user_upload"
+                           and not attachment.get("historical") and type(attachment.get("file_revision")) is int
+                           and attachment["file_revision"] > 0)
+        if retained_upload and attachment.get("trust_level") not in (
+            {"public", "private"} if target_trust_level == "private" else {"public"}
+        ):
+            continue
         if isinstance(attachment_id, str) and attachment_id in required_order:
             candidates.append(
                 (-1, required_order[attachment_id], message_index, source_order, attachment)
@@ -158,6 +168,9 @@ def select_provider_images(
             continue
         if not historical and source_role == "tool" and message_index > latest_user_index:
             candidates.append((1, -source_order, message_index, source_order, attachment))
+            continue
+        if retained_upload:
+            candidates.append((3, -source_order, message_index, source_order, attachment))
             continue
 
         file_path = attachment.get("file_path")
@@ -241,6 +254,7 @@ class ProviderRequest:
     configuration_updates: dict[int, str] = field(default_factory=dict)
     reasoning_configuration: dict[str, Any] | None = None
     turn_state: ProviderTurnState | None = field(default=None, repr=False, compare=False)
+    observe_body: Callable | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(slots=True)
@@ -251,6 +265,7 @@ class ProviderResult:
     usage: dict[str, int] = field(default_factory=dict)
     finish_reason: str | None = None
     reasoning: PublicReasoning | None = None
+    cache_diagnostic: dict[str, Any] = field(default_factory=dict, repr=False)
     restore_script_arguments: Callable[[dict[str, Any]], dict[str, Any]] | None = field(
         default=None, repr=False, compare=False,
     )

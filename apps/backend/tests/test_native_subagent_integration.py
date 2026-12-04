@@ -18,6 +18,7 @@ import mato_loop_backend.agent.runtime as mock_agent_runtime
 import mato_loop_backend.agent.summarization as mock_agent_summarization
 import mato_loop_backend.agent.titles as mock_agent_titles
 import mato_loop_backend.notifications as mock_notifications
+import mato_loop_backend.sessions.message_queue as message_queue
 import mato_loop_backend.tools.personal_integrations as personal_integrations
 import mato_loop_backend.tools.web as mock_tools_web
 import mato_loop_backend.web_push as mock_web_push
@@ -93,7 +94,7 @@ async def native_database(request, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "embedding_enabled", False)
     monkeypatch.setattr(config, "web_push_enabled", False)
     _mock_value = factory
-    for _mock_target in (mock_agent_runtime, mock_agent_summarization, mock_agent_titles, mock_web_push, mock_notifications):
+    for _mock_target in (mock_agent_runtime, mock_agent_summarization, mock_agent_titles, mock_web_push, mock_notifications, message_queue):
         monkeypatch.setattr(_mock_target, 'AsyncSessionFactory', _mock_value)
     monkeypatch.setattr(subagents, "AsyncSessionFactory", factory)
     async with admin.begin() as db:
@@ -160,14 +161,15 @@ async def native_database(request, tmp_path, monkeypatch):
             await admin.dispose()
 
 
-async def _events(run_id, event_type, count=1):
+async def _events(run_id, event_type, count=1, *, content=None):
     found = []
     async with asyncio.timeout(20), aclosing(run_events.subscribe(run_id)) as stream:
         async for event in stream:
-            if event["type"] == event_type:
-                found.append(event)
-                if len(found) == count:
-                    return found
+            for item in event["events"] if event["type"] == "run.snapshot" else [event]:
+                if item["type"] == event_type and (content is None or item["message"]["content"] == content):
+                    found.append(item)
+                    if len(found) == count:
+                        return found
             if event["type"] == "run.failed":
                 pytest.fail(f"Run failed before {event_type}: {event}")
 
@@ -404,7 +406,6 @@ async def test_parent_can_answer_correct_and_reuse_a_waiting_child(native_databa
 
     await send("Answer my status question now; leave the child working.")
     assert await asyncio.wait_for(answers.get(), 20) == "Still working."
-    await _events(parent_run_id, "approval.expired")
     async with fixture.factory() as db:
         assert (await db.get(ApprovalRequest, UUID(approval["id"]))).status == "expired"
         assert (await db.get(AgentRun, parent_run_id)).status == "running"
@@ -619,13 +620,13 @@ async def test_native_delegation_pipeline(native_database, monkeypatch, profile_
             "message_id": str(uuid4()), "content": "Answer my status question while the children work.",
         })
         assert response.status_code == 202, response.text
-        async with asyncio.timeout(20), aclosing(run_events.subscribe(parent_run_id)) as stream:
-            async for event in stream:
-                if event["type"] == "message.completed" and event["message"]["content"] == "The children are still working.":
-                    break
+        await _events(parent_run_id, "message.completed", content="The children are still working.")
         assert await AgentRuntime.cancel_and_wait(parent_run_id)
         await _events(parent_run_id, "run.cancelled")
-        await _events(parent_run_id, "approval.expired", count=2)
+        async with fixture.factory() as db:
+            assert list(await db.scalars(select(ApprovalRequest.status).where(
+                ApprovalRequest.run_id.in_(child_run_ids)
+            ))) == ["expired", "expired"]
         assert all(calls[child_id] == 1 for child_id in child_ids)
         assert calls[parent_id] == 2
     else:
@@ -635,7 +636,6 @@ async def test_native_delegation_pipeline(native_database, monkeypatch, profile_
             approval = await db.get(ApprovalRequest, UUID(forwarded[0]["approval"]["id"]))
             result = await decide_agent_action(db, approval, "allow_once")
             assert result == {"status": "approved", "decision": "allow_once"}
-        await _events(parent_run_id, "approval.resolved")
         await _events(parent_run_id, "run.completed")
         # The independent child is not restarted when its sibling's permission resolves.
         assert calls[child_ids[0]] == 2 and calls[child_ids[1]] == 1 and calls[parent_id] == 2

@@ -1290,7 +1290,7 @@ if __name__ == '__main__':
     parser.add_argument('--repo-feedback', action='store_true',
                         help='Give the model one follow-up with failed test results from its saved patch.')
     parser.add_argument('--api-base', default='http://backend:6020/api')
-    parser.add_argument('--user-id')
+    parser.add_argument('--user-id', required=True, type=UUID)
     parser.add_argument('--model', default='gufo-flash-next')
     parser.add_argument('--reasoning-effort', default='low', help='Use model-default to omit the override.')
     parser.set_defaults(adapter='openai-compatible', recover=False)

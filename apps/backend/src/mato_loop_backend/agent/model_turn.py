@@ -223,6 +223,13 @@ async def complete_model_turn(
         raise
     finally:
         runtime._provider_active_runs.discard(run.id)
+    diagnostic = result.cache_diagnostic
+    if projection.compacted:
+        diagnostic.pop("warning", None)
+        diagnostic["comparison"] = "compaction"
+    elif diagnostic.get("warning") == "low-cache-reuse":
+        logger.warning("Low provider cache reuse: comparison=%s matchingItems=%d",
+                       diagnostic["comparison"], diagnostic["matchingHistoryItems"])
     if await runtime._await_continuations(run.id):
         await runtime._resume_continuation(db, run, visible_response)
         return None

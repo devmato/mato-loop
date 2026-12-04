@@ -213,9 +213,11 @@ async def test_repository_rules_arrive_before_model_and_follow_successful_reads(
     await AgentRuntime._execute_loop(db, run)
 
     assert len(requests) == (3 if deferred else 2)
-    assert ("Use project conventions." in requests[0]["messages"][0]["content"]) == enabled
-    assert "Use backend conventions." not in requests[0]["messages"][0]["content"]
-    assert requests[1]["messages"][0]["content"].count("Use backend conventions.") == int(enabled)
+    assert requests[0]["messages"][0] == requests[1]["messages"][0]
+    reminders = ["\n".join(m["content"] for m in r["messages"] if m["role"] == "user") for r in requests]
+    assert ("Use project conventions." in reminders[0]) == enabled
+    assert "Use backend conventions." not in reminders[0]
+    assert reminders[1].count("Use backend conventions.") == int(enabled)
     if deferred:
         assert all(json.loads(message.content)["executed"] is False for message in _tool_messages(db)[:len(calls)])
 
@@ -658,8 +660,8 @@ async def test_generated_openscad_source_requires_a_successful_render(monkeypatc
         "required",
         "auto",
     ]
-    assert "has not been rendered successfully" in projections[1]["system_prompt"]
-    assert "must be reviewed before finalizing" in projections[4]["system_prompt"]
+    assert "has not been rendered successfully" in projections[1]["runtime_context"]
+    assert "must be reviewed before finalizing" in projections[4]["runtime_context"]
     assert not any(
         "cube(1)" in message.content for message in _assistant_messages(db)
     )
@@ -2848,9 +2850,8 @@ async def test_exact_tool_call_limit_allows_tool_free_final_response(monkeypatch
 
     assert len(requests) == 2
     assert requests[1]["tools"] == requests[0]["tools"]
-    assert "Tool budget: 1 calls" in projections[0][
-        "system_prompt"
-    ]
+    assert "Tool budget: 1 calls" in projections[0]["runtime_instructions"]
+    assert "Tool budget:" not in projections[0]["system_prompt"]
     assert "Tool budget exhausted. Do not call tools." in projections[1]["runtime_context"]
     assert projections[1]["system_prompt"] == projections[0]["system_prompt"]
     assert _assistant_messages(db)[-1].content == answer

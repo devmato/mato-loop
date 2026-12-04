@@ -3,9 +3,9 @@ import time
 import httpx
 import pytest
 
-from mato_loop_backend.providers import codex_oauth
 from mato_loop_backend.providers.base import ProviderError
-from mato_loop_backend.providers.codex_oauth import LoginAttempt
+from mato_loop_backend.providers.codex import oauth as codex_oauth
+from mato_loop_backend.providers.codex.oauth import LoginAttempt
 
 
 def _client_with(handler):

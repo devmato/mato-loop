@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import math
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
@@ -96,6 +97,49 @@ def runtime_context_message(content: str) -> dict[str, Any]:
     }
 
 
+def context_stamp(records: list[Message], key: str, content: str) -> list[str] | None:
+    users = (item for item in reversed(records) if item.role == "user" and item.error_code is None)
+    current = next(users, None)
+    if current is None or not content:
+        return None
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    def saved(item: Message):
+        host = (item.provider_data or {}).get("_matoloop", {})
+        return host.get("turnContextAnchors", {}).get(key)
+
+    stamp = saved(current)
+    if not stamp:
+        for previous in users:
+            host = (previous.provider_data or {}).get("_matoloop", {})
+            stamp = saved(previous)
+            # An offline rejection persists the user message but never prepares a model request.
+            if stamp or "turnContextAnchors" in host or "agentProfileInstructions" in host:
+                break
+    return stamp if isinstance(stamp, list) and len(stamp) == 2 and stamp[0] == digest else [digest, str(current.id)]
+
+
+def with_runtime_context(
+    messages: list[dict[str, Any]], block: dict[str, Any], *, anchor: str | None = None,
+) -> list[dict[str, Any]]:
+    if anchor:
+        for i, item in enumerate(messages):
+            if item["role"] == "user" and item.get("source_message_id") == anchor:
+                return [*messages[:i + 1], block, *messages[i + 1:]]
+    # Earlier runtime blocks are user-role too: keep them together before the turn's tool exchanges.
+    pos = next((i + 1 for i in range(len(messages) - 1, -1, -1) if messages[i]["role"] == "user"), len(messages))
+    return [*messages[:pos], block, *messages[pos:]]
+
+
+def place_turn_context(messages: list[dict[str, Any]], records: list[Message], key: str, content: str):
+    stamp = context_stamp(records, key, content)
+    anchor = stamp[1] if stamp else None
+    if stamp and not any(m.get("source_message_id") == anchor for m in messages):
+        anchor = next((m["source_message_id"] for m in reversed(messages)
+                       if m["role"] == "user" and m.get("source_message_id")), None)
+        stamp = [stamp[0], anchor] if anchor else None
+    return with_runtime_context(messages, runtime_context_message(content), anchor=anchor), stamp
+
+
 class ContextManager:
     @staticmethod
     async def build(
@@ -185,6 +229,7 @@ class ContextManager:
         # attached to this session for updating omissions and compaction state.
         projection_records = {item.id: _projection_record(item) for item in records}
         current_user = next((item for item in reversed(records) if item.role == "user"), None)
+        runtime_stamp = None
         tool_history = (agent_projection._ToolHistory(list(projection_records.values()))
                         if load_skill_results is not None else None)
 
@@ -198,9 +243,9 @@ class ContextManager:
                     attachment_service, remaining, pdf_context,
                 )
                 if excerpts:
-                    candidate = [*messages, {
+                    candidate = with_runtime_context(messages, {
                         "role": "user", "content": "\n\n".join(excerpts), HOST_RUNTIME_CONTEXT: True,
-                    }]
+                    })
                     with_excerpts = await estimate_request(candidate)
                     if with_excerpts <= trigger_tokens:
                         messages, estimated = candidate, with_excerpts
@@ -210,6 +255,14 @@ class ContextManager:
                 for message in messages if agent_projection._HOST_TOOL_PREVIEW_ID in message
             }
             changed = False
+            if current_user is not None:
+                data = current_user.provider_data or {}
+                host = data.get("_matoloop", {})
+                anchors = host.get("turnContextAnchors", {})
+                if anchors.get("runtime") != runtime_stamp:
+                    current_user.provider_data = {**data, "_matoloop": {**host,
+                                                                        "turnContextAnchors": {**anchors, "runtime": runtime_stamp}}}
+                    changed = True
             affected = omitted_tool_result_ids | readback_limits.keys()
             for item in (active_records if affected else ()):
                 if item.id not in affected or getattr(item, "_interleaved_review", False):
@@ -236,7 +289,7 @@ class ContextManager:
         async def project(
             summary: ContextSummary | None, selected: list[Message]
         ) -> tuple[list[dict[str, Any]], int]:
-            nonlocal skill_results
+            nonlocal skill_results, runtime_stamp
             # Coverage stays contiguous. The current request is a projection-only anchor, never
             # added back to active_records or summarized a second time after reload.
             if current_user is not None and all(item.id != current_user.id for item in selected):
@@ -284,7 +337,7 @@ class ContextManager:
                     available_secret_references=available_secret_references,
                 )
                 if runtime_context:
-                    messages.append(runtime_context_message(runtime_context))
+                    messages, runtime_stamp = place_turn_context(messages, records, "runtime", runtime_context)
                 total = await estimate_request(messages)
                 if total > trigger_tokens:
                     # Leave room for the next exchange without changing context limits.

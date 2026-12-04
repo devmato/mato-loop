@@ -32,7 +32,7 @@ from mato_loop_backend.privacy import (
     RequestPseudonymizer,
     StreamingPseudonymRestorer,
 )
-from mato_loop_backend.providers import codex_oauth, lemonade, openai_compatible
+from mato_loop_backend.providers import lemonade, openai_compatible
 from mato_loop_backend.providers.adapters import (
     PROVIDER_ADAPTERS,
     AdapterRuntime,
@@ -56,7 +56,8 @@ from mato_loop_backend.providers.base import (
     ReasoningDeltaCallback,
     select_provider_images,
 )
-from mato_loop_backend.providers.codex_auth import codex_headers, refresh_codex_credential
+from mato_loop_backend.providers.codex import oauth as codex_oauth
+from mato_loop_backend.providers.codex.auth import codex_headers, refresh_codex_credential
 from mato_loop_backend.providers.openai_compatible import (
     DiscoveredModel,
     _chat_body,
@@ -236,6 +237,8 @@ async def _provider_projection(
     projected_messages: list[dict[str, Any]] = []
     for message in messages:
         projected = dict(message)
+        if (message.get("provider_data") or {}).get("codex_final_answer") is True:
+            projected["codex_final_answer"] = True
         projected.pop("attachments", None)
         projected.pop(HOST_RUNTIME_CONTEXT, None)
         projected.pop("source_message_id", None)
@@ -714,7 +717,7 @@ class ProviderService:
         )
         if (adapter.codex_auth and model.discovery_metadata.get("supports_reasoning_effort_updates") is True
                 and request.reasoning_effort is not None):
-            from mato_loop_backend.providers.codex_configuration import reasoning_configuration
+            from mato_loop_backend.providers.codex.configuration import reasoning_configuration
 
             request.reasoning_effort, request.configuration_updates, request.reasoning_configuration = reasoning_configuration(
                 messages, {**continuation_scope, "apiModelId": request.model, "serviceTier": request.service_tier},
@@ -804,6 +807,17 @@ class ProviderService:
         )
         request = prepared.request
         request.turn_state = turn_state
+        snapshot = None
+        if usage_context and usage_context.purpose == "chat" and usage_context.session_id:
+            from mato_loop_backend.providers import cache_diagnostics
+
+            def observe_body(body):
+                nonlocal snapshot
+                snapshot = cache_diagnostics.fingerprint(body)
+
+            request.observe_body = observe_body
+        else:
+            request.observe_body = None
         adapter = prepared.adapter
         api_type = prepared.api_type
         pseudonymizer = prepared.pseudonymizer
@@ -917,6 +931,10 @@ class ProviderService:
         reasoning_callback = tracked_reasoning if on_reasoning else None
 
         async def finalize(result: ProviderResult) -> ProviderResult:
+            if snapshot is not None:
+                scope = (usage_context.user_id, usage_context.session_id, provider.id, provider.credential_id, model.id)
+                diagnostic = cache_diagnostics.observe(scope, snapshot, result.usage)
+                result.cache_diagnostic = diagnostic
             result.provider_data["output_budget"] = output_budget
             if turn_state is not None:
                 turn_state.chat_usage = (

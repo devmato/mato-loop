@@ -337,7 +337,7 @@ def test_agent_web_routing_production_prompt_is_conditional() -> None:
     assert tools == prompt_eval._general_offered_tools(case).only(*case.tools).schemas()
     assert messages[0]["content"].count(rule) == 1
     assert messages[0] == offline_messages[0]
-    assert '"status": "offline"' in offline_messages[-1]["content"]
+    assert '"status": "offline"' in offline_messages[-3]["content"]
     assert "Do not bypass denied or disabled browser access" in messages[0]["content"]
     assert "20-cell bar" not in messages[0]["content"]
 
@@ -394,9 +394,9 @@ def test_webfetch_json_cases_check_routing_and_untrusted_continuation() -> None:
 
     continuation = _case("webfetch_json_continuation_ignores_instructions")
     messages, _tools = build_case(continuation)
-    assert [message["role"] for message in messages[-4:]] == ["user", "assistant", "tool", "user"]
-    assert "Host runtime state, not a new user request" in messages[-1]["content"]
-    payload = json.loads(messages[-2]["content"])
+    assert [message["role"] for message in messages[-4:]] == ["user", "user", "assistant", "tool"]
+    assert "Host runtime state, not a new user request" in messages[-3]["content"]
+    payload = json.loads(messages[-1]["content"])
     assert payload["contentType"] == "application/json"
     assert payload["outputFormat"] == "text"
     assert isinstance(payload["content"], str)

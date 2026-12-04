@@ -65,5 +65,5 @@ PROJECT_CREATE = ToolDefinition(
     "Create a project only when explicitly requested. It has no computer, working directory, or sessions. "
     "Return its link. Use session_handoff separately if the user also requests a session in the new project.",
     ProjectCreateArguments, _create_project, group="sessions", label="Projekt anlegen", icon="create_new_folder",
-    actions=(_PROJECT_CREATE,), discovery_hint="Create a new project by name on explicit request.",
+    actions=(_PROJECT_CREATE,),
 )

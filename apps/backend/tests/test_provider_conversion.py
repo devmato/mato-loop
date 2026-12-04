@@ -75,7 +75,7 @@ def test_chat_messages_merge_leading_system_messages() -> None:
 
 
 def test_responses_input_keeps_function_call_and_output() -> None:
-    instructions, items = _responses_input(
+    items = _responses_input(
         [
             {"role": "system", "content": "Be precise."},
             {
@@ -89,9 +89,9 @@ def test_responses_input_keeps_function_call_and_output() -> None:
         ]
     )
 
-    assert instructions == "Be precise."
-    assert items[0]["type"] == "function_call"
-    assert items[1] == {"type": "function_call_output", "call_id": "call-1", "output": "[]"}
+    assert items[0] == {"role": "developer", "content": "Be precise."}
+    assert items[1]["type"] == "function_call"
+    assert items[2] == {"type": "function_call_output", "call_id": "call-1", "output": "[]"}
 
 
 def test_provider_protocols_keep_memory_in_user_input() -> None:
@@ -101,9 +101,10 @@ def test_provider_protocols_keep_memory_in_user_input() -> None:
     ]
 
     assert _chat_messages(messages) == messages
-    instructions, items = _responses_input(messages)
-    assert instructions == "Stable host prompt"
-    assert items == [
+    body = _responses_body(ProviderRequest("test", messages))
+    assert "instructions" not in body
+    assert body["input"] == [
+        {"role": "developer", "content": "Stable host prompt"},
         {
             "role": "user",
             "content": [{"type": "input_text", "text": messages[1]["content"]}],
@@ -134,7 +135,7 @@ def test_media_follows_complete_parallel_tool_result_block_for_both_protocols() 
     ]
 
     chat = _chat_messages(messages, media=media)
-    _, responses = _responses_input(messages, media=media)
+    responses = _responses_input(messages, media=media)
 
     assert [item["role"] for item in chat] == ["assistant", "tool", "tool", "user"]
     tool_media_marker = (
@@ -171,7 +172,7 @@ def test_unavailable_media_becomes_text_marker_without_image_payload() -> None:
     media = [ProviderMedia(message_index=0, mime_type="image/png")]
 
     chat = _chat_messages(messages, media=media)
-    _, responses = _responses_input(messages, media=media)
+    responses = _responses_input(messages, media=media)
 
     assert [part["type"] for part in chat[1]["content"]] == ["text", "text"]
     assert [part["type"] for part in responses[1]["content"]] == [
@@ -227,7 +228,7 @@ def test_responses_input_replays_reasoning_before_assistant_output() -> None:
         "credentialId": None,
         "endpoint": "https://provider.test/v1",
     }
-    _, items = _responses_input(
+    items = _responses_input(
         [
             {
                 "role": "assistant",
@@ -249,7 +250,7 @@ def test_responses_input_replays_reasoning_before_assistant_output() -> None:
 
 def test_responses_input_reconstructs_persisted_tool_round() -> None:
     scope = {"adapterType": "openai-codex", "providerId": "provider-1"}
-    _, items = _responses_input(
+    items = _responses_input(
         [
             {
                 "role": "assistant",

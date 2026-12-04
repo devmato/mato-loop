@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
-import re
-import statistics
+import os
+import sqlite3
 import time
-from collections import defaultdict
-from datetime import UTC, datetime, timedelta
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -27,27 +27,6 @@ from mato_loop_backend.settings import (
 )
 from mato_loop_backend.settings.models import ReasoningEffort
 
-SESSION_CODES = (
-    ("K314159", "K271828", "K161803"),
-    ("K141421", "K173205", "K223606"),
-    ("K244949", "K264575", "K282842"),
-    ("K316227", "K331662", "K346410"),
-)
-SEQUENCE = (
-    ("A", 1, "new_session", 0),
-    ("A", 2, "same_session_followup", 0),
-    ("B", 1, "new_session", 0),
-    ("A", 3, "return_after_switch", 1),
-    ("C", 1, "new_session", 0),
-    ("B", 2, "return_after_switch", 2),
-    ("A", 4, "return_after_switch", 2),
-    ("C", 2, "return_after_switch", 2),
-)
-FOLLOW_UPS = {
-    2: "Nenne ausschließlich die Sitzungskennung aus meiner ersten Nachricht.",
-    3: "Wiederhole ausschließlich dieselbe Sitzungskennung, ohne Erklärung.",
-    4: "Gib ausschließlich die weiterhin gültige Sitzungskennung aus.",
-}
 TERMINAL_RUN_STATUSES = {"completed", "failed", "cancelled"}
 TERMINAL_TITLE_STATUSES = {"completed", "failed", "skipped"}
 DEFAULT_MODELS = {
@@ -56,27 +35,18 @@ DEFAULT_MODELS = {
 }
 
 
-def _number_stats(values: list[float | int]) -> dict[str, float] | None:
-    if not values:
-        return None
-    return {
-        "median": round(float(statistics.median(values)), 3),
-        "min": round(float(min(values)), 3),
-        "max": round(float(max(values)), 3),
-    }
-
-
 def _cache_metrics(
-    input_tokens: int, cached_tokens: int, previous: dict[str, Any] | None
+    input_tokens: int | None, cached_tokens: int | None, previous: dict[str, Any] | None
 ) -> dict[str, Any]:
     values: dict[str, Any] = {
-        "rawCacheHitRate": round(cached_tokens / input_tokens, 4) if input_tokens else None,
+        "rawCacheHitRate": round(cached_tokens / input_tokens, 4) if input_tokens and cached_tokens is not None else None,
+        "uncachedInputTokens": input_tokens - cached_tokens if None not in (input_tokens, cached_tokens) else None,
         "cacheablePrefixTokens": None,
         "reusablePrefixCoverage": None,
         "avoidableReprocessedTokens": None,
         "newInputTokens": None,
     }
-    if previous is None:
+    if previous is None or None in (input_tokens, cached_tokens, previous['inputTokens'], previous['outputTokens']):
         return values
     cacheable = min(
         input_tokens,
@@ -95,241 +65,6 @@ def _cache_metrics(
     return values
 
 
-def _summary(
-    records: list[dict[str, Any]], *, legacy_previews: bool = False, discovery: bool = False,
-) -> dict[str, Any]:
-    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for record in records:
-        groups[record["phase"]].append(record)
-
-    phases = {}
-    for phase, rows in groups.items():
-        phases[phase] = {
-            "requests": len(rows),
-            "passed": sum(bool(row["passed"]) for row in rows),
-            "inputTokens": _number_stats([row["inputTokens"] for row in rows]),
-            "cachedInputTokens": _number_stats([row["cachedInputTokens"] for row in rows]),
-            "cacheWriteInputTokens": _number_stats(
-                [
-                    row["cacheWriteInputTokens"]
-                    for row in rows
-                    if row["cacheWriteInputTokens"] is not None
-                ]
-            ),
-            "rawCacheHitRate": _number_stats(
-                [row["rawCacheHitRate"] for row in rows if row["rawCacheHitRate"] is not None]
-            ),
-            "reusablePrefixCoverage": _number_stats(
-                [
-                    row["reusablePrefixCoverage"]
-                    for row in rows
-                    if row["reusablePrefixCoverage"] is not None
-                ]
-            ),
-            "avoidableReprocessedTokens": _number_stats(
-                [
-                    row["avoidableReprocessedTokens"]
-                    for row in rows
-                    if row["avoidableReprocessedTokens"] is not None
-                ]
-            ),
-            "timeToFirstSignalMs": _number_stats(
-                [
-                    row["timeToFirstSignalMs"]
-                    for row in rows
-                    if row["timeToFirstSignalMs"] is not None
-                ]
-            ),
-            "providerDurationMs": _number_stats(
-                [
-                    row["providerDurationMs"]
-                    for row in rows
-                    if row["providerDurationMs"] is not None
-                ]
-            ),
-            "elapsedSeconds": _number_stats([row["elapsedSeconds"] for row in rows]),
-        }
-
-    replicate_outcomes = []
-    for replicate in sorted({int(row["replicate"]) for row in records}):
-        current = [row for row in records if row["replicate"] == replicate]
-        immediate = next(
-            (row for row in current if row["phase"] == "same_session_followup"), None
-        )
-        returns = [row for row in current if row["phase"] == "return_after_switch"]
-        coverages = [
-            row["reusablePrefixCoverage"]
-            for row in returns
-            if row["reusablePrefixCoverage"] is not None
-        ]
-        avoidable = [
-            row["avoidableReprocessedTokens"]
-            for row in returns
-            if row["avoidableReprocessedTokens"] is not None
-        ]
-        penalties = [
-            row["timeToFirstSignalMs"] - immediate["timeToFirstSignalMs"]
-            for row in returns
-            if immediate is not None
-            and immediate["timeToFirstSignalMs"] is not None
-            and row["timeToFirstSignalMs"] is not None
-        ]
-        median_coverage = float(statistics.median(coverages)) if coverages else None
-        median_avoidable = float(statistics.median(avoidable)) if avoidable else None
-        median_penalty = float(statistics.median(penalties)) if penalties else None
-        bad = bool(
-            median_avoidable is not None
-            and median_avoidable >= 512
-            and (
-                (median_coverage is not None and median_coverage < 0.95)
-                or (median_penalty is not None and median_penalty >= 500)
-            )
-        )
-        replicate_outcomes.append(
-            {
-                "replicate": replicate,
-                "medianReturnPrefixCoverage": (
-                    round(median_coverage, 4) if median_coverage is not None else None
-                ),
-                "medianReturnAvoidableTokens": median_avoidable,
-                "medianReturnFirstSignalPenaltyMs": median_penalty,
-                "cacheLoss": bad,
-            }
-        )
-
-    returned = [row for row in records if row["phase"] == "return_after_switch"]
-    returned_coverages = [
-        row["reusablePrefixCoverage"]
-        for row in returned
-        if row["reusablePrefixCoverage"] is not None
-    ]
-    returned_avoidable = [
-        row["avoidableReprocessedTokens"]
-        for row in returned
-        if row["avoidableReprocessedTokens"] is not None
-    ]
-    bad_replicates = sum(bool(item["cacheLoss"]) for item in replicate_outcomes)
-    median_coverage = (
-        float(statistics.median(returned_coverages)) if returned_coverages else None
-    )
-    median_avoidable = float(statistics.median(returned_avoidable)) if returned_avoidable else None
-    if bad_replicates >= 2:
-        decision = "investigate"
-    elif (
-        median_coverage is not None
-        and median_coverage >= 0.98
-        and median_avoidable is not None
-        and median_avoidable < 512
-    ):
-        decision = "no_change"
-    else:
-        decision = "inconclusive"
-    if legacy_previews or discovery:
-        if len(records) != (5 if discovery else 3) or min(row["inputTokens"] for row in records) < 100_000 or not (
-            (records[1]["modelRequest"] or 0) >= 2 and all(row["passed"] for row in records)
-        ):
-            decision = "inconclusive"
-        else:
-            decision = "no_change" if all(
-                (row["reusablePrefixCoverage"] or 0) >= 0.98 for row in records[1:]
-            ) else "investigate"
-    return {
-        "requests": len(records),
-        "passed": sum(bool(record["passed"]) for record in records),
-        "phases": phases,
-        "replicates": replicate_outcomes,
-        "decision": decision,
-    }
-
-
-def _report(payload: dict[str, Any]) -> str:
-    summary = payload["summary"]
-    prompt_cache_key = (
-        "chat session ID"
-        if payload["model"]["providerAdapter"] == "openai-codex"
-        else "not sent (provider-managed cache)"
-    )
-    lines = [
-        "# MatoLoop Natural Session Cache Evaluation",
-        "",
-        f"Model: `{payload['model']['modelId']}`",
-        f"Provider: `{payload['model']['providerAdapter']}`",
-        f"Trust: `{payload['model']['trustLevel']}`",
-        f"Pseudonymization: `{str(payload['model']['pseudonymization']).lower()}`",
-        f"Reasoning effort: `{payload['model']['reasoningEffort']}`",
-        f"Prompt cache key: `{prompt_cache_key}`",
-        f"Title model: `{payload['model']['titleModelId'] or payload['model']['modelId']}`",
-        f"Sequence: `{' -> '.join(payload['sequence'])}`",
-        f"Evaluator elapsed: {payload['elapsedSeconds']:.3f} s",
-        f"Recorded agent-run duration: {payload['recordedAgentRunSeconds']:.3f} s (title requests excluded)",
-        f"Result: {summary['passed']}/{summary['requests']} passed",
-        f"Decision: `{summary['decision']}`",
-        "",
-        "Prefix coverage and avoidable tokens are estimates based on the previous request's token "
-        "counts, not a comparison of the serialized provider prefix. A cache-write value of `-` "
-        "means the provider did not report that metric.",
-        "",
-        "## Phase Summary",
-        "",
-        "| Phase | Passed | Read / write / input median | Prefix coverage median | Avoidable median | First signal median | Elapsed median |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ]
-    for phase in ("new_session", "same_session_followup", "first_discovery", "repeat_discovery", "return_after_switch"):
-        row = summary["phases"].get(phase)
-        if row is None:
-            continue
-        cached = row["cachedInputTokens"]["median"] if row["cachedInputTokens"] else 0
-        written = row["cacheWriteInputTokens"]["median"] if row["cacheWriteInputTokens"] else None
-        written_text = f"{written:.0f}" if written is not None else "-"
-        input_tokens = row["inputTokens"]["median"] if row["inputTokens"] else 0
-        coverage = row["reusablePrefixCoverage"]
-        avoidable = row["avoidableReprocessedTokens"]
-        first_signal = row["timeToFirstSignalMs"]
-        elapsed = row["elapsedSeconds"]
-        lines.append(
-            f"| {phase} | {row['passed']}/{row['requests']} | {cached:.0f} / {written_text} / {input_tokens:.0f} | "
-            f"{coverage['median']:.1%} | {avoidable['median']:.0f} | "
-            f"{first_signal['median']:.0f} ms | {elapsed['median']:.3f} s |"
-            if coverage and avoidable and first_signal and elapsed
-            else f"| {phase} | {row['passed']}/{row['requests']} | {cached:.0f} / {written_text} / {input_tokens:.0f} | - | - | - | - |"
-        )
-    lines.extend(
-        [
-            "",
-            "## Per Request",
-            "",
-            "| Rep | Step | Phase | Passed | Read / write / input | Prefix coverage | Avoidable | First signal | Provider | Elapsed |",
-            "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        ]
-    )
-    for row in payload["records"]:
-        coverage = row["reusablePrefixCoverage"]
-        cache_write = row["cacheWriteInputTokens"]
-        lines.append(
-            f"| {row['replicate']} | {row['step']} | {row['phase']} | "
-            f"{'yes' if row['passed'] else 'no'} | {row['cachedInputTokens']} / "
-            f"{cache_write if cache_write is not None else '-'} / {row['inputTokens']} | "
-            f"{f'{coverage:.1%}' if coverage is not None else '-'} | "
-            f"{row['avoidableReprocessedTokens'] if row['avoidableReprocessedTokens'] is not None else '-'} | "
-            f"{row['timeToFirstSignalMs'] if row['timeToFirstSignalMs'] is not None else '-'} ms | "
-            f"{row['providerDurationMs'] if row['providerDurationMs'] is not None else '-'} ms | "
-            f"{row['elapsedSeconds']:.3f} s |"
-        )
-    lines.extend(["", "## Replicate Decision Data", "", "```json"])
-    lines.append(json.dumps(summary["replicates"], ensure_ascii=False, indent=2))
-    lines.extend(["```", ""])
-    if payload.get("diagnostic"):
-        lines.extend(
-            [
-                "## Memory-disabled Diagnostic",
-                "",
-                f"Decision: `{payload['diagnostic']['summary']['decision']}`",
-                "",
-            ]
-        )
-    return "\n".join(lines)
-
-
 class SessionCacheEvaluator:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
@@ -343,28 +78,9 @@ class SessionCacheEvaluator:
 
     async def prepare(self) -> None:
         async with AsyncSessionFactory() as db:
-            users = list(
-                (
-                    await db.scalars(
-                        select(UserAccount)
-                        .where(UserAccount.is_active.is_(True))
-                        .order_by(UserAccount.created_at, UserAccount.id)
-                    )
-                ).all()
-            )
-            if self.args.user_id:
-                requested = UUID(self.args.user_id)
-                users = [user for user in users if user.id == requested]
-            elif len(users) > 1:
-                admins = [user for user in users if user.is_admin]
-                if len(admins) == 1:
-                    users = admins
-            if len(users) != 1:
-                raise RuntimeError(
-                    "Expected one active development user or one unique active admin; "
-                    "pass --user-id when multiple candidates exist."
-                )
-            user = users[0]
+            user = await db.get(UserAccount, self.args.user_id)
+            if user is None or not user.is_active or user.is_admin:
+                raise RuntimeError("Select an active, non-admin evaluation account with --user-id.")
             self.user_id = user.id
             active_runs = await db.scalar(
                 select(func.count(AgentRun.id))
@@ -375,7 +91,7 @@ class SessionCacheEvaluator:
                     AgentRun.status.in_(ACTIVE_RUN_STATUSES),
                 )
             )
-            if active_runs and not self.args.recover:
+            if active_runs:
                 raise RuntimeError("The selected user has an active agent run; retry when it is idle.")
             ai = await load_effective_ai(db, user.id)
             providers = {provider.id: provider for provider in ai.providers if provider.enabled}
@@ -529,9 +245,9 @@ class SessionCacheEvaluator:
             if isinstance(matoloop.get("performance"), dict)
             else {}
         )
-        input_tokens = int(usage.get("input_tokens", 0))
-        output_tokens = int(usage.get("output_tokens", 0))
-        cached_tokens = int(usage.get("cached_input_tokens", 0))
+        input_tokens = usage.get("input_tokens")
+        output_tokens = usage.get("output_tokens")
+        cached_tokens = usage.get("cached_input_tokens")
         cache_write_value = usage.get("cache_write_input_tokens")
         cache_write_tokens = int(cache_write_value) if isinstance(cache_write_value, int) else None
         cache = _cache_metrics(input_tokens, cached_tokens, previous)
@@ -566,321 +282,85 @@ class SessionCacheEvaluator:
             "elapsedSeconds": round(time.monotonic() - started, 3),
         }
 
-    async def warmup(self, memory_mode: str) -> None:
-        session_id, run_id = await self._create_session(
-            "Kurzer Systemtest. Antworte ausschließlich mit: WARM", memory_mode
+    async def scenario(self):
+        from PIL import Image
+
+        from mato_loop_backend.settings.models import (
+            BUILD_PROFILE_ID,
+            GENERAL_PROFILE_ID,
+            INTERACTIVE_PROFILE_ID,
+            PLAN_PROFILE_ID,
+            SYSADMIN_PROFILE_ID,
         )
-        await self._wait_run(session_id, run_id)
-        await self._wait_title(session_id)
-
-    async def recover(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        assert self.user_id is not None
-        code_locations = {
-            code: (replicate, label)
-            for replicate, codes in enumerate(SESSION_CODES, start=1)
-            for label, code in zip(("A", "B", "C"), codes, strict=True)
-        }
-        records: list[dict[str, Any]] = []
-        diagnostic: list[dict[str, Any]] = []
-        async with AsyncSessionFactory() as db:
-            sessions = list(
-                (
-                    await db.scalars(
-                        select(ChatSession)
-                        .join(Message, Message.session_id == ChatSession.id)
-                        .where(
-                            ChatSession.user_id == self.user_id,
-                            Message.role == "user",
-                            (
-                                Message.content.startswith("Dies ist ein kurzer Cache-Test.")
-                                | Message.content.startswith("Kurzer Systemtest.")
-                            ),
-                        )
-                        .distinct()
-                        .order_by(ChatSession.created_at, ChatSession.id)
-                    )
-                ).all()
-            )
-            self.session_ids.extend(session.id for session in sessions)
-            for session in sessions:
-                users = list(
-                    (
-                        await db.scalars(
-                            select(Message)
-                            .where(Message.session_id == session.id, Message.role == "user")
-                            .order_by(Message.created_at, Message.id)
-                        )
-                    ).all()
-                )
-                if not users or users[0].content.startswith("Kurzer Systemtest."):
-                    continue
-                match = re.search(r"K\d{6}", users[0].content)
-                if match is None or match.group() not in code_locations:
-                    continue
-                code = match.group()
-                replicate, label = code_locations[code]
-                runs = list(
-                    (
-                        await db.scalars(
-                            select(AgentRun)
-                            .where(
-                                AgentRun.session_id == session.id,
-                                AgentRun.parent_run_id.is_(None),
-                            )
-                            .order_by(AgentRun.created_at, AgentRun.id)
-                        )
-                    ).all()
-                )
-                by_input = {run.input_message_id: run for run in runs}
-                previous = None
-                for turn, user_message in enumerate(users, start=1):
-                    run = by_input.get(user_message.id)
-                    if run is None or run.status != "completed" or run.result_message_id is None:
-                        continue
-                    message = await db.get(Message, run.result_message_id)
-                    if message is None:
-                        continue
-                    provider_data = message.provider_data or {}
-                    usage = (
-                        provider_data.get("usage")
-                        if isinstance(provider_data.get("usage"), dict)
-                        else {}
-                    )
-                    matoloop = (
-                        provider_data.get("_matoloop")
-                        if isinstance(provider_data.get("_matoloop"), dict)
-                        else {}
-                    )
-                    performance = (
-                        matoloop.get("performance")
-                        if isinstance(matoloop.get("performance"), dict)
-                        else {}
-                    )
-                    input_tokens = int(usage.get("input_tokens", 0))
-                    output_tokens = int(usage.get("output_tokens", 0))
-                    cached_tokens = int(usage.get("cached_input_tokens", 0))
-                    cache_write_value = usage.get("cache_write_input_tokens")
-                    cache_write_tokens = (
-                        int(cache_write_value) if isinstance(cache_write_value, int) else None
-                    )
-                    cache = _cache_metrics(input_tokens, cached_tokens, previous)
-                    phase = (
-                        "new_session"
-                        if turn == 1
-                        else "same_session_followup"
-                        if label == "A" and turn == 2
-                        else "return_after_switch"
-                    )
-                    foreign_requests = (
-                        0 if phase != "return_after_switch" else 1 if label == "A" and turn == 3 else 2
-                    )
-                    record = {
-                        "replicate": replicate,
-                        "step": f"{label}{turn}",
-                        "sessionLabel": label,
-                        "turn": turn,
-                        "phase": phase,
-                        "foreignChatRequests": foreign_requests,
-                        "sessionId": str(session.id),
-                        "runId": str(run.id),
-                        "passed": message.content.strip().strip("`").strip() == code,
-                        "expected": code,
-                        "answer": message.content,
-                        "runTrustLevel": run.trust_level,
-                        "runPseudonymization": run.pseudonymization_enabled,
-                        "titleGenerationStatus": session.title_generation_status if turn == 1 else None,
-                        "inputTokens": input_tokens,
-                        "outputTokens": output_tokens,
-                        "cachedInputTokens": cached_tokens,
-                        "cacheWriteInputTokens": cache_write_tokens,
-                        **cache,
-                        "modelRequest": performance.get("modelRequest"),
-                        "effectiveToolCount": performance.get("effectiveToolCount"),
-                        "offeredToolCount": performance.get("offeredToolCount"),
-                        "estimatedInputTokens": performance.get("estimatedInputTokens"),
-                        "contextPreparationMs": performance.get("contextPreparationMs"),
-                        "timeToFirstSignalMs": performance.get("timeToFirstSignalMs"),
-                        "providerDurationMs": performance.get("providerDurationMs"),
-                        "elapsedSeconds": round(
-                            (run.completed_at - run.created_at).total_seconds(), 3
-                        )
-                        if run.completed_at is not None
-                        else 0,
-                    }
-                    previous = record
-                    (diagnostic if replicate > self.args.runs else records).append(record)
-        return records, diagnostic
-
-    async def flow(self, replicate: int, memory_mode: str) -> list[dict[str, Any]]:
-        codes = dict(zip(("A", "B", "C"), SESSION_CODES[replicate - 1], strict=True))
-        sessions: dict[str, UUID] = {}
-        previous: dict[str, dict[str, Any]] = {}
+        profiles = [BUILD_PROFILE_ID, GENERAL_PROFILE_ID, INTERACTIVE_PROFILE_ID, PLAN_PROFILE_ID, SYSADMIN_PROFILE_ID]
+        # Euler tour of the five profiles: each directed switch exactly once.
+        order = [0,1,2,3,4,0,2,4,1,3,0,3,1,4,2,0,4,3,2,1,0]
+        defaults = await self._json('POST', '/sessions/defaults', payload={'model_id': str(self.model_id)})
+        if not defaults['preferredExecutionAgentId']:
+            raise RuntimeError('Select a paired default computer for the evaluation account.')
+        session = await self._json('POST', '/sessions', payload={'content': None, 'model_id': str(self.model_id),
+            'preferred_execution_agent_id': defaults['preferredExecutionAgentId'], 'current_directory': defaults['currentDirectory'],
+            'agent_profile_id': str(profiles[0]), 'session_profile': {'agent_ids': list(map(str, profiles))}})
+        sid = UUID(session['session']['id'])
+        self.session_ids.append(sid)
+        computers = (await self._json('GET', '/execution-agents'))['items']
+        if len(computers) != 2 or not all(a['connected'] for a in computers):
+            raise RuntimeError('Pair two dedicated computers, both connected, for this scenario.')
+        other = next(a for a in computers if a['id'] != defaults['preferredExecutionAgentId'])
         records = []
-        for label, turn, phase, foreign_requests in SEQUENCE:
-            expected = codes[label]
+        for i, index in enumerate(order):
             started = time.monotonic()
-            title_status = None
-            if turn == 1:
-                content = (
-                    "Dies ist ein kurzer Cache-Test. Die Sitzungskennung lautet "
-                    f"{expected}. Antworte ausschließlich mit: {expected}"
-                )
-                session_id, run_id = await self._create_session(content, memory_mode)
-                sessions[label] = session_id
+            rid = uuid4()
+            prompt = (('integration checks passed.\n' * 1800) if not i else '') + 'Reply with only OK.'
+            payload = {'content': prompt, 'run_id': str(rid), 'agent_profile_id': str(profiles[index])}
+            if i == 1:
+                image = io.BytesIO()
+                Image.new('RGB', (128, 96), 'blue').save(image, format='PNG')
+                payload['content'] = 'Reply only with the English color of this screenshot in lowercase.'
+                response = await self.client.post(f'sessions/{sid}/messages/with-attachments',
+                    data={'payload': json.dumps(payload)}, files={'attachments': ('probe.png', image.getvalue(), 'image/png')})
+                response.raise_for_status()
             else:
-                session_id = sessions[label]
-                run_id = await self._send(session_id, FOLLOW_UPS[turn])
-            record = await self._record(
-                replicate=replicate,
-                label=label,
-                turn=turn,
-                phase=phase,
-                foreign_requests=foreign_requests,
-                expected=expected,
-                session_id=session_id,
-                run_id=run_id,
-                started=started,
-                previous=previous.get(label),
-                title_status=None,
-            )
-            if turn == 1:
-                title_status = await self._wait_title(session_id)
-                record["titleGenerationStatus"] = title_status
-                record["elapsedSecondsWithTitle"] = round(time.monotonic() - started, 3)
-            previous[label] = record
-            records.append(record)
-            print(
-                f"PASS={record['passed']} rep={replicate} step={record['step']} "
-                f"cache={record['cachedInputTokens']}/"
-                f"{record['cacheWriteInputTokens'] if record['cacheWriteInputTokens'] is not None else '-'}"
-                f"/{record['inputTokens']} "
-                f"coverage={record['reusablePrefixCoverage']} "
-                f"firstSignalMs={record['timeToFirstSignalMs']}",
-                flush=True,
-            )
-        return records
-
-    async def long_context(self, *, discovery: bool = False) -> list[dict[str, Any]]:
-        expected = "K314159"
-        session_id, run_id = await self._create_session(
-            f"Cache evaluation. Reply only with {expected}.", "disabled",
-        )
-        await self._wait_run(session_id, run_id)
-        await self._wait_title(session_id)
-        async with AsyncSessionFactory() as db:
-            start = datetime.now(UTC)
-            for index in range(50):
-                call = {"id": f"eval_{index}", "name": "browser_evaluate", "arguments": {}}
-                content = json.dumps({"script": {
-                    "value": f"Record {index}:" + " alpha beta gamma delta 1234." * 525,
-                    "output": "",
-                }})
-                at = start + timedelta(microseconds=index * 2)
-                db.add_all((
-                    Message(session_id=session_id, role="assistant", content="", tool_calls=[call], created_at=at),
-                    Message(session_id=session_id, role="tool", content=content, tool_call_id=call["id"],
-                            created_at=at + timedelta(microseconds=1)),
-                ))
-            db.add(Message(session_id=session_id, role="assistant", content="Synthetic evidence collected.",
-                           created_at=start + timedelta(microseconds=100)))
-            await db.commit()
-
-        records = []
-        steps = [
-            ("new_session", f"Do not call tools. Reply only with {expected}."),
-            ("same_session_followup", "Call context_search once with the query 'synthetic cache evaluation', "
-             f"then reply only with {expected}. Do not call any other tool."),
-        ]
-        if discovery:
-            steps.extend((phase, "Call search_tools exactly once with query 'list_execution_agents'. "
-                          "Then call the discovered list_execution_agents via call_tool exactly once with empty target arguments. "
-                          f"Do not call any other tool. Then reply only with {expected}.")
-                         for phase in ("first_discovery", "repeat_discovery"))
-        steps.append(("same_session_followup", f"Do not call tools. Reply only with {expected} again."))
-        for turn, (phase, content) in enumerate(steps, 1):
-            started = time.monotonic()
-            print(f"Starting long-context turn {turn}", flush=True)
-            record = await self._record(
-                replicate=1, label="L", turn=turn, phase=phase, foreign_requests=0,
-                expected=expected, session_id=session_id, run_id=await self._send(session_id, content),
-                started=started, previous=records[-1] if records else None, title_status=None,
-            )
-            records.append(record)
-            print(f"{record['step']} ({phase}): {record['cachedInputTokens']}/{record['inputTokens']} cached; "
-                  f"request {record['modelRequest']}, {record['offeredToolCount']} tools, "
-                  f"first signal {record['timeToFirstSignalMs']} ms", flush=True)
-        if discovery:
-            control, first, repeat, followup = records[1:]
-            if not (control["modelRequest"] == 2 and first["modelRequest"] == repeat["modelRequest"] == 3
-                    and control["offeredToolCount"] == first["offeredToolCount"]
-                    == repeat["offeredToolCount"] == followup["offeredToolCount"]):
-                raise RuntimeError("Expected stable offers through discovery and dispatch.")
+                if i == 2:
+                    payload['content'] = 'Repeat only the English color of the screenshot, in lowercase.'
+                await self._json('POST', f'/sessions/{sid}/messages', payload=payload)
+            row = await self._record(replicate=1, label='P', turn=i+1, phase='return_after_switch' if i else 'new_session',
+                foreign_requests=0, expected='blue' if i in (1, 2) else 'OK', session_id=sid, run_id=rid, started=started,
+                previous=records[-1] if records else None, title_status=None)
             async with AsyncSessionFactory() as db:
-                target_results = (await db.scalars(select(Message).where(
-                    Message.session_id == session_id, Message.role == "tool",
-                    Message.provider_data["_matoloop"]["toolName"].astext == "list_execution_agents",
-                ))).all()
-                if len(target_results) != 2 or any(json.loads(item.content).get("error") for item in target_results):
-                    raise RuntimeError("Expected exactly two successful dispatched list calls.")
-        return records
-
-    async def isolation(self) -> list[dict[str, Any]]:
-        code = "K999983"
-        records = []
-        previous = None
-        started = time.monotonic()
-        session_id, run_id = await self._create_session(
-            "Dies ist ein kurzer Cache-Test. Die Sitzungskennung lautet "
-            f"{code}. Antworte ausschließlich mit: {code}",
-            self.args.memory_mode,
-        )
-        first = await self._record(
-            replicate=1,
-            label="S",
-            turn=1,
-            phase="new_session",
-            foreign_requests=0,
-            expected=code,
-            session_id=session_id,
-            run_id=run_id,
-            started=started,
-            previous=None,
-            title_status=None,
-        )
-        first["titleGenerationStatus"] = await self._wait_title(session_id)
-        first["elapsedSecondsWithTitle"] = round(time.monotonic() - started, 3)
-        records.append(first)
-        previous = first
-        for turn, prompt in (
-            (2, FOLLOW_UPS[2]),
-            (3, "Wiederhole nochmals ausschließlich dieselbe Sitzungskennung."),
-        ):
-            started = time.monotonic()
-            run_id = await self._send(session_id, prompt)
-            record = await self._record(
-                replicate=1,
-                label="S",
-                turn=turn,
-                phase="same_session_followup",
-                foreign_requests=0,
-                expected=code,
-                session_id=session_id,
-                run_id=run_id,
-                started=started,
-                previous=previous,
-                title_status=None,
-            )
-            records.append(record)
-            previous = record
-            print(
-                f"PASS={record['passed']} step={record['step']} "
-                f"cache={record['cachedInputTokens']}/"
-                f"{record['cacheWriteInputTokens'] if record['cacheWriteInputTokens'] is not None else '-'}"
-                f"/{record['inputTokens']} "
-                f"coverage={record['reusablePrefixCoverage']} "
-                f"firstSignalMs={record['timeToFirstSignalMs']}",
-                flush=True,
-            )
+                row['passed'] &= (await db.get(AgentRun, rid)).agent_profile_id == profiles[index]
+            row['profileId'] = str(profiles[index])
+            records.append(row)
+            if not i:
+                await self._wait_title(sid)
+        await self._json('PATCH', f'/sessions/{sid}', payload={'preferred_execution_agent_id': other['id'],
+                                                               'current_directory': other['homeDirectory']})
+        for connected in (False, True):
+            print(f"{'Reconnect' if connected else 'Disconnect'} test computer {other['id']} now.", flush=True)
+            async with asyncio.timeout(self.args.run_timeout):
+                while next(a for a in (await self._json('GET', '/execution-agents'))['items'] if a['id'] == other['id'])['connected'] != connected:
+                    await asyncio.sleep(0.5)
+            rid = await self._send(sid, 'Read cache-marker.txt from the current computer directory using read. Reply only with its contents.')
+            if not connected:
+                async with asyncio.timeout(self.args.run_timeout):
+                    while (await self._json('GET', f'/sessions/{sid}/runs/{rid}'))['status'] not in TERMINAL_RUN_STATUSES:
+                        await asyncio.sleep(0.2)
+                async with AsyncSessionFactory() as db:
+                    run = await db.get(AgentRun, rid)
+                    error_message = await db.get(Message, run.result_message_id) if run.result_message_id else None
+                    if not error_message or error_message.error_code != 'session.computerOffline':
+                        raise RuntimeError('Offline run did not fail closed.')
+            else:
+                _, message = await self._wait_run(sid, rid)
+                from mato_loop_backend.agent.projection import tool_execution_binding
+                async with AsyncSessionFactory() as db:
+                    tools = await db.scalars(select(Message).where(Message.session_id == sid, Message.role == 'tool',
+                        Message.provider_data['_matoloop']['runId'].astext == str(rid)))
+                    if not any(tool_execution_binding(m).get('executionAgentId') == other['id'] and
+                               m.provider_data['_matoloop'].get('toolName') == 'read' for m in tools):
+                        raise RuntimeError('Read did not use the reconnected computer.')
+                if message.content.strip() != self.args.marker:
+                    raise RuntimeError('Reconnected computer returned the wrong marker.')
         return records
 
     async def cleanup(self) -> list[str]:
@@ -907,108 +387,88 @@ class SessionCacheEvaluator:
 
 async def run(args: argparse.Namespace) -> int:
     evaluator = SessionCacheEvaluator(args)
-    long_context = args.legacy_previews or args.discovery
-    started = time.monotonic()
-    cleanup_failures: list[str] = []
-    payload: dict[str, Any] | None = None
+    ledger = os.environ.get('MATO_LOOP_CACHE_EVAL_LEDGER')
+    if not ledger or not Path(ledger).is_file() or args.api_base != 'http://backend:6020/api':
+        raise RuntimeError('Run against the local dev backend with its cache-eval ledger enabled.')
     try:
         await evaluator.prepare()
-        if args.recover:
-            records, diagnostic_records = await evaluator.recover()
-        elif long_context:
-            records, diagnostic_records = await evaluator.long_context(discovery=args.discovery), []
-        elif args.isolation:
-            records = await evaluator.isolation()
-            diagnostic_records = []
-        else:
-            await evaluator.warmup(args.memory_mode)
-            records = []
-            for replicate in range(1, args.runs + 1):
-                records.extend(await evaluator.flow(replicate, args.memory_mode))
-            diagnostic_records = []
-        summary = _summary(records, legacy_previews=args.legacy_previews, discovery=args.discovery)
-        diagnostic = None
-        if diagnostic_records:
-            diagnostic = {
-                "memoryMode": "disabled",
-                "records": diagnostic_records,
-                "summary": _summary(diagnostic_records),
-            }
-        elif (
-            summary["decision"] == "investigate"
-            and args.diagnostic
-            and not args.recover
-            and not long_context
-            and args.memory_mode == "full"
-        ):
-            diagnostic_records = await evaluator.flow(args.runs + 1, "disabled")
-            diagnostic = {
-                "memoryMode": "disabled",
-                "records": diagnostic_records,
-                "summary": _summary(diagnostic_records),
-            }
-        payload = {
-            "generatedAt": datetime.now(UTC).isoformat(),
-            "model": evaluator.model_metadata,
-            "runs": 1 if long_context else args.runs,
-            "memoryMode": "disabled" if long_context else args.memory_mode,
-            "sequence": [row["step"] for row in records] if long_context else (
-                ["S1", "S2", "S3"] if args.isolation
-                else [f"{label}{turn}" for label, turn, _phase, _foreign in SEQUENCE]
-            ),
-            "elapsedSeconds": round(time.monotonic() - started, 3),
-            "recordedAgentRunSeconds": round(
-                sum(record["elapsedSeconds"] for record in records), 3
-            ),
-            "records": records,
-            "summary": summary,
-            "diagnostic": diagnostic,
-        }
+        rows = await evaluator.scenario()
+        passed = all(row['passed'] for row in rows) and all(
+            (row['reusablePrefixCoverage'] or 0) >= 0.95 for row in rows[1:])
     finally:
-        cleanup_failures = await evaluator.cleanup()
+        failures = await evaluator.cleanup()
         await engine.dispose()
-    if payload is None:
-        return 1
-    payload["cleanupFailures"] = cleanup_failures
-    output = Path(args.output)
-    report = Path(args.report) if args.report else output.with_suffix(".md")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    report.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    report.write_text(_report(payload), encoding="utf-8")
-    print(
-        f"\n{payload['summary']['passed']}/{payload['summary']['requests']} passed; "
-        f"decision={payload['summary']['decision']}; cleanupFailures={len(cleanup_failures)}\n"
-        f"Results: {output}; report: {report}"
-    )
-    return int(bool(cleanup_failures) or (long_context and summary["decision"] != "no_change"))
+    with closing(sqlite3.connect(ledger)) as db:
+        sends = list(db.execute('SELECT provider,kind,count(*) FROM sends GROUP BY provider,kind'))
+    Path(args.output).write_text(json.dumps({'passed': passed, 'records': rows, 'campaignSends': sends,
+                                            'cleanupFailures': failures}, indent=2) + '\n')
+    return int(not passed or bool(failures))
+
+
+def initialize(path, codex, copilot):
+    Path(path).touch(mode=0o600, exist_ok=False)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE budget(provider TEXT PRIMARY KEY, remaining INTEGER NOT NULL CHECK(remaining>=0))")
+        db.execute("CREATE TABLE sends(provider TEXT, kind TEXT, size INTEGER)")
+        db.executemany("INSERT INTO budget VALUES(?,?)", [("codex", codex), ("copilot", copilot)])
+
+
+def reserve(path, provider, kind, size=None):
+    # mode=rw: losing the ledger must stop sends, never reset the allowance.
+    with closing(sqlite3.connect(f"file:{path}?mode=rw", uri=True)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        remaining = db.execute("UPDATE budget SET remaining=remaining-1 WHERE provider=? AND remaining>0", (provider,))
+        if remaining.rowcount != 1:
+            raise RuntimeError(f"System eval upstream budget exhausted: {provider}")
+        db.execute("INSERT INTO sends(provider,kind,size) VALUES(?,?,?)", (provider, kind, size))
+
+
+def install(path):
+    import aiohttp
+    import httpx
+
+    http = httpx.AsyncHTTPTransport.handle_async_request
+    if http.__module__ == __name__:
+        return
+    ws = aiohttp.ClientWebSocketResponse.send_json
+
+    async def send(client, request):
+        host = request.url.host
+        if host in {"chatgpt.com", "auth.openai.com"}:
+            provider = "codex"
+        elif host in {"api.github.com", "github.com"} or host.endswith(".githubcopilot.com"):
+            provider = "copilot"
+        else:
+            provider = None
+        if provider:
+            kind = "model" if request.url.path.endswith(("/responses", "/chat/completions")) else "auxiliary"
+            reserve(path, provider, kind, len(request.content))
+        return await http(client, request)
+
+    async def send_json(socket, data, **kwargs):
+        if isinstance(data, dict) and data.get("type") == "response.create":
+            reserve(path, "codex", "delta" if data.get("previous_response_id") else "full", len(json.dumps(data).encode()))
+        return await ws(socket, data, **kwargs)
+
+    httpx.AsyncHTTPTransport.handle_async_request = send
+    aiohttp.ClientWebSocketResponse.send_json = send_json
 
 
 def parser() -> argparse.ArgumentParser:
     value = argparse.ArgumentParser(description="Evaluate provider caching across real MatoLoop sessions.")
     value.add_argument("--api-base", default="http://backend:6020/api")
     value.add_argument(
-        "--adapter", choices=("lemonade", "openai-compatible", "openai-codex"), default="lemonade"
+        "--adapter", choices=("lemonade", "openai-compatible", "openai-codex", "github-copilot"), default="lemonade"
     )
     value.add_argument("--model")
     value.add_argument(
         "--reasoning-effort", choices=tuple(effort.value for effort in ReasoningEffort)
     )
-    value.add_argument("--user-id")
-    value.add_argument("--runs", type=int, default=3, choices=range(1, 4))
-    value.add_argument("--run-timeout", type=float, default=120)
-    value.add_argument("--title-timeout", type=float, default=60)
-    value.add_argument("--diagnostic", action=argparse.BooleanOptionalAction, default=False)
-    mode = value.add_mutually_exclusive_group()
-    mode.add_argument("--recover", action="store_true")
-    mode.add_argument("--isolation", action="store_true")
-    mode.add_argument("--legacy-previews", action="store_true",
-                      help="Run one long synthetic history with unrecorded browser tool previews.")
-    mode.add_argument("--discovery", action="store_true",
-                      help="Measure the cache at first and repeated tool discovery in a long session.")
-    value.add_argument("--memory-mode", choices=("full", "disabled"), default="full")
-    value.add_argument("--output", default="/workspace/data/session-cache-flow-qwen36-3x.json")
-    value.add_argument("--report")
+    value.add_argument("--user-id", required=True, type=UUID, help="Dedicated non-admin evaluation account")
+    value.add_argument('--run-timeout', type=float, default=180)
+    value.add_argument('--title-timeout', type=float, default=60)
+    value.add_argument('--output', default='/workspace/data/session-cache.json')
+    value.add_argument('--marker', help='Expected contents of cache-marker.txt on the second test computer')
     return value
 
 
@@ -1016,7 +476,9 @@ def main() -> None:
     argument_parser = parser()
     args = argument_parser.parse_args()
     if not args.model and args.adapter not in DEFAULT_MODELS:
-        argument_parser.error("--model is required for --adapter openai-compatible")
+        argument_parser.error(f"--model is required for --adapter {args.adapter}")
+    if not args.marker:
+        argument_parser.error('--marker is required')
     raise SystemExit(asyncio.run(run(args)))
 
 

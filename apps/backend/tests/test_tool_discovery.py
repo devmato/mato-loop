@@ -203,9 +203,12 @@ async def test_builtin_search_appends_schema_and_rechecks_profile_on_replay(seri
     effective = tool_registry.effective(
         IntegrationSettings(), tool_settings=settings, memory_enabled=True, memory_write_enabled=True,
     )
-    assert name not in offer_integration_tools(
+    restricted = offer_integration_tools(
         effective, IntegrationSettings(), profile, [record], defer_builtins=True,
-    ).tools
+    )
+    assert name not in restricted.tools
+    if name in {"session_handoff", "project_create"}:
+        assert restricted.tools["search_tools"].schema() == initial.tools["search_tools"].schema()
 
 
 @pytest.mark.parametrize("name", ["notify", "silence"])

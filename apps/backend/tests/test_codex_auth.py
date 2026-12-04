@@ -4,7 +4,7 @@ from uuid import uuid4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.models import Credential
-from mato_loop_backend.providers import codex_auth
+from mato_loop_backend.providers.codex import auth as codex_auth
 
 
 async def test_refresh_codex_credential_persists_rotated_token(monkeypatch) -> None:

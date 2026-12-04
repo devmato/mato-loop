@@ -104,6 +104,10 @@ async def lifespan(_app: FastAPI):
 
 @asynccontextmanager
 async def _application_lifespan(_app: FastAPI):
+    if runtime_config.cache_eval_ledger and runtime_config.environment == "dev":
+        from mato_loop_backend.session_cache_eval import install
+
+        install(runtime_config.cache_eval_ledger)
     runtime_config.secrets_dir.mkdir(parents=True, exist_ok=True)
     # Migration failures must prevent serving a partially converted library.
     async with AsyncSessionFactory() as db:
@@ -224,6 +228,9 @@ async def _application_lifespan(_app: FastAPI):
         await asyncio.gather(
             terminal_coordinator.shutdown(), browser_coordinator.shutdown(), AgentRuntime.shutdown(), voice_coordinator.shutdown()
         )
+        from mato_loop_backend.providers.codex.socket import close_idle
+
+        await close_idle()
         await NotificationService.stop_pushes()
         await oauth_logins.shutdown()
         session_secrets.clear_all()

@@ -444,5 +444,4 @@ FETCH_TRANSCRIPT = ToolDefinition(
             icon="subtitles",
             actions=(_WEB_FETCH,),
             prompt_fragments=(_TRANSCRIPT_ROUTING_INSTRUCTION,),
-            discovery_hint="Fetch published YouTube captions for spoken content; webfetch cannot fetch captions.",
         )

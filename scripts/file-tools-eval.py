@@ -133,7 +133,7 @@ async def run(args):
 if __name__ == "__main__":
     arguments = argparse.ArgumentParser(description=__doc__)
     arguments.add_argument("--model", default="openai-codex/gpt-6.1-sol-ultrafast")
-    arguments.add_argument("--user-id")
+    arguments.add_argument("--user-id", required=True, type=UUID)
     arguments.add_argument("--api-base", default="http://backend:6020/api")
     arguments.add_argument("--output", default="/workspace/data/file-tools-acceptance.json")
     arguments.set_defaults(adapter="openai-codex", recover=False, reasoning_effort=None, run_timeout=360)

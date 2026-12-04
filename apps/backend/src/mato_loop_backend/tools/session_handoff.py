@@ -267,5 +267,5 @@ SESSION_HANDOFF = ToolDefinition(
     "session ID with context_search or ask when unclear. Use the existing chat's profile. For a draft only, reply in chat. "
     "Return the destination link without switching the conversation.",
     SessionHandoffArguments, _handoff, group="sessions", label="An andere Session übergeben", icon="forward_to_inbox",
-    actions=(_SESSION_HANDOFF,), discovery_hint="Create a chat or pass a brief to another session on explicit request.",
+    actions=(_SESSION_HANDOFF,),
 )

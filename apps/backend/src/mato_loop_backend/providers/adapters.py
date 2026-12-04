@@ -7,7 +7,7 @@ from typing import Any, Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.providers import azure_speech, codex_oauth, github_copilot
+from mato_loop_backend.providers import azure_speech
 from mato_loop_backend.providers.base import (
     DeltaCallback,
     ProviderError,
@@ -15,6 +15,9 @@ from mato_loop_backend.providers.base import (
     ProviderResult,
     ReasoningDeltaCallback,
 )
+from mato_loop_backend.providers.codex import adapter as codex_adapter
+from mato_loop_backend.providers.codex import oauth as codex_oauth
+from mato_loop_backend.providers.github_copilot import adapter as copilot_adapter
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
 from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig
 
@@ -127,75 +130,6 @@ async def _discover_lemonade(
     )
 
 
-async def _discover_codex(
-    runtime: AdapterRuntime,
-    db: AsyncSession,
-    provider: LlmProviderConfig,
-    credential: Any | None,
-    timeout: float,
-) -> list[DiscoveredModel]:
-    if credential is None:
-        raise ProviderError(
-            "ChatGPT Codex is not connected", code="provider.notConnected"
-        )
-    refreshed = await runtime.refresh_codex_credential(
-        db, credential, owner_id=provider.owner_id
-    )
-    return await runtime.discover_codex(
-        access_token=refreshed["access"],
-        account_id=refreshed.get("account_id"),
-        timeout=timeout,
-    )
-
-
-def _copilot_token(api_key: str | None) -> str:
-    if not api_key:
-        raise ProviderError("GitHub Copilot is not connected", code="provider.notConnected")
-    return api_key
-
-
-async def _discover_github_copilot(
-    runtime: AdapterRuntime,
-    _db: AsyncSession,
-    _provider: LlmProviderConfig,
-    credential: Any | None,
-    timeout: float,
-) -> list[DiscoveredModel]:
-    payload = runtime.read_credential(credential) if credential else {}
-    return await github_copilot.discover_models(_copilot_token(payload.get("api_key")), timeout)
-
-
-async def _github_copilot_operation(
-    runtime: AdapterRuntime,
-    _db: AsyncSession,
-    _provider: LlmProviderConfig,
-    _credential: Any | None,
-    api_key: str | None,
-    api_type: ApiType,
-    request: ProviderRequest,
-    on_delta: DeltaCallback | None,
-    on_reasoning: ReasoningDeltaCallback | None,
-) -> ProviderOperation:
-    token = _copilot_token(api_key)
-    headers = github_copilot.headers(token, request)
-    base_url: str | None = None
-
-    async def execute() -> ProviderResult:
-        nonlocal base_url
-        if base_url is None:
-            base_url = await github_copilot.account_api_url(token, request.timeout)
-        callbacks = {"on_delta": on_delta, "on_reasoning": on_reasoning}
-        if api_type == "responses":
-            return await runtime.responses_api(
-                url=f"{base_url}/responses", headers=headers, request=request, redact_errors=True, **callbacks,
-            )
-        return await runtime.chat_completions(
-            base_url=base_url, api_key=None, extra_headers=headers, request=request, redact_errors=True, **callbacks,
-        )
-
-    return execute
-
-
 async def _discover_azure_speech(
     runtime: AdapterRuntime,
     _db: AsyncSession,
@@ -267,58 +201,6 @@ async def _openai_operation(
     return execute
 
 
-async def _codex_operation(
-    runtime: AdapterRuntime,
-    db: AsyncSession,
-    provider: LlmProviderConfig,
-    credential: Any | None,
-    _api_key: str | None,
-    _api_type: ApiType,
-    request: ProviderRequest,
-    on_delta: DeltaCallback | None,
-    on_reasoning: ReasoningDeltaCallback | None,
-) -> ProviderOperation:
-    if credential is None:
-        raise ProviderError(
-            "ChatGPT Codex is not connected", code="provider.notConnected"
-        )
-    refreshed = await runtime.refresh_codex_credential(
-        db, credential, owner_id=provider.owner_id
-    )
-    headers = runtime.codex_headers(
-        refreshed,
-        accept="text/event-stream" if request.stream else "application/json",
-    )
-    headers["OpenAI-Beta"] = "responses=experimental"
-    if request.prompt_cache_key:
-        headers["session-id"] = request.prompt_cache_key
-    state = request.turn_state
-    binding = (*(request.continuation_scope[key] for key in sorted(request.continuation_scope)),
-               request.prompt_cache_key, request.model, request.service_tier, refreshed.get("account_id"))
-    if state is not None and state.binding != binding:
-        state.binding, state.routing_token = binding, None
-
-    def capture_headers(response_headers: Mapping[str, str]) -> None:
-        token = response_headers.get("x-codex-turn-state")
-        if state is not None and state.routing_token is None and token and len(token) <= 4096:
-            state.routing_token = token
-
-    async def execute() -> ProviderResult:
-        attempt_headers = dict(headers)
-        if state is not None and state.routing_token:
-            attempt_headers["x-codex-turn-state"] = state.routing_token
-        return await runtime.responses_api(
-            url=codex_oauth.CODEX_RESPONSES_URL,
-            headers=attempt_headers,
-            request=request,
-            on_delta=on_delta,
-            on_reasoning=on_reasoning,
-            on_response_headers=capture_headers,
-        )
-
-    return execute
-
-
 _OPENAI_COMPATIBLE = ProviderAdapter(
     adapter_type="openai-compatible",
     discover=_discover_openai,
@@ -328,8 +210,8 @@ _OPENAI_COMPATIBLE = ProviderAdapter(
 )
 _CODEX = ProviderAdapter(
     adapter_type="openai-codex",
-    discover=_discover_codex,
-    operation=_codex_operation,
+    discover=codex_adapter.discover,
+    operation=codex_adapter.operation,
     forced_api_type="responses",
     codex_auth=True,
     model_prefix="openai-codex/",
@@ -340,8 +222,8 @@ _CODEX = ProviderAdapter(
 )
 _GITHUB_COPILOT = ProviderAdapter(
     adapter_type="github-copilot",
-    discover=_discover_github_copilot,
-    operation=_github_copilot_operation,
+    discover=copilot_adapter.discover,
+    operation=copilot_adapter.operation,
 )
 _LEMONADE = ProviderAdapter(
     adapter_type="lemonade",

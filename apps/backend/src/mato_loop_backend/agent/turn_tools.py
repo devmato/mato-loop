@@ -35,6 +35,7 @@ from mato_loop_backend.tools.catalog import (
     tool_registry,
 )
 from mato_loop_backend.tools.discovery import DISPATCH_TOOL, NOTICE_TOOLS, offer_integration_tools
+from mato_loop_backend.tools.interaction import TASK, TODO_WRITE
 from mato_loop_backend.tools.registry import BoundTool, EffectiveToolSet
 
 
@@ -202,18 +203,31 @@ def select_turn_tools(
     scripted = model.scripted_tools_enabled and not delegated
     if scripted and toolset is not None and wrapper is not None and SCRIPT_TOOL not in toolset.tools:
         toolset = EffectiveToolSet(toolset.registry, {**toolset.tools, SCRIPT_TOOL: wrapper}, toolset.prompt_fragments)
-    schemas, script_names = tool_call_offer(toolset.schemas() if toolset else [], scripted)
+    has_dispatch = dispatch and toolset is not None and "search_tools" in toolset.tools
+    contracts = toolset.schemas() if toolset else []
+    if has_dispatch and not scripted:
+        contracts.append(DISPATCH_TOOL.schema())
+    if (has_dispatch and not scripted and not delegated and not run.automation_origin and ceiling is None
+            and not tool_budget_exhausted and not source_review_pending and not memory_write_pending):
+        # A visible workflow contract is not an executable handler.
+        contracts = [item for item in contracts if item["name"] not in {TASK.name, TODO_WRITE.name}]
+        contracts.extend((TASK.schema(), TODO_WRITE.schema()))
+    schemas, script_names = tool_call_offer(contracts, scripted)
     dispatch_toolset = None
-    if dispatch and toolset is not None and "search_tools" in toolset.tools:
+    if has_dispatch:
         for schema in schemas:
             if schema["name"] == SCRIPT_TOOL:
                 schema["description"] += " Also available: discovered tools marked callVia=call_tool, by their exact target name and schema."
                 script_names |= frozenset(dispatched.keys() - DIRECT_ONLY)
-        schemas.append(DISPATCH_TOOL.schema())
+        if scripted:
+            schemas.append(DISPATCH_TOOL.schema())
         dispatch_toolset = with_media_prompt_profiles(
             EffectiveToolSet(toolset.registry, dispatched), ai_settings, active_model_id=model.id,
         )
-    logical_names = {schema["name"] for schema in schemas} | script_names
+    offered_names = {schema["name"] for schema in schemas if toolset and schema["name"] in toolset.tools}
+    if has_dispatch:
+        offered_names.add(DISPATCH_TOOL.name)
+    logical_names = offered_names | script_names
     if toolset is not None and logical_names != toolset.tools.keys():
         toolset = toolset.without(*(toolset.tools.keys() - logical_names))
     if delegated:
@@ -237,7 +251,7 @@ def select_turn_tools(
         raise AgentRunError("agent.requiredOpenScadSourceReviewMissing")
     return TurnTools(
         integration_settings, execution_client, toolset, schemas,
-        {schema["name"] for schema in schemas}, effective_count,
+        offered_names, effective_count,
         schema_tokens, inactive_groups, available_names, script_names, dispatch_toolset,
         discoverable_dispatch_names,
     )

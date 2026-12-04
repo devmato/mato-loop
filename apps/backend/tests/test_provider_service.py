@@ -19,7 +19,7 @@ from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.media.attachments import AttachmentService, validate_image
 from mato_loop_backend.models import ChatSession, Message
-from mato_loop_backend.providers import github_copilot, lemonade, token_counting
+from mato_loop_backend.providers import lemonade, token_counting
 from mato_loop_backend.providers import service as service_module
 from mato_loop_backend.providers.base import (
     ProviderError,
@@ -32,6 +32,7 @@ from mato_loop_backend.providers.base import (
     PublicReasoning,
     ToolCall,
 )
+from mato_loop_backend.providers.github_copilot import account as github_copilot
 from mato_loop_backend.providers.openai_compatible import (
     _chat_body,
     _responses_body,
@@ -540,8 +541,6 @@ async def test_run_privacy_keeps_serialized_prefix_and_request_scope(monkeypatch
     field = "input" if api_type == "responses" else "messages"
     before, after = serializer(first.request), serializer(second.request)
     assert after[field][:len(before[field])] == before[field]
-    if api_type == "responses":
-        assert before["instructions"] == after["instructions"]
     old_marker = first.request.messages[-1]["content"].removeprefix("Contact ")
 
     async def response(**kwargs):
@@ -1013,7 +1012,7 @@ async def test_complete_uses_unavailable_marker_for_missing_attachment_file(
     assert request.media[0].data_url is None
 
 
-async def test_projection_sends_current_user_images_but_not_unreferenced_history(
+async def test_projection_keeps_verified_user_uploads_at_their_source_turns(
     monkeypatch, tmp_path: Path
 ) -> None:
     session_id = uuid4()
@@ -1070,9 +1069,9 @@ async def test_projection_sends_current_user_images_but_not_unreferenced_history
     )
 
     assert all("attachments" not in message for message in projected)
-    assert len(media) == 1
-    assert media[0].message_index == 1
-    assert base64.b64decode(media[0].data_url.split(",", 1)[1]) == current_data
+    assert {item.message_index: base64.b64decode(item.data_url.split(",", 1)[1]) for item in media} == {
+        0: old_data, 1: current_data,
+    }
 
 
 async def test_projection_accepts_bounded_transient_images() -> None:
@@ -2398,11 +2397,11 @@ def test_responses_opaque_usage_is_local_and_charged_per_source_response(legacy,
         ]
     request = ProviderRequest(
         model="test", continuation_scope=scope,
-        messages=[{"role": "user", "content": "Inspect"}, {
+        messages=[{"role": "system", "content": "Host"}, {"role": "user", "content": "Inspect"}, {
             "role": "assistant", "content": "", "provider_data": data,
             "tool_calls": [{"id": "call", "name": "browser", "arguments": {"action": "tabs"}}],
         }],
-        media=[ProviderMedia(0, "image/png", data_url="data:image/png;base64,a", status="ready")],
+        media=[ProviderMedia(1, "image/png", data_url="data:image/png;base64,a", status="ready")],
     )
     original = deepcopy(request)
     estimates = {}

@@ -210,7 +210,8 @@ def computer_runtime_prompt(
     execution_agent_platform: str | None = None,
     execution_agent_connected: bool = False,
     execution_agent_system_info: SystemInfo | None = None,
-    temporary_files_enabled: bool = False,
+    temporary_files_enabled: bool | None = False,
+    separate_selection: bool = False,
     current_directory: str | None = None,
 ) -> str:
     if execution_agent_name is None:
@@ -232,10 +233,14 @@ def computer_runtime_prompt(
         "shell": ("powershell" if windows else "posix") if platform else None,
         "currentDirectory": current_directory,
     }
+    if separate_selection:
+        for key in ("id", "name", "currentDirectory"):
+            del payload[key]
     if info is not None:
         if info.temporary_directory is not None:
-            payload.update(temporaryDirectory=session_temporary_directory(info.temporary_directory, session_id),
-                           temporaryDirectoryWritable=temporary_files_enabled)
+            payload["temporaryDirectory"] = session_temporary_directory(info.temporary_directory, session_id)
+            if temporary_files_enabled is not None:
+                payload["temporaryDirectoryWritable"] = temporary_files_enabled
         payload["systemInfo"] = info.model_dump(
             by_alias=True, exclude_none=True, include={"operating_system", "distribution", "architecture"},
         )
@@ -243,6 +248,19 @@ def computer_runtime_prompt(
         "Selected computer context:\n" + json.dumps(payload, ensure_ascii=False)
         + ("" if execution_agent_connected else "\nNo live computer operations are available.")
     )
+
+
+def profile_tool_context(inactive_groups: tuple[str, ...], limit: int | None) -> str:
+    parts = []
+    if inactive_groups:
+        parts.append(
+            "Inactive capability hints are informational, not callable tools. Mention setup only if relevant; "
+            "do not infer a specific tool's status from a group hint:\n- " + "\n- ".join(inactive_groups)
+        )
+    if limit is not None:
+        parts.append(f"Tool budget: {limit} calls; parallel calls count individually. "
+                     "Prioritize required actions; tool execution stops when the budget is exhausted.")
+    return "\n\n".join(parts)
 
 
 def general_system_prompt(
@@ -261,6 +279,7 @@ def general_system_prompt(
     memory_overview_prefetched: bool = False,
     current_datetime: datetime | None = None,
     include_local_time: bool = True,
+    turn_context_parts: list[str] | None = None,
     openscad_render_pending: bool = False,
     openscad_source_review_pending: tuple[str, str] | None = None,
     memory_write_pending: bool = False,
@@ -353,17 +372,8 @@ def general_system_prompt(
                 "Skip simple lookups. Group related calls; update only for a meaningful finding, change of approach, or blocker. "
                 "Report observable work, not private reasoning or unverified success."
             )
-    if inactive_capability_groups:
-        dynamic_parts.append(
-            "Inactive capability hints are informational, not callable tools. Mention setup only if relevant; "
-            "do not infer a specific tool's status from a group hint:\n- "
-            + "\n- ".join(inactive_capability_groups)
-        )
-    if tool_call_limit is not None and offered_tool_names:
-        runtime_parts.append(
-            f"Tool budget: {tool_call_limit} calls; parallel calls count individually. "
-            "Prioritize required actions; tool execution stops when the budget is exhausted."
-        )
+    if tool_context := profile_tool_context(inactive_capability_groups, tool_call_limit if offered_tool_names else None):
+        dynamic_parts.append(tool_context)
     if "question" in offered_tool_names:
         parts.append(
             "Missing-information contract: Use permitted context_search for missing required non-credential facts. "
@@ -679,4 +689,7 @@ def general_system_prompt(
         )
     if include_local_time:
         runtime_parts.append(_local_time_prompt(current_datetime))
+    if turn_context_parts is not None:
+        turn_context_parts.extend((*dynamic_parts, *runtime_parts))
+        return "\n\n".join(parts)
     return "\n\n".join((*parts, *dynamic_parts, *runtime_parts))

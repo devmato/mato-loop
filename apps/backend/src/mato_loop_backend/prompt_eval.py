@@ -7131,9 +7131,9 @@ def _general_case(
     if runtime_prompt is not None and message_layout.endswith("tail"):
         messages.append({"role": "system", "content": runtime_prompt})
     if computer_options:
-        from mato_loop_backend.agent.context import runtime_context_message
+        from mato_loop_backend.agent.context import runtime_context_message, with_runtime_context
 
-        messages.append(runtime_context_message(computer_runtime_prompt(session.id, **computer_options)))
+        messages = with_runtime_context(messages, runtime_context_message(computer_runtime_prompt(session.id, **computer_options)))
     return messages, tools
 
 

@@ -4,7 +4,7 @@ from dataclasses import replace
 from uuid import UUID
 
 from mato_loop_backend.agent.audio_analysis import resolve_audio_target
-from mato_loop_backend.providers.codex_oauth import CODEX_IMAGE_MODEL_ID
+from mato_loop_backend.providers.codex.oauth import CODEX_IMAGE_MODEL_ID
 from mato_loop_backend.providers.media import resolve_media_target
 from mato_loop_backend.settings import AiSettings
 from mato_loop_backend.settings.models import ModelCapability

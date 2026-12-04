@@ -99,6 +99,8 @@ This file defines the mandatory working rules for coding agents in MatoLoop.
 
 ### Prompt construction and cache stability
 
+- Changes to prompt assembly, tool offers or provider transport must pass the serialized request regressions in `apps/backend/tests/test_context_manager_contract.py`. Use the live cache system eval in `docs/development.md` for release comparisons.
+
 - Follow `docs/harness.md#prompt-construction-and-cache-stability`. Keep stable host contracts before changing context; do not prepend changing counters, timestamps, or inventories to the reusable prefix.
 - Preserve turn-local history: replay profile reminders, Memory envelopes, reasoning, and tool images at their original user turn or source exchange. Do not rebuild old turns from today's state merely for presentation.
 - Keep wire serialization, schema order and adapter routing stable. Never cache permission decisions, skip post-approval checks, or revive revoked sources for cache reuse. Keep privacy and restoration authority isolated as specified in the harness.

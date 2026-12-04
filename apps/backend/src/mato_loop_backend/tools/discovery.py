@@ -54,6 +54,8 @@ SEARCH_TOOLS = ToolDefinition(
         "integration_name (or use its exact ID). Loaded tools can be called in the next round. "
         "Find memory_browse for a full overview, memory_write for explicit memory changes, "
         "or request_session_permissions to prepare unattended access. "
+        "On explicit request, search for session_handoff to start or brief a chat, or project_create to create a project. "
+        "To load fetch_transcript: Fetch published YouTube captions for spoken content; webfetch cannot fetch captions. "
         "In chat, search for notify or silence only if the user explicitly requests a notice or quiet completion. "
         "Search does not execute tools or grant permissions."
     ),

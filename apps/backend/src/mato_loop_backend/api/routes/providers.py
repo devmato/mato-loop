@@ -21,7 +21,7 @@ from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.models import Credential, UserAccount
 from mato_loop_backend.providers.azure_speech import validate_endpoint
 from mato_loop_backend.providers.base import ProviderError
-from mato_loop_backend.providers.codex_oauth import (
+from mato_loop_backend.providers.codex.oauth import (
     CodexOAuthError,
     exchange_code,
     oauth_manager,

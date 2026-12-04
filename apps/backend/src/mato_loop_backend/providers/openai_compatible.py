@@ -5,6 +5,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import aclosing
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from io import StringIO
@@ -381,13 +382,12 @@ def _responses_input(
     *,
     reasoning_token_estimates: dict[int, int] | None = None,
     configuration_updates: dict[int, str] | None = None,
-) -> tuple[str, list[dict[str, Any]]]:
+) -> list[dict[str, Any]]:
     if any(item.modality != "image" for item in media or []):
         raise ProviderError(
             "Responses API does not support native audio or video input",
             code="provider.modelCapabilityUnavailable",
         )
-    instructions: list[str] = []
     items: list[dict[str, Any]] = []
     if reasoning_token_estimates is not None:
         reasoning_token_estimates.clear()
@@ -414,7 +414,8 @@ def _responses_input(
         has_tool_calls = bool(message.get("tool_calls"))
         provider_data = message.get("provider_data") or {}
         if role == "system":
-            instructions.append(content)
+            if content:
+                items.append({"role": "developer", "content": content})
         elif role == "tool":
             items.append(
                 {
@@ -470,9 +471,11 @@ def _responses_input(
                     )
                 content_type = "output_text" if role == "assistant" else "input_text"
                 if content:
-                    items.append(
-                        {"role": role, "content": [{"type": content_type, "text": content}]}
-                    )
+                    item = {"role": role, "content": [{"type": content_type, "text": content}]}
+                    if (role == "assistant" and not has_tool_calls and message.get("codex_final_answer") is True
+                            and (continuation_scope or {}).get("adapterType") == "openai-codex"):
+                        item["phase"] = "final_answer"
+                    items.append(item)
                 for call in message.get("tool_calls") or []:
                     items.append(
                         {
@@ -516,7 +519,7 @@ def _responses_input(
             append_media(message_media, source_role=role)
     if len(messages) in (configuration_updates or {}):
         items.append({"type": "configuration_update", "reasoning": {"effort": configuration_updates[len(messages)]}})
-    return "\n\n".join(instructions), items
+    return items
 
 
 def _responses_replay_items(raw_output: Any) -> list[dict[str, Any]]:
@@ -552,7 +555,10 @@ def _responses_replay_items(raw_output: Any) -> list[dict[str, Any]]:
                 if isinstance(part, dict) and part.get("type") == "output_text"
             ]
             if content:
-                replay.append({"role": "assistant", "content": content})
+                message = {"role": "assistant", "content": content}
+                if item.get("phase") in ("final_answer", "commentary"):
+                    message["phase"] = item["phase"]
+                replay.append(message)
     return replay
 
 
@@ -561,7 +567,7 @@ def _responses_body(
     *,
     reasoning_token_estimates: dict[int, int] | None = None,
 ) -> dict[str, Any]:
-    instructions, input_items = _responses_input(
+    input_items = _responses_input(
         request.messages, request.continuation_scope, request.media,
         reasoning_token_estimates=reasoning_token_estimates,
         configuration_updates=request.configuration_updates,
@@ -569,7 +575,6 @@ def _responses_body(
     body: dict[str, Any] = {
         "model": request.model,
         "input": input_items,
-        "instructions": instructions,
         "stream": request.stream,
         "store": False,
     }
@@ -956,6 +961,8 @@ async def chat_completions(
         request, direct_thinking_options=_direct_thinking_options(base_url)
     )
     url = f"{base_url.rstrip('/')}/chat/completions"
+    if request.observe_body:
+        request.observe_body(body)
     async with httpx.AsyncClient(timeout=request.timeout, headers={"User-Agent": f"MatoLoop/{__version__}"}) as client:
         if not request.stream:
             response = await client.post(url, headers=headers, json=body)
@@ -1061,9 +1068,12 @@ async def responses_api(
     on_reasoning: ReasoningDeltaCallback | None = None,
     extra_body: dict[str, Any] | None = None,
     on_response_headers: Callable[[Mapping[str, str]], None] | None = None,
+    codex_websocket: bool = False,
     redact_errors: bool = False,
 ) -> ProviderResult:
     body = _responses_body(request, extra_body)
+    if request.observe_body:
+        request.observe_body(body)
     async with httpx.AsyncClient(timeout=request.timeout, headers={"User-Agent": f"MatoLoop/{__version__}"}) as client:
         if not request.stream:
             response = await client.post(url, headers=headers, json=body)
@@ -1087,11 +1097,25 @@ async def responses_api(
         replay_items: list[dict[str, Any]] = []
         reasoning_started_at: float | None = None
         reasoning_finished_at: float | None = None
-        async with client.stream("POST", url, headers=headers, json=body) as response:
-            await _ensure_success(response, redact_errors=redact_errors)
-            if on_response_headers:
-                on_response_headers(response.headers)
-            async for event in _sse_events(response, redact_errors=redact_errors):
+
+        async def http_events():
+            async with client.stream("POST", url, headers=headers, json=body) as response:
+                await _ensure_success(response, redact_errors=redact_errors)
+                if on_response_headers:
+                    on_response_headers(response.headers)
+                async for event in _sse_events(response, redact_errors=redact_errors):
+                    yield event
+
+        if codex_websocket:
+            from mato_loop_backend.providers.codex import socket as codex_socket
+
+            events = codex_socket.events(url=url, headers=headers, scope=request.continuation_scope,
+                                        body=body, timeout=request.timeout, replay=_responses_replay_items,
+                                        fallback=http_events)
+        else:
+            events = http_events()
+        async with aclosing(events):
+            async for event in events:
                 event_type = event.get("type")
                 if event_type == "response.output_text.delta":
                     text = event.get("delta") or ""
@@ -1197,6 +1221,8 @@ async def responses_api(
     ]
     if replay_items:
         provider_data["responses_output_items"] = replay_items
+        if codex_websocket and len(replay_items) == 1 and replay_items[0].get("phase") == "final_answer":
+            provider_data["codex_final_answer"] = True
     reasoning_text = "\n\n".join(
         item for item in ("".join(reasoning_parts), tagged_reasoning) if item.strip()
     )

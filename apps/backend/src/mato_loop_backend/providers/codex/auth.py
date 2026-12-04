@@ -9,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend import __version__
 from mato_loop_backend.models import Credential
-from mato_loop_backend.providers import codex_oauth
 from mato_loop_backend.providers.base import ProviderError
+from mato_loop_backend.providers.codex import oauth as codex_oauth
 from mato_loop_backend.security import load_credential, read_credential, store_credential
 
 _refresh_lock = asyncio.Lock()

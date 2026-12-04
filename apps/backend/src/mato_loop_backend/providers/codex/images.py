@@ -12,8 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from mato_loop_backend.media.attachments import MAX_IMAGE_ATTACHMENT_BYTES
 from mato_loop_backend.providers.base import ProviderError
-from mato_loop_backend.providers.codex_auth import codex_headers
-from mato_loop_backend.providers.codex_oauth import (
+from mato_loop_backend.providers.codex.auth import codex_headers
+from mato_loop_backend.providers.codex.oauth import (
     CODEX_IMAGES_EDITS_URL,
     CODEX_IMAGES_GENERATIONS_URL,
 )

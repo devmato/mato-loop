@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import secrets
 import time
 from functools import partial
@@ -28,6 +29,7 @@ from mato_loop_backend.agent.prompts import (
     agent_profile_runtime_instructions,
     computer_runtime_prompt,
     general_system_prompt,
+    profile_tool_context,
     tool_budget_prompt,
 )
 from mato_loop_backend.agent.repository_instructions import repository_instructions_prompt
@@ -423,29 +425,18 @@ async def execute_loop_body(
         if current_user is not None:
             data = current_user.provider_data or {}
             metadata = data.get("_matoloop", {})
-            updated = {**metadata, "agentProfileInstructions": profile_instructions}
+            updated = dict(metadata)
             # A retry reuses the user message but may select another workspace.
-            if metadata.get("workspaceContextRunId") != str(run.id):
+            if metadata.get("turnWorkspace", {}).get("runId") != str(run.id):
                 workspace = {"executionAgentId": str(run.execution_agent_id) if run.execution_agent_id else None,
                              "currentDirectory": run.current_directory_snapshot}
                 previous_user = next((item for item in reversed(records)
                                       if item.role == "user" and item.id != current_user.id), None)
-                previous_workspace = ((previous_user.provider_data or {}).get("_matoloop", {}).get("workspaceContext")
+                previous_workspace = ((previous_user.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}).get("binding")
                                       if previous_user is not None else None)
-                if previous_user is not None and previous_workspace is None:
-                    # Read the legacy baseline once; subsequent turns use their saved workspace context.
-                    previous_run = await db.scalar(select(AgentRun).where(
-                        AgentRun.session_id == run.session_id, AgentRun.id != run.id,
-                        AgentRun.input_message_id != current_user.id, AgentRun.parent_run_id.is_(None),
-                    ).order_by(AgentRun.created_at.desc(), AgentRun.id.desc()).limit(1))
-                    if isinstance(previous_run, AgentRun):
-                        previous_workspace = {
-                            "executionAgentId": str(previous_run.execution_agent_id) if previous_run.execution_agent_id else None,
-                            "currentDirectory": previous_run.current_directory_snapshot,
-                        }
-                updated["workspaceContext"] = workspace
-                updated["workspaceContextRunId"] = str(run.id)
-                updated["workspaceChanged"] = previous_workspace is not None and previous_workspace != workspace
+                updated["turnWorkspace"] = {"binding": workspace, "runId": str(run.id),
+                                           "changed": previous_workspace is not None and previous_workspace != workspace,
+                                           "label": selected_execution_agent.display_name if selected_execution_agent else None}
             if updated != metadata:
                 current_user.provider_data = {
                     **data, "_matoloop": updated,
@@ -571,6 +562,40 @@ async def execute_loop_body(
         connected = selected_execution_agent is not None and execution_agent_connections.is_connected(
             selected_execution_agent.id,
         )
+        main_chat = (current_user is not None and not delegated and not run.automation_origin
+                              and chat_session.session_type == "chat" and chat_session.parent_session_id is None)
+        current_workspace = ((current_user.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}).get("binding")
+                             if current_user is not None else None)
+        separate_selection = (main_chat and connected
+            and (model_trust_level != TrustLevel.PUBLIC or current_user.trust_level == "public")
+            and current_workspace == {"executionAgentId": str(run.execution_agent_id),
+                                      "currentDirectory": run.current_directory_snapshot})
+        if separate_selection:
+            # A selection belongs to its user turn. Replay a label only while its owner binding is still valid.
+            known = {selected_execution_agent.id: selected_execution_agent}
+            for record in records:
+                if record.role != "user" or (model_trust_level == TrustLevel.PUBLIC and record.trust_level != "public"):
+                    continue
+                data = record.provider_data or {}
+                host = data.get("_matoloop", {})
+                snapshot = host.get("turnWorkspace", {})
+                workspace = snapshot.get("binding") or {}
+                try:
+                    agent_id = UUID(workspace["executionAgentId"])
+                except (KeyError, ValueError, TypeError, AttributeError):
+                    continue
+                if (label := snapshot.get("label")) is None:
+                    continue
+                if agent_id not in known:
+                    known[agent_id] = await db.get(ExecutionAgent, agent_id, populate_existing=True)
+                agent = known[agent_id]
+                if (not isinstance(agent, ExecutionAgent) or agent.revoked_at is not None
+                        or agent.user_id != chat_session.user_id or label != agent.display_name):
+                    continue
+                selection = json.dumps({"executionAgentId": str(agent.id), "currentDirectory": workspace.get("currentDirectory"),
+                                        "name": label}, ensure_ascii=False, sort_keys=True)
+                saved = session_contexts.get(record.id, "")
+                session_contexts[record.id] = {**(saved if isinstance(saved, dict) else {"session": saved}), "selection": selection}
         computer_context = computer_runtime_prompt(
             chat_session.id,
             execution_agent_id=run.execution_agent_id,
@@ -579,7 +604,8 @@ async def execute_loop_body(
             execution_agent_connected=connected,
             execution_agent_system_info=(execution_agent_connections.system_info(selected_execution_agent.id)
                                          if connected else None),
-            temporary_files_enabled=tool_settings._temporary_files_enabled,
+            temporary_files_enabled=None,
+            separate_selection=separate_selection,
             current_directory=run.current_directory_snapshot,
         )
         git_context = None
@@ -600,6 +626,20 @@ async def execute_loop_body(
                 assignment, active_root, selected_id=run.execution_agent_id, connected=connected,
                 current_directory=run.current_directory_snapshot, active_checked=active_checked,
             )
+        inactive_workflow_tools = {s["name"] for s in schemas} - offered_tool_names
+        disabled_hint = ("Unavailable in this profile; do not call: " + ", ".join(sorted(inactive_workflow_tools))
+                         if inactive_workflow_tools else "")
+        # Snapshot only host policy descriptions; never persist live references, paths or computer data here.
+        turn_profile = profile_instructions
+        if current_user is not None:
+            turn_profile = "\n\n".join(filter(None, (turn_profile, disabled_hint,
+                profile_tool_context(inactive_capability_groups, tool_call_limit if offered_tool_names else None),
+                "Profile permits temporary file writes: " + ("yes" if tool_settings._temporary_files_enabled else "no"))))
+            data = current_user.provider_data or {}
+            metadata = data.get("_matoloop", {})
+            if metadata.get("agentProfileInstructions") != turn_profile:
+                current_user.provider_data = {**data, "_matoloop": {**metadata, "agentProfileInstructions": turn_profile}}
+                await db.commit()
         render_system_prompt = partial(
             general_system_prompt,
             chat_session,
@@ -620,17 +660,13 @@ async def execute_loop_body(
             openscad_source_review_pending=openscad_source_review_pending,
             memory_write_pending=memory_write_pending,
             memory_write_outcome=memory_write_outcome,
-            tool_call_limit=tool_call_limit,
             research_tool_calls_used=research_tool_calls_used,
             research_tool_call_limit=None,
             include_local_time=False,
-            offered_tool_names=frozenset(
-                effective_toolset.tools if effective_toolset else ()
-            ),
+            offered_tool_names=frozenset(effective_toolset.tools if effective_toolset else ()) | inactive_workflow_tools,
             tool_instructions=(
                 effective_toolset.prompt_fragments if effective_toolset else ()
             ),
-            inactive_capability_groups=inactive_capability_groups,
             skill_catalog=(
                 tuple(skill_state.catalog.values())
                 if effective_toolset is not None
@@ -647,7 +683,9 @@ async def execute_loop_body(
             },
         )
 
-        system_prompt = render_system_prompt()
+        turn_context_parts: list[str] = []
+        system_prompt = render_system_prompt(turn_context_parts=turn_context_parts,
+            inactive_capability_groups=(), tool_call_limit=None)
         finalization_context = (
             "Tool execution stopped after repeated failed calls. Answer using the evidence already collected. "
             "State what you could not verify. Do not invent results."
@@ -706,10 +744,12 @@ async def execute_loop_body(
                 records=records,
                 system_prompt=system_prompt,
                 pdf_context=pdf_context,
-                runtime_instructions=profile_instructions,
+                runtime_instructions=turn_profile,
                 session_contexts=session_contexts,
                 load_skill_results=load_skill_results,
-                runtime_context="\n\n".join(part for part in (computer_context, git_context, review_context, tool_budget_prompt(
+                runtime_context="\n\n".join(part for part in (computer_context, git_context, review_context,
+                    *turn_context_parts,
+                    tool_budget_prompt(
                     None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),
                 ), finalization_context, model_repair_hint, (
                     "Cite eligible sources beside the claims they support, using the exact returned URL and title. "
@@ -873,6 +913,7 @@ async def execute_loop_body(
                 payload={
                     "finishReason": result.finish_reason,
                     "usage": result.usage,
+                    "cache": result.cache_diagnostic,
                     "toolCalls": [
                         {"id": call.id, "name": call.name, **(
                             {"argumentsStatus": call.arguments_status} if call.arguments_status is not None else {}

@@ -217,8 +217,8 @@ def test_responses_summary_request_and_scoped_replay() -> None:
             "continuation_scope": scope,
         },
     }
-    _, matching = _responses_input([message], scope)
-    _, foreign = _responses_input([message], {**scope, "providerId": "provider-2"})
+    matching = _responses_input([message], scope)
+    foreign = _responses_input([message], {**scope, "providerId": "provider-2"})
 
     assert matching[0]["type"] == "reasoning"
     assert all(item.get("type") != "reasoning" for item in foreign)

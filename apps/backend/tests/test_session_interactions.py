@@ -113,7 +113,7 @@ def test_ongoing_voice_does_not_change_the_executing_tasks_serialized_turn():
 
     def serialized(records):
         messages = _projection_messages("System", None, _model_order(run_records(records, run)), TrustLevel.PUBLIC)
-        return json.dumps(_responses_input(messages)[1], sort_keys=True)
+        return json.dumps(_responses_input(messages), sort_keys=True)
 
     before = serialized([user, call, result])
     persisted = [Message(**{column.key: getattr(item, column.key) for column in item.__table__.columns})

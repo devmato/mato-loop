@@ -35,6 +35,8 @@ class RuntimeConfig(BaseSettings):
 
     environment: str = "dev"
     app_name: str = "MatoLoop"
+    codex_websocket_enabled: bool = True
+    cache_eval_ledger: str = ""
     bind_backend_host: str = "0.0.0.0"
     bind_backend_port: int = 6020
     database_url: str = "postgresql+asyncpg://matoloop:matoloop@localhost:5432/matoloop"

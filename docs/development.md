@@ -194,9 +194,17 @@ audio preceded a tool call. This paid WebSocket provider probe omits microphone,
 VAD, WebRTC playback, real task admission and ongoing audio conversation; it cannot
 establish end-to-end voice latency or tool correctness.
 
-For long-history preview reuse, run `./scripts/eval.sh session-cache --legacy-previews --adapter openai-compatible --model <model-id> --run-timeout 280 --output /workspace/data/legacy-preview-cache.json` against an isolated development backend with an enabled long-context model. It seeds synthetic browser results with no saved preview limits, then measures a cold request, a tool turn, and a follow-up. A shared model endpoint may be busy for minutes and evict other cached prompts; coordinate the run before using one.
+Run the cache system scenario on an isolated worktree backend with a dedicated non-admin account, two paired computers and a selected default computer. Put a distinct, test-only `cache-marker.txt` in the other computer's home. Approve only the expected read when prompted in the test account. The scenario sends a long session, a multipart PNG and a text follow-up, visits all 20 directed profile switches, then asks the operator to disconnect and reconnect the second computer. It checks answers, run profiles, the offline error, read binding and warm prefix coverage. Missing counters cannot pass a warm check. See the [cache contract](harness.md#prompt-construction-and-cache-stability).
 
-Substitute `--discovery` and use a separate output path to measure first and repeated discovery and dispatch in that long history. The model discovers and calls the read-only `list_execution_agents` tool twice; use a profile that allows it. The evaluator checks the stored results and stable offer counts; compare cache and first-signal figures by phase.
+Configure the hard budget **before** starting the run. With the backend running, initialize a new campaign ledger in its persistent dev volume (both numbers below are zero; substitute authorized Codex/Copilot counts only). Set `MATO_LOOP_CACHE_EVAL_LEDGER=/data/cache-campaign.sqlite` in the worktree's `.env.dev.override`, then recreate the backend. The ledger covers the whole dev backend, including retries, titles and Copilot account lookups. Do not use a shared or production instance. A full profile matrix alone requires at least 21 model calls; Copilot also makes account lookups.
+
+```bash
+./scripts/dev.sh compose exec -T backend uv run python -c "from mato_loop_backend.session_cache_eval import initialize; initialize('/data/cache-campaign.sqlite', 0, 0)"
+./scripts/dev.sh compose up -d backend
+./scripts/eval.sh session-cache --adapter openai-compatible --model <enabled-model-id> --user-id <test-user-uuid> --marker <test-marker>
+```
+
+Remove the ledger setting and recreate the backend after the run. The JSON report records observed usage, pass/fail and campaign send counts; neither is an invoice.
 
 `memory-extraction` evaluates the current Dreaming prompt and candidate contract, including verbatim user evidence. It uses the production candidate limit, message serializer, provider adapter, and automatic Dreaming reasoning selection. Use `--case` to select individual cases, `--holdout` for independently worded cases, or `--reasoning-effort` to select a supported explicit level. It defaults to `qwen3.8-27b` and three repetitions. Use a new `--output` path for each run; existing artifacts are never overwritten. Requests are serial and tool calls are scored but never executed. `--check` verifies the contract and scoring without contacting a model. This evaluator does not exercise the Dreaming worker or write to the database. `--historical-prompts` compares older prompt wording against the current contract; it does not reproduce the historical results.
 

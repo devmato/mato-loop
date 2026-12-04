@@ -1117,11 +1117,11 @@ async def test_memory_write_workflow_discards_drafts_until_write_resolves(
         == {"context_search", "memory_browse", "memory_write"}
         for request in requests[1:4]
     )
-    assert "Required memory mutation" in projections[1]["system_prompt"]
-    assert "Host-confirmed memory outcome" in projections[-1]["system_prompt"]
-    assert "memory_write succeeded" in projections[-1]["system_prompt"]
+    assert "Required memory mutation" in projections[1]["runtime_context"]
+    assert "Host-confirmed memory outcome" in projections[-1]["runtime_context"]
+    assert "memory_write succeeded" in projections[-1]["runtime_context"]
     assert refreshed_pin.content in projections[-1]["memory_context"]
-    assert "already stored" not in projections[-1]["system_prompt"]
+    assert "already stored" not in projections[-1]["runtime_context"]
     persisted_assistant_texts = [
         call.args[0].content
         for call in db.add.call_args_list

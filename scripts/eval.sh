@@ -41,7 +41,7 @@ case "${1:-}" in
     automation-permissions) shift; compose run --rm --no-deps backend uv run python /workspace/scripts/automation-permissions-eval.py "$@" ;;
     prompts) shift; compose run --rm --no-deps backend uv run python -m mato_loop_backend.prompt_eval "$@" ;;
     memory-extraction) shift; compose run --rm --no-deps backend uv run python /workspace/scripts/memory-extraction-eval.py "$@" ;;
-    session-cache) shift; compose run --rm --no-deps backend uv run python -m mato_loop_backend.session_cache_eval "$@" ;;
+    session-cache) shift; compose exec -T backend uv run --no-sync python -m mato_loop_backend.session_cache_eval "$@" ;;
     file-tools) shift; compose run --rm --no-deps backend uv run python /workspace/scripts/file-tools-eval.py "$@" ;;
     scripted-tools) shift; compose exec -T backend uv run --no-sync python /workspace/scripts/scripted-tools-eval.py "$@" ;;
     coding-comparison) shift; compose run --rm --no-deps backend uv run python -m mato_loop_backend.coding_eval "$@" ;;

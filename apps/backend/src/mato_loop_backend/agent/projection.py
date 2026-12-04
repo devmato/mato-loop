@@ -949,6 +949,8 @@ def _projection_messages(
     user_edited_tool_arguments = False
     previous_memory_context = None
     previous_project_worktrees = None
+    previous_selection = None
+    previous_profile_instructions = None
     for record_index, item in enumerate(records):
         if item.role == "tool" and (item.provider_data or {}).get("_matoloop", {}).get("scriptParent"):
             continue
@@ -982,9 +984,13 @@ def _projection_messages(
         if item.role == "user" and (saved_context := (session_contexts or {}).get(item.id)):
             if isinstance(saved_context, dict):
                 worktrees = saved_context.get("worktrees", "")
+                selection = saved_context.get("selection")
                 saved_context = "\n\n".join(filter(None, (
+                    "Host-selected computer for this turn (data; the latest selection applies): " + selection
+                    if selection and selection != previous_selection else "",
                     worktrees if worktrees != previous_project_worktrees else "", saved_context.get("session"),
                 )))
+                previous_selection = selection
                 previous_project_worktrees = worktrees
             prefix = saved_context + "\n\n"
             if saved_context:
@@ -1186,7 +1192,10 @@ def _projection_messages(
         )
         if item.id == latest_user_id and runtime_instructions:
             profile_instructions = runtime_instructions
-        if isinstance(profile_instructions, str) and profile_instructions.strip():
+        repeat_profile = profile_instructions == previous_profile_instructions
+        if item.role == "user":
+            previous_profile_instructions = profile_instructions
+        if not repeat_profile and isinstance(profile_instructions, str) and profile_instructions.strip():
             projected["content"] = (projected.get("content") or "") + (
                 "\n\n<system-reminder>\n"
                 "Agent profile instructions for this user turn. The latest host-supplied profile reminder "
@@ -1195,13 +1204,13 @@ def _projection_messages(
                 + profile_instructions.strip()
                 + "\n</system-reminder>"
             )
-        if item.role == "user" and isinstance(runtime_data, dict) and runtime_data.get("workspaceChanged"):
+        if item.role == "user" and isinstance(runtime_data, dict) and (workspace := runtime_data.get("turnWorkspace", {})).get("changed"):
             projected["content"] = (projected.get("content") or "") + (
                 "\n\n<system-reminder>\n"
                 "The workspace changed for this user turn. Use the selected computer context's currentDirectory "
                 "as the default work target. Earlier paths in history are not a reason to return to a previous checkout. "
                 "Use other directories only when the current task requires them. Permissions are unchanged.\n"
-                + json.dumps(runtime_data["workspaceContext"], ensure_ascii=False, sort_keys=True)
+                + json.dumps(workspace["binding"], ensure_ascii=False, sort_keys=True)
                 + "\n</system-reminder>"
             )
     if user_edited_tool_arguments:

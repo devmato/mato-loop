@@ -15,10 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.media.attachments import AttachmentError, image_mime_type, validate_image
 from mato_loop_backend.models import Credential
 from mato_loop_backend.privacy import PseudonymizationError, RequestPseudonymizer
-from mato_loop_backend.providers import azure_speech, codex_images, lemonade, openai_images
+from mato_loop_backend.providers import azure_speech, lemonade, openai_images
 from mato_loop_backend.providers.base import MAX_PROVIDER_IMAGE_BYTES, ProviderError
-from mato_loop_backend.providers.codex_auth import refresh_codex_credential
-from mato_loop_backend.providers.codex_oauth import CODEX_IMAGE_MODEL_ID
+from mato_loop_backend.providers.codex import images as codex_images
+from mato_loop_backend.providers.codex.auth import refresh_codex_credential
+from mato_loop_backend.providers.codex.oauth import CODEX_IMAGE_MODEL_ID
 from mato_loop_backend.security import load_credential, read_credential
 from mato_loop_backend.settings import (
     AiSettings,

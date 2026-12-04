@@ -35,7 +35,8 @@ from mato_loop_backend.api.routes.providers import (
 from mato_loop_backend.api.routes.providers import (
     test_model as run_model_test,
 )
-from mato_loop_backend.providers import azure_speech, codex_oauth
+from mato_loop_backend.providers import azure_speech
+from mato_loop_backend.providers.codex import oauth as codex_oauth
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.settings_service import ProviderSettingsService

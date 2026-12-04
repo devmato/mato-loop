@@ -12,7 +12,7 @@ from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.context import (
     ContextManager,
     SkillResultsLoader,
-    runtime_context_message,
+    place_turn_context,
 )
 from mato_loop_backend.agent.memory_context import MemoryTurn, memory_context_snapshot
 from mato_loop_backend.agent.projection import (
@@ -209,14 +209,17 @@ async def build_turn_context(
         if projection.compacted:
             compacted_summary = projection.context_summary
         candidate_tokens = projection.estimated_input_tokens
+        optional_stamps = {"repository": None, "automation": None}
+
+        def place_context(context: str, key: str, projection: ContextProjection = projection):
+            return place_turn_context(projection.messages, records, key, context)
 
         async def fits_context(context: str, projection: ContextProjection = projection) -> bool:
             nonlocal candidate_tokens
             if not context:
                 candidate_tokens = projection.estimated_input_tokens
                 return candidate_tokens <= projection.input_budget_tokens
-            messages = [{**projection.messages[0], "content": projection.messages[0]["content"] + "\n\n" + context},
-                        *projection.messages[1:]]
+            messages, _ = place_context(context, "repository")
             candidate_tokens = await estimate_request(messages)
             return candidate_tokens <= projection.input_budget_tokens
 
@@ -225,7 +228,7 @@ async def build_turn_context(
             repository_context = await repository_context_loader(fits_context=fits_context)
             preparation["repositoryInstructionsMs"] = preparation.get("repositoryInstructionsMs", 0) + round((time.monotonic() - repository_started) * 1000)
             if repository_context:
-                projection.messages[0]["content"] += "\n\n" + repository_context
+                projection.messages, optional_stamps["repository"] = place_context(repository_context, "repository")
                 projection.estimated_input_tokens = candidate_tokens
         if session_automations:
             entries = [{
@@ -234,7 +237,7 @@ async def build_turn_context(
             } for item in session_automations]
             while True:
                 context = automation_context_prompt(entries, omitted_count=len(session_automations) - len(entries))
-                messages = [*projection.messages, runtime_context_message(context)]
+                messages, stamp = place_context(context, "automation")
                 candidate_tokens = await estimate_request(messages)
                 if counting_available:
                     counted = await count_request(prepared_request)
@@ -242,6 +245,7 @@ async def build_turn_context(
                         candidate_tokens = counted
                 if candidate_tokens <= projection.input_budget_tokens:
                     projection.messages = messages
+                    optional_stamps["automation"] = stamp
                     projection.estimated_input_tokens = candidate_tokens
                     break
                 if not entries:
@@ -266,13 +270,22 @@ async def build_turn_context(
         break
     preparation["projectionMs"] = round((time.monotonic() - projection_started) * 1000)
     current_user = next((item for item in reversed(records) if item.role == "user"), None)
-    if current_user is not None and selected_memory_snapshot is not None:
+    if current_user is not None:
         data = current_user.provider_data or {}
         metadata = data.get("_matoloop", {})
-        if metadata.get("memoryContext") != selected_memory_snapshot:
-            current_user.provider_data = {
-                **data, "_matoloop": {**metadata, "memoryContext": selected_memory_snapshot},
-            }
+        updated = dict(metadata)
+        anchors = dict(updated.get("turnContextAnchors", {}))
+        for key, stamp in optional_stamps.items():
+            if stamp:
+                anchors[key] = stamp
+            else:
+                anchors.pop(key, None)
+        if anchors or "turnContextAnchors" in updated:
+            updated["turnContextAnchors"] = anchors
+        if selected_memory_snapshot is not None:
+            updated["memoryContext"] = selected_memory_snapshot
+        if updated != metadata:
+            current_user.provider_data = {**data, "_matoloop": updated}
             await db.commit()
     if compacted_summary is not None:
         projection.compacted = True
