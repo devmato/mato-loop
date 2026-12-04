@@ -118,6 +118,13 @@ async def events(
                     }:
                         rejected = True
                         break
+                    from mato_loop_backend.providers.openai_compatible import (
+                        _failed_response_error,
+                        _provider_error_code,
+                    )
+
+                    if _provider_error_code(error):
+                        raise _failed_response_error({"error": error}, redact_errors=True)
                     raise ProviderError(
                         "Provider rejected WebSocket request", code="provider.invalidResponse"
                     )

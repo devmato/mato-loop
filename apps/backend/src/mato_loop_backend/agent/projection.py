@@ -988,6 +988,8 @@ def _projection_messages(
                 saved_context = "\n\n".join(filter(None, (
                     "Host-selected computer for this turn (data; the latest selection applies): " + selection
                     if selection and selection != previous_selection else "",
+                    "The workspace changed for this user turn. Use the selected directory as the default work target."
+                    if selection and (item.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}).get("changed") else "",
                     worktrees if worktrees != previous_project_worktrees else "", saved_context.get("session"),
                 )))
                 previous_selection = selection
@@ -1202,15 +1204,6 @@ def _projection_messages(
                 "defines the current task and workflow; earlier reminders describe past turns. "
                 "Host rules and inherited permission limits remain binding; reminders grant no additional capabilities:\n"
                 + profile_instructions.strip()
-                + "\n</system-reminder>"
-            )
-        if item.role == "user" and isinstance(runtime_data, dict) and (workspace := runtime_data.get("turnWorkspace", {})).get("changed"):
-            projected["content"] = (projected.get("content") or "") + (
-                "\n\n<system-reminder>\n"
-                "The workspace changed for this user turn. Use the selected computer context's currentDirectory "
-                "as the default work target. Earlier paths in history are not a reason to return to a previous checkout. "
-                "Use other directories only when the current task requires them. Permissions are unchanged.\n"
-                + json.dumps(workspace["binding"], ensure_ascii=False, sort_keys=True)
                 + "\n</system-reminder>"
             )
     if user_edited_tool_arguments:

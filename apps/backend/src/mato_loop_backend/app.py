@@ -104,7 +104,9 @@ async def lifespan(_app: FastAPI):
 
 @asynccontextmanager
 async def _application_lifespan(_app: FastAPI):
-    if runtime_config.cache_eval_ledger and runtime_config.environment == "dev":
+    if runtime_config.cache_eval_ledger:
+        if runtime_config.environment != "dev":
+            raise RuntimeError("The cache evaluation ledger requires the dev environment.")
         from mato_loop_backend.session_cache_eval import install
 
         install(runtime_config.cache_eval_ledger)

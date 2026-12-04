@@ -81,3 +81,13 @@ def test_budget_is_reserved_before_each_send(tmp_path):
     session_cache_eval.reserve(path, 'copilot', 'auxiliary')
     with pytest.raises(RuntimeError, match='budget exhausted'):
         session_cache_eval.reserve(path, 'copilot', 'model')
+
+
+async def test_backend_rejects_eval_ledger_outside_dev(monkeypatch, tmp_path):
+    from mato_loop_backend import app
+
+    monkeypatch.setattr(app.runtime_config, 'environment', 'production')
+    monkeypatch.setattr(app.runtime_config, 'cache_eval_ledger', str(tmp_path / 'ledger'))
+    with pytest.raises(RuntimeError, match='requires the dev environment'):
+        async with app._application_lifespan(app.app):
+            pytest.fail('Backend started without its configured send guard')

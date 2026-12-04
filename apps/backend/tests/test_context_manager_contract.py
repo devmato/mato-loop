@@ -4306,9 +4306,8 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     assert first[1]["role"] == "user"
     assert "Host workspace occupancy" not in str(first)
     assert "Child evidence" in str(first) and "Task instruction from the parent agent" in str(first)
-    assert any("The workspace changed for this user turn." in message["content"]
-               and '"currentDirectory": "/current"' in message["content"]
-               for message in first if message["role"] == "user")
+    # No validated computer selection: a stored workspace change must not disclose its path.
+    assert "/current" not in json.dumps(first)
     followup = _message(run.session_id, "user", "Now plan the next change.")
     for record in records:
         record.provider_data = json.loads(json.dumps(record.provider_data, sort_keys=True))

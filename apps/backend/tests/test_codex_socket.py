@@ -59,7 +59,7 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
         await runner.cleanup()
 
 
-@pytest.mark.parametrize("outcome", ["handshake_rejected", "previous_response_not_found", "lost_after_send"])
+@pytest.mark.parametrize("outcome", ["handshake_rejected", "previous_response_not_found", "lost_after_send", "rate_limit_exceeded", "context_length_exceeded"])
 async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcome):
     async def serve(request):
         if outcome == "handshake_rejected":
@@ -88,6 +88,12 @@ async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcom
         if outcome == "lost_after_send":
             with pytest.raises(ProviderError, match="interrupted"):
                 await anext(stream)
+        elif outcome in {"rate_limit_exceeded", "context_length_exceeded"}:
+            with pytest.raises(ProviderError) as error:
+                await anext(stream)
+            assert (error.value.public_code, error.value.status_code) == (
+                ("provider.rateLimited", 429) if outcome == "rate_limit_exceeded" else ("agent.contextWindowExceeded", 400)
+            )
         else:
             assert [event async for event in stream] == [{"via": "http"}]
     finally:

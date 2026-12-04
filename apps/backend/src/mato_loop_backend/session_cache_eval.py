@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from mato_loop_backend.auth.sessions import create_login_session, remove_login_session
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory, engine
-from mato_loop_backend.models import AgentRun, ChatSession, Message, UserAccount
+from mato_loop_backend.models import AgentRun, ChatSession, Message, TokenUsage, UserAccount
 from mato_loop_backend.sessions.service import ACTIVE_RUN_STATUSES
 from mato_loop_backend.settings import (
     effective_model_pseudonymization,
@@ -220,17 +220,13 @@ class SessionCacheEvaluator:
     async def _record(
         self,
         *,
-        replicate: int,
-        label: str,
         turn: int,
         phase: str,
-        foreign_requests: int,
         expected: str,
         session_id: UUID,
         run_id: UUID,
         started: float,
         previous: dict[str, Any] | None,
-        title_status: str | None,
     ) -> dict[str, Any]:
         run, message = await self._wait_run(session_id, run_id)
         provider_data = message.provider_data or {}
@@ -253,12 +249,8 @@ class SessionCacheEvaluator:
         cache = _cache_metrics(input_tokens, cached_tokens, previous)
         normalized_answer = message.content.strip().strip("`").strip()
         return {
-            "replicate": replicate,
-            "step": f"{label}{turn}",
-            "sessionLabel": label,
             "turn": turn,
             "phase": phase,
-            "foreignChatRequests": foreign_requests,
             "sessionId": str(session_id),
             "runId": str(run_id),
             "passed": normalized_answer == expected,
@@ -266,7 +258,6 @@ class SessionCacheEvaluator:
             "answer": message.content,
             "runTrustLevel": run.trust_level,
             "runPseudonymization": run.pseudonymization_enabled,
-            "titleGenerationStatus": title_status,
             "inputTokens": input_tokens,
             "outputTokens": output_tokens,
             "cachedInputTokens": cached_tokens,
@@ -282,7 +273,7 @@ class SessionCacheEvaluator:
             "elapsedSeconds": round(time.monotonic() - started, 3),
         }
 
-    async def scenario(self):
+    async def scenario(self, ledger: str):
         from PIL import Image
 
         from mato_loop_backend.settings.models import (
@@ -299,6 +290,7 @@ class SessionCacheEvaluator:
         if not defaults['preferredExecutionAgentId']:
             raise RuntimeError('Select a paired default computer for the evaluation account.')
         session = await self._json('POST', '/sessions', payload={'content': None, 'model_id': str(self.model_id),
+            **({'reasoning_effort': self.reasoning_effort} if self.reasoning_effort is not None else {}),
             'preferred_execution_agent_id': defaults['preferredExecutionAgentId'], 'current_directory': defaults['currentDirectory'],
             'agent_profile_id': str(profiles[0]), 'session_profile': {'agent_ids': list(map(str, profiles))}})
         sid = UUID(session['session']['id'])
@@ -324,9 +316,9 @@ class SessionCacheEvaluator:
                 if i == 2:
                     payload['content'] = 'Repeat only the English color of the screenshot, in lowercase.'
                 await self._json('POST', f'/sessions/{sid}/messages', payload=payload)
-            row = await self._record(replicate=1, label='P', turn=i+1, phase='return_after_switch' if i else 'new_session',
-                foreign_requests=0, expected='blue' if i in (1, 2) else 'OK', session_id=sid, run_id=rid, started=started,
-                previous=records[-1] if records else None, title_status=None)
+            row = await self._record(turn=i+1, phase='return_after_switch' if i else 'new_session',
+                expected='blue' if i in (1, 2) else 'OK', session_id=sid, run_id=rid, started=started,
+                previous=records[-1] if records else None)
             async with AsyncSessionFactory() as db:
                 row['passed'] &= (await db.get(AgentRun, rid)).agent_profile_id == profiles[index]
             row['profileId'] = str(profiles[index])
@@ -340,6 +332,8 @@ class SessionCacheEvaluator:
             async with asyncio.timeout(self.args.run_timeout):
                 while next(a for a in (await self._json('GET', '/execution-agents'))['items'] if a['id'] == other['id'])['connected'] != connected:
                     await asyncio.sleep(0.5)
+            if not connected:
+                offline_baseline = _send_count(ledger)
             rid = await self._send(sid, 'Read cache-marker.txt from the current computer directory using read. Reply only with its contents.')
             if not connected:
                 async with asyncio.timeout(self.args.run_timeout):
@@ -350,6 +344,8 @@ class SessionCacheEvaluator:
                     error_message = await db.get(Message, run.result_message_id) if run.result_message_id else None
                     if not error_message or error_message.error_code != 'session.computerOffline':
                         raise RuntimeError('Offline run did not fail closed.')
+                if _send_count(ledger) != offline_baseline:
+                    raise RuntimeError('Offline run consumed an upstream send.')
             else:
                 _, message = await self._wait_run(sid, rid)
                 from mato_loop_backend.agent.projection import tool_execution_binding
@@ -359,8 +355,14 @@ class SessionCacheEvaluator:
                     if not any(tool_execution_binding(m).get('executionAgentId') == other['id'] and
                                m.provider_data['_matoloop'].get('toolName') == 'read' for m in tools):
                         raise RuntimeError('Read did not use the reconnected computer.')
-                if message.content.strip() != self.args.marker:
-                    raise RuntimeError('Reconnected computer returned the wrong marker.')
+                    attempt = await db.scalar(select(TokenUsage).where(TokenUsage.run_id == rid,
+                        TokenUsage.purpose == 'chat').order_by(TokenUsage.created_at, TokenUsage.id).limit(1))
+                    reads = attempt.cached_input_tokens if attempt else None
+                    inputs = attempt.input_tokens if attempt else None
+                    records.append({'runId': str(rid), 'phase': 'first_attempt_after_reconnect',
+                                    'passed': message.content.strip() == self.args.marker,
+                                    'inputTokens': inputs, 'cachedInputTokens': reads,
+                                    **_cache_metrics(inputs, reads, records[-1])})
         return records
 
     async def cleanup(self) -> list[str]:
@@ -392,7 +394,7 @@ async def run(args: argparse.Namespace) -> int:
         raise RuntimeError('Run against the local dev backend with its cache-eval ledger enabled.')
     try:
         await evaluator.prepare()
-        rows = await evaluator.scenario()
+        rows = await evaluator.scenario(ledger)
         passed = all(row['passed'] for row in rows) and all(
             (row['reusablePrefixCoverage'] or 0) >= 0.95 for row in rows[1:])
     finally:
@@ -403,6 +405,11 @@ async def run(args: argparse.Namespace) -> int:
     Path(args.output).write_text(json.dumps({'passed': passed, 'records': rows, 'campaignSends': sends,
                                             'cleanupFailures': failures}, indent=2) + '\n')
     return int(not passed or bool(failures))
+
+
+def _send_count(path):
+    with closing(sqlite3.connect(f'file:{path}?mode=ro', uri=True)) as db:
+        return db.execute('SELECT count(*) FROM sends').fetchone()[0]
 
 
 def initialize(path, codex, copilot):
