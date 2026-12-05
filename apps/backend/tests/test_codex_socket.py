@@ -11,6 +11,7 @@ from mato_loop_backend.providers.codex import socket as codex_socket
 from mato_loop_backend.providers.openai_compatible import _responses_replay_items
 
 
+@pytest.mark.usefixtures("skill_library")
 @pytest.mark.parametrize("incomplete", [False, True])
 async def test_interrupted_tool_round_resumes_without_replaying_tools(monkeypatch, unused_tcp_port, incomplete):
     from mato_loop_backend.agent.runtime import AgentRuntime
