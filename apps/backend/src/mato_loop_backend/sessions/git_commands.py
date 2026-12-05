@@ -119,6 +119,23 @@ PUSH_PREFLIGHT_INSTRUCTIONS = (
     "immediately before a non-force push of the exact verified commit via <commit>:refs/heads/<branch>. Then read the exact "
     "remote ref again and require byte-for-byte commit equality. On failure or rejection, stop and report without retrying. "
 )
+SYNC_BEFORE_PUSH = (
+    "After local completion, publish the entire local target branch, including other integrated commits. "
+    "Require REMOTE_MATCH and read the exact branch at the effective push destination without exposing its URL. "
+    "Stop if the branch is missing or the destination is ambiguous or unverified. "
+    "If its commit is not available locally, fetch the configured target and verify that the fetched commit matches "
+    "the push destination. This publication check is required even when optional fetchBeforeActions is disabled. "
+    "Snapshot both tips. If the remote tip is already an ancestor of the local target, no integration is needed. "
+    "Otherwise require the clean original checkout on the target branch, no Git operation in progress, and unchanged tips. "
+    "Fast-forward if the local target is an ancestor of the remote tip. If they diverged, use current remote evidence to "
+    "confirm a common base and a linear unpublished local range. "
+    "Rebase all those commits onto the verified remote tip, including other integrated work. "
+    "Do not rewrite published or shared commits, merge commits, or an uncertain range. Disable autostash and updates to other "
+    "branch refs. On conflict, abort only this action's rebase, verify the previous local tip and report the blocker. "
+    "Check the combined result and stop on failed checks or missing intended changes. Verify the local target still points "
+    "to the checked commit. Push that commit, not the task branch. If it already matches the remote ref, report it "
+    "as up to date without pushing. No PR or fallback. "
+)
 WORKTREE_INSTRUCTIONS = (
     "Require a separate task worktree; an attached source branch must differ from the target. "
     "If unsuitable, ask the user to select one; do not move changes. "
@@ -236,7 +253,7 @@ WORKFLOW_OUTPUT = {
     "git-implement": "Action 'Implement': report the implemented scope, checks and blockers.",
     "git-check": "Report what was implemented, already present or blocked before reporting the review. " + OUTPUT_FORMATS["git-review"],
     "git-complete": OUTPUT_FORMATS["git-finish"],
-    "git-publish": "Action 'Push': distinguish local completion from publication; report the remote target and verified commit.",
+    "git-publish": "Action 'Merge and push': distinguish local completion from publication; report the remote target and verified commit.",
     "git-publish-pr": OUTPUT_FORMATS["git-pr"],
 }
 OUTPUT_FORMATS.update(WORKFLOW_OUTPUT)
@@ -250,11 +267,9 @@ COMMANDS += (
         icon="fact_check", mutates_workspace=True, group="git-workflows"),
     Command("git-complete", "Lokal mergen", "Bei Bedarf committen und lokal übernehmen. Kein Push.",
         LOCAL_ONLY + LOCAL_COMPLETION, icon="merge", mutates_workspace=True, group="git-workflows"),
-    Command("git-publish", "Pushen", "Den Zielbranch veröffentlichen.",
-        LOCAL_COMPLETION +
-        "Only after successful local completion, select the current local target commit, not the task branch. Stop if "
-        "other unpublished work would be included or the remote target is missing. Publish to the configured remote target "
-        "without a PR or fallback. " + PUSH_PREFLIGHT_INSTRUCTIONS,
+    Command("git-publish", "Mergen & pushen", "Aufgabe lokal abschließen und den gesamten Zielbranch pushen.",
+        "Before integrating, check for equivalent task changes already present after a target rebase; do not rely on commit IDs alone. "
+        + LOCAL_COMPLETION + "\n\n" + SYNC_BEFORE_PUSH + PUSH_PREFLIGHT_INSTRUCTIONS,
         icon="cloud_upload", mutates_workspace=True, group="git-workflows"),
     Command("git-publish-pr", "Pull Request", "Aufgabenbranch pushen und PR öffnen, ohne lokalen Merge.",
         next(command.instructions for command in COMMANDS if command.name == "git-pr"),

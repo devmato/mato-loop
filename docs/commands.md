@@ -233,14 +233,15 @@ the frozen `baseCommit` to the agent through the existing command context. The a
 not another host merge engine, performs permitted fetching, integration, conflict
 resolution and verification. A failed/denied fetch or divergent remote target keeps
 the existing local workflow with a reported fallback, never bypassing permissions.
-Before an enabled fetch or a `/git-publish` push, the agent compares all effective
+Before an enabled fetch or publication, the agent compares all effective
 fetch and push URLs against the saved fingerprint using the existing shell tool.
 A missing, changed, or unverified remote skips the optional fetch and blocks a push;
 the check does not test connectivity or expose remote URLs.
 The frozen base separates task commits from upstream commits. Only own unpublished
-commits may be rebased; original checkouts are updated only by fast-forward from
-their own directory. Finish and Merge never push. These prompt/context additions
-intentionally change the Git command prefix; unchanged requests remain deterministic.
+commits may be rebased during task integration; original checkouts are updated by
+fast-forward from their own directory. Finish and Merge never push. The separate
+target synchronization in `/git-publish` is described below. Command prompt changes
+apply to newly prepared actions and do not rewrite retained turns.
 | `/git-remote [name] [url]` | Configure only the explicitly requested remote through normal agent tools; ask for missing values. |
 
 All Git actions follow current repository instructions and referenced guidelines for branches,
@@ -269,7 +270,7 @@ not a second Git workflow. Missing Git prerequisites do not reject command admis
 access, repository identity and changed publication-target checks remain enforced.
 An unavailable selected computer can still pause queue admission through the normal error path.
 
-Push inspects the current Git state. If a separate worktree's current HEAD is contained in the
+`/git-push` inspects the current Git state. If a separate worktree's current HEAD is contained in the
 configured local target, the agent publishes that target's current commit, including any other
 integrated work, rather than publishing the older worktree HEAD. Otherwise it publishes the
 current HEAD using the user-selected branch, an appropriate existing branch/upstream mapping,
@@ -280,8 +281,20 @@ Push and PR respect repository publication conventions on the configured remote.
 publication branch or name is unclear; a different remote branch name does not require renaming
 an existing local branch. Publishing worktree commits does not require prior Finish, local
 integration or an existing PR. These decisions are agent instructions, not backend push routing.
-Push leaves pending working changes
+`/git-push` leaves pending working changes
 untouched and never commits, fetches, merges, rebases, discards work or force-pushes.
+
+`/git-publish` runs the same local completion as `/git-complete`, then publishes the
+entire configured target branch, including other integrated commits. It verifies the
+exact branch at the push destination and fetches its tip if needed, even if optional
+fetching for local integration is off. When the local target needs to move, its checkout
+must be clean and on the target branch. The agent fast-forwards if only the remote is
+ahead, or rebases the verified linear, unpublished local range onto the remote tip if
+the histories diverged. It does not rewrite published, shared or merge commits. A
+conflict aborts this synchronization rebase; an unsafe range, failed check or racing
+remote update blocks publication. The agent checks the combined result, pushes the
+exact verified commit without force, and verifies the remote ref. No PR or alternate
+target is used.
 Git workflows use the selected Agent's reported platform and shell. On Windows they use
 PowerShell-compatible syntax rather than POSIX-only tools such as `test`, `cut` or `grep`;
 portable Python 3 snippets may be used for cross-platform checks. Dependent verification runs
@@ -324,8 +337,9 @@ If the target is already an ancestor of HEAD, no rebase is needed. Otherwise onl
 unpublished commits may be rebased. The agent records HEAD and verifies the range and publication
 status with current remote evidence; stale tracking refs or author identity alone are insufficient.
 Published, shared, unrelated or merge commits, or uncertain publication status, require a question
-before rewriting. No new merge commit or force-push is substituted. Existing target history stays unchanged.
-Review stays report-only; Push, fast-forward Pull, Init and Remote do not create commits.
+before rewriting. No new merge commit or force-push is substituted. Local completion does not rewrite
+existing target history; `/git-publish` can rebase unpublished target commits in its publication stage.
+Review stays report-only; `/git-push`, fast-forward Pull, Init and Remote do not create commits.
 Telegram users select an existing coding session with `/sessions` and `/use <ID>`;
 messaging commands never create an unrelated empty session. Web submission can
 start a new session using its explicit draft configuration. Existing command source,
@@ -350,13 +364,10 @@ when the card is wide enough and stack in narrow panels. Its footer places finis
 on the left and project defaults on the right, stacking them in narrow panels. The changes tab shows known positive addition totals in green
 and deletion totals in red; zero and unknown totals are omitted. Existing repositories start in the
 changes view; missing repositories use the repository tab for setup.
-The primary actions are **Prüfen** (`git-review`), **Abschließen** (`git-finish`),
-**Pushen** (`git-push`) and **Pull Request** (`git-pr`). The initially collapsed
-**Weitere Git-Aktionen** section contains Commit, local integration (`git-merge`) and
-Pull (Fast-forward). Command IDs remain unchanged. Finish includes missing task review,
-safe in-scope repairs, affected checks and task commits; Merge focuses on integration.
-Merge and PR descriptions disclose their task-commit authorization; there is no commit
-checkbox or additional UI mode. Push and Pull never commit.
+The main workflow offers **Umsetzen**, **Prüfen**, **Lokal mergen**, and two publication
+routes: **Mergen & pushen** (`git-publish`) and **Pull Request** (`git-publish-pr`). The
+collapsed **Einzelaktionen** section offers **Nur prüfen**, **Commit**, **Lokal übernehmen**,
+**Nur pushen** (`git-push`) and **Pull (Fast-forward)** for existing work.
 Repository initialization is offered under **Einstellungen** when no repository is detected,
 not among daily actions. It remains available through the shared command palette.
 The overview keeps a separate store context from the active editor so

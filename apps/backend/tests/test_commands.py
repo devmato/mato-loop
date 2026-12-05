@@ -78,7 +78,7 @@ async def test_browser_and_telegram_share_portable_coding_commands(monkeypatch):
     assert dict(row for _, rows in help_sections for row in rows)["/use <ID>"] == web["use"]["description"] == telegram["use"]
     assert web["git-publish-pr"]["group"] == "git-workflows"
     assert [item["label"] for item in catalog if item["group"] == "git-workflows"] == [
-        "Umsetzen", "Prüfen", "Lokal mergen", "Pushen", "Pull Request",
+        "Umsetzen", "Prüfen", "Lokal mergen", "Mergen & pushen", "Pull Request",
     ]
     assert web["git-review"]["group"] == web["git-push"]["group"] == "git-actions"
     assert "git-open-pr" not in web and "git_open_pr" not in telegram
@@ -347,8 +347,11 @@ async def test_local_workflow_completes_prior_stages_before_any_publication(name
     assert prompt.index(IMPLEMENT_PLAN) < prompt.index(LOCAL_COMPLETION)
     assert prompt.index(REVIEW_INSTRUCTIONS) < prompt.index(COMMIT_INSTRUCTIONS) < prompt.index("fast-forward-only merge")
     if name == "git-publish":
-        assert prompt.index(LOCAL_COMPLETION) < prompt.index(PUSH_PREFLIGHT_INSTRUCTIONS)
-        assert "not the task branch" in prompt and "other unpublished work" in prompt
+        assert (
+            prompt.index(LOCAL_COMPLETION)
+            < prompt.index("Rebase all those commits onto the verified remote tip, including other integrated work.")
+            < prompt.index(PUSH_PREFLIGHT_INSTRUCTIONS)
+        )
         assert "Keep the session directory unchanged: do not call change_directory. Use git -C" in command["instructions"]
     else:
         assert "no push or PR" in prompt and PUSH_PREFLIGHT_INSTRUCTIONS not in prompt

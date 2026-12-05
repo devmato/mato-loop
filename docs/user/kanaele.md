@@ -286,7 +286,7 @@ folgende Befehle zur Verfügung:
 - `/git_merge`: Aufgabenänderungen bei Bedarf committen, eigene unveröffentlichte Commits auf den lokalen Zielbranch
   rebasen, reviewen, prüfen und das ursprüngliche Checkout per Fast-forward
   aktualisieren. Kein Fetch oder Push; ein Remote ist nicht erforderlich.
-- `/git_push` (**Pushen**): Vorhandene Commits veröffentlichen, ohne Commit oder Merge; bei bereits integriertem Worktree den aktuellen Zielbranch.
+- `/git_push` (**Nur pushen**): Vorhandene Commits veröffentlichen, ohne Commit oder Merge; bei bereits integriertem Worktree den aktuellen Zielbranch.
 - `/git_pr` (**Pull Request**): Aufgabenänderungen bei Bedarf committen, den Remote-Zielstand im Quell-Worktree einarbeiten, prüfen, normal auf den gewählten Veröffentlichungsbranch pushen und einen Pull Request erstellen beziehungsweise den vorhandenen aktualisieren. Kein lokales Zielupdate und kein automatischer PR-Merge.
 - `/git_sync`: Den ursprünglichen Projekt-Checkout aktualisieren, wenn er sauber,
   auf dem Zielbranch und ohne zusätzliche Zusammenführung aktualisierbar ist.

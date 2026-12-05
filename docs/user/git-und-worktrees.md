@@ -89,7 +89,7 @@ Ist ein ausgewählter Computer nicht erreichbar, kann die normale Nachrichtenque
 anhalten. Stelle die Verbindung wieder her und setze den Versand fort. Schreibgeschützte
 Sessions und die Prüfungen für Zugriff, Arbeitsbereich und geänderte Publikationsziele bleiben geschützt.
 
-**Pushen** prüft den aktuellen Stand: Ist der Worktree-Commit bereits vollständig im lokalen
+**Nur pushen** prüft den aktuellen Stand: Ist der Worktree-Commit bereits vollständig im lokalen
 Zielbranch enthalten, veröffentlicht der Agent den aktuellen Zielbranch. Dabei werden auch
 zwischenzeitlich integrierte Commits anderer Aufgaben veröffentlicht. Andernfalls veröffentlicht
 er den Worktree-Stand unter dem von dir genannten Branch, einer passenden bestehenden
@@ -102,14 +102,14 @@ Commit unter dem gewählten Remote-Branch und verwendet diesen ausdrücklich als
 Der lokale Branch oder losgelöste Stand bleibt erhalten, damit ein erneuter Versuch nicht am eigenen Branchwechsel scheitert.
 Ein anderer Remote-Branchname erfordert keine Umbenennung eines bestehenden lokalen Branches.
 Du darfst Worktree-Commits bereits vor einem Abschluss oder lokalen Merge veröffentlichen;
-auch ein vorhandener Pull Request ist dafür nicht nötig. **Pushen** lässt uncommittete Änderungen
+auch ein vorhandener Pull Request ist dafür nicht nötig. **Nur pushen** lässt uncommittete Änderungen
 unberührt und führt keinen Commit, Fetch, Merge, Rebase, Reset oder Force-Push aus.
 
 **Abschließen**, die lokale Integration mit `/git-merge` und **Pull Request** erlauben nötige Commits eindeutig zugehöriger Aufgabenänderungen im Session-Checkout. Dafür ist kein Häkchen nötig. Sind die Änderungen bereits committet, fährt der Agent ohne weiteren Aufgabencommit fort. Bei unklarer Auswahl fragt er nach; fremde Änderungen, bestehende fremde Staging-Auswahlen und Secrets dürfen nicht mitcommittet werden. Die aktuellen Repository-Anweisungen und referenzierten Richtlinien gelten für Branches, Commit-Nachrichten einschließlich Sprache und Trailern, Integration, Veröffentlichung und nötige Prüfungen. Bei widersprüchlichen Vorgaben fragt der Agent nach.
 
 **Pull Request** arbeitet im getrennten Quell-Worktree: Der Agent übernimmt bei Bedarf den abgefragten Remote-Zielstand, prüft die Änderungen, pusht den geprüften Commit normal auf den gewählten Veröffentlichungsbranch und erstellt oder aktualisiert den vorhandenen PR. Bei Konflikten, notwendigen Review-Befunden oder fehlgeschlagenen Checks stoppt er ohne Reparatur. Der lokale Zielbranch bleibt unverändert; der PR wird nicht automatisch gemergt. Verwende für die spätere Übernahme beim Hoster Squash oder Rebase statt eines Merge-Commits.
 
-Du kannst im Auftrag ausdrücklich nur vorhandene Commits freigeben, beispielsweise `/git-merge nur vorhandene Commits übernehmen`. Diese Einschränkung geht vor. Verhindern verbleibende Änderungen einen sauberen Worktree, stoppt der Agent, statt sie zu committen oder zu verwerfen. **Prüfen** bleibt schreibgeschützt; **Pushen**, **Pull (Fast-forward)** und die Einrichtung von Repository oder Remote erstellen keine Commits.
+Du kannst im Auftrag ausdrücklich nur vorhandene Commits freigeben, beispielsweise `/git-merge nur vorhandene Commits übernehmen`. Diese Einschränkung geht vor. Verhindern verbleibende Änderungen einen sauberen Worktree, stoppt der Agent, statt sie zu committen oder zu verwerfen. **Nur prüfen** bleibt schreibgeschützt; **Nur pushen**, **Pull (Fast-forward)** und die Einrichtung von Repository oder Remote erstellen keine Commits.
 
 Die Rückmeldung beginnt mit Aktion und Ergebnis. Darunter nennt der Agent nur relevante
 Details wie Commit, Zielbranch, PR-Link, ausgeführte Prüfungen oder offene Punkte.
@@ -136,9 +136,11 @@ Erarbeite den Plan im Chat und wähle dann unter **Git > Repository** den Schrit
 
 - **Umsetzen** implementiert den Plan. **Prüfen** setzt zuerst offene Teile des Plans um und ergänzt dann Review und Checks, ohne zu committen. Ein leerer Diff überspringt die Umsetzung nicht. Ist der Auftrag unklar, fragt der Agent nach.
 - **Lokal mergen** behebt nötige Befunde im Rahmen des Plans, prüft erneut, committet bei Bedarf und übernimmt die Änderungen lokal. Arbeitest du bereits auf dem Zielbranch, entfällt der Merge.
-- Unter **Veröffentlichen** pusht **Pushen** den Zielbranch. **Pull Request** (`/git-publish-pr`) ist die Alternative: Der Agent prüft, committet bei Bedarf und pusht den Aufgabenbranch, um einen PR zu öffnen oder zu aktualisieren. Er mergt nicht und stoppt bei ungelösten Befunden oder fehlgeschlagenen Checks.
+- **Mergen & pushen** (`/git-publish`) schließt **Lokal mergen** ein und veröffentlicht den gesamten Zielbranch, einschließlich bereits integrierter Commits anderer Aufgaben. **Pull Request** (`/git-publish-pr`) ist die Alternative: Der Agent prüft, committet bei Bedarf und pusht den Aufgabenbranch, um einen PR zu öffnen oder zu aktualisieren. Er mergt nicht und stoppt bei ungelösten Befunden oder fehlgeschlagenen Checks.
 
-Der Auftrag ergänzt nur fehlende oder veraltete Review- und Check-Ergebnisse, behebt notwendige Befunde sicher innerhalb der Aufgabe und prüft betroffene Bereiche erneut. Gültige Vorarbeiten verwendet er wie die Einzelaktionen weiter. Erst ohne notwendige Korrekturen, fehlgeschlagene Checks oder fehlende Entscheidungen darf er Aufgabenänderungen committen. Auf dem konfigurierten Zielbranch endet der Abschluss damit lokal. Andernfalls folgt die getrennte Worktree-Integration per Rebase nur bei Bedarf und Fast-forward ins ursprüngliche Checkout. Neue Merge-Commits entstehen nicht. Fragen und reine Analysen berechtigen nicht zu diesen Git-Schritten.
+Bei **Mergen & pushen** prüft der Agent vor dem Push den aktuellen Stand des Remote-Zielbranches, auch wenn der optionale Abruf für die lokale Übernahme aus ist. Ist nur der Remote weiter, zieht er den sauberen lokalen Zielbranch per Fast-forward nach. Sind beide Seiten weitergelaufen, setzt er die linearen, nachweislich unveröffentlichten lokalen Commits auf den Remote-Stand und prüft das Ergebnis. Bei einem Konflikt bricht er diesen Rebase ab; wenn die Synchronisierung nicht sicher möglich ist oder Prüfungen scheitern, pusht er nicht. Es gibt keinen Force-Push.
+
+Der Auftrag ergänzt nur fehlende oder veraltete Review- und Check-Ergebnisse, behebt notwendige Befunde sicher innerhalb der Aufgabe und prüft betroffene Bereiche erneut. Gültige Vorarbeiten verwendet er wie die Einzelaktionen weiter. Erst ohne notwendige Korrekturen, fehlgeschlagene Checks oder fehlende Entscheidungen darf er Aufgabenänderungen committen. Auf dem konfigurierten Zielbranch braucht der lokale Abschluss keinen zusätzlichen Merge. Andernfalls folgt die getrennte Worktree-Integration per Rebase nur bei Bedarf und Fast-forward ins ursprüngliche Checkout. Neue Merge-Commits entstehen nicht. Fragen und reine Analysen berechtigen nicht zu diesen Git-Schritten.
 
 Die Buttons reihen normale Befehlsnachrichten ein, auch während einer laufenden Antwort. Dein Entwurf bleibt erhalten. Wenn du einen eingereihten Auftrag doch nicht starten willst, entferne ihn aus der [Nachrichtenqueue](chat-und-sessions.md#wahrend-einer-antwort-eingreifen). Berechtigungen und Prüfungen des Git-Zustands gelten weiterhin.
 
