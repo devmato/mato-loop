@@ -70,12 +70,14 @@ async def repository_instructions_prompt(
     records: list[Message],
     authorize: Callable[[PermissionRequest], Awaitable[PermissionDecision]],
     *,
-    fits_context: Callable[[str], Awaitable[bool]] | None = None,
+    fits_context: Callable[[str, frozenset[str]], Awaitable[bool]] | None = None,
     target_paths: tuple[str, ...] = (),
     checked_entries: dict[str, dict] | None = None,
     discovery_scope: tuple[UUID, UUID] | None = None,
     before_remote_io: Callable[[], Awaitable[None]] | None = None,
 ) -> str:
+    if checked_entries is not None:
+        checked_entries.clear()
     cwd = client.current_directory
     if not cwd:
         return ""
@@ -365,13 +367,18 @@ async def repository_instructions_prompt(
         for entry in reversed(entries):
             if "content" not in entry and entry["status"] != "available":
                 continue
-            if await fits_context(render()):
-                return render()
+            context = render()
+            included = frozenset(item["path"] for item in entries
+                                 if "content" in item or item["status"] == "available")
+            if await fits_context(context, included):
+                return context
             entry.pop("content", None)
             entry["status"] = "context_budget_exceeded"
-        if not await fits_context(render()):
-            notice = INCOMPLETE_INSTRUCTIONS_NOTICE
-            return notice if await fits_context(notice) else ""
+        context = render()
+        if await fits_context(context, frozenset()):
+            return context
+        notice = INCOMPLETE_INSTRUCTIONS_NOTICE
+        return notice if await fits_context(notice, frozenset()) else ""
     return render()
 
 

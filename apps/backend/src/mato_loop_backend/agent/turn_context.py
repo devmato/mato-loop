@@ -13,7 +13,8 @@ from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.context import (
     ContextManager,
     SkillResultsLoader,
-    place_turn_context,
+    project_context_updates,
+    record_context_updates,
 )
 from mato_loop_backend.agent.memory_context import MemoryTurn, memory_context_snapshot
 from mato_loop_backend.agent.projection import (
@@ -75,6 +76,9 @@ async def build_turn_context(
     tool_snapshots: list[dict[str, Any]] | None = None,
     session_automations: list[dict[str, Any]] | None = None,
     repository_context_loader: Callable[..., Awaitable[str]] | None = None,
+    repository_entries: dict[str, dict] | None = None,
+    repository_workspace: tuple[str, str] | None = None,
+    round_context: str = "",
     pdf_context: dict[str, dict] | None = None,
     runtime_context: str | None = None,
     revocable_context: str = "",
@@ -223,13 +227,37 @@ async def build_turn_context(
     )
     compacted_summary = None
     selected_memory_snapshot = None
+    round_updates: list[dict] = []
+
+    def place_round_guidance(messages):
+        projected, updates = project_context_updates(
+            messages, records, {"round guidance": (round_context, {})}, lambda _update: True,
+        )
+        round_updates[:] = updates
+        return projected
+
+    def authorized(update: dict, repository_paths: set[str]) -> bool:
+        if update["key"] != "repository":
+            return True
+        binding = update["binding"]
+        return (binding.get("workspace") == list(repository_workspace or ())
+                and binding.get("trust") == trust_level.value
+                and repository_paths.issuperset(binding.get("paths", ())))
+
     projection_started = time.monotonic()
+    optional_headroom = 0
+
+    async def estimate_base(messages: list[dict[str, Any]]) -> int:
+        return await estimate_request(messages) + optional_headroom
+
     for attempt in range(2):
         projection = None
+        round_updates.clear()
+
         memory_count = 0
         episode_count = 0
         for candidate_index, (candidate_text, candidate_memory_count, candidate_episode_count) in enumerate(memory_turn.candidates):
-            memory_context = memory_context_prompt(
+            memory_context = memory_turn.current_snapshot["content"] if memory_turn.current_snapshot else memory_context_prompt(
                 memory_text=candidate_text,
                 memory_read_enabled=memory_read_enabled,
                 memory_read_scope=trust_level,
@@ -264,14 +292,20 @@ async def build_turn_context(
                     summarize=summarize,
                     summarize_fitted=summarize,
                     summarize_prefix=prefix_summary,
-                    estimate_request=estimate_request,
+                    estimate_request=estimate_base,
                     live_tool_calls=live_tool_calls,
                     available_secret_references=available_secret_references,
                     runtime_history=runtime_history,
+                    project_updates=place_round_guidance,
                 )
                 memory_count = candidate_memory_count
                 episode_count = candidate_episode_count
-                selected_memory_snapshot = memory_context_snapshot(memory_context, candidate_text, session, trust_level)
+                selected_memory_snapshot = memory_turn.current_snapshot or memory_context_snapshot(
+                    memory_context, candidate_text, session, trust_level,
+                )
+                if selected_memory_snapshot is not None:
+                    selected_memory_snapshot = {**selected_memory_snapshot, "memory_count": memory_count,
+                                                "episode_count": episode_count}
                 break
             except ContextError as exc:
                 if exc.code != "agent.contextWindowExceeded" or candidate_index == len(memory_turn.candidates) - 1:
@@ -281,17 +315,27 @@ async def build_turn_context(
         if projection.compacted:
             compacted_summary = projection.context_summary
         candidate_tokens = projection.estimated_input_tokens
-        optional_stamps = {"repository": None, "automation": None}
+        observations: dict[str, tuple[str, dict]] = {}
+        if session_automations is not None:
+            observations["automation"] = ("", {})
+        base_messages = projection.messages
+        repository_paths: set[str] = set()
 
-        def place_context(context: str, key: str, projection: ContextProjection = projection):
-            return place_turn_context(projection.messages, records, key, context)
+        def project_updates(base=base_messages, live=observations, paths=repository_paths):
+            return project_context_updates(base, records, live, lambda update: authorized(update, paths))
 
-        async def fits_context(context: str, projection: ContextProjection = projection) -> bool:
+        async def fits_context(context: str, included: frozenset[str] = frozenset(), projection: ContextProjection = projection,
+                               paths=repository_paths, live=observations, project=project_updates) -> bool:
             nonlocal candidate_tokens
-            if not context:
-                candidate_tokens = projection.estimated_input_tokens
-                return candidate_tokens <= projection.input_budget_tokens
-            messages, _ = place_context(context, "repository")
+            # Discovery rechecks the current read policy, including for previously loaded files.
+            paths.clear()
+            paths.update(path for path, entry in (repository_entries or {}).items()
+                         if entry["status"] in {"loaded", "available", "inactive"})
+            live["repository"] = (context, {
+                "workspace": list(repository_workspace or ()), "trust": trust_level.value,
+                "paths": sorted(included),
+            })
+            messages, _ = project()
             candidate_tokens = await estimate_request(messages)
             return candidate_tokens <= projection.input_budget_tokens
 
@@ -299,9 +343,8 @@ async def build_turn_context(
             repository_started = time.monotonic()
             repository_context = await repository_context_loader(fits_context=fits_context)
             preparation["repositoryInstructionsMs"] = preparation.get("repositoryInstructionsMs", 0) + round((time.monotonic() - repository_started) * 1000)
-            if repository_context:
-                projection.messages, optional_stamps["repository"] = place_context(repository_context, "repository")
-                projection.estimated_input_tokens = candidate_tokens
+            if observations.get("repository", (None,))[0] != repository_context:
+                await fits_context(repository_context)
         if session_automations:
             entries = [{
                 **{key: item[key] for key in ("id", "name", "revision", "enabled", "triggers", "nextRunAt") if key in item},
@@ -309,20 +352,30 @@ async def build_turn_context(
             } for item in session_automations]
             while True:
                 context = automation_context_prompt(entries, omitted_count=len(session_automations) - len(entries))
-                messages, stamp = place_context(context, "automation")
+                observations["automation"] = (context, {})
+                messages, _ = project_updates()
                 candidate_tokens = await estimate_request(messages)
                 if counting_available:
                     counted = await count_request(prepared_request)
                     if counted is not None:
                         candidate_tokens = counted
                 if candidate_tokens <= projection.input_budget_tokens:
-                    projection.messages = messages
-                    optional_stamps["automation"] = stamp
-                    projection.estimated_input_tokens = candidate_tokens
                     break
                 if not entries:
+                    observations["automation"] = ("", {})
                     break
                 entries = entries[:len(entries) // 2]
+        projection.messages, context_updates = project_updates()
+        if projection.messages != base_messages:
+            projection.estimated_input_tokens = await estimate_request(projection.messages)
+            if projection.estimated_input_tokens > projection.input_budget_tokens:
+                if attempt == 0:
+                    optional_headroom = projection.estimated_input_tokens - await estimate_request(base_messages)
+                    if optional_headroom > 0:
+                        continue
+                raise ContextError("agent.contextWindowExceeded")
+        elif optional_headroom:
+            projection.estimated_input_tokens = await estimate_request(base_messages)
         prepared = await prepare(projection.messages)
         if counting_available:
             final_count = await count_request(prepared)
@@ -330,7 +383,9 @@ async def build_turn_context(
             if final_count is not None:
                 if final_count > projection.input_budget_tokens:
                     if attempt == 0:
-                        continue
+                        optional_headroom = final_count - await estimate_request(base_messages)
+                        if optional_headroom > 0:
+                            continue
                     raise ContextError("agent.contextWindowExceeded")
                 projection.estimated_input_tokens = final_count
                 projection.input_token_source = "server"
@@ -341,24 +396,18 @@ async def build_turn_context(
         projection.preparation = preparation
         break
     preparation["projectionMs"] = round((time.monotonic() - projection_started) * 1000)
+    record_context_updates(records, [*round_updates, *context_updates])
     current_user = next((item for item in reversed(records) if item.role == "user"), None)
     if current_user is not None:
         data = current_user.provider_data or {}
         metadata = data.get("_matoloop", {})
         updated = dict(metadata)
-        anchors = dict(updated.get("turnContextAnchors", {}))
-        for key, stamp in optional_stamps.items():
-            if stamp:
-                anchors[key] = stamp
-            else:
-                anchors.pop(key, None)
-        if anchors or "turnContextAnchors" in updated:
-            updated["turnContextAnchors"] = anchors
         if selected_memory_snapshot is not None:
             updated["memoryContext"] = selected_memory_snapshot
         if updated != metadata:
             current_user.provider_data = {**data, "_matoloop": updated}
-            await db.commit()
+    if round_updates or context_updates or selected_memory_snapshot is not None:
+        await db.commit()
     if compacted_summary is not None:
         projection.compacted = True
         projection.context_summary = summary = compacted_summary

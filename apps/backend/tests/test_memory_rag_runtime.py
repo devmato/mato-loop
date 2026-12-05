@@ -405,6 +405,7 @@ async def _runtime_setup(
     )
     db = AsyncMock(spec=AsyncSession)
     db.get.return_value = session
+    db.execute.return_value.all = lambda: []
     if project is not None:
         db.get.side_effect = lambda model, _id: project if model is Project else session
 
@@ -1083,7 +1084,7 @@ async def test_memory_write_workflow_discards_drafts_until_write_resolves(
         audience="private_only",
         revision=1,
     )
-    MemoryService.pinned_context.side_effect = [[], [], [], [], [refreshed_pin]]
+    MemoryService.pinned_context.side_effect = [[], [refreshed_pin]]
     execute_tool.side_effect = [
         ToolResult.error("tool.invalidArguments", field="expected_revision"),
         ToolResult.json({"memories": []}),
@@ -1103,7 +1104,7 @@ async def test_memory_write_workflow_discards_drafts_until_write_resolves(
     assert embedding_client.embed_query.await_count == 2
     assert EpisodeRetrievalService.retrieve.await_count == 2
     assert EpisodeRetrievalService.recent.await_count == 2
-    assert MemoryService.pinned_context.await_count == len(results)
+    assert MemoryService.pinned_context.await_count == 2
     assert MemoryService.scope.await_count == 2
     assert [request["tool_choice"] for request in requests] == [
         "auto",
@@ -1178,7 +1179,7 @@ async def test_memory_write_outcome_controls_automatic_context_cache(
     assert embedding_client.embed_query.await_count == expected_retrievals
     assert EpisodeRetrievalService.retrieve.await_count == expected_retrievals
     assert EpisodeRetrievalService.recent.await_count == expected_retrievals
-    assert MemoryService.pinned_context.await_count == len(results)
+    assert MemoryService.pinned_context.await_count == expected_retrievals
     assert MemoryService.scope.await_count == expected_retrievals
 
 

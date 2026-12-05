@@ -764,11 +764,12 @@ async def execute_loop_body(
                 runtime_history=saved_runtime_history(records),
                 revocable_context="\n\n".join(filter(None, (*revocable_context_parts, review_context, finalization_context, model_repair_hint))),
                 runtime_context="\n\n".join(part for part in (computer_context, git_context,
-                    *turn_context_parts,
+                    *turn_context_parts) if part) or None,
+                round_context="\n\n".join(filter(None, (
                     tool_budget_prompt(
                     None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),
                 ),
-                    RESEARCH_CITATION_HINT if research_sources else None) if part) or None,
+                    RESEARCH_CITATION_HINT if research_sources else None))),
                 schemas=schemas,
                 offered_tool_names=frozenset(effective_toolset.tools if effective_toolset else ()),
                 tool_snapshots=collect_tool_snapshots(
@@ -784,6 +785,8 @@ async def execute_loop_body(
                 attachment_service=AttachmentService,
                 session_automations=await AutomationService.session_definitions(db, chat_session) if not delegated else None,
                 repository_context_loader=repository_context_loader,
+                repository_entries=repository_entries,
+                repository_workspace=(str(run.execution_agent_id), run.current_directory_snapshot or ""),
                 available_secret_references=await available_secret_references(db, chat_session, one_time_secrets),
             )
         except ContextError as exc:

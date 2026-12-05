@@ -479,9 +479,16 @@ def _responses_input(
                 content_type = "output_text" if role == "assistant" else "input_text"
                 if content:
                     item = {"role": role, "content": [{"type": content_type, "text": content}]}
-                    if (role == "assistant" and not has_tool_calls and message.get("codex_final_answer") is True
-                            and (continuation_scope or {}).get("adapterType") == "openai-codex"):
-                        item["phase"] = "final_answer"
+                    if role == "assistant" and (continuation_scope or {}).get("adapterType") == "openai-codex":
+                        if has_tool_calls and any(
+                            isinstance(saved, dict) and saved.get("role") == "assistant"
+                            and saved.get("phase") == "commentary"
+                            and saved.get("content") == item["content"]
+                            for saved in replay_items or []
+                        ):
+                            item["phase"] = "commentary"
+                        elif not has_tool_calls and message.get("codex_final_answer") is True:
+                            item["phase"] = "final_answer"
                     items.append(item)
                 for call in message.get("tool_calls") or []:
                     items.append(

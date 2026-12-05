@@ -251,6 +251,8 @@ async def _runtime_setup(
                 for record in records
             ],
         ]
+        if project_updates := kwargs.get("project_updates"):
+            messages = project_updates(messages)
         return ContextProjection(
             messages=messages,
             estimated_input_tokens=await kwargs["estimate_request"](messages),

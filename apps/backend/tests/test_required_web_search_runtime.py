@@ -2189,8 +2189,8 @@ async def test_optional_search_streams_with_sources(monkeypatch) -> None:
         "read",
         "web_search",
     }
-    assert "Cite eligible sources" not in (projections[0]["runtime_context"] or "")
-    assert "Cite eligible sources" in projections[1]["runtime_context"]
+    assert not any("Cite eligible sources" in m["content"] for m in requests[0]["messages"])
+    assert "Cite eligible sources" in requests[1]["messages"][-1]["content"]
     assert all("Cite eligible sources" not in p["system_prompt"] for p in projections)
     persisted_contents = [message.content for message in _assistant_messages(db)]
     assert answer in persisted_contents
@@ -2856,7 +2856,7 @@ async def test_exact_tool_call_limit_allows_tool_free_final_response(monkeypatch
     assert requests[1]["tools"] == requests[0]["tools"]
     assert "Tool budget: 1 calls" in projections[0]["runtime_instructions"]
     assert "Tool budget:" not in projections[0]["system_prompt"]
-    assert "Tool budget exhausted. Do not call tools." in projections[1]["runtime_context"]
+    assert "Tool budget exhausted. Do not call tools." in requests[1]["messages"][-1]["content"]
     assert projections[1]["system_prompt"] == projections[0]["system_prompt"]
     assert _assistant_messages(db)[-1].content == answer
 

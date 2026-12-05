@@ -29,6 +29,7 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(monkeypatc
     settings = await SettingsStore.load(db, AiProviderSettings)
     provider = settings.providers[0]
     provider.adapter_type, provider.credential_id = "openai-codex", uuid4()
+    provider.pseudonymization_enabled = False  # Exercise the scoped provider-output replay path.
     monkeypatch.setattr(service.ProviderService, "complete", staticmethod(complete))
     monkeypatch.setattr(service, "load_credential", AsyncMock(return_value=object()))
     monkeypatch.setattr(service, "refresh_codex_credential", AsyncMock(return_value={"access": "fixture", "account_id": "fixture"}))
@@ -40,6 +41,8 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(monkeypatc
     answer = f"Antwort {SOURCE_CITATION}"
     completed_call = {"type": "function_call", "id": "completed", "call_id": "completed",
                       "name": "web_search", "arguments": json.dumps({"query": "test"})}
+    commentary = {"type": "message", "role": "assistant", "phase": "commentary",
+                  "content": [{"type": "output_text", "text": "Checking sources."}]}
 
     async def serve(request):
         socket = web.WebSocketResponse()
@@ -49,6 +52,8 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(monkeypatc
             connections.append(request.transport)
             if len(requests) <= 2:
                 call = completed_call if len(requests) == 1 else {**completed_call, "id": "abandoned", "call_id": "abandoned"}
+                if len(requests) == 1:
+                    await socket.send_json({"type": "response.output_text.delta", "delta": "Checking sources."})
                 await socket.send_json({"type": "response.output_item.done", "item": call})
                 if len(requests) == 2:
                     await socket.send_json({"type": "response.output_text.delta", "delta": "Interrupted draft"})
@@ -58,7 +63,7 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(monkeypatc
                     break
             else:
                 await socket.send_json({"type": "response.output_text.delta", "delta": answer})
-            await socket.send_json({"type": "response.completed", "response": {"id": "response-1", "output": [call] if len(requests) == 1 else []}})
+            await socket.send_json({"type": "response.completed", "response": {"id": "response-1", "output": [commentary, completed_call] if len(requests) == 1 else []}})
         return socket
 
     app = web.Application()
@@ -83,9 +88,9 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(monkeypatc
         return
     assert len(requests) == 3 and connections[0] is connections[1] and connections[1] is not connections[2]
     assert requests[1]["previous_response_id"] == "response-1" and "previous_response_id" not in requests[2]
-    assert requests[2]["input"] == requests[0]["input"] + _responses_replay_items([completed_call]) + requests[1]["input"]
+    assert requests[2]["input"] == requests[0]["input"] + _responses_replay_items([commentary, completed_call]) + requests[1]["input"]
     assert any(event.get("providerAttempt") == 2 and event.get("modelRequest") == 2 for event in events)
-    assert [msg.content for msg in _assistant_messages(db) if msg.content] == [answer]
+    assert [msg.content for msg in _assistant_messages(db) if msg.content] == ["Checking sources.", answer]
     recorded = [call for call in timeline.call_args_list if call.args[1].startswith("model.transport")]
     assert [(c.args[1], c.kwargs["run_id"], c.kwargs["correlation_id"], c.kwargs["payload"]["attempt"]) for c in recorded] == [
         ("model.transportFailed", run.id, "model:2", 1), ("model.transportRecovered", run.id, "model:2", 2),

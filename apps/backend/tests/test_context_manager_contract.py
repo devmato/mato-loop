@@ -3331,16 +3331,25 @@ async def test_turn_context_uses_server_count_with_local_fallback(monkeypatch, c
 @pytest.mark.parametrize(("serialize", "history_key"), [
     (service_module._chat_body, "messages"), (service_module._responses_body, "input"),
 ])
-async def test_schedule_changes_only_the_serialized_runtime_tail(serialize, history_key):
+async def test_context_updates_follow_tool_result_without_rewriting_prefix(serialize, history_key):
     session = _session()
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     model = _model(context_window_tokens=32_000)
     provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible")
     run = AgentRun(id=uuid4(), session_id=session.id)
+    provider.pseudonymization_enabled = False
     records = [_message(session.id, "user", "What is next?")]
+    rule_path = "/work/AGENTS.md"
+    entries = {rule_path: {"status": "loaded"}}
+
+    async def load_repository(*, fits_context):
+        text = f"{rule_path}: Use revision {hour}." if entries else ""
+        assert await fits_context(text, frozenset(entries))
+        return text
+
     bodies = []
-    for hour in (10, 11):
+    for hour in (10, 11, 11, 12):
         projection, _, _ = await build_turn_context(
             None, db, run, session, ai_settings=AiSettings(), model=model,
             trust_level=TrustLevel.PRIVATE, settings=_settings(), instance_limits=InstanceLimits(),
@@ -3348,12 +3357,26 @@ async def test_schedule_changes_only_the_serialized_runtime_tail(serialize, hist
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
             memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": []},
             live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+            repository_context_loader=load_repository, repository_entries=entries,
+            repository_workspace=("test-computer", "/work"), round_context=f"Remaining calls: {12 - hour}",
             session_automations=[{"name": "Check", "nextRunAt": f"2026-11-29T{hour}:00:00Z"}],
         )
         body = serialize(projection.prepared_request.request)
-        assert f"2026-11-29T{hour}:00:00Z" in json.dumps(body[history_key].pop())
         bodies.append(body)
-    assert json.dumps(bodies[0]) == json.dumps(bodies[1])
+        if hour == 10:
+            records.extend(_tool_segment(session.id, 0))
+        elif len(bodies) == 3:
+            entries.clear()
+    first, second, unchanged, revoked = bodies
+    assert second[history_key] == unchanged[history_key]
+    prefix_size = len(first[history_key])
+    tail = json.dumps(second[history_key][prefix_size:])
+    assert (
+        json.dumps({**second, history_key: second[history_key][:prefix_size]}),
+        tail.index("Use revision 11.") > tail.index("Remaining calls: 1"),
+        second == unchanged,
+        rule_path not in json.dumps(revoked[history_key]),
+    ) == (json.dumps(first), True, True, True)
 
 
 async def test_final_server_count_refits_optional_automation_context(monkeypatch):

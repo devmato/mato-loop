@@ -666,7 +666,7 @@ async def test_repository_prefetch_reports_partial_context_budget_omission() -> 
             lines_read=1, has_more=False, truncated_lines=[], sha256="a" * 64,
         )
 
-    fits = AsyncMock(side_effect=lambda context: len(context) < 2_500)
+    fits = AsyncMock(side_effect=lambda context, _included: len(context) < 2_500)
 
     client = FakeExecutionClient({"filesystem.stat": stat, "filesystem.read": read},
                                  {"filesystem.stat", "filesystem.read"}, "/work")
@@ -676,6 +676,7 @@ async def test_repository_prefetch_reports_partial_context_budget_omission() -> 
     )
     assert "Some repository instructions could not be loaded." in prompt
     assert fits.await_count == 2
+    assert fits.await_args.args[1] == frozenset({"/work/AGENTS.md"})
 
 
 def _repository_client(files: dict[str, str], root: str = "/work") -> FakeExecutionClient:
@@ -809,6 +810,9 @@ async def test_repository_prefetch_revalidates_scoped_rules_before_effects(chang
         client, records, authorize, checked,
     )
     assert deferred
+    if change == "deleted":
+        await repository_instructions_prompt(client, records, authorize, checked_entries=checked)
+        assert rule_path not in checked
 
 
 @pytest.mark.parametrize("metadata", [

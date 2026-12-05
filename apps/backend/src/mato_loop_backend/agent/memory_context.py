@@ -101,6 +101,7 @@ def memory_context_snapshot(
 async def historical_memory_contexts(
     db: AsyncSession, session: ChatSession, records: list[Message], *,
     trust_level: TrustLevel, excluded_content_hashes: frozenset[str], summaries_enabled: bool = False,
+    include_current: bool = False,
 ) -> dict[UUID, str]:
     snapshots = {}
     records = _model_order([item for item in records if item.error_code is None])
@@ -113,7 +114,7 @@ async def historical_memory_contexts(
     boundary = next((index + 1 for index, item in enumerate(records) if item.id == covered_id), 0)
     records = records[boundary:]
     for record in records:
-        if record.role != "user" or record.id == current_user_id:
+        if record.role != "user" or (not include_current and record.id == current_user_id):
             continue
         value = (record.provider_data or {}).get("_matoloop", {}).get("memoryContext")
         if value is None:
@@ -166,6 +167,7 @@ class MemoryCache:
     scope: MemoryScope | None = None
     overview_required: bool | None = None
     session_summaries: dict | None = None
+    refresh_current: bool = False
 
     def invalidate(self, *, continuation: bool = False) -> None:
         self.automatic_memories = None
@@ -173,6 +175,7 @@ class MemoryCache:
         self.recent_episodes = None
         self.scope = None
         self.session_summaries = None
+        self.refresh_current = not continuation
         if continuation:
             self.overview_required = None
 
@@ -185,6 +188,7 @@ class MemoryTurn:
     overview_prefetched: bool = False
     overview_has_more: bool = False
     overview_runtime_state: dict[str, Any] | None = None
+    current_snapshot: dict[str, Any] | None = None
 
 
 async def prepare_memory_context(
@@ -206,12 +210,21 @@ async def prepare_memory_context(
         cache.overview_required = _memory_overview_requested(records)
     turn = MemoryTurn(candidates=[])
     if memory_state.read_enabled:
-        if not _automatic_context_suppressed(records):
+        suppressed = _automatic_context_suppressed(records)
+        if not suppressed:
             turn.historical_contexts = await historical_memory_contexts(
                 db, session, records, trust_level=trust_level,
                 excluded_content_hashes=excluded_content_hashes,
                 summaries_enabled=settings.session_summaries_enabled,
+                include_current=not cache.overview_required and not cache.refresh_current,
             )
+            current = next((item for item in reversed(records) if item.role == "user" and item.error_code is None), None)
+            if current is not None and current.id in turn.historical_contexts:
+                turn.historical_contexts.pop(current.id)
+                turn.current_snapshot = current.provider_data["_matoloop"]["memoryContext"]
+                turn.candidates.append((None, turn.current_snapshot.get("memory_count", 0),
+                                        turn.current_snapshot.get("episode_count", 0)))
+                return turn
         if cache.scope is None:
             cache.scope = await MemoryService.scope(
                 db, owner_id=session.user_id, readable_by=trust_level,
@@ -222,7 +235,6 @@ async def prepare_memory_context(
             db, owner_id=session.user_id, input_trust_level=trust_level,
             excluded_content_hashes=excluded_content_hashes,
         )
-        suppressed = _automatic_context_suppressed(records)
         project_sessions = None
         has_more_project_sessions = False
         if session.project_id is not None and not suppressed:

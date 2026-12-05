@@ -104,6 +104,68 @@ def runtime_context_message(content: str) -> dict[str, Any]:
     }
 
 
+def project_context_updates(
+    messages: list[dict[str, Any]], records: list[Message],
+    current: dict[str, tuple[str, dict]], authorized: Callable[[dict], bool],
+) -> tuple[list[dict[str, Any]], list[dict]]:
+    """Replay authorized observations at their original exchange, then append changes."""
+    history = {
+        str(record.id): (record.provider_data or {}).get("_matoloop", {}).get("contextUpdates", [])
+        for record in records if not getattr(record, "_interleaved_review", False)
+    }
+    replay: dict[str, list[dict[str, Any]]] = {}
+    previous = {}
+    anchor = None
+    for message in messages:
+        if (source := message.get("source_message_id")) not in history:
+            continue
+        anchor = source
+        updates = []
+        for update in history[source]:
+            if update["key"] in current and authorized(update):
+                previous[update["key"]] = update
+                updates.append(runtime_context_message(update["text"]))
+        if updates:
+            replay[source] = updates
+    projected = []
+    source = None
+    for index, message in enumerate(messages):
+        projected.append(message)
+        source = message.get("source_message_id") or source
+        if index + 1 == len(messages) or not messages[index + 1].get(HOST_RUNTIME_CONTEXT):
+            projected.extend(replay.pop(source, ()))
+            source = None
+    pending = []
+    for key, (content, binding) in current.items():
+        prior = previous.get(key)
+        if prior is None and not content:
+            continue
+        if prior is not None and (content, binding) == (prior["content"], prior["binding"]):
+            continue
+        if content and prior is None:
+            text = content
+        elif content:
+            text = f"This {key} update replaces all earlier {key} context.\n\n{content}"
+        else:
+            text = f"The previous {key} context no longer applies."
+        projected.append(runtime_context_message(text))
+        if anchor:
+            pending.append({"anchor": anchor, "key": key, "content": content, "binding": binding, "text": text})
+    return projected, pending
+
+
+def record_context_updates(records: list[Message], updates: list[dict]) -> None:
+    for update in updates:
+        record = next((item for item in reversed(records) if str(item.id) == update["anchor"]), None)
+        if record is None:
+            continue
+        data = record.provider_data or {}
+        host = data.get("_matoloop", {})
+        record.provider_data = {**data, "_matoloop": {
+            **host, "contextUpdates": [*host.get("contextUpdates", []), update],
+        }}
+
+
 def context_stamp(records: list[Message], key: str, content: str) -> list[str] | None:
     users = (item for item in reversed(records) if item.role == "user" and item.error_code is None)
     current = next(users, None)
@@ -178,6 +240,7 @@ class ContextManager:
         available_secret_references: set[str] | None = None,
         runtime_history: dict[UUID, str] | None = None,
         revocable_context: str = "",
+        project_updates: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
     ) -> ContextProjection:
         """Budget original projections with raw request estimates, before slack and safety."""
         provider_estimate = estimate_request
@@ -313,9 +376,6 @@ class ContextManager:
             if changed or pending_summary is not None:
                 await db.commit()
             agent_projection._strip_projection_metadata(messages)
-            for message in messages:
-                if message["role"] == "tool":
-                    message.pop("source_message_id", None)
             return ContextProjection(
                 messages, estimated, input_budget, compacted=compacted, context_summary=pending_summary,
                 checkpoint_reason=(("image-limit" if media_checkpoint else "context-limit") if compacted else None),
@@ -387,6 +447,8 @@ class ContextManager:
                         messages, runtime_stamp = place_turn_context(messages, records, "runtime", runtime_context)
                 if revocable_context:
                     messages, revocable_stamp = place_turn_context(messages, records, "access", revocable_context)
+                if project_updates is not None:
+                    messages = project_updates(messages)
                 total = await estimate_request(messages)
                 if total > trigger_tokens:
                     # Leave room for the next exchange without changing context limits.
