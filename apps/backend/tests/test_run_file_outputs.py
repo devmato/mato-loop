@@ -1375,7 +1375,7 @@ async def test_terminal_events_follow_file_finalization(monkeypatch, terminal):
     monkeypatch.setattr(AgentRuntime, "_prepare_run", AsyncMock())
     run = AgentRun(id=uuid4(), session_id=uuid4(), status="queued")
     db = AsyncMock(spec=AsyncSession)
-    db.get.side_effect = lambda model, _id: run if model is AgentRun else None
+    db.get.side_effect = lambda model, _id, **_kw: run if model is AgentRun else None
     db.scalar.return_value = None
     order = []
 

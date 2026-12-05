@@ -10,6 +10,7 @@ The backend runs **one worker** with one process-local run/approval coordinator.
 - Fully persisted session grants survive restart. Independent `memory_change` approvals survive and resolve transactionally without a live run.
 - Approvals and questions have no inactivity timeout. Browser/SSE disconnect does not decide them or cancel the run. Reconnect snapshots restore current request state without replaying historical request transitions. Approval resolution and expiration remove the matching frontend request immediately; pending-list reconciliation remains authoritative.
 - Explicit cancellation interrupts providers, child work and dispatched operations best effort, persists visible partial text and terminal tool results, and expires pending run interactions. Repeated cancellation must not interrupt cleanup again.
+- If normal failure handling fails, the runtime rolls it back and attempts to commit only the failed run status and timing, preserving any saved answer. This does not retry the model, tools, or failed side effects and still requires a writable database.
 - Completed effects remain; late file/process effects may still finish. Neither restart nor uncertain dispatch permits automatic replay.
 
 Root execution is serialized per session. A committed approval/question wait releases

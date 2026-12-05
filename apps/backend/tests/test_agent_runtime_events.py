@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -1372,6 +1373,7 @@ async def test_run_failure_persists_structured_message_before_terminal_event(mon
     run.input_message_id = input_message.id
     db.get.side_effect = lambda model, key, **_kw: session if model is ChatSession else input_message if key == input_message.id else run
     db.scalar.return_value = None
+    db.scalars.return_value = Mock(all=Mock(return_value=[]))
     db.add.side_effect = lambda message: setattr(message, "id", uuid4())
     events = []
 
@@ -1416,6 +1418,35 @@ async def test_run_failure_persists_structured_message_before_terminal_event(mon
     assert events[1]["message"]["content"] == message_payload(message)["content"]
     assert events[1]["message"]["createdAt"] == message.created_at.isoformat()
     assert "secret" not in str(events)
+
+
+async def test_failure_after_saved_answer_commits_terminal_status_if_cleanup_fails(monkeypatch):
+    answer_id = uuid4()
+    run = AgentRun(id=uuid4(), session_id=uuid4(), status="queued")
+    db = AsyncMock(spec=AsyncSession)
+    db.get.side_effect = lambda model, _key, **_kw: run if model is AgentRun else None
+    db.scalar.return_value = None
+    committed = []
+
+    async def commit():
+        committed.append((run.status, run.result_message_id))
+
+    async def execute(*_args):
+        run.result_message_id = answer_id
+        await db.commit()
+
+    db.commit.side_effect = commit
+    monkeypatch.setattr(mock_agent_runtime, "AsyncSessionFactory", lambda: nullcontext(db))
+    monkeypatch.setattr(AgentRuntime, "_execute_loop", execute)
+    monkeypatch.setattr(AgentRuntime, "_terminalize_incomplete_tool_calls", AsyncMock())
+    monkeypatch.setattr(AgentRuntime, "_finalize_run_files", AsyncMock(
+        side_effect=DBAPIError(None, None, RuntimeError("write failed")),
+    ))
+    monkeypatch.setattr(run_events, "publish", AsyncMock())
+
+    await AgentRuntime._run(run.id)
+
+    assert committed[-1] == ("failed", answer_id)
 
 
 @pytest.mark.parametrize(

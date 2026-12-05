@@ -1316,27 +1316,25 @@ class AgentRuntime:
                     if run_completed:
                         logger.exception("Post-run task for agent run %s failed", run_id)
                         return
+                    from mato_loop_backend.sessions.service import ACTIVE_RUN_STATUSES
+
                     logger.exception("Agent run %s failed", run_id)
                     public_error = agent_run_support._public_run_error(exc)
                     error_message = None
-                    failed_run = None
-                    failure_committed = False
                     try:
                         await db.rollback()
+                        failed_run = await db.get(AgentRun, run_id, with_for_update=True)
+                        if failed_run is None or failed_run.status not in ACTIVE_RUN_STATUSES:
+                            return
                         await cls._terminalize_incomplete_tool_calls(db, session_id, run_id=run_id)
-                        failed_run = await db.get(AgentRun, run_id)
-                        if failed_run is not None:
-                            await cls._finalize_run_files(db, failed_run, tolerate_conflict=True)
-                            transition_run_status(failed_run, "failed")
-                            failed_run.error = public_error.code
-                            failed_run.completed_at = datetime.now(UTC)
+                        await cls._finalize_run_files(db, failed_run, tolerate_conflict=True)
+                        transition_run_status(failed_run, "failed")
+                        failed_run.error = public_error.code
+                        failed_run.completed_at = datetime.now(UTC)
+                        if failed_run.result_message_id is None:
                             error_message = await cls._persist_error_message(
                                 db, failed_run, public_error, before_execution=before_execution,
                             )
-                            if before_execution:
-                                session = await db.get(ChatSession, session_id)
-                                if session is not None and session.title_generation_status == TitleGenerationStatus.RUNNING.value:
-                                    session.title_generation_status = TitleGenerationStatus.SKIPPED.value
                             if visible_response.generation_diagnostics is not None:
                                 diagnostics = visible_response.generation_diagnostics
                                 runtime_data = diagnostics.get("_matoloop", {})
@@ -1344,26 +1342,43 @@ class AgentRuntime:
                                     **diagnostics,
                                     "_matoloop": agent_run_support._run_metadata(failed_run, **runtime_data),
                                 }
-                            await cls._persist_run_duration(db, failed_run)
-                            from mato_loop_backend.automations import AutomationService
+                        if before_execution:
+                            session = await db.get(ChatSession, session_id)
+                            if session is not None and session.title_generation_status == TitleGenerationStatus.RUNNING.value:
+                                session.title_generation_status = TitleGenerationStatus.SKIPPED.value
+                        await cls._persist_run_duration(db, failed_run)
+                        from mato_loop_backend.automations import AutomationService
 
-                            await AutomationService.enqueue_event(db, failed_run, "agent_error")
-                            await db.commit()
-                            failure_committed = True
-                            if diagnostics_active:
-                                schedule_diagnostic_event(
-                                    diagnostic_owner,
-                                    "run.failed",
-                                    component="agent",
-                                    session_id=session_id,
-                                    run_id=run_id,
-                                    payload={
-                                        "error": public_error.payload(),
-                                        "exceptionClass": type(exc).__name__,
-                                    },
-                                )
+                        await AutomationService.enqueue_event(db, failed_run, "agent_error")
+                        await db.commit()
                     except Exception:
                         logger.exception("Could not persist failure state for agent run %s", run_id)
+                        # Do not let a failed cleanup or side effect keep the run active.
+                        error_message = None
+                        try:
+                            await db.rollback()
+                            failed_run = await db.get(AgentRun, run_id, with_for_update=True)
+                            if failed_run is None or failed_run.status not in ACTIVE_RUN_STATUSES:
+                                return
+                            transition_run_status(failed_run, "failed")
+                            failed_run.error = public_error.code
+                            failed_run.completed_at = datetime.now(UTC)
+                            await db.commit()
+                        except Exception:
+                            logger.exception("Could not persist terminal status for agent run %s", run_id)
+                            return
+                    if diagnostics_active:
+                        schedule_diagnostic_event(
+                            diagnostic_owner,
+                            "run.failed",
+                            component="agent",
+                            session_id=session_id,
+                            run_id=run_id,
+                            payload={
+                                "error": public_error.payload(),
+                                "exceptionClass": type(exc).__name__,
+                            },
+                        )
                     if error_message is not None:
                         await run_events.publish(
                             run_id,
@@ -1379,19 +1394,13 @@ class AgentRuntime:
                             "runId": str(run_id),
                             "error": public_error.payload(),
                             "agentProfileId": (
-                                str(failed_run.agent_profile_id)
-                                if failed_run is not None and failed_run.agent_profile_id
-                                else None
+                                str(failed_run.agent_profile_id) if failed_run.agent_profile_id else None
                             ),
-                            **(
-                                run_timing_payload(failed_run)
-                                if failed_run is not None
-                                else {}
-                            ),
+                            **run_timing_payload(failed_run),
                         },
                     )
-                    if failure_committed and failed_run is not None:
-                        await NotificationService.deliver_message_after_commit(failed_run.result_message_id)
+                    if error_message is not None:
+                        await NotificationService.deliver_message_after_commit(error_message.id)
         finally:
             from mato_loop_backend.agent import session_execution
 
