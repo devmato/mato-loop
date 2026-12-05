@@ -870,9 +870,12 @@ async def execute_loop_body(
             resolved = resolve_dispatched_call(call, dispatch_targets)
             if isinstance(resolved, ToolResult):
                 # Keep rejected arguments out of persisted and live replay. Only the guard gets a digest.
-                signature = agent_run_support._tool_call_signature(
-                    call, include_reason=resolved.metadata.get("argumentsRejected") is True,
-                )
+                if isinstance(call.arguments, dict):
+                    signature = agent_run_support._tool_call_signature(
+                        call, include_reason=resolved.metadata.get("argumentsRejected") is True,
+                    )
+                else:
+                    signature = json.dumps(call.arguments, sort_keys=True, separators=(",", ":"))
                 status = call.arguments_status or "parsed"
                 digest = hashlib.sha256(f"{status}:{signature}".encode()).hexdigest()
                 rejected_dispatches[index] = (resolved, f"dispatch-rejected:{digest}")

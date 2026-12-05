@@ -15,7 +15,7 @@ from mato_loop_backend.agent.tool_repairs import repairable_tool_error, tool_rep
 from mato_loop_backend.models import AgentRun, Message, WebSearchPolicy
 from mato_loop_backend.prompt_eval import PromptCase, _validate_tool_calls
 from mato_loop_backend.providers.base import ProviderRequest, ProviderResult, ToolCall
-from mato_loop_backend.providers.openai_compatible import _chat_body, _responses_body
+from mato_loop_backend.providers.openai_compatible import _chat_body, _responses_body, _tool_call
 from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.tools.catalog import tool_registry
 from mato_loop_backend.tools.contracts import ToolResult
@@ -142,6 +142,7 @@ async def test_unroutable_dispatch_calls_keep_distinct_repeat_signatures(monkeyp
     db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
         ProviderResult(tool_calls=[
             ToolCall("missing-name", "call_tool", {"arguments": {}}),
+            _tool_call("non-object", "call_tool", "1"),
             dispatch("first", "unknown_a"),
             dispatch("second", "unknown_b"),
         ]),
@@ -152,7 +153,7 @@ async def test_unroutable_dispatch_calls_keep_distinct_repeat_signatures(monkeyp
 
     errors = [json.loads(message.content)["error"] for message in _tool_messages(db)]
     assert [(error["code"], error.get("field")) for error in errors] == [
-        ("tool.invalidArguments", "name"), ("tool.unavailable", None),
+        ("tool.invalidArguments", "name"), ("tool.invalidArguments", None), ("tool.unavailable", None),
         ("tool.unavailable", None), ("agent.repeatedToolCall", None),
     ]
     for serialize, history_key in ((_chat_body, "messages"), (_responses_body, "input")):
