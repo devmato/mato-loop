@@ -1,4 +1,5 @@
 .chat-page {
+  --chat-activity-overlay-overhang: 4px;
   height: 100%;
   overflow: hidden;
 }
@@ -341,7 +342,7 @@
   position: absolute;
   z-index: 3;
   // Use the dock's top padding without resizing the scroll viewport.
-  inset: auto 0 -8px;
+  inset: auto 0 calc(-1 * var(--chat-activity-overlay-overhang));
   width: min(900px, 100%);
   margin-inline: auto;
   padding-inline: 16px;
@@ -362,6 +363,7 @@
   width: min(900px, 100%);
   margin: 0 auto;
   flex: 0 0 auto;
+  padding-top: 8px;
   padding-bottom: max(16px, env(safe-area-inset-bottom));
 }
 
@@ -772,8 +774,8 @@
   overflow-anchor: none;
   margin: 0 auto;
   padding-top: 28px;
-  // Keep the last line above the overlay, without shrinking the scroll viewport.
-  padding-bottom: max(32px, calc(var(--chat-activity-overlay-height, 0px) + 12px));
+  // Only reserve the part of the activity overlay that covers the transcript.
+  padding-bottom: max(0px, calc(var(--chat-activity-overlay-height, 0px) - var(--chat-activity-overlay-overhang, 0px)));
 }
 
 .chat-transcript > .q-virtual-scroll__padding {

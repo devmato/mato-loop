@@ -1,6 +1,6 @@
 <template>
   <div v-if="todos.length || subagents.length || $slots.end" class="session-activity">
-    <div class="row no-wrap items-center session-activity__chips">
+    <div class="row no-wrap items-end session-activity__chips">
       <q-btn
         v-if="todos.length"
         type="button"

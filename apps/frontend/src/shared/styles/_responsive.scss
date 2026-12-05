@@ -139,10 +139,6 @@
     padding-bottom: max(8px, env(safe-area-inset-bottom));
   }
 
-  .chat-transcript-overlay {
-    bottom: 0;
-  }
-
   .chat-composer {
     max-height: min(52dvh, 380px);
     overflow-y: auto;
