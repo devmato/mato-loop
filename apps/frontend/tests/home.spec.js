@@ -24,6 +24,24 @@ import { useSessionTabsStore } from '../src/features/chat/session-tabs-store'
 let app, root
 afterEach(() => { app?.unmount(); root?.remove(); vi.resetAllMocks() })
 
+it('shows the initial Home list while a queued refresh is pending', async () => {
+  setActivePinia(createPinia())
+  let finishInitial, finishRefresh
+  mocks.get.mockReturnValueOnce(new Promise((resolve) => { finishInitial = resolve }))
+    .mockReturnValueOnce(new Promise((resolve) => { finishRefresh = resolve }))
+  const home = useHomeStore()
+  const visit = home.beginVisit()
+  const refresh = home.load()
+  const data = { items: [{ id: 'one' }] }
+  finishInitial({ data })
+  try {
+    await vi.waitFor(() => expect(home.loaded && home.sessions).toEqual(data.items))
+  } finally {
+    finishRefresh({ data })
+    await Promise.all([visit, refresh])
+  }
+})
+
 it('reloads after a session is removed during the initial Home request', async () => {
   setActivePinia(createPinia())
   let finishLoad

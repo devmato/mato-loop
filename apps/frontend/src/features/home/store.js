@@ -4,7 +4,7 @@ import { api } from 'src/boot/axios'
 import { queueRefresh } from 'src/utils/queued-refresh'
 
 export const useHomeStore = defineStore('home', {
-  state: () => ({ sessions: [], displayed: false, visitReady: false, visit: 0, loading: false, loaded: false, stale: false, loadFailed: false, loadRequest: null, revision: 0 }),
+  state: () => ({ sessions: [], displayed: false, visitReady: false, visit: 0, loading: false, loaded: false, stale: false, loadFailed: false, loadRequest: null, revision: 0, invalidatedRevision: 0 }),
   actions: {
     async beginVisit(config) {
       const visit = ++this.visit
@@ -21,7 +21,7 @@ export const useHomeStore = defineStore('home', {
     },
     invalidate() {
       this.stale = true
-      this.revision += 1
+      this.invalidatedRevision = ++this.revision
       this.loading = false
     },
     applyReadStatus(changes) {
@@ -46,10 +46,13 @@ export const useHomeStore = defineStore('home', {
         this.loading = true
         this.loadFailed = false
         try {
+          const visit = this.visit
           const retainOrder = this.displayed && this.visitReady
           const retainedIds = retainOrder ? this.sessions.map((session) => session.id) : []
           const { data } = await api.post('/sessions/home', { retainedIds }, config)
-          if (revision !== this.revision) return
+          // A queued refresh should not delay the first list, unless the response was invalidated.
+          const firstList = this.displayed && !this.visitReady && visit === this.visit
+          if (revision !== this.revision && (!firstList || revision < this.invalidatedRevision)) return
           const incoming = new Map(data.items.map((session) => [session.id, session]))
           const retained = new Set(retainedIds)
           this.sessions = retainOrder
