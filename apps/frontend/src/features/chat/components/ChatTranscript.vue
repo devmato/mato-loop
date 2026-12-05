@@ -14,7 +14,9 @@
         class="chat-transcript-content"
         :class="[contentClass, { 'chat-messages--small': messageSize === 'small' }]"
         :style="{
-          '--chat-activity-overlay-height': reserveOverlaySpace ? `${overlayHeight}px` : undefined
+          '--chat-transcript-bottom-padding': reserveOverlaySpace
+            ? `calc(max(0px, ${overlayHeight}px - var(--chat-activity-overlay-overhang)) + 8px)`
+            : undefined
         }"
       >
         <q-virtual-scroll
@@ -39,12 +41,15 @@
             </div>
             <slot name="before" />
           </template>
-          <template #default="{ item: message }">
+          <template #default="{ item: message, index }">
             <div
               :key="message.renderId || message.id"
               class="chat-transcript__item"
-              :class="{ 'chat-transcript__item--sending': message.reserveResponseSpace
-                || (message.deliveryStatus === 'sending' && message.outboxId === sendingMessageId) }"
+              :class="{
+                'chat-transcript__item--sending': message.reserveResponseSpace
+                  || (message.deliveryStatus === 'sending' && message.outboxId === sendingMessageId),
+                'chat-transcript__item--flush-end': reserveOverlaySpace && index === displayMessages.length - 1
+              }"
             >
               <ChatMessage
                 v-bind="messageProps?.(message)"
