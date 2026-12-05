@@ -355,6 +355,7 @@ class ToolBatchResult:
     openscad_source_review_retries: int = 0
     repeated_tool_call_seen: bool = False
     repeated_tool_call_limit_reached: bool = False
+    omitted_patch_repeat_limit_reached: bool = False
     user_denied_batch: bool = False
     memory_workflow_started: bool = False
     memory_workflow_resolved: bool = False
@@ -630,10 +631,25 @@ async def execute_tool_batch(
             call, call_signature, failed_tool_call_signatures, retried_transient_reads,
         ):
             state.repeated_tool_call_seen = True
+            omitted_patch_retry = (
+                call.name == "apply_patch" and failed_tool_call_signatures.get(call_signature) == "file.omittedContent"
+            )
             if not repeated_tool_call_repair_available:
                 state.repeated_tool_call_limit_reached = True
-            content = json.dumps(error_payload("agent.repeatedToolCall"), ensure_ascii=False)
+                state.omitted_patch_repeat_limit_reached = omitted_patch_retry
+            hint = None
+            if omitted_patch_retry:
+                hint = (
+                    "Tool execution stopped. Report what was completed and what remains without calling tools."
+                    if state.omitted_patch_repeat_limit_reached
+                    else "Read the affected files and construct a new patch. Do not copy historical patch arguments."
+                )
+            content = json.dumps(error_payload(
+                "agent.repeatedToolCall", params={"hint": hint} if hint else None,
+            ), ensure_ascii=False)
             metadata = {"errorCode": "agent.repeatedToolCall"}
+            if omitted_patch_retry:
+                metadata["omittedPatchRetry"] = True
             if repeated_tool_call_repair_available:
                 metadata["toolRepair"] = "pending"
             if (repeated_tool_call_repair_available
@@ -759,7 +775,9 @@ async def execute_tool_batch(
                             child_tool = child_set.tools.get(child.name) if child_set else None
                             replay_key = script_mutation_key(child, child_tool.definition if child_tool else None, run, root_files)
                         stop = None
-                        if state.user_denied_batch or superseded or repository_deferred:
+                        if (state.user_denied_batch or superseded or repository_deferred
+                                or child_metadata.get("omittedPatchRetry")
+                                or (child.name == "apply_patch" and child_metadata.get("errorCode") == "file.omittedContent")):
                             stop = ToolResult(child_content, child_metadata)
                         elif state.repeated_tool_call_limit_reached:
                             stop = ToolResult.error("agent.repeatedToolCall")
@@ -917,17 +935,26 @@ async def execute_tool_batch(
         )
         if empty_script_failure:
             repairable = True
+        # The repeated-call guard already bounds omitted-patch repair.
         if (call.name == SCRIPT_TOOL and (script is None or not script.made_progress) and isinstance(error_code, str)
-                and rejected_batch_code is None and error_code not in {
+                and rejected_batch_code is None and not metadata.get("omittedPatchRetry") and error_code not in {
                     "permission.denied", "permission.userDenied", "tool.skippedAfterUserDenial", "tool.superseded",
+                    "file.omittedContent",
                 }):
             state.script_no_progress = True
-        previous_repair = None
+        previous_repairs = []
         if repair_key is not None and not metadata.get("repositoryInstructionsDeferred") and (
             repairable or (not error_code and not metadata.get("alreadyCompleted"))
             or error_code == "agent.repeatedToolCall"
         ):
-            previous_repair = pending_tool_repairs.pop(repair_key, None)
+            if previous := pending_tool_repairs.pop(repair_key, None):
+                previous_repairs.append(previous)
+            if call.name == "apply_patch" and not error_code:
+                # Omitted patch arguments have no target to match; recover on a fresh
+                # successful patch in the same workspace, without changing replay guards.
+                key = tool_repair_key(call, run, without_patch_paths=True)
+                if previous := pending_tool_repairs.pop(key, None):
+                    previous_repairs.append(previous)
         if repairable:
             metadata["toolRepair"] = "pending"
         duration_ms = round((time.monotonic() - started_at) * 1_000) if diagnostics_active and started_at is not None else None
@@ -959,7 +986,7 @@ async def execute_tool_batch(
             state.recorded_tool_calls += 1
             if not error_code and not metadata.get("repositoryInstructionsDeferred") and not metadata.get("alreadyCompleted"):
                 state.made_tool_progress = True
-        if previous_repair is not None:
+        for previous_repair in previous_repairs:
             previous_repair.provider_data = {
                 **previous_repair.provider_data,
                 "_matoloop": {

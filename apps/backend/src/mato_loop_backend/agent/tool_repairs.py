@@ -14,7 +14,7 @@ def _computer_path(path: str, directory: str | None) -> str:
     return posixpath.normpath(path if is_absolute_path(path) else posixpath.join(directory or "/", path))
 
 
-def tool_repair_key(call: ToolCall, run: AgentRun) -> str:
+def tool_repair_key(call: ToolCall, run: AgentRun, *, without_patch_paths: bool = False) -> str:
     arguments = internal_file_roots(call.arguments)
     target = {key: arguments[key] for key in (
         "path", "session_id", "integration_id", "resource_key", "url", "query",
@@ -34,7 +34,7 @@ def tool_repair_key(call: ToolCall, run: AgentRun) -> str:
             _computer_path(line.split(": ", 1)[1], run.current_directory_snapshot)
             for line in patch.splitlines()
             if line.startswith(("*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "))
-        ) if isinstance(patch, str) else []
+        ) if not without_patch_paths and isinstance(patch, str) and patch.startswith("*** Begin Patch\n") else []
     if not target or set(target) <= {"session_id", "integration_id", "resource_key"}:
         target = {key: value for key, value in arguments.items() if key != "_reason"}
     return json.dumps([str(run.execution_agent_id), run.current_directory_snapshot, call.name, target], sort_keys=True)
@@ -58,4 +58,4 @@ def repairable_tool_error(call: ToolCall, metadata: dict[str, Any], *, workflow:
         "browser.observationUnstable", "webfetch.emptyResponse",
     } or (call.name in {"edit_file", "write_file", "apply_patch"} and code in {
         "file.changed", "file.editTextNotFound", "file.editTextNotUnique", "file.patchContextMismatch",
-    })
+    }) or (call.name == "apply_patch" and code == "file.omittedContent")

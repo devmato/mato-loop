@@ -635,10 +635,7 @@ def test_message_projection_never_restores_persisted_patch_text(field) -> None:
         }
     ]
 
-    value = message_dict(message)["tool_calls"][0]["arguments"][field]
-
-    assert value.startswith("[Persisted patch text omitted: 5307 characters.")
-    assert "construct a new patch" in value
+    assert message_dict(message)["tool_calls"] == [{"id": "patch", "name": "apply_patch", "arguments": {}}]
 
 
 def test_projection_keeps_redacted_tool_arguments_with_live_calls() -> None:
@@ -4387,10 +4384,13 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     records[-1].content = json.dumps({"stdout": "source evidence " * 5_000})
     tool_message = records[-3]
     live_calls = deepcopy(tool_message.tool_calls)
-    live_calls[0].update(name="write_file", arguments={"root": "files", "path": "test.txt", "content": "file text"})
-    tool_message.tool_calls = [{**live_calls[0], "arguments": {
-        "path": "test.txt", "content": {"characters": 9, "redacted": True}, "root": "files",
-    }}]
+    patch = "*** Begin Patch\n*** Add File: test.txt\n+file text\n*** End Patch"
+    live_calls[0].update(name="apply_patch", arguments={"patchText": patch})
+    tool_message.tool_calls = [
+        {**live_calls[0], "arguments": {"patchText": {"characters": len(patch), "redacted": True}}},
+        live_calls[1],
+    ]
+    records[-2].content = json.dumps({"files": [{"path": "test.txt", "operation": "add"}]})
     saved_reference = str(uuid4())
     secret_call = _message(run.session_id, "assistant", "")
     secret_call.tool_calls = [{"id": "sudo-input", "name": "secret_input", "arguments": {"inputs": [{
@@ -4421,6 +4421,7 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     followup = _message(run.session_id, "user", "Now plan the next change.")
     for record in records:
         record.provider_data = json.loads(json.dumps(record.provider_data, sort_keys=True))
+        record.tool_calls = json.loads(json.dumps(record.tool_calls, sort_keys=True))
     second = _projection_messages(
         system, None, [*records, _message(run.session_id, "assistant", "Done"), followup],
         TrustLevel.PRIVATE, runtime_instructions=agent_profile_runtime_instructions(plan_profile()),
@@ -4441,6 +4442,7 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     assert second[:len(first)] == first
     assert sum(message["content"].count("Earlier memory") for message in second) == 1
     assert {**bodies[1], history_key: bodies[1][history_key][:len(bodies[0][history_key])]} == bodies[0]
+    assert '"patchText"' not in json.dumps(bodies[0][history_key])
 
 
 def test_custom_profile_instructions_have_no_id_based_host_workflow() -> None:

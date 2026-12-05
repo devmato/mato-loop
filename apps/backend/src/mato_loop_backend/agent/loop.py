@@ -274,6 +274,7 @@ async def execute_loop_body(
     pending_tool_repairs: dict[str, Message] = {}
     budget_finalization = False
     script_finalization = False
+    omitted_patch_finalization = False
     read_evidence_available = False
     empty_script_rounds = 0
     interrupted_script_actions: dict[tuple[str, str], UUID] = {}
@@ -316,6 +317,7 @@ async def execute_loop_body(
             privacy_repair_notice_pending = False
             empty_script_rounds = 0
             script_finalization = False
+            omitted_patch_finalization = False
             read_evidence_available = False
             interrupted_script_actions.clear()
             for signature, code in tuple(failed_tool_call_signatures.items()):
@@ -354,6 +356,7 @@ async def execute_loop_body(
         tool_budget_exhausted = script_finalization or budget_finalization or (
             tool_call_limit is not None and tool_calls_used >= tool_call_limit
         )
+        tool_execution_stopped = tool_budget_exhausted or omitted_patch_finalization
         if tool_budget_exhausted:
             memory_write_pending = False
             openscad_render_pending = False
@@ -796,7 +799,7 @@ async def execute_loop_body(
                 continue
 
         hold_response = (
-            tool_budget_exhausted
+            tool_execution_stopped
             or memory_write_pending
             or openscad_render_pending
         )
@@ -819,7 +822,7 @@ async def execute_loop_body(
                 provider_turn_state=provider_turn_state,
             )
         except UnresolvedToolPlaceholder as exc:
-            if privacy_repair_used:
+            if privacy_repair_used or omitted_patch_finalization:
                 await discard_model_response()
                 raise AgentRunError("privacy.toolCallPlaceholderUnresolved") from exc
             await discard_model_response(retry_hint=_PRIVACY_TOOL_REPAIR_HINT)
@@ -868,7 +871,8 @@ async def execute_loop_body(
             )
         )
         rejected_batch_code = (
-            "agent.toolCallLimitReached" if tool_batch_exceeds_budget
+            "agent.repeatedToolCall" if normalized_calls and omitted_patch_finalization
+            else "agent.toolCallLimitReached" if tool_batch_exceeds_budget
             else "agent.outputLimitReached" if truncated_batch else None
         )
         tool_calls_used += len(normalized_calls)
@@ -998,7 +1002,7 @@ async def execute_loop_body(
         assistant_content = canonical_assistant_content(result.content)
         if not assistant_content.strip() and visible_response.content.strip():
             assistant_content = canonical_assistant_content(visible_response.content)
-        if not normalized_calls and (
+        if not normalized_calls and not omitted_patch_finalization and (
             openscad_render_pending
             or (
                 "render_openscad" in turn_tools.available_names
@@ -1011,7 +1015,7 @@ async def execute_loop_body(
                 raise AgentRunError("agent.requiredOpenScadRenderMissing")
             continue
         if not normalized_calls and not assistant_content.strip():
-            if tool_budget_exhausted or empty_response_retries >= EMPTY_RESPONSE_RETRIES:
+            if tool_execution_stopped or empty_response_retries >= EMPTY_RESPONSE_RETRIES:
                 raise AgentRunError("agent.emptyResponse")
             empty_response_retries += 1
             await discard_model_response(retry_hint=_EMPTY_RESPONSE_REPAIR_HINT)
@@ -1019,7 +1023,7 @@ async def execute_loop_body(
             continue
         empty_response_retries = 0
         rejected_final_response = (
-            tool_budget_exhausted and not normalized_calls
+            tool_execution_stopped and not normalized_calls
             and agent_run_support._has_simulated_tool_call(assistant_content)
         )
         if privacy_repair_notice_pending:
@@ -1052,13 +1056,13 @@ async def execute_loop_body(
             continuation_context_stale = True
             continue
         if rejected_final_response:
-            raise AgentRunError("agent.toolCallLimitReached")
+            raise AgentRunError("agent.repeatedToolCall" if omitted_patch_finalization else "agent.toolCallLimitReached")
         if not normalized_calls:
             if has_children(run.id):
                 await agent_run_support._publish_run_phase(
                     run.id, "processing_tool", tool="task", activityLabel="Subagenten arbeiten",
                 )
-                if tool_budget_exhausted:
+                if tool_execution_stopped:
                     await stop_children_waiting_for_instruction(cls, run.id)
                 await wait_for_children(cls, run.id)
                 continue
@@ -1144,6 +1148,8 @@ async def execute_loop_body(
         resolved_memory_outcome = batch.resolved_memory_outcome
         if repeated_tool_call_seen:
             repeated_tool_call_repair_available = False
+        if omitted_patch_finalization:
+            raise AgentRunError("agent.repeatedToolCall")
         if tool_budget_exhausted:
             raise AgentRunError("agent.toolCallLimitReached")
         if tool_batch_exceeds_budget:
@@ -1174,8 +1180,12 @@ async def execute_loop_body(
             if memory_write_retries > REQUIRED_MEMORY_WRITE_RETRIES and not budget_finalization:
                 raise AgentRunError("agent.requiredMemoryWriteMissing")
         if (repeated_tool_call_limit_reached or empty_script_rounds >= 2) and not budget_finalization:
-            if (turn_tools.script_names and (research_used or read_evidence_available)
-                    and not (memory_write_pending or openscad_render_pending or openscad_source_review_pending)):
-                script_finalization = True
-                continue
+            if not (memory_write_pending or openscad_render_pending or openscad_source_review_pending):
+                if batch.omitted_patch_repeat_limit_reached:
+                    # The last tool result requests a final answer. Keep the next offer unchanged.
+                    omitted_patch_finalization = True
+                    continue
+                if turn_tools.script_names and (research_used or read_evidence_available):
+                    script_finalization = True
+                    continue
             raise AgentRunError("tool.scriptNoProgress" if empty_script_rounds >= 2 else "agent.repeatedToolCall")
