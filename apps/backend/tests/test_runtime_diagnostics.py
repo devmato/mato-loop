@@ -38,12 +38,22 @@ async def test_canonical_error_retains_only_current_safe_generation_diagnostics(
     session = db.get.return_value
     user = (await AgentRuntime._records(db, session.id))[0]
     messages = {user.id: user}
+    committed_result_message_id = run.result_message_id
 
     def add(message):
         message.id = uuid4()
         messages[message.id] = message
 
+    async def commit():
+        nonlocal committed_result_message_id
+        committed_result_message_id = run.result_message_id
+
+    async def rollback():
+        run.result_message_id = committed_result_message_id
+
     db.add.side_effect = add
+    db.commit.side_effect = commit
+    db.rollback.side_effect = rollback
     db.get.side_effect = lambda entity, key, **kw: (
         run if entity is AgentRun else messages.get(key) if entity is Message else session
     )
