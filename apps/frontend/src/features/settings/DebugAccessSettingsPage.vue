@@ -49,6 +49,24 @@
       <q-inner-loading :showing="access.loading" />
     </q-card>
 
+    <q-card flat class="app-surface q-mt-md">
+      <q-form @submit="saveBudget">
+        <q-card-section>
+          <q-input
+            v-model.number="budgetMb" dense outlined type="number" min="1" step="1"
+            label="Debug-Speicherbudget (MB)"
+            hint="Gilt für die gesamte Instanz. Bei Platzmangel werden die ältesten Diagnoseeinträge gelöscht."
+            :disable="!budgetReady || settings.saving"
+            :rules="[value => (Number.isSafeInteger(value) && value >= 1) || 'Gib eine positive ganze Zahl ein.']"
+          />
+        </q-card-section>
+        <q-card-actions align="right" class="q-pa-md q-pt-none">
+          <q-btn unelevated no-caps color="primary" label="Speichern" type="submit"
+            :loading="settings.saving" :disable="!budgetReady || budgetMb === settings.debugStorageBudgetMb" />
+        </q-card-actions>
+      </q-form>
+    </q-card>
+
     <q-dialog v-model="tokenDialogOpen" :transition-duration="0" persistent :maximized="$q.screen.lt.sm" @hide="token = ''">
       <q-card class="app-surface">
         <q-card-section>
@@ -77,6 +95,7 @@
 import { copyToClipboard, useQuasar } from 'quasar'
 import { computed, onMounted, ref } from 'vue'
 import { useConfirm } from 'src/composables/confirm'
+import { useGeneralSettingsStore } from 'src/features/settings/general-settings-store'
 import { formatAbsoluteDateTime } from 'src/utils/date-time'
 import { withRemovalNotice } from 'src/utils/notifications'
 import { useDebugAccessStore } from 'stores/debug-access'
@@ -86,6 +105,9 @@ defineOptions({ name: 'DebugAccessSettingsPage' })
 const $q = useQuasar()
 const { confirm } = useConfirm()
 const access = useDebugAccessStore()
+const settings = useGeneralSettingsStore()
+const budgetMb = ref(null)
+const budgetReady = computed(() => settings.loaded && !settings.loading && !settings.loadFailed)
 const token = ref('')
 const tokenDialogOpen = ref(false)
 const endpoint = computed(() => `${window.location.origin}/api/debug/mcp`)
@@ -137,5 +159,25 @@ function closeTokenDialog() {
   token.value = ''
 }
 
-onMounted(() => access.fetchStatus())
+async function saveBudget() {
+  const value = budgetMb.value
+  if (!budgetReady.value || settings.saving || value === settings.debugStorageBudgetMb) return
+  if (value < settings.debugStorageBudgetMb && !await confirm(
+    'Beim Senken des Budgets können die ältesten Diagnoseeinträge aller Admins sofort gelöscht werden.',
+    'Debug-Speicherbudget senken',
+    { okLabel: 'Budget senken', okColor: 'negative' }
+  )) return
+  try {
+    const data = await settings.saveSettings({ debugStorageBudgetMb: value })
+    budgetMb.value = data.debugStorageBudgetMb
+    $q.notify({ type: 'positive', message: 'Debug-Speicherbudget gespeichert.' })
+  } catch { /* Central API toast. */ }
+}
+
+onMounted(async () => {
+  await Promise.allSettled([
+    access.fetchStatus(),
+    settings.fetchSettings().then(data => { budgetMb.value = data.debugStorageBudgetMb })
+  ])
+})
 </script>

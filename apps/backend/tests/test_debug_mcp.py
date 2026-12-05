@@ -18,7 +18,7 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 import mato_loop_backend.diagnostics.mcp as diagnostics_mcp
-from mato_loop_backend.db.session import AsyncSessionFactory
+from mato_loop_backend.db.session import AsyncSessionFactory, engine
 from mato_loop_backend.diagnostics import logs
 from mato_loop_backend.diagnostics.service import record_diagnostic_event
 from mato_loop_backend.models import (
@@ -345,6 +345,10 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
             first.id, "tool.completed", component="tool", session_id=own.id,
             payload={"name": tool, "errorCode": code},
         )
+    large_payload = {"messages": [{"content": "ä" * 1_350_000}], "tools": []}
+    await record_diagnostic_event(
+        first.id, "model.started", component="provider", session_id=own.id, payload=large_payload,
+    )
 
     server, mcp_app = diagnostics_mcp.create_debug_mcp()
     app = Starlette(routes=[Mount("/api/debug", app=mcp_app)])
@@ -365,6 +369,23 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                         filtered = await mcp_session.call_tool("get_diagnostics", {
                             "session_id": str(own.id), "tool_name": "run_tool_script", "errors_only": True, "limit": 1,
                         })
+                        large_list = await mcp_session.call_tool("get_diagnostics", {
+                            "session_id": str(own.id), "event_type": "model.started", "limit": 1,
+                        })
+                        summary, = large_list.structuredContent["items"]
+                        assert summary["payload"] == {} and summary["payloadOmitted"] is True
+                        assert summary["payloadBytes"] > 2_700_000
+                        pages = []
+                        offset = 0
+                        while offset is not None:
+                            chunk = await mcp_session.call_tool("get_diagnostic_event", {
+                                "event_id": summary["id"], "offset": offset, "limit": 50_000,
+                            })
+                            page = chunk.structuredContent
+                            assert len(page["content"]) <= 50_000 and page["event"] == summary
+                            pages.append(page["content"])
+                            offset = page["nextOffset"]
+                        assert json.loads("".join(pages)) == large_payload
                         first_page = await mcp_session.call_tool(
                             "get_messages", {"session_id": str(own.id), "page_size": 2}
                         )
@@ -396,3 +417,4 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
         async with AsyncSessionFactory() as db:
             await db.execute(delete(UserAccount).where(UserAccount.id.in_([first.id, second.id])))
             await db.commit()
+        await engine.dispose()

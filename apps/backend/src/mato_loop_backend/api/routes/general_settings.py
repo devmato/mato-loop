@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.diagnostics.service import prune_diagnostic_events
 from mato_loop_backend.execution.maintenance import schedule_auto_updates
 from mato_loop_backend.public_url import resolve_public_base_url
 from mato_loop_backend.security import require_admin
@@ -29,6 +30,7 @@ def _payload(settings: GeneralSettings, request: Request) -> dict:
         "publicUrlSource": source,
         "modelTrustEnabled": settings.model_trust_enabled,
         "agentAutoUpdateEnabled": settings.agent_auto_update_enabled,
+        "debugStorageBudgetMb": settings.debug_storage_budget_mb,
     }
 
 
@@ -57,6 +59,10 @@ async def update_general_settings(
         settings.model_trust_enabled = payload.model_trust_enabled
     if "agent_auto_update_enabled" in payload.model_fields_set:
         settings.agent_auto_update_enabled = payload.agent_auto_update_enabled
+    if "debug_storage_budget_mb" in payload.model_fields_set:
+        if payload.debug_storage_budget_mb < settings.debug_storage_budget_mb:
+            await prune_diagnostic_events(db, payload.debug_storage_budget_bytes)
+        settings.debug_storage_budget_mb = payload.debug_storage_budget_mb
     result = _payload(settings, request)
     await SettingsStore.save(db, settings)
     await db.commit()

@@ -1216,9 +1216,14 @@ class GeneralSettings(SettingsDocument):
     public_base_url: str | None = Field(default=None, max_length=2083, alias="publicBaseUrl")
     model_trust_enabled: StrictBool = Field(default=True, alias="modelTrustEnabled")
     agent_auto_update_enabled: StrictBool = Field(default=False, alias="agentAutoUpdateEnabled")
+    debug_storage_budget_mb: int = Field(default=1_000, ge=1, strict=True, alias="debugStorageBudgetMb")
 
     model_config = ConfigDict(populate_by_name=True)
     _normalize_public_url = field_validator("public_base_url", mode="before")(normalize_public_base_url)
+
+    @property
+    def debug_storage_budget_bytes(self) -> int:
+        return self.debug_storage_budget_mb * 1_000_000
 
 
 class ChannelSettings(SettingsDocument):

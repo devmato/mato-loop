@@ -89,6 +89,27 @@ async def test_model_trust_switch_preserves_stored_general_settings(monkeypatch,
     assert (result["modelTrustEnabled"], settings.model_trust_enabled, settings.default_timezone, settings.public_base_url) == (False, False, "UTC", "https://public.example.test")
 
 
+async def test_lowering_debug_budget_prunes_before_commit(monkeypatch, http_request):
+    settings = GeneralSettings()
+    assert settings.debug_storage_budget_mb == 1_000
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=settings))
+    monkeypatch.setattr(SettingsStore, "save", AsyncMock())
+    db = AsyncMock()
+
+    async def prune(session, budget_bytes):
+        assert session is db and budget_bytes == 500_000_000
+        db.commit.assert_not_awaited()
+
+    prune_mock = AsyncMock(side_effect=prune)
+    monkeypatch.setattr(general_settings, "prune_diagnostic_events", prune_mock)
+    result = await general_settings.update_general_settings(
+        general_settings.GeneralSettingsUpdate(debugStorageBudgetMb=500), http_request, db,
+    )
+    assert result["debugStorageBudgetMb"] == 500
+    prune_mock.assert_awaited_once()
+    db.commit.assert_awaited_once()
+
+
 def tool_request(settings, **updates):
     payload = tool_configuration_payload(settings)
     for key in ("groups", "privateGroups", "publicGroups", "toolPermissionPresets", "presetOptions", "webSearchProviderOptions", "webfetchProviderOptions"):

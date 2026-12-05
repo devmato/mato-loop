@@ -15,7 +15,7 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
-from sqlalchemy import and_, or_, select, tuple_
+from sqlalchemy import Text, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.orm import selectinload
 from starlette.responses import JSONResponse
 
@@ -118,8 +118,18 @@ def _not_found() -> dict[str, dict[str, str]]:
     return {"error": describe_error("debug.notFound").payload()}
 
 
-def _event_payload(event: DiagnosticEvent) -> dict[str, Any]:
-    payload = dict(event.payload)
+def _event_summary_query():
+    # Keep compact diagnostics inline without transferring large JSONB values to the app.
+    event = DiagnosticEvent
+    return select(
+        event.id, event.event_type, event.component, event.session_id, event.run_id,
+        event.correlation_id, event.created_at, event.payload_bytes,
+        case((event.payload_bytes <= 4_000, event.payload)).label("payload"),
+    )
+
+
+def _event_payload(event) -> dict[str, Any]:
+    payload = dict(event.payload or {})
     detail_fields = {}
     for key in ("messages", "tools"):
         if key in payload:
@@ -133,6 +143,7 @@ def _event_payload(event: DiagnosticEvent) -> dict[str, Any]:
         "correlationId": event.correlation_id,
         "payload": payload,
         "detailFields": detail_fields,
+        **({"payloadOmitted": True, "payloadBytes": event.payload_bytes} if event.payload is None else {}),
         "createdAt": event.created_at.isoformat(),
     }
 
@@ -714,48 +725,46 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
         async with AsyncSessionFactory() as db:
             if await _owned_run(db, run_id, user_id) is None:
                 return _not_found()
-            events = list(
-                (
-                    await db.scalars(
-                        select(DiagnosticEvent)
-                        .where(
-                            DiagnosticEvent.user_id == user_id,
-                            DiagnosticEvent.run_id == run_id,
-                            DiagnosticEvent.created_at
-                            >= datetime.now(UTC) - timedelta(days=RETENTION_DAYS),
-                        )
-                        .order_by(DiagnosticEvent.created_at.desc(), DiagnosticEvent.id.desc())
-                        .limit(limit)
-                    )
-                ).all()
-            )
+            events = (await db.execute(
+                _event_summary_query()
+                .where(
+                    DiagnosticEvent.user_id == user_id,
+                    DiagnosticEvent.run_id == run_id,
+                    DiagnosticEvent.created_at >= datetime.now(UTC) - timedelta(days=RETENTION_DAYS),
+                )
+                .order_by(DiagnosticEvent.created_at.desc(), DiagnosticEvent.id.desc())
+                .limit(limit)
+            )).all()
         return {"items": [_event_payload(event) for event in reversed(events)]}
 
     @server.tool(annotations=READ_ONLY)
     @_safe_tool
     async def get_diagnostic_event(
         event_id: UUID,
-        offset: Annotated[int, Field(ge=0)] = 0,
+        offset: Annotated[int, Field(ge=0, le=2_147_483_646)] = 0,
         limit: Annotated[int, Field(ge=1, le=50_000)] = 20_000,
     ) -> dict[str, Any]:
         """Read one owned diagnostic payload as bounded JSON chunks."""
+        content = cast(DiagnosticEvent.payload, Text)
         async with AsyncSessionFactory() as db:
-            event = await db.scalar(
-                select(DiagnosticEvent).where(
+            event = (await db.execute(
+                _event_summary_query().add_columns(
+                    func.substr(content, offset + 1, limit).label("content"),
+                    func.length(content).label("content_length"),
+                ).where(
                     DiagnosticEvent.id == event_id,
                     DiagnosticEvent.user_id == _user_id(),
                     DiagnosticEvent.created_at
                     >= datetime.now(UTC) - timedelta(days=RETENTION_DAYS),
                 )
-            )
+            )).one_or_none()
             if event is None:
                 return _not_found()
-        content = json.dumps(event.payload, ensure_ascii=False)
         return {
             "event": _event_payload(event),
-            "content": content[offset : offset + limit],
-            "contentLength": len(content),
-            "nextOffset": offset + limit if offset + limit < len(content) else None,
+            "content": event.content,
+            "contentLength": event.content_length,
+            "nextOffset": offset + limit if offset + limit < event.content_length else None,
         }
 
     @server.tool(annotations=READ_ONLY)
@@ -801,7 +810,7 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
     ) -> dict[str, Any]:
         """List recent owned diagnostics. Filter by exact tool name or show only failure events and recorded errors."""
         user_id = _user_id()
-        statement = select(DiagnosticEvent).where(
+        statement = _event_summary_query().where(
             DiagnosticEvent.user_id == user_id,
             DiagnosticEvent.created_at
             >= datetime.now(UTC) - timedelta(days=RETENTION_DAYS),
@@ -825,13 +834,9 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
                 statement = statement.where(
                     DiagnosticEvent.event_type.endswith(".failed") | DiagnosticEvent.payload["errorCode"].astext.is_not(None)
                 )
-            events = list(
-                (
-                    await db.scalars(
-                        statement.order_by(DiagnosticEvent.created_at.desc(), DiagnosticEvent.id.desc()).limit(limit)
-                    )
-                ).all()
-            )
+            events = (await db.execute(
+                statement.order_by(DiagnosticEvent.created_at.desc(), DiagnosticEvent.id.desc()).limit(limit)
+            )).all()
         return {"items": [_event_payload(event) for event in events]}
 
     @server.tool(annotations=READ_ONLY)

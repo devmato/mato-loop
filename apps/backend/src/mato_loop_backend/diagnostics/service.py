@@ -7,28 +7,39 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models import AgentRun, ChatSession, DiagnosticEvent, UserAccount
+from mato_loop_backend.settings import GeneralSettings, SettingsStore
 
 logger = logging.getLogger("mato_loop_backend.diagnostics")
 RETENTION_DAYS = 14
-MAX_PAYLOAD_BYTES = 1_000_000
 # ponytail: process-wide cap; add per-user queues only if diagnostics throughput needs it.
 MAX_PENDING_EVENTS = 1_000
 _pending_events: set[asyncio.Task[None]] = set()
 
 
-def _bounded_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    encoded = json.dumps(payload, ensure_ascii=False, default=str).encode()
-    if len(encoded) <= MAX_PAYLOAD_BYTES:
-        return json.loads(encoded)
-    return {
-        "truncated": True,
-        "originalBytes": len(encoded),
-        "availableKeys": sorted(payload),
-    }
+async def prune_diagnostic_events(
+    db: AsyncSession, budget_bytes: int, *, excess_bytes: int | None = None,
+) -> None:
+    """Keep the newest payloads. The caller holds the global settings write lock."""
+    size = DiagnosticEvent.payload_bytes
+    if excess_bytes is None:
+        stored = await db.scalar(select(func.coalesce(func.sum(size), 0)))
+        excess_bytes = stored - budget_bytes
+    if excess_bytes <= 0:
+        return
+    oldest = select(
+        DiagnosticEvent.id,
+        (func.sum(size).over(
+            order_by=(DiagnosticEvent.created_at, DiagnosticEvent.id), rows=(None, 0),
+        ) - size).label("bytes_before"),
+    ).subquery()
+    await db.execute(delete(DiagnosticEvent).where(
+        DiagnosticEvent.id.in_(select(oldest.c.id).where(oldest.c.bytes_before < excess_bytes))
+    ))
 
 
 async def diagnostic_access_active(db: Any, user_id: UUID) -> bool:
@@ -75,18 +86,35 @@ async def record_diagnostic_event(
                 )
             ) is None:
                 return
-            db.add(
-                DiagnosticEvent(
-                    user_id=user_id,
-                    session_id=session_id,
-                    run_id=run_id,
-                    component=component,
-                    event_type=event_type,
-                    correlation_id=str(correlation_id) if correlation_id is not None else None,
-                    payload=_bounded_payload(payload or {}),
-                    created_at=occurred_at or datetime.now(UTC),
-                )
-            )
+            # Share the lock with budget changes and other diagnostic writers across processes.
+            settings = await SettingsStore.load(db, GeneralSettings, for_update=True)
+            budget = settings.debug_storage_budget_bytes
+            payload = payload or {}
+            encoded = json.dumps(payload, ensure_ascii=False, default=str).encode()
+            size = len(encoded)
+            stored = await db.scalar(select(func.coalesce(func.sum(DiagnosticEvent.payload_bytes), 0)))
+            if size > budget:
+                # Do not let a single oversized event evict history, even for its metadata.
+                encoded = json.dumps({
+                    "truncated": True, "originalBytes": size, "availableKeys": sorted(payload),
+                }, ensure_ascii=False).encode()
+                size = len(encoded)
+                if stored + size > budget:
+                    return
+            db.add(DiagnosticEvent(
+                user_id=user_id,
+                session_id=session_id,
+                run_id=run_id,
+                component=component,
+                event_type=event_type,
+                correlation_id=str(correlation_id) if correlation_id is not None else None,
+                payload=json.loads(encoded),
+                payload_bytes=size,
+                created_at=occurred_at or datetime.now(UTC),
+            ))
+            if stored + size > budget:
+                await db.flush()
+                await prune_diagnostic_events(db, budget, excess_bytes=stored + size - budget)
             await db.commit()
     except Exception as exc:
         logger.error(
@@ -110,12 +138,14 @@ async def diagnostic_retention_loop() -> None:
     while True:
         try:
             async with AsyncSessionFactory() as db:
+                settings = await SettingsStore.load(db, GeneralSettings, for_update=True)
                 await db.execute(
                     delete(DiagnosticEvent).where(
                         DiagnosticEvent.created_at
                         < datetime.now(UTC) - timedelta(days=RETENTION_DAYS)
                     )
                 )
+                await prune_diagnostic_events(db, settings.debug_storage_budget_bytes)
                 await db.commit()
         except Exception as exc:
             logger.error("Could not remove expired diagnostic events (%s)", type(exc).__name__)
