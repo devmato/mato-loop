@@ -588,6 +588,7 @@ const messages = {
   'provider.modelUnavailable': () => 'Das ausgewählte Modell ist derzeit nicht verfügbar.',
   'provider.noDefaultModel': () => 'Es ist kein verfügbares Standardmodell eingerichtet.',
   'provider.invalidResponse': () => 'Der Provider hat eine ungültige Antwort geliefert.',
+  'provider.connectionInterrupted': () => 'Die Verbindung zum Modellanbieter wurde unterbrochen.',
   'provider.notConnected': () => 'Der Provider ist nicht verbunden.',
   'provider.notFound': () => 'Der Provider wurde nicht gefunden oder ist nicht verfügbar.',
   'provider.personalDisabled': () => 'Persönliche Provider sind für diese Instanz deaktiviert.',

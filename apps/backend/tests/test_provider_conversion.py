@@ -547,7 +547,7 @@ def test_failed_responses_result_raises_safe_provider_error() -> None:
         _responses_result({"status": "failed", "error": {"message": "secret upstream"}})
 
     assert exc_info.value.public_code == "provider.requestFailed"
-    assert exc_info.value.status_code == 503
+    assert exc_info.value.status_code is None
     assert "secret upstream" not in str(exc_info.value)
 
 

@@ -87,10 +87,11 @@ async def complete_model_turn(
         visible_response.content_parts.append(text)
         await run_events.publish(run.id, {"type": "message.delta", "delta": text})
 
-    streamed_reasoning: dict[str, Any] = {
+    empty_reasoning: dict[str, Any] = {
         "text": "", "kind": "content", "summaryText": "",
         "summaryLabel": None, "lastPublished": 0.0,
     }
+    streamed_reasoning = empty_reasoning.copy()
 
     async def on_reasoning(text: str, kind: str) -> None:
         if not text:
@@ -139,15 +140,21 @@ async def complete_model_turn(
     run._diagnostics_active = diagnostics_active
 
     async def on_provider_retry(
-        attempt: int, total: int, status_code: int | None, error_code: str,
+        attempt: int, total: int, status_code: int | None, error_code: str, delay: float,
     ) -> None:
+        held_text.clear()
+        streamed_reasoning.update(empty_reasoning)
+        if visible_response.content_parts or visible_response.reasoning:
+            visible_response.content_parts.clear()
+            visible_response.reasoning = None
+            await run_events.publish(run.id, {"type": "message.continued"})
         logger.info(
             "Agent run %s retrying provider request (attempt %s/%s, status %s, code %s)",
             run.id, attempt, total, status_code, error_code,
         )
         await run_support._publish_run_phase(
             run.id, "waiting_model", modelRequest=model_request,
-            providerAttempt=attempt, providerAttemptTotal=total,
+            providerAttempt=attempt, providerAttemptTotal=total, providerRetryDelay=delay,
             userMessageId=user_message_id,
         )
         if diagnostics_active:
@@ -157,7 +164,7 @@ async def complete_model_turn(
                 correlation_id=f"model:{model_request}",
                 payload={
                     "attempt": attempt, "totalAttempts": total,
-                    "statusCode": status_code, "errorCode": error_code,
+                    "statusCode": status_code, "errorCode": error_code, "delaySeconds": delay,
                 },
             )
 
@@ -166,6 +173,10 @@ async def complete_model_turn(
         model=model, target_trust_level=trust_level,
     )
     correlation_id = f"model:{model_request}"
+
+    def on_transport_event(event_type: str, payload: dict) -> None:
+        schedule_diagnostic_event(session.user_id, event_type, component="provider", session_id=session.id,
+                                  run_id=run.id, correlation_id=correlation_id, payload=payload)
     if diagnostics_active:
         provider = request_options["provider"]
         schedule_diagnostic_event(
@@ -200,6 +211,7 @@ async def complete_model_turn(
             prepared_request=projection.prepared_request,
             on_delta=on_delta, on_reasoning=on_reasoning,
             on_warning=on_warning, on_retry=on_provider_retry,
+            on_transport_event=on_transport_event if diagnostics_active else None,
             turn_state=provider_turn_state,
             # End context and credential preparation before waiting on the provider.
             # The run keeps its execution slot, not its database connection.

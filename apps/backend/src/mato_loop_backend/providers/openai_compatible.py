@@ -184,7 +184,8 @@ class _ModelListResponse(BaseModel):
 
 
 async def _sse_events(
-    response: httpx.Response, *, redact_errors: bool = False
+    response: httpx.Response, *, redact_errors: bool = False, strict: bool = False,
+    diagnostic: dict | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     first: str | None = None
     buffer: StringIO | None = None
@@ -219,10 +220,16 @@ async def _sse_events(
             return
         if not data:
             continue
+        if diagnostic is not None:
+            diagnostic["receivedEvent"] = True
         try:
             event = json.loads(data)
         except json.JSONDecodeError:
+            if strict:
+                raise ProviderError("Invalid provider stream event", code="provider.invalidResponse") from None
             continue
+        if strict and (not isinstance(event, dict) or not isinstance(event.get("type"), str) and not event.get("error")):
+            raise ProviderError("Invalid provider stream event", code="provider.invalidResponse")
         if isinstance(event, dict):
             if event.get("error") is not None or event.get("type") == "error":
                 raise _failed_response_error(
@@ -873,6 +880,8 @@ def _failed_response_error(
     code = _provider_error_code(error)
     raw_code = details.get("code")
     status_code = raw_code if type(raw_code) is int and 400 <= raw_code <= 599 else None
+    if status_code is None and "server_error" in (raw_code, details.get("type")):
+        status_code = 503
     if not redact_errors:
         logger.warning(
             "Provider response failed (type=%r, code=%r, param=%r, message=%r)",
@@ -886,9 +895,9 @@ def _failed_response_error(
         status_code=(
             400 if code == "agent.contextWindowExceeded"
             else 429 if code == "provider.rateLimited"
-            else status_code or 503
+            else status_code
         ),
-        code=code or (None if status_code else "provider.requestFailed"),
+        code=code,
     )
 
 
@@ -897,7 +906,7 @@ def _responses_result(data: dict[str, Any], *, redact_errors: bool = False) -> P
     if status == "failed":
         raise _failed_response_error(data, redact_errors=redact_errors)
     incomplete_reason = (data.get("incomplete_details") or {}).get("reason")
-    if status == "incomplete" and incomplete_reason not in {None, "max_output_tokens"}:
+    if status == "incomplete" and incomplete_reason != "max_output_tokens":
         raise ProviderError("Provider response incomplete", code="provider.invalidResponse")
     content_parts: list[str] = []
     tool_calls: list[ToolCall] = []
@@ -1072,6 +1081,8 @@ async def responses_api(
     redact_errors: bool = False,
 ) -> ProviderResult:
     body = _responses_body(request, extra_body)
+    codex = request.continuation_scope.get("adapterType") == "openai-codex"
+    redact_errors = redact_errors or codex
     if request.observe_body:
         request.observe_body(body)
     async with httpx.AsyncClient(timeout=request.timeout, headers={"User-Agent": f"MatoLoop/{__version__}"}) as client:
@@ -1099,11 +1110,16 @@ async def responses_api(
         reasoning_finished_at: float | None = None
 
         async def http_events():
+            diagnostic = request.transport_diagnostic
+            if diagnostic is not None:
+                diagnostic.update(transport="http", stage="request", reused=False, inputMode="full", receivedEvent=False)
             async with client.stream("POST", url, headers=headers, json=body) as response:
+                if diagnostic is not None:
+                    diagnostic.update(stage="receive", statusCode=response.status_code)
                 await _ensure_success(response, redact_errors=redact_errors)
                 if on_response_headers:
                     on_response_headers(response.headers)
-                async for event in _sse_events(response, redact_errors=redact_errors):
+                async for event in _sse_events(response, redact_errors=redact_errors, strict=codex, diagnostic=diagnostic):
                     yield event
 
         if codex_websocket:
@@ -1111,7 +1127,7 @@ async def responses_api(
 
             events = codex_socket.events(url=url, headers=headers, scope=request.continuation_scope,
                                         body=body, timeout=request.timeout, replay=_responses_replay_items,
-                                        fallback=http_events)
+                                        diagnostic=request.transport_diagnostic)
         else:
             events = http_events()
         async with aclosing(events):
@@ -1194,7 +1210,7 @@ async def responses_api(
                     )
                     if (
                         event_type == "response.incomplete"
-                        and incomplete_reason not in {None, "max_output_tokens"}
+                        and incomplete_reason != "max_output_tokens"
                     ):
                         raise ProviderError(
                             "Provider response incomplete", code="provider.invalidResponse"
@@ -1212,6 +1228,10 @@ async def responses_api(
                     if any(completed_summaries):
                         reasoning_parts = ["\n\n".join(item for item in completed_summaries if item)]
                     break
+
+            else:
+                if codex:
+                    raise ProviderError("Codex stream ended before a terminal event", code="provider.connectionInterrupted")
 
     final_content, tagged_reasoning = splitter.finish()
     if final_content != "".join(content_parts):

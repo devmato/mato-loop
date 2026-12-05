@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import math
+import time
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass
@@ -450,12 +451,22 @@ def _direct_provider_media(
     return media
 
 
+def _codex_http_error_code(exc: httpx.RequestError) -> str:
+    if isinstance(exc, httpx.TimeoutException):
+        return "provider.timeout"
+    if isinstance(exc, (httpx.NetworkError, httpx.RemoteProtocolError)):
+        return "provider.connectionInterrupted"
+    return "provider.invalidResponse"
+
+
 async def _with_retries(
     operation: Callable[[], Awaitable[ProviderResult]],
     can_retry: Callable[[], bool] | None = None,
-    on_retry: Callable[[int, int, int | None, str], Awaitable[None]] | None = None,
+    on_retry: Callable[[int, int, int | None, str, float], Awaitable[None]] | None = None,
+    *, codex_turn: bool = False,
 ) -> ProviderResult:
-    total_attempts = len(_RETRY_DELAYS) + 1
+    delays = (*_RETRY_DELAYS, 10.0) if codex_turn and _RETRY_DELAYS else _RETRY_DELAYS
+    total_attempts = len(delays) + 1
     for attempt in range(total_attempts):
         try:
             return await operation()
@@ -464,26 +475,31 @@ async def _with_retries(
             error_code = exc.public_code
             transient = exc.status_code == 429 or (
                 exc.status_code is not None and exc.status_code >= 500
-            )
+            ) or (codex_turn and error_code in {"provider.connectionInterrupted", "provider.timeout"})
             if (
                 not transient
-                or attempt == len(_RETRY_DELAYS)
+                or error_code in {"agent.contextWindowExceeded", "provider.invalidResponse"}
+                or attempt == len(delays)
                 or (can_retry and not can_retry())
             ):
                 raise
             delay = (
                 exc.retry_after
                 if exc.retry_after is not None
-                else _RETRY_DELAYS[attempt]
+                else delays[attempt]
             )
         except httpx.RequestError as exc:
             status_code = None
             error_code = "provider.unavailable"
-            if attempt == len(_RETRY_DELAYS) or (can_retry and not can_retry()):
+            if codex_turn:
+                error_code = _codex_http_error_code(exc)
+                if error_code == "provider.invalidResponse":
+                    raise ProviderError("Invalid provider transport data", code="provider.invalidResponse") from exc
+            if attempt == len(delays) or (can_retry and not can_retry()):
                 raise ProviderError(
-                    "Provider network request failed", code="provider.unavailable"
+                    "Provider network request failed", code=error_code
                 ) from exc
-            delay = _RETRY_DELAYS[attempt]
+            delay = delays[attempt]
         next_attempt = attempt + 2
         delay = min(delay, 30.0)
         logger.info(
@@ -492,9 +508,9 @@ async def _with_retries(
             total_attempts,
             delay,
         )
-        await asyncio.sleep(delay)
         if on_retry:
-            await on_retry(next_attempt, total_attempts, status_code, error_code)
+            await on_retry(next_attempt, total_attempts, status_code, error_code, delay)
+        await asyncio.sleep(delay)
     raise ProviderError("Provider request failed", code="provider.requestFailed")
 
 
@@ -756,7 +772,8 @@ class ProviderService:
         on_delta: Callable[[str], Awaitable[None]] | None = None,
         on_reasoning: ReasoningDeltaCallback | None = None,
         on_warning: Callable[[str], Awaitable[None]] | None = None,
-        on_retry: Callable[[int, int, int | None, str], Awaitable[None]] | None = None,
+        on_retry: Callable[[int, int, int | None, str, float], Awaitable[None]] | None = None,
+        on_transport_event: Callable[[str, dict], None] | None = None,
         timeout: float = 300,
         max_output_tokens: int | None = None,
         estimated_input_tokens: int | None = None,
@@ -884,15 +901,7 @@ class ProviderService:
             if on_warning is not None:
                 await on_warning(PSEUDONYMIZATION_WARNING_CODE)
 
-        delta_restorer = (
-            StreamingPseudonymRestorer(
-                pseudonymizer,
-                unknown_marker_replacement=_UNKNOWN_MARKER_REPLACEMENT,
-                on_unknown_marker=note_unknown_marker,
-            )
-            if pseudonymizer is not None and on_delta is not None
-            else None
-        )
+        delta_restorer = None
         reasoning_restorers: dict[str, StreamingPseudonymRestorer] = {}
 
         async def tracked_delta(text: str) -> None:
@@ -995,8 +1004,10 @@ class ProviderService:
                 result.provider_data["continuation_scope"] = request.continuation_scope
             return result
 
+        codex_turn = bool(adapter.codex_auth and turn_state is not None and request.stream and request.prompt_cache_key)
+
         def can_retry() -> bool:
-            return not stream_started
+            return not stream_started or bool(codex_turn and on_retry and usage_context and usage_context.purpose == "chat")
 
         credential = (
             await load_credential(
@@ -1029,21 +1040,53 @@ class ProviderService:
             except Exception as exc:
                 logger.warning("Could not finish token usage attempt: %s", type(exc).__name__)
 
+        attempt = 0
+
         async def accounted_operation() -> ProviderResult:
+            nonlocal stream_started, delta_restorer, attempt
+            attempt += 1
+            stream_started = False
+            reasoning_restorers.clear()
+            if pseudonymizer is not None and on_delta is not None:
+                delta_restorer = StreamingPseudonymRestorer(
+                    pseudonymizer, unknown_marker_replacement=_UNKNOWN_MARKER_REPLACEMENT,
+                    on_unknown_marker=note_unknown_marker,
+                )
             attempt_id = None
             if usage_context is not None:
                 try:
                     attempt_id = await start_attempt(usage_context, provider, model)
                 except Exception as exc:
                     logger.warning("Could not start token usage attempt: %s", type(exc).__name__)
+            diagnostic = {"attempt": attempt} if codex_turn and on_transport_event else None
+            request.transport_diagnostic = diagnostic
+            started_at = time.monotonic()
             try:
                 result = await operation()
-            except (ProviderError, httpx.RequestError):
+            except Exception as exc:
+                if diagnostic is not None and on_transport_event and "transport" in diagnostic:
+                    if isinstance(exc, ProviderError):
+                        diagnostic["errorCode"] = exc.public_code
+                    elif isinstance(exc, httpx.RequestError):
+                        diagnostic["errorCode"] = _codex_http_error_code(exc)
+                        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                            diagnostic["stage"] = "connect"
+                        elif isinstance(exc, (httpx.WriteError, httpx.WriteTimeout)):
+                            diagnostic["stage"] = "send"
+                        elif isinstance(exc, (httpx.ReadError, httpx.ReadTimeout)):
+                            diagnostic["stage"] = "receive"
+                    diagnostic.setdefault("exceptionClass", type(exc.__cause__ or exc).__name__)
+                    diagnostic["elapsedMs"] = round((time.monotonic() - started_at) * 1000)
+                    on_transport_event("model.transportFailed", diagnostic)
                 if attempt_id is not None:
                     await record_attempt(attempt_id, {}, status="failed")
                 raise
+            finally:
+                request.transport_diagnostic = None
+            if attempt > 1 and diagnostic is not None and on_transport_event and "transport" in diagnostic:
+                on_transport_event("model.transportRecovered", diagnostic)
             if attempt_id is not None:
                 await record_attempt(attempt_id, result.usage, status="completed")
             return result
 
-        return await finalize(await _with_retries(accounted_operation, can_retry, on_retry))
+        return await finalize(await _with_retries(accounted_operation, can_retry, on_retry, codex_turn=codex_turn))

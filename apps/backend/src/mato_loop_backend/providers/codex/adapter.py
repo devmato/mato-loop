@@ -21,6 +21,7 @@ from collections.abc import Mapping
 
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.providers.codex import oauth as codex_oauth
+from mato_loop_backend.providers.codex.socket import RetryOverHttp
 
 
 async def discover(
@@ -80,19 +81,21 @@ async def operation(
         if state is not None and state.routing_token is None and token and len(token) <= 4096:
             state.routing_token = token
 
+    websocket = bool(state is not None and request.prompt_cache_key and request.stream and get_runtime_config().codex_websocket_enabled)
+
     async def execute() -> ProviderResult:
+        nonlocal websocket
         attempt_headers = dict(headers)
         if state is not None and state.routing_token:
             attempt_headers["x-codex-turn-state"] = state.routing_token
-        return await runtime.responses_api(
-            url=codex_oauth.CODEX_RESPONSES_URL,
-            headers=attempt_headers,
-            request=request,
-            on_delta=on_delta,
-            on_reasoning=on_reasoning,
-            on_response_headers=capture_headers,
-            **({"codex_websocket": True} if state is not None and request.prompt_cache_key and request.stream
-               and get_runtime_config().codex_websocket_enabled else {}),
-        )
+        try:
+            return await runtime.responses_api(
+                url=codex_oauth.CODEX_RESPONSES_URL, headers=attempt_headers, request=request,
+                on_delta=on_delta, on_reasoning=on_reasoning, on_response_headers=capture_headers,
+                **({"codex_websocket": True} if websocket else {}),
+            )
+        except RetryOverHttp:
+            websocket = False
+            raise
 
     return execute

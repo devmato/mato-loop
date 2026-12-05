@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import re
@@ -1582,7 +1583,7 @@ async def test_transient_errors_use_increasing_delays_and_report_attempts(
     events = []
     sleep = AsyncMock(side_effect=lambda delay: events.append(("sleep", delay)))
     on_retry = AsyncMock(
-        side_effect=lambda attempt, _total, _status, _code: events.append(
+        side_effect=lambda attempt, _total, _status, _code, _delay: events.append(
             ("retry", attempt)
         )
     )
@@ -1594,10 +1595,10 @@ async def test_transient_errors_use_increasing_delays_and_report_attempts(
     assert operation.await_count == 3
     assert [item.args for item in sleep.await_args_list] == [(2.0,), (5.0,)]
     assert [item.args for item in on_retry.await_args_list] == [
-        (2, 3, 503, "provider.unavailable"),
-        (3, 3, 503, "provider.unavailable"),
+        (2, 3, 503, "provider.unavailable", 2.0),
+        (3, 3, 503, "provider.unavailable", 5.0),
     ]
-    assert events == [("sleep", 2.0), ("retry", 2), ("sleep", 5.0), ("retry", 3)]
+    assert events == [("retry", 2), ("sleep", 2.0), ("retry", 3), ("sleep", 5.0)]
 
 
 async def test_non_transient_error_is_not_retried() -> None:
@@ -1607,6 +1608,16 @@ async def test_non_transient_error_is_not_retried() -> None:
         await _with_retries(operation)
 
     operation.assert_awaited_once()
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_codex_disconnect_stops_after_backoff_or_cancellation(monkeypatch, cancel):
+    operation = AsyncMock(side_effect=ProviderError("interrupted", code="provider.connectionInterrupted"))
+    sleep = AsyncMock(side_effect=asyncio.CancelledError if cancel else None)
+    monkeypatch.setattr(service_module.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError if cancel else ProviderError):
+        await _with_retries(operation, codex_turn=True)
+    assert ([c.args[0] for c in sleep.await_args_list], operation.await_count) == (([2], 1) if cancel else ([2, 5, 10], 4))
 
 
 async def test_transient_error_is_not_retried_after_stream_output() -> None:

@@ -95,9 +95,10 @@ export function mergeAgentActivity(current, details) {
       next[key] = Number.isInteger(details[key]) ? details[key] : null
     }
     next.phase = details.phase
+    next.providerRetryDelay = details.providerRetryDelay ?? null
     next.activityLabel = typeof details.activityLabel === 'string' ? details.activityLabel.trim() || null : null
     next.reasoningLabel = next.phase === 'waiting_model' && current.phase === 'waiting_model'
-      && next.modelRequest === current.modelRequest ? current.reasoningLabel : null
+      && next.modelRequest === current.modelRequest && next.providerRetryDelay == null ? current.reasoningLabel : null
     next.startedAt = (agentActivityDisplayKey(current) === agentActivityDisplayKey(next) && current.startedAt)
       || details.startedAt || new Date().toISOString()
   }
@@ -146,6 +147,12 @@ export function agentRunPresentation({
     return { ...hidden, announcement: 'Antwort' }
   }
   streamReasoning ||= entries.findLast((entry) => entry.type === 'reasoning' && entry.live)?.reasoning
+  if (!stopping && !approval && !question && activity?.phase === 'waiting_model' && activity.providerRetryDelay != null && !streamReasoning) {
+    const label = `Erneuter Modellversuch ${activity.providerAttempt} von ${activity.providerAttemptTotal} (Wartezeit: ${activity.providerRetryDelay} s)`
+    return { showActivity: true, label, summary: '', announcement: label, entry: {
+      key: 'activity-status', type: 'reasoning', active: true, presentation: { title: label, summary: '', icon: 'sync' }
+    } }
+  }
   const suppliedReasoningLabel = typeof activity?.reasoningLabel === 'string'
     ? activity.reasoningLabel.trim()
     : ''

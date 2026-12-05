@@ -1,11 +1,146 @@
 import json
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import pytest
 from aiohttp import web
+from runtime_helpers import SOURCE_CITATION, _assistant_messages, _runtime_setup, _tool_messages
 
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.codex import socket as codex_socket
 from mato_loop_backend.providers.openai_compatible import _responses_replay_items
+
+
+@pytest.mark.parametrize("incomplete", [False, True])
+async def test_interrupted_tool_round_resumes_without_replaying_tools(monkeypatch, unused_tcp_port, incomplete):
+    from mato_loop_backend.agent.runtime import AgentRuntime
+    from mato_loop_backend.models import Message
+    from mato_loop_backend.providers import service
+    from mato_loop_backend.providers.codex import oauth
+    from mato_loop_backend.settings import AiProviderSettings, SettingsStore
+    from mato_loop_backend.tools.catalog import tool_registry
+
+    complete = service.ProviderService.complete
+    timeline = Mock()
+    monkeypatch.setattr("mato_loop_backend.agent.model_turn.diagnostic_access_active", AsyncMock(return_value=True))
+    monkeypatch.setattr("mato_loop_backend.agent.model_turn.schedule_diagnostic_event", timeline)
+    db, run, _, _, events = await _runtime_setup(monkeypatch, [], model_id="openai-codex/gpt-6.1-terra", input_budget_tokens=100_000)
+    settings = await SettingsStore.load(db, AiProviderSettings)
+    provider = settings.providers[0]
+    provider.adapter_type, provider.credential_id = "openai-codex", uuid4()
+    monkeypatch.setattr(service.ProviderService, "complete", staticmethod(complete))
+    monkeypatch.setattr(service, "load_credential", AsyncMock(return_value=object()))
+    monkeypatch.setattr(service, "refresh_codex_credential", AsyncMock(return_value={"access": "fixture", "account_id": "fixture"}))
+    monkeypatch.setattr(service, "start_attempt", AsyncMock(return_value=None))
+    db.add.side_effect = lambda record: AgentRuntime._records.return_value.append(record) if isinstance(record, Message) else None
+    url = f"http://127.0.0.1:{unused_tcp_port}/responses"
+    monkeypatch.setattr(oauth, "CODEX_RESPONSES_URL", url)
+    requests, connections = [], []
+    answer = f"Antwort {SOURCE_CITATION}"
+    completed_call = {"type": "function_call", "id": "completed", "call_id": "completed",
+                      "name": "web_search", "arguments": json.dumps({"query": "test"})}
+
+    async def serve(request):
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        async for frame in socket:
+            requests.append(json.loads(frame.data))
+            connections.append(request.transport)
+            if len(requests) <= 2:
+                call = completed_call if len(requests) == 1 else {**completed_call, "id": "abandoned", "call_id": "abandoned"}
+                await socket.send_json({"type": "response.output_item.done", "item": call})
+                if len(requests) == 2:
+                    await socket.send_json({"type": "response.output_text.delta", "delta": "Interrupted draft"})
+                    if incomplete:
+                        await socket.send_json({"type": "response.incomplete", "response": {"status": "incomplete"}})
+                    await socket.close()
+                    break
+            else:
+                await socket.send_json({"type": "response.output_text.delta", "delta": answer})
+            await socket.send_json({"type": "response.completed", "response": {"id": "response-1", "output": [call] if len(requests) == 1 else []}})
+        return socket
+
+    app = web.Application()
+    app.router.add_get("/responses", serve)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
+        if incomplete:
+            with pytest.raises(ProviderError) as error:
+                await AgentRuntime._execute_loop(db, run)
+            assert error.value.public_code == "provider.invalidResponse"
+        else:
+            await AgentRuntime._execute_loop(db, run)
+    finally:
+        await codex_socket.close_idle()
+        await runner.cleanup()
+    assert [msg.tool_call_id for msg in _tool_messages(db)] == ["completed"]
+    tool_registry._execute_definition.assert_awaited_once()
+    if incomplete:
+        assert len(requests) == 2
+        return
+    assert len(requests) == 3 and connections[0] is connections[1] and connections[1] is not connections[2]
+    assert requests[1]["previous_response_id"] == "response-1" and "previous_response_id" not in requests[2]
+    assert requests[2]["input"] == requests[0]["input"] + _responses_replay_items([completed_call]) + requests[1]["input"]
+    assert any(event.get("providerAttempt") == 2 and event.get("modelRequest") == 2 for event in events)
+    assert [msg.content for msg in _assistant_messages(db) if msg.content] == [answer]
+    recorded = [call for call in timeline.call_args_list if call.args[1].startswith("model.transport")]
+    assert [(c.args[1], c.kwargs["run_id"], c.kwargs["correlation_id"], c.kwargs["payload"]["attempt"]) for c in recorded] == [
+        ("model.transportFailed", run.id, "model:2", 1), ("model.transportRecovered", run.id, "model:2", 2),
+    ]
+    failure = recorded[0].kwargs["payload"].copy()
+    assert failure.pop("elapsedMs") >= 0
+    assert failure == {"attempt": 1, "transport": "websocket", "stage": "receive", "reused": True, "inputMode": "delta",
+                       "receivedEvent": True, "closeCode": 1000, "exceptionClass": "ConnectionError", "errorCode": "provider.connectionInterrupted"}
+
+
+@pytest.mark.parametrize("sse,code,total", [
+    ('data: {"type":"response.output_item.added","item":{"type":"function_call"}}\n\n', "provider.connectionInterrupted", 4),
+    ("data: {\n\n", "provider.invalidResponse", 2),
+    ('data: {"type":"error","error":{"type":"invalid_request_error"}}\n\n', "provider.requestFailed", 2),
+])
+async def test_rejected_socket_charges_http_to_same_budget(monkeypatch, unused_tcp_port, sse, code, total):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from mato_loop_backend.providers import service
+    from mato_loop_backend.providers.base import ProviderTurnState
+    from mato_loop_backend.providers.codex import oauth
+    from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig
+
+    methods = []
+    recorded = []
+
+    async def serve(request):
+        methods.append(request.method)
+        if request.method == "GET":
+            return web.Response(status=200)
+        return web.Response(text=sse, content_type="text/event-stream")
+
+    app = web.Application()
+    app.router.add_route("*", "/responses", serve)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    monkeypatch.setattr(oauth, "CODEX_RESPONSES_URL", f"http://127.0.0.1:{unused_tcp_port}/responses")
+    monkeypatch.setattr(service, "refresh_codex_credential", AsyncMock(return_value={"access": "fixture", "account_id": "fixture"}))
+    provider = LlmProviderConfig(name="Codex", adapter_type="openai-codex", credential_id=uuid4())
+    db = AsyncMock(spec=AsyncSession)
+    db.get.return_value.user_id = None
+    try:
+        await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
+        with pytest.raises(ProviderError) as error:
+            await service.ProviderService.complete(db, provider=provider, safety_reserve_tokens=4096,
+                on_transport_event=lambda event, data: recorded.append((event, data)),
+                model=ModelConfig(provider_id=provider.id, model_id="openai-codex/gpt-6.1-terra"),
+                messages=[{"role": "user", "content": "fixture"}], tools=[], turn_state=ProviderTurnState(), prompt_cache_key="fixture")
+        assert (error.value.public_code, methods) == (code, ["GET", *["POST"] * (total - 1)])
+        assert [(event, data["attempt"], data["transport"], data["stage"], data["statusCode"]) for event, data in recorded] == [
+            ("model.transportFailed", 1, "websocket", "connect", 200),
+            *[("model.transportFailed", i, "http", "receive", 200) for i in range(2, total + 1)],
+        ]
+        assert all(data["receivedEvent"] for _, data in recorded[1:])
+    finally:
+        await runner.cleanup()
 
 
 async def test_delta_after_final_answer_and_full_after_history_removal(unused_tcp_port):
@@ -45,7 +180,6 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
                 body={"input": history},
                 timeout=5,
                 replay=_responses_replay_items,
-                fallback=None,
             )
             assert [event["type"] async for event in stream] == ["response.completed"]
         assert [(body.get("previous_response_id"), body["input"]) for body in sent] == [
@@ -59,7 +193,7 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
         await runner.cleanup()
 
 
-@pytest.mark.parametrize("outcome", ["handshake_rejected", "previous_response_not_found", "lost_after_send", "rate_limit_exceeded", "context_length_exceeded"])
+@pytest.mark.parametrize("outcome", ["handshake_rejected", "previous_response_not_found", "lost_after_send", "malformed", "rate_limit_exceeded", "context_length_exceeded"])
 async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcome):
     async def serve(request):
         if outcome == "handshake_rejected":
@@ -67,13 +201,12 @@ async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcom
         socket = web.WebSocketResponse()
         await socket.prepare(request)
         await socket.receive_json()
-        if outcome != "lost_after_send":
+        if outcome == "malformed":
+            await socket.send_str("{")
+        elif outcome != "lost_after_send":
             await socket.send_json({"type": "error", "error": {"code": outcome}})
         await socket.close()
         return socket
-
-    async def fallback():
-        yield {"via": "http"}
 
     app = web.Application()
     app.router.add_get("/responses", serve)
@@ -83,11 +216,12 @@ async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcom
         await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
         stream = codex_socket.events(
             url=f"http://127.0.0.1:{unused_tcp_port}/responses", headers={}, scope={}, body={"input": []},
-            timeout=5, replay=_responses_replay_items, fallback=fallback,
+            timeout=5, replay=_responses_replay_items,
         )
-        if outcome == "lost_after_send":
-            with pytest.raises(ProviderError, match="interrupted"):
+        if outcome in {"lost_after_send", "malformed"}:
+            with pytest.raises(ProviderError) as error:
                 await anext(stream)
+            assert error.value.public_code == ("provider.invalidResponse" if outcome == "malformed" else "provider.connectionInterrupted")
         elif outcome in {"rate_limit_exceeded", "context_length_exceeded"}:
             with pytest.raises(ProviderError) as error:
                 await anext(stream)
@@ -95,6 +229,7 @@ async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcom
                 ("provider.rateLimited", 429) if outcome == "rate_limit_exceeded" else ("agent.contextWindowExceeded", 400)
             )
         else:
-            assert [event async for event in stream] == [{"via": "http"}]
+            with pytest.raises(codex_socket.RetryOverHttp):
+                await anext(stream)
     finally:
         await runner.cleanup()

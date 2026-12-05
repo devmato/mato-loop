@@ -1423,8 +1423,11 @@ async def test_provider_retry_publishes_waiting_model_phase(monkeypatch) -> None
 
     await AgentRuntime._execute_loop(db, run)
     events.clear()
-    await requests[0]["on_retry"](2, 3, 503, "provider.requestFailed")
+    await requests[0]["on_delta"]("Partial response")
+    await requests[0]["on_retry"](2, 3, 503, "provider.requestFailed", 2.0)
 
+    assert [event["type"] for event in events[:-1]] == ["message.delta", "message.continued"]
+    events = events[-1:]
     started_at = events[0].pop("startedAt")
     assert isinstance(started_at, str)
     assert events == [
@@ -1435,6 +1438,7 @@ async def test_provider_retry_publishes_waiting_model_phase(monkeypatch) -> None
             "modelRequest": 1,
             "providerAttempt": 2,
             "providerAttemptTotal": 3,
+            "providerRetryDelay": 2.0,
             "userMessageId": str(AgentRuntime._records.return_value[0].id),
         }
     ]

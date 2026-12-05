@@ -17,6 +17,9 @@ describe('agent activity', () => {
     expect(entry.presentation.summary).toContain('offene Aufgaben')
   })
   it('uses safe German labels for runtime phases', () => {
+    expect(agentRunPresentation({ running: true, activity: {
+      phase: 'waiting_model', providerAttempt: 4, providerAttemptTotal: 4, providerRetryDelay: 10
+    } }).label).toBe('Erneuter Modellversuch 4 von 4 (Wartezeit: 10 s)')
     expect(agentActivityLabel({ phase: 'preparing_context' }))
       .toBe('Verarbeite Anfrage')
     expect(agentActivityLabel({ phase: 'waiting_model', modelRequest: 1 }))

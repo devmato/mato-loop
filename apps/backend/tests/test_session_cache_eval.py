@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from mato_loop_backend import session_cache_eval
-from mato_loop_backend.models import UserAccount
+from mato_loop_backend.models import Message, UserAccount
 from mato_loop_backend.session_cache_eval import (
     SessionCacheEvaluator,
     parser,
@@ -91,6 +91,37 @@ def test_first_checkpoint_requires_cache_reads_on_the_result_that_was_kept():
     assert not session_cache_eval._accepted_summaries_hit_cache(rows)
     accepted["cachedInputTokens"] = 123_000
     assert session_cache_eval._accepted_summaries_hit_cache(rows)
+
+
+@pytest.mark.parametrize("input_tokens,final_round,batch_reads,passed", [
+    (270_000, 3, False, True), (None, 3, False, False),
+    (270_000, None, False, False), (270_000, 3, True, False),
+])
+async def test_sequential_reads_require_one_call_per_round_and_measured_size(monkeypatch, input_tokens, final_round, batch_reads, passed):
+    evaluator = SessionCacheEvaluator(Namespace(history_batches=2, tool_rounds=2))
+    evaluator._json = AsyncMock(side_effect=[{"preferredExecutionAgentId": None}, {"session": {"id": str(uuid4())}}, {}])
+    evaluator._send = AsyncMock(return_value=uuid4())
+    evaluator._record = AsyncMock(return_value={"passed": True, "inputTokens": input_tokens, "modelRequest": final_round})
+    db = AsyncMock()
+
+    @asynccontextmanager
+    async def session_factory():
+        yield db
+
+    async def run_records(_query):
+        ids = [str(record.id) for record in db.add_all.call_args.args[0] if record.role == "tool"]
+        reads = [{"name": "session_tool_result_read", "arguments": {"message_id": id_}} for id_ in ids]
+        calls = [reads, [{"name": "shell_run", "arguments": {}}]] if batch_reads else [[read] for read in reads]
+        return [Message(role="assistant", tool_calls=batch, provider_data={"_matoloop": {"performance": {"modelRequest": i}}})
+                for i, batch in enumerate(calls, 1)] + [
+            Message(role="tool", content=f'{{"messageId":"{id_}"}}', provider_data={"_matoloop": {"toolName": "session_tool_result_read"}})
+            for id_ in ids
+        ]
+
+    db.scalars.side_effect = run_records
+    monkeypatch.setattr(session_cache_eval, "AsyncSessionFactory", session_factory)
+    [row] = await evaluator.long_history()
+    assert (row["passed"], row["inputTokens"]) == (passed, input_tokens)
 
 
 async def test_backend_rejects_eval_ledger_outside_dev(monkeypatch, tmp_path):

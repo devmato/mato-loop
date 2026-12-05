@@ -3,6 +3,8 @@
 import asyncio
 import hashlib
 import json
+import logging
+import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -40,6 +42,10 @@ class Channel:
 _idle: dict[bytes, Channel] = {}
 
 
+class RetryOverHttp(ProviderError):
+    """The socket was explicitly rejected. Charge HTTP to the next attempt."""
+
+
 async def close_idle() -> None:
     channels = list(_idle.values())
     _idle.clear()
@@ -65,7 +71,7 @@ async def events(
     body: dict,
     timeout: float,
     replay: Callable,
-    fallback: Callable,
+    diagnostic: dict | None = None,
 ) -> AsyncIterator[dict]:
     key = _digest([url, scope, {k: v for k, v in headers.items() if k != "x-codex-turn-state"}])
     invariant = _digest({k: v for k, v in body.items() if k != "input"})
@@ -88,7 +94,12 @@ async def events(
             await channel.client.close()
             channel = None
     client = channel.client if channel else aiohttp.ClientSession(trust_env=True)
-    retained = started = sent = rejected = False
+    retained = started = False
+    stage = "connect"
+    begin = time.monotonic()
+    ws = None
+    reused = channel is not None
+    close_code = None
     try:
         async with asyncio.timeout(timeout):
             ws = (
@@ -100,24 +111,29 @@ async def events(
                     headers={**headers, "OpenAI-Beta": "responses_websockets=2026-02-06"},
                 )
             )
-            # A failed write can still have reached the provider. Never send it twice.
-            sent = True
+            stage = "send"
             await ws.send_json(message)
+            stage = "receive"
             async for frame in ws:
+                if diagnostic is not None:
+                    diagnostic["receivedEvent"] = True
                 if frame.type != aiohttp.WSMsgType.TEXT:
-                    break
+                    if frame.type == aiohttp.WSMsgType.ERROR and isinstance(frame.data, Exception):
+                        raise frame.data
+                    raise ProviderError("Unexpected provider frame", code="provider.invalidResponse")
                 event = json.loads(frame.data)
                 if not isinstance(event, dict):
                     raise ProviderError("Invalid provider stream event", code="provider.invalidResponse")
                 kind = event.get("type")
+                if not isinstance(kind, str) and not event.get("error"):
+                    raise ProviderError("Invalid provider stream event", code="provider.invalidResponse")
                 if kind == "error" or event.get("error"):
                     error = event.get("error") or event
                     if not started and isinstance(error, dict) and error.get("code") in {
                         "previous_response_not_found",
                         "websocket_connection_limit_reached",
                     }:
-                        rejected = True
-                        break
+                        raise RetryOverHttp("Provider rejected socket continuation", code="provider.connectionInterrupted")
                     from mato_loop_backend.providers.openai_compatible import (
                         _failed_response_error,
                         _provider_error_code,
@@ -169,15 +185,35 @@ async def events(
                 yield event
                 if kind in {"response.completed", "response.incomplete", "response.failed"}:
                     return
-    except (aiohttp.ClientError, OSError, TimeoutError, ValueError) as exc:
-        if started or sent:
-            raise ProviderError(
-                "Provider stream interrupted", code="provider.invalidResponse"
-            ) from exc
+            if diagnostic is not None and (cause := ws.exception()) is not None:
+                diagnostic["exceptionClass"] = type(cause).__name__
+            raise ConnectionError("Socket closed before a terminal event")
+    except (aiohttp.ClientError, aiohttp.WebSocketError, OSError, ValueError) as exc:
+        close_code = exc.code if isinstance(exc, aiohttp.WebSocketError) else ws.close_code if ws is not None else None
+        logging.getLogger(__name__).warning(
+            "Codex WebSocket failure: stage=%s reused=%s input=%s receivedEvent=%s exception=%s close=%s elapsedMs=%d",
+            stage, channel is not None, "delta" if "previous_response_id" in message else "full", started,
+            type(exc).__name__, close_code, (time.monotonic() - begin) * 1000,
+        )
+        if isinstance(exc, aiohttp.WSServerHandshakeError):
+            if diagnostic is not None:
+                diagnostic["statusCode"] = exc.status
+            if 200 <= exc.status < 300 or exc.status in {404, 405, 426}:
+                raise RetryOverHttp("WebSocket upgrade unavailable", code="provider.connectionInterrupted") from exc
+            raise ProviderError("Provider rejected handshake", status_code=exc.status) from exc
+        if isinstance(exc, (aiohttp.ClientSSLError, aiohttp.ServerFingerprintMismatch)):
+            raise ProviderError("Unable to verify provider connection", code="provider.requestFailed") from exc
+        if close_code == 1009:
+            raise ProviderError("Provider frame too large", code="provider.responseTooLarge") from exc
+        if isinstance(exc, ValueError) or close_code in {1002, 1003, 1007, 1008}:
+            raise ProviderError("Invalid provider stream", code="provider.invalidResponse") from exc
+        code = "provider.timeout" if isinstance(exc, TimeoutError) else "provider.connectionInterrupted"
+        raise ProviderError("Provider stream interrupted", code=code) from exc
     finally:
+        if diagnostic is not None:
+            diagnostic.setdefault("receivedEvent", False)
+            diagnostic.update(transport="websocket", stage=stage, reused=reused,
+                              inputMode="delta" if "previous_response_id" in message else "full",
+                              closeCode=close_code or (ws.close_code if ws is not None else None))
         if not retained:
             await client.close()
-    if started or (sent and not rejected):
-        raise ProviderError("Provider stream interrupted", code="provider.invalidResponse")
-    async for event in fallback():
-        yield event

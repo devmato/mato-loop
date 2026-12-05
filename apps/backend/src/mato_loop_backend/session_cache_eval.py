@@ -311,9 +311,44 @@ class SessionCacheEvaluator:
                 ('assistant', {'content': 'Batch checked.'})])
         async with AsyncSessionFactory() as db:
             start = datetime.now(UTC) - timedelta(hours=1)
-            db.add_all([Message(session_id=sid, role=role, trust_level='public', created_at=start + timedelta(seconds=i),
-                                **{'content': '', **fields}) for i, (role, fields) in enumerate(messages)])
+            records = [Message(id=uuid4(), session_id=sid, role=role, trust_level='public', created_at=start + timedelta(seconds=i),
+                               **{'content': '', **fields}) for i, (role, fields) in enumerate(messages)]
+            db.add_all(records)
             await db.commit()
+        if self.args.tool_rounds:
+            ids = [str(record.id) for record in records if record.role == 'tool'][-self.args.tool_rounds:]
+            prompt = ("Test sequential retrieval. Read these tool result IDs in order, exactly one session_tool_result_read per model round. "
+                      "Wait for each result before requesting the next. Use offset 4000. Do not run shell commands. "
+                      "When all reads are complete reply only OK. IDs: " + ', '.join(ids))
+            started = time.monotonic()
+            rid = await self._send(sid, prompt)
+            row = await self._record(turn=1, phase='sequential_reads', expected='OK', session_id=sid, run_id=rid,
+                                     started=started, previous=None)
+            async with AsyncSessionFactory() as db:
+                records = list(await db.scalars(select(Message).where(
+                    Message.session_id == sid, Message.role.in_(('assistant', 'tool')),
+                    Message.provider_data['_matoloop']['runId'].astext == str(rid),
+                ).order_by(Message.created_at, Message.id)))
+            call_rounds = [(record.provider_data['_matoloop']['performance']['modelRequest'], [
+                (call['name'], call['arguments'].get('message_id')) for call in record.tool_calls
+            ]) for record in records if record.role == 'assistant' and record.tool_calls]
+            read_ids = []
+            for record in records:
+                if record.role != 'tool':
+                    continue
+                host = record.provider_data['_matoloop']
+                if host.get('toolName') == 'session_tool_result_read' and not (record.error_code or host.get('errorCode')):
+                    payload = json.loads(record.content)
+                    if isinstance(payload, dict) and 'messageId' in payload:
+                        read_ids.append(payload['messageId'])
+            row['verifiedReads'] = len(read_ids)
+            row['passed'] &= (
+                read_ids == ids
+                and call_rounds == [(i, [('session_tool_result_read', id_)]) for i, id_ in enumerate(ids, 1)]
+                and type(row['modelRequest']) is int and row['modelRequest'] == len(ids) + 1
+                and type(row['inputTokens']) is int and row['inputTokens'] >= 250_000
+            )
+            return [row]
         rows = []
         extras = [''] * self.args.history_turns
         extras[min(2, len(extras) - 1)] = 'inventory checks passed.\n' * 1600
@@ -471,7 +506,7 @@ async def run(args: argparse.Namespace) -> int:
         passed = all(row['passed'] for row in rows) and all(
             (row['reusablePrefixCoverage'] or 0) >= 0.95 for previous, row in zip(rows, rows[1:], strict=False)
             if previous.get('checkpoints') == row.get('checkpoints'))
-        if args.long_history:
+        if args.long_history and not args.tool_rounds:
             passed &= max(row['inputTokens'] or 0 for row in rows) > 100_000
             passed &= _accepted_summaries_hit_cache(rows)
             passed &= any(row['phase'] == 'warm_post_checkpoint' for row in rows)
@@ -560,6 +595,7 @@ def parser() -> argparse.ArgumentParser:
     value.add_argument('--output', default='/workspace/data/session-cache.json')
     value.add_argument('--marker', help='Expected contents of cache-marker.txt on the second test computer')
     value.add_argument('--long-history', action='store_true', help='Measure repeated turns near the compaction boundary')
+    value.add_argument('--tool-rounds', type=int, default=0, choices=range(16), help='Use a single long-history run with sequential synthetic result reads instead of checkpoint turns')
     value.add_argument('--history-batches', type=int, default=34, help='Synthetic exchange count for --long-history')
     value.add_argument('--history-turns', type=int, default=5, choices=range(2, 6),
                        help='Measured --long-history turns; the third, or last, adds growth that triggers compaction')
@@ -569,6 +605,8 @@ def parser() -> argparse.ArgumentParser:
 def main() -> None:
     argument_parser = parser()
     args = argument_parser.parse_args()
+    if args.tool_rounds and (not args.long_history or args.history_batches < args.tool_rounds):
+        argument_parser.error('--tool-rounds requires --long-history with at least as many history batches')
     if not args.model and args.adapter not in DEFAULT_MODELS:
         argument_parser.error(f"--model is required for --adapter {args.adapter}")
     if not args.marker and not args.long_history:
