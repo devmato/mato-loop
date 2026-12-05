@@ -907,6 +907,8 @@ async def execute_loop_body(
             "offeredToolCount": len(schemas),
             "offeredToolNames": [schema["name"] for schema in schemas],
             "toolSchemaTokens": tool_schema_tokens,
+            "modelId": model.model_id,
+            "providerId": str(provider.id),
             "estimatedInputTokens": projection.estimated_input_tokens,
             "inputTokenSource": projection.input_token_source,
             "inputBudgetTokens": projection.input_budget_tokens,

@@ -10,12 +10,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from mato_loop_backend.api.routes.token_usage import _usage, router
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
-from mato_loop_backend.models import TokenUsage, UserAccount
+from mato_loop_backend.models import ChatSession, Message, TokenUsage, UserAccount
 from mato_loop_backend.providers import service
 from mato_loop_backend.providers import usage as usage_service
 from mato_loop_backend.providers.base import ProviderError, ProviderResult
-from mato_loop_backend.providers.usage import UsageContext
+from mato_loop_backend.providers.usage import UsageContext, session_chat_usage
 from mato_loop_backend.security import require_user
+from mato_loop_backend.sessions.service import session_model_context
 from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig
 
 
@@ -92,6 +93,71 @@ async def test_usage_aggregates_only_owner_and_reports_missing(request):
                 (owner.id, 12, 5, 1),
             ]
             await db.rollback()
+    finally:
+        await engine.dispose()
+
+
+async def test_session_chat_usage_weights_only_reported_cache_data(request):
+    if not request.config.getoption("--subagent-db"):
+        pytest.skip("requires the development PostgreSQL database")
+    engine = create_async_engine(get_runtime_config().database_url)
+    factory = async_sessionmaker(engine)
+    try:
+        async with factory() as db:
+            owner, other = (UserAccount(id=uuid4(), username=f"usage-{uuid4().hex}") for _ in range(2))
+            db.add_all([owner, other])
+            await db.flush()
+            provider_id, session_id, empty_session_id = uuid4(), uuid4(), uuid4()
+            defaults = dict(user_id=owner.id, session_id=session_id, provider_id=provider_id,
+                            provider_name="test", model_id="test", purpose="chat", status="completed",
+                            input_tokens=100, output_tokens=5, cached_input_tokens=80)
+            db.add_all(TokenUsage(**(defaults | row)) for row in [
+                {},
+                dict(input_tokens=20, cached_input_tokens=0, cache_write_input_tokens=20),
+                dict(input_tokens=400, output_tokens=None, cached_input_tokens=None),
+                dict(user_id=other.id), dict(session_id=uuid4()),
+                dict(purpose="title"), dict(status="interrupted"),
+                dict(provider_id=uuid4()), dict(model_id="other"),
+            ])
+            await db.flush()
+            model = ModelConfig(provider_id=provider_id, model_id="test")
+            usage = await session_chat_usage(db, session_id, owner.id, model=model)
+            assert usage.model_dump() == {
+                "inputTokens": 520, "outputTokens": 10, "cachedInputTokens": 80,
+                "cacheWriteInputTokens": 20, "cacheHitPercentage": 67,
+                "modelCalls": 3, "callsWithUsage": 2, "callsWithCache": 2,
+            }
+            empty = await session_chat_usage(db, empty_session_id, owner.id)
+            assert empty == usage_service.SessionChatUsage()
+    finally:
+        await engine.dispose()
+
+
+async def test_session_model_context_skips_newer_messages_without_matching_context(request):
+    if not request.config.getoption("--subagent-db"):
+        pytest.skip("requires the development PostgreSQL database")
+    engine = create_async_engine(get_runtime_config().database_url)
+    factory = async_sessionmaker(engine)
+    try:
+        async with factory() as db:
+            user = UserAccount(id=uuid4(), username=f"context-{uuid4().hex}")
+            db.add(user)
+            await db.flush()
+            session = ChatSession(user_id=user.id)
+            db.add(session)
+            await db.flush()
+            model = ModelConfig(provider_id=uuid4(), model_id="test")
+            performance = {"providerId": str(model.provider_id), "modelId": model.model_id, "inputBudgetTokens": 100}
+            for fields in (
+                {"estimatedInputTokens": 41},
+                {"estimatedInputTokens": 60, "providerId": str(uuid4())},
+                {"activeDurationMs": 1000},
+            ):
+                db.add(Message(session_id=session.id, role="assistant", provider_data={
+                    "_matoloop": {"performance": performance | fields},
+                }))
+                await db.flush()
+            assert await session_model_context(db, session.id, model) == {"estimatedInputTokens": 41, "inputBudgetTokens": 100}
     finally:
         await engine.dispose()
 

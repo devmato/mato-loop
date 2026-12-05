@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { toRaw } from 'vue'
 import { api } from 'src/boot/axios'
 import { useAuthStore } from 'stores/auth'
 import {
@@ -120,6 +121,7 @@ export const useProviderStore = defineStore('providers', {
     personalProvidersEnabled: false,
     personalPolicyLoaded: false,
     codex: {},
+    codexQuota: null,
     loading: false,
     loadVersion: 0,
     lastLoadComplete: false
@@ -144,6 +146,22 @@ export const useProviderStore = defineStore('providers', {
     }
   },
   actions: {
+    async fetchCodexQuota(providerId, signal) {
+      const owner = useAuthStore().userId
+      if (!owner) return
+      const previous = this.codexQuota
+      const request = {
+        providerId, owner, data: previous?.providerId === providerId && previous.owner === owner ? previous.data : null
+      }
+      this.codexQuota = request
+      let data = null
+      try {
+        ({ data } = await api.get(`/providers/${providerId}/codex/quota`, { signal, suppressErrorToast: true }))
+      } catch { /* Quota is optional; do not interrupt the session. */ }
+      if (!signal.aborted && useAuthStore().userId === owner && toRaw(this.codexQuota) === request) {
+        this.codexQuota = { providerId, owner, data }
+      }
+    },
     async fetchPersonalPolicy() {
       try {
         const { data } = await api.get('/providers/personal-policy')
@@ -294,6 +312,7 @@ export const useProviderStore = defineStore('providers', {
       return (await api.get(`/providers/codex/login/${loginId}`, scopeConfig(this.scope))).data
     },
     async refreshAfterCodexLogin(providerId) {
+      this.codexQuota = null
       await this.fetchAll()
       const id = providerId
         || this.providers.find((provider) => provider.adapterType === 'openai-codex')?.id
@@ -303,6 +322,7 @@ export const useProviderStore = defineStore('providers', {
       const scope = this.scope
       const ids = new Set(this.providers.filter((provider) => provider.adapterType === 'openai-codex').map((provider) => provider.id))
       await api.delete('/providers/codex/logout', scopeConfig(scope))
+      if (ids.has(this.codexQuota?.providerId)) this.codexQuota = null
       if (this.scope === scope) this.codex = { authenticated: false, accountId: null }
       const disconnect = (provider) => ids.has(provider.id) ? { ...provider, hasCredential: false } : provider
       this.providers = this.providers.map(disconnect)

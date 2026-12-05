@@ -12,6 +12,8 @@ import { sessionsActions } from 'src/features/chat/sessions'
 import { outboxActions } from 'src/features/chat/outbox'
 import { streamActions } from 'src/features/chat/stream'
 import { useSessionTabsStore } from './session-tabs-store'
+import { sessionModel } from './session-model'
+import { useProviderStore } from 'src/features/providers/store'
 
 export const useChatStore = defineStore('chat', {
   state: () => ({
@@ -22,6 +24,8 @@ export const useChatStore = defineStore('chat', {
     sessionCatalogVersion: 0,
     sessionsProjectId: null,
     current: null,
+    sessionStatistics: null,
+    sessionModelContext: null,
     liveTranscriptSessionId: null,
     personalChatSessionId: null,
     sessionDetails: [],
@@ -118,6 +122,22 @@ export const useChatStore = defineStore('chat', {
     activeAgentProfileId: (state) => state.current
       ? state.drafts.sessionAgentProfiles[state.current.id] || state.current.agentProfileId
       : state.drafts.newSession.options.agentProfileId,
+    selectedSessionModel() {
+      const providers = useProviderStore()
+      const { modelId } = sessionModel(this.activeContext, providers, this.activeAgentProfileId)
+      return (providers.availableModels || providers.models).find(model => model.id === modelId) || null
+    },
+    selectedSessionCodexProviderId() {
+      const providers = useProviderStore()
+      const provider = (providers.availableProviders || providers.providers)
+        .find(item => item.id === this.selectedSessionModel?.providerId)
+      return provider?.adapterType === 'openai-codex' && provider.enabled && provider.hasCredential ? provider.id : null
+    },
+    selectedSessionContext() {
+      const entry = this.sessionModelContext
+      return entry && entry.sessionId === this.current?.id && entry.modelId === this.selectedSessionModel?.id
+        ? entry.data : null
+    },
     activeDraft: (state) => state.current
       ? state.drafts.sessionMessages[state.current.id] || ''
       : state.drafts.newSession.message,
@@ -170,6 +190,34 @@ export const useChatStore = defineStore('chat', {
       const { data } = await api.get('/assistant')
       if (this.draftOwnerUserId === owner && !this.personalChatSessionId) {
         this.personalChatSessionId = data.sessionId || null
+      }
+    },
+    async loadSessionModelContext(sessionId, modelId, signal) {
+      const request = { sessionId, modelId, data: this.selectedSessionContext }
+      this.sessionModelContext = request
+      try {
+        const { data } = await api.get(`/sessions/${sessionId}/model-context`, {
+          params: { modelId }, signal, suppressErrorToast: true
+        })
+        if (!signal.aborted && toRaw(this.sessionModelContext) === request && this.current?.id === sessionId) {
+          this.sessionModelContext = { sessionId, modelId, data }
+        }
+      } catch { /* Leave the last successful measurement for this model visible. */ }
+    },
+    async loadSessionStatistics(sessionId, modelId, signal) {
+      const request = { sessionId, modelId, data: null, status: 'loading' }
+      this.sessionStatistics = request
+      try {
+        const { data } = await api.get(`/sessions/${sessionId}/statistics`, {
+          params: modelId ? { modelId } : undefined, signal, suppressErrorToast: true
+        })
+        if (!signal.aborted && this.current?.id === sessionId && toRaw(this.sessionStatistics) === request) {
+          this.sessionStatistics = { sessionId, modelId, data, status: 'loaded' }
+        }
+      } catch {
+        if (!signal.aborted && this.current?.id === sessionId && toRaw(this.sessionStatistics) === request) {
+          this.sessionStatistics = { sessionId, modelId, data: null, status: 'error' }
+        }
       }
     },
     async ensurePersonalChat() {

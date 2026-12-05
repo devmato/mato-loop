@@ -645,6 +645,10 @@ User-owned chat completions and helper requests record one durable entry per tra
 
 The personal statistics endpoint filters by the authenticated owner; the instance-wide endpoint requires an administrator. Session deletion retains usage, account deletion removes it. Records begin at deployment, not retrospectively. Separate image generation, speech, Realtime and embedding transports are not fully covered. These statistics are not billing data and do not enforce budgets.
 
+`GET /sessions/{session_id}/statistics` aggregates the owner's recorded, completed chat-model attempts, optionally filtered by the selected model and provider. The cache hit percentage divides cached input by total input across attempts reporting both comparable counts. An explicit zero counts as a miss; missing measurements do not affect the rate. The context indicator uses the latest valid estimate attributed to the selected model and provider. Older measurements without that attribution are not matched by name.
+
+Codex account quota is separate from session tokens. The provider quota endpoint returns only the included usage windows reported by Codex, for personal credentials or shared credentials viewed by an administrator. The short-lived quota cache is bound to the credential revision. This read does not enter the model request path or change prompt cache keys.
+
 ### One-Time Auto Migration
 
 Revision `49e718887770` resets existing model output ceilings to Auto, including manual/legacy values, without a backup. Downgrade removes later ceilings rather than recovering old ones. Context/reasoning and other settings remain unchanged. Operational steps are in the [upgrade guide](user/aktualisierung.md#modell-ausgabelimits), not in routine configuration instructions.

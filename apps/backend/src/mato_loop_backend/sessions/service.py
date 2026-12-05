@@ -87,6 +87,7 @@ from mato_loop_backend.settings.models import (
     PLAN_PROFILE_ID,
     ModelAvailability,
     ModelCapability,
+    ModelConfig,
 )
 from mato_loop_backend.settings.session_profiles import SessionProfileSnapshot
 
@@ -134,7 +135,7 @@ async def delete_session_browser_data(
         raise SessionServiceError(409, exc.code, params=exc.params) from exc
 
 
-def _latest_model_context(provider_data: Any) -> dict[str, int] | None:
+def _latest_model_context(provider_data: Any) -> dict[str, int | str] | None:
     runtime_data = provider_data.get("_matoloop") if isinstance(provider_data, dict) else None
     performance = runtime_data.get("performance") if isinstance(runtime_data, dict) else None
     if not isinstance(performance, dict):
@@ -143,7 +144,12 @@ def _latest_model_context(provider_data: Any) -> dict[str, int] | None:
     budget = performance.get("inputBudgetTokens")
     if type(estimated) is not int or estimated < 0 or type(budget) is not int or budget <= 0:
         return None
-    return {"estimatedInputTokens": estimated, "inputBudgetTokens": budget}
+    model_name = runtime_data.get("modelName")
+    return {
+        "estimatedInputTokens": estimated,
+        "inputBudgetTokens": budget,
+        **({"modelName": model_name} if isinstance(model_name, str) and model_name else {}),
+    }
 
 
 def model_available(ai: AiSettings, model_id: UUID | None) -> bool:
@@ -608,24 +614,7 @@ async def session_view_metadata(
 async def _session_detail_metadata(
     db: AsyncSession, item: ChatSession, latest_run: AgentRun | None, session_serializer: PayloadSerializer,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    performance_message = aliased(Message)
-    performance = performance_message.provider_data["_matoloop"]["performance"]
-    latest_performance_provider_data = (
-        select(func.jsonb_build_object(literal("_matoloop").cast(String), func.jsonb_build_object(
-            literal("performance").cast(String), func.jsonb_build_object(
-                literal("estimatedInputTokens").cast(String), performance["estimatedInputTokens"],
-                literal("inputBudgetTokens").cast(String), performance["inputBudgetTokens"],
-            ),
-        )).cast(JSONB))
-        .where(
-            performance_message.session_id == item.id,
-            performance_message.role == "assistant",
-            performance_message.provider_data["_matoloop"].op("?")("performance"),
-        )
-        .order_by(performance_message.created_at.desc(), performance_message.id.desc())
-        .limit(1)
-        .scalar_subquery()
-    )
+    latest_performance_provider_data = _model_context_query(item.id).scalar_subquery()
     (
         last_message_at,
         last_assistant_message_at,
@@ -673,6 +662,37 @@ async def _session_detail_metadata(
         "userRequestCount": user_request_count,
         "latestModelContext": _latest_model_context(latest_performance_data),
     }
+
+
+def _model_context_query(session_id: UUID, model: ModelConfig | None = None):
+    message = aliased(Message)
+    performance = message.provider_data["_matoloop"]["performance"]
+    estimated = performance["estimatedInputTokens"]
+    budget = performance["inputBudgetTokens"]
+    statement = select(func.jsonb_build_object(literal("_matoloop").cast(String), func.jsonb_build_object(
+        literal("modelName").cast(String), message.model_name,
+        literal("performance").cast(String), func.jsonb_build_object(
+            literal("estimatedInputTokens").cast(String), estimated,
+            literal("inputBudgetTokens").cast(String), budget,
+        ),
+    )).cast(JSONB)).where(
+        message.session_id == session_id,
+        message.role == "assistant",
+        func.jsonb_typeof(estimated) == "number",
+        func.jsonb_typeof(budget) == "number",
+        estimated.as_string().op("~")(r"^[0-9]+$"),
+        budget.as_string().op("~")(r"^[1-9][0-9]*$"),
+    )
+    if model is not None:
+        statement = statement.where(
+            performance["modelId"].as_string() == model.model_id,
+            performance["providerId"].as_string() == str(model.provider_id),
+        )
+    return statement.order_by(message.created_at.desc(), message.id.desc()).limit(1)
+
+
+async def session_model_context(db: AsyncSession, session_id: UUID, model: ModelConfig) -> dict[str, int | str] | None:
+    return _latest_model_context(await db.scalar(_model_context_query(session_id, model)))
 
 
 def _message_section_start() -> Any:

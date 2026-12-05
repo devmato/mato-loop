@@ -4,7 +4,7 @@ import logging
 from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -27,6 +27,7 @@ from mato_loop_backend.providers.codex.oauth import (
     oauth_manager,
     poll_device_code,
 )
+from mato_loop_backend.providers.codex.quota import CodexQuota, load_codex_quota
 from mato_loop_backend.providers.media import media_model_available
 from mato_loop_backend.providers.realtime.settings import (
     ADAPTER_TYPES,
@@ -1133,6 +1134,31 @@ async def codex_login_status(
         "accountId": token.get("account_id"),
         "providerId": str(provider.id),
     }
+
+
+@router.get("/{provider_id}/codex/quota")
+async def codex_quota(
+    provider_id: UUID,
+    response: Response,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    user: Annotated[UserAccount, Depends(require_user)],
+) -> CodexQuota | None:
+    response.headers["Cache-Control"] = "private, no-store"
+    settings = await load_effective_ai(db, user.id)
+    provider = next((item for item in settings.providers if item.id == provider_id), None)
+    if (
+        provider is None
+        or not provider.enabled
+        or provider.adapter_type != "openai-codex"
+        or provider.credential_id is None
+    ):
+        return None
+    if provider.owner_id is None:
+        if not user.is_admin:
+            return None
+    elif provider.owner_id != user.id:
+        return None
+    return await load_codex_quota(db, provider.credential_id, owner_id=provider.owner_id)
 
 
 @router.get("/codex/status")

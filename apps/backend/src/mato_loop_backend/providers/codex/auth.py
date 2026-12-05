@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend import __version__
@@ -29,6 +30,7 @@ async def refresh_codex_credential(
                 "ChatGPT Codex credential is missing",
                 code="provider.authenticationFailed",
             )
+        revision = current.encrypted_payload
         try:
             payload = read_credential(current)
         except Exception as exc:
@@ -58,6 +60,19 @@ async def refresh_codex_credential(
                 code="provider.authenticationFailed",
             ) from exc
         if refreshed != payload:
+            # Reconnect may replace this credential while OAuth is in flight.
+            current = await db.scalar(
+                select(Credential).where(
+                    Credential.id == current.id,
+                    Credential.user_id == owner_id,
+                    Credential.kind == "codex-oauth",
+                    Credential.encrypted_payload == revision,
+                ).with_for_update().execution_options(populate_existing=True)
+            )
+            if current is None:
+                raise ProviderError(
+                    "ChatGPT Codex credential changed during refresh", code="provider.unavailable"
+                )
             await store_credential(
                 db,
                 owner_id=owner_id,

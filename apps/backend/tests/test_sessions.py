@@ -35,6 +35,7 @@ from mato_loop_backend.api.routes.sessions import (
     get_session,
     get_session_message_window,
     get_session_messages,
+    get_session_statistics,
     home_sessions,
     list_sessions,
     mark_session_read,
@@ -1447,6 +1448,7 @@ async def test_session_detail_contains_active_run_and_aggregate_metrics(todo_sta
         {
             "privateProviderValue": "must-not-leak",
             "_matoloop": {
+                "modelName": "Letztes Modell",
                 "performance": {
                     "estimatedInputTokens": 12_345,
                     "inputBudgetTokens": 32_000,
@@ -1503,6 +1505,7 @@ async def test_session_detail_contains_active_run_and_aggregate_metrics(todo_sta
     assert result["latestModelContext"] == {
         "estimatedInputTokens": 12_345,
         "inputBudgetTokens": 32_000,
+        "modelName": "Letztes Modell",
     }
     assert "must-not-leak" not in str(result)
     assert db.execute.await_count == 2
@@ -1881,6 +1884,9 @@ async def test_session_owner_cannot_read_another_users_session(first_view) -> No
     with pytest.raises(ApiError) as exc_info:
         await get_session_message_window(session.id, uuid4(), other, db)
     assert exc_info.value.code == "session.notFound"
+    with pytest.raises(ApiError) as exc_info:
+        await get_session_statistics(session.id, other, db)
+    assert exc_info.value.status_code == 404
     db.execute.assert_not_awaited()
 
 

@@ -1,13 +1,15 @@
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.models import Credential
 from mato_loop_backend.providers.codex import auth as codex_auth
 
 
-async def test_refresh_codex_credential_persists_rotated_token(monkeypatch) -> None:
+@pytest.mark.parametrize("reconnected", [False, True])
+async def test_refresh_codex_credential_persists_rotated_token(monkeypatch, reconnected) -> None:
     credential = Credential(
         id=uuid4(),
         kind="codex-oauth",
@@ -17,6 +19,7 @@ async def test_refresh_codex_credential_persists_rotated_token(monkeypatch) -> N
     )
     db = AsyncMock(spec=AsyncSession)
     db.get.return_value = credential
+    db.scalar.return_value = None if reconnected else credential
     current = {"access": "old", "refresh": "refresh"}
     refreshed = {"access": "new", "refresh": "refresh"}
     monkeypatch.setattr(codex_auth, "read_credential", lambda _credential: current)
@@ -27,6 +30,12 @@ async def test_refresh_codex_credential_persists_rotated_token(monkeypatch) -> N
     )
     store = AsyncMock()
     monkeypatch.setattr(codex_auth, "store_credential", store)
+
+    if reconnected:
+        with pytest.raises(codex_auth.ProviderError, match="credential changed"):
+            await codex_auth.refresh_codex_credential(db, credential, owner_id=None)
+        store.assert_not_awaited()
+        return
 
     assert (
         await codex_auth.refresh_codex_credential(db, credential, owner_id=None)

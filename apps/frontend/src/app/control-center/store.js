@@ -259,6 +259,7 @@ export function controlCenterRequestState(state) {
 export const useControlCenterStore = defineStore('control-center', {
   state: () => ({
     sessionId: null,
+    sessionSection: 'settings',
     ...defaultState(),
     activeGlobalSectionId: null,
     splitRatio: storedSplitRatio(),
@@ -302,6 +303,7 @@ export const useControlCenterStore = defineStore('control-center', {
     syncSession(session) {
       const sessionId = session?.id || null
       if (this.sessionId !== sessionId) {
+        this.sessionSection = 'settings'
         this.fileDiffModes = {}
         this.fileReturnTabs = {}
         this.activeGlobalSectionId = null
@@ -347,6 +349,7 @@ export const useControlCenterStore = defineStore('control-center', {
       this.pendingBrowserTabAction = null
       this.refreshBrowserTabAfterSave = false
       if (this.sessionId !== sessionId) {
+        this.sessionSection = 'settings'
         this.fileDiffModes = {}
         this.fileReturnTabs = {}
         this.activeGlobalSectionId = null
@@ -357,6 +360,7 @@ export const useControlCenterStore = defineStore('control-center', {
       this.applyState(this.confirmedState)
     },
     resetDraft() {
+      this.sessionSection = 'settings'
       this.gitAutoAdded = false
       this.fileDiffModes = {}
       this.fileReturnTabs = {}

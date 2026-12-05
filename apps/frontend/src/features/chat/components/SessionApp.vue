@@ -1,6 +1,19 @@
 <template>
   <section class="column full-height no-wrap" aria-label="Session">
-    <q-scroll-area class="col">
+    <template v-if="chat.current">
+      <q-tabs v-model="controlCenter.sessionSection" dense no-caps align="left" aria-label="Session-Ansicht">
+        <q-tab id="session-settings-tab" name="settings" label="Einstellungen" aria-controls="session-settings-panel" />
+        <q-tab id="session-statistics-tab" name="statistics" label="Statistik" aria-controls="session-statistics-panel" />
+      </q-tabs>
+      <q-separator />
+    </template>
+    <q-scroll-area
+      v-show="!showStatistics"
+      id="session-settings-panel"
+      class="col"
+      :role="chat.current ? 'tabpanel' : undefined"
+      :aria-labelledby="chat.current ? 'session-settings-tab' : undefined"
+    >
       <SessionSettingsFields
         :session="chat.activeContext"
         :agent-profile-id="chat.activeAgentProfileId"
@@ -102,12 +115,23 @@
         </section>
       </template>
     </q-scroll-area>
+    <q-scroll-area
+      v-if="chat.current"
+      v-show="showStatistics"
+      id="session-statistics-panel"
+      class="col"
+      role="tabpanel"
+      aria-labelledby="session-statistics-tab"
+    >
+      <SessionStatistics v-if="showStatistics && visible" />
+    </q-scroll-area>
   </section>
 </template>
 
 <script setup>
 import { computed, ref, watch } from 'vue'
 import SessionSettingsFields from 'src/features/chat/components/SessionSettingsFields.vue'
+import SessionStatistics from 'src/features/chat/components/SessionStatistics.vue'
 import { useConfirm } from 'src/composables/confirm'
 import { permissionGrantDisplay } from 'src/features/approvals/display'
 import { withRemovalNotice } from 'src/utils/notifications'
@@ -131,6 +155,7 @@ const grantContext = computed(() => JSON.stringify([
 ]))
 const loadedGrantContext = ref(null)
 const visible = computed(() => controlCenter.open && controlCenter.activeContentId === 'session')
+const showStatistics = computed(() => Boolean(chat.current && controlCenter.sessionSection === 'statistics'))
 const grantDisplay = (grant) => permissionGrantDisplay(grant, chat.cachedSessions)
 
 async function loadGrants() {
@@ -190,10 +215,10 @@ async function revokeAll() {
 }
 
 watch(
-  [grantContext, () => chat.runId, () => chat.current?.activeRun?.id, visible, () => chat.loading],
+  [grantContext, () => chat.runId, () => chat.current?.activeRun?.id, visible, () => chat.loading, showStatistics],
   ([context], previous = []) => {
     if (context !== previous[0]) loadedGrantContext.value = null
-    if (visible.value && !chat.loading) void loadGrants()
+    if (visible.value && !chat.loading && !showStatistics.value) void loadGrants()
   },
   { immediate: true }
 )

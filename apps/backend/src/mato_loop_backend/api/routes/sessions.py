@@ -69,6 +69,7 @@ from mato_loop_backend.models import (
     UserAccount,
     WebSearchPolicy,
 )
+from mato_loop_backend.providers.usage import SessionChatUsage, session_chat_usage
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions import service as session_service
 from mato_loop_backend.sessions.archive import ArchiveRequest, is_session_archived, set_archived
@@ -847,6 +848,38 @@ async def get_session(
         history_preview=history_preview,
         first_view=first_view,
     )
+
+
+@router.get("/{session_id}/model-context")
+async def get_session_model_context(
+    session_id: UUID,
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    model_id: Annotated[UUID, Query(alias="modelId")],
+) -> dict[str, int | str] | None:
+    if await _owned_session(db, session_id, user.id) is None:
+        raise ApiError(404, "session.notFound")
+    settings = await load_effective_ai(db, user.id)
+    model = next((item for item in settings.models if item.id == model_id), None)
+    return await session_service.session_model_context(db, session_id, model) if model is not None else None
+
+
+@router.get("/{session_id}/statistics", response_model=SessionChatUsage)
+async def get_session_statistics(
+    session_id: UUID,
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    model_id: Annotated[UUID | None, Query(alias="modelId")] = None,
+) -> SessionChatUsage:
+    if await _owned_session(db, session_id, user.id) is None:
+        raise ApiError(404, "session.notFound")
+    if model_id is None:
+        return await session_chat_usage(db, session_id, user.id)
+    settings = await load_effective_ai(db, user.id)
+    model = next((item for item in settings.models if item.id == model_id), None)
+    if model is None:
+        return SessionChatUsage()
+    return await session_chat_usage(db, session_id, user.id, model=model)
 
 
 @router.get("/{session_id}/messages")
