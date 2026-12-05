@@ -2817,6 +2817,17 @@ def test_missing_computer_directory_uses_structured_question_when_available() ->
     assert "approval is separate" in prompt
 
 
+def test_computer_discovery_guidance_covers_initial_selection() -> None:
+    turn_context: list[str] = []
+    general_system_prompt(
+        _session(), offered_tool_names=frozenset({"search_tools"}), computer_switch_available=True,
+        turn_context_parts=turn_context,
+    )
+
+    assert any("needs a computer and none is selected" in part and "list_execution_agents" in part
+               for part in turn_context)
+
+
 def test_system_prompt_does_not_request_a_mode_switch() -> None:
     prompt = general_system_prompt(
         _session(),

@@ -593,9 +593,10 @@ def general_system_prompt(
     )
     if computer_switch_available and "search_tools" in offered_tool_names:
         dynamic_parts.append(
-            "If the task clearly needs another computer, use list_execution_agents first "
-            "(find it with search_tools if needed). Offer a connected alternative if the target is unclear. "
-            "Switch before using paths on that computer. A missing file alone is not a reason to switch."
+            "If the task needs a computer and none is selected, or clearly needs another one, "
+            "first use list_execution_agents (find it with search_tools if needed). "
+            "Use select_execution_agent for a clear connected match before using its paths; ask if unclear. "
+            "A missing file alone is not a reason to switch."
         )
     if "save_skill" in offered_tool_names:
         parts.append(
