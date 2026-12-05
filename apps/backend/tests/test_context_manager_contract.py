@@ -2650,6 +2650,10 @@ def test_webfetch_browser_fallback_prompt_matches_available_tools() -> None:
         _session(),
         offered_tool_names=frozenset({"webfetch", "browser_tabs"}),
     )
+    on_demand = general_system_prompt(
+        _session(),
+        offered_tool_names=frozenset({"webfetch", "search_tools", "call_tool"}),
+    )
     unavailable = general_system_prompt(
         _session(),
         offered_tool_names=frozenset({"webfetch"}),
@@ -2657,6 +2661,10 @@ def test_webfetch_browser_fallback_prompt_matches_available_tools() -> None:
 
     assert "Use the browser for page interaction or browser-authenticated access" in attached
     assert "verify that the target app serves the intended working copy" in attached
+    assert (
+        "reuse discovered tools via call_tool. Use search_tools only if the tool or its parameter schema is missing."
+        in on_demand
+    )
     assert "ask and wait; do not poll" in attached
     assert "Use the browser for page interaction" in requestable
     assert "Use the browser for page interaction" not in unavailable

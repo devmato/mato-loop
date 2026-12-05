@@ -436,7 +436,7 @@ The question schema shares one branch for single and multiple choice while retai
 Native subagent instructions and the optional `task.input_files` schema field change the system/tool prefix once for affected runs. Child questions enter parent history as host-delivered task updates, not as rewritten tool results.
 
 Inactive capability hints summarize settings/profile locations or workflow prerequisites by category, without listing tool names. Selected-computer context includes platform and workspace paths; use `get_system_info` for hardware details. Shorter host text and field descriptions change the affected provider prefix once; tool order and history serialization stay unchanged.
-Browser guidance is conditional on availability in the task, not on the selected computer's connection status; tool schemas and permissions still determine whether the integration can run.
+Browser guidance tells the model to reuse offered or discovered tools and search only when a needed tool or its schema is missing. This wording changes the system prefix once; discovery via `call_tool` still leaves the system prompt and tool schemas unchanged. Tool availability and permissions determine whether the integration can run.
 
 The shared prompt explains optional `_reason` fields once; tools retain any action-specific guidance and the same argument limits. File-reference instructions live on `provide_file`. These text changes affect the provider prefix once, not tool eligibility, approval behavior, or history serialization.
 
