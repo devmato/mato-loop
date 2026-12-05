@@ -79,7 +79,7 @@ from mato_loop_backend.tools.contracts import (
     ToolFileAction,
     ToolResult,
 )
-from mato_loop_backend.tools.discovery import CALL_TOOL
+from mato_loop_backend.tools.discovery import CALL_TOOL, DISPATCH_TOOL
 from mato_loop_backend.tools.display import tool_display
 from mato_loop_backend.tools.registry import EffectiveToolSet
 from mato_loop_backend.tools.secrets import effective_sudo_reference
@@ -374,6 +374,7 @@ async def execute_tool_batch(
     *,
     toolset: EffectiveToolSet | None,
     offered_names: set[str],
+    rejected_dispatches: dict[int, tuple[ToolResult, str]],
     dispatch_toolset: EffectiveToolSet | None = None,
     discoverable_dispatch_names: set[str] | frozenset[str] = frozenset(),
     script_names: frozenset[str] = frozenset(),
@@ -548,6 +549,10 @@ async def execute_tool_batch(
         call_signature = run_support._tool_call_signature(call)
         call_signature += authentication_scope
         validation_signature = "arguments:" + run_support._tool_call_signature(call, include_reason=True)
+        rejected_dispatch = rejected_dispatches.get(index) if script_parent is None else None
+        if rejected_dispatch is not None:
+            dispatch_error, call_signature = rejected_dispatch
+            validation_signature = "arguments:" + call_signature
         unoffered_direct = not call.via_dispatch and script_parent is None and call.name not in offered_names
         if unoffered_direct:
             # A rejected direct call must not block the same action via a valid route.
@@ -655,6 +660,8 @@ async def execute_tool_batch(
             if (repeated_tool_call_repair_available
                     and failed_tool_call_signatures.get(validation_signature) == "tool.invalidArguments:notStarted"):
                 metadata["argumentsRejected"] = True
+        elif rejected_dispatch is not None:
+            content, metadata = dispatch_error.content, dispatch_error.metadata
         elif (
             bound_tool is None
             or (not call.via_dispatch and call.name not in (offered_names if script_parent is None else script_names))
@@ -924,8 +931,11 @@ async def execute_tool_batch(
             call.name == "memory_write"
             or (call.name == "render_openscad" and state.openscad_render_pending)
         )
-        # A wrapper has no repair target. Match retries at the child call instead.
-        repair_key = tool_repair_key(call, run) if call.name != SCRIPT_TOOL else None
+        # A script wrapper has no repair target. Match its retries at the child call instead.
+        repair_key = (
+            call_signature if rejected_dispatch is not None else
+            tool_repair_key(call, run) if call.name != SCRIPT_TOOL else None
+        )
         repairable = repairable_tool_error(call, metadata, workflow=workflow_repair)
         error_code = metadata.get("errorCode")
         empty_script_failure = call.name == SCRIPT_TOOL and (script is None or not script.steps) and (
@@ -979,7 +989,9 @@ async def execute_tool_batch(
                     **({"failedSteps": failed_steps} if failed_steps else {}),
                     **({"argumentsStatus": call.arguments_status}
                        if metadata.get("errorCode") and call.arguments_status is not None else {}),
-                    **_diagnostic_tool_error(content, metadata, bound_tool.definition if bound_tool else None),
+                    **_diagnostic_tool_error(content, metadata, (
+                        DISPATCH_TOOL if rejected_dispatch is not None else bound_tool.definition if bound_tool else None
+                    )),
                 },
             )
         if call.name != SCRIPT_TOOL:

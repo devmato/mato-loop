@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import secrets
 import time
@@ -106,6 +107,7 @@ from mato_loop_backend.settings.effective import filter_agent_profile_integratio
 from mato_loop_backend.settings.language import preferred_language
 from mato_loop_backend.settings.models import ReasoningEffort, TrustLevel
 from mato_loop_backend.skills import RunSkillState, SkillService
+from mato_loop_backend.tools.contracts import ToolResult
 from mato_loop_backend.tools.discovery import CALL_TOOL, expire_discoveries, resolve_dispatched_call
 from mato_loop_backend.tools.display import tool_display
 from mato_loop_backend.tools.secrets import available_secret_references
@@ -861,12 +863,22 @@ async def execute_loop_body(
         ]
         dispatch_toolset = turn_tools.dispatch_toolset
         dispatch_targets = frozenset(dispatch_toolset.tools if dispatch_toolset else ())
-        normalized_calls = [
-            (resolve_dispatched_call(call, dispatch_targets)
-             or ToolCall(call.id, CALL_TOOL, {}, call.arguments_status))
-            if call.name == CALL_TOOL else call
-            for call in normalized_calls
-        ]
+        rejected_dispatches: dict[int, tuple[ToolResult, str]] = {}
+        for index, call in enumerate(normalized_calls):
+            if call.name != CALL_TOOL:
+                continue
+            resolved = resolve_dispatched_call(call, dispatch_targets)
+            if isinstance(resolved, ToolResult):
+                # Keep rejected arguments out of persisted and live replay. Only the guard gets a digest.
+                signature = agent_run_support._tool_call_signature(
+                    call, include_reason=resolved.metadata.get("argumentsRejected") is True,
+                )
+                status = call.arguments_status or "parsed"
+                digest = hashlib.sha256(f"{status}:{signature}".encode()).hexdigest()
+                rejected_dispatches[index] = (resolved, f"dispatch-rejected:{digest}")
+                normalized_calls[index] = ToolCall(call.id, CALL_TOOL, {}, call.arguments_status)
+            else:
+                normalized_calls[index] = resolved
         truncated_batch = bool(normalized_calls) and result.finish_reason in _OUTPUT_LIMIT_REASONS
         tool_batch_exceeds_budget = bool(normalized_calls) and (
             tool_budget_exhausted or (
@@ -1079,6 +1091,7 @@ async def execute_loop_body(
                 cls, db, run, chat_session, assistant, normalized_calls, serialized_calls,
                 toolset=effective_toolset, offered_names=offered_tool_names,
                 dispatch_toolset=dispatch_toolset,
+                rejected_dispatches=rejected_dispatches,
                 discoverable_dispatch_names=turn_tools.discoverable_dispatch_names,
                 script_names=turn_tools.script_names,
                 restore_script_arguments=result.restore_script_arguments,

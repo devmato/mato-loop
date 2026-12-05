@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from itertools import pairwise
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -13,7 +14,8 @@ from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.agent.tool_repairs import repairable_tool_error, tool_repair_key
 from mato_loop_backend.models import AgentRun, Message, WebSearchPolicy
 from mato_loop_backend.prompt_eval import PromptCase, _validate_tool_calls
-from mato_loop_backend.providers.base import ProviderResult, ToolCall
+from mato_loop_backend.providers.base import ProviderRequest, ProviderResult, ToolCall
+from mato_loop_backend.providers.openai_compatible import _chat_body, _responses_body
 from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.tools.catalog import tool_registry
 from mato_loop_backend.tools.contracts import ToolResult
@@ -131,6 +133,36 @@ async def test_changing_reason_does_not_retry_execution_failure(monkeypatch):
         await AgentRuntime._execute_loop(db, run)
     tool_registry._execute_definition.assert_awaited_once()
     assert all(not message_payload(message).get("argumentsRejected") for message in _tool_messages(db))
+
+
+async def test_unroutable_dispatch_calls_keep_distinct_repeat_signatures(monkeypatch):
+    def dispatch(call_id, target):
+        return ToolCall(call_id, "call_tool", {"name": target, "arguments": {}})
+
+    db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[
+            ToolCall("missing-name", "call_tool", {"arguments": {}}),
+            dispatch("first", "unknown_a"),
+            dispatch("second", "unknown_b"),
+        ]),
+        ProviderResult(tool_calls=[dispatch("repeat", "unknown_a")]),
+        ProviderResult(content="No matching tool was available."),
+    ], search_policy=WebSearchPolicy.AVAILABLE)
+    await AgentRuntime._execute_loop(db, run)
+
+    errors = [json.loads(message.content)["error"] for message in _tool_messages(db)]
+    assert [(error["code"], error.get("field")) for error in errors] == [
+        ("tool.invalidArguments", "name"), ("tool.unavailable", None),
+        ("tool.unavailable", None), ("agent.repeatedToolCall", None),
+    ]
+    for serialize, history_key in ((_chat_body, "messages"), (_responses_body, "input")):
+        bodies = [serialize(ProviderRequest(
+            request["model"].model_id, request["messages"], request["tools"],
+            tool_choice=request["tool_choice"], prompt_cache_key=request["prompt_cache_key"],
+        )) for request in requests]
+        for before, after in pairwise(bodies):
+            retained = {**after, history_key: after[history_key][:len(before[history_key])]}
+            assert json.dumps(retained) == json.dumps(before)
 
 
 def test_reason_survives_persisted_history_projection():

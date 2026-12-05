@@ -20,6 +20,7 @@ from mato_loop_backend.tools.actions import ToolAction
 from mato_loop_backend.tools.arguments import ToolArguments
 from mato_loop_backend.tools.contracts import ToolDefinition, ToolResult
 from mato_loop_backend.tools.registry import BoundTool, EffectiveToolSet
+from mato_loop_backend.tools.validation import argument_error
 
 DEFERRED_BUILTINS = frozenset({
     "list_execution_agents", "select_execution_agent",
@@ -83,15 +84,29 @@ DISPATCH_TOOL = ToolDefinition(
 )
 
 
-def resolve_dispatched_call(call: ToolCall, targets: frozenset[str]) -> ToolCall | None:
-    if call.name != CALL_TOOL or call.arguments_status not in {None, "parsed"}:
-        return None
+def resolve_dispatched_call(call: ToolCall, targets: frozenset[str]) -> ToolCall | ToolResult:
+    params = {
+        "missing": {"reason": "missing"},
+        "empty": {"reason": "missing"},
+        "invalid_json": {"reason": "invalid_json"},
+        "non_object": {"reason": "invalid_type", "expectedType": "object"},
+    }.get(call.arguments_status)
+    if params is not None:
+        error = ToolResult.error("tool.invalidArguments", params=params)
+        error.metadata["argumentsRejected"] = True
+        return error
+    envelope = {key: value for key, value in call.arguments.items() if key != "_reason"}
     try:
-        parsed = CallToolArguments.model_validate({key: value for key, value in call.arguments.items() if key != "_reason"})
-    except ValidationError:
-        return None
+        parsed = CallToolArguments.model_validate(envelope)
+    except ValidationError as exc:
+        error = argument_error(exc, envelope)
+        error.metadata["argumentsRejected"] = True
+        return error
     if parsed.name not in targets:
-        return None
+        return ToolResult.error("tool.unavailable", params={"hint": (
+            "The target tool was not executed. Use search_tools with its name, then use the returned name and schema. "
+            "If the tool is offered directly, call it by its own name."
+        )})
     arguments = parsed.arguments
     if "_reason" in call.arguments and "_reason" not in arguments:
         arguments = {**arguments, "_reason": call.arguments["_reason"]}
