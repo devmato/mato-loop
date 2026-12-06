@@ -9,9 +9,8 @@
   <q-input dense v-model.trim="form.executable" outlined label="Ausführbare Datei" hint="Absoluter Pfad auf dem gewählten Computer; kein Shell-Befehl." persistent-hint :disable="disabled" lazy-rules :rules="[requiredRule, absolutePathRule]" />
   <q-input dense v-model="form.argsText" outlined type="textarea" autogrow label="Argumente (JSON-Array)" hint='Jedes Argument als eigene Zeichenkette, z. B. ["/opt/mcp/server.js"]. Ohne Argumente: []' persistent-hint :disable="disabled" lazy-rules :rules="[argsRule]" />
   <q-input dense v-model.trim="form.workingDirectory" outlined label="Arbeitsverzeichnis" hint="Absoluter Pfad auf dem gewählten Computer." :disable="disabled" lazy-rules :rules="[requiredRule, absolutePathRule]" />
-  <q-input dense v-model.number="form.idleTimeoutSeconds" outlined type="number" min="1" max="86400" step="1" label="Leerlaufzeitlimit (Sekunden)" hint="Standard: 1800 Sekunden (30 Minuten)." :disable="disabled" lazy-rules :rules="[timeoutRule]" />
   <q-banner rounded class="app-surface-tonal" role="alert">
-    MatoLoop startet das Programm auf diesem Computer. Verwende nur vertrauenswürdige Programme. Jede Chat-Sitzung erhält einen eigenen Prozess. Nach dem Leerlaufzeitlimit wird er beendet; nicht gespeicherter Zustand geht verloren.
+    MatoLoop startet das Programm auf diesem Computer. Verwende nur vertrauenswürdige Programme. Jede Chat-Sitzung erhält einen eigenen Prozess, der auch im Leerlauf weiterläuft. Unter „Aktive Sitzungen“ kannst du ihn manuell beenden. Beim Beenden, bei einem Verbindungsabbruch zum Computer oder bei einem Absturz kann nicht gespeicherter Zustand verloren gehen.
   </q-banner>
   <q-input dense v-model="form.environmentText" outlined type="textarea" autogrow label="Umgebungsvariablen (JSON-Objekt, ohne Geheimnisse)" hint='Optional, z. B. {"LANG": "de_DE.UTF-8"}. Zugangsdaten nur unten als Geheimnisse hinterlegen.' persistent-hint :disable="disabled" lazy-rules :rules="[environmentRule]" />
   <div class="text-subtitle2">Geheime Umgebungsvariablen</div>
@@ -43,7 +42,6 @@ const computerOptions = computed(() => {
   return options
 })
 const requiredRule = (value) => Boolean(String(value || '').trim()) || 'Dieses Feld ist erforderlich.'
-const timeoutRule = (value) => Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 86400 || 'Gib 1 bis 86400 ganze Sekunden ein.'
 function secretNameRule(value) {
   return (/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
     && form.value.secrets.filter((secret) => secret.key.trim() === value).length === 1

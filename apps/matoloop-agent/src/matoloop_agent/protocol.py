@@ -689,8 +689,6 @@ class McpDiscoverArguments(McpSessionArguments):
     environment: dict[EnvironmentName, EnvironmentValue] = Field(
         default_factory=dict, max_length=128
     )
-    idle_timeout_seconds: int = Field(default=1800, alias="idleTimeoutSeconds", ge=1, le=86400)
-
     _paths = field_validator("executable", "working_directory")(_absolute_path)
 
     @model_validator(mode="after")

@@ -15,7 +15,7 @@ describe('API error messages', () => {
   })
   it.each([
     ['mcp.processLimitReached', 'Auf diesem Computer laufen bereits vier MCP-Prozesse. Beende eine nicht mehr benötigte Sitzung unter MCP-Server → Aktive Sitzungen.'],
-    ['mcp.busy', 'Der MCP-Prozess wird gerade verwendet. Warte, bis der laufende Aufruf abgeschlossen ist.'],
+    ['mcp.busy', 'MCP-Prozess beschäftigt – nicht ausgeführt. Warte, bis der laufende Aufruf abgeschlossen ist.'],
     ['mcp.startFailed', 'Der MCP-Prozess konnte nicht gestartet werden. Prüfe die ausführbare Datei, Argumente und das Arbeitsverzeichnis auf dem gewählten Computer.']
   ])('localizes %s without exposing process details', (code, expected) => {
     expect(apiErrorMessage({ error: { code, message: 'private process detail' } })).toBe(expected)

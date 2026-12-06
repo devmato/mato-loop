@@ -137,7 +137,6 @@ class IntegrationChanges(BaseModel):
     working_directory: str | None = None
     args: list[str] | None = None
     environment: dict[str, str] | None = None
-    idle_timeout_seconds: int | None = Field(default=None, strict=True)
     secret_refs: dict[str, UUID | str] = Field(default_factory=dict)
     remove_credential: StrictBool = False
 
@@ -191,7 +190,7 @@ def _payload(item: IntegrationInstance) -> dict[str, Any]:
         return {
             "id": str(item.id), "adapterType": item.adapter_type, "name": item.name,
             "enabled": item.enabled, "executionAgentId": str(item.execution_agent_id),
-            "config": binding.model_dump(include={"executable", "working_directory", "idle_timeout_seconds"}, by_alias=False),
+            "config": binding.model_dump(include={"executable", "working_directory"}, by_alias=False),
             "hasCredential": item.credential_id is not None,
             "transport": "stdio", "toolCount": len(binding.tools),
         }
@@ -311,7 +310,6 @@ def _stdio_confirmation(user_id, request, computer_name, secret_names):
             *((PermissionDisplayItem("Geschützte Variablen", tuple(sorted(secret_names)), "list"),) if secret_names else ()),
             PermissionDisplayItem("Ausführung", "Aktiviert: Das Programm wird zur Tool-Erkennung mit den Betriebssystemrechten des Agents gestartet."
                                   if request.enabled else "Deaktiviert: Das Programm wird nicht gestartet."),
-            PermissionDisplayItem("Leerlauf-Timeout", f"{request.idle_timeout_seconds} Sekunden"),
         ),
         available_decisions=("allow_once", "deny"),
         approval_details={"settingsTargetHash": hashlib.sha256(json.dumps(

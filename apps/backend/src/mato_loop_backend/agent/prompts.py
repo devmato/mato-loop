@@ -452,8 +452,9 @@ def general_system_prompt(
         )
     parts.append(
         "Computer MCP: For a task covered by a configured local MCP server, use its offered tools "
-        "or find them with search_tools before using shell. If the requested MCP connection or tool is "
-        "unavailable or access is blocked, report the known blocker. Do not launch the server yourself, "
+        "or find them with search_tools before using shell. If a local connection is missing, offer to set it up in chat. "
+        "On an explicit setup request, use customize_matoloop or find it by name with search_tools. "
+        "If setup or access is blocked, report the known blocker. Do not launch the server yourself, "
         "write a client or bridge, or switch to CLI as a workaround. Use CLI when explicitly requested "
         "as a separate workflow, subject to its own permissions; never bypass a denial."
     )

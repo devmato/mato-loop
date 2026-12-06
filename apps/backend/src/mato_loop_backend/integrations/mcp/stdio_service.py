@@ -107,6 +107,7 @@ async def save_stdio(db, payload, *, owner_id, user_id, integration_id=None):
         raise McpClientError("mcp.notFound")
     if current is not None and current.execution_agent_id != payload.execution_agent_id:
         await owned_agent(db, user_id, current.execution_agent_id)
+        await require_no_processes(current)
     instance = current or IntegrationInstance(
         name=payload.name, integration_type="mcp", adapter_type="mcp_stdio"
     )
@@ -200,16 +201,26 @@ async def managed_sessions(db, instance, user_id):
     result = await connected_client(instance.execution_agent_id).request(
         MCP_MANAGE_OPERATION, {"action": "list"}, McpSessionsResult
     )
-    # A shared instance connection may have processes in multiple owners' chats.
-    owned_chats = set(
-        (await db.scalars(select(ChatSession.id).where(ChatSession.user_id == user_id))).all()
+    sessions = [item for item in result.sessions if item.connection_id == instance.id]
+    if not sessions:
+        return []
+    # Keep orphaned processes on the owned computer reachable after chat deletion.
+    foreign_chats = set((await db.scalars(select(ChatSession.id).where(
+        ChatSession.id.in_([item.session_id for item in sessions]), ChatSession.user_id != user_id,
+    ))).all())
+    return [item for item in sessions if item.session_id not in foreign_chats]
+
+
+async def require_no_processes(instance):
+    # A moved or deleted connection is no longer available for manual close.
+    operations = execution_agent_connections.snapshot(instance.execution_agent_id)
+    if operations is None or MCP_MANAGE_OPERATION not in operations:
+        return
+    result = await ExecutionClient(instance.execution_agent_id, operations).request(
+        MCP_MANAGE_OPERATION, {"action": "list"}, McpSessionsResult
     )
-    return [
-        item
-        for item in result.sessions
-        if item.connection_id == instance.id
-        and (item.session_id in owned_chats or item.session_id == instance.id)
-    ]
+    if any(item.connection_id == instance.id for item in result.sessions):
+        raise McpClientError("mcp.activeSessions")
 
 
 async def close_session(db, instance, session_id, process_id, user_id):
@@ -246,5 +257,7 @@ async def delete_stdio(db, instance, user_id):
     )
     if current is None:
         raise McpClientError("mcp.notFound")
-    await owned_agent(db, user_id, current.execution_agent_id, allow_revoked=True)
+    agent = await owned_agent(db, user_id, current.execution_agent_id, allow_revoked=True)
+    if getattr(agent, "revoked_at", None) is None:
+        await require_no_processes(current)
     await delete_connection(db, settings, current, instance.owner_id)

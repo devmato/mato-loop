@@ -134,7 +134,7 @@ async def _finish_shutdown(process) -> None:
 
 
 @asynccontextmanager
-async def bounded_stdio_client(server: StdioServerParameters, max_frame_bytes: int):
+async def bounded_stdio_client(server: StdioServerParameters, max_frame_bytes: int, on_eof=None):
     """Yield SDK message streams; the caller supplies the complete wire-frame limit.
 
     Use the operation's payload limit plus FRAME_ENVELOPE_BYTES for JSON-RPC framing.
@@ -181,7 +181,7 @@ async def bounded_stdio_client(server: StdioServerParameters, max_frame_bytes: i
                     except anyio.EndOfStream:
                         if frame:
                             await incoming.send(_decode_frame(frame))
-                        return
+                        break
                     start = 0
                     while start < len(chunk):
                         end = chunk.find(b"\n", start)
@@ -196,6 +196,8 @@ async def bounded_stdio_client(server: StdioServerParameters, max_frame_bytes: i
                         await incoming.send(_decode_frame(frame))
                         frame.clear()
                         start = end + 1
+            if on_eof is not None:
+                on_eof()
 
         async def stdin_writer():
             assert process.stdin is not None

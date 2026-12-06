@@ -22,7 +22,7 @@ let app, root, pinia, page
 const local = {
   id: 'local-1', name: 'Lokale Tools', transport: 'stdio', scope: 'personal',
   executionAgentId: 'computer-1', executable: '/usr/bin/node', args: ['/opt/mcp/server.js'],
-  workingDirectory: '/opt/mcp', idleTimeoutSeconds: 90, environment: { LANG: 'de_DE.UTF-8' },
+  workingDirectory: '/opt/mcp', environment: { LANG: 'de_DE.UTF-8' },
   environmentSecretNames: ['API_TOKEN'], enabled: true
 }
 beforeEach(() => {
@@ -81,17 +81,19 @@ it('creates a local server without HTTP fields and rejects non-string arguments'
   await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/mcp/servers', {
     name: 'Lokale Tools', enabled: true, transport: 'stdio', executionAgentId: 'computer-1',
     executable: '/usr/bin/node', args: ['/opt/mcp/server.js', 'with spaces'], workingDirectory: '/opt/mcp',
-    idleTimeoutSeconds: 1800, environment: {}, environmentSecrets: { API_TOKEN: 'test-secret' }, removeEnvironmentSecrets: []
+    environment: {}, environmentSecrets: { API_TOKEN: 'test-secret' }, removeEnvironmentSecrets: []
   }, { params: { scope: 'personal' } }))
 })
 
-it('edits a local server while preserving its exact timeout and encrypted secrets by default', async () => {
+it('edits a local server without modifying stored secrets', async () => {
   await mount(Dialog, local)
   await fill('Name', 'Umbenannt')
   button('Änderungen speichern').click()
-  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/mcp/servers/local-1', expect.objectContaining({
-    name: 'Umbenannt', idleTimeoutSeconds: 90, environment: { LANG: 'de_DE.UTF-8' }, environmentSecrets: {}, removeEnvironmentSecrets: []
-  }), { params: { scope: 'personal' } }))
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/mcp/servers/local-1', {
+    name: 'Umbenannt', enabled: true, transport: 'stdio', executionAgentId: 'computer-1',
+    executable: '/usr/bin/node', args: ['/opt/mcp/server.js'], workingDirectory: '/opt/mcp',
+    environment: { LANG: 'de_DE.UTF-8' }, environmentSecrets: {}, removeEnvironmentSecrets: []
+  }, { params: { scope: 'personal' } }))
 })
 
 it('rejects UNC paths and submits canonical Windows executable and cwd without changing arguments', async () => {
@@ -119,7 +121,7 @@ it.each(['/', 'C:/', '/opt/mcp', String.raw`c:\mcp`, 'd:/mcp'])(
 )
 
 it('only ends idle processes after confirmation and keeps other rows if the refresh fails', async () => {
-  const session = { connectionId: 'local-1', sessionId: 'chat-1', id: 'process-1', idleTimeoutSeconds: 1800 }
+  const session = { connectionId: 'local-1', sessionId: 'chat-1', id: 'process-1' }
   const otherSession = { ...session, sessionId: 'chat-2', id: 'process-2', busy: true }
   api.get.mockResolvedValueOnce({ data: { sessions: [{ ...session, busy: true }] } })
     .mockResolvedValueOnce({ data: { sessions: [{ ...session, busy: false }, otherSession] } })
@@ -128,6 +130,7 @@ it('only ends idle processes after confirmation and keeps other rows if the refr
   confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
   await mount(Sessions, local)
   await vi.waitUntil(() => button('Beenden'))
+  expect([...document.querySelectorAll('.integration-dialog .q-item__label--caption')].map((item) => item.textContent)).toEqual(['In Verwendung'])
   expect(button('Beenden').disabled).toBe(true)
   button('Aktualisieren').click()
   await vi.waitUntil(() => button('Beenden') && !button('Beenden').disabled)

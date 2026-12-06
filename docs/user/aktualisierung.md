@@ -84,6 +84,10 @@ MCP-Werkzeuge erhalten lesbare Namen. Die Migration `c0d8c740723e` überträgt z
 
 Verbindungs-ID und ursprünglicher Werkzeugname bestimmen die Ressource; eine Umbenennung der Verbindung hebt ihre Sperren nicht auf. Historische Chat-Aufrufe bleiben unverändert. Nicht mehr zuordenbare alte Einstellungseinträge bleiben erhalten, sind aber keine Freigabe. Ein Downgrade behält die Ressourcenregeln und stellt die alten namensgebundenen Einstellungen nicht wieder her.
 
+### Lokale MCP-Verbindungen (stdio)
+
+Sichere wichtige Arbeit vor dem Update und aktualisiere das Backend und die betroffenen Computer-Agents gemeinsam. Die Datenmigration entfernt nur den gespeicherten Leerlauf-Timeout; bestehende Verbindungen und ihre Berechtigungen bleiben erhalten. Ein Downgrade stellt individuell gesetzte Timeout-Werte nicht wieder her.
+
 ### Browserrechte und alte Websiteprofile
 
 Die Umstellung auf **Browser verwenden** und das zusätzliche Python-Recht verwirft bisherige Browserregeln und Browserfreigaben; offene Browseranfragen laufen ab. Danach gelten die neuen Profilstandards. Integrationsaktivierung und andere Rechte bleiben erhalten. Prüfe insbesondere automatische Browserrechte für Build.

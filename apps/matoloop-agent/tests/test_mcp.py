@@ -16,7 +16,7 @@ from matoloop_agent.mcp import McpProcesses
 from matoloop_agent.mcp_transport import bounded_stdio_client
 from matoloop_agent.protocol import ArtifactDescriptor, Request, validate_arguments
 
-# Handle calls concurrently so the fixture cannot hide missing client-side serialization.
+# Handle calls concurrently so the fixture cannot hide double admission.
 SERVER = r"""
 import json
 import os
@@ -53,6 +53,12 @@ def call(message):
     result = {"counter": counter, "pid": os.getpid(), "overlap": active > 1}
     active -= 1
     reply(message["id"], {"content": [{"type": "text", "text": json.dumps(result)}]})
+    if arguments.get("exitAfter"):
+        while not Path(arguments["exitAfter"]).exists():
+            if time.monotonic() > deadline:
+                raise RuntimeError("test did not release server exit")
+            time.sleep(0.01)
+        os._exit(0)
 
 
 for line in sys.stdin:
@@ -89,7 +95,6 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
             "executable": Path(sys.executable).as_posix(),
             "args": [str(self.script)],
             "workingDirectory": self.directory.as_posix(),
-            "idleTimeoutSeconds": 30,
         }
         self.artifacts = {}
         self.cache = Mock()
@@ -147,7 +152,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(first["session"]["id"], discovered["session"]["id"])
         self.assertEqual(second["session"]["id"], first["session"]["id"])
         self.assertTrue(discovered["session"]["started"])
-        self.assertFalse(second["session"]["started"])
+        self.assertEqual(second["session"], {"id": first["session"]["id"], "started": False})
         descriptor = ArtifactDescriptor.model_validate(second["artifact"])
         data = self.artifacts[descriptor.artifact_id]
         self.assertEqual(
@@ -177,7 +182,6 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
             {"environment": {"COUNTER_CONFIG": "changed"}},
             {"args": [str(self.script), "changed"]},
             {"workingDirectory": alternate.as_posix()},
-            {"idleTimeoutSeconds": 20},
         ):
             with self.subTest(changed=changed):
                 self.config.update(changed)
@@ -190,7 +194,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
     async def test_stale_close_does_not_stop_the_replacement_process(self):
         await self.call()
         row = (await self.dispatch("sessions"))["sessions"][0]
-        replacement = await self.call(idleTimeoutSeconds=20)
+        replacement = await self.call(environment={"COUNTER_CONFIG": "replacement"})
         with self.assertRaises(AgentError) as raised:
             await self.dispatch(
                 "close",
@@ -206,15 +210,6 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
             ("integration.changed", [replacement["session"]["id"]]),
         )
 
-    async def test_idle_expiry_prunes_and_restarts_process(self):
-        first = await self.call(idleTimeoutSeconds=1)
-        worker = next(iter(self.processes.sessions.values())).task
-        await asyncio.wait_for(asyncio.shield(worker), timeout=5)
-        self.assertEqual((await self.dispatch("sessions"))["sessions"], [])
-        second = await self.call(idleTimeoutSeconds=1)
-        self.assertNotEqual(second["session"]["id"], first["session"]["id"])
-        self.assertEqual(self.value(second)["counter"], 1)
-
     async def test_four_process_cap_reuses_existing_and_admits_after_close(self):
         chats = [self.session_id, *(str(uuid4()) for _ in range(3))]
         results = await asyncio.gather(*(self.call(sessionId=chat) for chat in chats))
@@ -222,6 +217,9 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(AgentError) as raised:
             await self.call(sessionId=str(uuid4()))
         self.assertEqual(raised.exception.code, "mcp.processLimitReached")
+        with self.assertRaises(AgentError) as discovery:
+            await self.dispatch("discover", self.config)
+        self.assertEqual(discovery.exception.code, "mcp.processLimitReached")
         self.assertEqual(self.value(await self.call())["counter"], 2)
         closed = await self.dispatch(
             "close",
@@ -234,8 +232,9 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(closed, {"closed": True})
         self.assertTrue((await self.call(sessionId=str(uuid4())))["session"]["started"])
 
-    async def test_calls_serialize_and_busy_process_cannot_close_or_reconfigure(self):
+    async def test_busy_process_rejects_concurrent_call_close_and_reconfiguration(self):
         marker, release = self.directory / "entered", self.directory / "release"
+        skipped = self.directory / "not-dispatched"
         first = asyncio.create_task(
             self.call(arguments={"marker": str(marker), "release": str(release)})
         )
@@ -256,45 +255,19 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(AgentError) as replacement_error:
                 await self.call(environment={"COUNTER_CONFIG": "replacement"})
             self.assertEqual(replacement_error.exception.code, "mcp.busy")
-            second = asyncio.create_task(self.call())
-            try:
-                await asyncio.sleep(0.1)
-                self.assertFalse(second.done())
-            finally:
-                release.touch()
-                results = await asyncio.gather(first, second)
+            with self.assertRaises(AgentError) as call_error:
+                await asyncio.wait_for(self.call(arguments={"marker": str(skipped)}), 1)
+            self.assertEqual(call_error.exception.code, "mcp.busy")
+            with self.assertRaises(AgentError) as discovery_error:
+                await self.dispatch("discover", self.config)
+            self.assertEqual(discovery_error.exception.code, "mcp.busy")
         finally:
-            release.touch()
-            await first
-        self.assertEqual([self.value(result)["counter"] for result in results], [1, 2])
-        self.assertFalse(any(self.value(result)["overlap"] for result in results))
-
-    async def test_cancelled_queued_call_does_not_stop_active_call(self):
-        marker, release = self.directory / "entered", self.directory / "release"
-        first = asyncio.create_task(
-            self.call(arguments={"marker": str(marker), "release": str(release)})
-        )
-        second = None
-        try:
-            await self.wait_for_marker(marker)
-            second = asyncio.create_task(self.call())
-            async with asyncio.timeout(5):
-                while next(iter(self.processes.sessions.values())).pending < 2:
-                    await asyncio.sleep(0.01)
-            second.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await second
             release.touch()
             result = await first
-            following = await self.call()
-            self.assertEqual(
-                (self.value(result)["counter"], self.value(following)["counter"]), (1, 2)
-            )
-        finally:
-            release.touch()
-            await asyncio.gather(
-                *(task for task in (first, second) if task), return_exceptions=True
-            )
+        results = [result, await self.call()]
+        self.assertEqual([self.value(result)["counter"] for result in results], [1, 2])
+        self.assertFalse(any(self.value(result)["overlap"] for result in results))
+        self.assertFalse(skipped.exists())
 
     async def test_repeated_cancellation_and_close_all_wait_for_worker_cleanup(self):
         entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -356,7 +329,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                     await self.dispatch("discover", {**self.config, "environment": environment})
                 self.assertEqual(raised.exception.code, code)
 
-    async def test_close_all_before_worker_starts_finishes_queued_call(self):
+    async def test_close_all_before_worker_starts_finishes_admitted_call(self):
         request = Request(
             type="request",
             id=str(uuid4()),
@@ -373,31 +346,25 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(call, timeout=5)
         self.assertEqual(raised.exception.code, "mcp.unavailable")
 
-    async def test_close_all_finishes_active_and_queued_calls_and_clears_busy_state(self):
+    async def test_close_all_finishes_active_call_and_clears_busy_state(self):
         marker = self.directory / "entered"
         first = asyncio.create_task(
             self.call(arguments={"marker": str(marker), "release": str(self.directory / "release")})
         )
-        second = None
         try:
             await self.wait_for_marker(marker)
-            second = asyncio.create_task(self.call())
-            await asyncio.sleep(0.05)
             workers = [item.task for item in self.processes.sessions.values()]
             self.assertTrue(self.processes.maintenance_busy)
             await asyncio.wait_for(self.processes.close_all(), timeout=5)
-            results = await asyncio.gather(first, second, return_exceptions=True)
-            self.assertEqual(
-                [result.code for result in results], ["mcp.outcomeUnknown", "mcp.unavailable"]
-            )
+            with self.assertRaises(AgentError) as raised:
+                await first
+            self.assertEqual(raised.exception.code, "mcp.outcomeUnknown")
             self.assertTrue(all(worker.done() for worker in workers))
             self.assertFalse(self.processes.maintenance_busy)
             self.assertEqual((await self.dispatch("sessions"))["sessions"], [])
         finally:
             await self.processes.close_all()
-            await asyncio.gather(
-                *(task for task in (first, second) if task), return_exceptions=True
-            )
+            await asyncio.gather(first, return_exceptions=True)
 
     async def test_server_exit_after_dispatch_reports_unknown_outcome_without_replay(self):
         marker = self.directory / "dispatched"
@@ -407,6 +374,17 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(marker.exists())
         self.assertEqual(self.artifacts, {})
         self.assertEqual(self.value(await self.call())["counter"], 1)
+
+    async def test_idle_server_exit_releases_the_slot_for_a_new_process(self):
+        release = self.directory / "exit-idle"
+        first = await self.call(arguments={"exitAfter": str(release)})
+        worker = next(iter(self.processes.sessions.values())).task
+        release.touch()
+        await asyncio.wait_for(asyncio.shield(worker), 5)
+        self.assertEqual((await self.dispatch("sessions"))["sessions"], [])
+        second = await self.call()
+        self.assertTrue(second["session"]["started"])
+        self.assertNotEqual(second["session"]["id"], first["session"]["id"])
 
     async def test_initiating_call_gets_startup_error_on_spawn_or_initialize_failure(self):
         for config in (
@@ -430,24 +408,6 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(marker.exists())
         self.assertEqual((await self.dispatch("sessions"))["sessions"], [])
-
-    async def test_expired_queued_call_never_runs_and_does_not_stop_active_call(self):
-        marker, release = self.directory / "queue-entered", self.directory / "queue-release"
-        skipped = self.directory / "queue-skipped"
-        first = asyncio.create_task(
-            self.call(arguments={"marker": str(marker), "release": str(release)})
-        )
-        try:
-            await self.wait_for_marker(marker)
-            with patch("matoloop_agent.mcp.CALL_TIMEOUT_SECONDS", 0.05):
-                with self.assertRaises(AgentError) as raised:
-                    await self.call(arguments={"marker": str(skipped)})
-            self.assertEqual(raised.exception.code, "mcp.timeout")
-        finally:
-            release.touch()
-            await first
-        self.assertEqual(self.value(await self.call())["counter"], 2)
-        self.assertFalse(skipped.exists())
 
     async def test_directory_rejection_prevents_process_creation(self):
         self.filesystem.resolve_directory.side_effect = AgentError(
@@ -502,9 +462,7 @@ class McpProtocolTests(unittest.TestCase):
             {"environment": {"INVALID=NAME": "value"}},
             {"environment": {"VALUE": "before\x00after"}},
             {"environment": {"VALUE": 1}},
-            {"idleTimeoutSeconds": 0},
-            {"idleTimeoutSeconds": 86401},
-            {"idleTimeoutSeconds": True},
+            {"idleTimeoutSeconds": 1800},
             {"arguments": []},
             {"name": ""},
             {"outputSchema": []},

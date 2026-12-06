@@ -156,7 +156,7 @@ def instance():
         {"args": ["bad\0arg"]},
         {"environment": {"BAD=KEY": "x"}},
         {"environment": {"KEY": "bad\0value"}},
-        {"idleTimeoutSeconds": 0},
+        {"idleTimeoutSeconds": 73},
         {"tools": [TOOL, TOOL]},
     ],
 )
@@ -197,15 +197,6 @@ def test_catalog_only_offered_for_selected_computer_and_supported_operations():
     )
     assert offered(uuid4(), operations) == ()
     assert offered(local.execution_agent_id, {"integration.mcp.call"}) == ()
-
-
-def test_configured_timeout_is_offered_before_the_first_call():
-    local = instance()
-    local.config = {**local.config, "idleTimeoutSeconds": 73}
-    assert (
-        "process idle timeout is 73 seconds"
-        in runtime.MCP_STDIO_ADAPTER.contributions(local).tools[0].description
-    )
 
 
 async def test_catalog_transfer_uses_its_own_32_mib_read_bound(monkeypatch):
@@ -306,8 +297,6 @@ async def test_runtime_rejects_artifact_before_transfer(monkeypatch, wrong):
             "session": {
                 "id": "process",
                 "started": True,
-                "idleTimeoutSeconds": 1800,
-                "expiresAt": "2026-11-04T22:00:00Z",
             },
         }
     )
@@ -451,10 +440,7 @@ async def test_tool_transfers_large_image_as_artifact(monkeypatch, stdio_context
             backend_id=str(local.execution_agent_id), session_id=str(context.session.id),
             size=len(raw), content_type="application/json",
         ),
-        session=runtime.McpProcessSession(
-            id="process", started=True, idleTimeoutSeconds=1800,
-            expiresAt="2026-11-04T22:00:00Z",
-        ),
+        session=runtime.McpProcessSession(id="process", started=True),
     )
     export = AsyncMock(return_value=raw)
     monkeypatch.setattr(runtime, "export_artifact", export)
@@ -572,8 +558,18 @@ async def test_save_preserves_policies_only_for_unchanged_execution_binding(monk
         assert any(args[2] == previous_agent for args, _ in ownership.await_args_list)
 
 
+async def test_active_process_blocks_removing_its_management_entry(monkeypatch):
+    local = instance()
+    monkeypatch.setattr(service.execution_agent_connections, "snapshot", lambda _: {service.MCP_MANAGE_OPERATION})
+    monkeypatch.setattr(ExecutionClient, "request", AsyncMock(return_value=runtime.McpSessionsResult(
+        sessions=[runtime.McpManagedSession(connection_id=local.id, session_id=uuid4(), id="process", busy=False)]
+    )))
+    with pytest.raises(McpClientError, match="mcp.activeSessions"):
+        await service.require_no_processes(local)
+
+
 async def test_session_management_filters_connection_and_chat_ownership(monkeypatch):
-    local, owned_chat = instance(), uuid4()
+    local, owned_chat, deleted_chat, foreign_chat = instance(), uuid4(), uuid4(), uuid4()
     process_id = uuid4()
     monkeypatch.setattr(service, "owned_agent", AsyncMock())
     sessions = runtime.McpSessionsResult.model_validate(
@@ -583,13 +579,12 @@ async def test_session_management_filters_connection_and_chat_ownership(monkeypa
                     "connectionId": str(connection_id),
                     "sessionId": str(session_id),
                     "id": str(process_id),
-                    "idleTimeoutSeconds": 1800,
-                    "expiresAt": "2026-11-04T22:00:00Z",
                     "busy": False,
                 }
                 for connection_id, session_id in [
                     (local.id, owned_chat),
-                    (local.id, uuid4()),
+                    (local.id, deleted_chat),
+                    (local.id, foreign_chat),
                     (uuid4(), owned_chat),
                 ]
             ]
@@ -597,9 +592,9 @@ async def test_session_management_filters_connection_and_chat_ownership(monkeypa
     )
     client = SimpleNamespace(request=AsyncMock(return_value=sessions))
     monkeypatch.setattr(service, "connected_client", lambda _id: client)
-    db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [owned_chat])))
+    db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [foreign_chat])))
     assert [item.session_id for item in await service.managed_sessions(db, local, uuid4())] == [
-        owned_chat
+        owned_chat, deleted_chat,
     ]
     with pytest.raises(McpClientError, match="mcp.notFound"):
         await service.close_session(db, local, uuid4(), uuid4(), uuid4())

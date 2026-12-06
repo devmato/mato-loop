@@ -43,11 +43,10 @@ STDIO_CREDENTIAL_KIND = "mcp.stdio.environment"
 MAX_STDIO_RESULT_BYTES = 16 * 1024 * 1024
 STDIO_INSTRUCTION = (
     "Computer-bound MCP processes keep volatile state per chat and connection. "
-    "They can stop after the idle timeout, a configuration change, a disconnect, or a restart. "
+    "They can stop when closed, on a configuration change, disconnect, or restart. "
     "mcpSession.started=true identifies a new process, not restored previous state. "
-    "Save important volatile state explicitly "
-    "using the server's supported save/export tools before pauses or the final answer; "
-    "do not promise automatic saving. Never retry a call with an unknown outcome automatically."
+    "Save important work with the server's save or export tools; do not promise autosave. "
+    "mcp.busy means the call did not run. Never automatically repeat a call with an unknown outcome."
 )
 
 
@@ -65,7 +64,6 @@ class McpStdioBinding(WireModel):
     args: list[str] = Field(default_factory=list, max_length=256)
     working_directory: str = Field(max_length=4096)
     environment: dict[str, str] = Field(default_factory=dict)
-    idle_timeout_seconds: int = Field(default=1800, ge=1, le=86400)
 
     _paths = field_validator("executable", "working_directory")(absolute_path)
     _environment = field_validator("environment")(validate_environment)
@@ -84,12 +82,9 @@ class McpStdioConfig(McpStdioBinding):
 
     _tools = field_validator("tools")(McpConfig.unique_tools.__func__)
 
-
 class McpProcessSession(ExecutionResult):
     id: str = Field(min_length=1, max_length=128)
     started: bool
-    idle_timeout_seconds: int = Field(ge=1, le=86400)
-    expires_at: str = Field(min_length=1, max_length=100)
 
 
 class McpRuntimeResult(ExecutionResult):
@@ -101,8 +96,6 @@ class McpManagedSession(ExecutionResult):
     connection_id: UUID = Field(strict=False)
     session_id: UUID = Field(strict=False)
     id: str = Field(min_length=1, max_length=128)
-    idle_timeout_seconds: int = Field(ge=1, le=86400)
-    expires_at: str = Field(min_length=1, max_length=100)
     busy: bool
 
 
@@ -147,7 +140,6 @@ def stdio_arguments(
         "executable": binding.executable,
         "args": binding.args,
         "workingDirectory": binding.working_directory,
-        "idleTimeoutSeconds": binding.idle_timeout_seconds,
         "environment": environment,
         "connectionId": str(connection_id),
         "sessionId": str(session_id),
@@ -289,16 +281,11 @@ async def execute_stdio_tool(instance, item, arguments, context):
 
 def stdio_contributions(instance):
     contribution = mcp_contributions(instance)
-    timeout = McpStdioConfig.model_validate(instance.config).idle_timeout_seconds
     return IntegrationContributions(
         tools=tuple(
             replace(
                 tool,
-                description=(
-                    f"{tool.description}\n"
-                    "Runs on the selected computer via MCP stdio. "
-                    f"This connection's process idle timeout is {timeout} seconds."
-                ),
+                description=f"{tool.description}\nRuns on the selected computer via MCP stdio.",
                 execution_operation="integration.mcp.call",
                 result_model=McpRuntimeResult,
                 required_execution_operations=("cache.export",),

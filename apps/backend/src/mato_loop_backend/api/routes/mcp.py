@@ -243,7 +243,7 @@ def _api_error(exc: Exception) -> ApiError:
         404
         if code in {"mcp.notFound", "mcp.oauthExpired"}
         else 409
-        if code in {"integration.changed", "mcp.authorizationRequired", "mcp.oauthBusy"}
+        if code in {"integration.changed", "mcp.authorizationRequired", "mcp.oauthBusy", "mcp.activeSessions"}
         else 413
         if code == "executionAgent.requestTooLarge"
         else 422
@@ -530,7 +530,7 @@ async def delete_mcp_server(
             await delete_stdio(db, current, user.id)
             return
         await McpIntegrationService.delete(db, integration_id, owner_id=owner_id)
-    except (IntegrationSettingsError, McpClientError) as exc:
+    except (IntegrationSettingsError, McpClientError, ExecutionClientError) as exc:
         await db.rollback()
         raise _api_error(exc) from exc
 

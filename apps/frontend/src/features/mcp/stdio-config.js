@@ -6,7 +6,6 @@ export function stdioForm(server) {
     executable: server?.executable || '',
     argsText: JSON.stringify(server?.args || []),
     workingDirectory: server?.workingDirectory || '',
-    idleTimeoutSeconds: server?.idleTimeoutSeconds ?? 1800,
     environmentText: JSON.stringify(server?.environment || {}, null, 2),
     secrets: [],
     removeEnvironmentSecrets: []
@@ -20,7 +19,6 @@ export function stdioPayload(form) {
     executable: normalizedPath(form.executable),
     args: JSON.parse(form.argsText),
     workingDirectory: normalizedPath(form.workingDirectory),
-    idleTimeoutSeconds: Number(form.idleTimeoutSeconds),
     environment: JSON.parse(form.environmentText),
     environmentSecrets: Object.fromEntries(form.secrets.map(({ key, value }) => [key.trim(), value])),
     removeEnvironmentSecrets: form.removeEnvironmentSecrets

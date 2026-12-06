@@ -100,7 +100,7 @@ describe('MCP server store', () => {
 
 
   it('lists and closes local sessions using the server scope rather than the selected mutation scope', async () => {
-    const sessions = [{ connectionId: 'local', sessionId: 'chat-1', id: 'process-1', idleTimeoutSeconds: 1800, busy: false }]
+    const sessions = [{ connectionId: 'local', sessionId: 'chat-1', id: 'process-1', busy: false }]
     api.get.mockResolvedValueOnce({ data: { sessions } })
     api.post.mockResolvedValueOnce({ data: { closed: true } })
     const store = useMcpServerStore()

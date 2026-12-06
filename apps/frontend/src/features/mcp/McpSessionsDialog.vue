@@ -8,7 +8,7 @@
       </q-card-section>
       <q-separator />
       <q-card-section class="col scroll">
-        <q-banner rounded class="app-surface-tonal q-mb-md">Jede Chat-Sitzung verwendet einen eigenen Prozess. Beim Beenden oder nach Ablauf des Leerlaufzeitlimits geht nicht gespeicherter Zustand verloren. Laufende Aufrufe müssen erst abgeschlossen sein. Aktualisiere die Liste danach.</q-banner>
+        <q-banner rounded class="app-surface-tonal q-mb-md">Du kannst einen Prozess manuell beenden, sobald seine laufenden Aufrufe abgeschlossen sind. Aktualisiere die Liste, um den Status zu prüfen. Beim Beenden, bei einem Verbindungsabbruch zum Computer oder bei einem Absturz kann nicht gespeicherter Zustand verloren gehen.</q-banner>
         <div v-if="loadFailed && sessions === null" class="text-body2 app-muted">Die Sitzungen konnten nicht geladen werden.</div>
         <div v-else-if="loading" role="status"><q-spinner class="q-mr-sm" />Sitzungen werden geladen …</div>
         <div v-else-if="sessions?.length === 0" class="app-muted">Keine aktiven Sitzungen</div>
@@ -16,8 +16,7 @@
           <q-item v-for="session in sessions" :key="session.id" class="q-px-none">
             <q-item-section>
               <q-item-label class="text-wrap">{{ session.sessionId === server?.id ? 'Tool-Erkennung' : session.sessionId }}</q-item-label>
-              <q-item-label caption>{{ session.busy ? 'In Verwendung' : 'Im Leerlauf' }} · Zeitlimit: {{ formatTimeout(session.idleTimeoutSeconds) }}</q-item-label>
-              <q-item-label v-if="session.expiresAt" caption>Leerlaufende: {{ formatExpiry(session.expiresAt) }}</q-item-label>
+              <q-item-label caption>{{ session.busy ? 'In Verwendung' : 'Im Leerlauf' }}</q-item-label>
             </q-item-section>
             <q-item-section side><q-btn flat no-caps color="negative" label="Beenden" :disable="session.busy || Boolean(closingId)" :loading="closingId === session.id" @click="endSession(session)" /></q-item-section>
           </q-item>
@@ -45,15 +44,6 @@ const loadFailed = ref(false)
 const closingId = ref(null)
 let loadVersion = 0
 function close() { if (!closingId.value) emit('update:modelValue', false) }
-function formatExpiry(value) {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? 'Unbekannt' : date.toLocaleString('de-DE')
-}
-function formatTimeout(seconds) {
-  if (seconds === 60) return '1 Minute'
-  if (seconds % 60 === 0) return `${seconds / 60} Minuten`
-  return seconds === 1 ? '1 Sekunde' : `${seconds} Sekunden`
-}
 async function load() {
   const version = ++loadVersion
   loading.value = true
@@ -69,7 +59,7 @@ async function load() {
 }
 async function endSession(session) {
   const server = props.server
-  if (session.busy || !await confirm('Diese MCP-Sitzung beenden? Nicht gespeicherter Zustand geht verloren.', 'MCP-Sitzung beenden', { okLabel: 'Beenden' })) return
+  if (session.busy || !await confirm('Diesen MCP-Prozess beenden? Nicht gespeicherter Zustand geht verloren.', 'MCP-Sitzung beenden', { okLabel: 'Beenden' })) return
   if (!props.modelValue || props.server !== server || closingId.value) return
   closingId.value = session.id
   try {
