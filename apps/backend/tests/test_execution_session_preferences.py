@@ -88,7 +88,7 @@ async def test_coding_preflight_requires_usable_owned_computer(monkeypatch, prof
                    execution_agent_id=None if problem == "missing" else agent.id,
                    current_directory_snapshot=None if problem == "directory" else "/home/user")
     db = AsyncMock(spec=AsyncSession)
-    db.get.side_effect = lambda model, _id: session if model is ChatSession else agent
+    db.get.side_effect = lambda model, _id, **kwargs: session if model is ChatSession else agent
     monkeypatch.setattr("mato_loop_backend.agent.runtime.load_agent_profile", AsyncMock(return_value=profile))
     operations = {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep", "filesystem.write"}
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: None if problem == "offline" else set() if problem == "operations" else operations)
@@ -107,7 +107,7 @@ async def test_preflight_allows_general_without_computer_and_coding_with_compute
                    execution_agent_id=None if profile.id == general_profile().id else agent.id,
                    current_directory_snapshot="/home/user")
     db = AsyncMock(spec=AsyncSession)
-    db.get.side_effect = lambda model, _id: session if model is ChatSession else agent
+    db.get.side_effect = lambda model, _id, **kwargs: session if model is ChatSession else agent
     monkeypatch.setattr("mato_loop_backend.agent.runtime.load_agent_profile", AsyncMock(return_value=profile))
     monkeypatch.setattr("mato_loop_backend.agent.runtime.load_effective_ai", AsyncMock(return_value=AiSettings(providers=[provider], models=[model])))
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep", "filesystem.write"})

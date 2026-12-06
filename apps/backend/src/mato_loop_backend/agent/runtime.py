@@ -750,7 +750,7 @@ class AgentRuntime:
         run.model_name = model.name or model.model_id
         run.trust_level = effective_model_trust(provider, model).value
         run.pseudonymization_enabled = effective_model_pseudonymization(provider, model)
-        await cls._prepare_run(db, run)
+        await cls._prepare_run(db, run, keep_transaction=True)
         await db.execute(delete(PermissionGrant).where(PermissionGrant.session_id == run.session_id))
         await db.refresh(session, attribute_names=["agent_profile_id"])
         session.agent_profile_id = profile_id
@@ -996,51 +996,71 @@ class AgentRuntime:
             await cls._transcribe_voice_messages(db, run, message_id)
 
     @classmethod
-    async def _prepare_run(cls, db: AsyncSession, run: AgentRun) -> None:
+    async def _prepare_run(cls, db: AsyncSession, run: AgentRun, *, keep_transaction: bool = False) -> None:
         """Check execution prerequisites before any model or tool work."""
-        session = await db.get(ChatSession, run.session_id)
-        if session is None:
-            raise AgentRunError("session.notFound")
-        if await is_session_deleted(db, session):
-            raise AgentRunError("session.inTrash")
-        apply_run_session_settings(session, run)
-        # Older failed starts can still have worktree mode without an assigned checkout.
-        if session.workspace_mode == "worktree" and (session.coding_workspace or {}).get("mode") != "worktree":
-            raise AgentRunError("git.worktreeRequired")
-        try:
-            profile = await load_agent_profile(db, session.user_id, run.agent_profile_id or session.agent_profile_id)
-        except AgentProfileUnavailable as exc:
-            raise AgentRunError("agentProfile.selectedUnavailable") from exc
-        if not profile.enabled:
-            raise AgentRunError("agentProfile.selectedUnavailable")
+        async def load_prerequisites(*, refresh: bool = False):
+            session = await db.get(ChatSession, run.session_id, populate_existing=refresh)
+            if session is None:
+                raise AgentRunError("session.notFound")
+            if await is_session_deleted(db, session):
+                raise AgentRunError("session.inTrash")
+            apply_run_session_settings(session, run)
+            # Older failed starts can still have worktree mode without an assigned checkout.
+            if session.workspace_mode == "worktree" and (session.coding_workspace or {}).get("mode") != "worktree":
+                raise AgentRunError("git.worktreeRequired")
+            try:
+                profile = await load_agent_profile(db, session.user_id, run.agent_profile_id or session.agent_profile_id)
+            except AgentProfileUnavailable as exc:
+                raise AgentRunError("agentProfile.selectedUnavailable") from exc
+            if not profile.enabled:
+                raise AgentRunError("agentProfile.selectedUnavailable")
+            return session, profile
+
+        session, profile = await load_prerequisites()
         agent = await db.get(ExecutionAgent, run.execution_agent_id) if run.execution_agent_id is not None else None
         if run.execution_agent_id is not None and (agent is None or agent.user_id != session.user_id or agent.revoked_at is not None):
             raise AgentRunError("executionAgent.unavailable")
-        if (profile.base_profile_id or profile.id) in {PLAN_PROFILE_ID, BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID}:
-            if run.execution_agent_id is None:
+        base_profile = profile.base_profile_id or profile.id
+        if base_profile in {PLAN_PROFILE_ID, BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID}:
+            if agent is None:
                 raise AgentRunError("session.computerRequired")
-            snapshot = execution_agent_connections.snapshot(agent.id)
+            agent_id = agent.id
+            snapshot = execution_agent_connections.snapshot(agent_id)
             if snapshot is None:
                 raise AgentRunError("session.computerOffline")
             required = {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep"}
-            if (profile.base_profile_id or profile.id) in {BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID}:
+            if base_profile in {BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID}:
                 required.add("filesystem.write")
             if not required.issubset(snapshot):
                 raise AgentRunError("session.computerOperationsMissing")
-            if not run.current_directory_snapshot:
+            path = run.current_directory_snapshot
+            if not path:
                 raise AgentRunError("session.directoryRequired")
+            generation = execution_agent_connections.generation(agent_id)
+            if not keep_transaction:
+                # The startup transaction only read prerequisites. A continuation
+                # profile change instead keeps its writes and permission reset atomic.
+                await db.commit()
             try:
-                directory = await ExecutionClient(agent.id, snapshot).request(
-                    "filesystem.resolve", {"path": run.current_directory_snapshot}, DirectoryResult,
+                directory = await ExecutionClient(agent_id, snapshot, expected_generation=generation).request(
+                    "filesystem.resolve", {"path": path}, DirectoryResult,
                 )
             except ExecutionClientError as exc:
                 raise AgentRunError("session.directoryUnavailable") from exc
-            run.current_directory_snapshot = directory.path
-            run.execution_operations = sorted(snapshot)
+            if not keep_transaction:
+                session, profile = await load_prerequisites(refresh=True)
+                if (profile.base_profile_id or profile.id) != base_profile:
+                    raise AgentRunError("agentProfile.selectedUnavailable")
+                agent = await db.get(ExecutionAgent, agent_id, populate_existing=True)
+                if (agent is None or agent.user_id != session.user_id or agent.revoked_at is not None
+                        or execution_agent_connections.generation(agent_id) != generation):
+                    raise AgentRunError("executionAgent.unavailable")
             from mato_loop_backend.sessions.service import execution_filesystem_policy
 
             if execution_filesystem_policy(agent, directory.path) == "deny":
                 raise AgentRunError("permission.denied")
+            run.current_directory_snapshot = directory.path
+            run.execution_operations = sorted(snapshot)
         ai = apply_session_ai(await load_effective_ai(db, session.user_id), session, profile.id)
         model = agent_run_support._model_for_id(ai, run.model_config_id or ai.default_model_id)
         if model is None or agent_run_support._provider_for_model(ai, model) is None:

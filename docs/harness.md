@@ -47,6 +47,10 @@ automations and Dreaming. Each processor has an independent loop and database se
 long-running Dreaming work cannot hold up message delivery. Their existing service and
 persistence contracts remain separate; this is not a new job framework.
 
+Diagnostic recording uses a bounded in-memory queue and one on-demand writer
+in the backend process. Events wait before acquiring a database connection.
+Recording is best effort; queued events can be lost on overflow or shutdown.
+
 ### Realtime voice
 
 The voice coordinator shares the single-worker deployment boundary. A persisted,

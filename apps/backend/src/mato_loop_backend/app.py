@@ -25,7 +25,7 @@ from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory, engine
 from mato_loop_backend.diagnostics.logs import install_backend_log_handler
 from mato_loop_backend.diagnostics.mcp import create_debug_mcp, debug_mcp_mount
-from mato_loop_backend.diagnostics.service import diagnostic_retention_loop
+from mato_loop_backend.diagnostics.service import diagnostic_retention_loop, stop_diagnostic_writer
 from mato_loop_backend.execution.maintenance import stop_auto_updates
 from mato_loop_backend.execution.terminals import terminal_coordinator
 from mato_loop_backend.files.storage import SessionStorage
@@ -235,6 +235,7 @@ async def _application_lifespan(_app: FastAPI):
         await close_idle()
         await NotificationService.stop_pushes()
         await oauth_logins.shutdown()
+        await stop_diagnostic_writer()
         session_secrets.clear_all()
         await embedding_client.close()
         await engine.dispose()

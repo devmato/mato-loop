@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import deque
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -18,7 +19,8 @@ logger = logging.getLogger("mato_loop_backend.diagnostics")
 RETENTION_DAYS = 14
 # ponytail: process-wide cap; add per-user queues only if diagnostics throughput needs it.
 MAX_PENDING_EVENTS = 1_000
-_pending_events: set[asyncio.Task[None]] = set()
+_pending_events: deque[tuple[tuple[Any, ...], dict[str, Any]]] = deque()
+_writer_task: asyncio.Task[None] | None = None
 
 
 async def prune_diagnostic_events(
@@ -124,13 +126,34 @@ async def record_diagnostic_event(
 
 def schedule_diagnostic_event(*args: Any, **kwargs: Any) -> None:
     """Record diagnostics outside the agent's critical path."""
+    global _writer_task
     if len(_pending_events) >= MAX_PENDING_EVENTS:
         logger.warning("Diagnostic event dropped because the pending limit was reached")
         return
     kwargs["occurred_at"] = datetime.now(UTC)
-    task = asyncio.create_task(record_diagnostic_event(*args, **kwargs))
-    _pending_events.add(task)
-    task.add_done_callback(_pending_events.discard)
+    _pending_events.append((args, kwargs))
+    if _writer_task is None or _writer_task.done():
+        _writer_task = asyncio.create_task(_write_pending_events())
+
+
+async def _write_pending_events() -> None:
+    # Queue before checkout: the database already serializes diagnostic writes.
+    while _pending_events:
+        args, kwargs = _pending_events.popleft()
+        await record_diagnostic_event(*args, **kwargs)
+
+
+async def stop_diagnostic_writer() -> None:
+    global _writer_task
+    try:
+        if _writer_task is not None:
+            async with asyncio.timeout(1):
+                await _writer_task
+    except TimeoutError:
+        logger.warning("Diagnostic writer did not finish before shutdown")
+    finally:
+        _pending_events.clear()
+        _writer_task = None
 
 
 async def diagnostic_retention_loop() -> None:

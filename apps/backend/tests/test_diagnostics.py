@@ -71,3 +71,23 @@ async def test_diagnostic_schedule_runs_in_background(monkeypatch) -> None:
     assert record.await_args.args == ("user", "test")
     assert record.await_args.kwargs["component"] == "test"
     assert record.await_args.kwargs["occurred_at"].tzinfo is not None
+
+
+async def test_diagnostic_backlog_waits_before_starting_another_write(monkeypatch) -> None:
+    writing, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_write(*args, **kwargs):
+        writing.set()
+        await release.wait()
+
+    record = AsyncMock(side_effect=hold_write)
+    monkeypatch.setattr(diagnostics_service, "record_diagnostic_event", record)
+    try:
+        for index in range(10):
+            diagnostics_service.schedule_diagnostic_event(uuid4(), f"tool.{index}", component="tool")
+        async with asyncio.timeout(1):
+            await writing.wait()
+        record.assert_awaited_once()
+    finally:
+        release.set()
+        await diagnostics_service.stop_diagnostic_writer()

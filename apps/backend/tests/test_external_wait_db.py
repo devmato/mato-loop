@@ -9,7 +9,7 @@ from fastapi import FastAPI, WebSocket
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from mato_loop_backend.agent import memory_context
+from mato_loop_backend.agent import memory_context, runtime
 from mato_loop_backend.agent.repository_instructions import repository_instructions_prompt
 from mato_loop_backend.api import workspace_service
 from mato_loop_backend.api.routes import sessions as session_routes
@@ -27,12 +27,18 @@ from mato_loop_backend.execution.protocol import (
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.integrations.browser.adapter import _ensure_browser
 from mato_loop_backend.memory.policy import EffectiveMemory
-from mato_loop_backend.models import ChatSession, ExecutionAgent, Message, UserAccount
+from mato_loop_backend.models import AgentRun, ChatSession, ExecutionAgent, Message, UserAccount
 from mato_loop_backend.permissions.policy import PermissionDecision
 from mato_loop_backend.providers.base import ToolCall
 from mato_loop_backend.security import create_login_session
-from mato_loop_backend.settings import AgentRuntimeSettings, MemorySettings
-from mato_loop_backend.settings.models import IntegrationSettings, ModelConfig, TrustLevel
+from mato_loop_backend.settings import AgentRuntimeSettings, AiSettings, MemorySettings
+from mato_loop_backend.settings.models import (
+    IntegrationSettings,
+    LlmProviderConfig,
+    ModelConfig,
+    TrustLevel,
+    plan_profile,
+)
 from mato_loop_backend.tools import computer
 from mato_loop_backend.tools.arguments import ShellRunArguments
 from mato_loop_backend.tools.context import ToolContext
@@ -217,11 +223,64 @@ async def test_unrelated_session_detail_does_not_wait_for_workspace_git_reply(on
         assert (await pending_git).raise_for_status().json()["repository"] == "/repo"
 
 
+async def test_session_first_view_does_not_wait_for_parallel_run_preflight(one_connection, monkeypatch):
+    sessions, owner_id, run_session_id, agent_id = one_connection
+    chat_id, second_session_id = uuid4(), uuid4()
+    async with sessions.begin() as db:
+        db.add_all([ChatSession(id=chat_id, user_id=owner_id, title="Foreground chat"),
+                    ChatSession(id=second_session_id, user_id=owner_id, title="Second run")])
+        login_token, _ = await create_login_session(db, await db.get(UserAccount, owner_id))
+
+    entered, finish = asyncio.Queue(), asyncio.Event()
+    profile = plan_profile()
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible")
+    model = ModelConfig(provider_id=provider.id, model_id="test")
+    monkeypatch.setattr(db_session, "AsyncSessionFactory", sessions)
+    monkeypatch.setattr(runtime, "load_agent_profile", AsyncMock(return_value=profile))
+    monkeypatch.setattr(runtime, "load_effective_ai", AsyncMock(return_value=AiSettings(providers=[provider], models=[model])))
+    monkeypatch.setattr(runtime.execution_agent_connections, "snapshot", lambda _: frozenset({
+        "filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep",
+    }))
+
+    async def resolve(_agent_id, _operation, arguments, **_kwargs):
+        entered.put_nowait(None)
+        await finish.wait()
+        return ResponseMessage(type="response", id=uuid4(), ok=True, result=arguments)
+
+    monkeypatch.setattr(runtime.execution_agent_connections, "request", resolve)
+
+    async def prepare(session_id):
+        async with sessions() as db:
+            await runtime.AgentRuntime._prepare_run(db, AgentRun(
+                session_id=session_id, agent_profile_id=profile.id, model_config_id=model.id,
+                execution_agent_id=agent_id, current_directory_snapshot="/repo",
+            ))
+
+    app = FastAPI()
+    app.include_router(session_routes.router, prefix="/api")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test",
+        cookies={get_runtime_config().session_cookie_name: login_token},
+    ) as client, asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        tasks.create_task(prepare(run_session_id))
+        tasks.create_task(prepare(second_session_id))
+        try:
+            async with asyncio.timeout(1):
+                await entered.get()
+                await entered.get()
+                detail = (await client.get(f"/api/sessions/{chat_id}", params={
+                    "historyPreview": "true", "firstView": "true",
+                })).raise_for_status().json()
+            assert detail["id"] == str(chat_id)
+        finally:
+            finish.set()
+
+
 @pytest.mark.parametrize("outcome", ["start", "changed", "missing", "removed"])
 async def test_queue_accepts_before_resolving_worktree_and_rechecks_before_start(one_connection, monkeypatch, outcome):
     from mato_loop_backend.agent.runtime import AgentRuntime
     from mato_loop_backend.api.routes.sessions import SendMessageRequest
-    from mato_loop_backend.models import AgentRun, QueuedMessage
+    from mato_loop_backend.models import QueuedMessage
     from mato_loop_backend.sessions import message_queue, service
 
     sessions, owner_id, session_id, agent_id = one_connection
@@ -244,6 +303,11 @@ async def test_queue_accepts_before_resolving_worktree_and_rechecks_before_start
     monkeypatch.setattr(manager, "snapshot", lambda _: operations)
     monkeypatch.setattr(manager, "generation", lambda _: 1)
     monkeypatch.setattr(message_queue, "AsyncSessionFactory", sessions)
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible")
+    model = ModelConfig(provider_id=provider.id, model_id="test")
+    monkeypatch.setattr(runtime, "load_effective_ai", AsyncMock(return_value=AiSettings(
+        providers=[provider], models=[model], default_model_id=model.id,
+    )))
     # Leave the real admission and run transaction in place, but do not call a model.
     monkeypatch.setattr(AgentRuntime, "_schedule_run", lambda run: None)
 
@@ -251,6 +315,7 @@ async def test_queue_accepts_before_resolving_worktree_and_rechecks_before_start
         agent = await db.get(ExecutionAgent, agent_id)
         agent.external_filesystem_policy = "ask"
         session = await db.get(ChatSession, session_id)
+        session.title_generation_status = "completed"
         session.preferred_execution_agent_id = agent_id
         session.workspace_mode = "worktree"
         session.current_directory = "/worktree/subdir"
