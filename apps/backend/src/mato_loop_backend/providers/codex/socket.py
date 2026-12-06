@@ -5,7 +5,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -72,6 +72,7 @@ async def events(
     timeout: float,
     replay: Callable,
     diagnostic: dict | None = None,
+    on_response_headers: Callable[[Mapping[str, str]], None] | None = None,
 ) -> AsyncIterator[dict]:
     key = _digest([url, scope, {k: v for k, v in headers.items() if k != "x-codex-turn-state"}])
     invariant = _digest({k: v for k, v in body.items() if k != "input"})
@@ -144,6 +145,18 @@ async def events(
                     raise ProviderError(
                         "Provider rejected WebSocket request", code="provider.invalidResponse"
                     )
+                if kind == "codex.rate_limits":
+                    continue
+                if kind in {"response.metadata", "codex.response.metadata"}:
+                    # Routing metadata does not indicate that generation has started.
+                    metadata_headers = event.get("headers")
+                    if on_response_headers and isinstance(metadata_headers, dict):
+                        for name, value in metadata_headers.items():
+                            if (name.lower() == "x-codex-turn-state" and isinstance(value, str)
+                                    and value.isascii() and value.isprintable() and value == value.strip()):
+                                on_response_headers({"x-codex-turn-state": value})
+                                break
+                    continue
                 started = True
                 if kind == "response.completed":
                     response = event.get("response") or {}

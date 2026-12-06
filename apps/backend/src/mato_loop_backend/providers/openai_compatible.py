@@ -1134,7 +1134,8 @@ async def responses_api(
 
             events = codex_socket.events(url=url, headers=headers, scope=request.continuation_scope,
                                         body=body, timeout=request.timeout, replay=_responses_replay_items,
-                                        diagnostic=request.transport_diagnostic)
+                                        diagnostic=request.transport_diagnostic,
+                                        on_response_headers=on_response_headers)
         else:
             events = http_events()
         async with aclosing(events):

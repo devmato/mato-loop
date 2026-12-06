@@ -101,12 +101,13 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(monkeypatc
                        "receivedEvent": True, "closeCode": 1000, "exceptionClass": "ConnectionError", "errorCode": "provider.connectionInterrupted"}
 
 
-@pytest.mark.parametrize("sse,code,total", [
-    ('data: {"type":"response.output_item.added","item":{"type":"function_call"}}\n\n', "provider.connectionInterrupted", 4),
-    ("data: {\n\n", "provider.invalidResponse", 2),
-    ('data: {"type":"error","error":{"type":"invalid_request_error"}}\n\n', "provider.requestFailed", 2),
+@pytest.mark.parametrize("sse,code,total,turn_state", [
+    ('data: {"type":"response.output_item.added","item":{"type":"function_call"}}\n\n', "provider.connectionInterrupted", 4, None),
+    ("data: {\n\n", "provider.invalidResponse", 2, None),
+    ('data: {"type":"error","error":{"type":"invalid_request_error"}}\n\n', "provider.requestFailed", 2, None),
+    ("data: {\n\n", "provider.invalidResponse", 2, "fixture-turn-state"),
 ])
-async def test_rejected_socket_charges_http_to_same_budget(monkeypatch, unused_tcp_port, sse, code, total):
+async def test_rejected_socket_charges_http_to_same_budget(monkeypatch, unused_tcp_port, sse, code, total, turn_state):
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from mato_loop_backend.providers import service
@@ -116,11 +117,25 @@ async def test_rejected_socket_charges_http_to_same_budget(monkeypatch, unused_t
 
     methods = []
     recorded = []
+    websocket_body = {}
+    fallback = []
 
     async def serve(request):
         methods.append(request.method)
         if request.method == "GET":
-            return web.Response(status=200)
+            if turn_state is None:
+                return web.Response(status=200)
+            socket = web.WebSocketResponse()
+            await socket.prepare(request)
+            websocket_body.update(await socket.receive_json())
+            await socket.send_json({"type": "codex.rate_limits", "rate_limits": {}})
+            await socket.send_json({"type": "response.metadata", "headers": {}})
+            await socket.send_json({"type": "codex.response.metadata", "headers": {"X-Codex-Turn-State": turn_state}})
+            await socket.send_json({"type": "error", "error": {"code": "previous_response_not_found"}})
+            await socket.close()
+            return socket
+        if turn_state is not None:
+            fallback.append((request.headers.get("x-codex-turn-state"), await request.json()))
         return web.Response(text=sse, content_type="text/event-stream")
 
     app = web.Application()
@@ -140,11 +155,14 @@ async def test_rejected_socket_charges_http_to_same_budget(monkeypatch, unused_t
                 model=ModelConfig(provider_id=provider.id, model_id="openai-codex/gpt-6.1-terra"),
                 messages=[{"role": "user", "content": "fixture"}], tools=[], turn_state=ProviderTurnState(), prompt_cache_key="fixture")
         assert (error.value.public_code, methods) == (code, ["GET", *["POST"] * (total - 1)])
-        assert [(event, data["attempt"], data["transport"], data["stage"], data["statusCode"]) for event, data in recorded] == [
-            ("model.transportFailed", 1, "websocket", "connect", 200),
+        assert [(event, data["attempt"], data["transport"], data["stage"], data.get("statusCode")) for event, data in recorded] == [
+            ("model.transportFailed", 1, "websocket", "receive", None) if turn_state
+            else ("model.transportFailed", 1, "websocket", "connect", 200),
             *[("model.transportFailed", i, "http", "receive", 200) for i in range(2, total + 1)],
         ]
         assert all(data["receivedEvent"] for _, data in recorded[1:])
+        if turn_state is not None:
+            assert fallback == [(turn_state, {k: v for k, v in websocket_body.items() if k != "type"})]
     finally:
         await runner.cleanup()
 
