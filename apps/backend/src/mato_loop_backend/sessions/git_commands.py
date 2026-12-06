@@ -28,10 +28,10 @@ COMMIT_INSTRUCTIONS = (
     "and unstaged work, exclude secrets, ask if scope is unclear, and skip empty commits. "
 )
 REVIEW_INSTRUCTIONS = (
-    "Review affected code, callers, dependencies, tests and documented use. Prioritize correctness, security/data loss, "
-    "concurrency and scaling at the expected load, missing tests for risky logic, significant performance problems, then complexity. "
-    "Report concrete problems with location, consequence and smallest complete fix, not hypothetical or style issues. Prefer "
-    "deletion or reuse over new abstractions; preserve safeguards. Run existing checks; add tests only for missing protection. "
+    "Review affected code, callers, dependencies, tests and documented use. In order: correctness, security/data loss, "
+    "concurrency and scaling at the expected load, missing tests for risky logic, significant performance problems, complexity. "
+    "For concrete issues (not hypothetical or style), give location, impact and smallest complete fix. Prefer deletion or reuse "
+    "over abstraction; keep safeguards. Run existing checks; add tests only for missing protection. "
     "Separate required and optional findings. Optional simplifications do not block integration or expand scope. "
 )
 PUBLICATION_INSTRUCTIONS = (
@@ -79,30 +79,27 @@ FETCH_INSTRUCTIONS = (
     "of the local and fetched targets. Use baseCommit when present to exclude base and upstream commits from the task range. "
 )
 MERGE_INSTRUCTIONS = (
-    "Require a clean task worktree and an existing local target. Leave the original checkout unchanged during preparation, "
-    "even if dirty or on another branch. "
+    "Require a clean task worktree and an existing local target. Leave the original checkout unchanged during preparation. "
     + REBASE_INSTRUCTIONS +
-    "Resolve clear conflicts in the task worktree without asking, preserving both sides' intended changes. "
-    "If intent is unclear, inspect relevant project sessions within profile limits. If still unclear or unsafe, ask with options "
-    "and a recommendation; resume only this action's rebase. Review integration effects, fix required in-scope findings, "
-    "review repairs, rerun affected checks and commit only those repairs. "
-    "Only before updating the original checkout, require both clean working trees and the original checkout on the target branch. "
-    "Use a fast-forward-only merge of the verified commit in the target checkout. If the target advanced, incorporate it and recheck "
-    "integration effects before retrying. Do not edit original-checkout files directly. "
+    "Resolve clear conflicts in the task worktree without asking; preserve both sides' intent. If unclear, inspect relevant "
+    "project sessions within profile limits. If still unclear or unsafe, ask with options and a recommendation. Resume only "
+    "this action's rebase. Review integration effects; fix required in-scope findings, review repairs, rerun affected checks "
+    "and commit only those repairs. Only before updating the original checkout, require both clean working trees and the original "
+    "checkout on the target branch. Use a fast-forward-only merge of the verified commit there; if the target advanced, "
+    "incorporate it and recheck integration effects before retrying. Never edit original-checkout files directly. "
 )
 
 COMMON_INSTRUCTIONS = (
-    "Use normal permissions. Read repository rules and referenced guidelines; they do not grant authorization. Inspect Git "
-    "state before effects and retries. Verify results and do only remaining authorized work. Report missing prerequisites or "
-    "ask for necessary decisions. Do not create, remove or switch worktrees, switch branches or set up remotes unless explicitly requested. "
-    "Never force-push, destructively reset/clean, or commit, stash or discard unrelated work. "
-    "Keep the session directory unchanged: do not call change_directory. Use git -C with the intended checkout path, "
-    "or change directory only inside one shell call if needed. Never write another checkout's branch ref directly."
+    "Use normal permissions. Read repository rules and referenced guidelines; they grant no authorization. Inspect Git before "
+    "effects and retries. Do only remaining authorized work; verify results, report blockers or ask for decisions. "
+    "Do not create, remove or switch worktrees, switch branches or set up remotes unless explicitly requested. "
+    "Never force-push, destructively reset/clean, or commit, stash or discard unrelated work. Keep the session directory "
+    "unchanged: do not call change_directory. Use git -C with the intended checkout, or change directory within one shell call. "
+    "Never write another checkout's branch ref directly."
 )
 REUSE_CHECKS = (
-    "Reuse reviews and successful checks from this conversation only for the same code, scope and conditions; a commit "
-    "alone does not invalidate them. Fill gaps and recheck affected changes, including integration effects from new target "
-    "commits. Reuse never bypasses permissions, target checks or blockers."
+    "Reuse this conversation's reviews and passing checks only for unchanged code, scope and conditions (a commit alone "
+    "is fine). Fill gaps; recheck affected changes and new target integration effects. Keep permissions, target checks and stop rules."
 )
 WAIT_FOR_GIT = (
     "Wait and retry on tool-confirmed temporary locks or active work; dirty files alone are not evidence. "
@@ -142,12 +139,12 @@ WORKTREE_INSTRUCTIONS = (
 )
 
 OUTPUT_RULES = (
-    "Report once: heading '## <action> · <verified outcome>', then short labeled lines. Include actual checks, limits "
-    "and blockers as applicable; distinguish completed and pending effects. Explain no changes. Omit empty fields and raw logs. "
+    "Report once: '## <action> · <verified outcome>', then short labeled lines for actual checks, limits and blockers. "
+    "Distinguish done from pending; explain if nothing changed. No empty fields or raw logs. "
 )
 COMMIT_OUTPUT = (
-    "For each resulting commit, including commits made before a blocker, read its short hash and full stored message from Git. "
-    "Quote subject, body and trailers verbatim in a fenced text block. "
+    "For each resulting commit, including commits made before a blocker, read its short hash and full stored message from Git; "
+    "quote subject, body and trailers verbatim in fenced text. "
 )
 OUTPUT_FORMATS = {
     "git-review": (
@@ -155,8 +152,8 @@ OUTPUT_FORMATS = {
         "required numbers. If none, say 'No findings' and give checked scope and limits, not an error-free claim."
     ),
     "git-finish": (
-        "Action 'Finish': summarize changes/repairs, final short hash, target branch, review and checks. "
-        "Say whether committed directly on target or integrated from a worktree. State local only, not pushed."
+        "Action 'Finish': changes/repairs, final short hash, target branch, review and checks. "
+        "Distinguish direct target commit from worktree integration. State local only, not pushed."
     ),
     "git-init": "Action 'Git initialization': repository path, initial branch and missing remote setup.",
     "git-commit": (
@@ -181,17 +178,17 @@ OUTPUT_FORMATS = {
 }
 
 IMPLEMENT_PLAN = (
-    "Use the agreed plan and latest user corrections. If unclear, ask before editing. Compare with current code even with "
-    "an empty diff or no task commits. Implement missing parts and run applicable checks. Do not advance if incomplete or blocked."
+    "Check the agreed plan and latest user corrections against current code, even with an empty diff or no task commits. "
+    "Ask before editing if unclear. Implement missing parts and run applicable checks. Stop if incomplete or blocked."
 )
 LOCAL_ONLY = "Stop locally: no push or PR. "
 LOCAL_COMPLETION = (
-    "Require complete implementation, a valid review and passing required checks for all task changes. "
-    "Fix required in-scope findings; review repairs and rerun affected checks. Do not proceed with required findings or failed checks. "
-    + REVIEW_INSTRUCTIONS + COMMIT_RULES + COMMIT_INSTRUCTIONS +
-    "If not on the target branch, check the following workspace requirement first: " + WORKTREE_INSTRUCTIONS + FETCH_INSTRUCTIONS +
-    "On the target branch, finish in this checkout; safely incorporate any fetched linear target and verify its effects "
-    "without rewriting published commits. Otherwise integrate from the task worktree: " + MERGE_INSTRUCTIONS
+    "Require complete implementation. " + REVIEW_INSTRUCTIONS +
+    "Fix required in-scope findings, review repairs and rerun affected checks. Proceed only with a valid review, no required "
+    "findings and passing required checks for all task changes. " + COMMIT_RULES + COMMIT_INSTRUCTIONS +
+    "If off target, enforce this first: " + WORKTREE_INSTRUCTIONS + "\n" + FETCH_INSTRUCTIONS +
+    "On the target branch, finish in this checkout; incorporate any fetched linear target without rewriting published "
+    "commits and verify its effects. Otherwise integrate from the task worktree: " + MERGE_INSTRUCTIONS
 )
 
 COMMANDS = (
@@ -262,7 +259,7 @@ COMMANDS += (
         "Stop after implementation and its checks. Do not commit, merge, push or create a PR.",
         icon="build", mutates_workspace=True, group="git-workflows"),
     Command("git-check", "Prüfen", "Offene Teile des Plans umsetzen, dann prüfen. Kein Commit.",
-        "After implementation is complete, review the resulting task changes and finish any outstanding required checks. "
+        "Once implemented, review the task changes and finish required checks. "
         + REVIEW_INSTRUCTIONS + "Report review findings without repairing them. Do not commit, merge, push or create a PR.",
         icon="fact_check", mutates_workspace=True, group="git-workflows"),
     Command("git-complete", "Lokal mergen", "Bei Bedarf committen und lokal übernehmen. Kein Push.",

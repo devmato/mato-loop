@@ -336,7 +336,7 @@ async def test_workflow_check_requires_implementation_even_without_a_diff():
     command = await prepare_command(AsyncMock(), ChatSession(id=uuid4()), parse_command("/git-check"))
     prompt = command["prompt"]
     assert prompt.index(IMPLEMENT_PLAN) < prompt.index(REVIEW_INSTRUCTIONS)
-    assert "an empty diff or no task commits. Implement missing parts" in prompt
+    assert prompt.index("even with an empty diff or no task commits") < prompt.index("Implement missing parts")
     assert "Do not commit, merge, push or create a PR" in prompt
 
 
@@ -596,6 +596,9 @@ async def test_git_commands_are_prepared_without_git_prerequisites(monkeypatch, 
     task = await prepare_command(AsyncMock(), session, parse_command(f"/{name}"))
     assert task["context"]["workspaceDirectory"] == directory
     assert "Read repository rules and referenced guidelines" in task["instructions"]
+    assert task["instructions"].count(IMPLEMENT_PLAN) == int(
+        name in {"git-implement", "git-check", "git-complete", "git-publish", "git-publish-pr"}
+    )
     has_review_or_implementation = name not in {"git-init", "git-remote", "git-commit", "git-push", "git-sync"}
     assert task["instructions"].count(REUSE_CHECKS) == int(has_review_or_implementation)
     assert (COMMIT_OUTPUT in task["instructions"]) == (name not in {"git-init", "git-remote", "git-review", "git-implement", "git-check"})
