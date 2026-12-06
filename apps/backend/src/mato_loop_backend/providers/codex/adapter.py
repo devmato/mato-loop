@@ -21,6 +21,14 @@ from collections.abc import Mapping
 
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.providers.codex import oauth as codex_oauth
+from mato_loop_backend.providers.codex.quota import (
+    CodexQuota,
+    cache_quota,
+    quota_from_event,
+    quota_from_headers,
+    quota_key,
+    schedule_quota_refresh,
+)
 from mato_loop_backend.providers.codex.socket import RetryOverHttp
 
 
@@ -76,26 +84,51 @@ async def operation(
     if state is not None and state.binding != binding:
         state.binding, state.routing_token = binding, None
 
+    key = quota_key(credential) if getattr(credential, "kind", None) == "codex-oauth" else None
+    observed_quota = False
+
+    def capture_quota(quota: CodexQuota | None) -> None:
+        nonlocal observed_quota
+        if key is not None and quota is not None:
+            cache_quota(key, provider.id, quota)
+            observed_quota = True
+
     def capture_headers(response_headers: Mapping[str, str]) -> None:
         token = response_headers.get("x-codex-turn-state")
         if state is not None and state.routing_token is None and token and len(token) <= 4096:
             state.routing_token = token
 
+    def capture_quota_headers(response_headers: Mapping[str, str]) -> None:
+        capture_quota(quota_from_headers(response_headers))
+
+    def capture_rate_limits(event: Mapping[str, object]) -> None:
+        capture_quota(quota_from_event(event))
+
     websocket = bool(state is not None and request.prompt_cache_key and request.stream and get_runtime_config().codex_websocket_enabled)
 
     async def execute() -> ProviderResult:
-        nonlocal websocket
+        nonlocal websocket, observed_quota
+        observed_quota = False
         attempt_headers = dict(headers)
         if state is not None and state.routing_token:
             attempt_headers["x-codex-turn-state"] = state.routing_token
         try:
-            return await runtime.responses_api(
+            result = await runtime.responses_api(
                 url=codex_oauth.CODEX_RESPONSES_URL, headers=attempt_headers, request=request,
                 on_delta=on_delta, on_reasoning=on_reasoning, on_response_headers=capture_headers,
+                on_codex_quota_headers=capture_quota_headers,
+                on_codex_rate_limits=capture_rate_limits,
                 **({"codex_websocket": True} if websocket else {}),
             )
         except RetryOverHttp:
             websocket = False
             raise
+        except ProviderError as error:
+            if error.status_code == 429 and key is not None and not observed_quota:
+                schedule_quota_refresh(key, provider.id)
+            raise
+        if key is not None and not observed_quota:
+            schedule_quota_refresh(key, provider.id)
+        return result
 
     return execute

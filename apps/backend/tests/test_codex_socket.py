@@ -170,6 +170,8 @@ async def test_rejected_socket_charges_http_to_same_budget(monkeypatch, unused_t
 async def test_delta_after_final_answer_and_full_after_history_removal(unused_tcp_port):
     sent = []
     connections = []
+    received_limits = []
+    limits = {"type": "codex.rate_limits", "rate_limits": {"primary": {"used_percent": 25}}}
     answer = {
         "type": "message",
         "role": "assistant",
@@ -183,6 +185,7 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
         await socket.prepare(request)
         async for frame in socket:
             sent.append(json.loads(frame.data))
+            await socket.send_json(limits)
             await socket.send_json(
                 {"type": "response.completed", "response": {"id": "r", "output": [answer]}}
             )
@@ -204,8 +207,10 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
                 body={"input": history},
                 timeout=5,
                 replay=_responses_replay_items,
+                on_rate_limits=received_limits.append,
             )
             assert [event["type"] async for event in stream] == ["response.completed"]
+        assert received_limits == [limits] * 3
         assert [(body.get("previous_response_id"), body["input"]) for body in sent] == [
             (None, old),
             ("r", latest),

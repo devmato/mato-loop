@@ -647,7 +647,7 @@ The personal statistics endpoint filters by the authenticated owner; the instanc
 
 `GET /sessions/{session_id}/statistics` aggregates the owner's recorded, completed chat-model attempts, optionally filtered by the selected model and provider. The cache hit percentage divides cached input by total input across attempts reporting both comparable counts. An explicit zero counts as a miss; missing measurements do not affect the rate. The context indicator uses the latest valid estimate attributed to the selected model and provider. Older measurements without that attribution are not matched by name.
 
-Codex account quota is separate from session tokens. The provider quota endpoint returns only the included usage windows reported by Codex, for personal credentials or shared credentials viewed by an administrator. The short-lived quota cache is bound to the credential revision. This read does not enter the model request path or change prompt cache keys.
+Codex account quota is separate from session tokens. The provider quota endpoint returns only the included usage windows reported by Codex, for personal credentials or shared credentials viewed by an administrator. The short-lived, credential-revision cache also accepts quota from model responses. If a response has no quota, a throttled lookup runs in the background without delaying the response or changing prompt cache keys. Quota changes invalidate the provider's display across sessions through the owner-scoped event stream.
 
 ### One-Time Auto Migration
 

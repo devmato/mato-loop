@@ -31,7 +31,7 @@ from mato_loop_backend.security import require_user
 async def sse_response(route, user_id, cursor=None):
     query = b"" if cursor is None else f"cursor={cursor}".encode()
     request = Request({"type": "http", "headers": [], "query_string": query})
-    return await route.stream_changes(request, SimpleNamespace(id=user_id), AsyncMock())
+    return await route.stream_changes(request, SimpleNamespace(id=user_id, is_admin=False), AsyncMock())
 
 
 def sse_hints(frame):
@@ -280,11 +280,12 @@ async def test_stream_requires_authentication_and_subscribes_only_to_the_current
     project = {"id": str(project_id), "hasUnreadMessages": True, "sessionCount": 1}
     projection = AsyncMock(return_value=({str(session_id): summary}, {str(project_id): project}))
 
-    async def stream(owner_id, cursor):
-        subscribe(owner_id, cursor)
+    async def stream(owner_id, cursor, *, is_admin):
+        subscribe(owner_id, cursor, is_admin=is_admin)
         yield ChangeDelivery(ChangeBatch({("all", None)}), "initial")
         yield ChangeDelivery(ChangeBatch({
             ("voice_tasks", session_id), ("coding_executions", project_id), ("execution_agent_status", None),
+            ("codex_quota", session_id), ("shared_codex_quota", uuid4()),
         }), "other")
         yield ChangeDelivery(ChangeBatch({("project_summaries", project_id), ("messages", session_id)}), "summary")
 
@@ -292,9 +293,9 @@ async def test_stream_requires_authentication_and_subscribes_only_to_the_current
     monkeypatch.setattr("mato_loop_backend.api.routes.events.change_summaries", projection)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
         assert (await client.get("/events")).status_code == 401
-        app.dependency_overrides[require_user] = lambda: SimpleNamespace(id=user_id)
+        app.dependency_overrides[require_user] = lambda: SimpleNamespace(id=user_id, is_admin=False)
         response = await client.get("/events?cursor=probe", headers={"Last-Event-ID": "resume"})
-    subscribe.assert_called_once_with(user_id, "resume")
+    subscribe.assert_called_once_with(user_id, "resume", is_admin=False)
     assert response.status_code == 200
     assert '"resource": "all"' in response.text
     payload = [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")]
@@ -302,6 +303,7 @@ async def test_stream_requires_authentication_and_subscribes_only_to_the_current
         "voice_tasks": {"resource": "voice_tasks", "sessionId": str(session_id)},
         "coding_executions": {"resource": "coding_executions", "projectId": str(project_id)},
         "execution_agent_status": {"resource": "execution_agent_status"},
+        "codex_quota": {"resource": "codex_quota", "providerId": str(session_id)},
     }
     assert {row["resource"]: row for row in payload[-1]} == {
         "project_summaries": {"resource": "project_summaries", "projectId": str(project_id), "summary": project},
@@ -485,7 +487,7 @@ async def test_stream_rechecks_auth_before_sending_more_changes(monkeypatch, cod
         db.get.return_value = SimpleNamespace(is_active=False)
         yield db
 
-    async def stream(_owner_id, _cursor):
+    async def stream(_owner_id, _cursor, *, is_admin):
         nonlocal clock
         yield ChangeDelivery(ChangeBatch({("all", None)}), "initial")
         clock = 16
@@ -496,7 +498,7 @@ async def test_stream_rechecks_auth_before_sending_more_changes(monkeypatch, cod
     monkeypatch.setattr(route.change_events, "subscribe", stream)
     app = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[require_user] = lambda: SimpleNamespace(id=user_id)
+    app.dependency_overrides[require_user] = lambda: SimpleNamespace(id=user_id, is_admin=False)
     app.dependency_overrides[get_db_session] = lambda: AsyncMock()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app), base_url="http://test",

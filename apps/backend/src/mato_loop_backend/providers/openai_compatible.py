@@ -1084,6 +1084,8 @@ async def responses_api(
     on_reasoning: ReasoningDeltaCallback | None = None,
     extra_body: dict[str, Any] | None = None,
     on_response_headers: Callable[[Mapping[str, str]], None] | None = None,
+    on_codex_quota_headers: Callable[[Mapping[str, str]], None] | None = None,
+    on_codex_rate_limits: Callable[[Mapping[str, object]], None] | None = None,
     codex_websocket: bool = False,
     redact_errors: bool = False,
 ) -> ProviderResult:
@@ -1095,6 +1097,8 @@ async def responses_api(
     async with httpx.AsyncClient(timeout=request.timeout, headers={"User-Agent": f"MatoLoop/{__version__}"}) as client:
         if not request.stream:
             response = await client.post(url, headers=headers, json=body)
+            if on_codex_quota_headers and (response.is_success or response.status_code == 429):
+                on_codex_quota_headers(response.headers)
             await _ensure_success(response, redact_errors=redact_errors)
             if on_response_headers:
                 on_response_headers(response.headers)
@@ -1123,6 +1127,8 @@ async def responses_api(
             async with client.stream("POST", url, headers=headers, json=body) as response:
                 if diagnostic is not None:
                     diagnostic.update(stage="receive", statusCode=response.status_code)
+                if on_codex_quota_headers and (response.is_success or response.status_code == 429):
+                    on_codex_quota_headers(response.headers)
                 await _ensure_success(response, redact_errors=redact_errors)
                 if on_response_headers:
                     on_response_headers(response.headers)
@@ -1135,13 +1141,15 @@ async def responses_api(
             events = codex_socket.events(url=url, headers=headers, scope=request.continuation_scope,
                                         body=body, timeout=request.timeout, replay=_responses_replay_items,
                                         diagnostic=request.transport_diagnostic,
-                                        on_response_headers=on_response_headers)
+                                        on_response_headers=on_response_headers, on_rate_limits=on_codex_rate_limits)
         else:
             events = http_events()
         async with aclosing(events):
             async for event in events:
                 event_type = event.get("type")
-                if event_type == "response.output_text.delta":
+                if event_type == "codex.rate_limits" and on_codex_rate_limits is not None:
+                    on_codex_rate_limits(event)
+                elif event_type == "response.output_text.delta":
                     text = event.get("delta") or ""
                     answer_delta, tagged_reasoning_delta = splitter.add(str(text))
                     if tagged_reasoning_delta:

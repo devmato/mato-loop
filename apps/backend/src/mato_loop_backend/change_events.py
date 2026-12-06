@@ -50,6 +50,7 @@ class _OwnerStream:
         self.live_batch: ChangeBatch | None = None
         self.updated = asyncio.Event()
         self.subscribers = 0
+        self.is_admin = False
 
     def delivery(self, changes: ChangeBatch, revision: int) -> ChangeDelivery:
         return ChangeDelivery(changes, f"{self.epoch}:{revision}")
@@ -76,12 +77,13 @@ class ChangeEventBroker:
         self._pending: dict[UUID, set[Change]] = {}
         self._timers: dict[UUID, asyncio.TimerHandle] = {}
 
-    def publish(self, user_id: UUID | None, changes: set[Change]) -> None:
+    def publish(self, user_id: UUID | None, changes: set[Change], *, admin_only: bool = False) -> None:
         if not changes:
             return
         owners = (user_id,) if user_id is not None else tuple(self._owners)
         for owner in owners:
-            if owner not in self._owners:
+            state = self._owners.get(owner)
+            if state is None or (admin_only and not state.is_admin):
                 continue
             pending = self._pending.get(owner, set())
             pending.update(changes)
@@ -111,10 +113,13 @@ class ChangeEventBroker:
         state.updated.set()
         state.updated = asyncio.Event()
 
-    async def subscribe(self, user_id: UUID, cursor: str | None = None) -> AsyncIterator[ChangeDelivery]:
+    async def subscribe(
+        self, user_id: UUID, cursor: str | None = None, *, is_admin: bool = False,
+    ) -> AsyncIterator[ChangeDelivery]:
         state = self._owners.get(user_id)
         if state is None:
             state = self._owners[user_id] = _OwnerStream(self._replay_size)
+        state.is_admin = is_admin
         self._idle.pop(user_id, None)
         state.subscribers += 1
         try:

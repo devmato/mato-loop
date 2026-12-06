@@ -27,7 +27,11 @@ from mato_loop_backend.providers.codex.oauth import (
     oauth_manager,
     poll_device_code,
 )
-from mato_loop_backend.providers.codex.quota import CodexQuota, load_codex_quota
+from mato_loop_backend.providers.codex.quota import (
+    CodexQuota,
+    load_codex_quota,
+    publish_quota_change,
+)
 from mato_loop_backend.providers.media import media_model_available
 from mato_loop_backend.providers.realtime.settings import (
     ADAPTER_TYPES,
@@ -1129,6 +1133,7 @@ async def codex_login_status(
             "error": describe_error("oauth.exchangeFailed").payload(),
         }
     oauth_manager.finish(login_id)
+    publish_quota_change(owner_id, provider.id, connection_changed=True)
     return {
         "status": "authenticated",
         "accountId": token.get("account_id"),
@@ -1158,7 +1163,7 @@ async def codex_quota(
             return None
     elif provider.owner_id != user.id:
         return None
-    return await load_codex_quota(db, provider.credential_id, owner_id=provider.owner_id)
+    return await load_codex_quota(db, provider.credential_id, owner_id=provider.owner_id, provider_id=provider.id)
 
 
 @router.get("/codex/status")
@@ -1203,6 +1208,10 @@ async def codex_logout(
             )
         ).all()
     )
+    credential_ids = {item.id for item in credentials}
+    provider_ids = [provider.id for provider in settings.providers if provider.credential_id in credential_ids]
     await ProviderSettingsService.disconnect_codex(
         db, settings, owner_id, credentials
     )
+    for provider_id in provider_ids:
+        publish_quota_change(owner_id, provider_id, connection_changed=True)

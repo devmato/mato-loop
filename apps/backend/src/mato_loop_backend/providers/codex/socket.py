@@ -73,6 +73,7 @@ async def events(
     replay: Callable,
     diagnostic: dict | None = None,
     on_response_headers: Callable[[Mapping[str, str]], None] | None = None,
+    on_rate_limits: Callable[[Mapping[str, object]], None] | None = None,
 ) -> AsyncIterator[dict]:
     key = _digest([url, scope, {k: v for k, v in headers.items() if k != "x-codex-turn-state"}])
     invariant = _digest({k: v for k, v in body.items() if k != "input"})
@@ -146,6 +147,8 @@ async def events(
                         "Provider rejected WebSocket request", code="provider.invalidResponse"
                     )
                 if kind == "codex.rate_limits":
+                    if on_rate_limits is not None:
+                        on_rate_limits(event)
                     continue
                 if kind in {"response.metadata", "codex.response.metadata"}:
                     # Routing metadata does not indicate that generation has started.

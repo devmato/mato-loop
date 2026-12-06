@@ -55,6 +55,7 @@ class ChangeHint(BaseModel):
     resource: str
     session_id: UUID | None = Field(default=None, alias="sessionId")
     project_id: UUID | None = Field(default=None, alias="projectId")
+    provider_id: UUID | None = Field(default=None, alias="providerId")
     summary: dict | None = None
 
 
@@ -65,6 +66,8 @@ def _event(kind: str, hints: list[ChangeHint], cursor: str | None = None) -> str
 
 
 def _hint(resource: str, resource_id: UUID | None) -> ChangeHint:
+    if resource.removeprefix("shared_") in {"codex_quota", "codex_quota_connection"}:
+        return ChangeHint(resource=resource.removeprefix("shared_"), providerId=resource_id)
     if resource in PROJECT_RESOURCES:
         return ChangeHint(resource=resource, projectId=resource_id)
     if resource in {"execution_agents", "execution_agent_status"}:
@@ -130,6 +133,7 @@ async def stream_changes(
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> StreamingResponse:
     user_id = user.id
+    is_admin = user.is_admin
     token = request.cookies.get(get_runtime_config().session_cookie_name)
     cursor = request.headers.get("last-event-id") or request.query_params.get("cursor")
     await db.rollback()
@@ -138,7 +142,7 @@ async def stream_changes(
         next_auth_check = time.monotonic() + 15
 
         async def authorized() -> bool:
-            nonlocal next_auth_check
+            nonlocal next_auth_check, is_admin
             if time.monotonic() < next_auth_check:
                 return True
             async with AsyncSessionFactory() as auth_db:
@@ -147,9 +151,10 @@ async def stream_changes(
                 except ApiError:
                     return False
             next_auth_check = time.monotonic() + 15
+            is_admin = current_user.is_admin
             return current_user.id == user_id
 
-        async with aclosing(change_events.subscribe(user_id, cursor)) as stream:
+        async with aclosing(change_events.subscribe(user_id, cursor, is_admin=is_admin)) as stream:
             next_batch = asyncio.ensure_future(anext(stream))
             projecting: tuple[ChangeDelivery, asyncio.Task[ChangeSummaries]] | None = None
             discarded = False
@@ -186,8 +191,10 @@ async def stream_changes(
                                 queued = None
                                 yield _event("changed", [_hint("all", None)], delivery.cursor)
                             else:
-                                other = [_hint(resource, target) for resource, target in changes if resource not in SUMMARY_RESOURCES]
-                                has_summaries = len(other) < len(changes)
+                                other = [_hint(resource, target) for resource, target in changes
+                                         if resource not in SUMMARY_RESOURCES
+                                         and (not resource.startswith("shared_codex_quota") or is_admin)]
+                                has_summaries = any(resource in SUMMARY_RESOURCES for resource, _ in changes)
                                 if discarded:
                                     other.extend(_summary_hints(changes, ({}, {})))
                                 elif projecting is not None and has_summaries:
@@ -209,7 +216,7 @@ async def stream_changes(
                                     projecting = ChangeDelivery(projecting[0].changes, delivery.cursor), projecting[1]
                                 # Fast hints may pass pending summaries, but their IDs must not.
                                 checkpoint = delivery.cursor if projecting is None or discarded else None
-                                if not changes:
+                                if not other and not has_summaries:
                                     yield _event("keepalive", [], checkpoint)
                                 for offset in range(0, len(other), MAX_BATCH_CHANGES):
                                     end = offset + MAX_BATCH_CHANGES

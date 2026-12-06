@@ -158,7 +158,7 @@ export const useProviderStore = defineStore('providers', {
       try {
         ({ data } = await api.get(`/providers/${providerId}/codex/quota`, { signal, suppressErrorToast: true }))
       } catch { /* Quota is optional; do not interrupt the session. */ }
-      if (!signal.aborted && useAuthStore().userId === owner && toRaw(this.codexQuota) === request) {
+      if (!signal?.aborted && useAuthStore().userId === owner && toRaw(this.codexQuota) === request) {
         this.codexQuota = { providerId, owner, data }
       }
     },

@@ -88,7 +88,7 @@ async def test_codex_quota_reads_only_reported_windows_and_reloads_after_reconne
     )
 
     async def load():
-        return await quota.load_codex_quota(db, credential.id, owner_id=credential.user_id)
+        return await quota.load_codex_quota(db, credential.id, owner_id=credential.user_id, provider_id=credential.id)
 
     first, duplicate = await asyncio.gather(load(), load())
     assert first == duplicate == await load()
@@ -101,3 +101,50 @@ async def test_codex_quota_reads_only_reported_windows_and_reloads_after_reconne
     replacement = await load()
     assert replacement is not None and replacement.windows[0].remaining_percent == 50
     assert requests == [("GET", "https://chatgpt.com/backend-api/wham/usage")] * 2
+
+
+async def test_live_quota_updates_rest_snapshot_and_notifies_only_on_change(monkeypatch):
+    from contextlib import aclosing
+
+    from mato_loop_backend.change_events import ChangeEventBroker
+
+    broker = ChangeEventBroker()
+    monkeypatch.setattr(quota, "change_events", broker)
+    credential = Credential(id=uuid4(), user_id=uuid4(), kind="codex-oauth", encrypted_payload=b"live")
+    db = AsyncMock(spec=AsyncSession)
+    db.get.return_value = credential
+    key = quota.quota_key(credential)
+    async with aclosing(broker.subscribe(credential.user_id)) as stream:
+        await anext(stream)
+        snapshot = quota.quota_from_event({"rate_limits": {"primary": {"used_percent": 100, "window_minutes": 300}}})
+        quota.cache_quota(key, credential.id, snapshot)
+        delivery = await asyncio.wait_for(anext(stream), 1)
+        quota.cache_quota(key, credential.id, snapshot)
+        async with aclosing(broker.subscribe(credential.user_id, delivery.cursor)) as resumed:
+            loaded = await quota.load_codex_quota(db, credential.id, owner_id=credential.user_id, provider_id=credential.id)
+            assert (delivery.changes, (await anext(resumed)).changes, loaded.windows[0].remaining_percent) == (
+                {("codex_quota", credential.id)}, set(), 0,
+            )
+
+
+async def test_quota_refresh_runs_after_warm_cache_without_another_turn(monkeypatch):
+    credential = Credential(id=uuid4(), user_id=uuid4(), kind="codex-oauth", encrypted_payload=b"warm")
+    key = quota.quota_key(credential)
+    monkeypatch.setattr(quota, "_SUCCESS_TTL", 0.02)
+    refreshed = asyncio.Event()
+
+    async def fetch(*_args):
+        quota._in_flight.pop(key, None)
+        refreshed.set()
+
+    lookup = AsyncMock(side_effect=fetch)
+    monkeypatch.setattr(quota, "_fetch_quota", lookup)
+    snapshot = quota.quota_from_event({"rate_limits": {"primary": {"used_percent": 25}}})
+    quota.cache_quota(key, credential.id, snapshot)
+    quota.schedule_quota_refresh(key, credential.id)
+    quota.cache_quota(key, credential.id, snapshot)
+    quota.schedule_quota_refresh(key, credential.id)
+    quota.schedule_quota_refresh(key, credential.id)
+    lookup.assert_not_awaited()
+    await asyncio.wait_for(refreshed.wait(), 1)
+    lookup.assert_awaited_once_with(key, credential.id, None)

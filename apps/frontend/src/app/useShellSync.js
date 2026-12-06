@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { useRoute } from 'vue-router'
 import { useAgentIdentityStore } from 'stores/agent-identity'
+import { useAuthStore } from 'stores/auth'
 import { useApprovalStore } from 'stores/approvals'
 import { useAutomationStore } from 'stores/automations'
 import { useBrowserStore } from 'stores/browser'
@@ -18,6 +19,7 @@ import { useSearchStore } from 'stores/search'
 import { useTerminalStore } from 'stores/terminal'
 import { useWorkspaceStore } from 'stores/workspace'
 import { useHomeStore } from 'src/features/home/store'
+import { useProviderStore } from 'src/features/providers/store'
 import { applyBranding, useAppearanceStore } from 'src/features/settings/appearance-store'
 import { terminalControlCenterState } from 'src/app/control-center/manifest'
 import { dispatchResourceChanges } from 'src/app/resource-changes'
@@ -32,6 +34,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   const $q = useQuasar()
   const route = useRoute()
   const identity = useAgentIdentityStore()
+  const auth = useAuthStore()
   const approvals = useApprovalStore()
   const automations = useAutomationStore()
   const browser = useBrowserStore()
@@ -45,6 +48,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   const appearance = useAppearanceStore()
   const integrations = useIntegrationStore()
   const projects = useProjectStore()
+  const providers = useProviderStore()
   const questions = useQuestionStore()
   const search = useSearchStore()
   const terminal = useTerminalStore()
@@ -53,12 +57,15 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     typeof route.query.session === 'string' ? route.query.session : null
   ))
   const terminalContextState = computed(() => terminalControlCenterState(chat.current, executionAgents))
+  const quotaProviderId = computed(() => controlCenterVisible.value && controlCenter.activeContentId === 'session'
+    && chat.current ? chat.selectedSessionCodexProviderId : null)
   let presenceTimer = null
   let changeSource = null
   let changeCursor = ''
   let heartbeatTimer = null
   let homeRefreshTimer = null
   let refreshTimer = null
+  let quotaExpiryTimer = null
   let retryDelay = 1000
   let retryWaiting = false
   let refreshing = false
@@ -154,12 +161,15 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     if (disposed) return
     if (!changes.length) return
     for (const change of changes) {
+      if (change.resource === 'codex_quota_connection' && providers.codexQuota?.providerId === change.providerId) {
+        providers.codexQuota = null
+      }
       // Invalidate before the debounced refresh so a tab can be opened immediately after the hint.
       if (change.resource === 'messages' || change.resource === 'all') {
         chat.invalidateSessionHistory(change.resource === 'messages' ? change.sessionId : undefined)
       }
       if (pendingChanges.has('all:') && change.resource !== 'notifications') continue
-      const key = `${change.resource}:${change.sessionId || change.projectId || ''}`
+      const key = `${change.resource}:${change.sessionId || change.projectId || change.providerId || ''}`
       // Keep delivery order when different resources describe the same session.
       pendingChanges.delete(key)
       pendingChanges.set(key, change)
@@ -177,6 +187,24 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     }
     scheduleChangeRefresh()
   }
+
+  watch([quotaProviderId, () => auth.userId], ([providerId, owner]) => {
+    if (providerId && owner) queueChanges([{ resource: 'codex_quota', providerId }])
+  }, { immediate: true })
+
+  watch(() => providers.codexQuota, function expireQuota(entry) {
+    window.clearTimeout(quotaExpiryTimer)
+    if (!entry?.data?.windows?.length) return
+    const now = Date.now()
+    const windows = entry.data.windows.filter(item => !item.resetAt || item.resetAt * 1000 > now)
+    if (windows.length !== entry.data.windows.length) {
+      entry.data.windows = windows
+    }
+    const next = Math.min(...windows.filter(item => item.resetAt).map(item => item.resetAt * 1000))
+    if (Number.isFinite(next)) {
+      quotaExpiryTimer = window.setTimeout(() => expireQuota(entry), Math.min(next - now, 2147483647))
+    }
+  }, { immediate: true, flush: 'sync' })
 
   function canRefreshChange(change) {
     return document.visibilityState === 'visible' || change.resource === 'notifications'
@@ -236,6 +264,11 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     if (all || resources.has('questions')) reload('questions', questions.fetchPending(config))
     if (all || resources.has('notifications')) reload('notifications', notifications.fetchLatest(config))
     if (all || resources.has('workspace')) reload('workspace', sessionTabs.refreshWorkspace(config))
+    const providerId = quotaProviderId.value
+    if (providerId && (all || changes.some(change => change.providerId === providerId
+      && (change.resource === 'codex_quota' || change.resource === 'codex_quota_connection')))) {
+      void providers.fetchCodexQuota(providerId)
+    }
     if (executionAgents.loaded || executionAgents.loading || executionAgents.loadFailed) {
       if (all || resources.has('execution_agents')) reload('execution_agents', executionAgents.fetchAll(config, { reconcile: true }))
       else if (resources.has('execution_agent_status')) reload('execution_agent_status', executionAgents.fetchStatus(config))
@@ -432,6 +465,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     window.clearTimeout(heartbeatTimer)
     window.clearTimeout(refreshTimer)
     window.clearTimeout(homeRefreshTimer)
+    window.clearTimeout(quotaExpiryTimer)
     applyBranding(appearance)
     window.removeEventListener('keydown', handleSearchShortcut)
     window.removeEventListener('focus', refreshAppPresence)

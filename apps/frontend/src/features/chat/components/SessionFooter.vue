@@ -18,9 +18,23 @@
       <span>{{ contextLabel }}</span>
       <q-tooltip>{{ contextDescription }} · Session-Statistik öffnen</q-tooltip>
     </q-btn>
-    <span v-if="quotaWindows.length" class="text-caption app-muted q-my-xs q-ml-sm">
-      Codex: {{ quotaWindows.map(window => `${window.remainingPercent} % übrig${window.label ? ` (${window.label})` : ''}`).join(' · ') }}
-    </span>
+    <div v-if="quotaWindows.length" class="row items-center q-px-xs q-my-xs text-caption app-muted" role="group" aria-label="Codex-Kontingent">
+      <q-icon name="speed" size="18px" class="q-mx-xs" aria-hidden="true">
+        <q-tooltip>Codex-Kontingent</q-tooltip>
+      </q-icon>
+      <div v-for="(window, index) in quotaWindows" :key="index" class="row items-center no-wrap text-no-wrap q-mr-sm">
+        <span>{{ window.label === 'Woche' ? 'W' : window.label }}</span>
+        <q-linear-progress
+          :value="window.remainingPercent / 100"
+          :aria-label="`Codex: ${window.label} – verbleibendes Kontingent`"
+          :aria-valuetext="`${window.remainingPercent} Prozent übrig`"
+          size="4px"
+          rounded
+          class="control-center__resource-progress q-mx-xs"
+        />
+        <span aria-hidden="true">{{ window.remainingPercent }} %</span>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -53,7 +67,7 @@ const contextDescription = computed(() => contextPercentage.value === null
 const quotaWindows = computed(() => {
   const quota = providers.codexQuota
   if (!providerId.value || quota?.providerId !== providerId.value || quota.owner !== auth.userId) return []
-  return (quota.data?.windows || []).map(window => ({ ...window, label: codexWindowLabel(window.windowSeconds) }))
+  return (quota.data?.windows || []).map(window => ({ ...window, label: codexWindowLabel(window.windowSeconds) || 'Limit' }))
 })
 
 watch([sessionId, modelId, running, () => chat.current?.latestModelContext], ([id, model], _previous, onCleanup) => {
@@ -61,19 +75,5 @@ watch([sessionId, modelId, running, () => chat.current?.latestModelContext], ([i
   const controller = new AbortController()
   onCleanup(() => controller.abort())
   void chat.loadSessionModelContext(id, model, controller.signal)
-}, { immediate: true })
-
-watch([providerId, () => auth.userId, () => controlCenter.open, running], ([id, owner, open], _previous, onCleanup) => {
-  if (!id || !owner || !open) return
-  const controller = new AbortController()
-  const refresh = () => {
-    if (document.visibilityState === 'visible') void providers.fetchCodexQuota(id, controller.signal)
-  }
-  refresh()
-  const timer = setInterval(refresh, 60_000)
-  onCleanup(() => {
-    clearInterval(timer)
-    controller.abort()
-  })
 }, { immediate: true })
 </script>
