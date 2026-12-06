@@ -33,6 +33,7 @@ from mato_loop_backend.agent.prompts import (
     general_system_prompt,
     profile_tool_context,
     tool_budget_prompt,
+    tool_guidance_prompt,
 )
 from mato_loop_backend.agent.repository_instructions import repository_instructions_prompt
 from mato_loop_backend.agent.run_contracts import AgentRunError, _VisibleResponse
@@ -641,13 +642,13 @@ async def execute_loop_body(
                 current_directory=run.current_directory_snapshot, active_checked=active_checked,
             )
         inactive_workflow_tools = {s["name"] for s in schemas} - offered_tool_names
-        disabled_hint = ("Unavailable in this profile; do not call: " + ", ".join(sorted(inactive_workflow_tools))
+        disabled_hint = ("Currently unavailable; do not call: " + ", ".join(sorted(inactive_workflow_tools))
                          if inactive_workflow_tools else "")
         # Snapshot only host policy descriptions; never persist live references, paths or computer data here.
         turn_profile = profile_instructions
         if current_user is not None:
-            turn_profile = "\n\n".join(filter(None, (turn_profile, disabled_hint,
-                profile_tool_context(inactive_capability_groups, tool_call_limit if offered_tool_names else None),
+            turn_profile = "\n\n".join(filter(None, (turn_profile,
+                profile_tool_context((), tool_call_limit if model.supports_tools else None),
                 "Profile permits temporary file writes: " + ("yes" if tool_settings._temporary_files_enabled else "no"))))
             data = current_user.provider_data or {}
             metadata = data.get("_matoloop", {})
@@ -699,9 +700,18 @@ async def execute_loop_body(
 
         turn_context_parts: list[str] = []
         revocable_context_parts: list[str] = []
+        tool_context_parts: list[str] = []
         system_prompt = render_system_prompt(turn_context_parts=turn_context_parts,
             revocable_context_parts=revocable_context_parts,
+            tool_context_parts=tool_context_parts,
             inactive_capability_groups=(), tool_call_limit=None)
+        tool_context = tool_guidance_prompt((
+            *tool_context_parts, disabled_hint, profile_tool_context(inactive_capability_groups, None),
+        ))
+        for current_toolset in (effective_toolset, turn_tools.dispatch_toolset):
+            if current_toolset is not None and (calendar_context := current_toolset.default_calendar_prompt()):
+                revocable_context_parts.append(calendar_context)
+                break
         finalization_context = (
             "Tool execution stopped after repeated failed calls. Answer using the evidence already collected. "
             "State what you could not verify. Do not invent results."
@@ -711,6 +721,8 @@ async def execute_loop_body(
             "provider": provider,
             "model": model,
             "tools": schemas,
+            **({"execution_disabled_schemas": turn_tools.execution_disabled_schemas}
+               if turn_tools.execution_disabled_schemas else {}),
             "tool_choice": "none" if script_finalization else (
                 "required" if not tool_budget_exhausted and (
                     memory_write_pending
@@ -767,6 +779,7 @@ async def execute_loop_body(
                 revocable_context="\n\n".join(filter(None, (*revocable_context_parts, review_context, finalization_context, model_repair_hint))),
                 runtime_context="\n\n".join(part for part in (computer_context, git_context,
                     *turn_context_parts) if part) or None,
+                tool_context=tool_context,
                 round_context="\n\n".join(filter(None, (
                     tool_budget_prompt(
                     None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),

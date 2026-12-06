@@ -78,6 +78,7 @@ async def build_turn_context(
     repository_context_loader: Callable[..., Awaitable[str]] | None = None,
     repository_entries: dict[str, dict] | None = None,
     repository_workspace: tuple[str, str] | None = None,
+    tool_context: str = "",
     round_context: str = "",
     pdf_context: dict[str, dict] | None = None,
     runtime_context: str | None = None,
@@ -231,7 +232,9 @@ async def build_turn_context(
 
     def place_round_guidance(messages):
         projected, updates = project_context_updates(
-            messages, records, {"round guidance": (round_context, {})}, lambda _update: True,
+            messages, records,
+            {"tool guidance": (tool_context, {"trust": trust_level.value}), "round guidance": (round_context, {})},
+            lambda update: update["key"] != "tool guidance" or update["binding"].get("trust") == trust_level.value,
         )
         round_updates[:] = updates
         return projected

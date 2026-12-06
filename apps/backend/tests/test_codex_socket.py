@@ -13,7 +13,10 @@ from mato_loop_backend.providers.openai_compatible import _responses_replay_item
 
 @pytest.mark.usefixtures("skill_library")
 @pytest.mark.parametrize("incomplete", [False, True])
-async def test_interrupted_tool_round_resumes_without_replaying_tools(monkeypatch, unused_tcp_port, incomplete):
+@pytest.mark.parametrize("pseudonymization", [False, True])
+async def test_interrupted_tool_round_resumes_without_replaying_tools(
+    monkeypatch, unused_tcp_port, incomplete, pseudonymization,
+):
     from mato_loop_backend.agent.runtime import AgentRuntime
     from mato_loop_backend.models import Message
     from mato_loop_backend.providers import service
@@ -29,7 +32,7 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(monkeypatc
     settings = await SettingsStore.load(db, AiProviderSettings)
     provider = settings.providers[0]
     provider.adapter_type, provider.credential_id = "openai-codex", uuid4()
-    provider.pseudonymization_enabled = False  # Exercise the scoped provider-output replay path.
+    provider.pseudonymization_enabled = pseudonymization
     monkeypatch.setattr(service.ProviderService, "complete", staticmethod(complete))
     monkeypatch.setattr(service, "load_credential", AsyncMock(return_value=object()))
     monkeypatch.setattr(service, "refresh_codex_credential", AsyncMock(return_value={"access": "fixture", "account_id": "fixture"}))
@@ -93,9 +96,10 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(monkeypatc
     assert [msg.content for msg in _assistant_messages(db) if msg.content] == ["Checking sources.", answer]
     recorded = [call for call in timeline.call_args_list if call.args[1].startswith("model.transport")]
     assert [(c.args[1], c.kwargs["run_id"], c.kwargs["correlation_id"], c.kwargs["payload"]["attempt"]) for c in recorded] == [
+        ("model.transportCompleted", run.id, "model:1", 1),
         ("model.transportFailed", run.id, "model:2", 1), ("model.transportRecovered", run.id, "model:2", 2),
     ]
-    failure = recorded[0].kwargs["payload"].copy()
+    failure = recorded[1].kwargs["payload"].copy()
     assert failure.pop("elapsedMs") >= 0
     assert failure == {"attempt": 1, "transport": "websocket", "stage": "receive", "reused": True, "inputMode": "delta",
                        "receivedEvent": True, "closeCode": 1000, "exceptionClass": "ConnectionError", "errorCode": "provider.connectionInterrupted"}

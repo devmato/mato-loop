@@ -173,6 +173,8 @@ Do not borrow another instance's registration secrets, spool, users or pairing.
 
 Evaluator arguments are forwarded unchanged. Some targets use the running backend; check each target's requirements. Shell-decider adds the evaluation-only Compose overlay and builds its image on demand. Some evaluators write raw outputs under ignored `data/` paths; link published conclusions from the [documentation index](index.md).
 
+`./scripts/eval.sh prompts` uses the harness prompt builders for general cases. The default layout keeps tool guidance in a host update after the user message, not in the system prompt. Explicit A/B variants still change the tested layout or wording. The evaluator sends synthetic Chat Completions requests; it does not exercise Codex transport or end-to-end harness permissions.
+
 `./scripts/eval.sh tool-latency --confirm-provider-charges` makes paid requests
 to the isolated instance's default tool-capable text model. It compares simulated
 inbox summaries with hypothetical enriched summaries, scores a synthetic answer,

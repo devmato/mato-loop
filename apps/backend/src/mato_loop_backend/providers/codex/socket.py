@@ -21,6 +21,15 @@ def _digest(value: Any) -> bytes:
 
 
 def _fingerprint(item: dict) -> bytes:
+    if item.get("role") == "assistant" and item.get("type") in (None, "message") and isinstance(item.get("content"), list):
+        # Output annotations and log probabilities are not part of the assistant text replay.
+        item = {**item, "content": [
+            {key: value for key, value in part.items() if key not in {"annotations", "logprobs"}}
+            if isinstance(part, dict) and part.get("type") == "output_text" else part
+            for part in item["content"]
+        ]}
+        if item.get("type") == "message":
+            item.pop("type")
     if item.get("type") == "function_call" and isinstance(item.get("arguments"), str):
         try:
             item = {**item, "arguments": json.loads(item["arguments"])}

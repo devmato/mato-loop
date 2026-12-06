@@ -53,6 +53,7 @@ class TurnTools:
     script_names: frozenset[str]
     dispatch_toolset: EffectiveToolSet | None
     discoverable_dispatch_names: set[str]
+    execution_disabled_schemas: list[dict[str, Any]]
 
 
 def select_turn_tools(
@@ -108,6 +109,7 @@ def select_turn_tools(
     integration_settings = effective_execution_integration_settings(
         integration_settings, run.execution_agent_id, execution_operations,
     )
+    execution_disabled_schemas: list[dict[str, Any]] = []
     toolset = (
         tool_registry.effective(
             integration_settings,
@@ -119,6 +121,10 @@ def select_turn_tools(
             tool_settings=tool_settings,
             execution_operations=execution_operations,
             coding_integration_id=project.coding_integration_id if project is not None else None,
+            execution_disabled_schemas=(
+                execution_disabled_schemas if not delegated and ceiling is None
+                and session.parent_session_id is None and run.parent_run_id is None else None
+            ),
         )
         if model.supports_tools else None
     )
@@ -253,5 +259,5 @@ def select_turn_tools(
         integration_settings, execution_client, toolset, schemas,
         offered_names, effective_count,
         schema_tokens, inactive_groups, available_names, script_names, dispatch_toolset,
-        discoverable_dispatch_names,
+        discoverable_dispatch_names, execution_disabled_schemas,
     )

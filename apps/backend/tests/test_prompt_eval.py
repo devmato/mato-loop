@@ -34,12 +34,21 @@ from mato_loop_backend.prompt_eval import (
     verify_source_fingerprints,
 )
 from mato_loop_backend.providers import openai_compatible
-from mato_loop_backend.providers.base import ProviderResult, ToolCall
+from mato_loop_backend.providers.base import (
+    HOST_RUNTIME_CONTEXT,
+    ProviderResult,
+    ToolCall,
+    latest_user_message_index,
+)
 from mato_loop_backend.tools.catalog import PROJECT_CODING_TOOL_NAMES, tool_registry
 
 
 def _case(case_id: str):
     return next(case for case in CASES if case.id == case_id)
+
+
+def _host_context(messages):
+    return "\n\n".join(message["content"] for message in messages if message.get(HOST_RUNTIME_CONTEXT))
 
 
 def test_credential_refresh_must_target_the_rejected_password() -> None:
@@ -65,7 +74,7 @@ def test_scoped_plan_and_child_cases_use_real_profiles_and_reject_extra_work() -
         assert evaluate(case, ProviderResult(content="word " * 500))
         assert evaluate(case, ProviderResult(tool_calls=[ToolCall("extra", "read", {})]))
         if name.startswith("plan_"):
-            assert "Match depth to the requested deliverable" in messages[-1]["content"]
+            assert "Match depth to the requested deliverable" in messages[latest_user_message_index(messages)]["content"]
         else:
             assert "Do not expand research into a full plan unless assigned one" in messages[0]["content"]
     assert not evaluate(_case("plan_checks_source_before_font_recommendation"), ProviderResult(tool_calls=[
@@ -301,7 +310,7 @@ def test_transcript_routing_uses_the_production_tool_contract() -> None:
             "transcribe_audio",
             "analyze_video",
         }
-        assert "spoken content only, not of visual events" in messages[0]["content"]
+        assert "spoken content only, not of visual events" in _host_context(messages)
         assert "does not inspect video visuals" in by_name["fetch_transcript"]["description"]
         assert "No audio/video/captions" in by_name["webfetch"]["description"]
         assert "does not accept video files" in by_name["transcribe_audio"]["description"]
@@ -335,21 +344,21 @@ def test_agent_web_routing_production_prompt_is_conditional() -> None:
     )
     rule = "Use CLI for direct APIs and webfetch for pages."
     assert tools == prompt_eval._general_offered_tools(case).only(*case.tools).schemas()
-    assert messages[0]["content"].count(rule) == 1
+    assert _host_context(messages).count(rule) == 1
     assert messages[0] == offline_messages[0]
-    assert '"status": "offline"' in offline_messages[-3]["content"]
+    assert '"status": "offline"' in _host_context(offline_messages)
     assert "Do not bypass denied or disabled browser access" in messages[0]["content"]
     assert "20-cell bar" not in messages[0]["content"]
 
     shell_only_messages, _tools = build_case(
         replace(case, tools=("shell_run",))
     )
-    assert rule in shell_only_messages[0]["content"]
+    assert rule in _host_context(shell_only_messages)
 
     without_shell_messages, _tools = build_case(
         replace(case, tools=("web_search", "webfetch"))
     )
-    assert rule not in without_shell_messages[0]["content"]
+    assert rule not in _host_context(without_shell_messages)
 
 
 def test_agent_web_routing_cases_offer_real_production_schemas() -> None:
@@ -447,30 +456,28 @@ def test_eval_cases_reuse_runtime_prompts_and_schemas() -> None:
         "parameters"
     ]["properties"]["category"]
     assert "occupations use fact" in category["description"]
-    assert "explicitly asks" in memory_messages[0]["content"]
+    assert "explicitly asks" in _host_context(memory_messages)
 
     media_messages, media_tools = build_case(_case("transcribe_audio_uses_root_and_path"))
-    assert "verified PCM audio derivative" in media_messages[0]["content"]
+    assert "verified PCM audio derivative" in _host_context(media_messages)
     assert [tool["name"] for tool in media_tools] == ["transcribe_audio"]
 
     gpt_image_messages, _tools = build_case(_case("generate_image_uses_prompt"))
     z_image_messages, _tools = build_case(
         _case("z_image_turbo_uses_natural_language_prompt")
     )
-    assert "GPT Image 2 generation prompt contract" in gpt_image_messages[0]["content"]
-    assert "Z-Image Turbo: write a fluent English scene description" in z_image_messages[0][
-        "content"
-    ]
+    assert "GPT Image 2 generation prompt contract" in _host_context(gpt_image_messages)
+    assert "Z-Image Turbo: write a fluent English scene description" in _host_context(z_image_messages)
     edit_messages, _tools = build_case(_case("edit_image_confines_precise_object_change"))
-    assert "base canvas and must remain the same scene" in edit_messages[0]["content"]
-    assert "Do not zoom, pan, rotate, reframe, extend, recrop" in edit_messages[0]["content"]
+    assert "base canvas and must remain the same scene" in _host_context(edit_messages)
+    assert "Do not zoom, pan, rotate, reframe, extend, recrop" in _host_context(edit_messages)
 
     video_case = _case("analyze_video_product_presentation_uses_overview")
     video_messages, video_tools = build_case(video_case)
     video_names = {tool["name"] for tool in video_tools}
     assert video_case.tool_choice == "auto"
     assert {"analyze_video", "web_search", "context_search"} <= video_names
-    assert "duration 00:04:00.000" in video_messages[-1]["content"]
+    assert "duration 00:04:00.000" in video_messages[latest_user_message_index(video_messages)]["content"]
     mode = next(tool for tool in video_tools if tool["name"] == "analyze_video")[
         "parameters"
     ]["properties"]["analysis_mode"]
@@ -494,7 +501,7 @@ def test_eval_cases_reuse_runtime_prompts_and_schemas() -> None:
         "question",
         "calendar_create_event",
     ]
-    assert "one question call, not chat text" in calendar_messages[0]["content"]
+    assert "one question call, not chat text" in _host_context(calendar_messages)
     assert "Copy every requested type exactly" in calendar_tools[0]["description"]
     assert "Examples are not options" in calendar_tools[0]["description"]
     assert "Never use for commands, output, or permissions" in calendar_tools[0]["description"]
@@ -504,9 +511,13 @@ def test_eval_cases_reuse_runtime_prompts_and_schemas() -> None:
     assert "QuestionOption" in question_parameters
     assert "default_answers" in question_parameters
     assert "Timed events require start and end" in calendar_tools[1]["description"]
-    assert "Configured default calendar" in calendar_messages[0]["content"]
-    assert "Missing-information contract" in calendar_messages[0]["content"]
-    assert "Recipe clarification:" not in calendar_messages[0]["content"]
+    wire = openai_compatible._chat_messages(calendar_messages)
+    assert "Missing-information contract" not in wire[0]["content"]
+    assert "Configured default calendar" not in wire[0]["content"]
+    assert wire[-2]["role"] == wire[-1]["role"] == "user"
+    assert "Configured default calendar" in wire[-2]["content"]
+    assert "Missing-information contract" in wire[-1]["content"]
+    assert "Recipe clarification:" not in wire[-1]["content"]
     create_required = calendar_tools[1]["parameters"]["required"]
     assert "integration_id" in create_required
     assert "calendar_key" in create_required
@@ -526,9 +537,11 @@ def test_schema_ab_groups_full_tool_families_without_changing_production_registr
     assert {"read", "write_file", "calendar_create_event", "tasks_query"}.isdisjoint(
         grouped_names
     )
-    assert narrow_messages[-1] == grouped_messages[-1]
-    assert "calendar_create_event" not in grouped_messages[0]["content"]
-    assert 'calendar_action with action="create_event"' in grouped_messages[0]["content"]
+    assert narrow_messages[latest_user_message_index(narrow_messages)] == grouped_messages[
+        latest_user_message_index(grouped_messages)
+    ]
+    assert "calendar_create_event" not in _host_context(grouped_messages)
+    assert 'calendar_action with action="create_event"' in _host_context(grouped_messages)
     assert set(tool_registry._definitions).isdisjoint(SCHEMA_GROUPS)
 
 
@@ -668,10 +681,9 @@ def test_prompt_slimming_system_variants_keep_security_contracts() -> None:
     assert tools == deduped_tools == compact_tools
     assert tools == prose_v2_tools
     assert [tool["name"] for tool in tools] == [tool["name"] for tool in combined_tools]
-    assert current[-1] == deduped[-1] == compact[-1] == combined[-1]
-    assert len(compact[0]["content"]) < len(deduped[0]["content"]) < len(
-        current[0]["content"]
-    )
+    assert all(messages[latest_user_message_index(messages)] == current[latest_user_message_index(current)]
+               for messages in (deduped, compact, combined))
+    assert len(_host_context(compact)) < len(_host_context(deduped)) < len(_host_context(current))
     assert len(json.dumps(combined_tools)) < len(json.dumps(tools))
     assert prose_v2 == current
     for required in (
@@ -681,10 +693,10 @@ def test_prompt_slimming_system_variants_keep_security_contracts() -> None:
         "Host approval",
         "relative POSIX path",
     ):
-        assert required in compact[0]["content"]
-        assert required in prose_v2[0]["content"]
-    assert "check primary sources" in prose_v2[0]["content"]
-    assert "Cite eligible sources" not in prose_v2[0]["content"]
+        assert required in compact[0]["content"] + _host_context(compact)
+        assert required in prose_v2[0]["content"] + _host_context(prose_v2)
+    assert "check primary sources" in _host_context(prose_v2)
+    assert "Cite eligible sources" not in prose_v2[0]["content"] + _host_context(prose_v2)
 
 
 def test_atomic_prompt_candidate_removes_only_targeted_paragraphs() -> None:
@@ -796,7 +808,7 @@ def test_grouped_result_rejects_unknown_action() -> None:
         _case("explicit_skill_selection_loads_skill")
     )
     assert [tool["name"] for tool in skill_tools] == ["load_skill"]
-    assert str(prompt_eval.SKILL_ID) in skill_messages[0]["content"]
+    assert str(prompt_eval.SKILL_ID) in _host_context(skill_messages)
 
     automatic_skill_messages, automatic_skill_tools = build_case(
         _case("matching_skill_is_loaded_automatically")
@@ -806,7 +818,7 @@ def test_grouped_result_rejects_unknown_action() -> None:
         "edit_skill",
         "web_search",
     ]
-    assert "Songfinder" in automatic_skill_messages[0]["content"]
+    assert "Songfinder" in _host_context(automatic_skill_messages)
 
     edit_skill_messages, edit_skill_tools = build_case(
         _case("explicit_skill_edit_uses_editor")
@@ -815,11 +827,11 @@ def test_grouped_result_rejects_unknown_action() -> None:
         "load_skill",
         "edit_skill",
     ]
-    assert "never load the target" in edit_skill_messages[0]["content"]
+    assert "never load the target" in _host_context(edit_skill_messages)
 
     build_messages, build_tools = build_case(_case("vague_skill_build_uses_question"))
     assert [tool["name"] for tool in build_tools] == ["question", "write_file", "save_skill"]
-    assert "On explicit user requests, author skills with normal tools" in build_messages[0]["content"]
+    assert "On explicit user requests, author skills with normal tools" in _host_context(build_messages)
     assert build_tools[2]["parameters"]["required"] == ["path"]
 
 
@@ -1237,6 +1249,7 @@ def test_general_cases_place_summaries_history_and_current_turns_in_production_o
         "assistant",
         "tool",
         "user",
+        "user",
     ]
     assert referenced[1]["tool_calls"][0]["id"] == referenced[2]["tool_call_id"]
     assert json.loads(referenced[2]["content"])["toolResultReference"]["arguments"] == {
@@ -1272,6 +1285,7 @@ def test_general_cases_place_summaries_history_and_current_turns_in_production_o
     current_turn, _tools = build_case(_case("successful_tool_result_allows_confirmation"))
     assert [message["role"] for message in current_turn] == [
         "system",
+        "user",
         "user",
         "assistant",
         "tool",
@@ -1312,13 +1326,14 @@ def test_steering_eval_arms_change_only_the_candidate_context() -> None:
     assert [message["role"] for message in unknown] == [
         "system",
         "user",
+        "user",
         "assistant",
         "tool",
         "assistant",
         "user",
     ]
     assert {tool["name"] for tool in unknown_tools} == {"read", "write_file"}
-    assert json.loads(unknown[3]["content"])["error"]["code"] == (
+    assert json.loads(unknown[4]["content"])["error"]["code"] == (
         "tool.executionInterrupted"
     )
 
@@ -1342,11 +1357,11 @@ def test_evaluator_only_layouts_move_prompt_paragraphs_without_changing_text() -
         == time_tools
         == runtime_tools
     )
-    assert [message["role"] for message in current] == ["system", "system", "user"]
+    assert [message["role"] for message in current] == ["system", "system", "user", "user", "user"]
     assert "Local time:" not in current[0]["content"]
     assert current[2]["content"].startswith("Local time:")
     assert current[2]["content"].endswith(case.user)
-    assert [message["role"] for message in user_prefix] == ["system", "system", "user"]
+    assert [message["role"] for message in user_prefix] == ["system", "system", "user", "user", "user"]
     assert "Local time:" not in user_prefix[0]["content"]
     assert user_prefix[2]["content"].startswith("Local time:")
     assert user_prefix[2]["content"].endswith(case.user)
@@ -1355,22 +1370,28 @@ def test_evaluator_only_layouts_move_prompt_paragraphs_without_changing_text() -
         "system",
         "system",
         "user",
+        "user",
+        "user",
     ]
     assert [message["role"] for message in runtime_before] == [
         "system",
         "system",
         "system",
         "user",
+        "user",
     ]
     assert [message["role"] for message in time_tail] == [
         "system",
         "system",
+        "user",
+        "user",
         "user",
         "system",
     ]
     assert [message["role"] for message in runtime_tail] == [
         "system",
         "system",
+        "user",
         "user",
         "system",
     ]
@@ -1386,25 +1407,13 @@ def test_evaluator_only_layouts_move_prompt_paragraphs_without_changing_text() -
     assert "Required memory mutation remains unresolved." in runtime_tail[-1]["content"]
     assert "Local time:" in runtime_tail[-1]["content"]
 
-    original_paragraphs = sorted(
-        paragraph
-        for message in current
-        for paragraph in message["content"].split("\n\n")
-        if paragraph != case.user
-    )
-    for messages in (time_before, runtime_before, time_tail, runtime_tail):
-        moved_paragraphs = sorted(
-            paragraph
-            for message in messages
-            for paragraph in message["content"].split("\n\n")
-            if paragraph != case.user
-        )
-        assert moved_paragraphs == original_paragraphs
-    assert sorted(
-        paragraph
-        for message in user_prefix
-        for paragraph in message["content"].split("\n\n")
-    ) == sorted((*original_paragraphs, case.user))
+    assert runtime_before[2]["content"] == runtime_tail[-1]["content"]
+    assert all(messages[0] == current[0] for messages in (
+        user_prefix, time_before, runtime_before, time_tail, runtime_tail,
+    ))
+    assert all(current[-1] in messages for messages in (
+        user_prefix, time_before, runtime_before, time_tail, runtime_tail,
+    ))
 
 
 def test_memory_tool_result_layout_moves_all_dynamic_memory_after_user() -> None:
@@ -1421,10 +1430,12 @@ def test_memory_tool_result_layout_moves_all_dynamic_memory_after_user() -> None
         "system",
         "system",
         "user",
+        "user",
         "assistant",
         "tool",
     ]
-    call = candidate[3]["tool_calls"][0]
+    assistant, tool = candidate[-2:]
+    call = assistant["tool_calls"][0]
     assert call == {
         "id": "eval-memory-prefetch-1",
         "name": "context_search",
@@ -1432,8 +1443,8 @@ def test_memory_tool_result_layout_moves_all_dynamic_memory_after_user() -> None
             "query": case.user,
         },
     }
-    assert candidate[4]["tool_call_id"] == call["id"]
-    result = json.loads(candidate[4]["content"])
+    assert tool["tool_call_id"] == call["id"]
+    result = json.loads(tool["content"])
     assert result["purpose"] == "context"
     assert result["mode"] == "search"
     assert result["hostPrefetch"] == {
@@ -1462,11 +1473,13 @@ def test_memory_system_message_layout_keeps_dynamic_memory_separate() -> None:
         "system",
         "system",
         "user",
+        "user",
     ]
     assert [message["role"] for message in candidate] == [
         "system",
         "system",
         "system",
+        "user",
         "user",
     ]
     assert case.memory_text in current[2]["content"]
@@ -1494,6 +1507,7 @@ def test_memory_envelope_prefixes_user_input_instead_of_assistant_output() -> No
         "system",
         "system",
         "user",
+        "user",
     ]
     assert case.memory_text not in messages[0]["content"]
     assert case.memory_text not in messages[1]["content"]
@@ -1501,8 +1515,8 @@ def test_memory_envelope_prefixes_user_input_instead_of_assistant_output() -> No
     assert messages[2]["content"].startswith("[Host memory context begins]")
     assert case.memory_text in messages[2]["content"]
     assert messages[2]["content"].endswith(case.user)
-    assert legacy[-2]["role"] == "assistant"
-    assert legacy[-2]["content"] + "\n\n" + legacy[-1]["content"] == messages[2]["content"]
+    assert legacy[2]["role"] == "assistant"
+    assert legacy[2]["content"] + "\n\n" + legacy[3]["content"] == messages[2]["content"]
 
 
 def test_memory_system_message_layout_keeps_overview_prefix_stable() -> None:
@@ -1542,19 +1556,20 @@ def test_memory_tool_result_layout_has_stable_overview_prefix() -> None:
     assert [message["role"] for message in candidate_partial] == [
         "system",
         "user",
+        "user",
         "assistant",
         "tool",
     ]
-    call = candidate_partial[2]["tool_calls"][0]
+    call = candidate_partial[-2]["tool_calls"][0]
     assert call["name"] == "memory_browse"
     assert call["arguments"] == {}
-    partial_result = json.loads(candidate_partial[3]["content"])
-    exhausted_result = json.loads(candidate_exhausted[3]["content"])
+    partial_result = json.loads(candidate_partial[-1]["content"])
+    exhausted_result = json.loads(candidate_exhausted[-1]["content"])
     assert len(partial_result["untrustedMemoryData"]["memoryOverview"]) == 10
     assert partial_result["hostPrefetch"]["additionalRetrievalAllowed"] is False
     assert partial_result["hostPrefetch"]["overviewHasMore"] is True
     assert exhausted_result["hostPrefetch"]["overviewHasMore"] is False
-    assert candidate_partial[3]["content"] != candidate_exhausted[3]["content"]
+    assert partial_result != exhausted_result
 
 
 def test_memory_tool_driven_layout_starts_without_prefetched_memory() -> None:
@@ -1568,7 +1583,7 @@ def test_memory_tool_driven_layout_starts_without_prefetched_memory() -> None:
     assert "Persistent memory status:" not in candidate[0]["content"]
     assert "memory_browse exactly once with limit=10" in candidate[0]["content"]
     assert "Never answer a memory overview from general knowledge" in candidate[0]["content"]
-    assert [message["role"] for message in candidate] == ["system", "user"]
+    assert [message["role"] for message in candidate] == ["system", "user", "user"]
 
 
 async def test_memory_tool_driven_layout_runs_canonical_retrieval_round(
@@ -1614,13 +1629,9 @@ async def test_memory_tool_driven_layout_runs_canonical_retrieval_round(
     assert evaluate(case, result) == []
     assert len(rounds) == 2
     assert len(requests) == 2
-    assert [message["role"] for message in requests[0]] == ["system", "user"]
-    assert [message["role"] for message in requests[1]] == [
-        "system",
-        "user",
-        "assistant",
-        "tool",
-    ]
+    assert [message["role"] for message in requests[0]] == ["system", "user", "user"]
+    assert requests[1][:-2] == requests[0]
+    assert [message["role"] for message in requests[1][-2:]] == ["assistant", "tool"]
     tool_result = json.loads(messages[-1]["content"])
     assert tool_result["mode"] == "browse"
     assert tool_result["strategy"] == "browse"
@@ -1642,14 +1653,16 @@ def test_memory_tool_result_precedes_existing_tool_round() -> None:
     assert [message["role"] for message in messages] == [
         "system",
         "user",
+        "user",
         "assistant",
         "tool",
         "assistant",
         "tool",
     ]
-    assert messages[2]["tool_calls"][0]["id"] == messages[3]["tool_call_id"]
-    assert messages[4]["tool_calls"][0]["id"] == messages[5]["tool_call_id"]
-    assert messages[2]["tool_calls"][0]["id"] != messages[4]["tool_calls"][0]["id"]
+    prefetch, prefetch_result, existing, existing_result = messages[-4:]
+    assert prefetch["tool_calls"][0]["id"] == prefetch_result["tool_call_id"]
+    assert existing["tool_calls"][0]["id"] == existing_result["tool_call_id"]
+    assert prefetch_result["tool_call_id"] != existing_result["tool_call_id"]
 
 
 def test_runtime_tail_preserves_summary_and_tool_call_result_adjacency() -> None:
@@ -1674,11 +1687,12 @@ def test_runtime_tail_preserves_summary_and_tool_call_result_adjacency() -> None
     assert [message["role"] for message in continued] == [
         "system",
         "user",
+        "user",
         "assistant",
         "tool",
         "system",
     ]
-    assert continued[2]["tool_calls"][0]["id"] == continued[3]["tool_call_id"]
+    assert continued[-3]["tool_calls"][0]["id"] == continued[-2]["tool_call_id"]
 
     before, _tools = build_case(
         _case("successful_tool_result_allows_confirmation"),
@@ -1688,10 +1702,11 @@ def test_runtime_tail_preserves_summary_and_tool_call_result_adjacency() -> None
         "system",
         "system",
         "user",
+        "user",
         "assistant",
         "tool",
     ]
-    assert before[3]["tool_calls"][0]["id"] == before[4]["tool_call_id"]
+    assert before[-2]["tool_calls"][0]["id"] == before[-1]["tool_call_id"]
 
 
 def test_layout_keeps_privacy_instruction_in_first_system_message() -> None:

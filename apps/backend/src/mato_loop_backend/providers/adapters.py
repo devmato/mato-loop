@@ -24,6 +24,12 @@ from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig
 ApiType = Literal["chat_completions", "responses"]
 ProviderOperation = Callable[[], Awaitable[ProviderResult]]
 
+# Verified with an appended function over both transports on the Codex Responses endpoint.
+_CODEX_STANDARD_TOOL_UPDATES = frozenset({
+    "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra",
+    "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna",
+})
+
 
 @dataclass(frozen=True, slots=True)
 class AdapterRuntime:
@@ -89,6 +95,15 @@ class ProviderAdapter:
         if self.codex_auth:
             return codex_oauth.CODEX_RESPONSES_URL
         return str(provider.config.get("base_url") or "").rstrip("/")
+
+    def supports_responses_tool_updates(self, model: ModelConfig, request: ProviderRequest, endpoint: str) -> bool:
+        confirmed_endpoint = model.config.get("responses_tool_updates_endpoint")
+        if confirmed_endpoint is not None:
+            return bool(endpoint) and confirmed_endpoint == endpoint
+        return self.codex_auth and endpoint == codex_oauth.CODEX_RESPONSES_URL and (
+            request.model in _CODEX_STANDARD_TOOL_UPDATES if request.service_tier is None
+            else request.model == "gpt-6.2-sol" and request.service_tier == "priority"
+        )
 
 
 def _base_url(provider: LlmProviderConfig) -> str:

@@ -249,6 +249,9 @@ class ProviderRequest:
     media: list[ProviderMedia] = field(default_factory=list)
     configuration_updates: dict[int, str] = field(default_factory=dict)
     reasoning_configuration: dict[str, Any] | None = None
+    tool_updates: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
+    tool_availability_updates: dict[int, str] = field(default_factory=dict)
+    tool_configuration: dict[str, Any] | None = None
     turn_state: ProviderTurnState | None = field(default=None, repr=False, compare=False)
     observe_body: Callable | None = field(default=None, repr=False, compare=False)
     transport_diagnostic: dict | None = field(default=None, repr=False, compare=False)

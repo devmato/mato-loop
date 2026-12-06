@@ -240,6 +240,8 @@ async def _provider_projection(
         projected = dict(message)
         if (message.get("provider_data") or {}).get("codex_final_answer") is True:
             projected["codex_final_answer"] = True
+        if (message.get("provider_data") or {}).get("codex_commentary") is True:
+            projected["codex_commentary"] = True
         projected.pop("attachments", None)
         projected.pop(HOST_RUNTIME_CONTEXT, None)
         projected.pop("source_message_id", None)
@@ -596,12 +598,13 @@ class ProviderService:
         required_image_ids: tuple[str, ...] = (),
         reasoning_effort: ReasoningEffort | str | None = None,
         prepared_request: PreparedRequest | None = None,
+        execution_disabled_schemas: list[dict[str, Any]] | None = None,
     ) -> PreparedRequest:
         """Prepare original candidate messages locally, without settings, auth, or transport."""
         inputs = (
             provider, model, messages, tools, tool_choice, timeout, target_trust_level,
             pseudonymization_enabled, pseudonymization_key, image_inputs, media_inputs,
-            prompt_cache_key, required_image_ids, reasoning_effort,
+            prompt_cache_key, required_image_ids, reasoning_effort, execution_disabled_schemas,
         )
         if prepared_request is not None and prepared_request.inputs == inputs:
             return prepared_request
@@ -744,6 +747,13 @@ class ProviderService:
                     index + len(provider_messages) - len(messages): effort
                     for index, effort in request.configuration_updates.items()
                 }
+        if (api_type == "responses" and continuation_scope
+                and adapter.supports_responses_tool_updates(model, request, endpoint)):
+            from mato_loop_backend.providers.responses_tools import project_tool_updates
+
+            project_tool_updates(request, messages, _project_provider_tools(
+                provider, model, execution_disabled_schemas or [],
+            ))
         reasoning_token_estimates: dict[int, int] = {}
         body = (
             _responses_body(request, reasoning_token_estimates=reasoning_token_estimates)
@@ -793,6 +803,7 @@ class ProviderService:
         turn_state: ProviderTurnState | None = None,
         before_transport: Callable[[], Awaitable[None]] | None = None,
         usage_context: UsageContext | None = None,
+        execution_disabled_schemas: list[dict[str, Any]] | None = None,
     ) -> ProviderResult:
         """Complete with an adaptive budget checked after all input transformations.
 
@@ -821,6 +832,7 @@ class ProviderService:
             required_image_ids=required_image_ids,
             reasoning_effort=reasoning_effort,
             prepared_request=prepared_request,
+            execution_disabled_schemas=execution_disabled_schemas,
         )
         request = prepared.request
         request.turn_state = turn_state
@@ -954,6 +966,8 @@ class ProviderService:
                 )
             if request.reasoning_configuration is not None:
                 result.provider_data["reasoning_configuration"] = request.reasoning_configuration
+            if request.tool_configuration is not None:
+                result.provider_data["responses_tool_configuration"] = request.tool_configuration
             try:
                 if delta_restorer is not None and on_delta is not None:
                     if remaining := delta_restorer.flush():
@@ -1085,6 +1099,8 @@ class ProviderService:
                 request.transport_diagnostic = None
             if attempt > 1 and diagnostic is not None and on_transport_event and "transport" in diagnostic:
                 on_transport_event("model.transportRecovered", diagnostic)
+            elif diagnostic is not None and on_transport_event and "inputMode" in diagnostic:
+                on_transport_event("model.transportCompleted", diagnostic)
             if attempt_id is not None:
                 await record_attempt(attempt_id, result.usage, status="completed")
             return result

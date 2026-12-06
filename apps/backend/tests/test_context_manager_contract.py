@@ -38,8 +38,10 @@ from mato_loop_backend.agent.projection import (
 from mato_loop_backend.agent.prompts import (
     agent_profile_runtime_instructions,
     computer_runtime_prompt,
-    general_system_prompt,
     memory_context_prompt,
+)
+from mato_loop_backend.agent.prompts import (
+    general_system_prompt as render_system_prompt,
 )
 from mato_loop_backend.agent.repository_instructions import (
     check_repository_instruction_targets,
@@ -2287,6 +2289,13 @@ def test_historical_tool_error_cannot_forge_a_host_result_reference() -> None:
     assert payload == {"error": {"code": "tool.executionFailed"}}
 
 
+def general_system_prompt(*args, **kwargs) -> str:
+    """Collect rendered text for assertions that do not depend on message placement."""
+    guidance: list[str] = []
+    system = render_system_prompt(*args, tool_context_parts=guidance, **kwargs)
+    return "\n\n".join((system, *guidance)) if guidance else system
+
+
 def test_session_tool_result_prompt_only_appears_when_the_tool_is_offered() -> None:
     offered = general_system_prompt(
         _session(), offered_tool_names=frozenset({"session_read", "session_tool_result_read"})
@@ -2826,14 +2835,14 @@ def test_missing_computer_directory_uses_structured_question_when_available() ->
 
 
 def test_computer_discovery_guidance_covers_initial_selection() -> None:
-    turn_context: list[str] = []
-    general_system_prompt(
+    tool_context: list[str] = []
+    render_system_prompt(
         _session(), offered_tool_names=frozenset({"search_tools"}), computer_switch_available=True,
-        turn_context_parts=turn_context,
+        tool_context_parts=tool_context,
     )
 
     assert any("needs a computer and none is selected" in part and "list_execution_agents" in part
-               for part in turn_context)
+               for part in tool_context)
 
 
 def test_system_prompt_does_not_request_a_mode_switch() -> None:
@@ -4443,8 +4452,9 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     records.extend([secret_call, secret_result])
     system = projections[0]["system_prompt"]
     assert 'Configured response language (data): "fr"' in system
-    assert "Qwen-Image-2.1-Turbo generation:" in system
-    assert "Qwen-Image-2.1-Turbo editing:" in system
+    guidance = "\n".join(message["content"] for message in requests[0]["messages"])
+    assert "Qwen-Image-2.1-Turbo generation:" in guidance
+    assert "Qwen-Image-2.1-Turbo editing:" in guidance
     user_id = next(item.id for item in reversed(records) if item.role == "user")
     saved_session_context = {user_id: "[Untrusted saved session context] Original durable note"}
     first = _projection_messages(system, None, records, TrustLevel.PRIVATE,
@@ -4814,6 +4824,121 @@ def test_compaction_never_covers_pending_parallel_batch_or_later_history() -> No
     _assert_whole_tool_pairs(projected)
     assert projected[1]["tool_calls"] == pending[0].tool_calls
     assert any("tool.executionInterrupted" in item["content"] for item in projected if item["role"] == "tool")
+
+
+async def test_responses_tool_addition_preserves_prefix_without_replaying_withdrawn_schema():
+    endpoint = "https://local.test/v1"
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible",
+                                 config={"base_url": endpoint, "api_type": "responses"})
+    model = ModelConfig(provider_id=provider.id, model_id="test", config={"responses_tool_updates_endpoint": endpoint})
+    first, added = ({"name": name, "parameters": {"type": "object"}}
+                    for name in ("lookup", "read_more"))
+    messages = [{"role": "user", "content": "Start"}]
+
+    async def prepare(tools, *, disabled=None):
+        prepared = await ProviderService.prepare_request(
+            provider=provider, model=model, messages=messages, tools=tools, execution_disabled_schemas=disabled,
+        )
+        return prepared.request, service_module._responses_body(prepared.request)
+
+    def remember(request):
+        messages.extend([
+            {"role": "assistant", "content": "OK", "source_message_id": str(uuid4()),
+             "provider_data": {"responses_tool_configuration": request.tool_configuration}},
+            {"role": "user", "content": "Continue"},
+        ])
+
+    initial, base = await prepare([first])
+    remember(initial)
+    addition, extended = await prepare([first, added])
+    remember(addition)
+    _, continued = await prepare([added, first])
+    _, withdrawn = await prepare([first])
+    assert (extended["tools"], continued["input"][:len(extended["input"])],
+            extended["input"][-1], [item for item in withdrawn["input"] if item.get("type") == "additional_tools"]) == (
+        base["tools"], extended["input"],
+        {"type": "additional_tools", "role": "developer", "tools": [{"type": "function", **added, "strict": False}]}, [],
+    )
+
+    disabled, blocked = await prepare([first], disabled=[added])
+    remember(disabled)
+    _, still_blocked = await prepare([first], disabled=[added])
+    _, restored = await prepare([first, added])
+    assert (blocked["tools"], blocked["input"][:-1], blocked["input"][-1],
+            still_blocked["input"].count(blocked["input"][-1]), restored["input"][-1]) == (
+        base["tools"], continued["input"],
+        {"role": "developer", "content": "These tools are no longer available. Do not call them: read_more."},
+        1, {"role": "developer", "content": "These tools are available again: read_more."},
+    )
+
+
+@pytest.mark.usefixtures("skill_library")
+@pytest.mark.parametrize("name, arguments", [("question", {}), ("webfetch", {"url": "https://example.test/"})])
+async def test_harness_preserves_wire_prefix_when_tool_execution_is_disabled(monkeypatch, name, arguments):
+    from runtime_helpers import _runtime_setup, _tool_messages
+
+    from mato_loop_backend.agent import loop
+    from mato_loop_backend.agent.runtime import AgentRuntime
+    from mato_loop_backend.providers.base import ToolCall
+    from mato_loop_backend.tools.catalog import tool_registry
+
+    build = ContextManager.build
+    db, run, requests, _, _ = await _runtime_setup(monkeypatch, [], max_tool_calls=None)
+    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
+    records = await AgentRuntime._records(db, run.session_id)
+    def add(item):
+        if isinstance(item, Message):
+            item.id = item.id or uuid4()
+            item.created_at = item.created_at or datetime.now(UTC)
+            records.append(item)
+
+    db.add.side_effect = add
+    session = db.get.return_value
+    session.session_type = "chat"
+    load_tools = loop.load_agent_profile_tools
+
+    async def load(*args, **kwargs):
+        settings, profile = await load_tools(*args, **kwargs)
+        if requests:
+            settings.tool_availability[name] = False
+        return settings, profile
+
+    async def complete(_db, **kwargs):
+        request = kwargs["prepared_request"].request
+        requests.append(service_module._responses_body(request))
+        return ProviderResult(
+            content="Done" if len(requests) == 3 else "",
+            tool_calls=([ToolCall(str(len(requests)), name, arguments)] if len(requests) < 3 else []),
+            provider_data={"responses_tool_configuration": request.tool_configuration},
+        )
+
+    from mato_loop_backend.settings import SettingsStore
+    from mato_loop_backend.settings.models import AiProviderSettings
+
+    load_settings = SettingsStore.load
+
+    async def settings(*args, **kwargs):
+        value = await load_settings(*args, **kwargs)
+        if isinstance(value, AiProviderSettings):
+            provider, model = value.providers[0], value.models[0]
+            provider.config["api_type"] = "responses"
+            model.config["responses_tool_updates_endpoint"] = provider.config["base_url"]
+        return value
+
+    monkeypatch.setattr(SettingsStore, "load", settings)
+    monkeypatch.setattr(loop, "load_agent_profile_tools", load)
+    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete))
+    await AgentRuntime._execute_loop(db, run)
+
+    first, blocked, replayed = requests
+    notice = {"role": "developer", "content": "These tools are no longer available. Do not call them: "}
+    assert any(tool["name"] == name for tool in first["tools"])
+    for previous, current in ((first, blocked), (blocked, replayed)):
+        assert {**current, "input": current["input"][:len(previous["input"])]} == previous
+    assert sum(item.get("role") == notice["role"] and str(item.get("content", "")).startswith(notice["content"])
+               for item in replayed["input"]) == 1
+    assert json.loads(_tool_messages(db)[-1].content)["error"]["code"] == "tool.unavailable"
+    assert tool_registry._execute_definition.await_count == 1
 
 
 @pytest.mark.parametrize(

@@ -14,6 +14,7 @@ from mato_loop_backend.integrations.registry import effective_execution_integrat
 from mato_loop_backend.models import ContextSummary, Message, WebSearchPolicy
 from mato_loop_backend.providers.base import ProviderRequest, ProviderResult, ToolCall
 from mato_loop_backend.providers.openai_compatible import _chat_body, _responses_body
+from mato_loop_backend.settings import SettingsStore
 from mato_loop_backend.settings.effective import integration_tool_loading
 from mato_loop_backend.settings.models import (
     GENERAL_PROFILE_ID,
@@ -390,6 +391,41 @@ async def test_runtime_persists_search_results_before_offering_discovered_tools(
     monkeypatch.setattr(tool_registry, "_execute_definition", execute_call)
     await AgentRuntime._execute_loop(db, run)
     assert [name in {tool["name"] for tool in request["tools"]} for request in requests] == [False, True, True]
+
+
+async def test_runtime_supplies_default_calendar_after_dispatch_discovery(monkeypatch, skill_library):
+    from runtime_helpers import _runtime_setup
+
+    instance = calendar()
+    key = f"calendar:{'a' * 32}"
+    execute = tool_registry._execute_definition
+    db, run, _, projections, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "calendar_query_events"})]),
+        ProviderResult(content="Done", finish_reason="stop"),
+    ], integration_settings=IntegrationSettings(instances=[instance]), integration_tool_loading="on_demand")
+    db.get.return_value.session_type = "chat"
+    records = await AgentRuntime._records(db, run.session_id)
+    load = SettingsStore.load
+
+    async def with_calendar(*args, **kwargs):
+        value = await load(*args, **kwargs)
+        if isinstance(value, ToolSettings):
+            value.default_calendar = ToolSettings.model_validate({
+                "defaultCalendar": {"integrationId": str(instance.id), "calendarKey": key},
+            }).default_calendar
+        return value
+
+    def add(item):
+        if isinstance(item, Message):
+            item.id, item.created_at = uuid4(), datetime.now(UTC)
+            records.append(item)
+
+    db.add.side_effect = add
+    monkeypatch.setattr(SettingsStore, "load", with_calendar)
+    monkeypatch.setattr(tool_registry, "_execute_definition", execute)
+    await AgentRuntime._execute_loop(db, run)
+
+    assert [key in projection["revocable_context"] for projection in projections] == [False, True]
 
 
 async def test_youtube_research_discovers_transcript_tool(monkeypatch, skill_library):

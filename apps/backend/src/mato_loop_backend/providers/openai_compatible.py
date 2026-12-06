@@ -389,6 +389,8 @@ def _responses_input(
     *,
     reasoning_token_estimates: dict[int, int] | None = None,
     configuration_updates: dict[int, str] | None = None,
+    tool_updates: dict[int, list[dict[str, Any]]] | None = None,
+    tool_availability_updates: dict[int, str] | None = None,
 ) -> list[dict[str, Any]]:
     if any(item.modality != "image" for item in media or []):
         raise ProviderError(
@@ -412,9 +414,16 @@ def _responses_input(
                 content.append({"type": "input_text", "text": _media_marker(item)})
         items.append({"role": "user", "content": content})
 
+    def append_tool_update(index: int) -> None:
+        if tools := (tool_updates or {}).get(index):
+            items.append({"type": "additional_tools", "role": "developer", "tools": _responses_tools(tools)})
+        if notice := (tool_availability_updates or {}).get(index):
+            items.append({"role": "developer", "content": notice})
+
     for index, message in enumerate(messages):
         if index in (configuration_updates or {}):
             items.append({"type": "configuration_update", "reasoning": {"effort": configuration_updates[index]}})
+        append_tool_update(index)
         first_item = len(items)
         role = message["role"]
         content = message.get("content") or ""
@@ -480,12 +489,12 @@ def _responses_input(
                 if content:
                     item = {"role": role, "content": [{"type": content_type, "text": content}]}
                     if role == "assistant" and (continuation_scope or {}).get("adapterType") == "openai-codex":
-                        if has_tool_calls and any(
+                        if has_tool_calls and (message.get("codex_commentary") is True or any(
                             isinstance(saved, dict) and saved.get("role") == "assistant"
                             and saved.get("phase") == "commentary"
                             and saved.get("content") == item["content"]
                             for saved in replay_items or []
-                        ):
+                        )):
                             item["phase"] = "commentary"
                         elif not has_tool_calls and message.get("codex_final_answer") is True:
                             item["phase"] = "final_answer"
@@ -533,6 +542,7 @@ def _responses_input(
             append_media(message_media, source_role=role)
     if len(messages) in (configuration_updates or {}):
         items.append({"type": "configuration_update", "reasoning": {"effort": configuration_updates[len(messages)]}})
+    append_tool_update(len(messages))
     return items
 
 
@@ -576,6 +586,10 @@ def _responses_replay_items(raw_output: Any) -> list[dict[str, Any]]:
     return replay
 
 
+def _responses_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"type": "function", **tool, "strict": False} for tool in tools]
+
+
 def _responses_body(
     request: ProviderRequest, extra_body: dict[str, Any] | None = None,
     *,
@@ -585,6 +599,8 @@ def _responses_body(
         request.messages, request.continuation_scope, request.media,
         reasoning_token_estimates=reasoning_token_estimates,
         configuration_updates=request.configuration_updates,
+        tool_updates=request.tool_updates,
+        tool_availability_updates=request.tool_availability_updates,
     )
     body: dict[str, Any] = {
         "model": request.model,
@@ -597,9 +613,7 @@ def _responses_body(
     if request.temperature is not None:
         body["temperature"] = request.temperature
     if request.tools:
-        body["tools"] = [
-            {"type": "function", **tool, "strict": False} for tool in request.tools
-        ]
+        body["tools"] = _responses_tools(request.tools)
         body["tool_choice"] = request.tool_choice
         if request.supports_parallel_tool_calls:
             body["parallel_tool_calls"] = True
@@ -1259,6 +1273,12 @@ async def responses_api(
         provider_data["responses_output_items"] = replay_items
         if codex_websocket and len(replay_items) == 1 and replay_items[0].get("phase") == "final_answer":
             provider_data["codex_final_answer"] = True
+        if codex and tool_calls:
+            messages = [item for item in replay_items if item.get("role") == "assistant"]
+            if (len(messages) == 1 and messages[0].get("phase") == "commentary"
+                    and messages[0]["content"] == [{"type": "output_text", "text": final_content}]):
+                # This enum carries no raw provider text and can survive pseudonymization.
+                provider_data["codex_commentary"] = True
     reasoning_text = "\n\n".join(
         item for item in ("".join(reasoning_parts), tagged_reasoning) if item.strip()
     )

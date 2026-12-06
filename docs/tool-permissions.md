@@ -27,7 +27,7 @@ ToolAction("example.write", "Eintrag erstellen", category="write", mutates=True)
 - Profile tool availability and shell prefixes use existing sparse overrides. Global tool disablement remains binding. Built-in access overrides require administration scope; ordinary users can override only their owned profiles when permitted.
 - Integration connection/resource policies and their scoped profile overrides remain authoritative over the shared default. Global built-in action overrides do not cap integration permissions. New connections must not materialize implicit defaults as saved rules.
 - Frozen delegation defaults must remain frozen when the live preset changes.
-- Tool availability changes apply when the next tool offer is built. Already offered or started calls may still execute; there is no general immediate revocation of a model round. Keep existing execution and post-approval checks. Cancellation does not undo external effects.
+- Tool availability changes apply when the next tool offer is built. A Responses request can retain an identical historical schema for cache reuse even when the tool is no longer executable; see [prompt construction](harness.md#prompt-construction-and-cache-stability). Already offered or started calls may still execute; there is no general immediate revocation of a model round. Keep existing execution and post-approval checks. Cancellation does not undo external effects.
 
 ## Authorization
 

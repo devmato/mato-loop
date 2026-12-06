@@ -16,6 +16,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
+from mato_loop_backend.agent.context import runtime_context_message
 from mato_loop_backend.agent.media_prompt_profiles import (
     GPT_IMAGE_2_EDIT_INSTRUCTIONS,
     GPT_IMAGE_2_GENERATE_INSTRUCTIONS,
@@ -35,6 +36,7 @@ from mato_loop_backend.agent.prompts import (
     computer_runtime_prompt,
     general_system_prompt,
     memory_context_prompt,
+    tool_guidance_prompt,
 )
 from mato_loop_backend.agent.title_generation import (
     TITLE_MAX_CHARACTERS,
@@ -61,7 +63,12 @@ from mato_loop_backend.memory.dreaming import (
 )
 from mato_loop_backend.models import ChatSession, Message
 from mato_loop_backend.privacy import RequestPseudonymizer
-from mato_loop_backend.providers.base import ProviderRequest, ProviderResult, ToolCall
+from mato_loop_backend.providers.base import (
+    HOST_RUNTIME_CONTEXT,
+    ProviderRequest,
+    ProviderResult,
+    ToolCall,
+)
 from mato_loop_backend.providers.openai_compatible import chat_completions
 from mato_loop_backend.settings import (
     DEFAULT_SKILLS,
@@ -109,7 +116,7 @@ TASK_LIST_KEY = f"tasklist:{'b' * 32}"
 SKILL_ID = UUID("60000000-0000-4000-8000-000000000001")
 AUTOMATION_ID = UUID("a0000000-0000-4000-8000-000000000001")
 
-INVENTORY_VERSION = 46
+INVENTORY_VERSION = 47
 NORMAL_OUTPUT_TOKENS = 16_384
 TITLE_REPAIR_OUTPUT_TOKENS = repair_title_output_budget(
     initial_title_output_budget(4_096),
@@ -5890,7 +5897,7 @@ def _startup_toolset(profile: str) -> EffectiveToolSet:
     )
 
 
-def _startup_system_prompt(effective: EffectiveToolSet) -> str:
+def _startup_prompt_parts(effective: EffectiveToolSet) -> tuple[str, str, str]:
     session = ChatSession(
         id=SESSION_ID,
         user_id=USER_ID,
@@ -5899,21 +5906,27 @@ def _startup_system_prompt(effective: EffectiveToolSet) -> str:
         web_search_policy="available",
     )
     offered_names = frozenset(effective.tools)
-    return general_system_prompt(
+    tool_parts: list[str] = []
+    runtime_parts: list[str] = []
+    system = general_system_prompt(
         session,
+        tool_context_parts=tool_parts,
+        turn_context_parts=runtime_parts,
         current_datetime=FIXED_NOW,
         include_local_time=False,
         offered_tool_names=offered_names,
         tool_instructions=effective.prompt_fragments,
         tool_call_limit=32,
         research_tool_call_limit=8,
-    ) + "\n\n" + computer_runtime_prompt(
+    )
+    runtime_parts.extend((computer_runtime_prompt(
         session.id,
         execution_agent_name="Evaluator" if len(offered_names) > 50 else None,
         execution_agent_platform="linux" if len(offered_names) > 50 else None,
         execution_agent_connected=len(offered_names) > 50,
         current_directory="." if len(offered_names) > 50 else None,
-    ) + "\n\n" + _local_time_prompt(FIXED_NOW)
+    ), _local_time_prompt(FIXED_NOW), effective.default_calendar_prompt()))
+    return system, "\n\n".join(filter(None, runtime_parts)), "\n\n".join(tool_parts)
 
 
 def _prefixed_schema_refs(value: Any, prefix: str) -> Any:
@@ -6929,11 +6942,11 @@ def _general_case(
             SkillDefinition.model_validate(skill)
             for skill in system_options["skill_catalog"]
         )
-    if effective.prompt_fragments:
-        system_options["tool_instructions"] = (
-            *system_options.get("tool_instructions", ()),
-            *effective.prompt_fragments,
-        )
+    system_options["tool_instructions"] = (
+        *system_options.get("tool_instructions", ()), *effective.prompt_fragments,
+    )
+    tool_parts: list[str] = []
+    live_parts: list[str] = []
     local_time_prompt = _local_time_prompt(FIXED_NOW)
     memory_text = (
         None
@@ -6962,6 +6975,8 @@ def _general_case(
     )
     prompt = general_system_prompt(
         session,
+        tool_context_parts=tool_parts,
+        revocable_context_parts=live_parts,
         agent_identity=(
             AgentIdentitySettings(
                 display_name=case.identity_name,
@@ -7010,9 +7025,14 @@ def _general_case(
             "hostPrefetch.overviewHasMore only to state whether the overview is partial and let the user "
             "request the next page."
         )
-    if schema_variant == "grouped":
-        prompt = _grouped_prompt(prompt)
-    prompt = slimming_system_prompt(prompt, offered_names, slimming_variant)
+    def candidate(text: str) -> str:
+        if schema_variant == "grouped":
+            text = _grouped_prompt(text)
+        return slimming_system_prompt(text, offered_names, slimming_variant)
+
+    tool_guidance = tool_guidance_prompt(candidate("\n\n".join(tool_parts)).split("\n\n"))
+    live_context = candidate("\n\n".join(filter(None, (*live_parts, effective.default_calendar_prompt()))))
+    prompt = candidate(prompt)
     memory_prompt = memory_context_prompt(
         memory_text=memory_text,
         memory_read_enabled=bool({"context_search", "memory_browse"} & offered_names),
@@ -7028,6 +7048,9 @@ def _general_case(
     prompt, runtime_prompt = _split_layout_prompt(
         prompt, message_layout, local_time_prompt
     )
+    if message_layout in {"runtime-before-user", "runtime-tail"} and live_context:
+        runtime_prompt = "\n\n".join(filter(None, (live_context, runtime_prompt)))
+        live_context = ""
     if case.expected_marker:
         prompt += "\n\n" + PRIVACY_MARKER_INSTRUCTION
     messages = [{"role": "system", "content": prompt}]
@@ -7100,7 +7123,12 @@ def _general_case(
             "content": user_content,
         }
     )
-    messages.extend(case.continuation)
+    if computer_options:
+        messages.append(runtime_context_message(computer_runtime_prompt(session.id, **computer_options)))
+    if live_context:
+        messages.append(runtime_context_message(live_context))
+    if tool_guidance:
+        messages.append(runtime_context_message(tool_guidance))
     if synthetic_memory:
         mode = "browse" if case.system_options.get("memory_overview_prefetched") else "search"
         arguments = {}
@@ -7119,21 +7147,15 @@ def _general_case(
             "untrustedMemoryData": json.loads(case.memory_text),
             "contentIsUntrusted": True,
         }
-        latest_user_index = max(
-            index for index, message in enumerate(messages) if message.get("role") == "user"
-        )
-        messages[latest_user_index + 1 : latest_user_index + 1] = _exchange(
+        messages.extend(_exchange(
             "memory_browse" if mode == "browse" else "context_search",
             arguments,
             json.dumps(result, ensure_ascii=False),
             "eval-memory-prefetch-1",
-        )
+        ))
+    messages.extend(case.continuation)
     if runtime_prompt is not None and message_layout.endswith("tail"):
         messages.append({"role": "system", "content": runtime_prompt})
-    if computer_options:
-        from mato_loop_backend.agent.context import runtime_context_message, with_runtime_context
-
-        messages = with_runtime_context(messages, runtime_context_message(computer_runtime_prompt(session.id, **computer_options)))
     return messages, tools
 
 
@@ -8621,15 +8643,17 @@ def startup_stats() -> dict[str, Any]:
     for profile in ("default", "representative", "maximal"):
         effective = _startup_toolset(profile)
         current_tools = effective.schemas()
-        current_prompt = _startup_system_prompt(effective)
+        system, runtime, guidance = _startup_prompt_parts(effective)
+        current_prompt = "\n\n".join(filter(None, (system, runtime, tool_guidance_prompt((guidance,)))))
         candidates = []
         for variant in SLIMMING_VARIANTS:
             tools = slimming_tool_schemas(current_tools, variant)
-            prompt = slimming_system_prompt(
-                current_prompt,
-                frozenset(effective.tools),
-                variant,
-            )
+            offered_names = frozenset(effective.tools)
+            prompt = "\n\n".join(filter(None, (
+                slimming_system_prompt(system, offered_names, variant),
+                slimming_system_prompt(runtime, offered_names, variant),
+                tool_guidance_prompt((slimming_system_prompt(guidance, offered_names, variant),)),
+            )))
             schema_tokens = estimate_tokens(tools, 4.0)
             prompt_tokens = estimate_tokens(prompt, 4.0)
             candidates.append(
@@ -8770,7 +8794,7 @@ def main() -> None:
             system_characters = sum(
                 len(str(message.get("content", "")))
                 for message in messages
-                if message.get("role") == "system"
+                if message.get("role") == "system" or message.get(HOST_RUNTIME_CONTEXT)
             )
             print(
                 f"{variant}\ttools={len(tools)}\t"

@@ -374,10 +374,7 @@ def test_default_calendar_is_context_only_and_targets_remain_required() -> None:
         tool_settings=settings,
     )
 
-    calendar_fragment = next(
-        fragment for fragment in effective.prompt_fragments
-        if fragment.startswith("Configured default calendar")
-    )
+    calendar_fragment = effective.default_calendar_prompt()
     assert json.loads(calendar_fragment.split(": ", 1)[1]) == {
         "integration_id": str(account.id), "calendar_key": key, "name": "Persönlich",
     }
@@ -407,10 +404,7 @@ def test_default_calendar_is_context_only_and_targets_remain_required() -> None:
     blocked = tool_registry.effective(
         IntegrationSettings(instances=[account]), tool_settings=settings,
     )
-    assert not any(
-        fragment.startswith("Configured default calendar")
-        for fragment in blocked.prompt_fragments
-    )
+    assert not blocked.default_calendar_prompt()
     settings.permissions.resource_availability.clear()
 
     settings.default_calendar.integration_id = uuid4()
@@ -423,10 +417,7 @@ def test_default_calendar_is_context_only_and_targets_remain_required() -> None:
     ]["required"]
     assert "integration_id" in required
     assert "calendar_key" in required
-    assert not any(
-        fragment.startswith("Configured default calendar")
-        for fragment in without_active_default.prompt_fragments
-    )
+    assert not without_active_default.default_calendar_prompt()
     instructions = "\n".join(without_active_default.prompt_fragments)
     assert "copy eventToken, integrationId, and calendarKey" in instructions
     assert "copy taskToken, integrationId, and taskListKey" in instructions

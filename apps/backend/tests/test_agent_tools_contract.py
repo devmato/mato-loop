@@ -3916,6 +3916,13 @@ async def test_disabled_user_profile_tool_is_not_offered_or_executed(
     assert result.metadata == {"errorCode": "tool.unavailable"}
 
 
+def test_execution_disabled_schema_is_not_registered_for_dispatch():
+    settings = ToolSettings(tool_availability={"question": False})
+    disabled = []
+    effective = tool_registry.effective(IntegrationSettings(), tool_settings=settings, execution_disabled_schemas=disabled)
+    assert ("question" in effective.tools, any(schema["name"] == "question" for schema in disabled)) == (False, True)
+
+
 @pytest.mark.parametrize(
     ("call", "expected_error"),
     [

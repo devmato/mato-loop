@@ -2,7 +2,11 @@ from datetime import UTC, datetime
 
 from mato_loop_backend.agent.media_prompt_profiles import Z_IMAGE_TURBO_GENERATE_INSTRUCTIONS
 from mato_loop_backend.agent.projection import estimate_tokens
-from mato_loop_backend.agent.prompts import general_system_prompt, memory_context_prompt
+from mato_loop_backend.agent.prompts import (
+    general_system_prompt,
+    memory_context_prompt,
+    tool_guidance_prompt,
+)
 from mato_loop_backend.integrations.caldav.adapter import CalDavConfig
 from mato_loop_backend.models import ChatSession
 from mato_loop_backend.settings import (
@@ -22,24 +26,29 @@ from mato_loop_backend.tools.discovery import offer_integration_tools
 
 def test_private_history_instruction_is_model_bound_not_session_bound() -> None:
     session = ChatSession(trust_level="private")
-    prompt = general_system_prompt(session, model_trust_level=TrustLevel.PUBLIC, include_local_time=False)
+    prompt = general_system_prompt(session, tool_context_parts=[], model_trust_level=TrustLevel.PUBLIC, include_local_time=False)
     session.trust_level = "public"
-    assert general_system_prompt(session, model_trust_level=TrustLevel.PUBLIC, include_local_time=False) == prompt
+    assert general_system_prompt(session, tool_context_parts=[], model_trust_level=TrustLevel.PUBLIC, include_local_time=False) == prompt
     assert "No other proactive discovery." in prompt
 
 
 def test_script_call_preferences_only_when_scripting_is_offered() -> None:
     session = ChatSession()
-    direct = general_system_prompt(session, offered_tool_names=frozenset({"read"}), include_local_time=False)
-    scripted = general_system_prompt(
-        session, offered_tool_names=frozenset({"read", "run_tool_script"}), include_local_time=False,
+    direct, scripted = [], []
+    assert general_system_prompt(
+        session, tool_context_parts=direct, offered_tool_names=frozenset({"read"}), include_local_time=False,
+    ) == general_system_prompt(
+        session, tool_context_parts=scripted,
+        offered_tool_names=frozenset({"read", "run_tool_script"}), include_local_time=False,
     )
     guidance = (
         "Prefer run_tool_script for predictable dependent steps when earlier results determine later calls. "
         "Prefer direct calls for a single step, independent steps, or when you need to interpret a result first. "
         "Do not rerun completed steps when changing how you call tools.\n\n"
     )
-    assert direct.replace("Call only supplied schemas", guidance + "Call only supplied schemas", 1) == scripted
+    assert tool_guidance_prompt(direct).replace(
+        "Call only supplied schemas", guidance + "Call only supplied schemas", 1,
+    ) == tool_guidance_prompt(scripted)
 
 
 def test_full_initial_tool_contract_stays_within_conservative_budget() -> None:
@@ -99,12 +108,14 @@ def test_full_initial_tool_contract_stays_within_conservative_budget() -> None:
         tool_capabilities=capabilities,
         tool_settings=settings,
     )
+    tool_context: list[str] = []
     prompt = general_system_prompt(
         ChatSession(
             title="Test",
             memory_mode="full",
             web_search_policy="available",
         ),
+        tool_context_parts=tool_context,
         memory_context_enabled=True,
         model_trust_level=TrustLevel.PUBLIC,
         current_datetime=datetime(2026, 8, 7, 17, 49, tzinfo=UTC),
@@ -130,7 +141,8 @@ def test_full_initial_tool_contract_stays_within_conservative_budget() -> None:
         offered_tool_names=frozenset(effective.tools),
     )
     schemas = effective.schemas()
-    prompt_tokens = estimate_tokens(prompt, 4.0) + estimate_tokens(memory_prompt, 4.0)
+    prompt_tokens = estimate_tokens("\n\n".join((prompt, tool_guidance_prompt(tool_context))), 4.0)
+    prompt_tokens += estimate_tokens(memory_prompt, 4.0)
     schema_tokens = estimate_tokens(schemas, 4.0)
 
     assert {"load_skill", "save_skill", "edit_skill", "request_session_permissions", "notify", "silence"} <= {
