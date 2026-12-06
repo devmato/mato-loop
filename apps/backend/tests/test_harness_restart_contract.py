@@ -108,6 +108,7 @@ async def test_startup_expires_in_memory_run_state_instead_of_resuming(monkeypat
     monkeypatch.setattr(app_module.BackgroundProcessing, "start", Mock())
     monkeypatch.setattr(app_module.BackgroundProcessing, "stop", AsyncMock())
     monkeypatch.setattr(app_module.embedding_client, "close", AsyncMock())
+    monkeypatch.setattr(app_module, "stop_diagnostic_writer", AsyncMock())
     session_storage = Mock()
     def reconcile(*_args, **_kwargs):
         order.append("reconcile")

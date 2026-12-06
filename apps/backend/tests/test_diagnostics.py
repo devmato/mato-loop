@@ -1,4 +1,5 @@
 import asyncio
+from collections import deque
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -60,12 +61,22 @@ async def test_global_budget_rotates_across_admins_without_evicting_for_oversize
         await engine.dispose()
 
 
+@pytest.fixture
+def isolated_diagnostic_writer(monkeypatch):
+    monkeypatch.setattr(diagnostics_service, "_pending_events", deque())
+    monkeypatch.setattr(diagnostics_service, "_writer_task", None)
+
+
+@pytest.mark.usefixtures("isolated_diagnostic_writer")
 async def test_diagnostic_schedule_runs_in_background(monkeypatch) -> None:
     record = AsyncMock()
     monkeypatch.setattr(diagnostics_service, "record_diagnostic_event", record)
 
-    diagnostics_service.schedule_diagnostic_event("user", "test", component="test")
-    await asyncio.sleep(0)
+    try:
+        diagnostics_service.schedule_diagnostic_event("user", "test", component="test")
+        record.assert_not_awaited()
+    finally:
+        await diagnostics_service.stop_diagnostic_writer()
 
     record.assert_awaited_once()
     assert record.await_args.args == ("user", "test")
@@ -73,6 +84,7 @@ async def test_diagnostic_schedule_runs_in_background(monkeypatch) -> None:
     assert record.await_args.kwargs["occurred_at"].tzinfo is not None
 
 
+@pytest.mark.usefixtures("isolated_diagnostic_writer")
 async def test_diagnostic_backlog_waits_before_starting_another_write(monkeypatch) -> None:
     writing, release = asyncio.Event(), asyncio.Event()
 
