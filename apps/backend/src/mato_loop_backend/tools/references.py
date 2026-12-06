@@ -23,8 +23,8 @@ _SOURCES = {
     "tasks_update": ("task", "task", "taskToken", False),
     "tasks_set_completed": ("task", "task", "taskToken", False),
     "mail_search": ("mail", "messages", "messageToken", True),
-    "mail_get_message": ("mail", "message", "messageToken", False),
     "mail_create_draft": ("mail", None, "messageToken", False),
+    "mail_attach_files": ("mail", None, "messageToken", False),
     "mail_update_draft": ("mail", None, "messageToken", False),
     "m365_search": ("mail", "messages", "messageToken", True),
     "m365_reply": ("mail", "draft", "messageToken", False),
@@ -38,6 +38,10 @@ _SOURCES = {
     "m365_todo_attach": ("task", "attachment", "resourceToken", False),
 }
 _VARIANT_SOURCES = {
+    "mail_get_message": (
+        ("mail", "message", "messageToken", False),
+        ("attachment", "message.attachments", "attachmentToken", True),
+    ),
     "m365_todo": (
         ("task", "resources", "resourceToken", True),
         ("task", "resource", "resourceToken", False),
@@ -55,6 +59,8 @@ _TARGETS = {
     "tasks_set_completed": ("task", "task_token"),
     "tasks_delete": ("task", "task_token"),
     "mail_get_message": ("mail", "message_token"),
+    "mail_download_attachment": ("attachment", "attachment_token"),
+    "mail_attach_files": ("mail", "message_token"),
     "mail_update_draft": ("mail", "message_token"),
     "mail_delete_draft": ("mail", "message_token"),
     "mail_send_draft": ("mail", "message_token"),
@@ -77,16 +83,18 @@ _TARGETS = {
 }
 
 
-def _source(
-    tool_name: str | None, payload: dict[str, Any],
-) -> tuple[str, str | None, str, bool] | None:
+def _sources(tool_name: str | None) -> tuple[tuple[str, str | None, str, bool], ...]:
     source = _SOURCES.get(tool_name or "")
-    if source is not None:
-        return source
-    return next(
-        (item for item in _VARIANT_SOURCES.get(tool_name or "", ()) if item[1] in payload),
-        None,
-    )
+    return (source,) if source else _VARIANT_SOURCES.get(tool_name or "", ())
+
+
+def _container(payload: dict[str, Any], key: str | None) -> Any:
+    value: Any = payload
+    for field in key.split(".") if key is not None else ():
+        if not isinstance(value, dict):
+            return None
+        value = value.get(field)
+    return value
 
 
 class InvalidToolReference(ValueError):
@@ -153,21 +161,17 @@ def model_tool_references(
         return content
     if not isinstance(payload, dict):
         return content
-    source = _source(tool_name, payload)
-    if source is None:
-        return content
-    kind, container_key, token_key, multiple = source
-    container = payload.get(container_key) if container_key is not None else payload
-    if multiple and not isinstance(container, list):
-        return content
-    if not multiple and not isinstance(container, dict):
-        return content
-    items = container if multiple else [container]
     changed = False
-    for index, item in enumerate(items):
-        if isinstance(item, dict) and isinstance(item.get(token_key), str):
-            item[token_key] = f"{kind}:{message_id}:{index}"
-            changed = True
+    seen = set()
+    for kind, container_key, token_key, multiple in _sources(tool_name):
+        container = _container(payload, container_key)
+        if kind in seen or not isinstance(container, list if multiple else dict):
+            continue
+        seen.add(kind)
+        for index, item in enumerate(container if multiple else [container]):
+            if isinstance(item, dict) and isinstance(item.get(token_key), str):
+                item[token_key] = f"{kind}:{message_id}:{index}"
+                changed = True
     return (
         json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         if changed
@@ -208,11 +212,14 @@ async def resolve_tool_references(
         raise InvalidToolReference(field) from exc
     if not isinstance(payload, dict):
         raise InvalidToolReference(field)
-    source = _source(metadata.get("toolName"), payload)
-    if source is None or source[0] != kind:
+    source = next((
+        item for item in _sources(metadata.get("toolName"))
+        if item[0] == kind and isinstance(_container(payload, item[1]), list if item[3] else dict)
+    ), None)
+    if source is None:
         raise InvalidToolReference(field)
     _kind, container_key, token_key, multiple = source
-    container = payload.get(container_key) if container_key is not None else payload
+    container = _container(payload, container_key)
     index = int(index_text)
     item = (
         container[index]

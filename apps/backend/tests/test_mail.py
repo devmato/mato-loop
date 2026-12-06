@@ -16,6 +16,7 @@ from mato_loop_backend.agent.run_support import _argument_edit_payload
 from mato_loop_backend.api.request_body_limit import _request_limit
 from mato_loop_backend.api.routes import mail as mail_routes
 from mato_loop_backend.error_contract import error_payload
+from mato_loop_backend.files import access as file_access
 from mato_loop_backend.integrations import registry as integration_registry
 from mato_loop_backend.integrations.mail import adapter as mail_adapter
 from mato_loop_backend.integrations.mail.adapter import (
@@ -39,6 +40,8 @@ from mato_loop_backend.integrations.mail.client import (
     MailError,
     MessageLocator,
     MessagePage,
+    _add_draft_attachments,
+    attachment_bytes,
     build_message,
     parse_message,
 )
@@ -301,6 +304,130 @@ async def test_mail_draft_updates_offer_account_scoped_write_grants(mail_binding
     assert len(scopes) == 1
 
 
+def test_add_draft_attachments_keeps_existing_content() -> None:
+    raw = build_message(
+        from_address="sender@example.com", to=("recipient@example.com",),
+        subject="Keep this", body="Original text",
+        attachments=(("existing.txt", "text/plain", b"old content"),),
+    )
+    locator = MessageLocator("Drafts", 17, 42)
+    original = parse_message(raw, locator)
+    updated = parse_message(_add_draft_attachments(
+        raw, (("invoice.pdf", "application/pdf", b"%PDF-test"),), max_count=2, max_bytes=1024,
+    ), locator)
+    assert (updated.summary.recipients, updated.summary.subject, updated.body) == (
+        original.summary.recipients, original.summary.subject, original.body,
+    )
+    assert [attachment_bytes(updated.raw, item.part) for item in updated.attachments] == [
+        (b"old content", "existing.txt", "text/plain"), (b"%PDF-test", "invoice.pdf", "application/pdf"),
+    ]
+
+
+@pytest.mark.parametrize("root", ["files", "computer"])
+@pytest.mark.parametrize("denied", [False, True])
+async def test_mail_download_uses_authorized_file_target(mail_binding, monkeypatch, root, denied) -> None:
+    account, binding = mail_binding
+    revision = binding_revision(account)
+    locator = MessageLocator("INBOX", 17, 42)
+    call = ToolCall("download", "mail_download_attachment", {
+        "integration_id": str(account.id), "root": root, "path": "invoice.pdf",
+        "attachment_token": token_for(account.id, revision, locator, part="2"),
+    })
+    stored = []
+
+    def create(path, content):
+        data = content.read()
+        stored.append((path, data))
+        return SimpleNamespace(path=path, size=len(data))
+
+    async def write(path, content, *, limit):
+        return create(path, content)
+
+    workspace = SimpleNamespace(
+        agent_id=uuid4(), current_directory="/work", supports=lambda op: op == "filesystem.import",
+        write_bytes=write,
+    )
+    roots = Mock()
+    roots.root_identity.return_value = "test-session-files"
+    roots.normalize_relative_path.side_effect = lambda path: path
+    roots.create_file.side_effect = lambda root, path, content, **kwargs: create(path, content)
+    expected_capability = "filesystem.write" if root == "computer" else "session.files.write"
+    approvals = []
+
+    async def ask(request, *, check_only=False):
+        if not check_only:
+            approvals.append(request.capability)
+        return PermissionDecision.DENY if denied and request.capability == expected_capability else PermissionDecision.ALLOW
+
+    context = ToolContext(
+        db=AsyncMock(spec=AsyncSession), run_id=uuid4(),
+        session=ChatSession(id=uuid4(), user_id=uuid4()), tool_call=call, root_files=roots,
+        integration_settings=binding.integration_settings, ask_handler=ask, execution_client=workspace,
+    )
+    mail = SimpleNamespace(get_attachment=AsyncMock(return_value=(b"%PDF-test", "invoice.pdf", "application/pdf")))
+    monkeypatch.setattr(ToolContext, "current_integrations", AsyncMock(return_value=binding.integration_settings))
+    monkeypatch.setattr("mato_loop_backend.tools.access.profile_tool_settings", AsyncMock(return_value=context.tool_settings))
+    monkeypatch.setattr(mail_adapter, "_selected_client", AsyncMock(return_value=(mail, account, revision)))
+    monkeypatch.setattr(file_access, "regular_file_action", Mock(return_value=()))
+
+    result = await ToolRegistry([]).effective(binding.integration_settings).execute(call, context)
+
+    assert approvals == ["mail.read", expected_capability]
+    if denied:
+        mail.get_attachment.assert_not_awaited()
+        assert result.metadata["errorCode"] == "permission.denied"
+        assert not stored
+    else:
+        mail.get_attachment.assert_awaited_once_with(locator, "2")
+        assert stored == [("/work/invoice.pdf" if root == "computer" else "invoice.pdf", b"%PDF-test")]
+        assert json.loads(result.content)["sizeBytes"] == len(b"%PDF-test")
+
+
+async def test_chat_attaches_session_and_computer_files(mail_binding, monkeypatch) -> None:
+    account, binding = mail_binding
+    revision = binding_revision(account)
+    locator = MessageLocator("Drafts", 17, 42)
+    call = ToolCall("attach", "mail_attach_files", {
+        "integration_id": str(account.id), "message_token": token_for(account.id, revision, locator),
+        "attachments": [{"root": "files", "path": "a.pdf"}, {"root": "computer", "path": "b.eml"}],
+    })
+    roots = Mock()
+    roots.root_identity.return_value = "test-session-files"
+    roots.normalize_relative_path.side_effect = lambda path: path
+    roots.read_bytes.return_value = b"%PDF-test"
+    computer = SimpleNamespace(
+        agent_id=uuid4(), current_directory="/work", supports=lambda op: True,
+        read_bytes=AsyncMock(return_value=b"Subject: Saved mail\r\n\r\nComputer file"),
+    )
+    mail = SimpleNamespace(add_draft_attachments=AsyncMock(return_value=replace(locator, uid=43)))
+    approvals = []
+
+    async def ask(request, *, check_only=False):
+        if not check_only:
+            approvals.append(request.capability)
+        return PermissionDecision.ALLOW
+
+    context = ToolContext(
+        db=AsyncMock(spec=AsyncSession), run_id=uuid4(), session=ChatSession(id=uuid4(), user_id=uuid4()),
+        tool_call=call, root_files=roots, integration_settings=binding.integration_settings,
+        execution_client=computer, ask_handler=ask,
+    )
+    monkeypatch.setattr(ToolContext, "current_integrations", AsyncMock(return_value=binding.integration_settings))
+    monkeypatch.setattr("mato_loop_backend.tools.access.profile_tool_settings", AsyncMock(return_value=context.tool_settings))
+    monkeypatch.setattr(mail_adapter, "_selected_client", AsyncMock(return_value=(mail, account, revision)))
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=InstanceLimits()))
+
+    result = await ToolRegistry([]).effective(binding.integration_settings).execute(call, context)
+
+    assert not result.is_error, result.content
+    assert approvals == ["mail.drafts", "session.files.read", "filesystem.read"]
+    assert computer.read_bytes.await_args.args == ("/work/b.eml",)
+    assert mail.add_draft_attachments.await_args.args == (locator, (
+        ("a.pdf", "application/pdf", b"%PDF-test"),
+        ("b.eml", "application/octet-stream", b"Subject: Saved mail\r\n\r\nComputer file"),
+    ))
+
+
 async def test_mail_config_and_adapter_allow_only_encrypted_transports_and_account_policies() -> None:
     with pytest.raises(ValidationError):
         MailConfig.model_validate(_account().config | {"imap_security": "plain"})
@@ -318,6 +445,7 @@ async def test_mail_config_and_adapter_allow_only_encrypted_transports_and_accou
         "mail_list_folders",
         "mail_search",
         "mail_get_message",
+        "mail_download_attachment",
     }
     assert all(
         tool.releases_private_data == (tool.name in read_tools)

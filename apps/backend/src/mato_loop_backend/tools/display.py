@@ -47,6 +47,7 @@ TOOL_ACTIVITY_LABELS = {
     "tasks_set_completed": "Aufgabenstatus ändern", "tasks_delete": "Aufgabe löschen",
     "mail_list_accounts": "Mail-Konten auflisten", "mail_list_folders": "Mail-Ordner auflisten",
     "mail_search": "E-Mails suchen", "mail_get_message": "E-Mail lesen",
+    "mail_download_attachment": "E-Mail-Anhang speichern", "mail_attach_files": "Dateien an Entwurf anhängen",
     "mail_create_draft": "Entwurf erstellen", "mail_update_draft": "Entwurf ändern",
     "mail_delete_draft": "Entwurf löschen", "mail_send_draft": "Entwurf senden",
     "mail_send_message": "E-Mail senden", "mail_delete_message": "E-Mail löschen",

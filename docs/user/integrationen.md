@@ -74,6 +74,10 @@ Bei einem aktiven Konto erscheint **E-Mail** im Control Center. Wähle einen Ord
 
 Die Kontorechte unterscheiden Lesen, Entwürfe verwalten, Senden und Löschen. IMAP-Ordner besitzen keine eigenen Rechte.
 
+Im Chat kannst du einen empfangenen Anhang in der **Ablage** speichern und ihn von dort zum Beispiel in Paperless importieren lassen. Nenne für einen Download auf den ausgewählten Computer den Zielpfad oder den Arbeitsordner. Vorhandene Dateien werden nicht überschrieben.
+
+Für ausgehende Anhänge nenne die Dateien aus der **Ablage** oder von **Computer-Dateien**. Der Agent kann sie an einen neuen oder bestehenden Entwurf hängen und den Entwurf anschließend mit der üblichen Versandfreigabe senden. Beim bloßen Anhängen bleiben Empfänger, Nachricht und vorhandene Anhänge erhalten. Dateien und Mailkonto benötigen jeweils eigene Freigaben; die Größen- und Anzahlgrenzen der Instanz gelten weiter.
+
 Hinterlege bei Bedarf in den Kontoeinstellungen eine **Signatur (optional)**. Sie wird beim Erstellen einer neuen E-Mail einmal in den Mailtext eingefügt. Du kannst sie dort ändern oder entfernen; gespeicherte Entwürfe bekommen keine zusätzliche Signatur. Bei einer Versandfreigabe kannst du über **Argumente bearbeiten** den Betreff und den gesamten Mailtext einschließlich Signatur ändern. Empfänger und Anhänge bleiben dabei unverändert.
 
 !!! warning "Versand nicht blind wiederholen"

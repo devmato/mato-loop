@@ -69,6 +69,8 @@ def test_model_tool_references_replace_registered_tokens_only() -> None:
         ("mail_search", "mail_get_message", "messages", "messageToken", "message_token", "mail"),
         ("mail_get_message", "mail_delete_message", "message", "messageToken", "message_token", "mail"),
         ("mail_create_draft", "mail_update_draft", None, "messageToken", "message_token", "mail"),
+        ("mail_create_draft", "mail_attach_files", None, "messageToken", "message_token", "mail"),
+        ("mail_attach_files", "mail_send_draft", None, "messageToken", "message_token", "mail"),
         ("mail_update_draft", "mail_send_draft", None, "messageToken", "message_token", "mail"),
         ("mail_create_draft", "mail_delete_draft", None, "messageToken", "message_token", "mail"),
         ("m365_search", "m365_get_message", "messages", "messageToken", "message_token", "mail"),
@@ -130,6 +132,21 @@ async def test_resolve_tool_references_preserves_full_tokens() -> None:
         "tasks_delete", arguments, db, uuid4()
     ) is arguments
     db.scalar.assert_not_awaited()
+
+
+async def test_imap_message_projects_both_message_and_attachment_references() -> None:
+    source = _message("mail_get_message", {"message": {
+        "messageToken": "encrypted-message", "attachments": [{"attachmentToken": "encrypted-attachment"}],
+    }})
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = source
+    projected = json.loads(model_tool_references("mail_get_message", source.content, source.id))["message"]
+    assert projected["messageToken"] == f"mail:{source.id}:0"
+    assert projected["attachments"][0]["attachmentToken"] == f"attachment:{source.id}:0"
+    assert await resolve_tool_references(
+        "mail_download_attachment", {"attachment_token": projected["attachments"][0]["attachmentToken"]},
+        db, source.session_id,
+    ) == {"attachment_token": "encrypted-attachment"}
 
 
 async def test_resolve_tool_references_rejects_missing_or_wrong_sources() -> None:

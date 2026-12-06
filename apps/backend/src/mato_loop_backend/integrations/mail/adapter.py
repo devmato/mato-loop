@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import mimetypes
 import re
 from datetime import date
+from io import BytesIO
+from pathlib import PurePosixPath
 from typing import Any, Literal
 from uuid import UUID
 
@@ -15,19 +19,29 @@ from mato_loop_backend.integrations.contracts import (
     ToolContribution,
 )
 from mato_loop_backend.integrations.mail.client import (
+    MAX_MESSAGE_BYTES,
     Attachment,
     MailClient,
     MailError,
     MessageLocator,
+    OutgoingAttachment,
     ParsedMessage,
     build_message,
 )
 from mato_loop_backend.integrations.mail.send import send_once, send_status
 from mato_loop_backend.models import Credential
 from mato_loop_backend.security import CredentialCipher, load_credential, read_credential
-from mato_loop_backend.settings import IntegrationInstance
-from mato_loop_backend.tools.actions import ApprovalEditField, ToolAction
+from mato_loop_backend.settings import InstanceLimits, IntegrationInstance, SettingsStore
+from mato_loop_backend.tools.actions import (
+    _FILESYSTEM_READ,
+    _FILESYSTEM_WRITE,
+    _SESSION_FILES_READ,
+    _SESSION_FILES_WRITE,
+    ApprovalEditField,
+    ToolAction,
+)
 from mato_loop_backend.tools.argument_errors import invalid_argument
+from mato_loop_backend.tools.arguments import FileReference
 from mato_loop_backend.tools.snapshots import ToolSnapshotPolicy
 
 MAIL_CREDENTIAL_KIND = "mail.password"
@@ -142,6 +156,12 @@ class MailTokenArguments(MailIntegrationArguments):
     message_token: str = Field(min_length=1, max_length=50_000)
 
 
+class MailDownloadArguments(MailIntegrationArguments):
+    attachment_token: str = Field(min_length=1, max_length=50_000)
+    root: Literal["session", "workspace"] = "session"
+    path: str = Field(min_length=1, max_length=2_000)
+
+
 class MailComposeArguments(MailIntegrationArguments):
     to: tuple[str, ...] = Field(default=(), max_length=100)
     cc: tuple[str, ...] = Field(default=(), max_length=100)
@@ -164,6 +184,11 @@ class MailComposeArguments(MailIntegrationArguments):
 
 class MailCreateDraftArguments(MailComposeArguments):
     mailbox: str | None = Field(default=None, min_length=1, max_length=1_000)
+    attachments: tuple[FileReference, ...] = Field(default=(), max_length=16)
+
+
+class MailAttachArguments(MailTokenArguments):
+    attachments: tuple[FileReference, ...] = Field(min_length=1, max_length=16)
 
 
 class MailUpdateDraftArguments(MailComposeArguments):
@@ -508,7 +533,75 @@ async def mail_get_message(arguments: MailTokenArguments, context: Any):
         return _error(exc)
 
 
-def _raw(arguments: MailComposeArguments, instance: IntegrationInstance) -> bytes:
+async def mail_download_attachment(arguments: MailDownloadArguments, context: Any):
+    from mato_loop_backend.files import access
+    from mato_loop_backend.tools.contracts import ToolResult
+
+    try:
+        if not await _attachment_permissions_current(arguments, context):
+            return ToolResult.error("permission.denied")
+        client, _, revision = await _selected_client(arguments.integration_id, context)
+        locator, part = locator_from_token(
+            arguments.attachment_token, arguments.integration_id, revision, require_part=True,
+        )
+        assert part is not None
+        path = access.file_path(context, arguments.root, arguments.path)
+        if await access.active_file_is_dirty(context, arguments.root, path):
+            return ToolResult.error("file.activeDirty", field="path")
+        data, _, mime = await client.get_attachment(locator, part)
+        if not await _attachment_permissions_current(arguments, context):
+            return ToolResult.error("permission.denied")
+        if arguments.root == "workspace":
+            workspace = access.workspace_client(context)
+            await context.db.commit()
+            created = await workspace.write_bytes(path, BytesIO(data), limit=MAX_MESSAGE_BYTES)
+            access.require_workspace_path(created.path, path)
+            actions = access.workspace_file_action(context, "write", path, created.size)
+        else:
+            created = await asyncio.to_thread(
+                context.root_files.create_file, "session", path, BytesIO(data), max_bytes=MAX_MESSAGE_BYTES,
+            )
+            actions = access.regular_file_action(context, "write", "session", path)
+        return ToolResult.json(
+            {"root": arguments.root, "path": created.path, "sizeBytes": created.size,
+             "mimeType": mime, "contentIsUntrusted": True},
+            file_actions=actions,
+        )
+    except ValueError:
+        return ToolResult.error("integration.staleReference", field="attachment_token")
+    except MailError as exc:
+        return _error(exc)
+
+
+async def _outgoing_files(
+    references: tuple[FileReference, ...], context: Any, limits: InstanceLimits,
+) -> tuple[OutgoingAttachment, ...]:
+    from mato_loop_backend.files import access
+    from mato_loop_backend.files.service import validate_upload_filename
+
+    if len(references) > limits.max_attachments_per_message:
+        raise MailError("integration.attachmentTooLarge", field="attachments")
+    remaining = min(MAX_MESSAGE_BYTES, limits.max_message_upload_bytes)
+    files = []
+    for reference in references:
+        path = access.file_path(context, reference.root, reference.path)
+        if await access.active_file_is_dirty(context, reference.root, path):
+            raise MailError("file.activeDirty", field="attachments")
+        name = validate_upload_filename(PurePosixPath(path).name, max_bytes=None)
+        data = await access.read_bytes(context, reference.root, path, limit=min(limits.max_upload_bytes, remaining))
+        remaining -= len(data)
+        mime_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        # File bytes are opaque; structural MIME types would parse them as nested parts.
+        if mime_type.startswith(("message/", "multipart/")):
+            mime_type = "application/octet-stream"
+        files.append((name, mime_type, data))
+    return tuple(files)
+
+
+def _raw(
+    arguments: MailComposeArguments, instance: IntegrationInstance,
+    attachments: tuple[OutgoingAttachment, ...] = (),
+) -> bytes:
     return build_message(
         from_address=MailConfig.model_validate(instance.config).from_address,
         to=arguments.to,
@@ -516,16 +609,27 @@ def _raw(arguments: MailComposeArguments, instance: IntegrationInstance) -> byte
         bcc=arguments.bcc,
         subject=arguments.subject,
         body=arguments.body,
+        attachments=attachments,
     )
 
 
 async def mail_create_draft(arguments: MailCreateDraftArguments, context: Any):
+    from mato_loop_backend.tools.contracts import ToolResult
+
     try:
+        attachments = ()
+        if arguments.attachments:
+            if not await _attachment_permissions_current(arguments, context):
+                return ToolResult.error("permission.denied")
+            limits = await SettingsStore.load(context.db, InstanceLimits)
+            attachments = await _outgoing_files(arguments.attachments, context, limits)
+            if not await _attachment_permissions_current(arguments, context):
+                return ToolResult.error("permission.denied")
         client, instance, revision = await _selected_client(
             arguments.integration_id, context
         )
         locator = await client.create_draft(
-            _raw(arguments, instance), mailbox=arguments.mailbox
+            _raw(arguments, instance, attachments), mailbox=arguments.mailbox
         )
         return _result(
             {
@@ -535,6 +639,33 @@ async def mail_create_draft(arguments: MailCreateDraftArguments, context: Any):
                 "mailbox": locator.mailbox,
             }
         )
+    except MailError as exc:
+        return _error(exc)
+
+
+async def mail_attach_files(arguments: MailAttachArguments, context: Any):
+    from mato_loop_backend.tools.contracts import ToolResult
+
+    try:
+        if not await _attachment_permissions_current(arguments, context):
+            return ToolResult.error("permission.denied")
+        limits = await SettingsStore.load(context.db, InstanceLimits)
+        files = await _outgoing_files(arguments.attachments, context, limits)
+        if not await _attachment_permissions_current(arguments, context):
+            return ToolResult.error("permission.denied")
+        client, _, revision = await _selected_client(arguments.integration_id, context)
+        locator, _ = locator_from_token(arguments.message_token, arguments.integration_id, revision)
+        replacement = await client.add_draft_attachments(
+            locator, files, max_count=limits.max_attachments_per_message,
+            max_bytes=limits.max_message_upload_bytes,
+        )
+        return _result({
+            "messageToken": token_for(arguments.integration_id, revision, replacement),
+            "mailbox": replacement.mailbox,
+            "addedAttachments": [name for name, _, _ in files],
+        })
+    except ValueError:
+        return ToolResult.error("integration.staleReference", field="message_token")
     except MailError as exc:
         return _error(exc)
 
@@ -705,6 +836,51 @@ async def mail_delete_message(arguments: MailTokenArguments, context: Any):
     return await _delete(arguments, context)
 
 
+def _file_permissions(arguments: Any, context: Any, operation: str):
+    from mato_loop_backend.files import access
+    from mato_loop_backend.files.service import RootFileError
+
+    download = isinstance(arguments, MailDownloadArguments)
+    files = (arguments,) if download else getattr(arguments, "attachments", ())
+    requests = []
+    for file in files:
+        if access.delegated_session_files(context, file.root):
+            raise MailError("tool.unavailable")
+        if file.root == "workspace":
+            client = access.workspace_client(context)
+            required = ("filesystem.import",) if download else ("filesystem.stat", "filesystem.export")
+            if not all(client.supports(name) for name in required):
+                raise MailError("executionAgent.operationUnavailable")
+            action = _FILESYSTEM_WRITE if download else _FILESYSTEM_READ
+        else:
+            action = _SESSION_FILES_WRITE if download else _SESSION_FILES_READ
+        path = access.file_path(context, file.root, file.path)
+        if path in {".", "/"}:
+            raise RootFileError("file.invalidPath", "A file path is required")
+        requests.append(access.filesystem_permission(
+            context, root=file.root, path=path, capability=action.capability,
+            action_kind=operation, action_label="E-Mail-Anhang speichern" if download else "Datei für E-Mail-Anhang lesen",
+        ))
+    return tuple(requests)
+
+
+async def _attachment_permissions_current(arguments: MailIntegrationArguments, context: Any) -> bool:
+    from mato_loop_backend.permissions.policy import PermissionDecision
+
+    context.integration_settings = await context.current_integrations()
+    try:
+        _binding(context, arguments.integration_id)
+    except ValueError:
+        return False
+    requests = context.bound_options.get("mail_attachment_requests", ())
+    if not requests:
+        return False
+    for request in requests:
+        if await context.ask_handler(request, check_only=True) != PermissionDecision.ALLOW:
+            return False
+    return True
+
+
 async def _permission(capability: str, operation: str, arguments: Any, context: Any):
     from dataclasses import replace
 
@@ -729,7 +905,7 @@ async def _permission(capability: str, operation: str, arguments: Any, context: 
                 require_part=field == "attachment_token",
             )
         except ValueError:
-            raise MailError("integration.staleReference") from None
+            raise MailError("integration.staleReference", field=field if isinstance(arguments, MailDownloadArguments) else None) from None
         # Hash the stable locator, never the randomized ciphertext or plaintext scope.
         identity[field] = {
             "mailbox": locator.mailbox,
@@ -829,12 +1005,16 @@ async def _permission(capability: str, operation: str, arguments: Any, context: 
             ),
             PermissionDisplayItem("Von", message.summary.sender),
         )
-    return (replace(
+    file_requests = _file_permissions(arguments, context, operation)
+    requests = (replace(
         request,
         display_items=display_items,
         approval_edit_defaults={"subject": values["Betreff"], "body": values["Nachricht"]}
         if capability == "mail.send" else None,
-    ),)
+    ), *file_requests)
+    if file_requests:
+        context.bound_options["mail_attachment_requests"] = requests
+    return requests
 
 
 def _accounts_permission(_arguments: Any, _context: Any):
@@ -865,15 +1045,23 @@ def _tool(
     *,
     aggregate: bool = False,
     snapshot_policy: ToolSnapshotPolicy | None = None,
+    label: str | None = None,
+    file_actions: tuple[ToolAction, ...] = (),
+    file_required: bool = False,
 ) -> ToolContribution:
+    file_capabilities = frozenset(item.capability for item in file_actions)
     return ToolContribution(
         name=name,
         description=description,
         arguments_model=arguments_model,
         handler=handler,
-        label=action.label,
+        label=label or action.label,
         icon="mail",
-        actions=(action,),
+        actions=(action, *file_actions),
+        alternative_action_groups=(
+            (file_capabilities,) if file_required else
+            (file_capabilities | {action.capability}, frozenset({action.capability}))
+        ) if file_actions else (),
         instance_argument=None if aggregate else "integration_id",
         authorization_factory=(
             _accounts_permission
@@ -923,20 +1111,47 @@ MAIL_SHARED_TOOLS = (
     ),
     _tool(
         "mail_get_message",
-        "Read one previously returned message and bounded attachment metadata.",
+        "Read one previously returned message and bounded attachment metadata. Use mail_download_attachment to save a returned attachment.",
         MailTokenArguments,
         mail_get_message,
         _READ,
         "mail_get_message",
     ),
     _tool(
+        "mail_download_attachment",
+        "Save one attachment returned by mail_get_message. Use its attachmentToken as attachment_token. "
+        "Supply a destination file path. Default to files (session storage); use computer when asked to save on the selected computer. "
+        "Relative computer paths use the current directory. Never overwrite an existing file.",
+        MailDownloadArguments,
+        mail_download_attachment,
+        _READ,
+        "mail_download_attachment",
+        label="E-Mail-Anhang speichern",
+        file_actions=(_SESSION_FILES_WRITE, _FILESYSTEM_WRITE),
+        file_required=True,
+    ),
+    _tool(
         "mail_create_draft",
         "Create a plain-text email draft. Omit mailbox to use the account's Drafts folder; "
-        "an explicit mailbox must have the Drafts role, not INBOX.",
+        "an explicit mailbox must have the Drafts role, not INBOX. "
+        "Pass optional attachments as file references from files or the selected computer. Use mail_send_draft to send it.",
         MailCreateDraftArguments,
         mail_create_draft,
         _DRAFTS,
         "mail_create_draft",
+        file_actions=(_SESSION_FILES_READ, _FILESYSTEM_READ),
+    ),
+    _tool(
+        "mail_attach_files",
+        "Add files from session storage or the selected computer to an existing draft. "
+        "Keep existing attachments, recipients and body. Use the returned messageToken for subsequent actions on the updated draft.",
+        MailAttachArguments,
+        mail_attach_files,
+        _DRAFTS,
+        "mail_attach_files",
+        label="Dateien an Entwurf anhängen",
+        file_actions=(_SESSION_FILES_READ, _FILESYSTEM_READ),
+        file_required=True,
     ),
     _tool(
         "mail_update_draft",
@@ -969,7 +1184,8 @@ MAIL_SHARED_TOOLS = (
         "mail_send_message",
         "Send one new plain-text email without automatic retries. sent means SMTP accepted "
         "the message, not recipient delivery. sentCopyConfirmed reports whether the Sent "
-        "copy was confirmed; false or null must not trigger another send.",
+        "copy was confirmed; false or null must not trigger another send. "
+        "For attachments, use mail_create_draft with attachments, then mail_send_draft.",
         MailSendMessageArguments,
         mail_send_message,
         _SEND,

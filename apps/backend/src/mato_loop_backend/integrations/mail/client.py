@@ -7,6 +7,7 @@ import logging
 import re
 import smtplib
 import ssl
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date, datetime
@@ -37,6 +38,7 @@ _UNSAFE_DRAFT_TYPES = {
     "application/pkcs7-mime",
     "application/x-pkcs7-mime",
 }
+OutgoingAttachment = tuple[str, str, bytes]
 
 
 class MailError(RuntimeError):
@@ -336,6 +338,30 @@ def edit_message(raw: bytes, *, subject: str, body: str) -> bytes:
     if len(edited) > MAX_MESSAGE_BYTES:
         raise MailError("mail.responseTooLarge")
     return edited
+
+
+def _add_draft_attachments(
+    raw: bytes, files: tuple[OutgoingAttachment, ...], *, max_count: int, max_bytes: int,
+) -> bytes:
+    message = BytesParser(policy=policy.default).parsebytes(raw)
+    if any(part.get_content_type() in _UNSAFE_DRAFT_TYPES for part in message.walk()):
+        raise MailError("mail.invalidMessage", hint="Signed or encrypted drafts cannot be edited.")
+    existing = [
+        part for _, part in _part_items(message)
+        if part.get_filename() or part.get_content_disposition() == "attachment"
+    ]
+    if len(existing) + len(files) > max_count or (
+        sum(len(_payload_bytes(part)) for part in existing) + sum(len(data) for _, _, data in files)
+    ) > max_bytes:
+        raise MailError("integration.attachmentTooLarge", field="attachments")
+    try:
+        _attach_files(message, files)
+        patched = message.as_bytes(policy=policy.SMTP)
+    except (TypeError, ValueError) as exc:
+        raise MailError("mail.invalidMessage", hint="The draft MIME structure does not support adding attachments.") from exc
+    if len(patched) > MAX_MESSAGE_BYTES:
+        raise MailError("mail.responseTooLarge")
+    return patched
 
 
 def _patch_draft(
@@ -753,7 +779,7 @@ class MailClient:
         return await self._run(self._create_draft_sync, mailbox, raw, mutation=True)
 
     def _update_draft_sync(
-        self, locator: MessageLocator, raw: bytes, replace_attachments: bool
+        self, locator: MessageLocator, patch: Callable[[bytes], bytes],
     ) -> MessageLocator:
         with self._imap() as client:
             if not self._mailbox_has_flag(client, locator.mailbox, "\\drafts"):
@@ -784,7 +810,7 @@ class MailClient:
             replacement = self._append(
                 client,
                 locator.mailbox,
-                _patch_draft(existing, raw, replace_attachments),
+                patch(existing),
             )
             self._safe_delete(client, locator, trash=None)
             return replacement
@@ -801,8 +827,17 @@ class MailClient:
         return await self._run(
             self._update_draft_sync,
             locator,
-            raw,
-            replace_attachments,
+            lambda existing: _patch_draft(existing, raw, replace_attachments),
+            mutation=True,
+        )
+
+    async def add_draft_attachments(
+        self, locator: MessageLocator, files: tuple[OutgoingAttachment, ...], *, max_count: int, max_bytes: int,
+    ) -> MessageLocator:
+        return await self._run(
+            self._update_draft_sync,
+            locator,
+            lambda existing: _add_draft_attachments(existing, files, max_count=max_count, max_bytes=max_bytes),
             mutation=True,
         )
 
@@ -881,6 +916,19 @@ class MailClient:
         await self._run(smtp_login)
 
 
+def _attach_files(message: EmailMessage, files: tuple[OutgoingAttachment, ...]) -> None:
+    for filename, content_type, data in files:
+        maintype, separator, subtype = content_type.partition("/")
+        if not separator:
+            maintype, subtype = "application", "octet-stream"
+        message.add_attachment(
+            data,
+            maintype=maintype or "application",
+            subtype=subtype or "octet-stream",
+            filename=filename,
+        )
+
+
 def build_message(
     *,
     from_address: str,
@@ -889,7 +937,7 @@ def build_message(
     bcc: tuple[str, ...] = (),
     subject: str,
     body: str,
-    attachments: tuple[tuple[str, str, bytes], ...] = (),
+    attachments: tuple[OutgoingAttachment, ...] = (),
     message_id: str | None = None,
 ) -> bytes:
     message = EmailMessage(policy=policy.SMTP)
@@ -907,16 +955,7 @@ def build_message(
     )
     message["Subject"] = subject
     message.set_content(body)
-    for filename, content_type, data in attachments:
-        maintype, separator, subtype = content_type.partition("/")
-        if not separator:
-            maintype, subtype = "application", "octet-stream"
-        message.add_attachment(
-            data,
-            maintype=maintype or "application",
-            subtype=subtype or "octet-stream",
-            filename=filename,
-        )
+    _attach_files(message, attachments)
     raw = message.as_bytes()
     if len(raw) > MAX_MESSAGE_BYTES:
         raise MailError("mail.responseTooLarge")
