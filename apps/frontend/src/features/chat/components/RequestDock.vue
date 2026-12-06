@@ -1,6 +1,5 @@
 <template>
   <section v-if="entries.length" ref="element" aria-label="Offene Anfragen">
-    <q-resize-observer @resize="emit('rendered')" />
     <component
       :is="entry.kind === 'approval' ? ApprovalCard : QuestionDock"
       v-for="entry in entries"
@@ -9,7 +8,6 @@
       :data-request-id="entry.id"
       v-bind="entry.kind === 'approval' ? { approval: entry.request } : { request: entry.request }"
       @open-approval-draft="emit('open-approval-draft', $event)"
-      @rendered="emit('rendered')"
     >
       <template #navigation>
         <RequestProgress
@@ -41,7 +39,7 @@ const props = defineProps({
   approvals: { type: Array, default: () => [] },
   questions: { type: Array, default: () => [] }
 })
-const emit = defineEmits(['open-approval-draft', 'rendered'])
+const emit = defineEmits(['open-approval-draft'])
 const approvalStore = useApprovalStore()
 const questionStore = useQuestionStore()
 const busy = computed(() => approvalStore.submittingId !== null || questionStore.submittingId !== null)

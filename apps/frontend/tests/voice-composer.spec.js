@@ -617,9 +617,12 @@ describe('voice attachment composer', () => {
     expect(pageRequests()).toEqual([false, true])
   })
 
-  it('hides the down arrow at the bottom even after the scroll gesture ends', async () => {
+  it('follows a new request after reaching the bottom without an active scroll gesture', async () => {
     const target = document.createElement('div')
-    Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { value: 1400 } })
+    Object.defineProperties(target, {
+      clientHeight: { value: 400 },
+      scrollHeight: { get: () => root.querySelector('[aria-label="Offene Anfragen"]') ? 1600 : 1400 }
+    })
     mocks.scrollTarget = target
     mocks.api.get.mockResolvedValue({ data: { id: 'session-1', messages: [{ id: 'latest', role: 'user' }] } })
     showPage.value = true
@@ -637,6 +640,10 @@ describe('voice attachment composer', () => {
     target.dispatchEvent(new Event('scroll'))
     await nextTick()
     expect(arrow()).toBeNull()
+
+    useQuestionStore().add({ id: 'question', sessionId: 'session-1', questions: [{ id: 'choice', question: 'Weiter?' }] })
+    await vi.advanceTimersByTimeAsync(250)
+    expect(target.scrollTop).toBe(1200)
   })
 
   it('jumps from an older section to the latest message with the down arrow', async () => {

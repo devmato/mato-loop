@@ -45,7 +45,6 @@
       :git-agent-id="currentGitContext?.executionAgentId"
       :message-size="chat.activeContext.sessionProfile?.messageSize"
       :sending-message-id="sendingMessageId"
-      :reserve-overlay-space="!composerReadOnly && showActivityChips"
       :content-class="$q.screen.lt.md && showHome && !runPresentation.showActivity && !chat.loading && !chat.loadError
         ? 'chat-page__scroll-content chat-page__scroll-content--mobile-home' : 'chat-page__scroll-content'"
       @inline-git="inlineGitNeeded = $event"
@@ -92,7 +91,7 @@
           />
         </div>
       </template>
-      <template #after="{ historyWindow, rendered }">
+      <template #after="{ historyWindow }">
         <q-btn v-if="subagents.childrenError && !subagents.children.length && !historyWindow" flat dense no-caps color="primary" label="Subagenten erneut laden" @click="subagents.loadChildren()" />
         <RequestDock
           v-if="!historyWindow"
@@ -101,7 +100,6 @@
           :questions="sessionQuestions"
           class="q-mt-md"
           @open-approval-draft="openApprovalDraft"
-          @rendered="rendered()"
         />
       </template>
       <template #overlay>

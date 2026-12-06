@@ -1,6 +1,5 @@
 <template>
   <q-card flat class="question-dock app-surface" @keydown="handleKeydown">
-    <q-resize-observer @resize="emit('rendered')" />
     <slot name="navigation" />
 
     <q-card-section class="question-dock__body">
@@ -199,7 +198,6 @@ defineOptions({ name: 'QuestionDock' })
 const props = defineProps({
   request: { type: Object, required: true }
 })
-const emit = defineEmits(['rendered'])
 const questions = useQuestionStore()
 const draft = questions.ensureDraft(props.request)
 const optionsElement = ref(null)

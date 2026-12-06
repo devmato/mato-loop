@@ -408,7 +408,7 @@ export function useChatViewport({
     if (operation && !userScrolling) return
     if (userScrolling && movedUp && historyRequest) historyRequest.loadNewerNext = false
     const follow = chatShouldFollowBottom(followingBottom.value, userScrolling && movedUp,
-      !historyWindow.value && userScrolling && movedDown && bottomDistance <= FOLLOW_DISTANCE)
+      !historyWindow.value && (atBottom.value || userScrolling && movedDown && bottomDistance <= FOLLOW_DISTANCE))
     if (follow && !followingBottom.value) resumeFollowingBottom()
     else followingBottom.value = follow
     const anchor = !operation && !followingBottom.value ? captureAnchor() : null

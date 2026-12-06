@@ -14,7 +14,7 @@
         class="chat-transcript-content"
         :class="[contentClass, { 'chat-messages--small': messageSize === 'small' }]"
         :style="{
-          '--chat-transcript-bottom-padding': reserveOverlaySpace
+          '--chat-transcript-bottom-padding': overlayHeight > 0
             ? `calc(max(0px, ${overlayHeight}px - var(--chat-activity-overlay-overhang)) + 8px)`
             : undefined
         }"
@@ -48,7 +48,7 @@
               :class="{
                 'chat-transcript__item--sending': message.reserveResponseSpace
                   || (message.deliveryStatus === 'sending' && message.outboxId === sendingMessageId),
-                'chat-transcript__item--flush-end': reserveOverlaySpace && index === displayMessages.length - 1
+                'chat-transcript__item--flush-end': overlayHeight > 0 && index === displayMessages.length - 1
               }"
             >
               <ChatMessage
@@ -69,7 +69,7 @@
           </template>
           <template #after>
             <q-btn v-if="newerHistoryFailed" flat dense no-caps color="primary" label="Neuere Nachrichten erneut laden" :disable="historyPaused" @click="loadHistory(true)" />
-            <slot name="after" :history-window="historyWindow" :rendered="scheduleTranscriptLayout" />
+            <slot name="after" :history-window="historyWindow" />
           </template>
         </q-virtual-scroll>
         <slot v-else :resize-start="beginActivityResize" :resized="scheduleTranscriptLayout" />
@@ -110,7 +110,6 @@ const props = defineProps({
   historyPaused: Boolean,
   active: { type: Boolean, default: true },
   readOnly: Boolean,
-  reserveOverlaySpace: Boolean,
   scrollId: { type: String, default: 'chat-scroll-area' },
   label: { type: String, default: 'Chatverlauf' },
   contentClass: { type: String, default: '' },
