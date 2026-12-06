@@ -132,7 +132,8 @@
               <template #avatar><q-icon name="library_music" color="primary" /></template>
               <div class="text-weight-medium">SonoBin verbinden</div>
               <div class="text-caption q-mt-xs">Gib die SonoBin-Basis-URL ein. Der MCP-Endpunkt wird automatisch ergänzt.</div>
-              <div class="text-caption">Verwende einen in SonoBin erstellten MCP-Token oder den konfigurierten statischen Bearer-Token. Für Download-Links muss <code>SONOBIN_MCP_PUBLIC_BASE_URL</code> in SonoBin gesetzt sein.</div>
+              <div class="text-caption">Verwende einen in SonoBin erstellten MCP-Token oder den konfigurierten statischen Bearer-Token.</div>
+              <div class="text-caption q-mt-xs">Nur für Audiodateien im Chat: Der Token braucht SonoBin-Adminrechte, und in SonoBin muss <code>SONOBIN_MCP_PUBLIC_BASE_URL</code> gesetzt sein.</div>
             </q-banner>
             <div v-if="['openscad', 'browser'].includes(form.integration_type)" class="row items-start q-col-gutter-sm">
               <AppSelect dense

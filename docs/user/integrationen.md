@@ -254,7 +254,9 @@ Das Speichern einer Projektkonfiguration startet kein Deployment. Nach einem unk
 
 Suchen, Playlists, Likes und entfernte Imports folgen den SonoBin-Kontorechten. Playliständerungen laden keine Musik herunter. Bei einem Import verfolge den Auftrag bis zum bestätigten Bibliotheksimport; ein fertiger Download reicht dafür nicht.
 
-SonoBin-Tools teilen derzeit die Kategorie **Schreiben**. Auch reine Leseaufrufe benötigen unter den ausgelieferten Grundstandards eine Freigabe, sofern keine eigene Regel sie erlaubt. Administration, Diagnostik und Assetdownloads brauchen zusätzlich passende SonoBin-Berechtigungen und Serverkonfiguration.
+Bitte im Chat um den Download einer Audiodatei aus SonoBin. MatoLoop ruft die Datei über die konfigurierte Verbindung ab und stellt sie als Session-Datei im Chat bereit. Dein Browser muss SonoBin dafür nicht erreichen. Der SonoBin-Zugang braucht Administratorrechte; in SonoBin muss `SONOBIN_MCP_PUBLIC_BASE_URL` gesetzt sein, damit der Server ein Download-Ticket ausstellt. Das Ticket bleibt in MatoLoop und erscheint nicht im Chat.
+
+SonoBin-Tools teilen derzeit die Kategorie **Schreiben**. Auch reine Leseaufrufe benötigen unter den ausgelieferten Grundstandards eine Freigabe, sofern keine eigene Regel sie erlaubt. Beim Download prüft MatoLoop zusätzlich die Berechtigungen zum Speichern und Bereitstellen der Session-Datei.
 
 ## Support mit tbs.Desk
 

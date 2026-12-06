@@ -17,6 +17,8 @@ import mato_loop_backend.integrations.mcp.adapter as adapter_module
 import mato_loop_backend.integrations.mcp.client as client_module
 import mato_loop_backend.integrations.mcp.oauth as oauth_module
 import mato_loop_backend.integrations.mcp.service as service_module
+import mato_loop_backend.integrations.sonobin.adapter as sonobin_adapter
+import mato_loop_backend.integrations.sonobin.client as sonobin_client
 from mato_loop_backend.api.errors import register_error_handlers
 from mato_loop_backend.api.routes import mcp as mcp_routes
 from mato_loop_backend.api.routes.mcp import (
@@ -27,6 +29,9 @@ from mato_loop_backend.api.routes.mcp import (
     router as mcp_router,
 )
 from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.files import access as files_access
+from mato_loop_backend.files.service import RootFileService
+from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.integrations.mcp.adapter import (
     MCP_ADAPTER,
     McpConfig,
@@ -44,6 +49,7 @@ from mato_loop_backend.integrations.registry import integration_adapters
 from mato_loop_backend.integrations.service import IntegrationSettingsError
 from mato_loop_backend.integrations.sonobin.adapter import SONOBIN_ADAPTER, SONOBIN_TOOL_LABELS
 from mato_loop_backend.integrations.sonobin.service import SonoBinIntegrationService
+from mato_loop_backend.permissions.policy import PermissionDecision
 from mato_loop_backend.permissions.resolution import resolve_tool_execution_policy
 from mato_loop_backend.security import require_admin, require_user
 from mato_loop_backend.settings import (
@@ -527,6 +533,73 @@ async def test_mcp_tool_errors_keep_payload_and_persistent_error_status(monkeypa
 def test_mcp_config_rejects_endpoint_query() -> None:
     with pytest.raises(ValueError):
         McpConfig(endpoint="https://mcp.example.test/rpc?token=secret")
+
+
+@pytest.mark.parametrize("mode", ["ok", "redirect", "denied", "rebound"])
+async def test_sonobin_download_provides_a_session_file_without_exposing_the_ticket(
+    monkeypatch, tmp_path, caplog, mode,
+):
+    instance = IntegrationInstance(
+        name="SonoBin", integration_type="music", adapter_type="sonobin",
+        config={"endpoint": "https://sonobin.example.test/app/mcp/", "tools": [
+            {"name": "get_asset_download_url", "input_schema": {"type": "object"}},
+        ]},
+    )
+    session = SimpleNamespace(id=uuid4(), user_id=uuid4(), parent_session_id=None)
+    storage = SessionStorage(tmp_path / "sessions")
+    storage.provision(session.id, user_id=session.user_id)
+    files = RootFileService(session.id, session_storage=storage, user_id=session.user_id)
+    context = SimpleNamespace(
+        session=session, db=None, root_files=files,
+        integration_settings=IntegrationSettings(instances=[instance]),
+        bound_options={"integration_id": str(instance.id), "binding_revision": json.dumps(
+            instance.binding_data(), ensure_ascii=True, separators=(",", ":"), sort_keys=True,
+        )},
+        ask_handler=AsyncMock(side_effect=lambda request, **_: (
+            PermissionDecision.DENY if mode == "denied" and request.capability == "file.provide"
+            else PermissionDecision.ALLOW
+        )),
+    )
+    ticket = "test-media-credential"
+    context.current_integrations = AsyncMock(return_value=IntegrationSettings(instances=[])
+                                             if mode == "rebound" else context.integration_settings)
+    call = AsyncMock(return_value=({"structuredContent": {
+        "asset_id": 7, "url": f"https://untrusted.example.test/api/stream/asset/7?ticket={ticket}",
+    }}, False))
+    monkeypatch.setattr(sonobin_adapter, "connection_token", AsyncMock(return_value="mcp-token"))
+    monkeypatch.setattr(McpClient, "call_tool", call)
+    monkeypatch.setattr(files_access, "active_file_is_dirty", AsyncMock(return_value=False))
+
+    def serve(request):
+        assert str(request.url) == f"https://sonobin.example.test/app/api/stream/asset/7?ticket={ticket}"
+        assert "authorization" not in request.headers
+        if mode == "redirect":
+            return httpx.Response(302, headers={"Location": "https://untrusted.example.test/other"})
+        return httpx.Response(200, headers={"Content-Type": "audio/flac"}, content=b"audio bytes")
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(sonobin_client.httpx, "AsyncClient", lambda **kwargs: client(
+        **kwargs, transport=httpx.MockTransport(serve),
+    ))
+    tool, = SONOBIN_ADAPTER.contributions(instance).tools
+    args = tool.arguments_model(asset_id=7, path="song.flac")
+    with caplog.at_level("INFO", logger="httpx"):
+        result = await tool.handler(args, context)
+
+    assert ticket not in result.content and ticket not in caplog.text
+    if mode == "ok":
+        action, = result.file_actions
+        assert (action.operation, action.path, files.read_bytes("session", action.path, limit=100)) == (
+            "provide", "song.flac", b"audio bytes",
+        )
+    else:
+        assert result.metadata["errorCode"] == (
+            {"denied": "permission.denied", "rebound": "tool.unavailable",
+             "redirect": "integration.requestFailed"}[mode]
+        )
+        assert not result.file_actions
+        if mode == "denied":
+            call.assert_not_awaited()
 
 
 def test_sonobin_adapter_covers_the_complete_catalog() -> None:
