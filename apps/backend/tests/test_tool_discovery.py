@@ -465,6 +465,11 @@ async def test_youtube_research_discovers_transcript_tool(monkeypatch, skill_lib
     assert all(json.dumps(req["tools"]) == json.dumps(requests[0]["tools"]) for req in requests[1:])
     assert "call_tool" in before and "fetch_transcript" not in before
     assert "To load fetch_transcript:" in before["search_tools"]["description"]
+    assert [
+        any("Already loaded tools." in (message.get("content") or "")
+            and "fetch_transcript(url: string" in message["content"] for message in request["messages"])
+        for request in requests
+    ] == [False, False, False, True, True]
     rejected = next(msg for msg in requests[2]["messages"] if msg.get("tool_call_id") == "stale")
     assert 'Use search_tools with query "fetch_transcript", then use call_tool' in json.loads(rejected["content"])["repair"]
     assert "Erlenpfad" in requests[-1]["messages"][-1]["content"]

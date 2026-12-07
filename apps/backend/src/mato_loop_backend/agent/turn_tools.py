@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -54,6 +55,47 @@ class TurnTools:
     dispatch_toolset: EffectiveToolSet | None
     discoverable_dispatch_names: set[str]
     execution_disabled_schemas: list[dict[str, Any]]
+
+    def discovered_tool_catalog(self) -> dict[str, str]:
+        """List call signatures, without connection metadata or remote instructions."""
+        catalog = {}
+        remaining = 2_000
+        for name, tool in sorted(self.dispatch_toolset.tools.items() if self.dispatch_toolset else ()):
+            if name in NOTICE_TOOLS:
+                continue
+            schema = tool.schema()["parameters"]
+            properties = schema.get("properties", {})
+            if not isinstance(properties, dict) or not all(
+                re.fullmatch(r"[A-Za-z0-9_-]+", key) for key in (name, *properties)
+            ):
+                continue
+            required = schema.get("required", ())
+            if not isinstance(required, (list, tuple)) or not all(
+                isinstance(key, str) and key in properties for key in required
+            ):
+                continue
+            signature = ", ".join(
+                f"{key}{'' if key in required else '?'}{_catalog_type(properties[key])}"
+                for key in sorted(properties, key=lambda key: (key not in required, key))
+            )
+            cost = len(name) + len(signature) + 12
+            if cost <= min(remaining, 400):
+                catalog[name] = signature
+                remaining -= cost
+        return catalog
+
+
+def _catalog_type(schema: Any) -> str:
+    if not isinstance(schema, dict):
+        return ""
+    types = {"string", "integer", "number", "boolean", "object", "array", "null"}
+    branches = schema.get("anyOf", [schema])
+    if not isinstance(branches, list) or not all(isinstance(branch, dict) for branch in branches):
+        return ""
+    names = [branch.get("type") for branch in branches]
+    if names and all(isinstance(name, str) and name in types for name in names):
+        return ": " + " | ".join(sorted(set(names)))
+    return ""
 
 
 def select_turn_tools(

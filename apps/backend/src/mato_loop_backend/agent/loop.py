@@ -780,6 +780,7 @@ async def execute_loop_body(
                 runtime_context="\n\n".join(part for part in (computer_context, git_context,
                     *turn_context_parts) if part) or None,
                 tool_context=tool_context,
+                discovered_tools=None if tool_execution_stopped else turn_tools.discovered_tool_catalog(),
                 round_context="\n\n".join(filter(None, (
                     tool_budget_prompt(
                     None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),

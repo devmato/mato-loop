@@ -452,6 +452,8 @@ The automation create and edit schemas put start timing in `schedules` and per-r
 
 `search_tools` finds integration tools and selected specialized built-ins without a connection inventory in the startup prompt. Removing that inventory and changing the initial tool offer intentionally change the provider prefix once. Discovery replay resolves current eligible bindings without rewriting historical exchanges; unchanged offers retain deterministic ordering. See [tool loading](integrations.md#tool-loading).
 
+Previously discovered dispatch tools get a bounded catalog of names and short call signatures in chronological host context, not in the system prompt or provider tool schemas. Changes append only added, changed or no-longer-listed entries. Unchanged catalogs add no messages; when compaction removes their baseline, the retained context receives a new baseline for still-loaded tools. Replay is bound to the model's trust level. The catalog is a hint, not an execution offer or authorization.
+
 Computer-MCP routing guidance is a stable host instruction: prefer offered tools or find them in `search_tools`, and report a blocker instead of recreating that access outside the integration. The catalog marks eligible stdio connections as `computer-stdio` before and after discovery. The guidance and stdio tool descriptions intentionally change the old prefixes; the `customize_matoloop` description also identifies explicit stdio setup. Tool argument schemas and retained history are unchanged.
 
 Paperless document-link guidance intentionally changes the account/search/read tool-description prefix. Configured web roots and generated document links are returned as tool data; historical results are not enriched from current configuration.

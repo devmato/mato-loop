@@ -3414,6 +3414,57 @@ async def test_context_updates_follow_tool_result_without_rewriting_prefix(seria
     ) == (json.dumps(first), True, True, True)
 
 
+@pytest.mark.parametrize(("serialize", "history_key"), [
+    (service_module._chat_body, "messages"), (service_module._responses_body, "input"),
+])
+async def test_discovered_catalog_appends_changes_and_rebuilds_after_compaction(serialize, history_key):
+    from mato_loop_backend.tools.discovery import DISPATCH_TOOL
+
+    session = _session()
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    model = _model(context_window_tokens=32_000)
+    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible",
+                                 pseudonymization_enabled=False)
+    records = [_message(session.id, "user", "Check the calendar UI.")]
+    schemas = [DISPATCH_TOOL.schema()]
+
+    async def request(catalog):
+        projection, _, _ = await build_turn_context(
+            None, db, AgentRun(id=uuid4(), session_id=session.id), session,
+            ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PUBLIC, settings=_settings(),
+            instance_limits=InstanceLimits(), records=records, system_prompt="System", runtime_instructions="",
+            schemas=schemas, offered_tool_names=frozenset({"call_tool"}),
+            memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
+            request_options={"provider": provider, "model": model, "tools": schemas},
+            live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService, discovered_tools=catalog,
+        )
+        return serialize(projection.prepared_request.request)
+
+    old = await request({"browser_run_code": "code: string, tabId: string", "browser_tabs": "action: string"})
+    records.extend(_tool_segment(session.id, 0))
+    current = {"browser_run_code": "code: string, tabId: string", "browser_snapshot": "tabId: string"}
+    updated = await request(current)
+    tail = json.dumps(updated[history_key][len(old[history_key]):])
+    for item in records:
+        item.provider_data = json.loads(json.dumps(item.provider_data))
+    unchanged = await request(current)
+    db.scalar.return_value = ContextSummary(
+        id=uuid4(), session_id=session.id, covered_through_message_id=records[0].id,
+        content="<summary>Check the calendar UI.</summary>", estimated_tokens=12, is_fallback=False,
+    )
+    records.append(_message(session.id, "user", "Check it again."))
+    rebuilt = json.dumps((await request(current))[history_key])
+
+    assert (
+        json.dumps({**updated, history_key: updated[history_key][:len(old[history_key])]}),
+        updated == unchanged,
+        "browser_run_code(" not in tail and "browser_snapshot(tabId: string)" in tail and "No longer listed: browser_tabs" in tail,
+        "Already loaded tools" in rebuilt and "browser_run_code(code: string, tabId: string)" in rebuilt
+        and "browser_tabs" not in rebuilt,
+    ) == (json.dumps(old), True, True, True)
+
+
 async def test_final_server_count_refits_optional_automation_context(monkeypatch):
     session = _session()
     model = _model(context_window_tokens=4_096).model_copy(update={"characters_per_token": 4})

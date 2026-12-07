@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import time
 from collections.abc import Awaitable, Callable
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.context import (
+    DISCOVERED_TOOLS_CONTEXT,
     ContextManager,
     SkillResultsLoader,
     project_context_updates,
@@ -79,6 +81,7 @@ async def build_turn_context(
     repository_entries: dict[str, dict] | None = None,
     repository_workspace: tuple[str, str] | None = None,
     tool_context: str = "",
+    discovered_tools: dict[str, str] | None = None,
     round_context: str = "",
     pdf_context: dict[str, dict] | None = None,
     runtime_context: str | None = None,
@@ -229,12 +232,17 @@ async def build_turn_context(
     compacted_summary = None
     selected_memory_snapshot = None
     round_updates: list[dict] = []
+    tool_binding = {"trust": trust_level.value}
+    round_observations = {
+        "tool guidance": (tool_context, tool_binding),
+        "round guidance": (round_context, {}),
+        DISCOVERED_TOOLS_CONTEXT: (json.dumps(discovered_tools, sort_keys=True) if discovered_tools else "", tool_binding),
+    }
 
     def place_round_guidance(messages):
         projected, updates = project_context_updates(
-            messages, records,
-            {"tool guidance": (tool_context, {"trust": trust_level.value}), "round guidance": (round_context, {})},
-            lambda update: update["key"] != "tool guidance" or update["binding"].get("trust") == trust_level.value,
+            messages, records, round_observations,
+            lambda update: update["key"] == "round guidance" or update["binding"] == tool_binding,
         )
         round_updates[:] = updates
         return projected

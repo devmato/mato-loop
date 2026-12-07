@@ -103,6 +103,28 @@ def runtime_context_message(content: str) -> dict[str, Any]:
     }
 
 
+DISCOVERED_TOOLS_CONTEXT = "discovered tools"
+
+
+def _discovered_tools_update(before: str, after: str) -> str:
+    previous, current = json.loads(before or "{}"), json.loads(after or "{}")
+    if not previous:
+        header = (
+            'Already loaded tools. Call these via call_tool with {"name": "<tool>", "arguments": {...}}. '
+            "A question mark marks an optional argument. Use the existing discovery result for full parameter details; "
+            "do not search again just to find a listed tool."
+        )
+    else:
+        header = "Loaded tool catalog changed:"
+    return "\n".join([
+        header,
+        *(f"- {('Changed: ' if name in previous else 'New: ') if previous else ''}{name}({signature})"
+          for name, signature in current.items() if previous.get(name) != signature),
+        *(f"- No longer listed: {name}. Do not rely on the earlier catalog entry."
+          for name in sorted(previous.keys() - current.keys())),
+    ])
+
+
 def project_context_updates(
     messages: list[dict[str, Any]], records: list[Message],
     current: dict[str, tuple[str, dict]], authorized: Callable[[dict], bool],
@@ -122,7 +144,13 @@ def project_context_updates(
         updates = []
         for update in history[source]:
             if update["key"] in current and authorized(update):
-                previous[update["key"]] = update
+                key = update["key"]
+                if key == DISCOVERED_TOOLS_CONTEXT and update.get("base") != hashlib.sha256(
+                    previous.get(key, {}).get("content", "").encode(),
+                ).hexdigest():
+                    # A checkpoint or trust change may hide the baseline for this delta.
+                    continue
+                previous[key] = update
                 updates.append(runtime_context_message(update["text"]))
         if updates:
             replay[source] = updates
@@ -141,7 +169,12 @@ def project_context_updates(
             continue
         if prior is not None and (content, binding) == (prior["content"], prior["binding"]):
             continue
-        if content and prior is None:
+        base = None
+        if key == DISCOVERED_TOOLS_CONTEXT:
+            before = prior["content"] if prior is not None else ""
+            text = _discovered_tools_update(before, content)
+            base = hashlib.sha256(before.encode()).hexdigest()
+        elif content and prior is None:
             text = content
         elif content:
             text = f"This {key} update replaces all earlier {key} context.\n\n{content}"
@@ -149,7 +182,8 @@ def project_context_updates(
             text = f"The previous {key} context no longer applies."
         projected.append(runtime_context_message(text))
         if anchor:
-            pending.append({"anchor": anchor, "key": key, "content": content, "binding": binding, "text": text})
+            pending.append({"anchor": anchor, "key": key, "content": content, "binding": binding, "text": text,
+                            **({"base": base} if base is not None else {})})
     return projected, pending
 
 
