@@ -6,7 +6,7 @@ Beim Öffnen aus der Sessionliste oder von der Startseite erscheint der jüngste
 
 Ein Link zu einer weit zurückliegenden Nachricht öffnet direkt den zugehörigen Gesprächsabschnitt, wenn dieser in einen Ladeabschnitt passt. Scrolle nach unten oder drücke **Bild ab**, um neuere Nachrichten nachzuladen. Mit dem Pfeil **Zu den neuesten Nachrichten** ganz rechts über dem Eingabefeld springst du direkt ans Chatende. Am Chatende blendet sich der Pfeil aus und der Verlauf scrollt bei neuen Inhalten automatisch mit, auch bei Freigaben und Rückfragen. Wenn du weiter oben liest, bleibt deine Leseposition erhalten. Verlässt du den Tab am Chatende, öffnet er sich beim nächsten Mal wieder ganz unten. Muss der Verlauf beim Öffnen erst aktualisiert werden, erscheinen bei längerer Wartezeit graue Textplatzhalter statt des alten Verlaufs.
 
-Chatnachrichten verwenden kompakte Zeilen-, Absatz- und Nachrichtenabstände. Auf dem Desktop mit Maus ist auch die Seitenleiste dichter; auf Touch-Geräten bleiben ihre größeren Bedienflächen erhalten. Die Einstellung **Nachrichtengröße > Klein** reduziert zusätzlich die Schriftgröße und die Nachrichtenabstände.
+Unter **Einstellungen > Grundeinstellungen > Nachrichtengröße** wählst du **Standard** oder **Klein**. Speichere die Auswahl; sie gilt für dein Konto in allen Sessions. **Klein** reduziert die Schriftgröße und die Abstände der Chatnachrichten sowie die Schriftgröße im Eingabefeld am Desktop. Auf dem Handy behält das Eingabefeld seine bisherige Schriftgröße.
 
 Tippe auf einem Touch-Gerät ins Eingabefeld, um die Bildschirmtastatur zu öffnen. Beim Öffnen einer Session oder Wischen im Verlauf wird das Feld nicht automatisch fokussiert.
 
@@ -32,7 +32,7 @@ Unter **Control Center > Session** bearbeitest du die Vorgaben; Agent, Modell un
 
 | Einstellung | Zweck |
 | --- | --- |
-| Sessionvorlage | Verfügbare Agenten, Startagent, Memory, Nachrichtengröße, Worktree-Unterstützung und optionale Modellvorgaben |
+| Sessionvorlage | Verfügbare Agenten, Startagent, Memory, Worktree-Unterstützung und optionale Modellvorgaben |
 | Agent | Arbeitsweise, Tool-Rechte und Integrationsauswahl |
 | Modell und Reasoning | Modell und unterstützte Reasoning-Stufe |
 | Memory | Voll, nur lesen oder deaktiviert |
@@ -88,7 +88,7 @@ Einrichtung, Diffs, Branches und getrennte Arbeitskopien stehen unter [Git und W
 
 Markiere eine Textstelle in einer fertig angezeigten Agentenantwort und wähle **Zitieren**. Der Button erscheint nach dem Loslassen mittig über oder unter der Auswahl, je nach verfügbarem Platz und Auswahlrichtung. Auf dem Desktop ersetzt ihn das Kommentarfeld am selben Auswahlanker; die Stelle bleibt hervorgehoben. Längere Kommentare lassen sich im Popup scrollen. Auf kleinen Bildschirmen oder bei zu wenig Platz neben einer großen Auswahl öffnet sich ein Dialog mit Zitat und Kommentar. Ergänze optional einen Kommentar und bestätige mit dem Häkchen oder Enter im Kommentarfeld. Umschalt+Enter fügt einen Zeilenumbruch ein; das Kreuz oder Escape verwirft die Eingabe.
 
-Zitate erscheinen als kompakte Karten zuerst im Anhangsbereich, in der Reihenfolge, in der du sie hinzugefügt hast. Danach folgen Dateien und Sprachnachrichten. Dein Nachrichtentext bleibt in einem normalen Textfeld. Die Karte zeigt ein Zitat-Icon mit einer einzeiligen Textvorschau und darunter den Kommentar; lange Inhalte werden mit Auslassungspunkten gekürzt. Über den Stift öffnest du den vollständigen Text und bearbeitest Zitat und Kommentar auf dem Desktop in einem Popup an der Karte, auf kleinen Bildschirmen im selben Dialog wie beim Erstellen. Die Karte bleibt dabei kompakt. Über ihr Kreuz entfernst du die Karte. Die Schrift folgt der Session-Einstellung **Nachrichtengröße**; mobile Eingabefelder behalten ihre gut bedienbare Schriftgröße.
+Zitate erscheinen als kompakte Karten zuerst im Anhangsbereich, in der Reihenfolge, in der du sie hinzugefügt hast. Danach folgen Dateien und Sprachnachrichten. Dein Nachrichtentext bleibt in einem normalen Textfeld. Die Karte zeigt ein Zitat-Icon mit einer einzeiligen Textvorschau und darunter den Kommentar; lange Inhalte werden mit Auslassungspunkten gekürzt. Über den Stift öffnest du den vollständigen Text und bearbeitest Zitat und Kommentar auf dem Desktop in einem Popup an der Karte, auf kleinen Bildschirmen im selben Dialog wie beim Erstellen. Die Karte bleibt dabei kompakt. Über ihr Kreuz entfernst du die Karte. Die Schrift folgt deiner Einstellung **Nachrichtengröße**; mobile Eingabefelder behalten ihre gut bedienbare Schriftgröße.
 
 Text, Zitate, Kommentare und Anhänge bleiben mit dem Entwurf erhalten. Beim Senden stehen die Zitate mit ihren Kommentaren als Markdown unter deinem Nachrichtentext; sie werden nicht als Dateien hochgeladen. Offene Markdown-Codeblöcke im Nachrichtentext werden vor angehängten Zitaten automatisch geschlossen, damit die Zitate nicht Teil des Codes werden. Ältere Entwürfe mit Text zwischen Zitaten führen ihre Textabschnitte im gemeinsamen Textfeld zusammen und behalten alle Zitate und Kommentare. Bereits gesendete Nachrichten bleiben unverändert.
 

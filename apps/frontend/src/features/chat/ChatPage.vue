@@ -43,7 +43,6 @@
       :load-error="Boolean(chat.loadError)"
       :history-paused="chat.transcriptUnverified"
       :git-agent-id="currentGitContext?.executionAgentId"
-      :message-size="chat.activeContext.sessionProfile?.messageSize"
       :sending-message-id="sendingMessageId"
       :content-class="$q.screen.lt.md && showHome && !runPresentation.showActivity && !chat.loading && !chat.loadError
         ? 'chat-page__scroll-content chat-page__scroll-content--mobile-home' : 'chat-page__scroll-content'"

@@ -54,6 +54,7 @@
               <ChatMessage
                 v-bind="messageProps?.(message)"
                 :message="message"
+                :message-size="messageSize"
                 :read-only="readOnly"
                 :read-only-run="readOnly ? source : null"
                 :history-only="Boolean(historyWindow)"
@@ -96,6 +97,7 @@ import { buildChatTranscript } from '../transcript'
 import { parseQuotedMessage } from '../quote-drafts'
 import { useChatViewport } from '../useChatViewport'
 import { useSessionTabsStore } from '../session-tabs-store'
+import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 
 const props = defineProps({
   source: { type: Object, required: true },
@@ -113,10 +115,11 @@ const props = defineProps({
   scrollId: { type: String, default: 'chat-scroll-area' },
   label: { type: String, default: 'Chatverlauf' },
   contentClass: { type: String, default: '' },
-  messageSize: { type: String, default: 'standard' },
   sendingMessageId: { type: String, default: null }
 })
 const emit = defineEmits(['inline-git'])
+const preferences = useUserPreferencesStore()
+const messageSize = computed(() => preferences.messageSize)
 
 const scrollArea = ref(null)
 const scrollContent = ref(null)
@@ -151,7 +154,7 @@ const {
 } = useChatViewport({
   chat: props.source, tabs: props.readOnly ? null : useSessionTabsStore(),
   routeSessionId: toRef(props, 'sessionId'), routeMessageId: toRef(props, 'messageId'),
-  active: toRef(props, 'active'), messageSize: toRef(props, 'messageSize'), historyPaused: toRef(props, 'historyPaused'),
+  active: toRef(props, 'active'), messageSize, historyPaused: toRef(props, 'historyPaused'),
   scrollArea, scrollContent, virtualScroll, displayMessages, historyWindow, setWorkHistoryExpanded
 })
 const loading = computed(() => !props.loadError && !positionLoadFailed.value

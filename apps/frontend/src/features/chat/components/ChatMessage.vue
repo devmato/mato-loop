@@ -209,6 +209,7 @@ import MessageContent from './MessageContent.vue'
 
 const props = defineProps({
   message: { type: Object, required: true },
+  messageSize: { type: String, default: 'standard' },
   subagents: { type: Array, default: () => [] },
   runPresentation: { type: Object, default: null },
   trustedImageOrigins: { type: Array, default: () => [] },
@@ -233,7 +234,6 @@ const chat = useChatStore()
 const agentProfiles = useAgentProfileStore()
 const $q = useQuasar()
 const live = computed(() => props.readOnly ? props.readOnlyRun || emptyRun : chat)
-const messageSize = computed(() => props.readOnly ? undefined : chat.activeContext.sessionProfile?.messageSize)
 const content = computed(() => chatMessageText(props.message))
 const copied = ref(false)
 let copyTimer

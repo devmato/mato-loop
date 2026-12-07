@@ -2256,8 +2256,8 @@ async def update_session(
     ) or (
         "session_profile" in fields
         and payload.session_profile is not None
-        and payload.session_profile.model_dump(exclude={"message_size", "agent_models", "context_state", "assistant_context", "keyboard_agent_ids"})
-        != SessionProfileSnapshot.model_validate(item.session_profile or {}).model_dump(exclude={"message_size", "agent_models", "context_state", "assistant_context", "keyboard_agent_ids"})
+        and payload.session_profile.model_dump(exclude={"agent_models", "context_state", "assistant_context", "keyboard_agent_ids"})
+        != SessionProfileSnapshot.model_validate(item.session_profile or {}).model_dump(exclude={"agent_models", "context_state", "assistant_context", "keyboard_agent_ids"})
     ):
         await db.execute(
             delete(PermissionGrant).where(

@@ -78,7 +78,7 @@ async def test_template_copy_and_agent_model_resolution(documents):
     ai = await load_effective_ai(AsyncMock(), user_id)
     plan = apply_session_ai(ai, session)
     build = apply_session_ai(ai, session, BUILD_PROFILE_ID)
-    assert (ai.default_model_id, plan.default_model_id, plan.reasoning_effort, build.default_model_id, plan.title_generation_model_id, session_agent_allowed(session, SYSADMIN_PROFILE_ID), snapshot.message_size) == (personal_model, plan_model, "high", session_model, global_model, False, "small")
+    assert (ai.default_model_id, plan.default_model_id, plan.reasoning_effort, build.default_model_id, plan.title_generation_model_id, session_agent_allowed(session, SYSADMIN_PROFILE_ID)) == (personal_model, plan_model, "high", session_model, global_model, False)
 
 
 @pytest.mark.parametrize("session_model", [False, True])
@@ -235,7 +235,7 @@ async def test_preview_resolves_the_current_draft_not_the_original_template(docu
     documents[AiProviderSettings, None] = AiProviderSettings(providers=[provider], models=[ModelConfig(id=model_id, provider_id=provider.id, model_id="chat")])
     payload = SessionOptionsRequest(session_template_id=CODING_TEMPLATE_ID, agent_profile_id=PLAN_PROFILE_ID, memory_mode="read_only", session_profile=SessionProfileSnapshot(agent_ids=[PLAN_PROFILE_ID, BUILD_PROFILE_ID], agent_models={PLAN_PROFILE_ID: ChatModelOverride(model_id=model_id, reasoning_effort="high")}))
     result = await session_defaults(user, AsyncMock(spec=AsyncSession), payload)
-    assert (result["effectiveModelId"], result["effectiveReasoningEffort"], result["memoryMode"], result["sessionProfile"]["messageSize"]) == (str(model_id), "high", "read_only", "standard")
+    assert (result["effectiveModelId"], result["effectiveReasoningEffort"], result["memoryMode"]) == (str(model_id), "high", "read_only")
 
 
 @pytest.mark.parametrize("explicit", [None, DEFAULT_TEMPLATE_ID])
@@ -280,9 +280,9 @@ async def test_automatic_model_display_respects_scope_and_provider_gate(document
 
 def test_default_templates_and_invalid_agent_selection():
     default, coding = SessionTemplatesSettings().templates
-    assert [(item.name, item.agent_ids, item.start_agent_id, item.memory_mode, item.message_size, item.snapshot().worktrees_enabled) for item in (default, coding)] == [
-        ("Default", [GENERAL_PROFILE_ID, SYSADMIN_PROFILE_ID], GENERAL_PROFILE_ID, "full", "standard", False),
-        ("Coding", [PLAN_PROFILE_ID, BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID], PLAN_PROFILE_ID, "read_only", "small", True),
+    assert [(item.name, item.agent_ids, item.start_agent_id, item.memory_mode, item.snapshot().worktrees_enabled) for item in (default, coding)] == [
+        ("Default", [GENERAL_PROFILE_ID, SYSADMIN_PROFILE_ID], GENERAL_PROFILE_ID, "full", False),
+        ("Coding", [PLAN_PROFILE_ID, BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID], PLAN_PROFILE_ID, "read_only", True),
     ]
     with pytest.raises(ValidationError):
         SessionTemplate(name="Invalid", agent_ids=[PLAN_PROFILE_ID], start_agent_id=BUILD_PROFILE_ID)
@@ -334,9 +334,13 @@ def test_interactive_downgrade_removes_unselected_model_override(by_alias):
     assert SessionTemplate.model_validate(data["templates"][0]).agent_models == {}
 
 
-def test_session_message_size_rejects_unknown_values():
-    with pytest.raises(ValidationError):
-        SessionProfileSnapshot(message_size="compact")
+@pytest.mark.parametrize("legacy_key", ["message_size", "messageSize"])
+def test_legacy_message_size_loads_without_being_written_again(legacy_key):
+    template = SessionTemplatesSettings().templates[1]
+    profile = template.snapshot()
+    for model in (template, profile):
+        data = model.model_dump(mode="json")
+        assert type(model).model_validate({**data, legacy_key: "small"}).model_dump(mode="json") == data
 
 
 @pytest.mark.parametrize("admin", [False, True])

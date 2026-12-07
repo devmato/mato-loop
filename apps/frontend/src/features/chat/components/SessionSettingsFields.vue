@@ -12,7 +12,6 @@
       </div>
       <div class="session-settings-grid items-start">
         <TemplateField v-if="has('template')" />
-        <MessageSizeField v-if="has('messageSize')" />
         <AgentField v-if="has('agent')" />
         <div v-if="has('computer')" class="session-settings-grid items-start" style="grid-column: 1 / -1">
           <div><ComputerField /></div>
@@ -36,7 +35,6 @@
 
     <template v-if="!grouped">
       <TemplateField v-if="has('template')" />
-      <MessageSizeField v-if="has('messageSize')" />
       <AgentField v-if="has('agent')" />
       <ModelField v-if="has('model')" />
       <ReasoningField v-if="has('reasoning') && (!compact || reasoningEffortOptions.length)" />
@@ -77,7 +75,7 @@ import { useComputerSelection } from '../computer-selection'
 
 defineOptions({ name: 'SessionSettingsFields' })
 
-const SESSION_FIELDS = ['template', 'messageSize', 'agent', 'computer', 'memory', 'trust', 'webSearch']
+const SESSION_FIELDS = ['template', 'agent', 'computer', 'memory', 'trust', 'webSearch']
 const LLM_FIELDS = ['model', 'reasoning']
 const props = defineProps({
   session: { type: Object, default: null },
@@ -87,7 +85,7 @@ const props = defineProps({
   equalFields: Boolean,
   grouped: Boolean,
   showWarning: Boolean,
-  fields: { type: Array, default: () => ['agent', 'model', 'reasoning', 'computer', 'memory', 'trust', 'webSearch', 'messageSize'] }
+  fields: { type: Array, default: () => ['agent', 'model', 'reasoning', 'computer', 'memory', 'trust', 'webSearch'] }
 })
 const emit = defineEmits(['update', 'agent-popup-hide'])
 const $q = useQuasar()
@@ -316,18 +314,10 @@ const TemplateField = defineComponent(() => () => h(AppSelect, selectProps({
   options: templateOptions.value,
   label: 'Sessionvorlage',
   disable: props.disabled || templates.loading,
-  hint: 'Ein Wechsel übernimmt Agenten, Memory, Nachrichtengröße sowie Modell- und Reasoningvorgaben neu.',
+  hint: 'Ein Wechsel übernimmt Agenten, Memory sowie Modell- und Reasoningvorgaben neu.',
   persistentHint: true,
   'onUpdate:modelValue': (value) => update({ session_template_id: value })
 }), { prepend: () => h(QIcon, { name: 'dashboard_customize' }) }))
-const MessageSizeField = defineComponent(() => () => h(AppSelect, selectProps({
-  modelValue: props.session?.sessionProfile?.messageSize || 'standard',
-  options: [{ label: 'Standard', value: 'standard' }, { label: 'Klein', value: 'small' }],
-  label: 'Nachrichtengröße',
-  hint: 'Klein reduziert die Schriftgröße und die Abstände der Nachrichten sowie die Schriftgröße im Eingabefeld am Desktop.',
-  persistentHint: true,
-  'onUpdate:modelValue': (messageSize) => update({ session_profile: (profile) => ({ ...profile, messageSize }) })
-}), { prepend: () => h(QIcon, { name: 'format_size' }) }))
 const AgentField = defineComponent(() => () => h(AppSelect, selectProps({
   modelValue: displayedAgentProfileId.value,
   options: agentProfileOptions.value,

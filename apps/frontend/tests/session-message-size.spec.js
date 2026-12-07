@@ -83,22 +83,15 @@ it.each([true, false])('edits session trust only with model distinction enabled 
   expect(update).toHaveBeenCalledWith({ trust_level: 'private' })
 })
 
-it('changes message size while retaining configuration and shows an unselected computer as information', async () => {
-  const sessionProfile = { templateId: 'coding', agentIds: ['plan', 'build'], agentModels: { plan: { modelId: 'model' } }, messageSize: 'standard' }
-  const update = vi.fn()
+it('shows an unselected computer as information', () => {
   root = document.createElement('div')
   document.body.append(root)
   app = createApp({ render: () => h(SessionSettingsFields, {
-    session: { sessionProfile }, fields: ['messageSize', 'computer'], showWarning: true, onUpdate: update
+    session: {}, fields: ['computer'], showWarning: true
   }) })
   app.use(createPinia()).use(Quasar, { components: { QSelect, QIcon, QItem, QItemLabel, QItemSection } })
   app.mount(root)
   expect(root.querySelector('.q-banner[role="status"] .text-info')?.textContent).toBe('info_outline')
-  root.querySelector('.q-field__native').click()
-  const option = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find((item) => item.querySelector('.q-item__label')?.textContent === 'Klein'))
-  option.click()
-  await nextTick()
-  expect(update.mock.calls[0][0].session_profile(sessionProfile)).toEqual({ ...sessionProfile, messageSize: 'small' })
 })
 
 it.each(['override', 'removed'])('lets the compact model menu return to the inherited model from %s', async (modelId) => {

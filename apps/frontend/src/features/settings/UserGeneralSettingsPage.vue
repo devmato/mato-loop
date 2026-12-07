@@ -3,7 +3,7 @@
     <header class="settings-section-header">
       <div>
         <h2 class="text-h6 text-weight-bold q-my-none">Grundeinstellungen</h2>
-        <p class="text-body2 app-muted q-mb-none q-mt-xs">Persönliche Vorgaben für Sprache, Navigation und Papierkorb.</p>
+        <p class="text-body2 app-muted q-mb-none q-mt-xs">Persönliche Vorgaben für Sprache, Anzeige, Navigation und Papierkorb.</p>
       </div>
       <q-btn color="primary" unelevated no-caps icon="save" label="Speichern" :loading="settings.saving" :disable="settings.loading || !settings.loaded || settings.loadFailed || !dirty || !validRetention || !validSessionsPageSize || !validSessionTabsLimit" @click="save" />
     </header>
@@ -16,6 +16,11 @@
         <AppSelect v-model="language" outlined emit-value map-options use-input label="Bevorzugte Sprache" :options="languageOptions" :disable="settings.loading || settings.saving || !settings.loaded || settings.loadFailed" @new-value="addLanguage" />
         <p class="text-body2 app-muted q-mb-none q-mt-md">Vorgabe für Chatantworten, Transkriptionen und die Browser-Sprache von Jina Reader. Eine ausdrücklich angegebene Sprache hat Vorrang. Bei „Automatisch“ folgt der Chat deinem persönlichen Sprachprofil, sonst deiner Anfrage; Dienste verwenden ihre Erkennung oder Vorgabe. Keine Übersetzung abgerufener Inhalte oder Änderung der Oberflächensprache.</p>
         <p class="text-caption app-muted q-mb-none">Weitere Sprachen können als BCP-47-Kürzel eingegeben werden, zum Beispiel de-CH. Die Unterstützung hängt vom Dienst ab.</p>
+      </q-card-section>
+      <q-separator />
+      <q-card-section>
+        <AppSelect v-model="messageSize" outlined emit-value map-options label="Nachrichtengröße" :options="[{ label: 'Standard', value: 'standard' }, { label: 'Klein', value: 'small' }]" :disable="settings.loading || settings.saving || !settings.loaded || settings.loadFailed" />
+        <p class="text-body2 app-muted q-mb-none q-mt-md">Gilt für alle Sessions deines Kontos. „Klein“ reduziert Schriftgröße und Abstände der Nachrichten sowie die Schriftgröße im Eingabefeld am Desktop.</p>
       </q-card-section>
       <q-separator />
       <q-card-section>
@@ -59,6 +64,7 @@ const settings = useUserPreferencesStore()
 const $q = useQuasar()
 const { confirm } = useConfirm()
 const language = ref(null)
+const messageSize = ref('standard')
 const sessionsPosition = ref('belowProjects')
 const sessionsPageSize = ref(8)
 const sessionTabsEnabled = ref(false)
@@ -74,7 +80,7 @@ const trashEnabled = ref(false)
 const trashRetentionDays = ref(30)
 const validRetention = computed(() => Number.isInteger(trashRetentionDays.value) && trashRetentionDays.value >= 1 && trashRetentionDays.value <= 3650)
 const validSessionsPageSize = computed(() => Number.isInteger(sessionsPageSize.value) && sessionsPageSize.value >= 1 && sessionsPageSize.value <= 100)
-const dirty = computed(() => settings.loaded && (language.value !== settings.preferredLanguage || sessionsPosition.value !== settings.sessionsPosition || sessionsPageSize.value !== settings.sessionsPageSize || sessionTabsEnabled.value !== settings.sessionTabsEnabled || sessionTabsPosition.value !== settings.sessionTabsPosition || sessionTabsOrder.value !== settings.sessionTabsOrder || sessionTabsLimit.value !== settings.sessionTabsLimit || trashEnabled.value !== settings.trashEnabled || trashRetentionDays.value !== settings.trashRetentionDays))
+const dirty = computed(() => settings.loaded && (language.value !== settings.preferredLanguage || messageSize.value !== settings.messageSize || sessionsPosition.value !== settings.sessionsPosition || sessionsPageSize.value !== settings.sessionsPageSize || sessionTabsEnabled.value !== settings.sessionTabsEnabled || sessionTabsPosition.value !== settings.sessionTabsPosition || sessionTabsOrder.value !== settings.sessionTabsOrder || sessionTabsLimit.value !== settings.sessionTabsLimit || trashEnabled.value !== settings.trashEnabled || trashRetentionDays.value !== settings.trashRetentionDays))
 const languagePattern = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/
 const languageOptions = computed(() => {
   const options = [{ label: 'Automatisch', value: null }, { label: 'Deutsch', value: 'de-DE' }, { label: 'Englisch', value: 'en-US' }]
@@ -96,13 +102,14 @@ async function load() {
 async function save() {
   if (settings.loading || settings.saving || !settings.loaded || settings.loadFailed || !dirty.value || !validRetention.value || !validSessionsPageSize.value || !validSessionTabsLimit.value) return
   try {
-    await settings.saveSettings({ preferredLanguage: language.value, sessionsPosition: sessionsPosition.value, sessionsPageSize: sessionsPageSize.value, sessionTabsEnabled: sessionTabsEnabled.value, sessionTabsPosition: sessionTabsPosition.value, sessionTabsOrder: sessionTabsOrder.value, sessionTabsLimit: sessionTabsLimit.value, trashEnabled: trashEnabled.value, trashRetentionDays: trashRetentionDays.value })
+    await settings.saveSettings({ preferredLanguage: language.value, messageSize: messageSize.value, sessionsPosition: sessionsPosition.value, sessionsPageSize: sessionsPageSize.value, sessionTabsEnabled: sessionTabsEnabled.value, sessionTabsPosition: sessionTabsPosition.value, sessionTabsOrder: sessionTabsOrder.value, sessionTabsLimit: sessionTabsLimit.value, trashEnabled: trashEnabled.value, trashRetentionDays: trashRetentionDays.value })
     reset()
     $q.notify({ type: 'positive', message: 'Grundeinstellungen gespeichert.' })
   } catch { /* Central API toast. */ }
 }
 function reset() {
   language.value = settings.preferredLanguage
+  messageSize.value = settings.messageSize
   sessionsPosition.value = settings.sessionsPosition
   sessionsPageSize.value = settings.sessionsPageSize
   sessionTabsEnabled.value = settings.sessionTabsEnabled

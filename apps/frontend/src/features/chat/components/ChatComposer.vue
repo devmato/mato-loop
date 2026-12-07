@@ -1,5 +1,5 @@
 <template>
-  <div class="chat-composer" :class="{ 'chat-messages--small': session?.sessionProfile?.messageSize === 'small' }" @pointerdown.capture="updateQueueModifier">
+  <div class="chat-composer" :class="{ 'chat-messages--small': messageSize === 'small' }" @pointerdown.capture="updateQueueModifier">
     <q-resize-observer @resize="resizeComposer" />
     <AppMenu
       v-if="paletteOpen" ref="commandMenu" :model-value="paletteOpen" fit no-parent-event no-focus no-refocus
@@ -36,12 +36,12 @@
       <VoicePanel ref="voicePanel" />
       <q-form v-show="!voice.active" @submit.prevent="submit">
         <q-input
-          :key="`${draftScopeKey || ''}:${session?.sessionProfile?.messageSize || 'standard'}`"
+          :key="`${draftScopeKey || ''}:${messageSize}`"
           ref="input"
           :model-value="draftText"
           borderless dense autogrow :autofocus="autofocus && canAutofocus()" type="textarea" rows="1"
           class="chat-composer__input"
-          :class="{ 'chat-composer__input--small': session?.sessionProfile?.messageSize === 'small' }"
+          :class="{ 'chat-composer__input--small': messageSize === 'small' }"
           :placeholder="draftHasContent ? undefined : inputPlaceholder"
           :aria-label="inputPlaceholder"
           :disable="draftDisabled || editingQuote !== null"
@@ -62,7 +62,7 @@
             <ComposerQuote
               v-for="(quote, index) in draftQuotes" :key="`${draftScope}:${index}`"
               :quote="quote" :disabled="inputDisabled || (editingQuote !== null && editingQuote !== index)"
-              :message-size="session?.sessionProfile?.messageSize" class="composer-attachment"
+              :message-size="messageSize" class="composer-attachment"
               @open-file="$emit('open-file-comment', $event)"
               @update="updateQuote(index, $event)" @remove="removeQuote(index)" @editing="editingQuote = $event ? index : null"
             />
@@ -241,6 +241,7 @@ import SessionSettingsFields from 'src/features/chat/components/SessionSettingsF
 import { useAgentProfileStore } from 'stores/agent-profiles'
 import { useAgentIdentityStore } from 'stores/agent-identity'
 import { useChatStore } from 'src/features/chat/store'
+import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 import { useProviderStore } from 'stores/providers'
 import { useToolSettingsStore } from 'stores/tool-settings'
 import { useConfirm } from 'src/composables/confirm'
@@ -276,6 +277,8 @@ const canAutofocus = () => !$q.platform?.has?.touch && !$q.platform?.is?.mobile
 const identity = useAgentIdentityStore()
 const agentProfiles = useAgentProfileStore()
 const chat = useChatStore()
+const preferences = useUserPreferencesStore()
+const messageSize = computed(() => preferences.messageSize)
 watch(() => chat.loading, (loading) => {
   if (!loading) return
   clearTimeout(stopLockTimer)
@@ -298,10 +301,7 @@ const commandHelpOpen = ref(false)
 const composerWidth = ref(0)
 const paletteId = useId()
 const draft = computed(() => props.readDraft ? props.readDraft() : props.draft)
-const draftScope = computed(() => [
-  props.draftScopeKey ?? [chat.draftOwnerUserId, props.session?.id, chat.sessionsProjectId].join(':'),
-  props.session?.sessionProfile?.messageSize || 'standard'
-].join(':'))
+const draftScope = computed(() => props.draftScopeKey ?? [chat.draftOwnerUserId, props.session?.id, chat.sessionsProjectId].join(':'))
 const composerDraft = shallowRef(readComposerDraft(draft.value))
 let lastDraftEdit
 watch([draftScope, draft], ([scope, content]) => {

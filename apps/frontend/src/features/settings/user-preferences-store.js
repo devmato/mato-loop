@@ -6,10 +6,11 @@ export const DEFAULT_SESSION_TABS_LIMIT = 10
 export const MAX_SESSION_TABS_LIMIT = 20
 
 export const useUserPreferencesStore = defineStore('user-preferences', {
-  state: () => ({ preferredLanguage: null, sessionsPosition: 'belowProjects', sessionsPageSize: 8, sessionTabsEnabled: false, sessionTabsPosition: 'bottom', sessionTabsOrder: 'project', sessionTabsLimit: DEFAULT_SESSION_TABS_LIMIT, trashEnabled: false, trashRetentionDays: 30, loading: false, loaded: false, loadFailed: false, saving: false, loadRequest: null }),
+  state: () => ({ preferredLanguage: null, messageSize: 'standard', sessionsPosition: 'belowProjects', sessionsPageSize: 8, sessionTabsEnabled: false, sessionTabsPosition: 'bottom', sessionTabsOrder: 'project', sessionTabsLimit: DEFAULT_SESSION_TABS_LIMIT, trashEnabled: false, trashRetentionDays: 30, loading: false, loaded: false, loadFailed: false, saving: false, loadRequest: null }),
   actions: {
     applySettings(data) {
       this.preferredLanguage = data.preferredLanguage
+      this.messageSize = data.messageSize ?? 'standard'
       this.sessionsPosition = data.sessionsPosition ?? 'belowProjects'
       this.sessionsPageSize = data.sessionsPageSize ?? 8
       this.sessionTabsEnabled = data.sessionTabsEnabled ?? false

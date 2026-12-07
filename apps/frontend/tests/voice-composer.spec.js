@@ -53,6 +53,7 @@ import { fileCommentComposerKey, fileCommentScope, renameFileComments, writeFile
 import ChatPage from '../src/features/chat/ChatPage.vue'
 import { useChatStore } from '../src/features/chat/store'
 import { useSessionTabsStore } from '../src/features/chat/session-tabs-store'
+import { useUserPreferencesStore } from '../src/features/settings/user-preferences-store'
 import { useAgentProfileStore } from '../src/stores/agent-profiles'
 import { useProviderStore } from '../src/stores/providers'
 import { useToolSettingsStore } from '../src/stores/tool-settings'
@@ -983,16 +984,17 @@ describe('voice attachment composer', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     expect(sentMessages).toEqual([{ content: quotedMessage([{ type: 'text', text: '/example-two additional arguments' }, ...quotes]), options: { interrupt: false } }])
   })
-  it('invalidates message heights and remounts the composer input when the session message size changes', async () => {
+  it('uses the account message size instead of the legacy session value', async () => {
     mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
-      ? { id: 'session-1', sessionProfile: { messageSize: 'standard' }, messages: [{ id: 'message', role: 'user', content: 'Text' }] }
+      ? { id: 'session-1', sessionProfile: { messageSize: 'small' }, messages: [{ id: 'message', role: 'user', content: 'Text' }] }
       : { items: [] } }))
     showPage.value = true
-    await vi.waitFor(() => expect(chat.current?.sessionProfile?.messageSize).toBe('standard'))
+    await vi.waitFor(() => expect(chat.current?.sessionProfile?.messageSize).toBe('small'))
     mocks.resetMessageSizes.mockClear()
     const previousInput = root.querySelector('.chat-composer__input')
+    expect(previousInput.classList.contains('chat-composer__input--small')).toBe(false)
 
-    chat.current.sessionProfile.messageSize = 'small'
+    useUserPreferencesStore().messageSize = 'small'
 
     await vi.waitFor(() => expect(mocks.resetMessageSizes).toHaveBeenCalled())
     expect(root.querySelector('.chat-composer__input--small')).not.toBeNull()

@@ -83,10 +83,10 @@ it('saves a personal language without changing instance settings', async () => {
   german.click()
   await vi.waitUntil(() => !root.querySelector('button').disabled)
   root.querySelector('button').click()
-  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/users/me/preferences', { preferredLanguage: 'de-DE', sessionsPosition: 'belowProjects', sessionsPageSize: 8, sessionTabsEnabled: false, sessionTabsPosition: 'bottom', sessionTabsOrder: 'project', sessionTabsLimit: 10, trashEnabled: false, trashRetentionDays: 30 }))
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/users/me/preferences', { preferredLanguage: 'de-DE', messageSize: 'standard', sessionsPosition: 'belowProjects', sessionsPageSize: 8, sessionTabsEnabled: false, sessionTabsPosition: 'bottom', sessionTabsOrder: 'project', sessionTabsLimit: 10, trashEnabled: false, trashRetentionDays: 30 }))
 })
 
-it('saves the sessions position and page size through personal settings', async () => {
+it('saves the chat and session display preferences through personal settings', async () => {
   api.get.mockResolvedValue({ data: { preferredLanguage: 'de-DE', sessionsPosition: 'belowProjects', sessionTabsEnabled: true, sessionTabsLimit: null } })
   api.put.mockResolvedValue({ data: { preferredLanguage: 'de-DE', sessionsPosition: 'aboveProjects' } })
   await mount(UserGeneralPage, {}, '/tools', 'settings-tools')
@@ -105,9 +105,14 @@ it('saves the sessions position and page size through personal settings', async 
   order.click()
   const added = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('Nach Hinzufügen')))
   added.click()
+  await vi.waitUntil(() => !document.querySelector('[role="option"]'))
+  const messageSize = [...root.querySelectorAll('.q-field')].find(field => field.querySelector('.q-field__label')?.textContent === 'Nachrichtengröße')
+  messageSize.querySelector('[role="combobox"]').click()
+  const small = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find(item => item.querySelector('.q-item__label')?.textContent === 'Klein'))
+  small.click()
   await vi.waitUntil(() => !root.querySelector('button').disabled)
   root.querySelector('button').click()
-  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/users/me/preferences', { preferredLanguage: 'de-DE', sessionsPosition: 'aboveProjects', sessionsPageSize: 35, sessionTabsEnabled: true, sessionTabsPosition: 'bottom', sessionTabsOrder: 'added', sessionTabsLimit: 12, trashEnabled: false, trashRetentionDays: 30 }))
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/users/me/preferences', { preferredLanguage: 'de-DE', messageSize: 'small', sessionsPosition: 'aboveProjects', sessionsPageSize: 35, sessionTabsEnabled: true, sessionTabsPosition: 'bottom', sessionTabsOrder: 'added', sessionTabsLimit: 12, trashEnabled: false, trashRetentionDays: 30 }))
 })
 
 it.each([true, false])('saves the base behavior while retaining visible global overrides (model distinction: %s)', async (modelTrustEnabled) => {

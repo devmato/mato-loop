@@ -3575,7 +3575,7 @@ async def test_template_switch_replaces_session_overrides(monkeypatch) -> None:
     }
 
 
-@pytest.mark.parametrize("field,revokes", [("message_size", False), ("agent_ids", True), ("agent_models", False), ("model_id", False), ("assistant_context", False), ("keyboard_agent_ids", False)])
+@pytest.mark.parametrize("field,revokes", [("agent_ids", True), ("agent_models", False), ("model_id", False), ("assistant_context", False), ("keyboard_agent_ids", False)])
 async def test_session_changes_only_revoke_grants_for_policy_changes(monkeypatch, field, revokes) -> None:
     from mato_loop_backend.settings.session_profiles import (
         ChatModelOverride,
@@ -3596,7 +3596,6 @@ async def test_session_changes_only_revoke_grants_for_policy_changes(monkeypatch
         session.model_config_id = None
     else:
         updates = {field: {
-            "message_size": "standard",
             "agent_ids": [template.start_agent_id],
             "agent_models": {template.start_agent_id: ChatModelOverride(model_id=model.id)},
             "assistant_context": "disabled",

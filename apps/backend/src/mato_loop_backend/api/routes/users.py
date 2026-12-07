@@ -91,6 +91,7 @@ class UserPreferencesRequest(BaseModel):
     )
     session_tabs_enabled: bool = Field(default=False, alias="sessionTabsEnabled")
     sessions_page_size: int = Field(default=8, alias="sessionsPageSize", ge=1, le=100, strict=True)
+    message_size: Literal["standard", "small"] = Field(default="standard", alias="messageSize")
     session_tabs_position: Literal["top", "bottom"] = Field(default="bottom", alias="sessionTabsPosition")
     session_tabs_order: Literal["project", "added"] = Field(default="project", alias="sessionTabsOrder")
     session_tabs_limit: int = Field(default=DEFAULT_SESSION_TABS_LIMIT, alias="sessionTabsLimit", ge=1, le=MAX_SESSION_TABS_LIMIT, strict=True)
@@ -110,6 +111,7 @@ async def get_user_preferences(
     settings = await SettingsStore.load(db, UserPreferences, user_id=user.id)
     return {
         "preferredLanguage": settings.preferred_language,
+        "messageSize": settings.message_size,
         "sessionsPosition": settings.sessions_position,
         "sessionsPageSize": settings.sessions_page_size,
         "sessionTabsEnabled": settings.session_tabs_enabled,
@@ -134,6 +136,7 @@ async def update_user_preferences(
     await db.commit()
     return {
         "preferredLanguage": settings.preferred_language,
+        "messageSize": settings.message_size,
         "sessionsPosition": settings.sessions_position,
         "sessionsPageSize": settings.sessions_page_size,
         "sessionTabsEnabled": settings.session_tabs_enabled,

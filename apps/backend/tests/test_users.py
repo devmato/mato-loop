@@ -43,7 +43,7 @@ async def test_language_preference_is_owner_bound_and_preserves_other_preference
     db = AsyncMock(spec=AsyncSession)
     result = await user_routes.update_user_preferences(user_routes.UserPreferencesRequest(preferredLanguage="de-DE"), user, db)
     assert (result, settings.dark_mode, load.await_args.kwargs, save.await_args.kwargs) == (
-        {"preferredLanguage": "de-DE", "sessionsPosition": "belowProjects", "sessionsPageSize": 8, "sessionTabsEnabled": True, "sessionTabsPosition": "bottom", "sessionTabsOrder": "project", "sessionTabsLimit": 10, "trashEnabled": False, "trashRetentionDays": 30}, True,
+        {"preferredLanguage": "de-DE", "messageSize": "standard", "sessionsPosition": "belowProjects", "sessionsPageSize": 8, "sessionTabsEnabled": True, "sessionTabsPosition": "bottom", "sessionTabsOrder": "project", "sessionTabsLimit": 10, "trashEnabled": False, "trashRetentionDays": 30}, True,
         {"user_id": user.id, "for_update": True}, {"user_id": user.id},
     )
 
@@ -58,7 +58,7 @@ async def test_sessions_position_round_trip_preserves_language(monkeypatch, posi
         user_routes.UserPreferencesRequest(sessionsPosition=position), user, db,
     )
     assert await user_routes.get_user_preferences(user, db) == {
-        "preferredLanguage": "de-DE", "sessionsPosition": position,
+        "preferredLanguage": "de-DE", "messageSize": "standard", "sessionsPosition": position,
         "sessionsPageSize": 8,
         "sessionTabsEnabled": False,
         "sessionTabsPosition": "bottom",
@@ -109,6 +109,18 @@ async def test_sessions_page_size_round_trip(monkeypatch):
 def test_sessions_page_size_rejects_invalid_values(value):
     with pytest.raises(ValidationError):
         user_routes.UserPreferencesRequest(sessionsPageSize=value)
+
+
+def test_message_size_preference_rejects_unknown_values():
+    with pytest.raises(ValidationError):
+        user_routes.UserPreferencesRequest(messageSize="compact")
+
+
+async def test_message_size_preference_round_trip():
+    user, db = _user(), AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = SettingRecord(key=UserPreferences.settings_key, user_id=user.id, data={})
+    await user_routes.update_user_preferences(user_routes.UserPreferencesRequest(messageSize="small"), user, db)
+    assert (await user_routes.get_user_preferences(user, db))["messageSize"] == "small"
 
 
 async def test_workspace_state_persists_order_preview_and_partial_fields():
