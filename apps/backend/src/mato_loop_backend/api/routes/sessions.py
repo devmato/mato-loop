@@ -39,7 +39,13 @@ from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.chat_history import ChatHistoryError, ChatHistoryService
 from mato_loop_backend.db.session import get_db_session
-from mato_loop_backend.diagnostics.timing import TimedJSONResponse, TimedRoute, serialization_timing
+from mato_loop_backend.diagnostics.timing import (
+    TimedJSONResponse,
+    TimedRoute,
+    capture_request_diagnostic,
+    request_phase,
+    serialization_timing,
+)
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.events import run_events
 from mato_loop_backend.execution import execution_agent_connections
@@ -836,18 +842,23 @@ async def get_session(
     item = await _owned_session(db, session_id, user.id)
     if item is None:
         raise ApiError(404, "session.notFound")
-    if view_metadata:
-        return await session_service.session_view_metadata(db, item, _session_payload)
     first_view = first_view and history_preview
-    return await session_service.session_detail_payload(
-        db,
-        item,
-        session_serializer=_first_view_session_payload if first_view else _session_payload,
-        message_serializer=partial(message_payload, compact=True),
-        context_summary_serializer=context_summary_payload,
-        history_preview=history_preview,
-        first_view=first_view,
-    )
+    if user.is_admin and user.debug_token_hash is not None:
+        variant = "metadata" if view_metadata else "firstView" if first_view else "preview" if history_preview else "detail"
+        capture_request_diagnostic(user.id, session_id=item.id, variant=variant)
+    if view_metadata:
+        with request_phase("sessionMetadata"):
+            return await session_service.session_view_metadata(db, item, _session_payload)
+    with request_phase("sessionDetail"):
+        return await session_service.session_detail_payload(
+            db,
+            item,
+            session_serializer=_first_view_session_payload if first_view else _session_payload,
+            message_serializer=partial(message_payload, compact=True),
+            context_summary_serializer=context_summary_payload,
+            history_preview=history_preview,
+            first_view=first_view,
+        )
 
 
 @router.get("/{session_id}/model-context")

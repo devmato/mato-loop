@@ -22,6 +22,8 @@ Solange der Debug-Zugang aktiv ist, zeichnet MatoLoop strukturierte Ereignisse f
 
 Für Sprachsessions zeigen `voice.*`-Ereignisse unter anderem die Zeit von der erkannten Sprechpause bis zum Start des Audio-Puffers sowie die Wartezeit auf Aufgabenansagen. Die Erkennung der Sprechpause und die tatsächliche Wiedergabe auf deinem Gerät sind darin nicht enthalten. Die Sprachdiagnose speichert weder Audio noch Transkripte oder Tool-Argumente.
 
+Für langsame Sessionabrufe frag mit `get_diagnostics` nach `event_type: http.request` und `route: /sessions/{session_id}` (ohne `/api`). Grenz bei Bedarf über `since` und `until` (ISO-Zeitstempel mit Zeitzone) oder `session_id` ein. Wenn im Netzwerk-Tab ein `X-Request-ID`-Antwortheader steht, kannst du seinen Wert direkt als `correlation_id` suchen. Pro Backend-Prozess werden je Minute bis zu 30 Abrufe ab 250 ms und bis zu sechs schnellere Vergleichswerte erfasst. Der Eintrag zeigt unter anderem Datenbank- und Antwortzeiten, aber keine Chattexte, vollständigen URLs oder rohen Anfrageparameter. Browser- und Netzwerkzeit sind nicht enthalten.
+
 Das **Debug-Speicherbudget (MB)** unter **Debug-Zugang** gilt für alle Diagnoseaufzeichnungen der Instanz und beträgt standardmäßig 1.000 MB. Bei Platzmangel werden die ältesten Einträge zuerst gelöscht, auch wenn sie zu einem anderen Admin gehören. Senkst du das Budget, kann das sofort Einträge löschen. Spätestens nach 14 Tagen werden Einträge unabhängig vom Budget entfernt.
 
 Ein Ereignis, das allein größer als das ganze Budget ist, wird nur als Metadateneintrag gespeichert, sofern dafür noch Platz ist. Große gespeicherte Inhalte kannst du mit `get_diagnostic_event` seitenweise lesen. Gelöschte oder zuvor gekürzte Daten werden nicht wiederhergestellt.

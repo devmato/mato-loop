@@ -7,15 +7,29 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import perf_counter
+from uuid import UUID, uuid4
 
+from fastapi import Request
 from fastapi.routing import APIRoute
 from sqlalchemy import event
 from sqlalchemy.pool import AsyncAdaptedQueuePool
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 logger = logging.getLogger(__name__)
+SLOW_REQUEST_MS = 250
+# Give slow requests their own budget so fast comparisons cannot crowd them out.
+REQUEST_SAMPLES_PER_MINUTE = {True: 30, False: 6}
+_request_sample_minute = -1
+_request_sample_counts: dict[bool, int] = {}
+
+
+@dataclass(frozen=True)
+class RequestDiagnostic:
+    user_id: UUID
+    session_id: UUID | None
+    variant: str
 
 
 @dataclass
@@ -26,10 +40,12 @@ class Timing:
     sql_s: float = 0
     sql_count: int = 0
     serialization_s: float = 0
+    diagnostic: RequestDiagnostic | None = None
+    phases_s: dict[str, float] = field(default_factory=dict)
 
-    def server_timing(self) -> str:
+    def server_timing(self, elapsed_s: float) -> str:
         return (
-            f"app;dur={(perf_counter() - self.started) * 1000:.2f}, "
+            f"app;dur={elapsed_s * 1000:.2f}, "
             f"db_checkout;dur={self.checkout_s * 1000:.2f}, "
             f'db_sql;dur={self.sql_s * 1000:.2f};desc="{self.sql_count} statements", '
             f"serialize;dur={self.serialization_s * 1000:.2f}"
@@ -62,6 +78,38 @@ def _operation() -> Iterator[Timing]:
         _active.reset(token)
 
 
+def capture_request_diagnostic(user_id: UUID, *, variant: str, session_id: UUID | None = None) -> None:
+    """Opt an authorized route into request diagnostics using server-defined labels."""
+    if (timing := _current()) is not None:
+        timing.diagnostic = RequestDiagnostic(user_id, session_id, variant)
+
+
+@contextmanager
+def request_phase(name: str) -> Iterator[None]:
+    """Measure a named route phase; it can include SQL and serialization time."""
+    timing = _current()
+    started = perf_counter() if timing is not None else 0
+    try:
+        yield
+    finally:
+        if timing is not None and timing.diagnostic is not None:
+            elapsed_s = perf_counter() - started
+            timing.phases_s[name] = timing.phases_s.get(name, 0) + elapsed_s
+
+
+def _sample_request(ended: float, *, slow: bool) -> bool:
+    global _request_sample_minute
+    minute = int(ended // 60)
+    if minute != _request_sample_minute:
+        _request_sample_minute = minute
+        _request_sample_counts.clear()
+    count = _request_sample_counts.get(slow, 0)
+    if count >= REQUEST_SAMPLES_PER_MINUTE[slow]:
+        return False
+    _request_sample_counts[slow] = count + 1
+    return True
+
+
 @contextmanager
 def background_timing(name: str) -> Iterator[None]:
     """Record one iteration of a named, host-controlled background processor."""
@@ -69,9 +117,10 @@ def background_timing(name: str) -> Iterator[None]:
         try:
             yield
         finally:
-            level = logging.INFO if perf_counter() - timing.started >= 0.250 else logging.DEBUG
+            elapsed_s = perf_counter() - timing.started
+            level = logging.INFO if elapsed_s * 1000 >= SLOW_REQUEST_MS else logging.DEBUG
             if logger.isEnabledFor(level):
-                logger.log(level, "Background timing %s: %s", name, timing.server_timing())
+                logger.log(level, "Background timing %s: %s", name, timing.server_timing(elapsed_s))
 
 
 @contextmanager
@@ -126,15 +175,41 @@ class TimedJSONResponse(JSONResponse):
 
 
 class TimedRoute(APIRoute):
-    """Report the session handler path through response construction, not streaming."""
+    """Measure the API handler through response construction, not streaming."""
 
     def get_route_handler(self):
         handler = super().get_route_handler()
 
-        async def timed_handler(request):
+        async def timed_handler(request: Request) -> Response:
             with _operation() as timing:
                 response = await handler(request)
-                response.headers.append("Server-Timing", timing.server_timing())
-                return response
+                ended = perf_counter()
+            elapsed_s = ended - timing.started
+            response.headers.append("Server-Timing", timing.server_timing(elapsed_s))
+            diagnostic = timing.diagnostic
+            if diagnostic is not None and _sample_request(ended, slow=elapsed_s * 1000 >= SLOW_REQUEST_MS):
+                # The database session module imports the timing hooks above.
+                from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
+
+                request_id = uuid4()
+                response.headers["X-Request-ID"] = str(request_id)
+                schedule_diagnostic_event(
+                    diagnostic.user_id, "http.request", component="http", session_id=diagnostic.session_id,
+                    correlation_id=request_id,
+                    payload={
+                        "method": request.method,
+                        "route": self.path_format,
+                        "variant": diagnostic.variant,
+                        "statusCode": response.status_code,
+                        "responseBytes": len(response.body) if isinstance(response, JSONResponse) else None,
+                        "durationMs": round(elapsed_s * 1000, 3),
+                        "dbCheckoutMs": round(timing.checkout_s * 1000, 3),
+                        "dbSqlMs": round(timing.sql_s * 1000, 3),
+                        "dbStatementCount": timing.sql_count,
+                        "serializationMs": round(timing.serialization_s * 1000, 3),
+                        "phasesMs": {name: round(seconds * 1000, 3) for name, seconds in timing.phases_s.items()},
+                    },
+                )
+            return response
 
         return timed_handler

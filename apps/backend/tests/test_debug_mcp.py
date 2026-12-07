@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy import delete, select
@@ -18,9 +19,10 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 import mato_loop_backend.diagnostics.mcp as diagnostics_mcp
+from mato_loop_backend.api.routes import sessions
 from mato_loop_backend.db.session import AsyncSessionFactory, engine
 from mato_loop_backend.diagnostics import logs
-from mato_loop_backend.diagnostics.service import record_diagnostic_event
+from mato_loop_backend.diagnostics.service import record_diagnostic_event, stop_diagnostic_writer
 from mato_loop_backend.models import (
     ApprovalRequest,
     ChatSession,
@@ -28,7 +30,7 @@ from mato_loop_backend.models import (
     Message,
     UserAccount,
 )
-from mato_loop_backend.security import hash_token
+from mato_loop_backend.security import hash_token, require_user
 
 
 async def test_debug_token_verifier_binds_active_admin(monkeypatch) -> None:
@@ -351,7 +353,10 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
     )
 
     server, mcp_app = diagnostics_mcp.create_debug_mcp()
-    app = Starlette(routes=[Mount("/api/debug", app=mcp_app)])
+    app = FastAPI()
+    app.include_router(sessions.router, prefix="/api")
+    app.dependency_overrides[require_user] = lambda: first
+    app.mount("/api/debug", mcp_app)
     transport = httpx.ASGITransport(app=app)
     try:
         async with server.session_manager.run():
@@ -360,12 +365,24 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                 base_url="https://matoloop.test",
                 headers={"Authorization": "Bearer first-secret"},
             ) as client:
+                started = datetime.now(UTC)
+                response = await client.get(
+                    f"/api/sessions/{own.id}", params={"historyPreview": "true", "firstView": "true"},
+                )
+                response.raise_for_status()
+                await stop_diagnostic_writer()
+                request_id = response.headers["X-Request-ID"]
                 async with streamable_http_client(
                     "https://matoloop.test/api/debug/mcp", http_client=client
                 ) as (read, write, _session_id):
                     async with ClientSession(read, write) as mcp_session:
                         await mcp_session.initialize()
                         result = await mcp_session.call_tool("list_sessions", {"limit": 100})
+                        timing = await mcp_session.call_tool("get_diagnostics", {
+                            "event_type": "http.request", "session_id": str(own.id),
+                            "route": "/sessions/{session_id}", "correlation_id": request_id,
+                            "since": started.isoformat(), "until": datetime.now(UTC).isoformat(),
+                        })
                         filtered = await mcp_session.call_tool("get_diagnostics", {
                             "session_id": str(own.id), "tool_name": "read", "errors_only": True, "limit": 1,
                         })
@@ -400,6 +417,10 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
         titles = {item["title"] for item in result.structuredContent["items"]}
         assert "Own diagnostic session" in titles
         assert "Foreign diagnostic session" not in titles
+        assert [
+            (event["correlationId"], event["payload"]["variant"], event["payload"]["responseBytes"])
+            for event in timing.structuredContent["items"]
+        ] == [(request_id, "firstView", len(response.content))]
         assert [event["payload"] for event in filtered.structuredContent["items"]] == [
             {"name": "read", "errorCode": "file.notFound"},
         ]

@@ -36,7 +36,7 @@ from mato_loop_backend.agent.session_settings import RunSessionSettings
 from mato_loop_backend.agent.todos import todo_snapshot
 from mato_loop_backend.automations import automation_impact_token
 from mato_loop_backend.chat_history import ChatHistoryService
-from mato_loop_backend.diagnostics.timing import serialization_timing
+from mato_loop_backend.diagnostics.timing import request_phase, serialization_timing
 from mato_loop_backend.execution import (
     DirectoryResult,
     ExecutionClient,
@@ -503,14 +503,15 @@ async def session_detail_payload(
     history_preview: bool = False,
     first_view: bool = False,
 ) -> dict[str, Any]:
-    messages, context_summaries, next_message_cursor = await session_message_page(
-        db,
-        item.id,
-        page_size=20,
-        cursor=None,
-        history_preview=history_preview,
-        first_view=first_view,
-    )
+    with request_phase("historyPage"):
+        messages, context_summaries, next_message_cursor = await session_message_page(
+            db,
+            item.id,
+            page_size=20,
+            cursor=None,
+            history_preview=history_preview,
+            first_view=first_view,
+        )
     attributions = await message_attributions(db, messages)
     latest_run = await _latest_root_run(db, item.id)
     active_run = latest_run if latest_run and latest_run.status in ACTIVE_RUN_STATUSES else None

@@ -134,6 +134,8 @@ First view omits `lastMessageAt`, `hasUnreadMessages`, `lastUserMessageAt`, `tod
 
 Inspect the session API's `Server-Timing` response header to compare equivalent requests. `app` covers routing dependencies through response construction, `db_checkout` covers pool acquisition (including connection setup and pre-ping, not just queue wait), `db_sql` covers driver statement execution and reports the statement count, and `serialize` covers explicitly instrumented payload building and JSON rendering. All durations are in milliseconds. These metrics do not measure transport, streaming bodies, deferred cursor fetches, or all ORM work. Shared background processors log the same timings at `INFO` for iterations taking at least 250 ms and at `DEBUG` otherwise. Timing includes no query text, bindings, request URLs, or user data.
 
+For retained request samples, see [Debug-Zugang](user/debug-zugang.md#diagnoseaufzeichnung). Compare `firstView` and `metadata` variants separately. Named request phases are wall-clock intervals and can include each other, SQL and serialization; do not sum them. `responseBytes` is the uncompressed JSON body size, not the transferred size. To instrument another route, reuse `TimedRoute` and call `capture_request_diagnostic` only after verifying ownership and active debug access. Keep variants and phase names server-defined.
+
 ### Teams relay
 
 The `teams-relay` profile is opt-in. Its checks/tests need no Microsoft credentials,

@@ -14,7 +14,7 @@ from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import AwareDatetime, Field
 from sqlalchemy import Text, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.orm import selectinload
 from starlette.responses import JSONResponse
@@ -807,8 +807,16 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
         limit: Annotated[int, Field(ge=1, le=500)] = 100,
         tool_name: Annotated[str | None, Field(min_length=1, max_length=200)] = None,
         errors_only: bool = False,
+        correlation_id: Annotated[str | None, Field(min_length=1, max_length=200)] = None,
+        since: AwareDatetime | None = None,
+        until: AwareDatetime | None = None,
+        route: Annotated[str | None, Field(min_length=1, max_length=200)] = None,
     ) -> dict[str, Any]:
-        """List recent owned diagnostics. Filter by exact tool name or show only failure events and recorded errors."""
+        """List recent owned diagnostics. Filter by correlation ID or time range.
+
+        Route filters HTTP timings by exact router template, without the API prefix (e.g. /sessions/{session_id}).
+        Tool name and errors-only filters find tool events or recorded failures.
+        """
         user_id = _user_id()
         statement = _event_summary_query().where(
             DiagnosticEvent.user_id == user_id,
@@ -826,6 +834,16 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
                 statement = statement.where(DiagnosticEvent.run_id == run_id)
             if event_type:
                 statement = statement.where(DiagnosticEvent.event_type == event_type)
+            if correlation_id is not None:
+                statement = statement.where(DiagnosticEvent.correlation_id == correlation_id)
+            if since is not None:
+                statement = statement.where(DiagnosticEvent.created_at >= since)
+            if until is not None:
+                statement = statement.where(DiagnosticEvent.created_at < until)
+            if route is not None:
+                statement = statement.where(
+                    DiagnosticEvent.event_type == "http.request", DiagnosticEvent.payload["route"].astext == route,
+                )
             if tool_name is not None:
                 statement = statement.where(
                     DiagnosticEvent.component == "tool", DiagnosticEvent.payload["name"].astext == tool_name,
