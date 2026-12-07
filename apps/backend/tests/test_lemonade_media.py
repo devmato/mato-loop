@@ -228,11 +228,19 @@ async def test_media_service_resolves_host_default_without_model_argument(monkey
     assert transport.await_args.kwargs["size"] is None
 
 
-@pytest.mark.parametrize("override", [False, True])
-@pytest.mark.parametrize("source_format", ["PNG", "WEBP", "GIF"])
-async def test_openai_edit_uses_shared_default_or_edit_override(monkeypatch, override, source_format) -> None:
+@pytest.mark.parametrize(
+    ("adapter", "override", "source_format"),
+    [
+        ("openai-compatible", override, source_format)
+        for override in (False, True)
+        for source_format in ("PNG", "WEBP", "GIF")
+    ] + [("lemonade", False, "PNG")],
+)
+async def test_image_edit_uses_shared_default_or_edit_override(
+    monkeypatch, adapter, override, source_format
+) -> None:
     provider = LlmProviderConfig(
-        name="Images", adapter_type="openai-compatible",
+        name="Images", adapter_type=adapter,
         config={"base_url": "https://images.test/v1"}, trust_level="private",
     )
     shared, editing = [

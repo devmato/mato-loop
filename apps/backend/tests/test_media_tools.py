@@ -457,12 +457,12 @@ def test_qwen_image_profile_follows_image_target_not_chat_model(tool, profile) -
     assert profiled.prompt_fragments == (profile,)
 
 
-def test_lemonade_does_not_advertise_unimplemented_image_editing() -> None:
+def test_lemonade_generation_only_model_does_not_offer_editing() -> None:
     provider = LlmProviderConfig(name="Lemonade", adapter_type="lemonade")
     model = ModelConfig(
         provider_id=provider.id,
-        model_id="manual-edit-model",
-        capabilities={ModelCapability.IMAGE_EDITING},
+        model_id="generation-only",
+        capabilities={ModelCapability.IMAGE_GENERATION},
     )
     settings = AiSettings(
         providers=[provider],

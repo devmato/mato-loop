@@ -99,6 +99,7 @@ _ADAPTER_CAPABILITIES = {
     "lemonade": frozenset(
         {
             ModelCapability.IMAGE_GENERATION,
+            ModelCapability.IMAGE_EDITING,
             ModelCapability.SPEECH_GENERATION,
             ModelCapability.AUDIO_GENERATION,
             ModelCapability.AUDIO_TRANSCRIPTION,
@@ -566,7 +567,7 @@ class MediaService:
         request = ImageEditRequest(protected, tuple(normalized_images), timeout)
         if resolved.provider.adapter_type == "openai-codex":
             data, metadata = await _edit_image_with_codex(db, resolved, request)
-        elif resolved.provider.adapter_type == "openai-compatible":
+        elif resolved.provider.adapter_type in {"lemonade", "openai-compatible"}:
             data, metadata = await openai_images.edit_image(
                 base_url=resolved.base_url,
                 api_key=resolved.api_key,

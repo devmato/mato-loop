@@ -71,6 +71,8 @@ Bei Qwen-Image-Turbo über Gufo lässt du die Schrittzahl weg oder verwendest ac
 
 MatoLoop erkennt installierte Chat- und Medienmodelle eines Lemonade-Servers. Laden, Entladen und Speicherbelegung verwaltest du in Lemonade; MatoLoop übernimmt dessen Modellresidenz nicht. Nicht jede Modellart ist ein Chatmodell.
 
+Synchronisiere den Provider, damit Modelle mit dem Lemonade-Label `edit` die Fähigkeit **Bildbearbeitung** erhalten. Wähle ein solches Modell unter **Standardmodelle > Bilder** oder als **Abweichendes Modell für Bildbearbeitung**. Für einen Chat-Aufruf muss das Agentenprofil **Bilder bearbeiten** erlauben. Quellbilder werden an Lemonade übertragen und nicht textlich pseudonymisiert.
+
 ### Azure Speech
 
 Verwende einen HTTPS-Ressourcenendpunkt wie `https://my-speech.cognitiveservices.azure.com` oder einen regionalen Endpunkt wie `https://westeurope.api.cognitive.microsoft.com` und den API-Schlüssel. Synchronisiere die Modelle; dabei prüft MatoLoop die verfügbaren Transkriptionssprachen und Stimmen. Dienstregion, Tarif, Quoten und Sprachen müssen bei Azure passend verfügbar sein.

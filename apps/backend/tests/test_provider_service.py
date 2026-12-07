@@ -1820,8 +1820,8 @@ async def test_lemonade_discovery_maps_capabilities_and_filters_missing(monkeypa
                     },
                     {
                         "id": "image",
-                        "labels": ["IMAGE"],
-                        "recipe": "sd-cpp",
+                        "labels": ["IMAGE", "edit"],
+                        "recipe": "thenoise",
                         "downloaded": True,
                         "image_defaults": {"steps": 4, "cfg_scale": 1.0},
                     },
@@ -1882,7 +1882,7 @@ async def test_lemonade_discovery_maps_capabilities_and_filters_missing(monkeypa
     assert models[0].metadata["supports_parallel_tool_calls"] is False
     assert models[0].metadata["context_length"] == 4096
     assert models[0].metadata["max_context_window"] == 8192
-    assert models[1].capabilities == {ModelCapability.IMAGE_GENERATION}
+    assert models[1].capabilities == {ModelCapability.IMAGE_GENERATION, ModelCapability.IMAGE_EDITING}
     assert models[2].metadata["supports_tools"] is True
     assert models[2].metadata["supports_parallel_tool_calls"] is True
     assert models[2].metadata["context_length"] == 6000

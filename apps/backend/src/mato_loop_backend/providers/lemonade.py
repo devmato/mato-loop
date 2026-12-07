@@ -81,6 +81,8 @@ def _capabilities(model: _LemonadeModel) -> set[ModelCapability]:
     capabilities: set[ModelCapability] = set()
     if "image" in labels:
         capabilities.add(ModelCapability.IMAGE_GENERATION)
+    if "edit" in labels:
+        capabilities.add(ModelCapability.IMAGE_EDITING)
     if "tts" in labels:
         capabilities.add(ModelCapability.SPEECH_GENERATION)
     if "transcription" in labels:
