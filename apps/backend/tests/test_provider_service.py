@@ -2669,12 +2669,14 @@ async def test_prepare_is_local_and_matches_transmitted_request(monkeypatch, ada
 
 @pytest.mark.parametrize("route", ["/chat/completions", "/responses"])
 async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplog):
+    from mato_loop_backend.api.routes.providers import _model_reasoning_options
+
     token = "github_pat_test"
     catalog = {
         "id": "gpt-example", "model_picker_enabled": True,
         "supported_endpoints": [route],
         "capabilities": {
-            "supports": {"tool_calls": True},
+            "supports": {"tool_calls": True, "reasoning_effort": ["medium", "high", "unknown"]},
             "limits": {
                 "max_context_window_tokens": 32_000,
                 "max_prompt_tokens": 16_000,
@@ -2745,12 +2747,18 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
         }]},
         {"role": "tool", "tool_call_id": call.id, "content": "Found"},
     ])
-    await ProviderService.complete(db, provider=provider, model=model, messages=messages, tools=tools)
+    await ProviderService.complete(
+        db, provider=provider, model=model, messages=messages, tools=tools,
+        reasoning_effort=ReasoningEffort.HIGH if route == "/responses" else None,
+    )
     (first_initiator, first_body), (second_initiator, second_body) = calls
     assert (first_initiator, second_initiator) == ("user", "agent")
     key = "input" if route == "/responses" else "messages"
     assert second_body[key][:len(first_body[key])] == first_body[key]
     assert "Found" in str(second_body[key][-1])
+    assert (_model_reasoning_options(provider, model), first_body.get("reasoning"), second_body.get("reasoning")) == (
+        (["medium", "high"], None, {"effort": "high"}) if route == "/responses" else ([], None, None)
+    )
     if route == "/responses":
         assert not any(item.get("type") == "reasoning" for item in second_body[key])
 

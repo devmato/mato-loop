@@ -650,7 +650,7 @@ class ProviderService:
             if reasoning_effort is not None
             else profile.default_effort if profile else model.reasoning_effort
         )
-        if profile and effective_reasoning_effort not in profile.options:
+        if profile and effective_reasoning_effort is not None and effective_reasoning_effort not in profile.options:
             raise ProviderError(
                 "Model does not support the selected reasoning effort",
                 code="provider.modelCapabilityUnavailable",

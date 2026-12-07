@@ -28,6 +28,8 @@ Nutze dein bestehendes GitHub-Copilot-Abo ohne Copilot SDK, Copilot CLI oder Git
 2. Wähle in den Provider-Einstellungen **GitHub Copilot**, füge den Token ein und speichere. Richte dein persönliches Abo möglichst als persönlichen Provider ein, damit es nicht von anderen Personen in der Instanz genutzt wird.
 3. Synchronisiere die Modelle und aktiviere das gewünschte Modell. Welche Modelle verfügbar sind und wie viel Kontingent du hast, hängt von deinem Abo und den Richtlinien deiner Organisation ab.
 
+Für Responses-Modelle zeigt MatoLoop die von Copilot gemeldeten **Reasoning-Stufen** an. Synchronisiere bereits eingerichtete Copilot-Modelle erneut, damit die Auswahl verfügbar wird. Ohne eigene Auswahl gilt der Providerstandard.
+
 Die direkte Copilot-Schnittstelle ist keine öffentliche, stabile Modell-API. MatoLoop unterstützt hier synchronisierte Modelle mit Tool-Aufrufen über Chat Completions oder Responses; Modelle, die nur das Anthropic-Messages-Protokoll anbieten, werden nicht angezeigt. MatoLoop sendet sichtbare Nachrichten und Tool-Ergebnisse erneut, übernimmt aber keine internen Fortsetzungsdaten von GitHub Copilot in die nächste Anfrage.
 
 ### OpenAI-kompatibel

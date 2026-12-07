@@ -7,6 +7,7 @@ import httpx
 
 from mato_loop_backend.providers.base import ProviderError, ProviderRequest
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
+from mato_loop_backend.settings.models import ReasoningEffort
 
 ACCOUNT_URL = "https://api.github.com/copilot_internal/user"
 DEFAULT_API_URL = "https://api.individual.githubcopilot.com"
@@ -103,6 +104,12 @@ def _model(entry: Any) -> DiscoveredModel | None:
         route = None if model_id.startswith("claude-") else preferred[0]
     if route is None:
         return None
+    raw_efforts = supports.get("reasoning_effort")
+    efforts = (
+        [ReasoningEffort(item) for item in raw_efforts if isinstance(item, str) and item in ReasoningEffort]
+        if route == "/responses" and isinstance(raw_efforts, list)
+        else []
+    )
     limits = _object(capabilities.get("limits"))
     prompt_limit = _token_limit(limits.get("max_prompt_tokens"))
     context_length = _token_limit(limits.get("max_context_window_tokens"), 2)
@@ -113,6 +120,7 @@ def _model(entry: Any) -> DiscoveredModel | None:
         id=model_id,
         name=name[:160] if isinstance(name, str) else None,
         copilot_api_type="responses" if route == "/responses" else "chat_completions",
+        reasoning_efforts=efforts or None,
         supports_tools=True,
         supports_parallel_tool_calls=supports.get("parallel_tool_calls") is True,
         input_modalities=["text", "image"] if supports.get("vision") is True else ["text"],

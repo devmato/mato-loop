@@ -18,7 +18,7 @@ _CLOSE_PREFIXES = ("</think>", "</thinking>", "</thought>", "</mm:think>", "<cha
 @dataclass(frozen=True, slots=True)
 class ReasoningProfile:
     efforts: tuple[ReasoningEffort, ...]
-    default_effort: ReasoningEffort
+    default_effort: ReasoningEffort | None
     supports_disable: bool = False
     supports_responses: bool = False
 
@@ -69,7 +69,7 @@ def reasoning_profile(
     values = metadata or {}
     raw_efforts = values.get("reasoning_efforts")
     raw_default = values.get("default_reasoning_effort")
-    if isinstance(raw_efforts, list) and isinstance(raw_default, str):
+    if isinstance(raw_efforts, list):
         efforts: list[ReasoningEffort] = []
         for value in raw_efforts:
             try:
@@ -78,9 +78,12 @@ def reasoning_profile(
                 continue
             if effort not in efforts:
                 efforts.append(effort)
+        if efforts and values.get("copilot_api_type") == "responses":
+            # The Copilot catalog advertises choices, not a default. Omit effort in automatic mode.
+            return ReasoningProfile(tuple(efforts), None, supports_responses=True)
         try:
             default = ReasoningEffort(raw_default)
-        except ValueError:
+        except (TypeError, ValueError):
             default = None
         if default in efforts:
             return ReasoningProfile(
