@@ -13,7 +13,13 @@ vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 const rangeGeometry = Object.fromEntries(['getBoundingClientRect', 'getClientRects'].map((name) => [
   name, Object.getOwnPropertyDescriptor(Range.prototype, name)
 ]))
+const pendingFrames = new Set()
 let app, root, resizeEditor
+
+function cancelFrame(handle) {
+  window.clearTimeout(handle)
+  pendingFrames.delete(handle)
+}
 
 beforeEach(() => {
   // jsdom has no layout engine; keep CodeMirror's real measurement scheduling.
@@ -22,14 +28,23 @@ beforeEach(() => {
     getBoundingClientRect: { configurable: true, value: () => new DOMRect(0, 0, 1, 16) },
     getClientRects: { configurable: true, value: () => [new DOMRect(0, 0, 1, 16)] }
   })
-  vi.stubGlobal('requestAnimationFrame', (callback) => window.setTimeout(() => callback(performance.now()), 16))
-  vi.stubGlobal('cancelAnimationFrame', (handle) => window.clearTimeout(handle))
+  vi.stubGlobal('requestAnimationFrame', (callback) => {
+    const handle = window.setTimeout(() => {
+      pendingFrames.delete(handle)
+      callback(performance.now())
+    }, 16)
+    pendingFrames.add(handle)
+    return handle
+  })
+  vi.stubGlobal('cancelAnimationFrame', cancelFrame)
 })
 
 afterEach(() => {
   app?.unmount()
   root?.remove()
   document.body.classList.remove('body--dark', 'body--light')
+  // Vue transitions can leave frames queued even after unmounting.
+  pendingFrames.forEach(cancelFrame)
   vi.unstubAllGlobals()
   for (const [name, descriptor] of Object.entries(rangeGeometry)) {
     if (descriptor) Object.defineProperty(Range.prototype, name, descriptor)
