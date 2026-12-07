@@ -69,8 +69,10 @@ from mato_loop_backend.settings.models import (
     ToolExecutionPolicy,
     TrustLevel,
     UserAgentProfilesSettings,
+    UserModelDefaultsSettings,
 )
 from mato_loop_backend.skill_migration import initialize_skill_library
+from mato_loop_backend.tools import session_handoff
 from mato_loop_backend.tools.arguments import PersonalSettingsArguments
 from mato_loop_backend.web.fetch import WebFetchResult
 
@@ -172,6 +174,60 @@ async def _events(run_id, event_type, count=1, *, content=None):
                         return found
             if event["type"] == "run.failed":
                 pytest.fail(f"Run failed before {event_type}: {event}")
+
+
+async def test_private_project_handoff_starts_despite_inherited_public_model(native_database, monkeypatch):
+    fixture = native_database
+    source_id, source_run_id, project_id = uuid4(), uuid4(), uuid4()
+    fixture.owned_runs.add(source_run_id)
+    calls = Counter()
+
+    async def complete(_db, **kwargs):
+        session_id = UUID(kwargs["prompt_cache_key"])
+        calls[session_id] += 1
+        if session_id == source_id and calls[session_id] == 1:
+            return ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "session_handoff"})])
+        if session_id == source_id and calls[session_id] == 2:
+            return ProviderResult(tool_calls=[ToolCall("handoff", "call_tool", {"name": "session_handoff", "arguments": {
+                "project": str(project_id), "mode": "start", "title": "Image editing", "brief": "Investigate image editing.",
+                "_reason": "Start the requested project investigation.",
+            }})])
+        return ProviderResult(content="Done.", finish_reason="stop")
+
+    monkeypatch.setattr(ProviderService, "complete", complete)
+    monkeypatch.setattr(session_handoff, "AsyncSessionFactory", fixture.factory, raising=False)
+    async with fixture.factory() as db:
+        private_model = fixture.model.model_copy(update={"id": uuid4(), "trust_level": TrustLevel.PRIVATE})
+        ai = await SettingsStore.load(db, AiSettings)
+        ai.models.append(private_model)
+        await SettingsStore.save(db, ai)
+        await SettingsStore.save(db, UserModelDefaultsSettings(default_model_id=fixture.model.id), user_id=fixture.user.id)
+        db.add(Project(id=project_id, user_id=fixture.user.id, name="MatoLoop"))
+        source = ChatSession(id=source_id, user_id=fixture.user.id, title="Source", title_generation_status="skipped",
+                             agent_profile_id=BUILD_PROFILE_ID, model_config_id=private_model.id, memory_mode="disabled",
+                             preferred_execution_agent_id=fixture.agent.id, current_directory="/workspace")
+        db.add(source)
+        await db.flush()
+        SessionStorage().provision(source_id, user_id=fixture.user.id)
+        await AgentRuntime.start(db, source, "Start an investigation in a new MatoLoop project session.", run_id=source_run_id)
+
+    approval = (await _events(source_run_id, "approval.created"))[0]["approval"]
+    async with fixture.factory() as db:
+        await decide_agent_action(db, await db.get(ApprovalRequest, UUID(approval["id"])), "allow_once")
+    await _events(source_run_id, "run.completed")
+    async with fixture.factory() as db:
+        result = await db.scalar(select(Message.content).where(Message.session_id == source_id, Message.role == "tool",
+                                                                 Message.tool_call_id == "handoff"))
+        body = json.loads(result)
+        assert "runId" in body, body
+        fixture.owned_runs.add(UUID(body["runId"]))
+    await _events(UUID(body["runId"]), "run.completed")
+    async with fixture.factory() as db:
+        target = (await db.scalars(select(ChatSession).where(ChatSession.project_id == project_id))).one()
+        target_run = await db.get(AgentRun, UUID(body["runId"]))
+        assert (body["url"], target_run.session_id, target_run.model_config_id) == (
+            f"/chat?session={target.id}", target.id, private_model.id,
+        )
 
 
 async def test_admission_account_lock_allows_first_personal_settings_insert(native_database):

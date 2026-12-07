@@ -92,6 +92,7 @@ from mato_loop_backend.settings.models import (
 from mato_loop_backend.settings.session_profiles import SessionProfileSnapshot
 
 from .cleanup import descendant_sessions
+from .trust import handoff_model_binding
 
 logger = logging.getLogger(__name__)
 VISIBLE_MESSAGE_ROLES = ("user", "assistant")
@@ -203,10 +204,10 @@ def provider_for_session(ai: AiSettings, model):
 
 
 async def validate_agent_profile(
-    db: AsyncSession, user_id: UUID, profile_id: UUID | None
+    db: AsyncSession, user_id: UUID, profile_id: UUID | None, *, for_update: bool = True,
 ) -> None:
     try:
-        profile = await load_agent_profile(db, user_id, profile_id, for_update=True)
+        profile = await load_agent_profile(db, user_id, profile_id, for_update=for_update)
         if not profile.enabled:
             raise AgentProfileUnavailable
     except AgentProfileUnavailable as exc:
@@ -1507,6 +1508,114 @@ async def list_sessions(
     return {"items": items, "nextCursor": next_cursor}
 
 
+async def prepare_new_session(
+    db: AsyncSession,
+    user_id: UUID,
+    payload,
+    project: Project | None,
+    *,
+    command=None,
+    creation_id: UUID | None = None,
+    title: str | None = None,
+    start_implementation: bool = False,
+    handoff_private: bool = False,
+    lock_profile: bool = False,
+) -> tuple[ChatSession, AiSettings, str | None]:
+    from mato_loop_backend.sessions.commands import command_profile_id
+    from mato_loop_backend.sessions.templates import (
+        load_template,
+        validate_chat_model,
+        validate_session_profile,
+    )
+    from mato_loop_backend.settings.session_profiles import ChatModelOverride
+
+    template = await load_template(db, user_id, payload.session_template_id or (project.default_session_template_id if project else None))
+    configuration = payload.session_profile or template.snapshot()
+    # Initial client notes cannot self-declare public classification or a host revision.
+    configuration.context_state = configuration.context_state.model_copy(update={"trust_level": "private", "revision": 0})
+    configuration.template_id = template.id
+    configuration.worktrees_enabled = template.worktrees_enabled
+    agent_profile_id = command_profile_id(command, payload.agent_profile_id or template.start_agent_id)
+    if start_implementation:
+        try:
+            start_profile = await load_agent_profile(db, user_id, agent_profile_id)
+        except AgentProfileUnavailable as exc:
+            raise SessionServiceError(422, "agentProfile.selectedUnavailable") from exc
+        if (start_profile.base_profile_id or start_profile.id) == PLAN_PROFILE_ID:
+            agent_profile_id = BUILD_PROFILE_ID
+    if configuration.agent_ids is not None and agent_profile_id not in configuration.agent_ids:
+        raise SessionServiceError(422, "agentProfile.selectedUnavailable")
+    fields = payload.model_fields_set
+    configured_model = payload.model_id if "model_id" in fields else template.model_id
+    configured_reasoning = payload.reasoning_effort if "reasoning_effort" in fields else template.reasoning_effort
+    ai = await validate_session_profile(db, user_id, configuration, model_id=configured_model, defer_unavailable=True)
+    validate_chat_model(ai, ChatModelOverride(model_id=configured_model, reasoning_effort=configured_reasoning), defer_unavailable=True)
+    await validate_agent_profile(db, user_id, agent_profile_id, for_update=lock_profile)
+    agent_id = (
+        payload.preferred_execution_agent_id
+        if "preferred_execution_agent_id" in fields or project is None
+        else project.default_execution_agent_id
+    )
+    requested_directory = (
+        payload.current_directory
+        if "current_directory" in fields or project is None
+        else (
+            project.default_current_directory
+            if "preferred_execution_agent_id" not in fields
+            else None
+        )
+    )
+    workspace_mode = (command.initial_workspace_mode if command else None) or payload.workspace_mode or (project.git_workspace_mode if project and configuration.worktrees_enabled else None) or "local"
+    if workspace_mode == "worktree" and not configuration.worktrees_enabled:
+        raise SessionServiceError(409, "sessionTemplate.worktreesDisabled")
+    item = ChatSession(
+        id=creation_id or (uuid5(user_id, str(payload.run_id)) if payload.run_id and workspace_mode == "worktree" else uuid4()),
+        user_id=user_id,
+        project_id=payload.project_id,
+        title=title or "Neue Session",
+        title_generation_status=(TitleGenerationStatus.SKIPPED if title else TitleGenerationStatus.PENDING).value,
+        model_config_id=configured_model,
+        trust_level="private" if handoff_private else payload.trust_level.value if payload.trust_level else None,
+        session_profile=configuration.model_dump(mode="json"),
+        agent_profile_id=agent_profile_id,
+        reasoning_effort=configured_reasoning.value if configured_reasoning else None,
+        memory_mode=payload.memory_mode.value if "memory_mode" in fields else template.memory_mode,
+        web_search_policy=payload.web_search_policy.value,
+        preferred_execution_agent_id=agent_id,
+        workspace_mode=workspace_mode,
+        control_center=payload.control_center.model_dump(mode="json"),
+    )
+    return item, ai, requested_directory
+
+
+def resolve_new_handoff_model(
+    ai: AiSettings, item: ChatSession, *, private: bool, source_model_id: UUID | None,
+) -> tuple[list[str], str]:
+    from mato_loop_backend.providers.settings_service import available_model
+
+    model_id = apply_session_ai(ai, item).default_model_id
+    model = available_model(ai, model_id, ModelCapability.CHAT)
+    provider = provider_for_session(ai, model)
+    binding = handoff_model_binding(model, provider)
+    if private and (binding is None or binding[-1] != "private"):
+        model = available_model(ai, source_model_id, ModelCapability.CHAT)
+        binding = handoff_model_binding(model, provider_for_session(ai, model))
+        if binding is None or binding[-1] != "private" or not model.supports_tools:
+            raise SessionServiceError(409, "session.handoffPrivateTarget")
+        # Pin the approved private model even if the template has a per-agent override.
+        item.model_config_id = model.id
+        item.reasoning_effort = None
+        configuration = SessionProfileSnapshot.model_validate(item.session_profile)
+        if item.agent_profile_id in configuration.agent_models:
+            configuration.agent_models.pop(item.agent_profile_id)
+            item.session_profile = configuration.model_dump(mode="json")
+    if binding is None or model is None:
+        raise SessionServiceError(409, "session.modelUnavailable")
+    if not model.supports_tools:
+        raise SessionServiceError(409, "session.modelToolsUnavailable")
+    return binding, model.name or model.model_id
+
+
 async def create_session(
     payload,
     user,
@@ -1515,7 +1624,7 @@ async def create_session(
     attachments: list[AttachmentInput] | None,
     storage_factory,
     session_serializer: PayloadSerializer,
-    message_serializer: MessageSerializer,
+    message_serializer: PayloadSerializer | Callable[..., dict[str, Any]],
     duplicate_submission,
     commit: bool = True,
     creation_id: UUID | None = None,
@@ -1525,12 +1634,14 @@ async def create_session(
     handoff_note: str | None = None,
     handoff_source_id: UUID | None = None,
     handoff_private: bool = False,
+    handoff_source_model_id: UUID | None = None,
+    expected_handoff_start: tuple[UUID, list[str]] | None = None,
 ) -> dict[str, Any]:
     duplicate = await duplicate_submission(db, payload.run_id, user.id)
     if duplicate is not None:
         return duplicate
     content = payload.content.strip() if payload.content is not None else None
-    from mato_loop_backend.sessions.commands import command_profile_id, parse_command
+    from mato_loop_backend.sessions.commands import parse_command
 
     command = parse_command(content) if content else None
     if content == "" and not attachments:
@@ -1559,76 +1670,22 @@ async def create_session(
             if existing.project_id != payload.project_id:
                 raise SessionServiceError(409, "http.conflict")
             return {"session": await session_serializer(db, existing, last_message_at=None)}
-    from mato_loop_backend.sessions.templates import (
-        load_template,
-        validate_chat_model,
-        validate_session_profile,
+    item, ai, requested_directory = await prepare_new_session(
+        db, user.id, payload, project, command=command, creation_id=creation_id, title=title,
+        start_implementation=start_implementation, handoff_private=handoff_private, lock_profile=True,
     )
-    from mato_loop_backend.settings.session_profiles import ChatModelOverride
-
-    template = await load_template(db, user.id, payload.session_template_id or (project.default_session_template_id if project else None))
-    configuration = payload.session_profile or template.snapshot()
-    # Initial client notes cannot self-declare public classification or a host revision.
-    configuration.context_state = configuration.context_state.model_copy(update={"trust_level": "private", "revision": 0})
-    configuration.template_id = template.id
-    configuration.worktrees_enabled = template.worktrees_enabled
-    agent_profile_id = command_profile_id(command, payload.agent_profile_id or template.start_agent_id)
-    if start_implementation:
-        try:
-            start_profile = await load_agent_profile(db, user.id, agent_profile_id)
-        except AgentProfileUnavailable as exc:
-            raise SessionServiceError(422, "agentProfile.selectedUnavailable") from exc
-        if (start_profile.base_profile_id or start_profile.id) == PLAN_PROFILE_ID:
-            agent_profile_id = BUILD_PROFILE_ID
-    if configuration.agent_ids is not None and agent_profile_id not in configuration.agent_ids:
-        raise SessionServiceError(422, "agentProfile.selectedUnavailable")
-    fields = payload.model_fields_set
-    configured_model = payload.model_id if "model_id" in fields else template.model_id
-    configured_reasoning = payload.reasoning_effort if "reasoning_effort" in fields else template.reasoning_effort
-    ai = await validate_session_profile(db, user.id, configuration, model_id=configured_model, defer_unavailable=True)
-    validate_chat_model(ai, ChatModelOverride(model_id=configured_model, reasoning_effort=configured_reasoning), defer_unavailable=True)
-    await validate_agent_profile(db, user.id, agent_profile_id)
-    agent_id = (
-        payload.preferred_execution_agent_id
-        if "preferred_execution_agent_id" in fields or project is None
-        else project.default_execution_agent_id
-    )
-    requested_directory = (
-        payload.current_directory
-        if "current_directory" in fields or project is None
-        else (
-            project.default_current_directory
-            if "preferred_execution_agent_id" not in fields
-            else None
-        )
-    )
-    workspace_mode = (command.initial_workspace_mode if command else None) or payload.workspace_mode or (project.git_workspace_mode if project and configuration.worktrees_enabled else None) or "local"
-    if workspace_mode == "worktree" and not configuration.worktrees_enabled:
-        raise SessionServiceError(409, "sessionTemplate.worktreesDisabled")
-    item = ChatSession(
-        id=creation_id or (uuid5(user.id, str(payload.run_id)) if payload.run_id and workspace_mode == "worktree" else uuid4()),
-        user_id=user.id,
-        project_id=payload.project_id,
-        title=title or "Neue Session",
-        title_generation_status=(TitleGenerationStatus.SKIPPED if title else TitleGenerationStatus.PENDING).value,
-        model_config_id=configured_model,
-        trust_level="private" if handoff_private else payload.trust_level.value if payload.trust_level else None,
-        session_profile=configuration.model_dump(mode="json"),
-        agent_profile_id=agent_profile_id,
-        reasoning_effort=configured_reasoning.value if configured_reasoning else None,
-        memory_mode=payload.memory_mode.value if "memory_mode" in fields else template.memory_mode,
-        web_search_policy=payload.web_search_policy.value,
-        preferred_execution_agent_id=agent_id,
-        workspace_mode=workspace_mode,
-        control_center=payload.control_center.model_dump(mode="json"),
-    )
+    if expected_handoff_start is not None:
+        binding, _ = resolve_new_handoff_model(ai, item, private=handoff_private, source_model_id=handoff_source_model_id)
+        if (item.agent_profile_id, binding) != expected_handoff_start:
+            raise SessionServiceError(409, "session.queueContextChanged")
     ai = apply_session_ai(ai, item)
     model_id = ai.default_model_id
-    if handoff_private and content is not None:
+    if handoff_private and content is not None and expected_handoff_start is None:
         model = model_for_session(ai, model_id)
         provider = provider_for_session(ai, model)
         if model is None or provider is None or effective_model_trust(provider, model).value != "private":
             raise SessionServiceError(409, "session.handoffPrivateTarget")
+    agent_id = item.preferred_execution_agent_id
     current_directory, directory_policy = await validate_execution_preferences(
         db, user.id, agent_id, requested_directory, defer_unavailable=content is not None,
     )
@@ -1728,6 +1785,7 @@ async def create_session(
                 **({"message_source": message_source} if message_source else {}),
                 **({"handoff_source_id": handoff_source_id, "handoff_private": handoff_private}
                    if handoff_source_id is not None else {}),
+                **({"expected_handoff_model": expected_handoff_start[1]} if expected_handoff_start is not None else {}),
             )
     except (OSError, SessionStorageError) as exc:
         await db.rollback()

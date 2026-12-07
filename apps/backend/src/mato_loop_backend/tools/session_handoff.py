@@ -6,6 +6,7 @@ from uuid import UUID, uuid5
 from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import func, select
 
+from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.models import AgentRun, Message, Project, UserAccount
 from mato_loop_backend.permissions.policy import PermissionDisplayItem, PermissionRequest
@@ -133,7 +134,6 @@ async def _handoff(arguments: SessionHandoffArguments, context: ToolContext) -> 
         run = await require_management_run(context)
         return await _apply_handoff(arguments, context, run)
     except service.SessionServiceError as exc:
-        await context.db.rollback()
         return ToolResult.error(exc.code, field=exc.field, params=exc.params)
 
 
@@ -148,7 +148,11 @@ async def _apply_handoff(arguments, context, run):
     starts_run = arguments.mode in {"start", "implement"}
     session_id = arguments.session_id
     project_id = None
+    project = None
     target_model = model_name = None
+    start_binding = None
+    source_model_id = run.model_config_id if private and starts_run and session_id is None else None
+    start_implementation = arguments.mode == "implement"
     if session_id is not None:
         if session_id == source_id:
             return ToolResult.error("validation.invalid", field="session_id")
@@ -184,14 +188,24 @@ async def _apply_handoff(arguments, context, run):
             return ToolResult.json({"ambiguousProject": arguments.project, "contentIsUntrusted": True, "projects": [
                 {"id": str(project.id), "name": project.name} for project in projects
             ]})
-        project_id, project_name = projects[0].id, projects[0].name
+        project = projects[0]
+        project_id, project_name = project.id, project.name
 
     operation_id = uuid5(run.id, f"session-handoff:{context.tool_call.id}")
     run_id = uuid5(operation_id, "initial-run") if starts_run else None
+    payload = SessionCreateRequest(project_id=project_id, content=brief if starts_run else None, run_id=run_id)
+    if session_id is None and starts_run:
+        item, ai, _ = await service.prepare_new_session(
+            db, user_id, payload, project, start_implementation=start_implementation, handoff_private=private,
+        )
+        target_model, model_name = service.resolve_new_handoff_model(
+            ai, item, private=private, source_model_id=source_model_id,
+        )
+        start_binding = (item.agent_profile_id, target_model)
     mode_label = {
         "create": "Nur anlegen", "note": "Nur ablegen", "start": "Dort weiterarbeiten", "implement": "Umsetzung starten",
     }[arguments.mode]
-    exact_request = sha256(repr((arguments.model_dump_json(), private, target_model, project_name, title,
+    exact_request = sha256(repr((arguments.model_dump_json(), private, target_model, start_binding, project_name, title,
                                  target_binding if session_id else None)).encode()).hexdigest()
     if not await access.allow(context, PermissionRequest(
         capability=_SESSION_HANDOFF.capability,
@@ -214,9 +228,25 @@ async def _apply_handoff(arguments, context, run):
     )):
         return ToolResult.error("permission.denied")
 
+    # A rollback in the destination must not expire the source run's ORM state.
+    async with AsyncSessionFactory() as target_db:
+        return await _apply_approved_handoff(
+            target_db, arguments, payload, user_id=user_id, source_id=source_id, operation_id=operation_id,
+            title=title, private=private, target_binding=target_binding if session_id else None,
+            target_model=target_model, start_binding=start_binding, source_model_id=source_model_id,
+        )
+
+
+async def _apply_approved_handoff(
+    db, arguments, payload, *, user_id, source_id, operation_id, title, private,
+    target_binding, target_model, start_binding, source_model_id,
+):
+    from mato_loop_backend.sessions import service
+
+    session_id, brief, run_id = arguments.session_id, arguments.brief, payload.run_id
+    starts_run = run_id is not None
     user = await db.get(UserAccount, user_id, populate_existing=True, with_for_update={"key_share": True})
     if user is None or not user.is_active:
-        await db.rollback()
         return ToolResult.error("permission.denied")
     if session_id is not None:
         target = await _existing_target(db, session_id, user_id, for_update=True)
@@ -241,7 +271,7 @@ async def _apply_handoff(arguments, context, run):
                                 "runId": str(run_id) if run_id else None, "queued": starts_run})
 
     response = await service.create_session(
-        SessionCreateRequest(project_id=project_id, content=brief if starts_run else None, run_id=run_id),
+        payload,
         user, db, attachments=None, storage_factory=SessionStorage,
         session_serializer=_session_payload, message_serializer=_message_payload,
         duplicate_submission=partial(
@@ -252,6 +282,7 @@ async def _apply_handoff(arguments, context, run):
         message_source="sessionHandoff", start_implementation=arguments.mode == "implement",
         handoff_source_id=source_id if brief else None, handoff_private=private,
         handoff_note=brief if arguments.mode == "note" else None,
+        handoff_source_model_id=source_model_id, expected_handoff_start=start_binding,
     )
     return ToolResult.json({
         **response["session"], "url": f"/chat?session={response['session']['id']}",

@@ -1,4 +1,5 @@
 import json
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -54,6 +55,17 @@ def handoff(monkeypatch):
                               tool_settings=ToolSettings())
     allow = AsyncMock(return_value=True)
     create = AsyncMock(return_value={"session": {"id": str(uuid4())}})
+    @asynccontextmanager
+    async def destination_db():
+        yield db
+
+    monkeypatch.setattr(handoff_tools, "AsyncSessionFactory", destination_db)
+    monkeypatch.setattr(service, "prepare_new_session", AsyncMock(return_value=(
+        ChatSession(agent_profile_id=BUILD_PROFILE_ID), AiSettings(), None,
+    )))
+    monkeypatch.setattr(service, "resolve_new_handoff_model", Mock(return_value=(
+        [str(uuid4()), str(uuid4()), "local", "private"], "Local",
+    )))
     monkeypatch.setattr(access, "allow", allow)
     monkeypatch.setattr(service, "create_session", create)
     return context, run, project, allow, create
@@ -67,7 +79,9 @@ async def test_handoff_approves_the_exact_effect_and_reuses_project_session_crea
     result = await _handoff(arguments, context)
     request = allow.await_args.args[1]
     assert request.available_decisions == ("allow_once", "deny")
-    assert [item.value for item in request.display_items][3:] == ([f"/chat?session={context.session.id}", brief] if brief else [])
+    assert [item.value for item in request.display_items][3:] == (
+        ["Local", f"/chat?session={context.session.id}", brief] if brief else []
+    )
     payload = create.await_args.args[0]
     assert payload.project_id == project.id and payload.content == brief
     assert payload.model_fields_set == {"project_id", "content", "run_id"}

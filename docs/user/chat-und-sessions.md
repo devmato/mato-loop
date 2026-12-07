@@ -69,7 +69,9 @@ Der Zusatz ist optional: `/plan` allein greift das besprochene Vorhaben auf, `/c
 
 Sag zum Beispiel „Plane diese Idee in einer neuen Session weiter“ oder „Leg die Idee im Chat Voice-Prototyp ab“. In der Web-UI prüfst du Ziel, Aktion und den Übergabetext samt Quelllink. **Nur ablegen** speichert eine Notiz, **Dort weiterarbeiten** startet einen Auftrag. Läuft im Ziel bereits ein Auftrag, wartet der neue in der Warteschlange. Du bleibst im Ausgangschat und bekommst einen Ziellink. Verlauf, Dateien und Freigaben werden nicht kopiert.
 
-Neue Sessions entstehen standardmäßig im aktuellen Projekt. Du kannst ein anderes Projekt oder ausdrücklich „ohne Projekt“ wählen. Private Übergaben brauchen ein privates Ziel und zum Start ein privates Modell. Sag „Leg das Projekt Voice-Prototyp an“, um mit separater Freigabe ein Projekt ohne Rechner und Arbeitsverzeichnis anzulegen. „Bereite die Übergabe vor“ liefert nur einen Entwurf; im Plan-Profil bleibt es beim Entwurf.
+Neue Sessions entstehen standardmäßig im aktuellen Projekt. Du kannst ein anderes Projekt oder ausdrücklich „ohne Projekt“ wählen. Private Übergaben brauchen ein privates Ziel und zum Start ein privates Modell. Ist für eine neue Zielsession kein nutzbares privates Modell voreingestellt, kann MatoLoop das private Modell des Ausgangschats vorschlagen. Prüfe das **Zielmodell** in der Freigabe; ohne geeignetes privates Modell startet der Auftrag nicht.
+
+Sag „Leg das Projekt Voice-Prototyp an“, um mit separater Freigabe ein Projekt ohne Rechner und Arbeitsverzeichnis anzulegen. „Bereite die Übergabe vor“ liefert nur einen Entwurf; im Plan-Profil bleibt es beim Entwurf.
 
 ### Eine Unterhaltung kopieren
 
