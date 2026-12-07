@@ -92,6 +92,7 @@ async def native_database(request, tmp_path, monkeypatch):
     factory = async_sessionmaker(engine, expire_on_commit=False)
     owned_runs = set()
     cleanup_before = set(run_events._cleanup_tasks)
+    deliveries_before = set(message_queue._deliveries.values())
     monkeypatch.setattr(config, "data_dir", tmp_path)
     monkeypatch.setattr(config, "embedding_enabled", False)
     monkeypatch.setattr(config, "web_push_enabled", False)
@@ -147,7 +148,10 @@ async def native_database(request, tmp_path, monkeypatch):
         try:
             # Stop and join only this fixture's runs before dropping its committed data.
             await asyncio.gather(*(AgentRuntime.cancel_and_wait(run_id) for run_id in owned_runs))
-            cleanup = set(run_events._cleanup_tasks) - cleanup_before
+            # Run finalization can schedule queue delivery outside the run task.
+            cleanup = (set(run_events._cleanup_tasks) - cleanup_before) | (
+                set(message_queue._deliveries.values()) - deliveries_before
+            )
             for task in cleanup:
                 task.cancel()
             await asyncio.gather(*cleanup, return_exceptions=True)
@@ -241,6 +245,27 @@ async def test_admission_account_lock_allows_first_personal_settings_insert(nati
         await settings.execute(text("SET LOCAL lock_timeout = '2s'"))
         record = await SettingsStore.save(settings, UserAgentProfilesSettings(), user_id=fixture.user.id)
         assert record.user_id == fixture.user.id
+
+
+async def test_message_queue_claims_head_after_transient_session_lock(native_database, monkeypatch):
+    fixture = native_database
+    async with fixture.factory() as writer, fixture.factory() as delivery:
+        session = ChatSession(user_id=fixture.user.id, title="Queue contention")
+        writer.add(session)
+        await writer.flush()
+        request_id = uuid4()
+        await message_queue.enqueue(writer, session, request_id, {"content": "Next"})
+        await writer.commit()
+        await writer.scalar(select(ChatSession.id).where(ChatSession.id == session.id).with_for_update())
+
+        async def release_lock(_delay):
+            await writer.commit()
+
+        monkeypatch.setattr(message_queue, "asyncio", SimpleNamespace(sleep=release_lock))
+
+        _, entry = await message_queue._lock_queue_head(delivery, session.id, fixture.user.id)
+
+        assert entry is not None and entry.id == request_id
 
 
 async def test_personal_variable_rename_keeps_concurrent_value(native_database):

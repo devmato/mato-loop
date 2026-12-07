@@ -3264,7 +3264,8 @@ async def test_existing_session_retry_reschedules_queued_run(monkeypatch) -> Non
     schedule.assert_called_once_with(run)
 
 
-async def test_existing_session_message_passes_profile_to_next_run(monkeypatch) -> None:
+@pytest.mark.parametrize("has_history", [False, True])
+async def test_existing_session_message_passes_profile_to_next_run(monkeypatch, has_history) -> None:
     from mato_loop_backend.sessions import service as session_service
 
     user = _user()
@@ -3273,7 +3274,7 @@ async def test_existing_session_message_passes_profile_to_next_run(monkeypatch) 
     run = AgentRun(id=uuid4(), session_id=session.id, agent_profile_id=selected_profile)
     message = Message(id=uuid4(), session_id=session.id, role="user", content="Next")
     db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [session, False, None, None, message]
+    db.scalar.side_effect = [session, False, None, uuid4() if has_history else None, message]
     provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
     model = ModelConfig(provider_id=provider.id, model_id="model")
     ai = AiSettings(providers=[provider], models=[model], default_model_id=model.id)
@@ -3294,9 +3295,13 @@ async def test_existing_session_message_passes_profile_to_next_run(monkeypatch) 
         db,
     )
 
-    load_ai.assert_awaited_once_with(db, user.id)
-    assert grant.await_args.args[:2] == (db, session.id)
-    assert grant.await_args.args[5] == selected_profile
+    if has_history:
+        load_ai.assert_not_awaited()
+        grant.assert_not_awaited()
+    else:
+        load_ai.assert_awaited_once_with(db, user.id)
+        assert grant.await_args.args[:2] == (db, session.id)
+        assert grant.await_args.args[5] == selected_profile
     assert start.await_args.kwargs["agent_profile_id_override"] == selected_profile
     assert result["agentProfileId"] == str(selected_profile)
 

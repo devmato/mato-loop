@@ -9,10 +9,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import case, delete, inspect, select, tuple_, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
+from sqlalchemy.orm.attributes import set_committed_value
 
 import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.activity import run_activity_label
@@ -68,6 +69,7 @@ from mato_loop_backend.models import (
     ApprovalRequest,
     AutomationRun,
     ChatSession,
+    ContextSummary,
     ExecutionAgent,
     Message,
     PermissionGrant,
@@ -1119,7 +1121,10 @@ class AgentRuntime:
                     if run_id in cls._interrupted_runs:
                         raise asyncio.CancelledError
                     await session_execution.acquire(run_id, session_id)
-                    transition_run_status(run, "running")
+                    admitted_at = datetime.now(UTC)
+                    queue_ms = (max(0, round((admitted_at - run.created_at).total_seconds() * 1_000))
+                                if run.created_at is not None else None)
+                    transition_run_status(run, "running", now=admitted_at)
                     await db.commit()
                     if diagnostics_active:
                         schedule_diagnostic_event(
@@ -1129,6 +1134,7 @@ class AgentRuntime:
                             session_id=session_id,
                             run_id=run.id,
                             payload={
+                                "queueMs": queue_ms,
                                 "modelName": run.model_name,
                                 "modelConfigId": str(run.model_config_id)
                                 if run.model_config_id
@@ -1512,20 +1518,35 @@ class AgentRuntime:
         return await execute_loop_body(cls, db, run, visible_response, ephemeral_images, one_time_secrets)
 
     @staticmethod
-    async def _records(db: AsyncSession, session_id: UUID) -> list[Message]:
-        return list(
-            (
-                await db.scalars(
-                    select(Message)
-                    .options(selectinload(Message.attachments))
-                    .where(
-                        Message.session_id == session_id,
-                        Message.error_code.is_(None),
-                    )
-                    .order_by(Message.created_at, Message.id)
-                )
-            ).all()
-        )
+    async def _records(db: AsyncSession, session_id: UUID, *, for_context: bool = False) -> list[Message]:
+        query = select(Message).options(selectinload(Message.attachments)).where(
+            Message.session_id == session_id, Message.error_code.is_(None),
+        ).order_by(Message.created_at, Message.id)
+        if for_context:
+            boundary = (await db.execute(
+                select(Message.created_at, Message.id).select_from(ContextSummary)
+                .join(Message, Message.id == ContextSummary.covered_through_message_id)
+                .where(ContextSummary.session_id == session_id, Message.session_id == session_id)
+                .order_by(ContextSummary.created_at.desc(), ContextSummary.id.desc()).limit(1)
+            )).first()
+            if boundary is not None:
+                host = Message.provider_data["_matoloop"]
+                # Only defer known large, plain tool bodies. Keep the rows, calls, media and
+                # policy metadata in canonical order, including all skill and snapshot inputs.
+                covered = (
+                    (tuple_(Message.created_at, Message.id) <= tuple_(*boundary))
+                    & (Message.role == "tool")
+                    & host["toolName"].astext.in_(("grep", "glob", "shell_run"))
+                    & host["toolSnapshot"].astext.is_(None)
+                ).is_(True)
+                rows = (await db.execute(query.options(defer(Message.content)).add_columns(
+                    case((~covered, Message.content)).label("context_content"),
+                ))).all()
+                for message, content in rows:
+                    if content is not None and "content" in inspect(message).unloaded:
+                        set_committed_value(message, "content", content)
+                return [message for message, _ in rows]
+        return list((await db.scalars(query)).all())
 
     @staticmethod
     async def _terminalize_incomplete_tool_calls(

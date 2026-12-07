@@ -13,7 +13,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import mato_loop_backend.agent.run_support as agent_run_support
-from mato_loop_backend.agent.context import load_missing_attachments, record_tool_previews
+from mato_loop_backend.agent.context import (
+    load_context_bodies,
+    load_missing_attachments,
+    record_tool_previews,
+)
 from mato_loop_backend.agent.git_context import (
     assigned_checkout,
     confirm_assigned_checkout,
@@ -302,6 +306,7 @@ async def execute_loop_body(
 
     git_probe_key = None
     git_probe_cache = {}
+    last_tool_result_at: float | None = None
     while True:
         continuation_received = await cls._await_continuations(run.id)
         if continuation_received:
@@ -405,7 +410,7 @@ async def execute_loop_body(
         )
         if delegated:
             memory_state = memory_policy.EffectiveMemory(False, False, False)
-        records = await cls._records(db, chat_session.id)
+        records = await cls._records(db, chat_session.id, for_context=True)
         review_context = ""
         from mato_loop_backend.agent.interaction_context import interaction_context, run_records
         from mato_loop_backend.agent.session_execution import has_other_runs
@@ -481,6 +486,8 @@ async def execute_loop_body(
         )).items():
             session_contexts[message_id] = {"session": session_contexts.get(message_id, ""), "worktrees": worktrees}
         if chat_session.parent_session_id is None and has_other_runs(run.id, chat_session.id):
+            # Interleaved review can copy a message before the checkpoint is validated.
+            await load_context_bodies(db, records, {item.id for item in records})
             records, review_context = await interaction_context(db, chat_session, run, records)
         memory_started = time.monotonic()
         memory_turn = await prepare_memory_context(
@@ -846,6 +853,11 @@ async def execute_loop_body(
         result = model_turn.result
         provider_duration_ms = model_turn.duration_ms
         provider_started_at = model_turn.started_at
+        tool_to_model_ms = (
+            round((provider_started_at - last_tool_result_at) * 1_000)
+            if last_tool_result_at is not None else None
+        )
+        last_tool_result_at = None
         provider_timing = model_turn.timing
         streamed_reasoning_state = model_turn.streamed_reasoning
         diagnostics_active = model_turn.diagnostics_active
@@ -937,6 +949,19 @@ async def execute_loop_body(
             **provider_timing,
         }
         if diagnostics_active:
+            schedule_diagnostic_event(
+                chat_session.user_id, "model.timing", component="provider",
+                session_id=chat_session.id, run_id=run.id, correlation_id=model_correlation_id,
+                payload={
+                    "modelRequest": model_requests,
+                    "contextPreparationMs": performance["contextPreparationMs"],
+                    "contextPreparation": performance["contextPreparation"],
+                    "providerDurationMs": provider_duration_ms,
+                    "timeToFirstSignalMs": performance["timeToFirstSignalMs"],
+                    "toolToModelMs": tool_to_model_ms,
+                    **provider_timing,
+                },
+            )
             schedule_diagnostic_event(
                 chat_session.user_id,
                 "model.completed",
@@ -1141,6 +1166,7 @@ async def execute_loop_body(
             )
         finally:
             cls._tool_active_runs.discard(run.id)
+        last_tool_result_at = batch.last_result_persisted_at
         if run.id in cls._redirected_runs and run.id in cls._user_cancelled_runs:
             raise asyncio.CancelledError
         research_tool_calls_used = batch.research_tool_calls_used

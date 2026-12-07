@@ -69,8 +69,26 @@ async def load_missing_attachments(db: AsyncSession, records: list[Message]) -> 
         await db.scalars(select(Message).where(Message.id.in_(missing_ids)).options(selectinload(Message.attachments)))
 
 
+async def load_context_bodies(db: AsyncSession, records: list[Message], active_ids: set[UUID]) -> None:
+    # Readback can reference an arbitrary earlier result, including another readback.
+    may_read_back = any(call.get("name") in {"session_read", "session_tool_result_read"}
+                        for item in records if item.role == "assistant"
+                        for call in item.tool_calls or () if isinstance(call, dict))
+    missing = [item.id for item in records if isinstance(item, Message)
+               and "content" in inspect(item).unloaded
+               and (may_read_back or item.id in active_ids or any(a.kind == "image" for a in item.attachments))]
+    if missing:
+        await db.scalars(select(Message).where(Message.id.in_(missing)))
+
+
 def _projection_record(item: Message) -> SimpleNamespace:
-    snapshot = projection_copy(item) if isinstance(item, Message) else SimpleNamespace(**vars(item))
+    if isinstance(item, Message) and "content" in inspect(item).unloaded:
+        # A covered tool body is not itself projected. Keep its identity for call pairing and checkpoints.
+        snapshot = SimpleNamespace(**{column.key: getattr(item, column.key)
+                                     for column in item.__table__.columns if column.key != "content"},
+                                   content="", attachments=item.attachments)
+    else:
+        snapshot = projection_copy(item) if isinstance(item, Message) else SimpleNamespace(**vars(item))
     snapshot.attachments = [
         SimpleNamespace(**{column.key: getattr(attachment, column.key) for column in MessageAttachment.__table__.columns})
         if isinstance(attachment, MessageAttachment) else attachment
@@ -341,6 +359,7 @@ class ContextManager:
         characters_per_token = model.characters_per_token
         pending_summary: ContextSummary | None = None
         await load_missing_attachments(db, records)
+        await load_context_bodies(db, records, {item.id for item in active_records})
         # Only the projection view crosses the thread boundary; originals stay
         # attached to this session for updating replay and compaction state.
         projection_records = {item.id: _projection_record(item) for item in records}

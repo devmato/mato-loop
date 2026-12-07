@@ -360,7 +360,8 @@ async def test_stream_records_argument_status_before_normalization(monkeypatch, 
         "mato_loop_backend.providers.openai_compatible.httpx.AsyncClient",
         lambda **kwargs: real_client(transport=transport, **kwargs),
     )
-    request = ProviderRequest(model="local", messages=[])
+    tool_signals = []
+    request = ProviderRequest(model="local", messages=[], on_tool_signal=lambda: tool_signals.append(True))
     if api == "chat":
         result = await chat_completions(
             base_url="https://provider.test/v1",
@@ -372,6 +373,7 @@ async def test_stream_records_argument_status_before_normalization(monkeypatch, 
             url="https://provider.test/v1/responses", headers={}, request=request, on_delta=None,
         )
     assert (result.tool_calls[0].arguments_status, result.tool_calls[0].arguments) == (status, arguments)
+    assert tool_signals
 
 
 async def test_chat_stream_stops_at_done_without_waiting_for_eof(monkeypatch) -> None:

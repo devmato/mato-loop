@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -15,6 +16,7 @@ from mato_loop_backend.agent.activity import run_activity_label
 from mato_loop_backend.agent.run_contracts import ApprovalResolution
 from mato_loop_backend.agent.run_timing import run_timing_payload, transition_run_status
 from mato_loop_backend.agent.subagents import parent_run_for_child, permission_origin, provenance
+from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
 from mato_loop_backend.events import run_events
 from mato_loop_backend.execution import ExecutionClient, ExecutionClientError, WorkspaceStatResult
 from mato_loop_backend.execution.manager import execution_agent_connections
@@ -210,8 +212,17 @@ async def request_approval(
             await NotificationService.deliver_after_commit(notification_id)
         from mato_loop_backend.agent.session_execution import interaction_wait
 
+        wait_started_at = time.monotonic()
         async with interaction_wait(run_id):
-            decision = await asyncio.shield(waiter)
+            try:
+                decision = await asyncio.shield(waiter)
+            finally:
+                if getattr(run, "_diagnostics_active", False) is True:
+                    schedule_diagnostic_event(
+                        chat_session.user_id, "tool.approvalWait", component="tool",
+                        session_id=chat_session.id, run_id=run_id, correlation_id=call.id,
+                        payload={"durationMs": round((time.monotonic() - wait_started_at) * 1_000)},
+                    )
     except asyncio.CancelledError:
         await db.rollback()
         current = await db.get(ApprovalRequest, approval_id)

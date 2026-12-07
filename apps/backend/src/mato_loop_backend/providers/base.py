@@ -255,6 +255,7 @@ class ProviderRequest:
     turn_state: ProviderTurnState | None = field(default=None, repr=False, compare=False)
     observe_body: Callable | None = field(default=None, repr=False, compare=False)
     transport_diagnostic: dict | None = field(default=None, repr=False, compare=False)
+    on_tool_signal: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(slots=True)

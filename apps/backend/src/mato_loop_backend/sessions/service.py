@@ -2004,11 +2004,11 @@ async def continue_run(
 
 async def start_message(db: AsyncSession, item: ChatSession, content: str, profile_id: UUID, **runtime_options) -> AgentRun:
     await validate_agent_profile(db, item.user_id, profile_id)
-    ai = apply_session_ai(await load_effective_ai(db, item.user_id), item, profile_id)
     if await db.scalar(select(Message.id).where(
         Message.session_id == item.id,
         Message.provider_data["_matoloop"]["source"]["noteOnly"].as_boolean().is_distinct_from(True),
     ).limit(1)) is None:
+        ai = apply_session_ai(await load_effective_ai(db, item.user_id), item, profile_id)
         resolved = runtime_options.get("resolved_directory")
         if resolved is None:
             directory, directory_policy = await validate_execution_preferences(

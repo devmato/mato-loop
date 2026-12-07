@@ -72,7 +72,7 @@ async def complete_model_turn(
     visible_response.user_message_created_at = user_message.created_at if user_message else None
     user_message_id = str(user_message.id) if user_message else None
     started_at = time.monotonic()
-    timing: dict[str, int | None] = {"firstReasoningMs": None, "firstTextMs": None}
+    timing: dict[str, int | None] = {"firstReasoningMs": None, "firstTextMs": None, "firstToolCallMs": None}
     held_text: list[str] = []
 
     def mark_first_signal(key: str) -> None:
@@ -226,6 +226,7 @@ async def complete_model_turn(
             on_delta=on_delta, on_reasoning=on_reasoning,
             on_warning=on_warning, on_retry=on_provider_retry,
             on_transport_event=on_transport_event if diagnostics_active else None,
+            on_tool_signal=lambda: mark_first_signal("firstToolCallMs"),
             turn_state=provider_turn_state,
             # End context and credential preparation before waiting on the provider.
             # The run keeps its execution slot, not its database connection.

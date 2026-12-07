@@ -137,6 +137,7 @@ async def persist_tool_result(
             "_matoloop": {
                 "runId": str(run.id),
                 "toolName": call.name,
+                **({"grepProjection": "grouped-v1"} if call.name == "grep" and not metadata.get("errorCode") else {}),
                 **({"outputPreview": False} if metadata.get("outputPreview") is False else {}),
                 **(execution_binding or {}),
                 **({"shellExecution": metadata["shellExecution"]}
@@ -277,6 +278,7 @@ async def persist_tool_result(
 
 @dataclass
 class ToolBatchResult:
+    last_result_persisted_at: float | None = None
     research_tool_calls_used: int = 0
     research_used: bool = False
     openscad_render_pending: bool = False
@@ -422,6 +424,7 @@ async def execute_tool_batch(
         nonlocal superseded, repository_deferred
         read_started = False
         started_at = None
+        execution_ms = None
         user_denied = False
         selected_toolset = dispatch_toolset if call.via_dispatch else toolset
         bound_tool = selected_toolset.tools.get(call.name) if selected_toolset is not None else None
@@ -648,15 +651,24 @@ async def execute_tool_batch(
                     session_id=session.id, run_id=run.id, correlation_id=call.id,
                     payload={
                         "name": call.name, "display": display,
+                        "modelRequest": model_request,
                         "argumentKeys": sorted(call.arguments),
                         "executionAgentId": str(run.execution_agent_id) if run.execution_agent_id else None,
                     },
                 )
+            async def execute_bound_tool() -> ToolResult:
+                try:
+                    return await selected_toolset.execute(call, tool_context)
+                finally:
+                    nonlocal execution_ms
+                    if diagnostics_active:
+                        execution_ms = round((time.monotonic() - started_at) * 1_000)
+
             try:
                 if parallel:
                     handler_started = asyncio.get_running_loop().create_future()
                     tool_context.handler_started = lambda: handler_started.set_result(None)
-                    task = asyncio.create_task(selected_toolset.execute(call, tool_context))
+                    task = asyncio.create_task(execute_bound_tool())
                     read_started = True
                     active_reads.add(task)
                     # Only the opted-in handler may overlap. Registry preparation and
@@ -668,7 +680,7 @@ async def execute_tool_batch(
                     tool_result = await task
                     active_reads.discard(task)
                 else:
-                    tool_result = await selected_toolset.execute(call, tool_context)
+                    tool_result = await execute_bound_tool()
             except ToolCallSuperseded:
                 superseded = True
                 tool_result = ToolResult.error("tool.superseded")
@@ -795,6 +807,7 @@ async def execute_tool_batch(
         if repairable:
             metadata["toolRepair"] = "pending"
         duration_ms = round((time.monotonic() - started_at) * 1_000) if diagnostics_active and started_at is not None else None
+        persistence_started_at = time.monotonic() if diagnostics_active else None
         tool_message, content, metadata = await persist_tool_result(
             db, run, session, call, content=content, metadata=metadata,
             attachments=attachments, file_actions=file_actions,
@@ -802,7 +815,8 @@ async def execute_tool_batch(
             limits=limits, attachment_service=attachment_service,
             execution_binding=execution_binding,
         )
-        if diagnostics_active:
+        if persistence_started_at is not None:
+            state.last_result_persisted_at = time.monotonic()
             schedule_diagnostic_event(
                 session.user_id, "tool.completed", component="tool",
                 session_id=session.id, run_id=run.id, correlation_id=call.id,
@@ -810,6 +824,9 @@ async def execute_tool_batch(
                     "name": call.name, "errorCode": metadata.get("errorCode"),
                     "messageId": str(tool_message.id), "resultCharacters": len(content),
                     "attachmentCount": len(attachments), "durationMs": duration_ms, "userDenied": user_denied,
+                    "modelRequest": model_request,
+                    "dispatchMs": execution_ms,
+                    "persistenceMs": round((state.last_result_persisted_at - persistence_started_at) * 1_000),
                     **({"repeatOf": metadata["repeatOf"]} if "repeatOf" in metadata else {}),
                     **({"argumentsStatus": call.arguments_status}
                        if metadata.get("errorCode") and call.arguments_status is not None else {}),

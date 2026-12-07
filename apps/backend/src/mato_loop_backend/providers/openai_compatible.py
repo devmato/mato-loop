@@ -1050,6 +1050,8 @@ async def chat_completions(
                         if on_delta:
                             await on_delta(answer_delta)
                 for fragment in delta.get("tool_calls") or []:
+                    if not calls and request.on_tool_signal is not None:
+                        request.on_tool_signal()
                     index = int(fragment.get("index", 0))
                     call = calls.setdefault(index, {"id": "", "name": "", "arguments": None})
                     call["id"] += fragment.get("id") or ""
@@ -1193,6 +1195,8 @@ async def responses_api(
                 elif event_type == "response.output_item.added":
                     item = event.get("item") or {}
                     if item.get("type") == "function_call":
+                        if not calls and request.on_tool_signal is not None:
+                            request.on_tool_signal()
                         key = item.get("id") or item.get("call_id")
                         calls[str(key)] = {
                             "id": item.get("call_id") or str(key),
@@ -1202,6 +1206,8 @@ async def responses_api(
                     elif item.get("type") == "reasoning" and item.get("encrypted_content"):
                         provider_data["reasoning_encrypted_content"] = item["encrypted_content"]
                 elif event_type == "response.function_call_arguments.delta":
+                    if not calls and request.on_tool_signal is not None:
+                        request.on_tool_signal()
                     key = str(event.get("item_id") or event.get("call_id"))
                     call = calls.setdefault(
                         key,
@@ -1217,6 +1223,8 @@ async def responses_api(
                     item = event.get("item") or {}
                     replay_items.extend(_responses_replay_items([item]))
                     if item.get("type") == "function_call":
+                        if not calls and request.on_tool_signal is not None:
+                            request.on_tool_signal()
                         key = str(item.get("id") or item.get("call_id"))
                         arguments = item.get("arguments")
                         previous = calls.get(key, {}).get("arguments")

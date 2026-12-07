@@ -784,6 +784,7 @@ class ProviderService:
         on_warning: Callable[[str], Awaitable[None]] | None = None,
         on_retry: Callable[[int, int, int | None, str, float], Awaitable[None]] | None = None,
         on_transport_event: Callable[[str, dict], None] | None = None,
+        on_tool_signal: Callable[[], None] | None = None,
         timeout: float = 300,
         max_output_tokens: int | None = None,
         estimated_input_tokens: int | None = None,
@@ -1077,6 +1078,7 @@ class ProviderService:
                     logger.warning("Could not start token usage attempt: %s", type(exc).__name__)
             diagnostic = {"attempt": attempt} if codex_turn and on_transport_event else None
             request.transport_diagnostic = diagnostic
+            request.on_tool_signal = on_tool_signal
             started_at = time.monotonic()
             try:
                 result = await operation()
@@ -1100,6 +1102,9 @@ class ProviderService:
                 raise
             finally:
                 request.transport_diagnostic = None
+                request.on_tool_signal = None
+            if result.tool_calls and on_tool_signal is not None:
+                on_tool_signal()
             if attempt > 1 and diagnostic is not None and on_transport_event and "transport" in diagnostic:
                 on_transport_event("model.transportRecovered", diagnostic)
             elif diagnostic is not None and on_transport_event and "inputMode" in diagnostic:

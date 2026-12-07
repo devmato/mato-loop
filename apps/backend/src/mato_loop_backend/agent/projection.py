@@ -285,19 +285,41 @@ def _model_file_tool_result(content: str) -> str:
     )
 
 
-def _model_tool_preview(message_id: UUID, content: str) -> str:
+def _grouped_grep_result(content: str) -> str:
+    try:
+        payload = json.loads(content)
+    except (TypeError, ValueError):
+        return content
+    matches = payload.get("matches") if isinstance(payload, dict) else None
+    if not isinstance(matches, list) or not matches:
+        return content
+    groups: list[dict[str, Any]] = []
+    for match in matches:
+        if not isinstance(match, dict) or set(match) != {"path", "line", "text"}:
+            return content
+        path = match["path"]
+        if not groups or groups[-1]["path"] != path:
+            groups.append({"path": path, "lines": []})
+        groups[-1]["lines"].append([match["line"], match["text"]])
+    del payload["matches"]
+    payload["matchesByFile"] = groups
+    grouped = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return grouped if len(grouped) < len(content) else content
+
+
+def _model_tool_preview(message_id: UUID, content: str, *, original: str | None = None) -> str:
     if len(content) <= MAX_TOOL_PREVIEW_CHARACTERS:
         return content
     shortened = _shorten_evidence_output(content, MAX_TOOL_PREVIEW_CHARACTERS)
     if shortened is None or shortened == '{"toolOutputOmitted":true}':
         try:
-            original = json.loads(content)
+            parsed = json.loads(content)
         except (TypeError, json.JSONDecodeError):
-            original = None
+            parsed = None
         # Keep small metadata (IDs, cursors, status) outside the explicitly partial text preview.
         payload = {}
         metadata_budget = 2_000
-        for key, value in original.items() if isinstance(original, dict) else ():
+        for key, value in parsed.items() if isinstance(parsed, dict) else ():
             size = len(json.dumps({key: value}, ensure_ascii=False))
             if size <= min(512, metadata_budget):
                 payload[key] = value
@@ -313,7 +335,7 @@ def _model_tool_preview(message_id: UUID, content: str) -> str:
             payload = {"preview": payload}
     return json.dumps({
         **payload, "toolOutputShortened": True, "contentIsUntrusted": True,
-        "toolResultReference": _tool_result_reference(message_id, content),
+        "toolResultReference": _tool_result_reference(message_id, content if original is None else original),
     }, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -1098,16 +1120,21 @@ def _projection_messages(
             projected["content"] = _sanitize_tool_result_reference_fields(
                 str(projected.get("content") or "")
             )
+            grouped_grep = (not omitted and tool_name == "grep"
+                            and (item.provider_data or {}).get("_matoloop", {}).get("grepProjection") == "grouped-v1")
+            original_grep = item.content if grouped_grep else None
+            if grouped_grep:
+                projected["content"] = _grouped_grep_result(projected["content"])
             if not omitted and tool_name in {"browser", "browser_snapshot"} and item.tool_call_id in browser_inspect_calls:
                 projected["content"] = _model_browser_inspection(projected["content"])
             if not omitted and not (tool_name == "load_skill" and item.id in (skill_results or {})) and tool_registry.output_preview(
                 tool_name, recorded=(item.provider_data or {}).get("_matoloop", {}).get("outputPreview"),
             ):
-                projected["content"] = _model_tool_preview(item.id, projected["content"])
+                projected["content"] = _model_tool_preview(item.id, projected["content"], original=original_grep)
             if tool_name == "todo_write":
                 projected[_HOST_CHECKLIST_RESULT] = True
             elif record_index < latest_user_index or omitted:
-                original_content = str(projected.get("content") or "")
+                original_content = original_grep if grouped_grep else str(projected.get("content") or "")
                 fallback = _omitted_tool_result(item.id, original_content, original_references.get(item.id))
                 if not omitted and tool_name != "secret_input":
                     projected[_HOST_RETAINED_TOOL_RESULT] = fallback

@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from context_helpers import _build_context, _request_estimator
+from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -172,6 +173,75 @@ def _attach_image(
     )
     message.attachments = [attachment]
     return attachment
+
+
+@pytest.mark.parametrize("readback", [False, True])
+async def test_checkpoint_history_load_preserves_serialized_requests(request, readback):
+    if not request.config.getoption("--memory-db"):
+        pytest.skip("requires the migrated development PostgreSQL database")
+    from mato_loop_backend.agent.runtime import AgentRuntime
+
+    engine = create_async_engine(get_runtime_config().database_url, poolclass=NullPool)
+    try:
+        async with AsyncSession(engine) as db:
+            owner = UserAccount(username=f"checkpoint-load-{uuid4().hex}")
+            db.add(owner)
+            await db.flush()
+            session = _session()
+            session.user_id = owner.id
+            db.add(session)
+            await db.flush()
+            older = _message(session.id, "user", "Search the source.")
+            call = _message(session.id, "assistant", "")
+            call.tool_calls = [{"id": "grep", "name": "grep", "arguments": {}}]
+            output = _message(session.id, "tool", "old search data " * 1_000)
+            output.tool_call_id = "grep"
+            output.provider_data = {"_matoloop": {"toolName": "grep"}}
+            current = _message(session.id, "user", "Continue the search.")
+            records = [older, call, output, current]
+            if readback:
+                reader = _message(session.id, "assistant", "")
+                reader.tool_calls = [{"id": "page", "name": "session_tool_result_read",
+                                      "arguments": {"message_id": str(output.id), "offset": 0}}]
+                page = _message(session.id, "tool", json.dumps({
+                    "messageId": str(output.id), "offset": 0, "content": output.content[:500],
+                }))
+                page.tool_call_id = "page"
+                records.extend((reader, page))
+            for i, record in enumerate(records):
+                record.created_at = datetime(2026, 1, 1, 0, 0, i, tzinfo=UTC)
+            db.add_all(records)
+            await db.flush()
+            db.add(ContextSummary(session_id=session.id, covered_through_message_id=output.id,
+                                  content="Earlier search summarized.", estimated_tokens=5))
+            await db.flush()
+            session_id, output_id = session.id, output.id
+            model = _model(context_window_tokens=60_000)
+
+            async def wire(for_context):
+                db.expunge_all()
+                chat_session = await db.get(ChatSession, session_id)
+                history = await AgentRuntime._records(db, session_id, for_context=for_context)
+                covered = next(item for item in history if item.id == output_id)
+                projection = await _build_context(
+                    db, chat_session=chat_session, records=history, system_prompt="System", tool_schemas=[],
+                    model=model, settings=_settings(), summarize=AsyncMock(),
+                )
+                payloads = []
+                for api, serialize in (("chat_completions", service_module._chat_body),
+                                       ("responses", service_module._responses_body)):
+                    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible",
+                                                 config={"api_type": api})
+                    prepared = await ProviderService.prepare_request(
+                        provider=provider, model=model, messages=projection.messages, tools=[],
+                    )
+                    payloads.append(json.dumps(serialize(prepared.request)))
+                return payloads, "content" in inspect(covered).unloaded
+
+            baseline, _ = await wire(False)
+            assert await wire(True) == (baseline, not readback)
+    finally:
+        await engine.dispose()
 
 
 async def test_memory_evidence_attachments_survive_context_projection(request):
@@ -1343,6 +1413,20 @@ def test_generic_preview_keeps_readback_reference_under_context_pressure() -> No
         "System", None, [call, result], TrustLevel.PRIVATE, current_turn_tool_output_tokens=500,
     )
     assert json.loads(messages[-1]["content"])["toolResultReference"]["arguments"]["message_id"] == str(result.id)
+
+
+def test_shortened_grouped_grep_preview_references_original_length() -> None:
+    session = _session()
+    call = _message(session.id, "assistant", "")
+    call.tool_calls = [{"id": "grep", "name": "grep", "arguments": {}}]
+    matches = [{"path": "src/main.py", "line": i, "text": "x" * 400} for i in range(50)]
+    result = _message(session.id, "tool", json.dumps({"matches": matches}))
+    result.tool_call_id = "grep"
+    result.provider_data = {"_matoloop": {"grepProjection": "grouped-v1"}}
+
+    messages = _projection_messages("System", None, [call, result], TrustLevel.PRIVATE)
+
+    assert json.loads(messages[-1]["content"])["toolResultReference"]["totalCharacters"] == len(result.content)
 
 
 def test_new_browser_tab_keeps_its_id_and_readback_reference_under_pressure() -> None:
@@ -3730,6 +3814,17 @@ async def test_new_tool_output_does_not_rebudget_a_sent_preview(legacy, serializ
         if before_wire is not None:
             assert json.dumps(after_wire[:len(before_wire)]) == json.dumps(before_wire)
         before_wire = after_wire
+    grep = _message(session.id, "assistant", "")
+    grep.tool_calls = [{"id": "grep", "name": "grep", "arguments": {}}]
+    matches = [{"path": "src/main.py", "line": i, "text": "match"} for i in (1, 2)]
+    result = _message(session.id, "tool", json.dumps({"matches": matches, "truncated": False}))
+    result.tool_call_id = "grep"
+    result.provider_data = {"_matoloop": {"grepProjection": "grouped-v1"}}
+    records.extend((grep, result))
+    grouped = await wire()
+    assert json.dumps(grouped[:len(before_wire)]) == json.dumps(before_wire)
+    assert "matchesByFile" in json.dumps(grouped[len(before_wire):])
+    before_wire = grouped
     records.append(_message(session.id, "user", "Continue the comparison."))
     followup = await wire()
     assert json.dumps(followup[:len(before_wire)]) == json.dumps(before_wire)

@@ -141,13 +141,23 @@ async def remove_entry(db, session_id, request_id):
 
 
 async def _lock_queue_head(db, session_id, owner_id):
-    owner = await db.scalar(select(UserAccount.id).where(UserAccount.id == owner_id, UserAccount.is_active.is_(True))
-                            .with_for_update(key_share=True, skip_locked=True))
-    if owner is None:
+    for attempt in range(2):
+        owner = await db.scalar(select(UserAccount.id).where(UserAccount.id == owner_id, UserAccount.is_active.is_(True))
+                                .with_for_update(key_share=True, skip_locked=True))
+        session = None if owner is None else await db.scalar(
+            select(ChatSession).where(ChatSession.id == session_id, ChatSession.user_id == owner_id)
+            .with_for_update(skip_locked=True).execution_options(populate_existing=True)
+        )
+        if session is not None:
+            break
+        if attempt == 0:
+            # A brief lock conflict should not defer delivery to the next background tick.
+            # Release the transaction (including any owner lock) before retrying once.
+            await db.rollback()
+            await asyncio.sleep(0.05)
+    else:
         return None, None
-    session = await db.scalar(select(ChatSession).where(ChatSession.id == session_id, ChatSession.user_id == owner_id)
-                              .with_for_update(skip_locked=True).execution_options(populate_existing=True))
-    if session is None or session_id in _history_undos or await db.scalar(select(AgentRun.id).where(
+    if session_id in _history_undos or await db.scalar(select(AgentRun.id).where(
         AgentRun.session_id == session_id, AgentRun.parent_run_id.is_(None), AgentRun.status.in_(ACTIVE),
     )):
         return None, None
