@@ -4225,6 +4225,41 @@ async def test_followup_compacts_oversized_protected_previous_turn(interrupted) 
     assert projection.compacted and projection.estimated_input_tokens <= projection.input_budget_tokens
 
 
+async def test_fitted_compaction_receives_the_decision_behind_a_short_continue() -> None:
+    session = _session()
+    decision = "Nach Jobende mit normalen Tools weiterarbeiten. Kein Git-Sonderfall. Computer-Einstellungen unverändert."
+    answer = "Die Frage zur Tool-Sperre ist geklärt: Wir entfernen den reinen Berichtsmodus."
+    result = '{"exitCode":0,"passed":7284}'
+    records = [_message(session.id, role, content) for role, content in [
+        ("user", "Verschlanke die Shell-Hintergrundjobs."),
+        ("assistant", "Earlier evidence. " * 800),
+        ("user", "Warum blockieren wir Tool-Aufrufe? Macht OpenCode das auch?"),
+        ("assistant", answer),
+        ("user", decision),
+        ("user", "los"),
+        ("assistant", ""),
+        ("tool", result),
+        ("user", "Aktualisiere auf develop und mach weiter."),
+    ]]
+    records[-3].tool_calls = [{"id": "checks", "name": "shell_run", "arguments": {}}]
+    records[-2].tool_call_id = "checks"
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    inputs = []
+
+    async def summarize_fitted(fit_source, _output_tokens):
+        inputs.append(fit_source(7_500).partition("RECENT EXCERPTS")[2])
+        return SummaryResult("Continue the approved Shell job work.", None)
+
+    await _build_context(
+        db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        model=_model(context_window_tokens=12_000), settings=_settings(),
+        summarize=AsyncMock(), summarize_fitted=summarize_fitted,
+    )
+
+    assert inputs and all(value in inputs[0] for value in (answer, decision, "\nlos", result))
+
+
 async def test_context_window_must_leave_an_input_budget() -> None:
     db = AsyncMock(spec=AsyncSession)
 

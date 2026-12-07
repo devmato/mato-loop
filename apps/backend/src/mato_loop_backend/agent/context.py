@@ -634,8 +634,7 @@ class ContextManager:
         if protected_start or latest is not None:
             prefix = active_records[:protected_start]
             suffix = active_records[protected_start:]
-            # Like OpenCode, keep the newest completed messages as bounded text beside the summary
-            # and summarize only what precedes them.
+            # Keep the newest completed messages as bounded text beside the summary.
             tail_tokens = max(0, min(15_000, target_tokens - estimated - summary_reserve - summary_overhead))
             # Use only what the normal projection made visible, never raw canonical text.
             wire_history = {message.get("source_message_id"): message
@@ -669,7 +668,7 @@ class ContextManager:
                 summary_prefix = []
             def fit_source(limit: int) -> str:
                 return agent_projection._summary_source(latest, transcript[:tail_start], max_characters=limit,
-                                                        raw_results=raw_results)
+                                                        raw_results=raw_results, recent_records=transcript[tail_start:])
 
             source = fit_source(int(max(0, input_budget - summary_overhead - reserved_output_tokens) * characters_per_token))
             output_tokens = max(1, input_budget - estimated - summary_overhead
