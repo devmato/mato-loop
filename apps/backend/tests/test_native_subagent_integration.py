@@ -222,6 +222,10 @@ async def test_private_project_handoff_starts_despite_inherited_public_model(nat
         assert "runId" in body, body
         fixture.owned_runs.add(UUID(body["runId"]))
     await _events(UUID(body["runId"]), "run.completed")
+    # A completed event can arrive before the run schedules its final queue check.
+    await asyncio.gather(*(AgentRuntime.cancel_and_wait(run_id) for run_id in fixture.owned_runs))
+    await asyncio.gather(*(task for session_id in (source_id, UUID(body["id"]))
+                           if (task := message_queue._deliveries.get(session_id)) is not None))
     async with fixture.factory() as db:
         target = (await db.scalars(select(ChatSession).where(ChatSession.project_id == project_id))).one()
         target_run = await db.get(AgentRun, UUID(body["runId"]))
