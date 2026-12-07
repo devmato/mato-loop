@@ -570,7 +570,15 @@ class MovePathArguments(CopyPathArguments):
 
 
 class ShellRunArguments(ElevatedArguments):
-    command: str = Field(min_length=1, max_length=256 * 1024)
+    command: str = Field(
+        min_length=1,
+        max_length=256 * 1024,
+        description=(
+            "Write readable source code for the selected shell. Insert a newline between separate commands, "
+            'for example "uname -r\\ndf -h" instead of "uname -r; df -h". '
+            "Indent blocks and wrap long lines without changing exit behavior."
+        ),
+    )
     environment: dict[
         Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")],
         UUID
