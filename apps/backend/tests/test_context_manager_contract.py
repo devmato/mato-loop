@@ -274,6 +274,7 @@ async def test_compaction_excludes_shell_job_tool_output_from_both_inputs():
             "private job bytes" in str(summarize_prefix.await_args)) == (1, False, False)
 
 
+@pytest.mark.usefixtures("skill_library")
 async def test_shell_completion_repairs_a_text_only_followup_call(monkeypatch):
     from runtime_helpers import _runtime_setup, _search_call, _search_result, _tool_messages
 
