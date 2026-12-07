@@ -18,7 +18,9 @@ Im gewählten Agentenprofil legst du die Rechte für **Skills laden** und **Skil
 
 Eine Freigabe **Für Session erlauben** kann weitere passende Skill-Aktionen in derselben Session abdecken und lässt sich bei den Session-Freigaben widerrufen.
 
-Für Skripte und lokale Ressourcen stellt MatoLoop eine Arbeitskopie auf dem ausgewählten Computer bereit. Die normalen Datei- und Shell-Rechte gelten weiterhin; benötigte Programme müssen dort verfügbar sein. Nach einem Computerwechsel wird die Arbeitskopie auf dem neuen Computer bereitgestellt. Änderungen an Arbeitskopien verändern nicht automatisch die zentrale Bibliothek.
+Textreferenzen lesen Agent und Subagents direkt aus dem geladenen Skill. Dafür braucht es weder eine Dateikopie noch eine zusätzliche Lesefreigabe, solange der Zugriff auf den Skill erlaubt ist.
+
+Wenn ein Skript oder ein Tool einen lokalen Dateipfad braucht, stellt MatoLoop das Paket auf dem ausgewählten Computer bereit. Läufe können dieselbe schreibgeschützte Version wiederverwenden. Nach einem Computerwechsel wird sie dort bei Bedarf bereitgestellt. Die normalen Datei- und Shell-Rechte gelten weiterhin.
 
 ## GitHub-Issues, Pull Requests und CI verwalten
 

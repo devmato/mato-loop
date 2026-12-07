@@ -16,11 +16,13 @@ from . import windows_handles as handles
 from .config import AgentConfig
 from .errors import AgentError, incomplete_patch_error
 from .file_text import apply_hunks, decode_text, edited_text, parse_patch, read_result
+from .skill_cache import check_skill_mutation
 from .windows_paths import absolute, native
 
 
 class WindowsFilesystem:
     def __init__(self, config: AgentConfig) -> None:
+        self.data_directory = config.data_dir
         self.max_file_bytes = config.max_file_bytes
         self.max_transfer_bytes = config.max_transfer_bytes
         self.max_entries = config.max_operation_entries
@@ -146,6 +148,7 @@ class WindowsFilesystem:
     def _publish(
         self, path: str, data: bytes, expected_sha256: str | None, *, overwrite: bool
     ) -> dict:
+        check_skill_mutation(self.data_directory, path)
         if len(data) > self.max_transfer_bytes:
             raise AgentError("file.tooLarge", "File exceeds the limit")
         with self._lock, handles.parent(path, write=True) as (parent, name):
@@ -205,6 +208,8 @@ class WindowsFilesystem:
                 field="expected_sha256",
             )
         paths = [p for item in prepared for p in (item.path, item.destination) if p]
+        for path in paths:
+            check_skill_mutation(self.data_directory, path)
         if len({p.casefold() for p in paths}) != len(paths):
             raise AgentError.invalid_arguments(
                 "Combine changes to each path into one operation; "
@@ -284,6 +289,7 @@ class WindowsFilesystem:
         return {"files": results}
 
     def mkdir(self, path: str, parents: bool, *, inherit_ownership: bool = True) -> dict:
+        check_skill_mutation(self.data_directory, path)
         if len(path) == 3:
             raise AgentError("path.rootMutation", "Drive root cannot be created")
         if parents:
@@ -298,6 +304,9 @@ class WindowsFilesystem:
         return {"path": path}
 
     def copy_or_move(self, path: str, destination: str, *, move: bool) -> dict:
+        if move:
+            check_skill_mutation(self.data_directory, path, subtree=True)
+        check_skill_mutation(self.data_directory, destination)
         if len(path) == 3 or len(destination) == 3:
             raise AgentError("path.rootMutation", "Drive root cannot be modified")
         with self._lock:
@@ -393,6 +402,7 @@ class WindowsFilesystem:
         return self.copy_or_move(path, destination, move=True)
 
     def delete(self, path: str, recursive: bool) -> dict:
+        check_skill_mutation(self.data_directory, path, subtree=True)
         if len(path) == 3:
             raise AgentError("path.rootMutation", "Drive root cannot be removed")
 
@@ -421,6 +431,7 @@ class WindowsFilesystem:
     def import_file(
         self, path: str, source: Path, overwrite: bool, expected_size: int, expected_sha256: str
     ) -> dict:
+        check_skill_mutation(self.data_directory, path)
         if expected_size > self.max_transfer_bytes:
             raise AgentError("file.tooLarge", "File exceeds the transfer limit")
         with self._lock, handles.parent(path, write=True) as (parent, name):

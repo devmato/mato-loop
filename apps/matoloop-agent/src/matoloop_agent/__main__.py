@@ -19,7 +19,9 @@ from .credentials import (
     resolve_credential,
     select_pairing_token,
 )
+from .errors import AgentError
 from .platform import current_platform
+from .skill_cache import claim_session_cache
 
 
 def _environment(name: str) -> str | None:
@@ -206,8 +208,11 @@ def main() -> None:
     try:
         config = AgentConfig.load(arguments.config)
         if arguments.command == "cache-clear":
-            platform.clear_cache(config)
+            with claim_session_cache(config.data_dir):
+                platform.clear_cache(config)
             return
+    except AgentError as exc:
+        parser.error(exc.message)
     except (OSError, ValueError):
         parser.error("invalid or unavailable MatoLoop Agent configuration")
     try:

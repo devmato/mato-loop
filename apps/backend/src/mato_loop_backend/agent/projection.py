@@ -938,7 +938,7 @@ def _projection_messages(
         messages.append(snapshot_message)
     if summary_boundary and skill_results:
         # Compaction may remove the originating exchange. Carry only reauthorized
-        # instructions and session-file locations, not file contents or Agent leases.
+        # instructions and resource names, not file contents or Agent leases.
         skills = []
         remaining = 8_000
         retained_ids = {item.id for item in records}
@@ -1119,7 +1119,7 @@ def _projection_messages(
                 if tool_name != "secret_input":
                     projected[_HOST_TOOL_RESULT_FALLBACK] = _omitted_tool_result(
                         item.id,
-                        str(projected["content"]) if tool_name == "load_skill" and item.id in (skill_results or {}) else item.content,
+                        str(projected["content"]) if guarded_skill_result(item) else item.content,
                         original_references.get(item.id),
                     )
                 current_tool_indices.append(len(messages))

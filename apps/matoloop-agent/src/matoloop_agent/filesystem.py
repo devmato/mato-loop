@@ -19,6 +19,7 @@ from uuid import uuid4
 from .config import AgentConfig
 from .errors import AgentError, incomplete_patch_error
 from .file_text import apply_hunks, decode_text, edited_text, parse_patch, read_result
+from .skill_cache import check_skill_mutation
 
 _RENAME_NOREPLACE = 1
 _RENAME_EXCHANGE = 2
@@ -604,6 +605,7 @@ class Filesystem:
         content: str,
         expected_sha256: str | None,
     ) -> dict:
+        check_skill_mutation(self.data_directory, path)
         data = content.encode("utf-8")
         if len(data) > self.max_file_bytes or "\0" in content:
             raise AgentError("file.tooLarge", "Content exceeds the write limit")
@@ -690,6 +692,7 @@ class Filesystem:
         path: str,
         content: str,
     ) -> dict:
+        check_skill_mutation(self.data_directory, path)
         data = content.encode("utf-8")
         if len(data) > self.max_file_bytes:
             raise AgentError("file.tooLarge", "Content exceeds the write limit")
@@ -950,6 +953,8 @@ class Filesystem:
             for path in (item.path, item.destination)
             if path is not None
         ]
+        for path in touched:
+            check_skill_mutation(self.data_directory, path)
         if len(touched) != len(set(touched)):
             raise AgentError.invalid_arguments(
                 "Combine changes to each path into one operation; "
@@ -1031,6 +1036,7 @@ class Filesystem:
         return {"files": results}
 
     def mkdir(self, path: str, parents: bool, *, inherit_ownership: bool = True) -> dict:
+        check_skill_mutation(self.data_directory, path)
         parts = _parts(path)
         if not parts:
             raise AgentError("path.rootMutation", "The filesystem root is immutable")
@@ -1081,6 +1087,8 @@ class Filesystem:
         return {"path": path}
 
     def rename(self, path: str, destination: str) -> dict:
+        check_skill_mutation(self.data_directory, path, subtree=True)
+        check_skill_mutation(self.data_directory, destination)
         source_parts = _parts(path)
         destination_parts = _parts(destination)
         if not source_parts or not destination_parts:
@@ -1160,6 +1168,8 @@ class Filesystem:
             raise AgentError("path.unsupportedType", "Unsupported path type")
 
     def delete(self, path: str, recursive: bool) -> dict:
+        if path != "/":
+            check_skill_mutation(self.data_directory, path, subtree=True)
         with (
             self._lock,
             self._parent(path) as (parent, name, _),
@@ -1259,6 +1269,9 @@ class Filesystem:
         destination_parts = _parts(destination_path)
         if not source_parts or not destination_parts:
             raise AgentError("path.rootMutation", "A workspace root is immutable")
+        if move:
+            check_skill_mutation(self.data_directory, source_path, subtree=True)
+        check_skill_mutation(self.data_directory, destination_path)
         if destination_parts[: len(source_parts)] == source_parts:
             raise AgentError("path.invalidDestination", "Destination is inside the source")
         with (
@@ -1357,6 +1370,7 @@ class Filesystem:
         expected_size: int | None = None,
         expected_sha256: str | None = None,
     ) -> dict:
+        check_skill_mutation(self.data_directory, path)
         try:
             source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
             metadata = os.fstat(source_fd)

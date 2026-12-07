@@ -3717,8 +3717,8 @@ async def test_load_skill_reloads_changed_revision_in_same_run(monkeypatch, tmp_
     personal.skills[:] = [store_skill(updated, context.session.user_id)]
     second = json.loads((await tool_registry.execute(call, context)).content)
     assert second["revision"] == updated.revision
-    assert first["filesBasePath"] != second["filesBasePath"]
-    assert "Use the new API." in context.root_files.read_file("session", second["filesBasePath"] + "/SKILL.md").content
+    assert first["revision"] != second["revision"]
+    assert context.skill_state.active[skill.id].instructions == "Use the new API."
 
 
 async def test_load_skill_auto_to_ask_policy_transition_blocks(
@@ -3845,6 +3845,9 @@ async def test_global_skill_creation_binds_admin_scope_and_complete_package(monk
 
 async def test_multiple_skills_remain_active_with_readable_resource_paths(monkeypatch, tmp_path, skill_library):
     context = _context(tmp_path, ToolCall("first", "load_skill", {}))
+    context.session.parent_session_id = uuid4()
+    context.check_permission = AsyncMock(return_value=PermissionDecision.ALLOW)
+    context.ask_handler.return_value = PermissionDecision.ASK
     definitions = [SkillDefinition(name=name, description=name, instructions=f"Use {name}.") for name in ("first", "second")]
     personal = SkillsSettings(skills=[store_skill(item, context.session.user_id) for item in definitions])
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda _db, kind, **kwargs: personal if kind is SkillsSettings else kind()))
@@ -3854,9 +3857,14 @@ async def test_multiple_skills_remain_active_with_readable_resource_paths(monkey
         context.tool_call = call
         result = await tool_registry.execute(call, context)
         assert not result.is_error
-        path = json.loads(result.content)["filesBasePath"] + "/SKILL.md"
-        assert item.instructions.encode() in context.root_files.read_bytes("session", path, limit=1000)
+        read = ToolCall("reference", "read_skill_file", {"skill_id": str(item.id), "path": "SKILL.md"})
+        context.tool_call = read
+        result = await tool_registry.execute(read, context)
+        assert item.instructions in json.loads(result.content)["text"]
     assert set(context.skill_state.active) == {item.id for item in definitions}
+    context.ask_handler.assert_awaited_with(ANY, check_only=True)
+    assert all(call.kwargs == {"check_only": True} for call in context.ask_handler.await_args_list)
+    assert all(entry.name != "skills" for entry in context.root_files.list_entries("session", ".").entries)
 
 
 @pytest.mark.usefixtures("mock_db_settings")

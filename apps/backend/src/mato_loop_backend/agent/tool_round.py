@@ -149,7 +149,7 @@ async def persist_tool_result(
                 **({"toolSnapshot": metadata["toolSnapshot"]} if isinstance(metadata.get("toolSnapshot"), dict) else {}),
                 **({"skillLoad": metadata["skillLoad"]} if call.name == "load_skill"
                    and not metadata.get("errorCode") and isinstance(metadata.get("skillLoad"), dict) else {}),
-                **({"skillReferenceRead": metadata["skillReferenceRead"]} if call.name == "read"
+                **({"skillReferenceRead": metadata["skillReferenceRead"]} if call.name in {"read", "read_skill_file"}
                    and not metadata.get("errorCode") and isinstance(metadata.get("skillReferenceRead"), dict) else {}),
                 **({"toolDiscovery": metadata["toolDiscovery"]}
                    if call.name == "search_tools" and not metadata.get("errorCode")

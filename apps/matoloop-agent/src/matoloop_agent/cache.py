@@ -14,6 +14,7 @@ from uuid import uuid4
 from .errors import AgentError
 from .filesystem import _relative_parts
 from .protocol import ArtifactDescriptor, TransferSpec
+from .skill_cache import SKILL_DIRECTORY, SkillLeases, evict_skill_package, skill_cache_entries
 from .transfer import TransferClient
 
 
@@ -36,13 +37,19 @@ class SessionCache:
         self._identity = (metadata.st_dev, metadata.st_ino)
         self.lock = threading.RLock()
         self.staging = data_dir / "transfers"
+        self.skill_leases: SkillLeases = {}
 
     @staticmethod
     def _cache_parts(artifact: ArtifactDescriptor) -> tuple[str, ...]:
         backend = _relative_parts(artifact.backend_id)
         session = _relative_parts(artifact.session_id)
         relative = _relative_parts(artifact.path)
-        if len(backend) != 1 or len(session) != 1 or not relative:
+        if (
+            len(backend) != 1
+            or backend[0].casefold() == SKILL_DIRECTORY
+            or len(session) != 1
+            or not relative
+        ):
             raise AgentError("cache.invalidDescriptor", "Invalid cache identity")
         return (*backend, *session, *relative)
 
@@ -211,10 +218,15 @@ class SessionCache:
             os.close(descriptor)
 
     def _evict_unlocked(self) -> int:
-        files: list[tuple[float, int, Path]] = []
+        packages = list(skill_cache_entries(self.root, self.skill_leases))
+        package_paths = {path for _, _, path in packages}
+        files = list(packages)
         for directory, names, filenames in os.walk(self.root, topdown=True, followlinks=False):
             base = Path(directory)
             for name in list(names):
+                if base == self.root and name.casefold() == SKILL_DIRECTORY:
+                    names.remove(name)
+                    continue
                 candidate = base / name
                 if candidate.is_symlink():
                     candidate.unlink()
@@ -231,22 +243,25 @@ class SessionCache:
         for _, size, path in sorted(files):
             if total <= self.max_bytes:
                 break
-            if any(root in path.parents for root in getattr(self, "protected_paths", ())):
+            if path in self.skill_leases:
                 continue
-            path.unlink(missing_ok=True)
+            if path in package_paths:
+                evict_skill_package(path)
+            else:
+                path.unlink(missing_ok=True)
             total -= size
             removed += 1
         self._remove_empty_directories()
         return removed
 
     def _remove_empty_directories(self) -> None:
-        directories = [Path(directory) for directory, _, _ in os.walk(self.root)]
+        directories = []
+        for directory, names, _ in os.walk(self.root):
+            base = Path(directory)
+            if base == self.root:
+                names[:] = [name for name in names if name.casefold() != SKILL_DIRECTORY]
+            directories.append(base)
         for directory in sorted(directories, key=lambda item: len(item.parts), reverse=True):
-            if any(
-                root == directory or root in directory.parents
-                for root in getattr(self, "protected_paths", ())
-            ):
-                continue
             if directory != self.root:
                 try:
                     directory.rmdir()
@@ -255,14 +270,18 @@ class SessionCache:
 
     def clear(self) -> int:
         with self.lock:
-            if getattr(self, "protected_paths", None):
+            if self.skill_leases:
                 raise AgentError("cache.busy", "Active skills are using the cache")
             fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 metadata = os.fstat(fd)
                 if (metadata.st_dev, metadata.st_ino) != self._identity:
                     raise AgentError("cache.invalidPath", "Cache root is unavailable")
-                return self._clear_fd(fd)
+                removed = 0
+                for _, _, path in list(skill_cache_entries(self.root, self.skill_leases)):
+                    evict_skill_package(path)
+                    removed += 1
+                return removed + self._clear_fd(fd)
             finally:
                 os.close(fd)
 

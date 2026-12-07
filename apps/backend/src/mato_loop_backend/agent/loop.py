@@ -535,6 +535,7 @@ async def execute_loop_body(
             authorize=partial(cls._authorize, db, run, chat_session, root_files=root_files, check_only=True),
             can_load="load_skill" in turn_tools.available_names,
             can_read="read" in turn_tools.available_names,
+            can_read_skill_file="read_skill_file" in turn_tools.available_names,
             reuse_history=not delegated and chat_session.session_type == "chat" and not run.automation_origin,
             computer_id=selected_execution_agent.id if selected_execution_agent is not None else None,
         )

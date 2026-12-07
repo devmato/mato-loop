@@ -16,6 +16,7 @@ from typing import BinaryIO
 from . import windows_handles as handles
 from .errors import AgentError
 from .protocol import ArtifactDescriptor
+from .skill_cache import SKILL_DIRECTORY, SkillLeases, evict_skill_package, skill_cache_entries
 
 
 class WindowsCache:
@@ -27,10 +28,14 @@ class WindowsCache:
         self.staging = data_dir / "transfers"
         self.max_bytes = max_bytes
         self.lock = threading.RLock()
+        self.skill_leases: SkillLeases = {}
 
     def _path(self, artifact: ArtifactDescriptor) -> Path:
         parts = (artifact.backend_id, artifact.session_id, *artifact.path.split("/"))
-        if any(not p or p in {".", ".."} or "\\" in p or ":" in p for p in parts):
+        if (
+            any(not p or p in {".", ".."} or any(c in p for c in "/\\:") for p in parts)
+            or artifact.backend_id.rstrip(" .").casefold() == SKILL_DIRECTORY
+        ):
             raise AgentError("cache.invalidDescriptor", "Invalid cache identity")
         path = self.root
         for part in parts[:-1]:
@@ -105,35 +110,55 @@ class WindowsCache:
         with self._path(artifact).open("rb") as handle:
             yield handle, artifact.size, artifact.sha256
 
+    def _verify_root(self) -> None:
+        with handles.directory(self.root.as_posix()):
+            pass
+
     def evict(self) -> int:
         with self.lock:
-            files = []
+            self._verify_root()
+            packages = list(skill_cache_entries(self.root, self.skill_leases))
+            package_paths = {path for _, _, path in packages}
+            files = list(packages)
             for directory, names, filenames in os.walk(self.root, followlinks=False):
-                names[:] = [name for name in names if not (Path(directory) / name).is_symlink()]
+                base = Path(directory)
+                names[:] = [
+                    name
+                    for name in names
+                    if not (base == self.root and name.casefold() == SKILL_DIRECTORY)
+                    and not (
+                        (base / name).lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    )
+                ]
                 for name in filenames:
                     path = Path(directory) / name
                     if path.is_file() and not path.is_symlink():
-                        stat = path.stat()
-                        files.append((stat.st_mtime, stat.st_size, path))
+                        metadata = path.stat()
+                        files.append((metadata.st_mtime, metadata.st_size, path))
             total = sum(size for _, size, _ in files)
             removed = 0
             for _, size, path in sorted(files):
                 if total <= self.max_bytes:
                     break
-                if any(root in path.parents for root in getattr(self, "protected_paths", ())):
+                if path in self.skill_leases:
                     continue
-                path.unlink(missing_ok=True)
+                if path in package_paths:
+                    evict_skill_package(path)
+                else:
+                    path.unlink(missing_ok=True)
                 total -= size
                 removed += 1
             return removed
 
     def clear(self) -> int:
         with self.lock:
-            if getattr(self, "protected_paths", None):
+            if self.skill_leases:
                 raise AgentError("cache.busy", "Active skills are using the cache")
-            if self.root.is_symlink():
-                raise AgentError("cache.invalidPath", "Cache directory is a link")
+            self._verify_root()
             count = 0
+            for _, _, path in list(skill_cache_entries(self.root, self.skill_leases)):
+                evict_skill_package(path)
+                count += 1
             for child in self.root.iterdir():
                 if child.is_dir() and not child.is_symlink():
                     count += sum(len(files) for _, _, files in os.walk(child))

@@ -188,6 +188,7 @@ tool_registry = ToolRegistry(
         tools_memory.MEMORY_BROWSE,
         tools_context_search.CONTEXT_SEARCH,
         tools_skills.LOAD_SKILL,
+        tools_skills.READ_SKILL_FILE,
         tools_skills.SAVE_SKILL,
         tools_skills.EDIT_SKILL,
         tools_interaction.VARIABLE_READ,

@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import io
 from pathlib import PurePosixPath
-from uuid import UUID, uuid4
 
 from mato_loop_backend.execution.client import ExecutionClient, ExecutionResult, WorkspacePathResult
 from mato_loop_backend.execution.manager import execution_agent_connections
@@ -116,7 +115,3 @@ async def release_computers(run: AgentRun) -> None:
             pass
 
     await asyncio.gather(*(release(client) for client in getattr(run, "_skill_clients", {}).values()))
-
-
-def session_package_path(run_id: UUID, package: SkillPackage) -> str:
-    return f"skills/{run_id}/{uuid4()}/{package.name}"

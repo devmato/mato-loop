@@ -11,23 +11,25 @@ from mato_loop_backend.execution.client import ExecutionClientError
 from mato_loop_backend.files.service import RootFileError, RootFileService
 from mato_loop_backend.models import AgentRun
 from mato_loop_backend.permissions.policy import (
+    PermissionDecision,
     skill_edit_permission,
     skill_load_permission,
     skill_write_permission,
 )
+from mato_loop_backend.providers.base import ToolCall
 from mato_loop_backend.settings import ToolExecutionPolicy
 from mato_loop_backend.skill_packages import SkillError, parse_skill_md, skill_path
 from mato_loop_backend.skill_resources import (
     materialize,
     prepare_computer,
     read_draft,
-    session_package_path,
 )
 from mato_loop_backend.skills import SkillService
 from mato_loop_backend.tools.actions import _SESSION_FILES_READ, _SKILL_LOAD, _SKILL_WRITE
 from mato_loop_backend.tools.arguments import (
     EditSkillArguments,
     LoadSkillArguments,
+    ReadSkillFileArguments,
     SaveSkillArguments,
 )
 from mato_loop_backend.tools.context import ToolContext
@@ -173,13 +175,9 @@ async def _load_skill(arguments: LoadSkillArguments, context: ToolContext) -> To
         reference = next((item for item, owner in references if item.id == skill.id and owner == skill.owner_id), None)
         if reference is None:
             return ToolResult.error("skill.notFound")
-        if reference.revision != skill.revision:
+        if reference.revision != skill.revision or not skill.resource_paths:
             skill = await SkillService._definition(reference, skill.owner_id)
         loaded = skill.model_copy(deep=True)
-        if loaded.files_path is None or arguments.on_computer:
-            package = await SkillService.package(skill)
-        if loaded.files_path is None:
-            loaded.files_path = await asyncio.to_thread(materialize, session_files(context), package, session_package_path(context.run_id, package))
         if arguments.on_computer:
             client = context.execution_client
             if client is None:
@@ -187,24 +185,55 @@ async def _load_skill(arguments: LoadSkillArguments, context: ToolContext) -> To
             run = await context.db.get(AgentRun, context.run_id)
             if run is None or run.session_id != context.session.id or run.execution_agent_id != client.agent_id:
                 return ToolResult.error("executionAgent.unavailable")
-            loaded.computer_path = await prepare_computer(client, run, package)
+            loaded.computer_path = await prepare_computer(client, run, await SkillService.package(skill))
             loaded.computer_id = client.agent_id
         if context.skill_state.catalog[loaded.id].revision != loaded.revision:
             context.skill_state.catalog[loaded.id] = skill
         context.skill_state.active[loaded.id] = loaded
+        context.skill_state.load_arguments[loaded.id] = dict(context.tool_call.arguments)
     except (SkillError, RootFileError, ExecutionClientError) as exc:
         return ToolResult.error(exc.code)
     return ToolResult.json({
         "id": str(loaded.id), "name": loaded.name, "loaded": True,
-        "revision": loaded.revision, "filesBasePath": loaded.files_path,
+        "revision": loaded.revision,
         "computerBasePath": loaded.computer_path if context.execution_client and loaded.computer_id == context.execution_client.agent_id else None,
         "resources": loaded.resource_paths, "effectiveFrom": "next_model_request",
     }, metadata={"skillLoad": {"ownerId": str(loaded.owner_id) if loaded.owner_id else None}})
 
 
+async def _read_skill_file(arguments: ReadSkillFileArguments, context: ToolContext) -> ToolResult:
+    skill = context.skill_state.active.get(arguments.skill_id)
+    if skill is None or arguments.skill_id not in context.skill_state.load_arguments:
+        return ToolResult.error("skill.notFound")
+    request = skill_load_permission(context.session.user_id, skill.name)
+    # The reader must be available, but ASK is satisfied by the still-valid load.
+    # Check the original arguments so action-bound load approvals stay revocable.
+    if (context.check_permission is None
+            or await context.ask_handler(request, check_only=True) not in {PermissionDecision.ALLOW, PermissionDecision.ASK}
+            or await context.check_permission(
+                ToolCall("skill-reference-load", "load_skill", context.skill_state.load_arguments[skill.id]),
+                request,
+            ) != PermissionDecision.ALLOW):
+        return ToolResult.error("permission.denied")
+    references, _ = await SkillService.effective_references(context.db, context.session.user_id)
+    if not any((ref.id, owner, ref.revision) == (skill.id, skill.owner_id, skill.revision) for ref, owner in references):
+        return ToolResult.error("skill.notFound")
+    try:
+        page = await SkillService.read_text(skill, arguments.path, arguments.offset, arguments.limit)
+    except SkillError as exc:
+        return ToolResult.error(exc.code)
+    return ToolResult.json(page, metadata={"skillReferenceRead": {
+        "skillId": str(skill.id), "revision": skill.revision,
+    }})
+
+
 LOAD_SKILL = ToolDefinition(
     "load_skill", "Load a matching catalog skill; call alone.",
     LoadSkillArguments, _load_skill, group="agent", label="Skill laden", icon="school", actions=(_SKILL_LOAD,),
+)
+READ_SKILL_FILE = ToolDefinition(
+    "read_skill_file", "Read a UTF-8 reference from a skill loaded in this run. Use the skill ID and relative resource path; no computer copy is needed.",
+    ReadSkillFileArguments, _read_skill_file, group="agent", label="Skill-Datei lesen", icon="school", actions=(_SKILL_LOAD,),
 )
 SAVE_SKILL = ToolDefinition(
     "save_skill", "Publish a session-files skill directory. SKILL.md: YAML name (lowercase-hyphenated) and description, then Markdown. Updates replace all files.",

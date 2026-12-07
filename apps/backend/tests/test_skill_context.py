@@ -36,8 +36,11 @@ from mato_loop_backend.tools.sessions import _message_item
 build_context = ContextManager.build
 
 
+@pytest.mark.parametrize("direct", [False, True])
 @pytest.mark.parametrize("change", [None, "revision", "owner", "disabled", "approval", "file", "read-denied", "private"])
-async def test_followup_reuses_only_current_authorized_skill_context(monkeypatch, tmp_path, skill_library, change):
+async def test_followup_reuses_only_current_authorized_skill_context(monkeypatch, tmp_path, skill_library, change, direct):
+    if direct and change == "file":
+        pytest.skip("Direct reads have no mutable session copy.")
     skill = SkillDefinition(name="team-updates", description="Draft team updates.", instructions="Open with the team name.")
     db, run, requests, _, _ = await _runtime_setup(
         monkeypatch, [ProviderResult(content="Team: New update.")] * (2 if change is None else 1),
@@ -76,11 +79,13 @@ async def test_followup_reuses_only_current_authorized_skill_context(monkeypatch
 
     results = [
         result("load_skill", json.dumps({"id": str(skill.id), "loaded": True, "revision": skill.revision,
-                                         "filesBasePath": base, "computerBasePath": "/obsolete/lease"}),
+                                         **({} if direct else {"filesBasePath": base}),
+                                         "computerBasePath": "/obsolete/lease"}),
                {"skillLoad": {"ownerId": str(session.user_id)}}, 2, "private" if change == "private" else "public"),
-        result("read", f"1: {text}", {"skillReferenceRead": {
-            "path": path, "sha256": hashlib.sha256(text.encode()).hexdigest(),
-        }}, 1),
+        result("read_skill_file" if direct else "read", f"1: {text}", {"skillReferenceRead": (
+            {"skillId": str(skill.id), "revision": skill.revision} if direct else
+            {"path": path, "sha256": hashlib.sha256(text.encode()).hexdigest()}
+        )}, 1),
     ]
     original_user = Message(id=uuid4(), session_id=session.id, role="user", content="Write a team update.",
                             created_at=user.created_at - timedelta(seconds=3))
@@ -108,7 +113,7 @@ async def test_followup_reuses_only_current_authorized_skill_context(monkeypatch
         assert check_only and root_files is files
         if change == "approval" and call.name == "load_skill":
             return PermissionDecision.ASK
-        if change == "read-denied" and call.name == "read":
+        if change == "read-denied" and call.name in {"read", "read_skill_file"}:
             return PermissionDecision.DENY
         return PermissionDecision.ALLOW
 

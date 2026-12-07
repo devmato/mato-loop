@@ -203,8 +203,11 @@ def select_turn_tools(
                     "create_directory", "delete_path", "copy_path", "move_path",
                     "analyze_video", "analyze_audio", "transcribe_audio", "read_qr_code",
                 )
-    if hide_skill_catalog_tools and toolset is not None:
-        toolset = toolset.without("load_skill", "edit_skill")
+    if toolset is not None:
+        if hide_skill_catalog_tools:
+            toolset = toolset.without("load_skill", "edit_skill")
+        if "load_skill" not in toolset.tools:
+            toolset = toolset.without("read_skill_file")
     if (project is None or project.coding_integration_id is None) and toolset is not None:
         toolset = toolset.without(*PROJECT_CODING_TOOL_NAMES)
     available_names = frozenset(toolset.tools if toolset else ())
@@ -236,7 +239,7 @@ def select_turn_tools(
     inactive_groups = tool_registry.inactive_capability_groups(
         integration_settings,
         available_names
-        | ({"load_skill", "edit_skill"} if hide_skill_catalog_tools else set()),
+        | ({"load_skill", "edit_skill", "read_skill_file"} if hide_skill_catalog_tools else set()),
         webfetch_enabled=web_fetch_enabled,
         web_search_enabled=session.web_search_policy != WebSearchPolicy.DISABLED,
         memory_enabled=memory_read_enabled,

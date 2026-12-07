@@ -127,7 +127,7 @@ class MatoLoopAgent:
         self.cache = self.runtime.cache
         from .skill_cache import SkillCache
 
-        self.skill_cache = SkillCache(self.cache)
+        self.skill_cache = SkillCache(self.cache, backend_url=config.backend_url)
         self.process = self.runtime.process
         self.terminal = self.runtime.terminal
         self.browser = self.runtime.browser
@@ -462,8 +462,12 @@ class MatoLoopAgent:
                 raise AgentError("cache.invalidDescriptor", "Artifact backend does not match")
             return await self.cache.ensure(arguments.artifact, arguments.transfer, self.transfer)
         if isinstance(arguments, SkillCachePrepareArguments):
+            if backend_id is None:
+                raise AgentError("cache.invalidDescriptor", "Backend identity is unavailable")
             return await self.skill_cache.prepare(arguments, backend_id, self.transfer)
         if isinstance(arguments, SkillCacheReleaseArguments):
+            if backend_id is None:
+                raise AgentError("cache.invalidDescriptor", "Backend identity is unavailable")
             return await self.skill_cache.release(
                 backend_id, arguments.session_id, arguments.run_id
             )
@@ -571,6 +575,12 @@ class MatoLoopAgent:
     async def run_forever(
         self, access_key_loader: Callable[[], Awaitable[str]] | None = None
     ) -> None:
+        from .skill_cache import claim_session_cache
+
+        with claim_session_cache(self.config.data_dir):
+            await self._run_forever(access_key_loader)
+
+    async def _run_forever(self, access_key_loader: Callable[[], Awaitable[str]] | None) -> None:
         try:
             self.cache.evict()
             delay = 1.0
@@ -737,17 +747,22 @@ class MatoLoopAgent:
                 try:
                     reporter.cancel()
                     await asyncio.gather(reporter, return_exceptions=True)
-                    for task in tasks.values():
+                    closing = tuple(tasks.values())
+                    for task in closing:
                         task.cancel()
                     try:
-                        await self.mcp.close_all()
+                        try:
+                            await self.mcp.close_all()
+                        finally:
+                            try:
+                                await self.browser.close()
+                            finally:
+                                await self.terminal.close_all()
                     finally:
                         try:
-                            await self.browser.close()
+                            await asyncio.gather(*closing, return_exceptions=True)
                         finally:
-                            await self.terminal.close_all()
-                    await asyncio.gather(*tasks.values(), return_exceptions=True)
-                    self.skill_cache.disconnect()
+                            self.skill_cache.disconnect()
                 finally:
                     # Browser setup is deliberately independent of the backend connection.
                     setup = self.browser.setup_task

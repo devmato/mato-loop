@@ -1275,7 +1275,14 @@ class EditSkillArguments(ToolArguments):
 
 class LoadSkillArguments(ToolArguments):
     skill_id: UUID = Field(description="Exact catalog ID.")
-    on_computer: bool = Field(default=False, description="Prepare package files on the selected computer; reload after switching computers.")
+    on_computer: bool = Field(default=False, description="Prepare package files only when a local script or tool needs a computer path. Reload after switching computers.")
+
+
+class ReadSkillFileArguments(ToolArguments):
+    skill_id: UUID = Field(description="Exact ID of a skill loaded in this run.")
+    path: str = Field(min_length=1, max_length=500, description="Relative text file path listed in the loaded skill's resources.")
+    offset: int = Field(default=1, ge=1)
+    limit: int = Field(default=200, ge=1, le=1000)
 
 
 class AutomationScheduleArguments(ToolArguments):

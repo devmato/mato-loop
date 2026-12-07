@@ -61,14 +61,15 @@ async def prepare_skill_context(
     authorize: Callable[[ToolCall, PermissionRequest], Awaitable[PermissionDecision]],
     can_load: bool,
     can_read: bool,
+    can_read_skill_file: bool = True,
     reuse_history: bool,
     computer_id: UUID | None,
 ) -> dict[UUID, str]:
     """Return projection-only replacements; never write instruction text to the transcript."""
     replacements: dict[UUID, str] = {}
     origins: dict[str, SkillDefinition] = {}
+    direct_origins: dict[tuple[str, str, str], SkillDefinition] = {}
     seen: set[UUID] = set()
-    load_decision: PermissionDecision | None = None
     revisions: dict[UUID, tuple[UUID | None, str]] | None = None
     candidates = []
     reads = []
@@ -80,7 +81,7 @@ async def prepare_skill_context(
             continue
         if host.get("toolName") == "load_skill":
             candidates.append((row, host))
-        elif (host.get("toolName") == "read" and isinstance(host.get("skillReferenceRead"), dict)
+        elif (host.get("toolName") in {"read", "read_skill_file"} and isinstance(host.get("skillReferenceRead"), dict)
               and (reference_ids is None or row.id in reference_ids)):
             reads.append((row, host))
 
@@ -94,6 +95,7 @@ async def prepare_skill_context(
         if payload.get("loaded") is not True:
             continue
         path = payload.get("filesBasePath")
+        legacy = "filesBasePath" in payload
         if not isinstance(receipt, dict) or skill_id in seen:
             # Older or superseded receipts are not evidence of current availability.
             replacements[row.id] = UNAVAILABLE_SKILL_LOAD
@@ -112,42 +114,56 @@ async def prepare_skill_context(
             if not (live and computer_id is not None and skill.computer_id == computer_id
                     and skill.computer_path == payload["computerBasePath"]):
                 payload["computerBasePath"] = None
-        parts = path.split("/") if isinstance(path, str) else []
-        if len(parts) != 4 or parts[:2] != ["skills", host.get("runId")] or parts[3] != skill.name:
-            continue
         if revisions is None:
             effective, _ = await SkillService.effective_references(db, user_id)
             revisions = {ref.id: (owner, ref.revision) for ref, owner in effective}
         if revisions.get(skill_id) != (skill.owner_id, skill.revision):
             continue
-        if load_decision is None:
-            call = ToolCall("skill-context", "load_skill", {"skill_id": str(skill_id)})
-            load_decision = await authorize(call, skill_load_permission(user_id, skill.name))
-        # A successful load already got any required approval for its own run.
-        # On replay, ASK is not authority to disclose; a hard denial always wins.
-        if load_decision != PermissionDecision.ALLOW and not (live and load_decision == PermissionDecision.ASK):
+        request = skill_load_permission(user_id, skill.name)
+        load_args = state.load_arguments.get(skill_id) if live else None
+        call = ToolCall("skill-context", "load_skill", load_args or {"skill_id": str(skill_id)})
+        decision = await authorize(call, request)
+        if decision != PermissionDecision.ALLOW and not (legacy and live and decision == PermissionDecision.ASK):
             continue
-        try:
-            if await asyncio.to_thread(root_files.path_kind, "session", path) != "directory":
+        if legacy:
+            parts = path.split("/") if isinstance(path, str) else []
+            if len(parts) != 4 or parts[:2] != ["skills", host.get("runId")] or parts[3] != skill.name:
                 continue
-        except RootFileError:
-            continue
-        origins[path] = skill
+            try:
+                if await asyncio.to_thread(root_files.path_kind, "session", path) != "directory":
+                    continue
+            except RootFileError:
+                continue
+            origins[path] = skill
+        else:
+            direct_origins[(host.get("runId"), str(skill_id), skill.revision)] = skill
         payload["authorizedSkill"] = skill_instructions(skill)
         replacements[row.id] = json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
     checked: dict[str, tuple[PermissionDecision, str | None]] = {}
     for row, host in reads:
         replacements[row.id] = UNAVAILABLE_SKILL_REFERENCE
+        if trust == TrustLevel.PUBLIC and row.trust_level != TrustLevel.PUBLIC.value:
+            continue
         receipt = host["skillReferenceRead"]
+        if host.get("toolName") == "read_skill_file":
+            skill_id, revision = receipt.get("skillId"), receipt.get("revision")
+            if not can_read_skill_file or not isinstance(skill_id, str) or not isinstance(revision, str):
+                continue
+            skill = direct_origins.get((host.get("runId"), skill_id, revision))
+            if skill is not None:
+                call = ToolCall(f"skill-reference:{row.id}", "read_skill_file", {"skill_id": skill_id})
+                decision = await authorize(call, skill_load_permission(user_id, skill.name))
+                if decision in {PermissionDecision.ALLOW, PermissionDecision.ASK}:
+                    replacements[row.id] = row.content
+            continue
         path = receipt.get("path")
         if not isinstance(path, str):
             continue
         parts = path.split("/", 4)
         base, resource = "/".join(parts[:4]), parts[4] if len(parts) == 5 else ""
         skill = origins.get(base)
-        if (can_read and skill and resource in skill.resource_paths
-                and (trust == TrustLevel.PRIVATE or row.trust_level == TrustLevel.PUBLIC.value)):
+        if can_read and skill and resource in skill.resource_paths:
             live = host.get("runId") == str(run_id)
             if path not in checked:
                 decision = PermissionDecision.DENY

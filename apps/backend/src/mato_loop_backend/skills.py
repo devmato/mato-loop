@@ -25,6 +25,7 @@ from mato_loop_backend.skill_packages import (
     bundled_file_hashes,
     parse_skill_md,
     skill_md,
+    skill_path,
 )
 from mato_loop_backend.skill_storage import SkillStorage
 
@@ -35,6 +36,7 @@ SkillScope = Literal["instance", "personal"]
 class RunSkillState:
     catalog: dict[UUID, SkillDefinition] = field(default_factory=dict)
     active: dict[UUID, SkillDefinition] = field(default_factory=dict)
+    load_arguments: dict[UUID, dict] = field(default_factory=dict)
 
     @classmethod
     def from_skills(cls, skills: list[SkillDefinition]) -> RunSkillState:
@@ -112,6 +114,34 @@ class SkillService:
     @staticmethod
     async def package(skill: SkillDefinition) -> SkillPackage:
         return await asyncio.to_thread(SkillStorage().read, skill.owner_id, skill.id, skill.revision, skill.name)
+
+    @staticmethod
+    async def read_text(skill: SkillDefinition, path: str, offset: int, limit: int) -> dict:
+        path = skill_path(path)
+        if path not in skill.resource_paths:
+            raise SkillError("file.pathNotFound")
+        entry = (await SkillService.package(skill)).files.get(path)
+        if entry is None:
+            raise SkillError("file.pathNotFound")
+        try:
+            text = entry.content.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise SkillError("file.unsupportedType") from exc
+        if "\x00" in text:
+            raise SkillError("file.unsupportedType")
+        lines = text.splitlines()
+        end = offset - 1 + limit
+        excerpts = []
+        characters = 0
+        for line in lines[offset - 1:end]:
+            excerpt = line[:2000] + ("…" if len(line) > 2000 else "")
+            if characters + len(excerpt) > 16_000:
+                break
+            excerpts.append(excerpt)
+            characters += len(excerpt) + 1
+        next_offset = offset + len(excerpts)
+        return {"path": path, "offset": offset, "text": "\n".join(excerpts),
+                "nextOffset": next_offset if next_offset <= len(lines) else None}
 
     @staticmethod
     async def get(db: AsyncSession, user_id: UUID, skill_id: UUID, scope: SkillScope) -> SkillDefinition:

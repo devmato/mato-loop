@@ -62,6 +62,13 @@ uv run matoloop-agent --config config.example.json run
 uv run matoloop-agent --config config.example.json cache-clear
 ```
 
+Stop the Agent before running `cache-clear`. The Agent reuses verified, read-only skill
+versions under its existing cache limit; active runs pin those versions until release or
+disconnect. The Agent rechecks the files against their revision before each reuse and
+rebuilds changed versions once they are no longer in use. Copy resources elsewhere for
+edits or generated output. Approved shell commands are not sandboxed and can change files
+after validation if the local account has sufficient access.
+
 ## Native Linux installation
 
 From a MatoLoop checkout, run the interactive installer as a normal user:

@@ -362,7 +362,7 @@ def _exchange(
 def _loaded_skill_exchange(skill: SkillDefinition) -> tuple[dict[str, Any], ...]:
     return _exchange("load_skill", {"skill_id": str(skill.id)}, json.dumps({
         "id": str(skill.id), "name": skill.name, "loaded": True,
-        "filesBasePath": skill.files_path, "resources": skill.resource_paths,
+        "revision": skill.revision, "resources": skill.resource_paths,
         "authorizedSkill": {"description": skill.description, "instructions": skill.instructions},
     }, ensure_ascii=False))
 
@@ -1842,14 +1842,13 @@ CASES = (
         id="writing_style_reads_personal_examples",
         kind="general",
         user="Schreibe eine Terminabsage in meinem gespeicherten Schreibstil.",
-        tools=("read",),
+        tools=("read_skill_file",),
         history=_loaded_skill_exchange(DEFAULT_SKILLS[WRITING_STYLE_SKILL_ID].model_copy(update={
-            "files_path": "skills/writing-style",
             "resource_paths": ["SKILL.md", "references/writing-examples.md"],
         })),
         system_options={"skill_context_enabled": True},
-        expected_tool="read",
-        expected_arguments={"root": "files", "path": "skills/writing-style/references/writing-examples.md"},
+        expected_tool="read_skill_file",
+        expected_arguments={"skill_id": str(WRITING_STYLE_SKILL_ID), "path": "references/writing-examples.md"},
         expected_tool_call_count=1,
     ),
     PromptCase(
