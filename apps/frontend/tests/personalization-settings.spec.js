@@ -34,9 +34,14 @@ it('adds labeled phone numbers, validates them, and lets the user remove an entr
 
   const button = (text) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim().endsWith(text))
   const inputs = () => [...root.querySelectorAll('input[type="tel"]')]
-  await vi.waitFor(() => expect(button('Telefonnummer hinzufügen')?.disabled).toBe(false))
-  button('Telefonnummer hinzufügen').click()
-  button('Telefonnummer hinzufügen').click()
+  await vi.waitFor(() => expect(button('Angabe hinzufügen')?.disabled).toBe(false))
+  for (let count = 1; count <= 2; count++) {
+    button('Angabe hinzufügen').click()
+    const option = await vi.waitUntil(() => [...document.querySelectorAll('.q-dialog .q-item__label')]
+      .find((label) => label.textContent.trim() === 'Telefonnummer')?.closest('.q-item'))
+    option.click()
+    await vi.waitFor(() => expect(inputs()).toHaveLength(count))
+  }
   await nextTick()
   button('Speichern').click()
   await vi.waitFor(() => expect(root.textContent).toContain('Gib eine gültige Telefonnummer ein.'))

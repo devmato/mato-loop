@@ -20,7 +20,7 @@ Unter **Einstellungen > Personalisierung > Über mich** fügst du Angaben aus ei
 
 Für diese Profilangaben kannst du zwischen privaten und öffentlichen Modellen umschalten. Mit **Auch für öffentliche Modelle verwenden** übernimmt das öffentliche Feld den privaten Wert; andernfalls pflegst du beide Werte getrennt. Eine aktuelle direkte Aussage im Chat hat weiterhin Vorrang vor dem gepflegten Profil; das Profil hat Vorrang vor älteren Erinnerungen und Sessions.
 
-Über **Telefonnummer hinzufügen** kannst du eine oder mehrere Nummern mit einem Label wie **Mobil** oder **Arbeit** hinterlegen. Änderungen übernimmst du mit **Speichern**. Gespeicherte Telefonnummern werden nicht an Modelle weitergegeben.
+Über **Angabe hinzufügen > Telefonnummer** kannst du eine oder mehrere Nummern mit einem Label wie **Mobil** oder **Arbeit** hinterlegen. Änderungen übernimmst du mit **Speichern**. Gespeicherte Telefonnummern werden nicht an Modelle weitergegeben.
 
 ## Sitzungsübergreifender Abruf
 

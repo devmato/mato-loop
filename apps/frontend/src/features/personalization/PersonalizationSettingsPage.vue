@@ -23,7 +23,7 @@
               <q-badge v-if="dirty" color="warning" text-color="black" label="Ungespeichert" />
             </div>
             <p class="text-body2 app-muted q-mb-none q-mt-xs">
-              Angaben für passendere Antworten und deine Telefonnummern. Benutzername und Kontodaten bleiben unverändert.
+              Hier pflegst du deine persönlichen Angaben. Benutzername und Kontodaten bleiben unverändert.
             </p>
           </div>
           <q-btn
@@ -66,8 +66,8 @@
           </q-card-section>
           <q-separator v-if="auth.modelTrustEnabled" />
           <q-card-section>
-            <q-form class="q-gutter-y-md" @submit.prevent="save">
-              <div v-if="visibleFields.length" class="q-gutter-y-md">
+            <q-form ref="profileForm" class="q-gutter-y-md" @submit.prevent="save">
+              <div v-if="visibleFields.length || phoneNumbers.length" class="q-gutter-y-md">
                 <UserProfileFieldEditor
                   v-for="field in visibleFields"
                   :key="field.name"
@@ -83,6 +83,46 @@
                   @update:shared="draft[field.name].shared = $event"
                   @remove="removeField(field)"
                 />
+                <div v-for="(entry, index) in phoneNumbers" :key="entry.id" class="row q-col-gutter-sm items-start">
+                  <q-select
+                    v-model="entry.label"
+                    class="col-12 col-sm-4"
+                    dense
+                    outlined
+                    emit-value
+                    map-options
+                    :options="phoneLabels"
+                    label="Label"
+                    :disable="profileDisabled"
+                  />
+                  <q-input
+                    v-model="entry.number"
+                    class="col"
+                    dense
+                    outlined
+                    hide-bottom-space
+                    type="tel"
+                    maxlength="64"
+                    label="Telefonnummer"
+                    hint="Wird nicht an Modelle weitergegeben."
+                    :rules="phoneRules"
+                    lazy-rules="ondemand"
+                    :disable="profileDisabled"
+                  />
+                  <div class="col-auto">
+                    <q-btn
+                      flat
+                      round
+                      dense
+                      class="q-mt-xs"
+                      color="negative"
+                      icon="delete_outline"
+                      :aria-label="`Telefonnummer ${index + 1} entfernen`"
+                      :disable="profileDisabled"
+                      @click="removePhoneNumber(entry)"
+                    />
+                  </div>
+                </div>
               </div>
               <div v-else class="text-center app-muted q-py-lg">
                 <q-icon name="person_add" size="40px" />
@@ -94,60 +134,10 @@
                 color="primary"
                 icon="add"
                 label="Angabe hinzufügen"
-                :disable="profile.loading || profile.saving || !profile.loaded || !availableFields.length"
+                :disable="profileDisabled"
                 @click="addFieldDialogOpen = true"
               />
               <button type="submit" class="hidden" aria-hidden="true" tabindex="-1" />
-            </q-form>
-          </q-card-section>
-        </q-card>
-
-        <q-card v-if="!profile.loadFailed || profile.loaded" flat class="app-surface q-mt-md">
-          <q-card-section>
-            <h3 class="text-subtitle1 text-weight-bold q-my-none">Telefonnummern</h3>
-            <p class="text-body2 app-muted q-mt-xs">Gespeicherte Nummern werden nicht an Modelle weitergegeben.</p>
-            <q-form ref="phoneForm" class="q-gutter-y-md" @submit.prevent="save">
-              <div v-for="(entry, index) in phoneNumbers" :key="entry.id" class="row q-col-gutter-sm items-start">
-                <q-select
-                  v-model="entry.label"
-                  class="col-12 col-sm-4"
-                  dense
-                  outlined
-                  emit-value
-                  map-options
-                  :options="phoneLabels"
-                  label="Label"
-                  :disable="profileDisabled"
-                />
-                <q-input
-                  v-model="entry.number"
-                  class="col"
-                  dense
-                  outlined
-                  hide-bottom-space
-                  type="tel"
-                  maxlength="64"
-                  label="Telefonnummer"
-                  :rules="phoneRules"
-                  lazy-rules="ondemand"
-                  :disable="profileDisabled"
-                />
-                <div class="col-auto">
-                  <q-btn
-                    flat
-                    round
-                    dense
-                    class="q-mt-xs"
-                    color="negative"
-                    icon="delete_outline"
-                    :aria-label="`Telefonnummer ${index + 1} entfernen`"
-                    :disable="profileDisabled"
-                    @click="removePhoneNumber(entry)"
-                  />
-                </div>
-              </div>
-              <q-btn outline no-caps color="primary" icon="add" label="Telefonnummer hinzufügen"
-                :disable="profileDisabled" @click="addPhoneNumber" />
             </q-form>
           </q-card-section>
         </q-card>
@@ -247,7 +237,7 @@ const draft = reactive(Object.fromEntries(
 const savedDraft = reactive(Object.fromEntries(
   userProfileFields.map((field) => [field, profileFactDraft()])
 ))
-const phoneForm = ref(null)
+const profileForm = ref(null)
 const phoneNumbers = ref([])
 const savedPhoneNumbers = ref([])
 let nextPhoneId = 0
@@ -261,6 +251,7 @@ const phoneLabels = [
 const phoneRules = [
   (value) => /^\+?[0-9(). /-]*[0-9][0-9(). /-]*$/.test(value.trim()) || 'Gib eine gültige Telefonnummer ein.'
 ]
+const phoneField = { name: 'phoneNumber', icon: 'phone', label: 'Telefonnummer', description: 'Eine Nummer speichern, ohne sie an Modelle weiterzugeben.' }
 
 const fields = [
   { name: 'fullName', icon: 'badge', label: 'Vollständiger Name', description: 'Dein vollständiger Name für persönlichen Kontext.' },
@@ -279,7 +270,10 @@ const tab = computed({
   set: (value) => router.replace({ query: { ...route.query, tab: value } })
 })
 const visibleFields = computed(() => fields.filter((field) => activeFieldNames.value.includes(field.name)))
-const availableFields = computed(() => fields.filter((field) => !activeFieldNames.value.includes(field.name)))
+const availableFields = computed(() => [
+  ...fields.filter((field) => !activeFieldNames.value.includes(field.name)),
+  phoneField
+])
 const changes = computed(() => {
   const result = {}
   for (const field of userProfileFields) {
@@ -310,12 +304,12 @@ function assignDraft(value) {
 }
 
 function addField(field) {
-  if (!activeFieldNames.value.includes(field)) activeFieldNames.value.push(field)
+  if (field === phoneField.name) {
+    phoneNumbers.value.push({ label: 'mobile', number: '', id: nextPhoneId++ })
+  } else if (!activeFieldNames.value.includes(field)) {
+    activeFieldNames.value.push(field)
+  }
   addFieldDialogOpen.value = false
-}
-
-function addPhoneNumber() {
-  phoneNumbers.value.push({ label: 'mobile', number: '', id: nextPhoneId++ })
 }
 
 async function removePhoneNumber(entry) {
@@ -373,7 +367,7 @@ async function load() {
 
 async function save() {
   if (profileDisabled.value || !dirty.value) return
-  if (changes.value.phoneNumbers && !await phoneForm.value.validate()) return
+  if (changes.value.phoneNumbers && !await profileForm.value.validate()) return
   if (profile.saving) return
   try {
     assignDraft(await profile.saveProfile(changes.value))
