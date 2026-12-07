@@ -223,9 +223,6 @@ async def test_large_skill_fits_or_uses_authorized_result_paging(monkeypatch, tm
     assert json.loads(recorded.content)["content"] == ""
     replay = _projection_messages("System", None, [*records, reader, recorded], TrustLevel.PUBLIC, skill_results=results)
     assert json.loads(replay[-1]["content"]) == json.loads(page.content)
-    ctx.scripted = True
-    assert (await tool_registry.execute(call, ctx)).metadata["errorCode"] == "permission.denied"
-    ctx.scripted = False
     # Paging the stored reader result must not reconstruct its guarded contents.
     call.arguments = {"message_id": str(recorded.id)}
     ctx.db.scalar.return_value = recorded

@@ -1,5 +1,4 @@
 import { runWarningEntries } from 'src/features/chat/agent-activity'
-import { hiddenToolScript, TOOL_SCRIPT } from 'src/features/chat/tool-display'
 import { toolFileActions, toolFileAttachment, toolOpenFileActions } from 'src/features/files/attachments'
 import { apiErrorMessage } from 'src/utils/api-errors'
 
@@ -95,20 +94,6 @@ export function groupWorkHistoryEntries(entries = [], current = null, includePen
   return grouped
 }
 
-function toolHistoryEntries(items) {
-  const scripts = new Map(items.filter(({ tool }) => tool.name === TOOL_SCRIPT && tool.id)
-    .map(({ tool, result }) => [tool.id, { children: [], finished: Boolean(result) }]))
-  for (const item of items) {
-    scripts.get(item.tool.scriptParent)?.children.push(item)
-  }
-  // The API appends script children to the batch. Show them in their parent's slot, before its result.
-  return items.flatMap((item) => scripts.has(item.tool.scriptParent) ? [] : [
-    ...(scripts.get(item.tool.id)?.children || []), item
-  ]).filter((item) => !hiddenToolScript(item, scripts.get(item.tool.id)?.children)).map((item) => ({
-    ...item, type: 'tool', ...(scripts.get(item.tool.scriptParent)?.finished ? { scriptFinished: true } : {})
-  }))
-}
-
 export function buildChatTranscript(
   messages = [],
   approvals = [],
@@ -194,7 +179,6 @@ export function buildChatTranscript(
         if (approval) matchedApprovalIds.add(approval.id)
         if (question) matchedQuestionIds.add(question.id)
         const executionPending = currentRound && toolExecutionActive && !result
-          && !hiddenToolScript({ tool, result, approval, question })
         const active = executionPending && !approval && !question && (activeToolCallId
           ? tool.id === activeToolCallId
           : !activeAssigned && !executionBlocked)
@@ -304,7 +288,7 @@ export function buildChatTranscript(
             }
           }]
         : []),
-      ...toolHistoryEntries(message.toolCalls)
+      ...message.toolCalls.map((item) => ({ ...item, type: 'tool' }))
     ])
     const reasoningItems = workEntries
       .filter((entry) => entry.type === 'reasoning')

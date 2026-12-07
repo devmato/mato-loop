@@ -78,7 +78,7 @@ async def prepare_skill_context(
         host = (row.provider_data or {}).get("_matoloop", {})
         if host.get("errorCode"):
             continue
-        if host.get("toolName") == "load_skill" and not host.get("scriptParent"):
+        if host.get("toolName") == "load_skill":
             candidates.append((row, host))
         elif (host.get("toolName") == "read" and isinstance(host.get("skillReferenceRead"), dict)
               and (reference_ids is None or row.id in reference_ids)):

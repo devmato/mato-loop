@@ -189,7 +189,7 @@ import ChatFiles from 'src/features/chat/components/ChatFiles.vue'
 import MessageContent from 'src/features/chat/components/MessageContent.vue'
 import ShellToolOutput from 'src/features/chat/components/ShellToolOutput.vue'
 import SubagentRows from 'src/features/subagents/SubagentRows.vue'
-import { parseToolResult, shellCommand, TOOL_SCRIPT, toolIdentity, toolPresentation, toolStatus } from 'src/features/chat/tool-display'
+import { parseToolResult, shellCommand, toolIdentity, toolPresentation, toolStatus } from 'src/features/chat/tool-display'
 import { chatMessageText } from 'src/features/chat/transcript'
 
 defineOptions({ name: 'AgentActivityEntry' })
@@ -242,19 +242,16 @@ const status = computed(() => {
     return statuses.find((item) => ['failed', 'denied'].includes(item.name))
       || statuses.find((item) => item.name === 'interrupted')
       || statuses.find((item) => ['approval', 'question'].includes(item.name))
-      || statuses.find((item) => item.name === 'already-applied')
       || { name: '', label: '' }
   }
   return isTool.value ? toolStatus({ ...props.entry, result: resultMessage.value }) : { name: props.entry.warning ? 'interrupted' : '', label: 'Warnung' }
 })
-const statusIcon = computed(() => status.value.name === 'already-applied' ? status.value.icon
-  : ({ failed: 'error', denied: 'error', interrupted: 'warning', approval: 'pending_actions', question: 'help_outline' })[status.value.name])
+const statusIcon = computed(() => ({
+  failed: 'error', denied: 'error', interrupted: 'warning', approval: 'pending_actions', question: 'help_outline'
+})[status.value.name])
 const summary = computed(() => {
   if (!isTool.value) return reasoningSummary.value ? '' : props.entry.presentation?.summary
-  if (status.value.name === 'already-applied') {
-    return [toolInfo.value.summary, status.value.label].filter(Boolean).join(' · ')
-  }
-  return (tool.value.name === TOOL_SCRIPT ? result.value.errorMessage : result.value.summary) || toolInfo.value.summary
+  return result.value.summary || toolInfo.value.summary
 })
 const errorDetails = computed(() => result.value.errorMessage || '')
 const toolDetails = computed(() => (toolInfo.value?.items || []).filter((item) => item.value.length && item.value !== summary.value && item.value !== shellCommandText.value))

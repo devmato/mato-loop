@@ -991,13 +991,10 @@ class ProviderService:
                         on_unknown_marker=note_unknown_marker,
                     )
                     for call in result.tool_calls:
-                        if call.name == "run_tool_script":
-                            result.restore_script_arguments = pseudonymizer.restore_value
-                        else:
-                            try:
-                                call.arguments = pseudonymizer.restore_value(call.arguments)
-                            except PseudonymizationError as exc:
-                                raise UnresolvedToolPlaceholder() from exc
+                        try:
+                            call.arguments = pseudonymizer.restore_value(call.arguments)
+                        except PseudonymizationError as exc:
+                            raise UnresolvedToolPlaceholder() from exc
                     if result.reasoning is not None:
                         result.reasoning.text = pseudonymizer.restore_text(
                             result.reasoning.text,

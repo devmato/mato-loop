@@ -368,12 +368,6 @@ def general_system_prompt(
             "profile allows it. No other proactive discovery."
         )
     if offered_tool_names:
-        if "run_tool_script" in offered_tool_names:
-            tool_parts.append(
-                "Prefer run_tool_script for predictable dependent steps when earlier results determine later calls. "
-                "Prefer direct calls for a single step, independent steps, or when you need to interpret a result first. "
-                "Do not rerun completed steps when changing how you call tools."
-            )
         tool_parts.extend(
             [
                 "Call only supplied schemas when facts or actions require them.",

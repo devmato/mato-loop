@@ -311,9 +311,6 @@ async def _run_process(
     if error is not None:
         tool_result.is_error = True
         tool_result.metadata.update(error.metadata)
-    elif inspection is not None and inspection.analysis_complete and inspection.read_only:
-        # Only completed reads with a concrete inspection are exempt from script replay protection.
-        tool_result.metadata["shellReadOnly"] = True
     return tool_result
 
 

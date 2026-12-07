@@ -4,7 +4,7 @@ import asyncio
 import json
 import traceback
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -110,7 +110,10 @@ from mato_loop_backend.settings.models import (
     BUILD_PROFILE_ID,
     INTERACTIVE_PROFILE_ID,
     PLAN_PROFILE_ID,
+    AgentProfile,
+    IntegrationSettings,
     ModelConfig,
+    ToolSettings,
     TrustLevel,
 )
 from mato_loop_backend.tools.arguments import (
@@ -126,6 +129,17 @@ from mato_loop_backend.tools.contracts import (
 )
 from mato_loop_backend.tools.display import tool_display
 from mato_loop_backend.tools.registry import _tool_available
+
+
+@dataclass(frozen=True)
+class _AuthorizationInputs:
+    origin_id: UUID
+    ceiling: dict[str, Any] | None
+    profile_id: UUID | None
+    tools: ToolSettings
+    profile: AgentProfile
+    integrations: IntegrationSettings
+    session_write_paths: list[str] | None
 
 
 class AgentRuntime:
@@ -1518,8 +1532,6 @@ class AgentRuntime:
         db: AsyncSession, session_id: UUID, *, run_id: UUID
     ) -> None:
         from mato_loop_backend.agent.interaction_context import tool_batches
-        from mato_loop_backend.agent.script_tools import SCRIPT_TOOL, with_script_progress
-        from mato_loop_backend.tools.contracts import ToolResult
 
         records = list((await db.scalars(
             select(Message).where(
@@ -1534,18 +1546,11 @@ class AgentRuntime:
             return
         assistant = records[batch]
         _, results = tool_batches(records)
-        saved = {item.tool_call_id: item for item in records[batch + 1:] if item.role == "tool"}
         missing = [
             (str(call["id"]), {"toolName": call["name"]} if call.get("name") else {})
             for call in assistant.tool_calls
             if call.get("id") and (batch, call["id"]) not in results
         ]
-        script_calls = (assistant.provider_data or {}).get("_matoloop", {}).get("scriptToolCalls", {})
-        if script_calls:
-            missing.extend(
-                (call_id, {"scriptParent": child["scriptParent"], "toolName": child["name"]})
-                for call_id, child in script_calls.items() if call_id not in saved
-            )
         if not missing:
             return
         content = json.dumps(
@@ -1566,32 +1571,6 @@ class AgentRuntime:
             )
             for tool_call_id, binding in missing
         }
-        count = sum(
-            item.role == "tool" and item.provider_data["_matoloop"].get("toolName") not in {None, SCRIPT_TOOL}
-            for item in records
-        ) + sum(binding.get("toolName") not in {None, SCRIPT_TOOL} for _, binding in missing)
-        for parent in inserted.values():
-            if parent.provider_data["_matoloop"].get("toolName") != SCRIPT_TOOL:
-                continue
-            children = []
-            for call_id, trace in sorted(script_calls.items(), key=lambda item: item[1].get("scriptIndex", 0)):
-                if trace.get("scriptParent") != parent.tool_call_id:
-                    continue
-                result = saved.get(call_id) or inserted.get(call_id)
-                if result is None:
-                    continue
-                host = result.provider_data["_matoloop"]
-                error = "tool.executionInterrupted" if call_id in inserted else host.get("errorCode")
-                children.append({
-                    "tool": trace["name"], "messageId": str(result.id),
-                    "status": "error" if error else (
-                        "deferred" if host.get("repositoryInstructionsDeferred") else "completed"
-                    ),
-                    **({"errorCode": error} if error else {}),
-                })
-                if result.trust_level == TrustLevel.PRIVATE.value:
-                    parent.trust_level = TrustLevel.PRIVATE.value
-            parent.content = with_script_progress(ToolResult(content, {}), children, count).content
         db.add_all(list(inserted.values()))
         await db.flush()
 
@@ -1823,6 +1802,88 @@ class AgentRuntime:
                 exc_info=True,
             )
 
+    @staticmethod
+    def _within_authorization_ceiling(
+        ceiling: dict[str, Any] | None, call: ToolCall, request: PermissionRequest,
+    ) -> bool:
+        if ceiling is not None and (call.name == "task" or call.name not in ceiling["toolNames"]):
+            return False
+        while ceiling is not None:
+            defaults = (
+                ceiling["integrationDefaults"].get(str(request.policy_integration_id), {})
+                if request.policy_integration_id is not None else ceiling["actionDefaults"]
+            )
+            if request.capability not in defaults:
+                return False
+            ceiling = ceiling.get("offeredCeiling")
+        return True
+
+    @staticmethod
+    async def _load_authorization_inputs(
+        db: AsyncSession,
+        run: AgentRun,
+        chat_session: ChatSession,
+        *, call: ToolCall | None = None, request: PermissionRequest | None = None,
+    ) -> _AuthorizationInputs | None:
+        if await is_session_deleted(db, chat_session):
+            raise AgentRunError("session.inTrash")
+        apply_run_session_settings(chat_session, run)
+        origin = await permission_origin(db, chat_session)
+        ceiling = await delegation_snapshot(db, run, chat_session)
+        if call is not None and request is not None and not AgentRuntime._within_authorization_ceiling(ceiling, call, request):
+            return None
+        agent_profile_id = run.agent_profile_id or chat_session.agent_profile_id
+        trust = TrustLevel(run.trust_level or TrustLevel.PUBLIC.value)
+        integration_settings = await load_effective_integrations(
+            db, chat_session.user_id
+        )
+        try:
+            tool_settings, _profile = await load_agent_profile_tools(
+                db,
+                chat_session.user_id,
+                agent_profile_id,
+                trust,
+                integrations=integration_settings,
+            )
+        except AgentProfileUnavailable:
+            return None
+        integration_settings = filter_agent_profile_integrations(
+            integration_settings, _profile, allowed_ids=integration_ceiling_ids(ceiling)
+        )
+        session_write_paths = getattr(_profile, "session_write_paths", None)
+        ceiling_paths = session_write_paths_ceiling(ceiling)
+        if ceiling_paths is not None:
+            session_write_paths = (
+                ceiling_paths
+                if session_write_paths is None
+                else sorted(set(session_write_paths) & set(ceiling_paths))
+            )
+        return _AuthorizationInputs(
+            origin.id, ceiling, agent_profile_id, tool_settings, _profile,
+            integration_settings, session_write_paths,
+        )
+
+    @classmethod
+    async def _repository_instruction_authorizer(
+        cls, db: AsyncSession, run: AgentRun, chat_session: ChatSession, call: ToolCall,
+        root_files: RootFileService,
+    ) -> Callable[[PermissionRequest], Awaitable[PermissionDecision]]:
+        """Return a check-only authorizer for one discovery, never for a later effect check."""
+        inputs = await cls._load_authorization_inputs(db, run, chat_session)
+        agent = (await db.get(ExecutionAgent, run.execution_agent_id, populate_existing=True)
+                 if inputs is not None and run.execution_agent_id is not None else None)
+
+        async def authorize(request: PermissionRequest) -> PermissionDecision:
+            if inputs is None or not inputs.profile.repository_instructions_enabled:
+                return PermissionDecision.DENY
+            return await cls._authorize(
+                db, run, chat_session, call, request, root_files=root_files,
+                check_only=True, authorization_inputs=inputs,
+                checked_execution_agent=agent if isinstance(agent, ExecutionAgent) else None,
+            )
+
+        return authorize
+
     @classmethod
     async def _authorize(
         cls,
@@ -1835,53 +1896,23 @@ class AgentRuntime:
         approval_resolution: dict[str, str] | None = None,
         *,
         check_only: bool = False,
+        authorization_inputs: _AuthorizationInputs | None = None,
+        checked_execution_agent: ExecutionAgent | None = None,
     ) -> PermissionDecision:
-        if await is_session_deleted(db, chat_session):
-            raise AgentRunError("session.inTrash")
-        apply_run_session_settings(chat_session, run)
-        origin = await permission_origin(db, chat_session)
-        ceiling = await delegation_snapshot(db, run, chat_session)
-        if ceiling is not None and (call.name == "task" or call.name not in ceiling["toolNames"]):
+        inputs = authorization_inputs if check_only else None
+        if inputs is None:
+            inputs = await cls._load_authorization_inputs(db, run, chat_session, call=call, request=request)
+        if inputs is None or not _tool_available(call.name, inputs.tools):
             return PermissionDecision.DENY
-        snapshot = ceiling
-        while snapshot is not None:
-            defaults = (
-                snapshot["integrationDefaults"].get(str(request.policy_integration_id), {})
-                if request.policy_integration_id is not None else snapshot["actionDefaults"]
-            )
-            if request.capability not in defaults:
-                return PermissionDecision.DENY
-            snapshot = snapshot.get("offeredCeiling")
-        permission_namespace = (
-            {"permission_session_id": origin.id} if origin.id != chat_session.id else {}
-        )
-        agent_profile_id = run.agent_profile_id or chat_session.agent_profile_id
-        integration_settings = await load_effective_integrations(
-            db, chat_session.user_id
-        )
-        try:
-            tool_settings, _profile = await load_agent_profile_tools(
-                db,
-                chat_session.user_id,
-                agent_profile_id,
-                TrustLevel(run.trust_level or TrustLevel.PUBLIC.value),
-                integrations=integration_settings,
-            )
-        except AgentProfileUnavailable:
+        ceiling = inputs.ceiling
+        if not cls._within_authorization_ceiling(ceiling, call, request):
             return PermissionDecision.DENY
-        if not _tool_available(call.name, tool_settings):
-            return PermissionDecision.DENY
-        integration_settings = filter_agent_profile_integrations(
-            integration_settings, _profile, allowed_ids=integration_ceiling_ids(ceiling)
-        )
-        session_write_paths = getattr(_profile, "session_write_paths", None)
-        ceiling_paths = session_write_paths_ceiling(ceiling)
-        if ceiling_paths is not None:
-            session_write_paths = (
-                ceiling_paths
-                if session_write_paths is None
-                else sorted(set(session_write_paths) & set(ceiling_paths))
-            )
+        origin_id = inputs.origin_id
+        permission_namespace = {"permission_session_id": origin_id} if origin_id != chat_session.id else {}
+        agent_profile_id = inputs.profile_id
+        tool_settings, _profile = inputs.tools, inputs.profile
+        integration_settings = inputs.integrations
+        session_write_paths = inputs.session_write_paths
         policy = agent_run_support._tool_policy(tool_settings, integration_settings, request)
         if (
             call.name == "customize_matoloop"
@@ -1944,6 +1975,7 @@ class AgentRuntime:
             session_write_paths=session_write_paths,
             temporary_files_enabled=tool_settings._temporary_files_enabled and temporary_files_ceiling(ceiling),
             delegated_file_read=delegated_file_read,
+            **({"checked_execution_agent": checked_execution_agent} if check_only and checked_execution_agent is not None else {}),
             run_id=run.id,
             **permission_namespace,
         )
@@ -1958,7 +1990,7 @@ class AgentRuntime:
                 before_snapshot=db.commit,
             )
         action_grant = dict(
-            session_id=origin.id, run_id=run.id, capability=request.capability,
+            session_id=origin_id, run_id=run.id, capability=request.capability,
             resource_type="run_action",
             resource_scope=agent_run_support._run_action_scope(request, call),
             agent_profile_id=agent_profile_id,
@@ -1974,7 +2006,7 @@ class AgentRuntime:
         ):
             browser_approval_key = ("administrator_approved:" if request.resource_type == "execution_administrator" else "browser_approved:") + json.dumps([
                 str(run.id), call.id, call.name, str(chat_session.id), str(chat_session.user_id),
-                str(origin.id), str(agent_profile_id), run.trust_level or TrustLevel.PUBLIC.value,
+                str(origin_id), str(agent_profile_id), run.trust_level or TrustLevel.PUBLIC.value,
                 request.capability, request.resource_type, request.resource_scope,
                 request.use_integration_policy, str(request.policy_integration_id),
                 request.policy_resource_key, request.sensitive_access,

@@ -104,6 +104,7 @@ def runtime_context_message(content: str) -> dict[str, Any]:
 
 
 DISCOVERED_TOOLS_CONTEXT = "discovered tools"
+PROJECTED_CONTEXT_UPDATE = "_host_projected_context_update"
 
 
 def _discovered_tools_update(before: str, after: str) -> str:
@@ -128,8 +129,10 @@ def _discovered_tools_update(before: str, after: str) -> str:
 def project_context_updates(
     messages: list[dict[str, Any]], records: list[Message],
     current: dict[str, tuple[str, dict]], authorized: Callable[[dict], bool],
+    *, delta_renderers: dict[str, Callable[[str, str], str]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict]]:
     """Replay authorized observations at their original exchange, then append changes."""
+    renderers = {DISCOVERED_TOOLS_CONTEXT: _discovered_tools_update, **(delta_renderers or {})}
     history = {
         str(record.id): (record.provider_data or {}).get("_matoloop", {}).get("contextUpdates", [])
         for record in records if not getattr(record, "_interleaved_review", False)
@@ -145,13 +148,13 @@ def project_context_updates(
         for update in history[source]:
             if update["key"] in current and authorized(update):
                 key = update["key"]
-                if key == DISCOVERED_TOOLS_CONTEXT and update.get("base") != hashlib.sha256(
+                if (key == DISCOVERED_TOOLS_CONTEXT or "base" in update) and update.get("base") != hashlib.sha256(
                     previous.get(key, {}).get("content", "").encode(),
                 ).hexdigest():
                     # A checkpoint or trust change may hide the baseline for this delta.
                     continue
                 previous[key] = update
-                updates.append(runtime_context_message(update["text"]))
+                updates.append({**runtime_context_message(update["text"]), PROJECTED_CONTEXT_UPDATE: True})
         if updates:
             replay[source] = updates
     projected = []
@@ -170,9 +173,9 @@ def project_context_updates(
         if prior is not None and (content, binding) == (prior["content"], prior["binding"]):
             continue
         base = None
-        if key == DISCOVERED_TOOLS_CONTEXT:
+        if key in renderers:
             before = prior["content"] if prior is not None else ""
-            text = _discovered_tools_update(before, content)
+            text = renderers[key](before, content)
             base = hashlib.sha256(before.encode()).hexdigest()
         elif content and prior is None:
             text = content
@@ -180,7 +183,7 @@ def project_context_updates(
             text = f"This {key} update replaces all earlier {key} context.\n\n{content}"
         else:
             text = f"The previous {key} context no longer applies."
-        projected.append(runtime_context_message(text))
+        projected.append({**runtime_context_message(text), PROJECTED_CONTEXT_UPDATE: True})
         if anchor:
             pending.append({"anchor": anchor, "key": key, "content": content, "binding": binding, "text": text,
                             **({"base": base} if base is not None else {})})
@@ -584,41 +587,53 @@ class ContextManager:
         if not media_checkpoint and (estimated <= trigger_tokens or (extending_previews and estimated <= input_budget)):
             return await finish(messages, estimated)
 
-        protected_start = agent_projection._compaction_boundary(
-            active_records,
-            agent_projection._protected_start(active_records, settings.protected_recent_turns),
-            within_turn=estimated > trigger_tokens,
-        )
-        # Only canonical completed prefixes may become shared durable summaries.
-        protected_start = min(protected_start, next((i for i, item in enumerate(active_records)
-            if getattr(item, "_interleaved_review", False)), len(active_records)))
-        # A reordered batch may compact only when the prefix contains the entire
-        # crossed canonical group. Completed groups do not become permanent barriers.
         canonical_active = sorted(canonical_positions[item.id] for item in active_records)
-        safe = [0]
-        high_position = -1
-        for index, item in enumerate(active_records[:protected_start], 1):
-            high_position = max(high_position, canonical_positions[item.id])
-            if high_position == canonical_active[index - 1]:
-                safe.append(index)
-        protected_start = agent_projection._compaction_boundary(active_records, safe[-1], within_turn=False)
-        while protected_start not in safe:
-            protected_start = agent_projection._compaction_boundary(active_records, protected_start - 1, within_turn=False)
-        prefix = active_records[:protected_start]
-        suffix = active_records[protected_start:]
+        def checkpoint_boundary(turns: int, *, within_turn: bool) -> int:
+            boundary = agent_projection._compaction_boundary(
+                active_records, agent_projection._protected_start(active_records, turns), within_turn=within_turn,
+            )
+            # Only canonical completed prefixes may become shared durable summaries.
+            boundary = min(boundary, next((i for i, item in enumerate(active_records)
+                if getattr(item, "_interleaved_review", False)), len(active_records)))
+            safe = {0}
+            high_position = -1
+            for index, item in enumerate(active_records[:boundary], 1):
+                high_position = max(high_position, canonical_positions[item.id])
+                if high_position == canonical_active[index - 1]:
+                    safe.add(index)
+            boundary = agent_projection._compaction_boundary(active_records, max(safe), within_turn=False)
+            while boundary not in safe:
+                boundary = agent_projection._compaction_boundary(active_records, boundary - 1, within_turn=False)
+            return boundary
+
+        protected_start = checkpoint_boundary(settings.protected_recent_turns, within_turn=estimated > trigger_tokens)
         # A completed turn belongs to the old prefix. Replace it at a summary boundary,
         # rather than changing previously sent result pages in place to fit the next turn.
         compacted = False
-        if (prefix or latest is not None) and (media_checkpoint or estimated > trigger_tokens):
-            target_tokens = min(trigger_tokens, max(256, int(input_budget * settings.compaction_target_ratio)))
-            summary_reserve = max(256, target_tokens // 3)
-            summary_overhead = math.ceil(2_256 / characters_per_token)
-            base_messages = messages
-            # The summary must also fit the next turn. Budget against the hard
-            # limit here; the soft target only guides how much history to keep.
-            messages, estimated = await project(None, suffix)
+        target_tokens = min(trigger_tokens, max(256, int(input_budget * settings.compaction_target_ratio)))
+        summary_reserve = max(256, target_tokens // 3)
+        summary_overhead = math.ceil(2_256 / characters_per_token)
+        base_messages = messages
+
+        async def fit_retained_history(boundary: int) -> None:
+            nonlocal messages, estimated
+            messages, estimated = await project(None, active_records[boundary:])
             preview_inputs.clear()
             await fit_new_previews(max(0, target_tokens - summary_reserve - summary_overhead))
+
+        if protected_start or latest is not None:
+            await fit_retained_history(protected_start)
+        elif estimated > input_budget:
+            await fit_new_previews(fit_goal)
+        if estimated > input_budget:
+            # Recent completed turns are a preference, not a reason to block a follow-up.
+            later = checkpoint_boundary(1, within_turn=False)
+            if later > protected_start:
+                protected_start = later
+                await fit_retained_history(protected_start)
+        if protected_start or latest is not None:
+            prefix = active_records[:protected_start]
+            suffix = active_records[protected_start:]
             # Like OpenCode, keep the newest completed messages as bounded text beside the summary
             # and summarize only what precedes them.
             tail_tokens = max(0, min(15_000, target_tokens - estimated - summary_reserve - summary_overhead))

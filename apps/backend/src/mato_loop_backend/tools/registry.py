@@ -292,6 +292,14 @@ class ToolRegistry:
         self._allow_handler = allow_handler
         self.actions_by_capability = {action.capability: action for action in self.policy_actions()}
 
+    def native_schemas(self, names: frozenset[str]) -> list[dict[str, Any]]:
+        return [definition.schema()
+                for definition in (*self._definitions.values(), *self._operation_definitions.values())
+                if definition.name in names]
+
+    def contribution_schema(self, contribution: ToolContribution) -> dict[str, Any]:
+        return self._contributed_definition(contribution).schema()
+
     def output_preview(self, name: str | None, *, recorded: bool | None = None) -> bool:
         definition = self._definitions.get(name) or self._operation_definitions.get(name)
         if definition is not None:
@@ -458,7 +466,7 @@ class ToolRegistry:
                 definition.required_capability is not None
                 and definition.required_capability not in tool_capabilities
             ):
-                if definition.required_capability in {"project.coding", "agent.scripted_tools"}:
+                if definition.required_capability == "project.coding":
                     continue
                 reason = (
                     "media"

@@ -123,109 +123,6 @@ describe('subagent inspector navigation and presentation', () => {
     }).toEqual({ tools: expanded ? ['saved.txt', 'denied.txt'] : [], activity: 'Verarbeite Anfrage', count: expanded ? '· 2' : undefined })
   })
 
-  it('hides internal script steps while preserving real tool approvals and script failures', async () => {
-    const script = { id: 'script', name: 'run_tool_script', toolDisplay: { label: 'Tools per Skript aufrufen', group: 'agent', icon: 'smart_toy' } }
-    const child = { id: 'child', name: 'read_file', scriptParent: script.id, arguments: { path: 'plan.md' } }
-    const carrier = { id: 'round', role: 'assistant', runId: 'run', toolCalls: [script, child] }
-    const approval = { id: 'approval', runId: 'run', title: 'Datei lesen?', details: { toolCallId: child.id } }
-    const childResult = { role: 'tool', toolCallId: child.id, content: 'Plan' }
-    const phase = ref('script')
-    root = document.createElement('div')
-    document.body.append(root)
-    app = createApp({ render: () => {
-      const running = phase.value !== 'retained'
-      const messages = phase.value === 'child' ? [carrier, childResult] : phase.value === 'failure' ? [carrier, childResult,
-        { role: 'tool', toolCallId: script.id, content: '{"error":{"code":"tool.scriptJavaScriptFailed"}}' }
-      ] : running ? [carrier] : [
-        { ...carrier, toolCalls: [
-          { id: 'before', name: 'write_file', arguments: { path: 'before.md' } },
-          script,
-          { id: 'after', name: 'edit_file', arguments: { path: 'after.md' } },
-          { ...script, id: 'succeeded' },
-          child
-        ] },
-        childResult,
-        { role: 'tool', toolCallId: script.id, content: '{"error":{"code":"tool.scriptOutputLimit"}}' },
-        { role: 'tool', toolCallId: 'succeeded', content: '{"result":null,"toolCalls":0}' }
-      ]
-      const activity = ['child', 'failure'].includes(phase.value)
-        ? { phase: phase.value === 'child' ? 'processing_tool' : 'waiting_model', tool: child.name, toolCallId: child.id }
-        : { phase: 'processing_tool', tool: script.name, toolCallId: script.id, activityLabel: script.toolDisplay.label }
-      const transcript = buildChatTranscript(messages, phase.value === 'approval' ? [approval] : [], {
-        running, activeToolCallId: activity.toolCallId,
-        completedToolCallId: phase.value === 'failure' ? script.id : phase.value === 'child' ? child.id : null
-      })
-      const presentation = agentRunPresentation({ running, activity, transcript })
-      return h(AgentActivityPanel, { running, activity, presentation, expanded: !running,
-        history: transcript.messages[0]?.workHistory || { entries: [] } })
-    } })
-    app.use(createPinia()).use(Quasar, { components })
-    mountApp()
-
-    const rows = () => [...root.querySelectorAll('.activity-row')].map((row) => [
-      row.querySelector('.work-history__activity-title')?.textContent.trim(),
-      row.querySelector('.work-history__activity-summary')?.textContent,
-      row.querySelector('.tool-call__status [role="img"]')?.getAttribute('aria-label')
-    ].filter(Boolean).join(' | '))
-    const liveScript = rows()
-    phase.value = 'approval'
-    await nextTick()
-    const liveApproval = rows()
-    phase.value = 'child'
-    await nextTick()
-    const liveChild = rows()
-    phase.value = 'failure'
-    await nextTick()
-    const liveFailure = rows()
-    phase.value = 'retained'
-    await nextTick()
-    expect([liveScript, liveApproval, liveChild, liveFailure, rows()]).toEqual([
-      ['Verarbeite Anfrage'],
-      ['Datei lesen | plan.md | Freigabe erforderlich'],
-      ['Datei lesen | plan.md'],
-      ['Skriptausführung | Bei der Skriptausführung ist ein JavaScript-Fehler aufgetreten. | Fehlgeschlagen'],
-      ['Datei schreiben | before.md', 'Datei lesen | plan.md',
-        'Skriptausführung | Die Skriptausgabe hat das Größenlimit überschritten. | Fehlgeschlagen', 'Datei bearbeiten | after.md']
-    ])
-  })
-
-  it('shows the last unresolved script child in collapsed activity after a successful final step', async () => {
-    const steps = [
-      ['older'], ['unresolved'], ['pending', 'pending'], ['recovered', 'recovered'], ['superseded', 'superseded'], ['last']
-    ]
-    const stage = ref('executing')
-    const messages = [
-      { id: 'batch', role: 'assistant', toolCalls: [
-        { id: 'script', name: 'run_tool_script' },
-        ...steps.map(([id]) => ({ id, scriptParent: 'script', name: id === 'last' ? 'read_file' : 'edit_file', arguments: { path: `${id}.txt` } }))
-      ] },
-      ...steps.slice(0, -1).map(([toolCallId, toolRepair]) => ({
-        role: 'tool', toolCallId, toolRepair, content: '{"error":{"code":"file.editTextNotFound"}}'
-      }))
-    ]
-    root = document.createElement('div')
-    document.body.append(root)
-    app = createApp({ render: () => {
-      const finished = stage.value !== 'executing'
-      const activity = { phase: stage.value === 'waiting' ? 'waiting_model' : 'processing_tool', toolCallId: 'last', tool: 'read_file' }
-      const transcript = buildChatTranscript(finished ? [...messages,
-        { role: 'tool', toolCallId: 'last', content: 'File contents' },
-        { role: 'tool', toolCallId: 'script', content: '{"error":{"code":"tool.scriptStepFailed"}}' }
-      ] : messages, [], { running: true, activeToolCallId: 'last', completedToolCallId: finished ? 'script' : null })
-      return h(AgentActivityPanel, { running: true, activity, history: transcript.messages[0].workHistory })
-    } })
-    app.use(createPinia()).use(Quasar, { components })
-    mountApp()
-    const visibleStep = (status) => root.querySelector(`.tool-call--${status} .tool-call__summary`)?.textContent
-    const executing = visibleStep('running')
-    stage.value = 'finished'
-    await nextTick()
-    const finished = visibleStep('failed')
-    stage.value = 'waiting'
-    await nextTick()
-    expect([executing, finished, visibleStep('failed')]).toEqual(['last.txt', 'unresolved.txt', 'unresolved.txt'])
-  })
-
   it.each([
     ['pending', true, false],
     ['recovered', false, false],
@@ -247,30 +144,6 @@ describe('subagent inspector navigation and presentation', () => {
     app.use(createPinia()).use(Quasar, { components })
     mountApp()
     expect(root.textContent.includes('target.txt')).toBe(visible)
-  })
-
-  it.each([
-    ['tool.scriptStepFailed', 'file.editTextNotFound', 'Fehlgeschlagen'],
-    ['tool.scriptEditAlreadyApplied', 'tool.scriptEditAlreadyApplied', 'Bereits ausgeführt'],
-    ['permission.userDenied', 'permission.userDenied', 'Abgelehnt']
-  ])('shows %s at the actual child once', (wrapperCode, childCode, status) => {
-    const transcript = buildChatTranscript([
-      { id: 'batch', role: 'assistant', toolCalls: [
-        { id: 'script', name: 'run_tool_script' },
-        { id: 'edit', name: 'edit_file', scriptParent: 'script', arguments: { path: 'target.txt' } }
-      ] },
-      ...[['edit', childCode], ['script', wrapperCode]].map(([toolCallId, code]) => ({
-        role: 'tool', toolCallId, content: JSON.stringify({ error: { code } })
-      }))
-    ])
-    root = document.createElement('div')
-    document.body.append(root)
-    app = createApp({ render: () => h(AgentActivityPanel, { expanded: true, history: transcript.messages[0].workHistory }) })
-    app.use(createPinia()).use(Quasar, { components })
-    mountApp()
-    expect([...root.querySelectorAll('.tool-call__header')].map((row) => (
-      row.querySelector('.tool-call__status [role="img"]')?.getAttribute('aria-label')
-    ))).toEqual([status])
   })
 
   it('summarizes repeated and deleted file operations without output cards', () => {
@@ -1188,21 +1061,6 @@ describe('subagent inspector navigation and presentation', () => {
     expect(root.querySelectorAll('.tool-call__message')).toHaveLength(1)
     expect(root.querySelector('.tool-call__message').textContent).toContain('Die Tool-Aktion ist fehlgeschlagen.')
     expect(details[1].getAttribute('aria-expanded')).toBe('false')
-  })
-
-  it('shows already-applied status on a collapsed group', () => {
-    root = document.createElement('div')
-    document.body.append(root)
-    app = createApp({ render: () => h(AgentActivityPanel, {
-      expanded: true,
-      history: { entries: ['{}', '{"error":{"code":"tool.scriptEditAlreadyApplied"}}'].map((content, index) => ({
-        key: `edit-${index}`, type: 'tool', tool: { id: `edit-${index}`, name: 'edit_file' }, result: { content }
-      })) }
-    }) })
-    app.use(createPinia()).use(Quasar, { components })
-    mountApp()
-    expect(root.querySelector('.work-history__tool-group-header[aria-expanded="false"] [role="img"]')?.getAttribute('aria-label'))
-      .toBe('Bereits ausgeführt')
   })
 
   it('renders tool calls as static rows without technical details', async () => {

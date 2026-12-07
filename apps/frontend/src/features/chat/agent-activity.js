@@ -1,5 +1,5 @@
 import { reasoningBlocks, reasoningHistoryPresentation, reasoningStatusLabel } from 'src/features/chat/reasoning-display'
-import { hiddenToolScript, parseToolResult, TOOL_SCRIPT, toolActivityLabel, toolStatus, toolSummary } from 'src/features/chat/tool-display'
+import { toolActivityLabel, toolSummary } from 'src/features/chat/tool-display'
 
 const LABELS = {
   submitting: 'Verarbeite Anfrage',
@@ -54,9 +54,6 @@ export function runWarningEntries(warnings = [], keyPrefix = 'warning', live = f
 }
 
 export function agentActivityLabel(activity) {
-  if (activity?.tool === TOOL_SCRIPT && ['preparing_context', 'processing_tool', 'waiting_model'].includes(activity.phase)) {
-    return 'Verarbeite Anfrage'
-  }
   const suppliedLabel = typeof activity?.activityLabel === 'string' ? activity.activityLabel.trim() : ''
   if (suppliedLabel) return activity.activityLabel
   if (['preparing_context', 'waiting_model'].includes(activity?.phase)) {
@@ -132,7 +129,7 @@ export function agentRunPresentation({
   const entries = (transcript?.messages || []).flatMap((message) => (
     message.workHistory?.entries || message.toolCalls || []
   ))
-  const toolItems = entries.filter((entry) => entry.tool && (!runId || !entry.runId || entry.runId === runId) && !hiddenToolScript(entry))
+  const toolItems = entries.filter((entry) => entry.tool && (!runId || !entry.runId || entry.runId === runId))
   const belongsToRun = (request) => request && (!runId || request.runId === runId)
   const approval = toolItems.find((item) => belongsToRun(item.approval))?.approval
     || transcript?.unmatchedApprovals?.find(belongsToRun)
@@ -160,32 +157,19 @@ export function agentRunPresentation({
     && (streamReasoning || suppliedReasoningLabel)
     ? suppliedReasoningLabel || reasoningStatusLabel(streamReasoning) || 'Nachdenken'
     : ''
-  const phaseTool = activity?.phase === 'processing_tool'
+  const selectedTool = activity?.phase === 'processing_tool'
     ? toolItems.find((item) => activity.toolCallId ? item.tool.id === activity.toolCallId : item.active)
     : ['preparing_context', 'waiting_model'].includes(activity?.phase) && !reasoningSummary && !streamContextSummary?.content
       ? activity.toolCallId
         ? toolItems.find((item) => item.tool.id === activity.toolCallId)
         : toolItems.findLast((item) => item.current !== false && (item.result || item.completed))
       : null
-  // The phase can still point at the last child after the wrapper has finished.
-  const scriptParent = phaseTool?.current !== false && !phaseTool?.active && phaseTool?.tool.scriptParent
-  const sameBatch = (item) => item.batchId === phaseTool.batchId && item.runId === phaseTool.runId && item.current !== false
-  const scriptWrapper = scriptParent && toolItems.find((item) => (
-    sameBatch(item) && item.result && item.tool.name === TOOL_SCRIPT && item.tool.id === scriptParent
-  ))
-  const failedChild = scriptParent && phaseTool.scriptFinished && !scriptWrapper && !approval && !question
-    && toolItems.findLast((item) => sameBatch(item) && item.tool.scriptParent === scriptParent
-      && !hiddenToolRepair(item, running) && ['failed', 'denied', 'interrupted'].includes(toolStatus(item).name))
-  const selectedTool = scriptWrapper || failedChild || phaseTool
   const argumentsRejected = hiddenToolRepair(selectedTool, running)
   const presentationTool = argumentsRejected ? null : selectedTool?.tool || (
-    ['preparing_context', 'processing_tool', 'waiting_model'].includes(activity?.phase) && activity.tool && activity.tool !== TOOL_SCRIPT && !reasoningSummary && !streamContextSummary?.content
+    ['preparing_context', 'processing_tool', 'waiting_model'].includes(activity?.phase) && activity.tool && !reasoningSummary && !streamContextSummary?.content
       ? { id: activity.toolCallId, name: activity.tool, arguments: {}, toolDisplay: activity.toolDisplay }
       : null
   )
-  const scriptResult = presentationTool?.name === TOOL_SCRIPT ? selectedTool?.result : null
-  const scriptError = scriptResult && parseToolResult(scriptResult.content, TOOL_SCRIPT, scriptResult).errorMessage
-  const failureMessage = scriptError || (failedChild && parseToolResult(failedChild.result.content, failedChild.tool.name, failedChild.result).errorMessage)
   const label = stopping
     ? 'Anfrage abbrechen'
     : approval
@@ -198,7 +182,6 @@ export function agentRunPresentation({
     : approval?.title
       || question?.questions?.[0]?.question
       || (reasoningSummary && reasoningSummary !== 'Nachdenken' ? reasoningSummary : '')
-      || scriptError
       || (presentationTool ? toolSummary(presentationTool) : '')
       || ''
   let announcement = label
@@ -210,10 +193,8 @@ export function agentRunPresentation({
     announcement = 'Antwort erforderlich'
   } else if (reasoningSummary) {
     announcement = 'Nachdenken'
-  } else if (failureMessage && !stopping) {
-    announcement = failureMessage
   }
-  const active = !stopping && !approval && !question && !scriptError && !failedChild && !['waiting_approval', 'waiting_input'].includes(activity?.phase)
+  const active = !stopping && !approval && !question && !['waiting_approval', 'waiting_input'].includes(activity?.phase)
   let entry = toolItems.find((item) => (approval && item.approval === approval) || (question && item.question === question))
   if (!entry && !stopping) {
     if (presentationTool) entry = selectedTool || { key: `activity-tool-${activity.toolCallId}`, type: 'tool', tool: presentationTool, runId }
@@ -237,8 +218,7 @@ export function agentRunPresentation({
   }
   return {
     showActivity: true, label, summary, announcement, entry: { ...entry, active },
-    ...(presentationTool ? { tool: presentationTool } : {}),
-    ...(failedChild && !stopping ? { showingScriptChildFailure: true } : {})
+    ...(presentationTool ? { tool: presentationTool } : {})
   }
 }
 

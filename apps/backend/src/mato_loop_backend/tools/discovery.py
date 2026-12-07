@@ -32,6 +32,7 @@ DEFERRED_BUILTINS = frozenset({
     "run_automation", "delete_automation", "save_skill", "edit_skill",
     "session_state", "message_metadata", "memory_browse", "memory_write", "request_session_permissions",
     "session_handoff", "project_create",
+    "coding_analyze", "coding_create_plan", "coding_list_plans", "coding_enqueue",
 })
 NOTICE_TOOLS = frozenset({"notify", "silence"})
 
@@ -53,10 +54,12 @@ SEARCH_TOOLS = ToolDefinition(
         "Load up to five relevant tools by name or purpose. Search for customize_matoloop to manage settings "
         "or enable a skill, or browser_tabs for page interaction. If the user names a connection, set "
         "integration_name (or use its exact ID). Loaded tools can be called in the next round. "
+        "Use call_tool for results marked callVia=call_tool. Use the returned parameters schema. "
         "Find memory_browse for a full overview, memory_write for explicit memory changes, "
         "or request_session_permissions to prepare unattended access. "
         "On explicit request, search for session_handoff to start or brief a chat, or project_create to create a project. "
         "To load fetch_transcript: Fetch published YouTube captions for spoken content; webfetch cannot fetch captions. "
+        "Find list_execution_agents for a computer ID, or select_execution_agent to change the selected computer. "
         "In chat, search for notify or silence only if the user explicitly requests a notice or quiet completion. "
         "Search does not execute tools or grant permissions."
     ),
@@ -78,7 +81,7 @@ class CallToolArguments(ToolArguments):
 
 DISPATCH_TOOL = ToolDefinition(
     CALL_TOOL,
-    "Invoke a previously discovered tool marked callVia=call_tool. Use its exact name and parameters. "
+    "Invoke a loaded tool listed in the tool catalog or marked callVia=call_tool. Use its exact name and parameters. "
     "Search again if no current schema is available. Directly offered tools are called by their own name.",
     CallToolArguments, _unavailable, label="Gefundenes Tool aufrufen",
 )
@@ -150,7 +153,7 @@ def offer_integration_tools(
     candidates = {name: tool for name, tool in toolset.tools.items() if name in builtins or (
         tool.source_type == "integration" and tool.definition.group == "integrations" and _source_ids(tool)
     )}
-    if not candidates:
+    if not candidates and dispatch_targets is None:
         return toolset.without("search_tools")
     eligible_ids = {key for tool in candidates.values() for key in _source_ids(tool)}
     catalog_names, legacy_names, current_names = {}, {}, {}
@@ -169,10 +172,14 @@ def offer_integration_tools(
         discoverable_dispatch_names.update(
             name for name, tool in candidates.items()
             if name not in required_names and name not in NOTICE_TOOLS
-            and (name in builtins or set(_source_ids(tool)) - eager_ids)
+            and (name in builtins or _source_ids(tool))
         )
     loaded: dict[str, set[str]] = {}
     described: dict[str, set[str]] = {}
+    if dispatch_targets is not None:
+        for name, tool in candidates.items():
+            if ids := set(_source_ids(tool)) & eager_ids:
+                loaded[name], described[name] = set(ids), ids
     for record in records:
         meta = (record.provider_data or {}).get("_matoloop", {})
         discovery = meta.get("toolDiscovery", {})
@@ -197,8 +204,8 @@ def offer_integration_tools(
 
     has_deferred = bool(builtins) or any(set(_source_ids(tool)) - eager_ids for tool in candidates.values())
     selected = {name: tool for name, tool in toolset.tools.items()
-                if name not in candidates and (name != "search_tools" or has_deferred)}
-    order = [name for name, tool in candidates.items() if name in required_names or set(_source_ids(tool)) & eager_ids]
+                if name not in candidates and (name != "search_tools" or has_deferred or dispatch_targets is not None)}
+    order = [name for name, tool in candidates.items() if name in required_names or (dispatch_targets is None and set(_source_ids(tool)) & eager_ids)]
     direct = frozenset(order)
     order += [name for name in loaded if name in candidates and name not in order]
 
@@ -211,8 +218,8 @@ def offer_integration_tools(
     for name in order:
         tool = candidates[name]
         if dispatch_targets is not None and name not in required_names and name in described:
-            # For shared tools, discovery and direct calls must keep separate bindings.
-            ids = (set(_source_ids(tool)) & described[name]) - eager_ids
+            # Bind only to currently eligible eager or discovered connections.
+            ids = set(_source_ids(tool)) & described[name]
             if name in builtins or ids:
                 dispatch_targets[name] = tool if name in builtins else bind(tool, ids)
         if dispatch_targets is not None and name not in direct:
@@ -222,7 +229,7 @@ def offer_integration_tools(
         else:
             ids = set(_source_ids(tool))
             if name not in required_names:
-                ids &= eager_ids if dispatch_targets is not None else eager_ids | loaded.get(name, set())
+                ids &= eager_ids | loaded.get(name, set())
             if not ids:
                 continue
             selected[name] = bind(tool, ids)
@@ -243,9 +250,9 @@ def offer_integration_tools(
 
     def result_for(matches: list[str], sources: dict[str, list[str]]) -> ToolResult:
         routed = {
-            name: bind(candidates[name], set(sources[name]) - eager_ids) if name not in builtins else candidates[name]
+            name: bind(candidates[name], set(sources[name])) if name not in builtins else candidates[name]
             for name in matches if dispatch_targets is not None and name not in required_names
-            and (name in builtins or set(sources[name]) - eager_ids)
+            and (name in builtins or sources[name])
         }
         instructions = replace(toolset, tools=routed).only(*routed).prompt_fragments if routed else ()
         return ToolResult.json({
@@ -312,10 +319,7 @@ def offer_integration_tools(
     ]
     description = " ".join([SEARCH_TOOLS.description, *hints])
     if dispatch_targets is not None:
-        description = description.replace(
-            "Loaded tools can be called in the next round.",
-            "Use call_tool in the next round for results marked callVia=call_tool. Use the returned parameters schema.",
-        )
+        description = SEARCH_TOOLS.description
     selected["search_tools"] = replace(
         selected["search_tools"], definition=replace(SEARCH_TOOLS, description=description, handler=search),
     )

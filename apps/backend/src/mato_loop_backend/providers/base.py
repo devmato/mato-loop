@@ -266,9 +266,6 @@ class ProviderResult:
     finish_reason: str | None = None
     reasoning: PublicReasoning | None = None
     cache_diagnostic: dict[str, Any] = field(default_factory=dict, repr=False)
-    restore_script_arguments: Callable[[dict[str, Any]], dict[str, Any]] | None = field(
-        default=None, repr=False, compare=False,
-    )
 
 
 class ProviderError(RuntimeError):

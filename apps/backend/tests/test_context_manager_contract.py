@@ -79,11 +79,10 @@ from mato_loop_backend.providers.base import (
     HOST_RUNTIME_CONTEXT,
     ProviderError,
     ProviderImageInput,
-    ProviderMedia,
     ProviderResult,
     select_provider_images,
 )
-from mato_loop_backend.providers.openai_compatible import _chat_messages, _responses_input
+from mato_loop_backend.providers.openai_compatible import _chat_messages
 from mato_loop_backend.providers.output_budget import (
     IMAGE_INPUT_RESERVE_TOKENS,
     allocate_output_tokens,
@@ -92,7 +91,6 @@ from mato_loop_backend.providers.output_budget import (
     raw_input_budget,
 )
 from mato_loop_backend.providers.service import ProviderService
-from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.settings import (
     AgentIdentitySettings,
     AgentProfile,
@@ -940,89 +938,6 @@ def test_projection_discards_orphaned_tool_results() -> None:
     assert all("verwaistes Ergebnis" not in item["content"] for item in projected)
 
 
-def test_script_steps_visible_in_chat_but_not_replayed_to_provider() -> None:
-    session = _session()
-    run_id = str(uuid4())
-    user = _message(session.id, "user", "Combine the results")
-    assistant = _message(session.id, "assistant", "")
-    parent = {"id": "script", "name": "run_tool_script", "arguments": {"code": "/* Script source not retained. */"}}
-    child = {"id": "child", "name": "read", "arguments": {"path": "source.txt"}, "scriptParent": "script"}
-    assistant.tool_calls = [parent]
-    assistant.provider_data = {"_matoloop": {"runId": run_id, "scriptToolCalls": {"child": child}}}
-    intermediate = _message(session.id, "tool", "Not sent to the provider")
-    intermediate.tool_call_id = "child"
-    intermediate.provider_data = {"_matoloop": {"runId": run_id, "scriptParent": "script", "toolName": "read"}}
-    result = _message(session.id, "tool", '{"result":42}')
-    result.tool_call_id = "script"
-    result.provider_data = {"_matoloop": {"runId": run_id, "toolName": "run_tool_script"}}
-
-    assert [call["id"] for call in message_payload(assistant)["toolCalls"]] == ["script", "child"]
-    baseline = _projection_messages("System", None, [user, assistant, result], TrustLevel.PRIVATE)
-    live = {**parent, "arguments": {"code": "return 42;"}}
-    projected = _projection_messages("System", None, [user, assistant, intermediate, result], TrustLevel.PRIVATE,
-                                     live_tool_calls={assistant.id: [live]})
-    assert next(item["tool_calls"] for item in projected if item.get("tool_calls"))[0]["arguments"] == {}
-    for serialize in (_chat_messages, _responses_input):
-        assert json.dumps(serialize(projected)) == json.dumps(serialize(baseline))
-
-
-@pytest.mark.parametrize("trust,hidden,protected,visible", [
-    ("public", False, False, True),
-    ("private", False, False, True),
-    ("public", True, False, False),
-    ("public", False, True, False),
-])
-def test_script_child_media_replays_on_parent_exchange(trust, hidden, protected, visible) -> None:
-    session_id, run_id = uuid4(), str(uuid4())
-    user = _message(session_id, "user", "Generate a preview")
-    assistant = _message(session_id, "assistant", "")
-    script = {"id": "script", "name": "run_tool_script", "arguments": {"code": "omitted"}}
-    assistant.tool_calls = [script]
-    assistant.provider_data = {"_matoloop": {"runId": run_id, "scriptToolCalls": {
-        "child": {"id": "child", "name": "read", "scriptParent": "script"},
-    }}}
-    child = _message(session_id, "tool", "child-only text")
-    child.tool_call_id = "child"
-    child.trust_level = trust
-    child.provider_data = {"_matoloop": {
-        "runId": run_id, "scriptParent": "script", "toolName": "read", "fileOutputsHidden": hidden,
-    }}
-    image = _attach_image(child)
-    image.filename = "preview.png"
-    image.metadata_json = {"protectedInput": protected}
-    parent = _message(session_id, "tool", '{"result":42}')
-    parent.tool_call_id = "script"
-    parent.trust_level = "public"
-    parent.provider_data = {"_matoloop": {"runId": run_id, "toolName": "run_tool_script"}}
-    records = [user, assistant, child, parent]
-
-    live = _projection_messages("System", None, records, TrustLevel.PUBLIC, available_records=records,
-                                live_tool_calls={assistant.id: [script]})
-    followup = [*records, _message(session_id, "user", "Continue")]
-    replay = _projection_messages("System", None, followup, TrustLevel.PUBLIC, available_records=followup)
-    assert [item["tool_call_id"] for item in live if item["role"] == "tool"] == ["script"]
-    assert [item["id"] for message in live for item in message.get("attachments", [])] == (
-        [str(image.id)] if visible else []
-    )
-    assert bool(json.loads(live[-1]["content"]).get("scriptAttachments")) is visible
-    assert "child-only text" not in live[-1]["content"]
-    assert [selection.message_index for selection in select_provider_images(live, target_trust_level="public")] == (
-        [len(live) - 1] if visible else []
-    )
-    assert not select_provider_images(replay, target_trust_level="public")
-    # This guarantees the text-only prefix. The image is intentionally not replayed
-    # for an unrelated follow-up, so the media-bearing prefix is different.
-    chat = _chat_messages(live)
-    assert json.dumps(_chat_messages(replay)[:len(chat)]) == json.dumps(chat)
-    responses = _responses_input(live)
-    assert json.dumps(_responses_input(replay)[:len(responses)]) == json.dumps(responses)
-    if visible:
-        image_url = "data:image/png;base64,AA=="
-        media = [ProviderMedia(len(live) - 1, "image/png", data_url=image_url, status="ready")]
-        assert image_url in json.dumps(_chat_messages(live, media=media))
-        assert image_url in json.dumps(_responses_input(live, media=media))
-
-
 async def test_historical_reader_reference_targets_original_page_and_keeps_computer_binding(monkeypatch) -> None:
     session = _session()
     records = [_message(session.id, "user", "Inspect")]
@@ -1382,6 +1297,7 @@ async def test_readback_makes_progress_under_context_pressure_without_rewriting_
     call.tool_calls = [{"id": "tabs", "name": "browser_tabs", "arguments": {"action": "list"}}]
     source = _message(session.id, "tool", json.dumps({"tabId": tab_id, "tabs": [{"id": tab_id, "title": "x" * 6_000}]}))
     source.tool_call_id = "tabs"
+    source.trust_level = TrustLevel.PUBLIC.value
     source.provider_data = {"_matoloop": {"contextOutputOmitted": True}}
     records = [user, call, source]
     before = serialize((await prepare((await build(records)).messages)).request)
@@ -2531,7 +2447,7 @@ def test_historical_shell_output_masks_cookie_values() -> None:
     from mato_loop_backend.agent.projection import _target_tool_result
 
     content = json.dumps({"output": {"stdout": "SENT headers: {'Cookie': 'stored-credential'}\nHTTP 403\n"}})
-    visible = _target_tool_result("shell_run", content, TrustLevel.PUBLIC)
+    visible = _target_tool_result("shell_run", content, TrustLevel.PUBLIC, source_trust_level=TrustLevel.PUBLIC.value)
     assert "stored-credential" not in visible and "HTTP 403" in visible
 
 
@@ -3375,16 +3291,19 @@ async def test_context_updates_follow_tool_result_without_rewriting_prefix(seria
     run = AgentRun(id=uuid4(), session_id=session.id)
     provider.pseudonymization_enabled = False
     records = [_message(session.id, "user", "What is next?")]
+    workspace = "/work"
     rule_path = "/work/AGENTS.md"
     entries = {rule_path: {"status": "loaded"}}
 
     async def load_repository(*, fits_context):
-        text = f"{rule_path}: Use revision {hour}." if entries else ""
-        assert await fits_context(text, frozenset(entries))
+        rules = ([{"path": rule_path, "content": f"Use revision {hour}."}]
+                 if entries.get(rule_path, {}).get("status") == "loaded" else [])
+        text = f"Repository rules:\n{json.dumps({'files': rules})}\nEnd of repository instructions." if rules else ""
+        assert await fits_context(text, frozenset({rule_path}) if rules else frozenset())
         return text
 
     bodies = []
-    for hour in (10, 11, 11, 12):
+    for hour in (10, 11, 11, 13, 12, 14):
         projection, _, _ = await build_turn_context(
             None, db, run, session, ai_settings=AiSettings(), model=model,
             trust_level=TrustLevel.PRIVATE, settings=_settings(), instance_limits=InstanceLimits(),
@@ -3393,7 +3312,7 @@ async def test_context_updates_follow_tool_result_without_rewriting_prefix(seria
             memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": []},
             live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
             repository_context_loader=load_repository, repository_entries=entries,
-            repository_workspace=("test-computer", "/work"), round_context=f"Remaining calls: {12 - hour}",
+            repository_workspace=("test-computer", workspace), round_context=f"Remaining calls: {12 - hour}",
             session_automations=[{"name": "Check", "nextRunAt": f"2026-11-29T{hour}:00:00Z"}],
         )
         body = serialize(projection.prepared_request.request)
@@ -3401,17 +3320,28 @@ async def test_context_updates_follow_tool_result_without_rewriting_prefix(seria
         if hour == 10:
             records.extend(_tool_segment(session.id, 0))
         elif len(bodies) == 3:
+            workspace, rule_path = "/other", "/other/AGENTS.md"
+            entries = {rule_path: {"status": "loaded"}}
+            records.append(_message(session.id, "user", "Continue in the other worktree."))
+        elif len(bodies) == 4:
+            entries[rule_path] = {"status": "missing", "authorizedMissing": True}
+        elif len(bodies) == 5:
             entries.clear()
-    first, second, unchanged, revoked = bodies
+    first, second, unchanged, switched, removed, revoked = bodies
     assert second[history_key] == unchanged[history_key]
     prefix_size = len(first[history_key])
     tail = json.dumps(second[history_key][prefix_size:])
+    switched_tail = switched[history_key][len(unchanged[history_key]):]
     assert (
         json.dumps({**second, history_key: second[history_key][:prefix_size]}),
         tail.index("Use revision 11.") > tail.index("Remaining calls: 1"),
         second == unchanged,
+        json.dumps({**switched, history_key: switched[history_key][:len(unchanged[history_key])]}),
+        '"removedPaths": ["/work/AGENTS.md"]' in json.dumps(switched_tail).replace('\\"', '"'),
+        removed[history_key][:len(switched[history_key])] == switched[history_key],
+        "removedPaths" in json.dumps(removed[history_key][len(switched[history_key]):]),
         rule_path not in json.dumps(revoked[history_key]),
-    ) == (json.dumps(first), True, True, True)
+    ) == (json.dumps(first), True, True, json.dumps(unchanged), True, True, True, True)
 
 
 @pytest.mark.parametrize(("serialize", "history_key"), [
@@ -3940,9 +3870,9 @@ async def test_existing_summary_boundary_excludes_covered_history(legacy) -> Non
 async def test_public_projection_replays_own_private_history() -> None:
     session = _session()
     call = _message(session.id, "assistant", "Historical private answer")
-    call.tool_calls = [{"id": "script", "name": "run_tool_script", "arguments": {}}]
-    result = _message(session.id, "tool", '{"result":"Historical private script result"}')
-    result.tool_call_id = "script"
+    call.tool_calls = [{"id": "read", "name": "read", "arguments": {}}]
+    result = _message(session.id, "tool", '{"result":"Historical private tool result"}')
+    result.tool_call_id = "read"
     private = _message(session.id, "assistant", "Later private answer")
     for item in (call, result, private):
         item.trust_level = "private"
@@ -3955,7 +3885,7 @@ async def test_public_projection_replays_own_private_history() -> None:
     )
     replay = str(projection.messages)
     assert "Historical private answer" in replay
-    assert "Historical private script result" in replay
+    assert "Historical private tool result" in replay
     assert "Later private answer" in replay
 
 
@@ -4262,6 +4192,37 @@ async def test_large_old_tool_output_moves_behind_checkpoint_without_mutating_hi
     assert original_content not in source and "CONFIDENTIAL_ARGUMENT" not in source
     assert "CONFIDENTIAL_QUOTE" not in source + projection.context_summary.content
     assert projection.estimated_input_tokens <= projection.input_budget_tokens
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_followup_compacts_oversized_protected_previous_turn(interrupted) -> None:
+    session = _session()
+    call = _message(session.id, "assistant", "")
+    call.tool_calls = [{"id": "read", "name": "read", "arguments": {}}]
+    result = _message(session.id, "tool", json.dumps({"content": "file output " * 100}))
+    result.tool_call_id = "read"
+    result.provider_data = {"_matoloop": {"contextPreviewCharacters": None}}
+    previous_run = str(uuid4())
+    call.provider_data = {"_matoloop": {"runId": previous_run}}
+    result.provider_data["_matoloop"]["runId"] = previous_run
+    if interrupted:
+        call.tool_calls.append({"id": "missing", "name": "read", "arguments": {}})
+    records = [_message(session.id, "user", "Earlier request"),
+               _message(session.id, "assistant", "Earlier answer"),
+               _message(session.id, "user", "Read a long result"), call, result,
+               _message(session.id, "assistant", "Observed output. " * 600),
+               _message(session.id, "user", "Continue the same work")]
+    records[-1].provider_data = {"_matoloop": {"requestId": str(uuid4())}}
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+
+    projection = await _build_context(
+        db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        model=_model(context_window_tokens=8_000), settings=_settings(protected_recent_turns=2),
+        summarize=AsyncMock(return_value=SummaryResult("The previous read completed.", None)),
+    )
+
+    assert projection.compacted and projection.estimated_input_tokens <= projection.input_budget_tokens
 
 
 async def test_context_window_must_leave_an_input_budget() -> None:
@@ -4996,12 +4957,11 @@ async def test_harness_preserves_wire_prefix_when_tool_execution_is_disabled(mon
     await AgentRuntime._execute_loop(db, run)
 
     first, blocked, replayed = requests
-    notice = {"role": "developer", "content": "These tools are no longer available. Do not call them: "}
     assert any(tool["name"] == name for tool in first["tools"])
     for previous, current in ((first, blocked), (blocked, replayed)):
         assert {**current, "input": current["input"][:len(previous["input"])]} == previous
-    assert sum(item.get("role") == notice["role"] and str(item.get("content", "")).startswith(notice["content"])
-               for item in replayed["input"]) == 1
+    assert any("Currently unavailable; do not call:" in str(item.get("content", ""))
+               and name in str(item.get("content", "")) for item in blocked["input"])
     assert json.loads(_tool_messages(db)[-1].content)["error"]["code"] == "tool.unavailable"
     assert tool_registry._execute_definition.await_count == 1
 

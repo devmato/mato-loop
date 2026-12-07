@@ -21,7 +21,6 @@ from presidio_analyzer.predefined_recognizers import (
     EmailRecognizer,
     IbanRecognizer,
     IpRecognizer,
-    PhoneRecognizer,
 )
 
 _PROTECTION_CACHE_MAX_BYTES = 16 * 1024 * 1024
@@ -77,6 +76,22 @@ def shared_protection_cache() -> ProtectionCache:
 _SECRET_SCAN_LOCK = Lock()
 _MARKER_PATTERN = re.compile(r"\[\[MLP_.*?(?:\]\]|$)", re.DOTALL)
 _TRANSMITTED_MARKER_PATTERN = re.compile(r"\[\[MLP_[A-F0-9]{32}\]\]")
+_PHONE_LABEL = r"(?:tel\.?|telephone|telefon(?:nummer)?|phone(?:[ _-]?number)?|mobile?|rufnummer)"
+_PHONE_SPACE = r"[ \t\u00a0]"
+_PHONE_GROUP = (
+    rf"(?:{_PHONE_SPACE}?\([0-9]{{1,6}}\)|[- /\t\u00a0][0-9]{{1,15}}|(?<=\))[0-9]{{1,15}})"
+)
+_PHONE_VALUE = rf"(?:\+?[0-9]{{1,15}}|\([0-9]{{1,6}}\)){_PHONE_GROUP}{{0,6}}"
+_PHONE_EXTENSION = rf"(?:{_PHONE_SPACE}+(?:ext\.?|x|durchwahl){_PHONE_SPACE}*[0-9]{{1,6}})?"
+_PHONE_END = r"(?![\w+-]|[./][0-9]|[ /\t\u00a0]+[0-9])"
+_PHONE_TEXT = re.compile(
+    rf"(?<![\w+])(?:{_PHONE_LABEL}{_PHONE_SPACE}*(?:['\"]{_PHONE_SPACE}*)?[:=]{_PHONE_SPACE}*['\"]?"
+    rf"(?P<labelled>{_PHONE_VALUE})|(?P<international>\+[1-9][0-9]{{0,2}}{_PHONE_GROUP}{{1,6}}))"
+    rf"{_PHONE_EXTENSION}{_PHONE_END}",
+    re.IGNORECASE,
+)
+_PHONE_FIELD = re.compile(_PHONE_LABEL, re.IGNORECASE)
+_PHONE_FIELD_VALUE = re.compile(rf"{_PHONE_SPACE}*(?P<number>{_PHONE_VALUE}){_PHONE_EXTENSION}{_PHONE_SPACE}*", re.IGNORECASE)
 _SECRET_SCAN_SETTINGS = {
     "plugins_used": [
         {"name": name}
@@ -122,7 +137,6 @@ def _recognizers() -> tuple[EntityRecognizer, ...]:
             EmailRecognizer(supported_language="de"),
             IbanRecognizer(supported_language="de"),
             IpRecognizer(supported_language="de"),
-            PhoneRecognizer(supported_language="de", leniency=3),
         )
     except Exception as exc:
         raise PseudonymizationError("privacy.pseudonymizationUnavailable") from exc
@@ -196,16 +210,29 @@ def _analyze(text: str) -> list[RecognizerResult]:
             entities=recognizer.supported_entities,
             nlp_artifacts=None,
         )
-        minimum_score = 0.4 if isinstance(recognizer, PhoneRecognizer) else 0.45
-        for result in current:
-            if result.score < minimum_score:
-                continue
-            if isinstance(recognizer, PhoneRecognizer):
-                candidate = text[result.start : result.end]
-                # Short identifiers can match German pager numbers without a dialing prefix.
-                if candidate.isdecimal() and len(candidate) < 7 and not candidate.startswith("0"):
-                    continue
-            results.append(result)
+        results.extend(result for result in current if result.score >= 0.45)
+    return results
+
+
+def _phone_results(text: str, field_name: str | None) -> list[RecognizerResult]:
+    # Prefer explicit labels or a visibly formatted international dialling code.
+    results = []
+    field_match = (_PHONE_FIELD_VALUE.fullmatch(text)
+                   if field_name and _PHONE_FIELD.fullmatch(field_name) else None)
+    for match in (field_match,) if field_match else _PHONE_TEXT.finditer(text):
+        group = match.lastgroup
+        number = match[group]
+        # A formatted international short number can have as few as six digits.
+        minimum_digits = 6 if number.startswith("+") else 7
+        if not minimum_digits <= sum(char.isdecimal() for char in number) <= 15:
+            continue
+        # A single dash without any other formatting also matches signed arithmetic.
+        if group == "international" and ("/" in number or re.fullmatch(r"\+[0-9]+-[0-9]+", number)):
+            continue
+        results.append(RecognizerResult(
+            entity_type="PHONE_NUMBER", start=match.start(group), end=len(text.rstrip()) if field_match else match.end(),
+            score=0.4,
+        ))
     return results
 
 
@@ -357,6 +384,7 @@ class RequestPseudonymizer:
             return cached
         try:
             results = _analyze(text)
+            results.extend(_phone_results(text, field_name))
             # Keep keyword-based protection for structured fields such as {"password": "value"}.
             if field_name is not None and KeywordDetector().analyze_line(
                 filename="message.yaml", line=f'{json.dumps(field_name)}: "value"',

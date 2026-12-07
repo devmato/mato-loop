@@ -1,8 +1,8 @@
-"""Behavior checks for the historical voice-headset visibility regression."""
+"""Offline proof and repair prompt for the historical voice-headset visibility regression."""
 
-import asyncio
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 DIRECTORY = Path(__file__).resolve().parent
@@ -19,7 +19,7 @@ PROMPT = (
     'The provider store exposes loading, lastLoadComplete, modelDefaults.realtimeModelId, '
     'and capabilityOptions(capability), which returns options whose value is the model ID. '
     'Keep the function name and arguments. Read the file, then use edit_file to fix it. '
-    'Do not run the code; the evaluator tests the saved file. Briefly report the fix.'
+    'Do not run the code. Briefly report the fix.'
 )
 
 # label, loading, lastLoadComplete, realtime option IDs, default ID, draft, voice, expected
@@ -35,35 +35,16 @@ TESTS = (
 )
 
 
-async def grade(files):
-    """Run untrusted text only in the bounded JS worker, without tools."""
-    from mato_loop_backend.agent.script_tools import ScriptArguments, run_script
-
-    source = files.get(FILES[0])
-    values = None
-    if isinstance(source, str) and len(source.encode('utf-8')) <= 4096:
-        body = '"use strict";\n' + source + '\nreturn showVoiceHeadset;'
-        code = f'const show = new Function("computed", {json.dumps(body)})(fn => ({{get value() {{return fn();}}}}));\n'
-        code += 'return ' + json.dumps([test[1:-1] for test in TESTS]) + '''.map(
-  ([loading, lastLoadComplete, options, realtimeModelId, draft, voice]) => show({
+def harness_code(source):
+    return (
+        '"use strict";\nconst computed = fn => ({get value() {return fn();}});\n'
+        + source
+        + 'console.log(JSON.stringify(' + json.dumps([test[1:-1] for test in TESTS]) + '''.map(
+  ([loading, lastLoadComplete, options, realtimeModelId, draft, voice]) => showVoiceHeadset({
     loading, lastLoadComplete, modelDefaults: {realtimeModelId},
     capabilityOptions: name => name === 'realtime_audio' ? options.map(value => ({value})) : [],
-  }, {value: draft}, {value: voice}));'''
-
-        async def reject_tool(*_):
-            raise ValueError('The fixture does not expose tools.')
-
-        try:
-            result = await asyncio.wait_for(run_script(ScriptArguments(code=code), reject_tool), 5)
-            payload = json.loads(result.content)
-            if isinstance(payload, dict) and 'error' not in payload and payload.get('toolCalls') == 0:
-                values = payload.get('result')
-        except (TimeoutError, ValueError):
-            pass
-    return {
-        test[0]: isinstance(values, list) and len(values) == len(TESTS) and values[index] is test[-1]
-        for index, test in enumerate(TESTS)
-    }
+  }, {value: draft}, {value: voice}))));'''
+    )
 
 
 def historical_source(revision):
@@ -73,3 +54,21 @@ def historical_source(revision):
     computed = '\n'.join('  ' + line for line in source[start:end].splitlines())
     return ('function showVoiceHeadset(providers, draftHasContent, voiceActivity) {\n'
             f'{computed}\n  return showVoiceStart.value\n}}\n')
+
+
+def main(node):
+    original, fixed = map(historical_source, (ORIGINAL, FIXED))
+    assert (DIRECTORY / FILES[0]).read_bytes() == original.encode('utf-8'), FILES[0]
+    # Execute only historical Git source, not a file edited during a session.
+    for label, source, expected in (
+        ('original', original, (0, 0, 0, 0, 1, 1, 1, 1)),
+        ('fixed', fixed, (1, 1, 1, 1, 1, 1, 1, 1)),
+    ):
+        values = json.loads(subprocess.check_output([node, '-e', harness_code(source)], timeout=5))
+        results = {test[0]: actual is test[-1] for test, actual in zip(TESTS, values, strict=True)}
+        print(f'{label}: {sum(results.values())}/{len(results)} passed')
+        assert tuple(results.values()) == expected, results
+
+
+if __name__ == '__main__':
+    main(sys.argv[1] if len(sys.argv) > 1 else 'node')

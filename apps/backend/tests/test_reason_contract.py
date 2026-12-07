@@ -166,6 +166,21 @@ async def test_unroutable_dispatch_calls_keep_distinct_repeat_signatures(monkeyp
             assert json.dumps(retained) == json.dumps(before)
 
 
+async def test_separate_failures_each_get_a_repair_round(monkeypatch):
+    def call(identifier, path):
+        return read_call(identifier, path=path, _reason="Check the requested file.")
+
+    db, run, _, _, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[call("a", "a.txt"), call("b", "b.txt")]),
+        ProviderResult(tool_calls=[call("a1", "a.txt"), call("a2", "a.txt")]),
+        ProviderResult(tool_calls=[call("b1", "b.txt")]),
+        ProviderResult(content="Neither file was available."),
+    ], search_policy=WebSearchPolicy.AVAILABLE, tool_result=ToolResult.error("file.notFound"))
+
+    await AgentRuntime._execute_loop(db, run)
+    assert tool_registry._execute_definition.await_count == 2
+
+
 def test_reason_survives_persisted_history_projection():
     arguments = {"root": "files", "path": "note.txt", "_reason": "Den Inhalt für die Antwort prüfen."}
     message = Message(role="assistant", content="", tool_calls=[{
@@ -203,7 +218,7 @@ def test_omitted_historical_patch_is_rejected_before_schema_validation():
     ) == "patchText"
 
 
-@pytest.mark.parametrize("outcome", ["repaired", "finalized", "ignored", "scripted"])
+@pytest.mark.parametrize("outcome", ["repaired", "finalized", "ignored"])
 async def test_omitted_patch_uses_internal_repair_before_finalization(monkeypatch, outcome):
     first = ToolCall("patch-1", "apply_patch", {
         "patchText": {"characters": 11, "redacted": True},
@@ -217,36 +232,24 @@ async def test_omitted_patch_uses_internal_repair_before_finalization(monkeypatc
     fresh = ToolCall("patch-3", "apply_patch", {
         "patchText": "*** Begin Patch\n*** Add File: other.txt\n+fresh\n*** End Patch",
     })
-    scripted = outcome == "scripted"
-
-    def attempt(call):
-        if scripted and call.name == "apply_patch":
-            return ToolCall(call.id, "run_tool_script", {
-                "code": f"await callTool('apply_patch', {json.dumps(call.arguments)}); return null;",
-            })
-        return call
-
     db, run, requests, _, events = await _runtime_setup(
         monkeypatch,
         [
-            ProviderResult(tool_calls=[attempt(first)]),
+            ProviderResult(tool_calls=[first]),
             ProviderResult(tool_calls=[write]),
-            ProviderResult(tool_calls=[attempt(repeated)]),
-            ProviderResult(tool_calls=[attempt(fresh if outcome == "repaired" else replace(repeated, id="patch-3"))]),
+            ProviderResult(tool_calls=[repeated]),
+            ProviderResult(tool_calls=[fresh if outcome == "repaired" else replace(repeated, id="patch-3")]),
             ProviderResult(tool_calls=[read_call("unexpected")]) if outcome == "ignored"
             else ProviderResult(content="Partial work reported."),
         ],
         search_policy=WebSearchPolicy.AVAILABLE,
         execution_agent_id=uuid4(),
         execution_operations=("filesystem.patch",),
-        scripted_tools_enabled=scripted,
     )
     run.current_directory_snapshot = "/work"
     patch_handler = AsyncMock(return_value=ToolResult.json({"files": [{"path": "other.txt", "operation": "add"}]}))
 
     async def execute(call, context, tool):
-        if call.name == "run_tool_script":
-            return await tool.definition.handler(tool.definition.validate_arguments(call.arguments), context)
         if call.name == "write_file":
             return ToolResult.json({"written": "note.txt"})
         tool = replace(tool, definition=replace(tool.definition, handler=patch_handler))
@@ -262,11 +265,6 @@ async def test_omitted_patch_uses_internal_repair_before_finalization(monkeypatc
     results = _tool_messages(db)
     initial = next(event for event in events if event.get("toolCallId") == first.id and event["type"] == "tool.completed")
     assert initial["metadata"]["toolRepair"] == "pending"
-    if scripted:
-        hints = [json.loads(message.content)["error"]["params"]["hint"]
-                 for message in results if message.tool_call_id in {first.id, "patch-3"}]
-        assert len(hints) == 2 and "construct a new patch" in hints[0] and "without calling tools" in hints[1]
-        return
     assert "construct a new patch" in json.loads(results[0].content)["error"]["params"]["hint"]
     if outcome == "repaired":
         patch_handler.assert_awaited_once()

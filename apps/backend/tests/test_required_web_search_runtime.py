@@ -164,7 +164,7 @@ async def test_repository_rules_arrive_before_model_and_follow_successful_reads(
     session.current_directory = run.current_directory_snapshot = "/work"
     agent = ExecutionAgent(id=run.execution_agent_id, user_id=session.user_id, alias="Computer")
     records = AgentRuntime._records.return_value
-    db.get.side_effect = lambda model, _id: agent if model is ExecutionAgent else records[0] if model is Message else session
+    db.get.side_effect = lambda model, _id, **_: agent if model is ExecutionAgent else records[0] if model is Message else session
     db.add.side_effect = lambda record: records.append(record) if isinstance(record, Message) else None
     monkeypatch.setattr(tool_registry, "_execute_definition", execute)
     async def authorize(_db, _run, _session, _call, request, **kwargs):

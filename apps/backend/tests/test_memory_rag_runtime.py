@@ -431,6 +431,7 @@ async def _runtime_setup(
         if kwargs.get("memory_context") is not None:
             messages.append({"role": "assistant", "content": kwargs["memory_context"]})
         messages.append({"role": "user", "content": records[-1].content})
+        messages = kwargs["project_updates"](messages)
         return ContextProjection(
             messages=messages,
             estimated_input_tokens=await kwargs["estimate_request"](messages),
@@ -987,12 +988,13 @@ async def test_context_overflow_drops_session_bootstrap_before_failing(
         estimated_input_tokens=100,
         input_budget_tokens=1_000,
     )
-    build = AsyncMock(
-        side_effect=[
-            ContextError("agent.contextWindowExceeded"),
-            fallback_projection,
-        ]
-    )
+    async def build_candidate(*_args, **kwargs):
+        if reference.anchor_content in (kwargs.get("memory_context") or ""):
+            raise ContextError("agent.contextWindowExceeded")
+        fallback_projection.messages = kwargs["project_updates"](fallback_projection.messages)
+        return fallback_projection
+
+    build = AsyncMock(side_effect=build_candidate)
     monkeypatch.setattr(ContextManager, "build", build)
 
     await AgentRuntime._execute_loop(db, run)

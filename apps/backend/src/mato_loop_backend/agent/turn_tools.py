@@ -9,17 +9,10 @@ from mato_loop_backend.agent.audio_analysis import audio_analysis_available
 from mato_loop_backend.agent.media_prompt_profiles import with_media_prompt_profiles
 from mato_loop_backend.agent.projection import estimate_tokens
 from mato_loop_backend.agent.run_contracts import AgentRunError
-from mato_loop_backend.agent.script_tools import (
-    DIRECT_ONLY,
-    SCRIPT_CAPABILITY,
-    SCRIPT_TOOL,
-    tool_call_offer,
-)
 from mato_loop_backend.agent.video_analysis import video_analysis_available
 from mato_loop_backend.execution import ExecutionClient
-from mato_loop_backend.integrations.registry import (
-    effective_execution_integration_settings,
-)
+from mato_loop_backend.integrations.openscad.adapter import OPENSCAD_TOOL
+from mato_loop_backend.integrations.registry import effective_execution_integration_settings
 from mato_loop_backend.models import AgentRun, ChatSession, Message, Project, WebSearchPolicy
 from mato_loop_backend.providers.media import available_media_capabilities
 from mato_loop_backend.settings import AiSettings, IntegrationSettings, ToolSettings
@@ -35,9 +28,22 @@ from mato_loop_backend.tools.catalog import (
     effective_tool_capabilities,
     tool_registry,
 )
-from mato_loop_backend.tools.discovery import DISPATCH_TOOL, NOTICE_TOOLS, offer_integration_tools
-from mato_loop_backend.tools.interaction import TASK, TODO_WRITE
+from mato_loop_backend.tools.discovery import (
+    DISPATCH_TOOL,
+    NOTICE_TOOLS,
+    offer_integration_tools,
+)
 from mato_loop_backend.tools.registry import BoundTool, EffectiveToolSet
+
+# Native contracts are stable across readiness, permissions and required workflows.
+# Optional built-ins and integrations are exposed through the live dispatch catalog.
+_MAIN_CHAT_CORE = frozenset({
+    "search_tools", "question", "task", "todo_write", "read", "glob", "grep", "provide_file",
+    "write_file", "edit_file", "create_directory", "delete_path", "copy_path", "move_path",
+    "web_search", "webfetch", "session_read", "session_tool_result_read", "context_search",
+    "load_skill", "variable_read", "variable_write", "secret_input", "apply_patch", "get_system_info",
+    "change_directory", "shell_run", "memory_write", "memory_browse", "render_openscad", *NOTICE_TOOLS,
+})
 
 
 @dataclass
@@ -51,7 +57,6 @@ class TurnTools:
     schema_tokens: int
     inactive_groups: tuple[str, ...]
     available_names: frozenset[str]
-    script_names: frozenset[str]
     dispatch_toolset: EffectiveToolSet | None
     discoverable_dispatch_names: set[str]
     execution_disabled_schemas: list[dict[str, Any]]
@@ -120,8 +125,8 @@ def select_turn_tools(
     render_pending: bool,
     tool_budget_exhausted: bool,
     remaining_tool_calls: int | None = None,
-    discovery_records: list[Message] | None = None,
     previous_tool_names: tuple[str, ...] = (),
+    discovery_records: list[Message] | None = None,
 ) -> TurnTools:
     capabilities = effective_tool_capabilities(
         tool_settings,
@@ -134,8 +139,6 @@ def select_turn_tools(
     )
     if project is not None and project.coding_integration_id is not None:
         capabilities.add("project.coding")
-    if model.scripted_tools_enabled and not delegated:
-        capabilities.add(SCRIPT_CAPABILITY)
     execution_client = (
         ExecutionClient(
             run.execution_agent_id,
@@ -204,13 +207,12 @@ def select_turn_tools(
         toolset = toolset.without("load_skill", "edit_skill")
     if (project is None or project.coding_integration_id is None) and toolset is not None:
         toolset = toolset.without(*PROJECT_CODING_TOOL_NAMES)
-    wrapper = toolset.tools.get(SCRIPT_TOOL) if toolset is not None else None
     available_names = frozenset(toolset.tools if toolset else ())
     dispatched: dict[str, BoundTool] = {}
     discoverable_dispatch_names: set[str] = set()
     dispatch = main_chat and "search_tools" in available_names
     if toolset is not None:
-        required_names = frozenset({"render_openscad"}) if render_pending else frozenset()
+        required_names = frozenset({"render_openscad"}) if render_pending or main_chat else frozenset()
         if run.automation_origin:
             required_names |= NOTICE_TOOLS
         if memory_write_pending:
@@ -221,6 +223,9 @@ def select_turn_tools(
             dispatch_targets=dispatched if dispatch else None,
             discoverable_dispatch_names=discoverable_dispatch_names if dispatch else None,
         )
+    web_schemas = {schema["name"]: schema for schema in execution_disabled_schemas if schema["name"] in {"web_search", "webfetch"}}
+    if toolset is not None:
+        web_schemas.update((name, tool.schema()) for name, tool in toolset.tools.items() if name in {"web_search", "webfetch"})
     if memory_write_pending and toolset is not None:
         toolset = toolset.only("context_search", "memory_browse", "memory_write")
     elif source_review_pending is not None and toolset is not None:
@@ -244,40 +249,30 @@ def select_turn_tools(
             and (ceiling is None or "browser_tabs" in ceiling["toolNames"])
         ),
     )
-    if tool_budget_exhausted and toolset is not None:
+    fixed = main_chat and not delegated and ceiling is None and model.supports_tools
+    if not fixed and tool_budget_exhausted and toolset is not None:
         toolset = toolset.only(*previous_tool_names)
     elif remaining_tool_calls == 1 and toolset is not None:
         toolset = toolset.without("secret_input")
-    scripted = model.scripted_tools_enabled and not delegated
-    if scripted and toolset is not None and wrapper is not None and SCRIPT_TOOL not in toolset.tools:
-        toolset = EffectiveToolSet(toolset.registry, {**toolset.tools, SCRIPT_TOOL: wrapper}, toolset.prompt_fragments)
     has_dispatch = dispatch and toolset is not None and "search_tools" in toolset.tools
-    contracts = toolset.schemas() if toolset else []
-    if has_dispatch and not scripted:
-        contracts.append(DISPATCH_TOOL.schema())
-    if (has_dispatch and not scripted and not delegated and not run.automation_origin and ceiling is None
-            and not tool_budget_exhausted and not source_review_pending and not memory_write_pending):
-        # A visible workflow contract is not an executable handler.
-        contracts = [item for item in contracts if item["name"] not in {TASK.name, TODO_WRITE.name}]
-        contracts.extend((TASK.schema(), TODO_WRITE.schema()))
-    schemas, script_names = tool_call_offer(contracts, scripted)
     dispatch_toolset = None
-    if has_dispatch:
-        for schema in schemas:
-            if schema["name"] == SCRIPT_TOOL:
-                schema["description"] += " Also available: discovered tools marked callVia=call_tool, by their exact target name and schema."
-                script_names |= frozenset(dispatched.keys() - DIRECT_ONLY)
-        if scripted:
-            schemas.append(DISPATCH_TOOL.schema())
+    if has_dispatch and not tool_budget_exhausted:
         dispatch_toolset = with_media_prompt_profiles(
-            EffectiveToolSet(toolset.registry, dispatched), ai_settings, active_model_id=model.id,
+            EffectiveToolSet(toolset.registry, dispatched).only(*dispatched), ai_settings, active_model_id=model.id,
         )
-    offered_names = {schema["name"] for schema in schemas if toolset and schema["name"] in toolset.tools}
+    offered_names = set(toolset.tools if toolset else ())
     if has_dispatch:
         offered_names.add(DISPATCH_TOOL.name)
-    logical_names = offered_names | script_names
-    if toolset is not None and logical_names != toolset.tools.keys():
-        toolset = toolset.without(*(toolset.tools.keys() - logical_names))
+    if fixed:
+        schemas = tool_registry.native_schemas(_MAIN_CHAT_CORE)
+        # Web providers use different argument contracts. A configured provider change
+        # is a deliberate schema change, not a discovery or availability update.
+        schemas = [web_schemas.get(schema["name"], schema) for schema in schemas]
+        schemas.extend((tool_registry.contribution_schema(OPENSCAD_TOOL), DISPATCH_TOOL.schema()))
+    else:
+        schemas = toolset.schemas() if toolset else []
+        if has_dispatch:
+            schemas.append(DISPATCH_TOOL.schema())
     if delegated:
         for schema in schemas:
             pending = [schema["parameters"]]
@@ -291,15 +286,15 @@ def select_turn_tools(
                 elif isinstance(value, list):
                     pending.extend(value)
     schema_tokens = estimate_tokens(schemas, model.characters_per_token) if schemas else 0
-    if memory_write_pending and "memory_write" not in logical_names:
+    if memory_write_pending and "memory_write" not in offered_names:
         raise AgentRunError("agent.requiredMemoryWriteMissing")
-    if render_pending and "render_openscad" not in logical_names:
+    if render_pending and "render_openscad" not in offered_names:
         raise AgentRunError("agent.requiredOpenScadRenderMissing")
-    if source_review_pending is not None and "read" not in logical_names:
+    if source_review_pending is not None and "read" not in offered_names:
         raise AgentRunError("agent.requiredOpenScadSourceReviewMissing")
     return TurnTools(
         integration_settings, execution_client, toolset, schemas,
         offered_names, effective_count,
-        schema_tokens, inactive_groups, available_names, script_names, dispatch_toolset,
+        schema_tokens, inactive_groups, available_names, dispatch_toolset,
         discoverable_dispatch_names, execution_disabled_schemas,
     )

@@ -1555,6 +1555,7 @@ class PermissionPolicy:
         session_write_paths: list[str] | None = None,
         temporary_files_enabled: bool = False,
         delegated_file_read: bool = False,
+        checked_execution_agent: ExecutionAgent | None = None,
     ) -> PermissionDecision:
         from mato_loop_backend.permissions.requests import prepare_file_grants
 
@@ -1819,13 +1820,17 @@ class PermissionPolicy:
             scope = _execution_directory_scope(request.resource_scope)
             if scope is None:
                 return PermissionDecision.DENY
-            agent = await db.scalar(
-                select(ExecutionAgent).where(
-                    ExecutionAgent.id == scope[0],
-                    ExecutionAgent.user_id == chat_session.user_id,
-                    ExecutionAgent.revoked_at.is_(None),
+            agent = checked_execution_agent
+            if agent is None:
+                agent = await db.scalar(
+                    select(ExecutionAgent).where(
+                        ExecutionAgent.id == scope[0],
+                        ExecutionAgent.user_id == chat_session.user_id,
+                        ExecutionAgent.revoked_at.is_(None),
+                    )
                 )
-            )
+            elif agent.id != scope[0] or agent.user_id != chat_session.user_id or agent.revoked_at is not None:
+                return PermissionDecision.DENY
             if agent is None:
                 return PermissionDecision.DENY
             temporary_allowed = False

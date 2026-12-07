@@ -340,15 +340,15 @@ async def test_chat_stream_routes_tagged_reasoning_separately(monkeypatch, expli
 @pytest.mark.parametrize("api", ["chat", "responses"])
 @pytest.mark.parametrize(("argument_parts", "status", "arguments"), [
     ([], "missing", {}), ([""], "empty", {}), (["{"], "invalid_json", {"_raw": "{"}),
-    (['{"code":', '"return null;"}'], "parsed", {"code": "return null;"}),
+    (['{"path":', '"README.md"}'], "parsed", {"path": "README.md"}),
 ])
 async def test_stream_records_argument_status_before_normalization(monkeypatch, api, argument_parts, status, arguments):
     if api == "chat":
-        fragments = [{"id": "call", "function": {"name": "run_tool_script"}}]
+        fragments = [{"id": "call", "function": {"name": "read"}}]
         fragments.extend({"function": {"arguments": part}} for part in argument_parts)
         events = [{"choices": [{"delta": {"tool_calls": [fragment]}}]} for fragment in fragments]
     else:
-        item = {"type": "function_call", "id": "item", "call_id": "call", "name": "run_tool_script"}
+        item = {"type": "function_call", "id": "item", "call_id": "call", "name": "read"}
         events = [{"type": "response.output_item.added", "item": item}]
         events.extend({"type": "response.function_call_arguments.delta", "item_id": "item", "delta": part}
                       for part in argument_parts)

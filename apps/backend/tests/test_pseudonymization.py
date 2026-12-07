@@ -73,6 +73,23 @@ def test_pseudonymizer_protects_valid_identifiers(sensitive_value: str) -> None:
     assert pseudonymizer.restore_text(protected) == f"Wert: {sensitive_value}"
 
 
+def test_phone_masking_requires_format_or_explicit_context() -> None:
+    international = "+49 " + "30 23125000"
+    national = "030" + "23125000"
+    technical = "Ticket 123456789, build v1.2.3456789, 17:31:42, delta = +123-456789"
+    lines = f"{technical}\n{national}\nTel.: {national}\n{international}"
+    pseudonymizer = RequestPseudonymizer()
+    protected = pseudonymizer.protect_value({"phone_number": national, "log": lines})
+
+    national_marker = pseudonymizer.protect_text(national, field_name="phone_number")
+    international_marker = pseudonymizer.protect_text(international)
+    assert national_marker != national and international_marker != international
+    assert protected == {
+        "phone_number": national_marker,
+        "log": f"{technical}\n{national}\nTel.: {national_marker}\n{international_marker}",
+    }
+
+
 def test_pseudonymizer_protects_structured_secret_and_complete_private_key() -> None:
     pseudonymizer = RequestPseudonymizer()
     key_label = "PRIVATE KEY"

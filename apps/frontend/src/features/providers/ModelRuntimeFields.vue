@@ -117,12 +117,6 @@
           :disable="!form.supportsTools"
         />
         <q-toggle dense
-          v-model="form.scriptedToolsEnabled"
-          color="primary"
-          label="Skriptmodus erlauben (experimentell)"
-          :disable="!form.supportsTools"
-        />
-        <q-toggle dense
           v-model="form.supportsStreaming"
           color="primary"
           label="Streaming unterstützt"

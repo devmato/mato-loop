@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.context import (
     DISCOVERED_TOOLS_CONTEXT,
+    PROJECTED_CONTEXT_UPDATE,
     ContextManager,
     SkillResultsLoader,
     project_context_updates,
@@ -30,6 +31,7 @@ from mato_loop_backend.agent.projection import (
     valid_compaction_summary,
 )
 from mato_loop_backend.agent.prompts import automation_context_prompt, memory_context_prompt
+from mato_loop_backend.agent.repository_instructions import repository_instruction_update
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.events import run_events
 from mato_loop_backend.media.attachments import AttachmentService
@@ -231,7 +233,6 @@ async def build_turn_context(
     )
     compacted_summary = None
     selected_memory_snapshot = None
-    round_updates: list[dict] = []
     tool_binding = {"trust": trust_level.value}
     round_observations = {
         "tool guidance": (tool_context, tool_binding),
@@ -240,20 +241,30 @@ async def build_turn_context(
     }
 
     def place_round_guidance(messages):
-        projected, updates = project_context_updates(
+        projected, _ = project_context_updates(
             messages, records, round_observations,
             lambda update: update["key"] == "round guidance" or update["binding"] == tool_binding,
         )
-        round_updates[:] = updates
         return projected
 
     def authorized(update: dict, repository_paths: set[str]) -> bool:
+        if update["key"] in {"tool guidance", DISCOVERED_TOOLS_CONTEXT}:
+            return update["binding"] == tool_binding
         if update["key"] != "repository":
             return True
         binding = update["binding"]
-        return (binding.get("workspace") == list(repository_workspace or ())
-                and binding.get("trust") == trust_level.value
-                and repository_paths.issuperset(binding.get("paths", ())))
+        if binding.get("trust") != trust_level.value:
+            return False
+        previous_workspace = binding.get("workspace", [])
+        workspace = list(repository_workspace or ())
+        paths = binding.get("paths", ())
+        if previous_workspace == workspace:
+            return repository_paths.issuperset(paths)
+        # A directory change on the same computer ends the old rules' scope, not their history.
+        # New rules still come only from the current authorized discovery.
+        return (len(previous_workspace) == len(workspace) == 2
+                and previous_workspace[0] == workspace[0]
+                and all(path not in (repository_entries or {}) or path in repository_paths for path in paths))
 
     projection_started = time.monotonic()
     optional_headroom = 0
@@ -263,7 +274,6 @@ async def build_turn_context(
 
     for attempt in range(2):
         projection = None
-        round_updates.clear()
 
         memory_count = 0
         episode_count = 0
@@ -326,14 +336,20 @@ async def build_turn_context(
         if projection.compacted:
             compacted_summary = projection.context_summary
         candidate_tokens = projection.estimated_input_tokens
-        observations: dict[str, tuple[str, dict]] = {}
+        observations = dict(round_observations)
         if session_automations is not None:
             observations["automation"] = ("", {})
         base_messages = projection.messages
+        # Rebuild all persisted updates in one chronological pass. The initial fit
+        # includes round guidance so its size is already reserved.
+        base_without_updates = [message for message in base_messages if not message.get(PROJECTED_CONTEXT_UPDATE)]
         repository_paths: set[str] = set()
 
-        def project_updates(base=base_messages, live=observations, paths=repository_paths):
-            return project_context_updates(base, records, live, lambda update: authorized(update, paths))
+        def project_updates(base=base_without_updates, live=observations, paths=repository_paths):
+            return project_context_updates(
+                base, records, live, lambda update: authorized(update, paths),
+                delta_renderers={"repository": repository_instruction_update},
+            )
 
         async def fits_context(context: str, included: frozenset[str] = frozenset(), projection: ContextProjection = projection,
                                paths=repository_paths, live=observations, project=project_updates) -> bool:
@@ -341,7 +357,7 @@ async def build_turn_context(
             # Discovery rechecks the current read policy, including for previously loaded files.
             paths.clear()
             paths.update(path for path, entry in (repository_entries or {}).items()
-                         if entry["status"] in {"loaded", "available", "inactive"})
+                         if entry["status"] in {"loaded", "available", "inactive"} or entry.get("authorizedMissing"))
             live["repository"] = (context, {
                 "workspace": list(repository_workspace or ()), "trust": trust_level.value,
                 "paths": sorted(included),
@@ -407,7 +423,7 @@ async def build_turn_context(
         projection.preparation = preparation
         break
     preparation["projectionMs"] = round((time.monotonic() - projection_started) * 1000)
-    record_context_updates(records, [*round_updates, *context_updates])
+    record_context_updates(records, context_updates)
     current_user = next((item for item in reversed(records) if item.role == "user"), None)
     if current_user is not None:
         data = current_user.provider_data or {}
@@ -417,7 +433,7 @@ async def build_turn_context(
             updated["memoryContext"] = selected_memory_snapshot
         if updated != metadata:
             current_user.provider_data = {**data, "_matoloop": updated}
-    if round_updates or context_updates or selected_memory_snapshot is not None:
+    if context_updates or selected_memory_snapshot is not None:
         await db.commit()
     if compacted_summary is not None:
         projection.compacted = True

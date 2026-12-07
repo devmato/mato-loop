@@ -1,9 +1,7 @@
-import json
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
-from pydantic import ValidationError
 from runtime_helpers import (
     _assistant_messages,
     _runtime_setup,
@@ -21,14 +19,10 @@ from mato_loop_backend.agent.run_support import (
     _tool_call_signature,
 )
 from mato_loop_backend.agent.runtime import AgentRuntime
-from mato_loop_backend.agent.script_tools import SCRIPT_TOOL
 from mato_loop_backend.agent.subagents import integration_ceiling_ids, permission_snapshot
-from mato_loop_backend.agent.tool_round import ToolBatchResult, script_mutation_key
-from mato_loop_backend.execution import ExecutionClient, ProcessResult, ShellInspectResult
-from mato_loop_backend.files.service import RootFileError, RootFileService
-from mato_loop_backend.integrations.caldav.adapter import CALDAV_SHARED_TOOLS
-from mato_loop_backend.models import AgentRun, ExecutionAgent, Message, WebSearchPolicy
-from mato_loop_backend.permissions.policy import PermissionDecision
+from mato_loop_backend.agent.tool_round import ToolBatchResult
+from mato_loop_backend.files.service import RootFileError
+from mato_loop_backend.models import ExecutionAgent, Message, WebSearchPolicy
 from mato_loop_backend.providers.base import ProviderResult, ToolCall
 from mato_loop_backend.providers.service import ProviderService, UnresolvedToolPlaceholder
 from mato_loop_backend.sessions.serialization import message_payload
@@ -40,7 +34,6 @@ from mato_loop_backend.tools.catalog import tool_registry
 from mato_loop_backend.tools.contracts import ToolResult
 from mato_loop_backend.tools.registry import ToolRegistry
 from mato_loop_backend.tools.secrets import resolve_sudo_password
-from mato_loop_backend.tools.validation import argument_error
 
 pytestmark = pytest.mark.usefixtures("skill_library")
 
@@ -90,273 +83,18 @@ async def test_unresolved_tool_placeholder_repair(monkeypatch, repair_fails) -> 
     )
 
 
-@pytest.mark.parametrize("failure", ["empty", "javascript", "continuation", "steps"])
-async def test_repeated_distinct_empty_scripts_end_with_answer_only_after_evidence(monkeypatch, failure):
-    codes = ["throw new Error('one');", "throw new Error('two');"] if failure == "javascript" else ["return;", "return null;"]
-    if failure == "steps":
-        codes = [f"await callTool('read', {{root: 'files', path: '{name}'}}); return 42;" for name in ('a', 'b')]
-    answers = [ProviderResult(content="The supported answer.")]
-    if failure == "continuation":
-        answers.append(ProviderResult(content="Answer to the continuation."))
-    db, run, requests, _projections, _events = await _runtime_setup(
-        monkeypatch,
-        [ProviderResult(tool_calls=[ToolCall("read", "read", {"root": "files", "path": "facts.txt"})])]
-        + [ProviderResult(tool_calls=[ToolCall(str(index), SCRIPT_TOOL, {"code": code})])
-           for index, code in enumerate(codes)] + answers,
-        max_tool_calls=None, search_policy=WebSearchPolicy.DISABLED, scripted_tools_enabled=True,
-    )
-    evidence = tool_registry._execute_definition.return_value
-
-    async def execute(call, context, tool):
-        if call.name == SCRIPT_TOOL:
-            return await tool.definition.handler(tool.definition.validate_arguments(call.arguments), context)
-        assert call.name == "read"
-        if call.arguments["path"] != "facts.txt":
-            return ToolResult.error("file.notFound")
-        return evidence
-
-    tool_registry._execute_definition.side_effect = execute
-    if failure == "steps":
-        async def assign_ids():
-            for message in _tool_messages(db):
-                if message.id is None:
-                    message.id = uuid4()
-
-        db.flush.side_effect = assign_ids
-    if failure == "continuation":
-        complete = ProviderService.complete
-        continuation_pending = False
-
-        async def complete_with_continuation(*args, **kwargs):
-            nonlocal continuation_pending
-            continuation_pending = kwargs["tool_choice"] == "none"
-            return await complete(*args, **kwargs)
-
-        async def await_continuations(_run_id):
-            nonlocal continuation_pending
-            pending, continuation_pending = continuation_pending, False
-            return pending
-
-        monkeypatch.setattr(ProviderService, "complete", staticmethod(complete_with_continuation))
-        monkeypatch.setattr(AgentRuntime, "_await_continuations", await_continuations)
-        monkeypatch.setattr(AgentRuntime, "_resume_continuation", AsyncMock())
-    await AgentRuntime._execute_loop(db, run)
-
-    expected = ["auto", "auto", "auto", "none"] + (["auto"] if failure == "continuation" else [])
-    assert [request["tool_choice"] for request in requests] == expected
-    if failure == "steps":
-        outcome = json.loads(_tool_messages(db)[-1].content)
-        assert (outcome["result"], outcome["error"]["code"]) == (42, "tool.scriptStepFailed")
-
-
-async def test_script_diagnostics_distinguish_validation_from_child_failure(monkeypatch):
-    source = "await callTool('read', {root: 'files', path: 'facts.txt'}); return await callTool('session_read', {}); /* private-script-marker */"
-    db, run, *_ = await _runtime_setup(monkeypatch, [
-        ProviderResult(tool_calls=[ToolCall("invalid", SCRIPT_TOOL, {"code": source, "_reason": "private-reason-marker"}, "parsed")]),
-        ProviderResult(tool_calls=[ToolCall("valid", SCRIPT_TOOL, {"code": source}, "parsed")]),
-        ProviderResult(content="Done."),
-    ], search_policy=WebSearchPolicy.DISABLED, scripted_tools_enabled=True)
-    monkeypatch.setattr("mato_loop_backend.agent.model_turn.diagnostic_access_active", AsyncMock(return_value=True))
-    schedule = Mock()
-    for module in ("model_turn", "loop", "tool_round"):
-        monkeypatch.setattr(f"mato_loop_backend.agent.{module}.schedule_diagnostic_event", schedule)
-
-    async def execute(call, context, tool):
-        if call.name == "read":
-            return ToolResult.json({"content": "Evidence"})
-        if call.name == "session_read":
-            return ToolResult.error("tool.cursorInvalid", field="around_message_id", params={"retryArguments": {"session_id": "private-session-marker"}})
-        try:
-            args = tool.definition.validate_arguments(call.arguments)
-        except ValidationError as exc:
-            result = argument_error(exc, call.arguments)
-            result.metadata["argumentsRejected"] = True
-            return result
-        return await tool.definition.handler(args, context)
-
-    async def assign_ids():
-        for message in _tool_messages(db):
-            if message.id is None:
-                message.id = uuid4()
-
-    db.flush.side_effect = assign_ids
-    tool_registry._execute_definition.side_effect = execute
-    await AgentRuntime._execute_loop(db, run)
-
-    invalid, child, parent = [
-        event.kwargs["payload"] for event in schedule.call_args_list
-        if event.args[1] == "tool.completed" and event.kwargs["payload"]["errorCode"]
-    ]
-    assert (invalid["errorPhase"], invalid["errorField"], invalid["errorReason"], invalid["argumentsStatus"]) == (
-        "validation", "_reason", "extra_field", "parsed",
-    )
-    assert (parent["errorCode"], parent["errorPhase"], parent["failedSteps"]) == (
-        "tool.scriptStepFailed", "script_step",
-        [{"tool": "session_read", "messageId": child["messageId"], "status": "error", "errorCode": "tool.cursorInvalid"}],
-    )
-    assert (child["scriptParent"], child["errorField"]) == ("valid", "around_message_id")
-    assert "private-" not in str(schedule.call_args_list)
-
-
-@pytest.mark.parametrize("retry", ["script", "direct", "unrelated"])
-async def test_script_repair_is_recovered_only_for_the_same_child_target(monkeypatch, retry):
-    read = ToolCall("read", "read", {"root": "files", "path": "target.txt"})
-    code = f"return await callTool('read', {json.dumps(read.arguments)});"
-    edit = ToolCall("edit", "edit_file", {**read.arguments, "oldString": "present", "newString": "fixed"})
-    stale = {**edit.arguments, "oldString": "absent"}
-    first = ToolCall("first", SCRIPT_TOOL, {"code": (
-        f"return await callTool('edit_file', {json.dumps(stale)});" if retry == "direct" else "throw new Error();"
-    )})
-    second = ToolCall("retry", SCRIPT_TOOL, {"code": code}) if retry == "script" else edit if retry == "direct" else read
-    db, run, *_ = await _runtime_setup(monkeypatch, [
-        ProviderResult(tool_calls=[first]), ProviderResult(tool_calls=[second]), ProviderResult(content="Done."),
-    ], search_policy=WebSearchPolicy.DISABLED, scripted_tools_enabled=True)
-
-    async def assign_ids():
-        for message in _tool_messages(db):
-            if message.id is None:
-                message.id = uuid4()
-
-    async def execute(call, context, tool):
-        if call.name == SCRIPT_TOOL:
-            return await tool.definition.handler(tool.definition.validate_arguments(call.arguments), context)
-        if call.arguments.get("oldString") == "absent":
-            return ToolResult.error("file.editTextNotFound")
-        return ToolResult("Evidence", {})
-
-    db.flush.side_effect = assign_ids
-    tool_registry._execute_definition.side_effect = execute
-    await AgentRuntime._execute_loop(db, run)
-    assert message_payload(_tool_messages(db)[0])["toolRepair"] == ("recovered" if retry == "direct" else "pending")
-
-
 async def test_repeated_calls_do_not_finalize_with_new_memory_write_pending(monkeypatch):
     db, run, *_ = await _runtime_setup(
         monkeypatch,
-        [ProviderResult(tool_calls=[ToolCall("script", SCRIPT_TOOL, {"code": "return 1;"})]),
+        [ProviderResult(tool_calls=[ToolCall("read", "read", {"path": "test.txt"})]),
          ProviderResult(content="An answer without finishing the memory workflow.")],
-        max_tool_calls=None, search_policy=WebSearchPolicy.DISABLED, scripted_tools_enabled=True,
+        max_tool_calls=None, search_policy=WebSearchPolicy.DISABLED,
     )
     monkeypatch.setattr(mock_agent_loop, "execute_tool_batch", AsyncMock(return_value=ToolBatchResult(
-        read_evidence_available=True, repeated_tool_call_limit_reached=True, memory_workflow_started=True,
+        repeated_tool_call_limit_reached=True, memory_workflow_started=True,
     )))
     with pytest.raises(AgentRunError, match="agent.repeatedToolCall"):
         await AgentRuntime._execute_loop(db, run)
-
-
-@pytest.mark.parametrize("retry_directly", [False, True])
-@pytest.mark.parametrize("tool_name", ["edit_file", "write_file"])
-async def test_failed_script_does_not_repeat_a_successful_mutation(monkeypatch, retry_directly, tool_name):
-    arguments = {"root": "files", "path": "x.txt"}
-    arguments.update({"oldString": "X", "newString": "XY"} if tool_name == "edit_file" else {"content": "XY"})
-    retry = {**arguments, "root": "session", "_reason": "Retry"}
-    codes = [
-        f"await callTool('{tool_name}', {json.dumps(arguments)}); throw new Error('later step failed');",
-        f"return await callTool('{tool_name}', {json.dumps(retry)});",
-    ]
-    scripted_attempts = [ToolCall(str(index), SCRIPT_TOOL, {"code": code}) for index, code in enumerate(codes)]
-    if retry_directly:
-        scripted_attempts[1] = ToolCall("1", tool_name, retry)
-    db, run, requests, _projections, _events = await _runtime_setup(
-        monkeypatch,
-        [ProviderResult(tool_calls=[scripted_attempts[0]]),
-         ProviderResult(tool_calls=[ToolCall("cd", "change_directory", {"path": "/other"})]),
-         ProviderResult(tool_calls=[scripted_attempts[1]]),
-         ProviderResult(content="The original edit remains applied.")],
-        search_policy=WebSearchPolicy.DISABLED, scripted_tools_enabled=True,
-        execution_agent_id=uuid4(), execution_operations=("filesystem.resolve",),
-    )
-    run.current_directory_snapshot = "/work"
-    edits = []
-
-    async def assign_message_ids():
-        for message in _tool_messages(db):
-            if message.id is None:
-                message.id = uuid4()
-
-    db.flush.side_effect = assign_message_ids
-
-    async def execute(call, context, tool):
-        if call.name == SCRIPT_TOOL:
-            return await tool.definition.handler(tool.definition.validate_arguments(call.arguments), context)
-        if call.name == "change_directory":
-            run.current_directory_snapshot = "/other"
-            return ToolResult.json({"currentDirectory": "/other"})
-        assert call.name == tool_name
-        edits.append(call.arguments)
-        return ToolResult.json({"edited": "x.txt"})
-
-    tool_registry._execute_definition.side_effect = execute
-    await AgentRuntime._execute_loop(db, run)
-
-    assert {tool_name, SCRIPT_TOOL} <= {schema["name"] for schema in requests[2]["tools"]}
-    assert len(edits) == 1
-    error = "tool.scriptEditAlreadyApplied" if tool_name == "edit_file" else "tool.scriptActionAlreadyApplied"
-    assert _tool_messages(db)[-1].provider_data["_matoloop"]["errorCode"] == error
-
-
-def test_calendar_replay_key_ignores_working_directory():
-    contribution = next(tool for tool in CALDAV_SHARED_TOOLS if tool.name == "calendar_create_event")
-    definition = ToolRegistry._contributed_definition(contribution)
-    call = ToolCall("calendar", definition.name, {"integration_id": str(uuid4()), "summary": "Test"})
-    run = AgentRun(execution_agent_id=uuid4(), current_directory_snapshot="/work")
-    root_files = RootFileService(uuid4())
-    key = script_mutation_key(call, definition, run, root_files)
-    run.current_directory_snapshot = "/other"
-    assert key is not None and script_mutation_key(call, definition, run, root_files) == key
-
-
-@pytest.mark.parametrize(("categories", "complete", "executions"), [
-    (["read"], True, 2),
-    (["read"], False, 1),
-    (["read", "write"], True, 1),
-])
-async def test_failed_script_blocks_shell_replay_only_for_mutations_or_incomplete_inspection(
-    monkeypatch, categories, complete, executions,
-):
-    arguments = {"command": "printf '%s\\n' example"}
-    db, run, *_ = await _runtime_setup(monkeypatch, [
-        ProviderResult(tool_calls=[ToolCall("first", SCRIPT_TOOL, {
-            "code": f"await callTool('shell_run', {json.dumps(arguments)}); throw new Error();",
-        })]),
-        ProviderResult(tool_calls=[ToolCall("retry", "shell_run", arguments)]),
-        ProviderResult(content="Done."),
-    ], search_policy=WebSearchPolicy.DISABLED, scripted_tools_enabled=True,
-        execution_agent_id=uuid4(), execution_operations=("shell.inspect", "shell.run"))
-    run.current_directory_snapshot = "/work"
-    read_only = categories == ["read"]
-    inspection = ShellInspectResult(
-        required_categories=categories, classification="read" if read_only else "write",
-        analysis_complete=complete, read_only=read_only, inspection_revision="a" * 64,
-        targets=[], commands=[],
-    )
-    process = AsyncMock(return_value=ProcessResult(
-        exit_code=0, timed_out=False, duration_ms=1, stdout_bytes=0, stderr_bytes=0,
-        stdout_truncated=False, stderr_truncated=False,
-    ))
-
-    async def request(_self, operation, arguments, _model, **kwargs):
-        if operation == "shell.inspect":
-            return inspection
-        assert operation == "shell.run"
-        return await process(arguments, **kwargs)
-
-    async def execute(call, context, tool):
-        return await tool.definition.handler(tool.definition.validate_arguments(call.arguments), context)
-
-    async def assign_message_ids():
-        for message in _tool_messages(db):
-            if message.id is None:
-                message.id = uuid4()
-
-    db.flush.side_effect = assign_message_ids
-    monkeypatch.setattr(ExecutionClient, "request", request)
-    monkeypatch.setattr(AgentRuntime, "_authorize", AsyncMock(return_value=PermissionDecision.ALLOW))
-    tool_registry._execute_definition.side_effect = execute
-    await AgentRuntime._execute_loop(db, run)
-    assert (process.await_count, _tool_messages(db)[-1].provider_data["_matoloop"].get("errorCode")) == (
-        executions, "tool.scriptActionAlreadyApplied" if executions == 1 else None,
-    )
 
 
 @pytest.mark.parametrize("transmitted", [30_000, None])

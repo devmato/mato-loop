@@ -1,17 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import aclosing
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
 from uuid import UUID
 
-from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent import run_support
@@ -19,6 +16,7 @@ from mato_loop_backend.agent.media_model_helpers import media_model_handlers
 from mato_loop_backend.agent.openscad_preview import verify_preview
 from mato_loop_backend.agent.projection import ContextProjection, _tool_result_reference
 from mato_loop_backend.agent.repository_instructions import (
+    RepositoryAuthorizationBlock,
     check_repository_instruction_targets,
 )
 from mato_loop_backend.agent.research import _add_research_sources
@@ -27,12 +25,6 @@ from mato_loop_backend.agent.run_support import (
     _RESEARCH_TOOL_NAMES,
     MEMORY_WRITE_OUTCOME_PRIORITY,
 )
-from mato_loop_backend.agent.script_round import (
-    ScriptChildResult,
-    ScriptRound,
-    finish_script_result,
-)
-from mato_loop_backend.agent.script_tools import SCRIPT_TOOL
 from mato_loop_backend.agent.session_settings import apply_run_session_settings
 from mato_loop_backend.agent.subagents import run_tasks
 from mato_loop_backend.agent.tool_repairs import repairable_tool_error, tool_repair_key
@@ -40,7 +32,7 @@ from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
 from mato_loop_backend.error_contract import error_payload
 from mato_loop_backend.events import run_events
 from mato_loop_backend.execution import ExecutionClient
-from mato_loop_backend.files.service import RootFileError, RootFileService
+from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.media.attachments import AttachmentError, AttachmentService
 from mato_loop_backend.memory import policy as memory_policy
 from mato_loop_backend.models import AgentRun, ChatSession, Message, WebSearchPolicy
@@ -68,7 +60,6 @@ from mato_loop_backend.settings.models import (
     TrustLevel,
 )
 from mato_loop_backend.skills import RunSkillState
-from mato_loop_backend.tools.arguments import EditFileArguments
 from mato_loop_backend.tools.context import ToolContext
 from mato_loop_backend.tools.contracts import (
     PERMISSION_REASON_ARGUMENT,
@@ -80,7 +71,6 @@ from mato_loop_backend.tools.contracts import (
     ToolResult,
 )
 from mato_loop_backend.tools.discovery import CALL_TOOL, DISPATCH_TOOL
-from mato_loop_backend.tools.display import tool_display
 from mato_loop_backend.tools.registry import EffectiveToolSet
 from mato_loop_backend.tools.secrets import effective_sudo_reference
 
@@ -90,16 +80,10 @@ def _diagnostic_tool_error(
 ) -> dict[str, Any]:
     code = metadata.get("errorCode")
     validation = metadata.get("argumentsRejected") is True and code == "tool.invalidArguments"
-    if code == "tool.scriptStepFailed":
-        return {"errorPhase": "script_step"}
-    if code == "tool.scriptJavaScriptFailed":
-        phase = "script"
-    elif validation:
+    if validation:
         phase = "validation"
     elif code == "tool.cursorInvalid":
         phase = "tool"
-    elif code in ("tool.scriptFailed", "tool.scriptNoProgress", "tool.scriptOutputLimit", "tool.scriptTimedOut"):
-        return {"errorPhase": "script"}
     else:
         return {}
     details = {"errorPhase": phase}
@@ -123,8 +107,6 @@ def _diagnostic_tool_error(
         "invalid_format", "invalid_json", "too_short", "too_long", "too_large", "below_minimum", "above_maximum",
     ):
         details["errorReason"] = params["reason"]
-    if code == "tool.scriptJavaScriptFailed" and params.get("stage") in ("compilation", "execution", "evaluation"):
-        details["scriptStage"] = params["stage"]
     return details
 
 
@@ -293,67 +275,14 @@ async def persist_tool_result(
     return tool_message, content, metadata
 
 
-def session_edit_replay_key(name: str, arguments: dict[str, Any], root_files: RootFileService) -> str | None:
-    """Identify the same plain session edit within a live turn, not across runs."""
-    if name != "edit_file" or arguments.get("root") not in ("files", "session"):
-        return None
-    value = {key: item for key, item in arguments.items() if key != "_reason"}
-    value["root"] = "session"
-    try:
-        edit = EditFileArguments.model_validate(value)
-        path = root_files.normalize_relative_path(edit.path)
-    except (ValidationError, RootFileError):
-        return None
-    if edit.elevated or edit.old_text is None or edit.new_text is None:
-        return None
-    effect = json.dumps([path, edit.old_text, edit.new_text, edit.replace_all], ensure_ascii=True)
-    return hashlib.sha256(effect.encode()).hexdigest()
-
-
-def script_mutation_key(
-    call: ToolCall, definition: ToolDefinition | None, run: AgentRun, root_files: RootFileService,
-) -> tuple[str, str] | None:
-    if key := session_edit_replay_key(call.name, call.arguments, root_files):
-        return key, "tool.scriptEditAlreadyApplied"
-    if definition is None or not any(
-        action.mutates or action.category in {"write", "delete"} for action in definition.actions
-    ):
-        return None
-    # Exact replay protection, not an assertion that different arguments have different effects.
-    signature = run_support._tool_call_signature(call)
-    arguments = call.arguments
-    # Only workspace-backed calls can resolve the same arguments differently after a directory change.
-    workspace = (
-        definition.required_operation in {"shell.run", "filesystem.patch"}
-        or any(arguments.get(field) in ("workspace", "computer") for field in (
-            "root", "source_root", "destination_root",
-        ))
-        or (call.name in {"edit_file", "write_file"} and "root" not in arguments)
-        or (call.name == "edit_image" and any(
-            isinstance(image, dict) and image.get("root") in ("workspace", "computer")
-            for image in (arguments.get("images") if isinstance(arguments.get("images"), list) else [])
-        ))
-    )
-    agent_id = str(run.execution_agent_id) if workspace or definition.tool_type == "computer" else None
-    directory = run.current_directory_snapshot if workspace else None
-    effect = json.dumps([agent_id, directory, signature])
-    return hashlib.sha256(effect.encode()).hexdigest(), "tool.scriptActionAlreadyApplied"
-
-
 @dataclass
 class ToolBatchResult:
-    script_tool_calls_used: int = 0
-    read_evidence_available: bool = False
-    script_no_progress: bool = False
-    recorded_tool_calls: int = 0
-    made_tool_progress: bool = False
     research_tool_calls_used: int = 0
     research_used: bool = False
     openscad_render_pending: bool = False
     openscad_render_retries: int = 0
     openscad_source_review_pending: tuple[str, str] | None = None
     openscad_source_review_retries: int = 0
-    repeated_tool_call_seen: bool = False
     repeated_tool_call_limit_reached: bool = False
     omitted_patch_repeat_limit_reached: bool = False
     user_denied_batch: bool = False
@@ -377,8 +306,6 @@ async def execute_tool_batch(
     rejected_dispatches: dict[int, tuple[ToolResult, str]],
     dispatch_toolset: EffectiveToolSet | None = None,
     discoverable_dispatch_names: set[str] | frozenset[str] = frozenset(),
-    script_names: frozenset[str] = frozenset(),
-    restore_script_arguments: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     root_files: RootFileService,
     memory_state: memory_policy.EffectiveMemory,
     model: ModelConfig,
@@ -403,8 +330,9 @@ async def execute_tool_batch(
     rejected_batch_code: str | None,
     truncated_batch: bool,
     tool_batch_exceeds_budget: bool,
-    repeated_tool_call_repair_available: bool,
     failed_tool_call_signatures: dict[str, str],
+    failed_tool_call_ids: dict[str, str],
+    repeat_notice_rounds: dict[str, int],
     retried_transient_reads: set[str],
     successful_research_calls: dict[str, dict[str, Any]],
     research_sources: dict[str, str],
@@ -428,15 +356,17 @@ async def execute_tool_batch(
     openscad_source_review_retries: int,
     repository_entries: dict[str, dict] | None = None,
     delegation_tool_names: frozenset[str] | None = None,
-    repository_authorize: Callable[[PermissionRequest], Awaitable[PermissionDecision]] | None = None,
+    repository_authorize_block: RepositoryAuthorizationBlock | None = None,
     pending_tool_repairs: dict[str, Message] | None = None,
-    recorded_tool_calls: int = 0,
-    interrupted_script_actions: dict[tuple[str, str], UUID] | None = None,
 ) -> ToolBatchResult:
     if pending_tool_repairs is None:
         pending_tool_repairs = {}
-    if interrupted_script_actions is None:
-        interrupted_script_actions = {}
+
+    def clear_failure(signature: str) -> None:
+        failed_tool_call_signatures.pop(signature, None)
+        failed_tool_call_ids.pop(signature, None)
+        repeat_notice_rounds.pop(signature, None)
+
     state = ToolBatchResult(
         research_tool_calls_used=research_tool_calls_used,
         research_used=research_used,
@@ -469,10 +399,11 @@ async def execute_tool_batch(
     ) -> PermissionDecision:
         decision = await authorize(request, check_only=check_only)
         if (decision not in {PermissionDecision.DENY, PermissionDecision.USER_DENIED}
-                and repository_entries is not None and repository_authorize is not None
+                and repository_entries is not None and repository_authorize_block is not None
                 and execution_client is not None):
             targets, changed = await check_repository_instruction_targets(
-                request, execution_client, records, repository_authorize, repository_entries,
+                request, execution_client, records, checked_entries=repository_entries,
+                authorize_block=repository_authorize_block,
                 target_paths=context.repository_target_paths,
                 discovery_scope=(session.user_id, session.id),
                 before_remote_io=db.commit,
@@ -485,49 +416,17 @@ async def execute_tool_batch(
 
     active_reads: set[asyncio.Task[ToolResult]] = set()
 
-    def bound_set(call: ToolCall, *, script_child: bool = False) -> EffectiveToolSet | None:
-        if call.via_dispatch:
-            return dispatch_toolset
-        if not script_child or dispatch_toolset is None or call.name not in dispatch_toolset.tools:
-            return toolset
-        direct = toolset.tools.get(call.name) if toolset else None
-        routed = dispatch_toolset.tools[call.name]
-        instance = routed.definition.instance_argument
-        if direct is None or (instance and any(
-            key == call.arguments.get(instance) for key, _ in routed.integration_revisions
-        )):
-            return dispatch_toolset
-        return toolset
-
     async def execute_one(
-        index: int, call: ToolCall, *, parallel: bool, script_parent: str | None = None,
-        child_result: list[tuple[Message, str, dict[str, Any]]] | None = None,
+        index: int, call: ToolCall, *, parallel: bool,
     ) -> AsyncGenerator[asyncio.Task[ToolResult], None]:
         nonlocal superseded, repository_deferred
-        script: ScriptRound | None = None
         read_started = False
         started_at = None
         user_denied = False
-        selected_toolset = bound_set(call, script_child=script_parent is not None)
+        selected_toolset = dispatch_toolset if call.via_dispatch else toolset
         bound_tool = selected_toolset.tools.get(call.name) if selected_toolset is not None else None
         tool_label = bound_tool.definition.label if bound_tool else None
-        async def record_script_call(arguments):
-            safe = run_support._safe_tool_arguments(call.name, arguments)
-            item = {"id": call.id, "name": call.name, "arguments": safe,
-                    "toolDisplay": tool_display(call.name, safe, bound_tool.definition if bound_tool else None),
-                    "scriptParent": script_parent}
-            provider_data = dict(assistant.provider_data or {})
-            host = dict(provider_data.get("_matoloop", {}))
-            entries = dict(host.get("scriptToolCalls", {}))
-            item["scriptIndex"] = entries.get(call.id, {}).get("scriptIndex", len(entries))
-            entries[call.id] = item
-            assistant.provider_data = {**provider_data, "_matoloop": {**host, "scriptToolCalls": entries}}
-            await db.commit()
-            await run_events.publish(run.id, {"type": "message.updated", "messageId": str(assistant.id)})
-            return item["toolDisplay"]
-
-        display = (await record_script_call(call.arguments) if script_parent is not None
-                   else serialized_calls[index]["toolDisplay"])
+        display = serialized_calls[index]["toolDisplay"]
         await run_support._publish_run_phase(
             run.id, "processing_tool", tool=call.name, toolLabel=tool_label,
             toolDisplay=display, toolCallId=call.id, index=index, total=len(calls),
@@ -549,11 +448,11 @@ async def execute_tool_batch(
         call_signature = run_support._tool_call_signature(call)
         call_signature += authentication_scope
         validation_signature = "arguments:" + run_support._tool_call_signature(call, include_reason=True)
-        rejected_dispatch = rejected_dispatches.get(index) if script_parent is None else None
+        rejected_dispatch = rejected_dispatches.get(index)
         if rejected_dispatch is not None:
             dispatch_error, call_signature = rejected_dispatch
             validation_signature = "arguments:" + call_signature
-        unoffered_direct = not call.via_dispatch and script_parent is None and call.name not in offered_names
+        unoffered_direct = not call.via_dispatch and call.name not in offered_names
         if unoffered_direct:
             # A rejected direct call must not block the same action via a valid route.
             call_signature = "not-offered-directly:" + call_signature
@@ -568,6 +467,7 @@ async def execute_tool_batch(
             and call.name in _RESEARCH_TOOL_NAMES
         )
         repeated_research_call = is_research_call and call_signature in successful_research_calls
+        failure_signature = validation_signature if validation_signature in failed_tool_call_signatures else call_signature
         if call.name in {"memory_write", "memory_retrieve", "memory_browse", "context_search"}:
             current_settings = await SettingsStore.load(db, MemorySettings, user_id=session.user_id)
             current_memory_state = memory_policy.effective_memory(
@@ -583,11 +483,6 @@ async def execute_tool_batch(
         if not rejected_batch_code and not repository_deferred and is_research_call and not repeated_research_call and not state.user_denied_batch:
             state.research_tool_calls_used += 1
         tool_trust = trust_level
-        mutation_key = (
-            script_mutation_key(call, bound_tool.definition if bound_tool else None, run, root_files)
-            if interrupted_script_actions else None
-        )
-        applied_action = interrupted_script_actions.get(mutation_key) if mutation_key is not None else None
         if superseded:
             content = json.dumps(error_payload("tool.superseded"), ensure_ascii=False)
             metadata = {"errorCode": "tool.superseded"}
@@ -617,8 +512,7 @@ async def execute_tool_batch(
             content = json.dumps(error_payload("agent.toolCallLimitReached"), ensure_ascii=False)
             metadata = {"errorCode": "agent.toolCallLimitReached"}
         elif repeated_research_call:
-            state.repeated_tool_call_seen = True
-            if not repeated_tool_call_repair_available:
+            if repeat_notice_rounds.setdefault("research:" + call_signature, model_request) != model_request:
                 state.repeated_tool_call_limit_reached = True
             previous_metadata = successful_research_calls[call_signature]
             content = json.dumps({
@@ -630,19 +524,19 @@ async def execute_tool_batch(
                 "alreadyCompleted": True, "sources": previous_metadata.get("sources", []),
             }
         elif (
-            call_signature in failed_tool_call_signatures
-            or validation_signature in failed_tool_call_signatures
+            failure_signature in failed_tool_call_signatures
         ) and not run_support._retryable_transient_read(
             call, call_signature, failed_tool_call_signatures, retried_transient_reads,
         ):
-            state.repeated_tool_call_seen = True
+            first_notice = repeat_notice_rounds.setdefault(failure_signature, model_request) == model_request
+            prior_error = failed_tool_call_signatures[failure_signature]
             omitted_patch_retry = (
-                call.name == "apply_patch" and failed_tool_call_signatures.get(call_signature) == "file.omittedContent"
+                call.name == "apply_patch" and prior_error == "file.omittedContent"
             )
-            if not repeated_tool_call_repair_available:
+            if not first_notice:
                 state.repeated_tool_call_limit_reached = True
                 state.omitted_patch_repeat_limit_reached = omitted_patch_retry
-            hint = None
+            hint = "This call did not run. Use the previous error to correct the action before trying again."
             if omitted_patch_retry:
                 hint = (
                     "Tool execution stopped. Report what was completed and what remains without calling tools."
@@ -653,18 +547,19 @@ async def execute_tool_batch(
                 "agent.repeatedToolCall", params={"hint": hint} if hint else None,
             ), ensure_ascii=False)
             metadata = {"errorCode": "agent.repeatedToolCall"}
+            if previous_id := failed_tool_call_ids.get(failure_signature):
+                metadata["repeatOf"] = {"toolCallId": previous_id, "errorCode": prior_error.split(":", 1)[0]}
             if omitted_patch_retry:
                 metadata["omittedPatchRetry"] = True
-            if repeated_tool_call_repair_available:
+            if first_notice:
                 metadata["toolRepair"] = "pending"
-            if (repeated_tool_call_repair_available
-                    and failed_tool_call_signatures.get(validation_signature) == "tool.invalidArguments:notStarted"):
+            if first_notice and prior_error == "tool.invalidArguments:notStarted":
                 metadata["argumentsRejected"] = True
         elif rejected_dispatch is not None:
             content, metadata = dispatch_error.content, dispatch_error.metadata
         elif (
             bound_tool is None
-            or (not call.via_dispatch and call.name not in (offered_names if script_parent is None else script_names))
+            or (not call.via_dispatch and call.name not in offered_names)
             or (not memory_available_now and call.name != "context_search")
             or (call.name == "memory_write" and not memory_write_available_now)
         ):
@@ -681,9 +576,6 @@ async def execute_tool_batch(
             else:
                 content = json.dumps(unavailable, ensure_ascii=False)
             metadata = {"errorCode": "tool.unavailable"}
-        elif applied_action is not None and mutation_key is not None:
-            result = ToolResult.error(mutation_key[1], params={"messageId": str(applied_action)})
-            content, metadata = result.content, result.metadata
         else:
             if call_signature in failed_tool_call_signatures:
                 retried_transient_reads.add(call_signature)
@@ -729,7 +621,6 @@ async def execute_tool_batch(
                 skill_state=skill_state,
                 check_permission=partial(runtime._authorize, db, run, session, root_files=root_files, check_only=True),
                 reuse_skill_history=not delegated and session.session_type == "chat" and not run.automation_origin,
-                scripted=script_parent is not None,
                 approval_resolution=approval_resolution, execution_client=execution_client,
                 session_read_cursors=session_read_cursors, one_time_secrets=one_time_secrets,
                 run_secret_refs=run_secret_refs,
@@ -744,7 +635,7 @@ async def execute_tool_batch(
                     run_support._persist_edited_tool_arguments,
                     db, run.id, assistant, serialized_calls, live_tool_calls[assistant.id],
                     index, call, bound_tool.definition if bound_tool else None,
-                ) if script_parent is None else record_script_call,
+                ),
             )
             tool_context.ask_handler = partial(ask, tool_context, authorize)
             assert selected_toolset is not None
@@ -762,47 +653,7 @@ async def execute_tool_batch(
                     },
                 )
             try:
-                if call.name == SCRIPT_TOOL:
-                    assert bound_tool is not None
-
-                    async def execute_script_child(child: ToolCall) -> ScriptChildResult:
-                        result: list[tuple[Message, str, dict[str, Any]]] = []
-                        async with aclosing(execute_one(
-                            index, child, parallel=False,
-                            script_parent=call.id, child_result=result,
-                        )) as execution:
-                            await anext(execution, None)
-                        message, child_content, child_metadata = result[0]
-                        replay_key = None
-                        shell_read_only = child.name == "shell_run" and child_metadata.get("shellReadOnly") is True
-                        if not shell_read_only and not any(child_metadata.get(key) for key in (
-                            "errorCode", "repositoryInstructionsDeferred", "alreadyCompleted",
-                        )):
-                            child_set = bound_set(child, script_child=True)
-                            child_tool = child_set.tools.get(child.name) if child_set else None
-                            replay_key = script_mutation_key(child, child_tool.definition if child_tool else None, run, root_files)
-                        stop = None
-                        if (state.user_denied_batch or superseded or repository_deferred
-                                or child_metadata.get("omittedPatchRetry")
-                                or (child.name == "apply_patch" and child_metadata.get("errorCode") == "file.omittedContent")):
-                            stop = ToolResult(child_content, child_metadata)
-                        elif state.repeated_tool_call_limit_reached:
-                            stop = ToolResult.error("agent.repeatedToolCall")
-                        return ScriptChildResult(message, child_content, child_metadata, replay_key, stop)
-
-                    script = ScriptRound(
-                        execute_child=execute_script_child,
-                        allowed_names=script_names,
-                        trust_level=trust_level,
-                        extra_call_budget=(None if max_tool_calls is None else
-                                           max_tool_calls - tool_calls_used - state.script_tool_calls_used),
-                        restore_arguments=restore_script_arguments,
-                        source_review_pending=openscad_source_review_pending,
-                    )
-                    tool_context.script_handler = script.execute
-                    tool_result = await selected_toolset.execute(call, tool_context)
-                    state.script_tool_calls_used += script.extra_calls
-                elif parallel:
+                if parallel:
                     handler_started = asyncio.get_running_loop().create_future()
                     tool_context.handler_started = lambda: handler_started.set_result(None)
                     task = asyncio.create_task(selected_toolset.execute(call, tool_context))
@@ -921,37 +772,13 @@ async def execute_tool_batch(
             attachments = tuple(attachment for attachment in attachments if not attachment.ephemeral)
         if parallel and not read_started:
             await finish_reads()
-        if call.name == SCRIPT_TOOL and script_parent is None:
-            envelope = finish_script_result(
-                script, ToolResult(content, metadata), recorded_tool_calls + state.recorded_tool_calls,
-                interrupted_script_actions,
-            )
-            content, metadata = envelope.content, envelope.metadata
         workflow_repair = (
             call.name == "memory_write"
             or (call.name == "render_openscad" and state.openscad_render_pending)
         )
-        # A script wrapper has no repair target. Match its retries at the child call instead.
-        repair_key = (
-            call_signature if rejected_dispatch is not None else
-            tool_repair_key(call, run) if call.name != SCRIPT_TOOL else None
-        )
+        repair_key = call_signature if rejected_dispatch is not None else tool_repair_key(call, run)
         repairable = repairable_tool_error(call, metadata, workflow=workflow_repair)
         error_code = metadata.get("errorCode")
-        empty_script_failure = call.name == SCRIPT_TOOL and (script is None or not script.steps) and (
-            error_code in {
-                "tool.scriptJavaScriptFailed", "tool.scriptNoProgress", "tool.scriptOutputLimit", "tool.scriptTimedOut",
-            } or metadata.get("argumentsRejected") is True
-        )
-        if empty_script_failure:
-            repairable = True
-        # The repeated-call guard already bounds omitted-patch repair.
-        if (call.name == SCRIPT_TOOL and (script is None or not script.made_progress) and isinstance(error_code, str)
-                and rejected_batch_code is None and not metadata.get("omittedPatchRetry") and error_code not in {
-                    "permission.denied", "permission.userDenied", "tool.skippedAfterUserDenial", "tool.superseded",
-                    "file.omittedContent",
-                }):
-            state.script_no_progress = True
         previous_repairs = []
         if repair_key is not None and not metadata.get("repositoryInstructionsDeferred") and (
             repairable or (not error_code and not metadata.get("alreadyCompleted"))
@@ -973,11 +800,9 @@ async def execute_tool_batch(
             attachments=attachments, file_actions=file_actions,
             trust_level=tool_trust, ephemeral_output=ephemeral_output,
             limits=limits, attachment_service=attachment_service,
-            execution_binding=(execution_binding if script_parent is None else
-                               {**execution_binding, "scriptParent": script_parent}),
+            execution_binding=execution_binding,
         )
         if diagnostics_active:
-            failed_steps = [step for step in script.steps if step["status"] == "error"] if script else []
             schedule_diagnostic_event(
                 session.user_id, "tool.completed", component="tool",
                 session_id=session.id, run_id=run.id, correlation_id=call.id,
@@ -985,8 +810,7 @@ async def execute_tool_batch(
                     "name": call.name, "errorCode": metadata.get("errorCode"),
                     "messageId": str(tool_message.id), "resultCharacters": len(content),
                     "attachmentCount": len(attachments), "durationMs": duration_ms, "userDenied": user_denied,
-                    **({"scriptParent": script_parent} if script_parent is not None else {}),
-                    **({"failedSteps": failed_steps} if failed_steps else {}),
+                    **({"repeatOf": metadata["repeatOf"]} if "repeatOf" in metadata else {}),
                     **({"argumentsStatus": call.arguments_status}
                        if metadata.get("errorCode") and call.arguments_status is not None else {}),
                     **_diagnostic_tool_error(content, metadata, (
@@ -994,10 +818,6 @@ async def execute_tool_batch(
                     )),
                 },
             )
-        if call.name != SCRIPT_TOOL:
-            state.recorded_tool_calls += 1
-            if not error_code and not metadata.get("repositoryInstructionsDeferred") and not metadata.get("alreadyCompleted"):
-                state.made_tool_progress = True
         for previous_repair in previous_repairs:
             previous_repair.provider_data = {
                 **previous_repair.provider_data,
@@ -1019,17 +839,11 @@ async def execute_tool_batch(
             "toolDisplay": display, "toolCallId": call.id,
             "output": content[:500], "metadata": metadata,
         })
-        if child_result is not None:
-            child_result.append((tool_message, content, metadata))
         if error_code == "tool.superseded":
             return
         if metadata.get("repositoryInstructionsDeferred") is True:
             return
         if not isinstance(error_code, str):
-            if call.name == "read" and (
-                trust_level == TrustLevel.PRIVATE or tool_message.trust_level == TrustLevel.PUBLIC.value
-            ):
-                state.read_evidence_available = True
             if call.name == "render_openscad" and call.arguments.get("output", "preview") == "preview":
                 rendered_root = call.arguments.get("root")
                 rendered_path = call.arguments.get("path")
@@ -1092,17 +906,19 @@ async def execute_tool_batch(
                 > MEMORY_WRITE_OUTCOME_PRIORITY[state.resolved_memory_outcome]
             ):
                 state.resolved_memory_outcome = outcome
-        if rejected_batch_code or error_code == "agent.repeatedToolCall":
+        if rejected_batch_code or error_code == "agent.repeatedToolCall" or metadata.get("alreadyCompleted"):
             pass
         elif error_code in {
             "question.exclusiveCallRequired", "skill.loadMustBeExclusive",
             "executionAgent.exclusiveCallRequired",
         }:
-            failed_tool_call_signatures.pop(call_signature, None)
+            clear_failure(call_signature)
             retried_transient_reads.discard(call_signature)
         elif isinstance(error_code, str):
             # Validation repairs may change metadata; execution retries must change the action.
             failure_signature = validation_signature if error_code == "tool.invalidArguments" else call_signature
+            repeat_notice_rounds.pop(failure_signature, None)
+            failed_tool_call_ids[failure_signature] = call.id
             failed_tool_call_signatures[failure_signature] = (
                 "tool.invalidArguments:notStarted" if metadata.get("argumentsRejected") is True else
                 "approval.targetChanged:notStarted" if metadata.get("retryAfterFreshApproval") is True else error_code
@@ -1114,11 +930,11 @@ async def execute_tool_batch(
                     key for key, reason in failed_tool_call_signatures.items()
                     if reason != "file.omittedContent"
                 ]:
-                    failed_tool_call_signatures.pop(signature, None)
+                    clear_failure(signature)
                 retried_transient_reads.clear()
             else:
-                failed_tool_call_signatures.pop(call_signature, None)
-                failed_tool_call_signatures.pop(validation_signature, None)
+                clear_failure(call_signature)
+                clear_failure(validation_signature)
                 retried_transient_reads.discard(call_signature)
             if call.name in _RESEARCH_TOOL_NAMES:
                 state.research_used = True
@@ -1153,7 +969,7 @@ async def execute_tool_batch(
 
     try:
         for index, call in enumerate(calls):
-            selected_toolset = bound_set(call)
+            selected_toolset = dispatch_toolset if call.via_dispatch else toolset
             bound = selected_toolset.tools.get(call.name) if selected_toolset is not None else None
             parallel = bool(
                 bound is not None

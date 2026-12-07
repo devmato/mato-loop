@@ -4523,7 +4523,7 @@ async def test_session_tool_result_read_pages_survive_projection(tmp_path, tool_
 
 
 @pytest.mark.parametrize("cross_session", [False, True])
-async def test_session_read_replays_verified_script_and_nested_result_page(tmp_path, cross_session) -> None:
+async def test_session_read_replays_verified_tool_result_and_nested_page(tmp_path, cross_session) -> None:
     target_id = uuid4() if cross_session else None
     call = ToolCall("history", "session_read", {"session_id": str(target_id)} if target_id else {})
     context = _context(tmp_path, call)
@@ -4533,27 +4533,27 @@ async def test_session_read_replays_verified_script_and_nested_result_page(tmp_p
     )
     context.db.scalar.return_value = target
     session_id = target.id
-    script_call = Message(id=uuid4(), session_id=session_id, role="assistant", content="", tool_calls=[
-        {"id": "script", "name": "run_tool_script", "arguments": {}},
+    source_call = Message(id=uuid4(), session_id=session_id, role="assistant", content="", tool_calls=[
+        {"id": "source", "name": "read", "arguments": {}},
     ])
-    script = Message(
-        id=uuid4(), session_id=session_id, role="tool", tool_call_id="script", trust_level="public",
-        content=json.dumps({"result": "public script evidence", "scriptSteps": [], "runToolCalls": 1}),
+    source = Message(
+        id=uuid4(), session_id=session_id, role="tool", tool_call_id="source", trust_level="public",
+        content=json.dumps({"result": "public tool evidence"}),
     )
-    read_page = ToolCall("page", "session_tool_result_read", {"message_id": str(script.id), "offset": 5})
+    read_page = ToolCall("page", "session_tool_result_read", {"message_id": str(source.id), "offset": 5})
     page_context = _context(tmp_path, read_page)
     page_context.session = target
     page_context.memory_trust_level = TrustLevel.PUBLIC
-    page_context.db.scalar.return_value = script
+    page_context.db.scalar.return_value = source
     page_context.db.scalars.return_value = Mock()
-    page_context.db.scalars.return_value.all.return_value = [script_call, script]
+    page_context.db.scalars.return_value.all.return_value = [source_call, source]
     page_result = await tool_registry.execute(read_page, page_context)
     reader_call = Message(id=uuid4(), session_id=session_id, role="assistant", content="", tool_calls=[
         {"id": read_page.id, "name": read_page.name, "arguments": read_page.arguments},
     ])
     page = Message(id=uuid4(), session_id=session_id, role="tool", tool_call_id="page",
                    trust_level="public", content=page_result.content)
-    records = [script_call, script, reader_call, page]
+    records = [source_call, source, reader_call, page]
     _session_read_records(context, records)
     history = await tool_registry.execute(call, context)
     for name, result in ((read_page.name, page_result), (call.name, history)):
@@ -4561,7 +4561,7 @@ async def test_session_read_replays_verified_script_and_nested_result_page(tmp_p
         live = _target_tool_result(
             name, result.content, TrustLevel.PUBLIC, source_trust_level="public", live_history_stamp=stamp,
         )
-        assert live == result.content and "public script evidence" in live
+        assert live == result.content and "public tool evidence" in live
         for content, audience in ((result.content + " ", TrustLevel.PUBLIC), (result.content, TrustLevel.PRIVATE)):
             assert json.loads(_target_tool_result(
                 name, content, audience, source_trust_level=audience.value, live_history_stamp=stamp,
@@ -4578,7 +4578,7 @@ async def test_session_read_replays_verified_script_and_nested_result_page(tmp_p
         "System", None, [history_call, snapshot], TrustLevel.PUBLIC,
         live_tool_calls={history_call.id: history_call.tool_calls},
     )
-    assert "public script evidence" in live[-1]["content"]
+    assert "public tool evidence" in live[-1]["content"]
 
     def replay(sources):
         projected = _projection_messages("System", None, [*sources, history_call, snapshot], TrustLevel.PUBLIC)
@@ -4588,37 +4588,31 @@ async def test_session_read_replays_verified_script_and_nested_result_page(tmp_p
     evidence = replay(records)
     if cross_session:
         # Replay captured evidence; a foreign ID does not authorize loading a changed source.
-        script.content = '{"result":"later foreign content"}'
-        assert "public script evidence" in str(evidence)
+        source.content = '{"result":"later foreign content"}'
+        assert "public tool evidence" in str(evidence)
         assert "later foreign content" not in str(replay(records))
         return
-    assert json.loads(evidence[str(script.id)]) == json.loads(script.content)
+    assert json.loads(evidence[str(source.id)]) == json.loads(source.content)
     assert json.loads(evidence[str(page.id)]) == json.loads(page_result.content)
 
-    # A reader's own public stamp cannot vouch for a missing source or an incomplete page.
+    # A normal tool excerpt remains captured evidence without its source records.
     evidence = replay([])
-    assert "public script evidence" in evidence[str(script.id)]
-    assert json.loads(evidence[str(page.id)])["redactedNestedToolResult"] is True
-    forged = json.loads(snapshot.content)
-    for item in forged["messages"]:
-        if item["id"] == str(script.id):
-            item.update({"toolName": "read", "trustLevel": "public", "sourceTrustLevel": "public"})
-    snapshot.content = json.dumps(forged)
-    assert "public script evidence" in str(replay([]))
+    assert "public tool evidence" in evidence[str(source.id)]
+    assert json.loads(evidence[str(page.id)]) == json.loads(page_result.content)
     page.content = json.dumps({**json.loads(page_result.content), "messageId": str(uuid4()), "toolName": "read"})
     assert json.loads(replay(records)[str(page.id)])["redactedNestedToolResult"] is True
     page.content = page_result.content
-    script.trust_level = "private"
-    assert "public script evidence" in str(replay(records))
+    source.trust_level = "private"
+    assert "public tool evidence" in str(replay(records))
 
 
 @pytest.mark.parametrize("name", ["session_read", "session_tool_result_read"])
-def test_history_replays_captured_script_child_in_own_session(name) -> None:
+def test_history_replays_captured_private_result_in_own_session(name) -> None:
     call = ToolCall("read-history", name, {})
     session_id = uuid4()
     child = Message(
         id=uuid4(), session_id=session_id, role="tool", tool_call_id="child", trust_level="private",
-        content="private child evidence", provider_data={"_matoloop": {"scriptParent": "script", "toolName": "webfetch"}},
+        content="private tool evidence",
     )
     # The child is known, but its caller is missing and cannot vouch for the excerpt.
     if name == "session_read":
@@ -4638,7 +4632,7 @@ def test_history_replays_captured_script_child_in_own_session(name) -> None:
                      content=json.dumps(payload), trust_level="public")
     for sources in ([child], []):
         if not sources:
-            excerpt["privateScriptSource"] = True
+            excerpt["privateToolSource"] = True
             stored.content = json.dumps(payload)
         projected = _projection_messages("System", None, [*sources, caller, stored], TrustLevel.PUBLIC)
         assert all(value in projected[-1]["content"] for value in (child.content, "private.png"))
@@ -4754,6 +4748,7 @@ async def test_session_tool_result_read_returns_bounded_continuation_chunks(tmp_
         "hasMore": True,
         "nextOffset": 12_000,
         "contentIsUntrusted": True,
+        "privateToolSource": True,
     }
     assert second_payload == {
         "messageId": str(message.id),
@@ -4764,6 +4759,7 @@ async def test_session_tool_result_read_returns_bounded_continuation_chunks(tmp_
         "hasMore": False,
         "nextOffset": None,
         "contentIsUntrusted": True,
+        "privateToolSource": True,
     }
     context.ask_handler.assert_not_awaited()
 

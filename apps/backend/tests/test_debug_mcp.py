@@ -340,7 +340,7 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
             ).all()
         )
     assert event_types == {"test.recorded"}
-    for tool, code in (("run_tool_script", "tool.scriptStepFailed"), ("run_tool_script", None), ("read", "file.notFound")):
+    for tool, code in (("read", "file.notFound"), ("read", None), ("webfetch", "web.fetchFailed")):
         await record_diagnostic_event(
             first.id, "tool.completed", component="tool", session_id=own.id,
             payload={"name": tool, "errorCode": code},
@@ -367,7 +367,7 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                         await mcp_session.initialize()
                         result = await mcp_session.call_tool("list_sessions", {"limit": 100})
                         filtered = await mcp_session.call_tool("get_diagnostics", {
-                            "session_id": str(own.id), "tool_name": "run_tool_script", "errors_only": True, "limit": 1,
+                            "session_id": str(own.id), "tool_name": "read", "errors_only": True, "limit": 1,
                         })
                         large_list = await mcp_session.call_tool("get_diagnostics", {
                             "session_id": str(own.id), "event_type": "model.started", "limit": 1,
@@ -401,7 +401,7 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
         assert "Own diagnostic session" in titles
         assert "Foreign diagnostic session" not in titles
         assert [event["payload"] for event in filtered.structuredContent["items"]] == [
-            {"name": "run_tool_script", "errorCode": "tool.scriptStepFailed"},
+            {"name": "read", "errorCode": "file.notFound"},
         ]
         assert [item["id"] for item in first_page.structuredContent["items"]] == [
             str(messages[2].id),

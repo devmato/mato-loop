@@ -50,7 +50,7 @@ MAX_TOOL_PREVIEW_CHARACTERS = 16_000
 SESSION_TOOL_RESULT_CHUNK_CHARACTERS = 12_000
 _NESTED_SENSITIVE_TOOLS = frozenset({
     "memory_retrieve", "memory_browse", "context_search", "secret_input", "session_state",
-    "message_metadata", "session_read", "session_tool_result_read", "run_tool_script",
+    "message_metadata", "session_read", "session_tool_result_read",
 })
 _PRIVATE_TOOL_RESULT = '{"redactedPrivateContext":true}'
 
@@ -471,9 +471,6 @@ def _model_tool_calls(
     projected = []
     for call in tool_calls:
         item = dict(call)
-        if item.get("name") == "run_tool_script":
-            # History pairs the call with its result, but contains no executable source.
-            item["arguments"] = {}
         arguments = item.get("arguments")
         if isinstance(arguments, dict):
             projected_arguments = model_tool_reference_arguments(
@@ -618,7 +615,6 @@ def message_dict(
     target_trust_level: TrustLevel = TrustLevel.PUBLIC,
     include_attachment_text: bool = False,
     include_attachment_markers: bool = True,
-    attachment_marker_sink: list[str] | None = None,
     attachment_service: AttachmentService | None = None,
     pdf_context: dict[str, dict] | None = None,
     attachment_text_characters: int = MAX_ATTACHMENT_EXCERPT_CHARACTERS,
@@ -700,8 +696,6 @@ def message_dict(
                 " [This result attachment is automatically displayed with download controls. "
                 "Do not call provide_file for it again in this response.]"
             )
-    if attachment_marker_sink is not None:
-        attachment_marker_sink.extend(attachment_markers)
     if include_attachment_markers and attachment_markers:
         if message.role == "user" and not message.content.strip():
             content = "\n\n".join(filter(None, (
@@ -907,8 +901,6 @@ def _projection_messages(
                        for call in (live_tool_calls or {}).get(owner, [])):
                     live_result_ids.add(record.id)
     original_references = history.references
-    script_children = _script_attachment_sources(source_records)
-    anchored_children = {child.id for children in script_children.values() for child in children}
     latest_user_id = next(
         (item.id for item in reversed(records) if item.role == "user"),
         None,
@@ -982,7 +974,7 @@ def _projection_messages(
     previous_selection = None
     previous_profile_instructions = None
     for record_index, item in enumerate(records):
-        if item.role == "tool" and (item.provider_data or {}).get("_matoloop", {}).get("scriptParent"):
+        if item.role == "tool" and item.tool_call_id and item.id not in history.calls:
             continue
         turn_memory = memory_context if item.id == latest_user_id else (memory_contexts or {}).get(item.id)
         projected = message_dict(
@@ -1101,26 +1093,6 @@ def _projection_messages(
             projected["content"] = _sanitize_tool_result_reference_fields(
                 str(projected.get("content") or "")
             )
-            markers: list[str] = []
-            for child in script_children.get(item.id, []):
-                child_projection = message_dict(
-                    child, include_attachment_markers=False, attachment_marker_sink=markers,
-                )
-                for attachment in child_projection["attachments"]:
-                    attachment["source_order"] = source_order[child.id]
-                    projected["attachments"].append(attachment)
-                    projected_attachment_ids.add(attachment["id"])
-            if markers:
-                # Preserve the script's structured result and keep attachment metadata
-                # with the paired parent result, rather than replaying child tool messages.
-                try:
-                    outcome = json.loads(projected["content"])
-                except ValueError:
-                    outcome = projected["content"]
-                projected["content"] = json.dumps({
-                    **(outcome if isinstance(outcome, dict) else {"result": outcome}),
-                    "scriptAttachments": markers,
-                }, ensure_ascii=False)
             if not omitted and tool_name in {"browser", "browser_snapshot"} and item.tool_call_id in browser_inspect_calls:
                 projected["content"] = _model_browser_inspection(projected["content"])
             if not omitted and not (tool_name == "load_skill" and item.id in (skill_results or {})) and tool_registry.output_preview(
@@ -1281,8 +1253,7 @@ def _projection_messages(
     if available_records is not None:
         historical_references = []
         for order, item in enumerate(available_records):
-            if (item.id not in anchored_children
-                    and (item.provider_data or {}).get("_matoloop", {}).get("scriptParent")):
+            if item.role == "tool" and item.id not in history.calls:
                 continue
             if not any(attachment.kind == "image" for attachment in model_attachments(item)):
                 continue
@@ -1308,21 +1279,6 @@ def _projection_messages(
     return latest_image_references(
         messages, run_id=attachment_service.run_id if attachment_service is not None else None
     )
-
-
-def _script_attachment_sources(records: list[Message]) -> dict[UUID, list[Message]]:
-    from mato_loop_backend.agent.interaction_context import tool_batches
-
-    _, results = tool_batches(records)
-    parents = {(records[batch].id, call_id): records[result] for (batch, call_id), result in results.items()}
-    sources: dict[UUID, list[Message]] = {}
-    for child, assistant, trace in _script_child_calls(records):
-        if not model_attachments(child):
-            continue
-        parent = parents.get((assistant.id, trace["scriptParent"]))
-        if parent is not None and parent.session_id == child.session_id:
-            sources.setdefault(parent.id, []).append(child)
-    return sources
 
 
 def _historical_tool_result(
@@ -1912,32 +1868,7 @@ def _tool_calls_by_message_id(records: list[Message]) -> dict[UUID, dict[str, An
                 calls[record.id] = call
         else:
             legacy_calls = {}
-    calls.update({child.id: trace for child, _, trace in _script_child_calls(records)})
     return calls
-
-
-def _script_child_calls(records: list[Message]) -> Iterator[tuple[Message, Message, dict[str, Any]]]:
-    declared: dict[tuple[UUID, str, str], tuple[Message, dict[str, Any]]] = {}
-    for record in records:
-        host = (record.provider_data or {}).get("_matoloop", {})
-        run_id = host.get("runId")
-        if not isinstance(run_id, str) or not run_id:
-            continue
-        if record.role == "assistant":
-            parent_ids = {call.get("id") for call in record.tool_calls or [] if call.get("name") == "run_tool_script"}
-            traces = host.get("scriptToolCalls")
-            if not isinstance(traces, dict):
-                continue
-            for child_id, trace in traces.items():
-                if (isinstance(trace, dict) and isinstance(trace.get("scriptParent"), str)
-                        and trace["scriptParent"] in parent_ids and isinstance(trace.get("name"), str)):
-                    declared[record.session_id, run_id, child_id] = (record, trace)
-        elif record.role == "tool" and host.get("scriptParent") and record.error_code is None:
-            owner = declared.pop((record.session_id, run_id, record.tool_call_id), None)
-            if owner is not None:
-                assistant, trace = owner
-                if host.get("scriptParent") == trace["scriptParent"] and host.get("toolName") == trace["name"]:
-                    yield record, assistant, trace
 
 
 def _tool_names_by_message_id(records: list[Message]) -> dict[UUID, str]:
@@ -1993,11 +1924,11 @@ class _ToolHistory:
         self.reader_sources, self.references, self.mismatched_pages = _tool_result_read_metadata(records, self.calls)
         self.by_id = {str(item.id): (index, item) for index, item in enumerate(records)}
 
-    def private_script_source(self, message_id: object, readable_by: TrustLevel) -> bool:
+    def private_source(self, message_id: object, readable_by: TrustLevel) -> bool:
         # A supplied ID cannot authorize a read, but a known private source must
         # still prohibit replay of the captured bytes when the binding is missing.
         entry = self.by_id.get(message_id) if isinstance(message_id, str) else None
-        return entry is not None and _script_result_hidden(entry[1], self.names.get(entry[1].id), readable_by)
+        return entry is not None and _private_tool_source(entry[1], readable_by)
 
     def session_source(self, reader: Message, payload: dict, item: dict) -> Message | None:
         # A retrieved ID is not authority. Only an earlier result in this reader's
@@ -2050,16 +1981,14 @@ def _tool_result_page(
         "totalCharacters": len(content), "hasMore": end < len(content),
         "nextOffset": end if end < len(content) else None,
         "contentIsUntrusted": True, "toolName": tool_name, **tool_execution_binding(message),
-        **({"privateScriptSource": True} if _script_result_hidden(message, tool_name, TrustLevel.PUBLIC) else {}),
+        **({"privateToolSource": True} if _private_tool_source(message, TrustLevel.PUBLIC) else {}),
     }
 
 
-def _script_result_hidden(message: Message, tool_name: str | None, readable_by: TrustLevel) -> bool:
-    host = (message.provider_data or {}).get("_matoloop", {})
+def _private_tool_source(message: Message, readable_by: TrustLevel) -> bool:
     return (
         message.role == "tool" and readable_by == TrustLevel.PUBLIC
-        and message.trust_level != TrustLevel.PUBLIC.value
-        and (tool_name == "run_tool_script" or host.get("toolName") == "run_tool_script" or bool(host.get("scriptParent")))
+        and message.trust_level == TrustLevel.PRIVATE.value
     )
 
 
@@ -2135,12 +2064,14 @@ def _history_projection_stamp(tool_name: str, content: str, readable_by: TrustLe
     }
 
 
-def _private_script_excerpt(
+def _private_tool_excerpt(
     payload: dict, message_id: object, readable_by: TrustLevel, history: _ToolHistory | None,
 ) -> bool:
     return readable_by == TrustLevel.PUBLIC and (
-        payload.get("privateScriptSource") is True
-        or (history is not None and history.private_script_source(message_id, readable_by))
+        payload.get("privateToolSource") is True
+        # A captured result may predate the generic marker. Neither marker grants access.
+        or payload.get("privateScriptSource") is True
+        or (history is not None and history.private_source(message_id, readable_by))
     )
 
 
@@ -2158,7 +2089,7 @@ def _target_tool_result(
     available_secret_references: set[str] | None = None,
     same_session: bool = False,
 ) -> str:
-    if not same_session and record is not None and _script_result_hidden(record, tool_name, readable_by):
+    if not same_session and source_trust_level == TrustLevel.PRIVATE.value and readable_by == TrustLevel.PUBLIC:
         return _PRIVATE_TOOL_RESULT
     # Only the built-in history handlers set this live metadata. A matching
     # field inside untrusted content or an inactive result conveys no authority.
@@ -2169,10 +2100,6 @@ def _target_tool_result(
         return _PRIVATE_TOOL_RESULT
     if tool_name is None:
         tool_name = _inferred_tool_name(content)
-        if not same_session and tool_name == "run_tool_script" and readable_by == TrustLevel.PUBLIC:
-            return _PRIVATE_TOOL_RESULT
-    if not same_session and tool_name == "run_tool_script" and readable_by == TrustLevel.PUBLIC and source_trust_level != "public":
-        return _PRIVATE_TOOL_RESULT
     if tool_name == "secret_input" and available_secret_references is not None:
         return model_secret_references(content, available_secret_references)
     if not same_session and tool_name in {"session_state", "message_metadata"} and readable_by == TrustLevel.PUBLIC and not authorized_live:
@@ -2238,18 +2165,16 @@ def _target_tool_result(
         nested_content = payload.get("content") if isinstance(payload, dict) else None
         if not isinstance(nested_content, str):
             return json.dumps({"content": "", "redactedNestedToolResult": True})
-        if not same_session and _private_script_excerpt(payload, payload.get("messageId"), readable_by, history):
+        if not same_session and _private_tool_excerpt(payload, payload.get("messageId"), readable_by, history):
             return json.dumps({"content": "", "redactedNestedToolResult": True})
         origin = history.reader_sources.get(record.id) if history is not None and record is not None else None
-        if not same_session and origin is not None and history.private_script_source(str(origin[0].id), readable_by):
+        if not same_session and origin is not None and _private_tool_source(origin[0], readable_by):
             return json.dumps({"content": "", "redactedNestedToolResult": True})
         if origin is not None and (origin_name := history.names.get(origin[0].id)):
             # Revalidate the complete source before slicing. A payload label or an
             # offset alone cannot authorize replay of a sensitive fragment.
             source, offset = origin
-            if (origin_name == "run_tool_script" or payload.get("privateScriptSource") is True
-                    or _script_result_hidden(source, origin_name, TrustLevel.PUBLIC)) and (
-                payload.get("totalCharacters") == len(_PRIVATE_TOOL_RESULT)
+            if (payload.get("totalCharacters") == len(_PRIVATE_TOOL_RESULT)
                 and nested_content == _PRIVATE_TOOL_RESULT[offset:offset + SESSION_TOOL_RESULT_CHUNK_CHARACTERS]
             ):
                 # A previously redacted page does not become readable retroactively.
@@ -2265,8 +2190,6 @@ def _target_tool_result(
         inferred = _inferred_tool_name(nested_content)
         if not isinstance(nested_tool_name, str):
             nested_tool_name = inferred
-        elif inferred == "run_tool_script":
-            nested_tool_name = inferred
         # Sensitive fragments cannot be revalidated, especially after a trust change.
         if nested_tool_name is None or (
             not same_session and readable_by == TrustLevel.PUBLIC and source_trust_level == TrustLevel.PRIVATE.value
@@ -2281,11 +2204,10 @@ def _target_tool_result(
         payload["content"] = _target_tool_result(
             nested_tool_name, nested_content, readable_by, depth=depth + 1,
             same_session=same_session,
+            source_trust_level=source_trust_level,
             history=history,
             available_secret_references=available_secret_references,
         )
-        if not same_session and nested_tool_name == "run_tool_script" and readable_by == TrustLevel.PUBLIC:
-            payload.pop("attachments", None)
         return json.dumps(payload, ensure_ascii=False)
     if tool_name != "session_read":
         return content
@@ -2327,7 +2249,7 @@ def _target_tool_result(
         nested_tool_name = tool_names.get(index) or message.get("toolName")
         if not isinstance(nested_tool_name, str):
             nested_tool_name = None
-        if not same_session and _private_script_excerpt(message, message.get("id"), readable_by, history):
+        if not same_session and _private_tool_excerpt(message, message.get("id"), readable_by, history):
             message["content"] = _PRIVATE_TOOL_RESULT
             message.pop("attachments", None)
             continue
@@ -2335,7 +2257,7 @@ def _target_tool_result(
         if isinstance(nested_content, str):
             source = history.session_source(record, payload, message) if history is not None and record is not None else None
             if source is not None and (guarded_skill_result(source)
-                    or history.names[source.id] in {"run_tool_script", "session_tool_result_read", "session_read"}):
+                    or history.names[source.id] in {"session_tool_result_read", "session_read"}):
                 nested_tool_name = history.names[source.id]
                 message["toolName"] = nested_tool_name
                 if nested_content == _PRIVATE_TOOL_RESULT:
@@ -2353,7 +2275,7 @@ def _target_tool_result(
                 message["content"] = filtered
                 continue
             inferred = _inferred_tool_name(nested_content)
-            if inferred == "run_tool_script" or nested_tool_name is None:
+            if nested_tool_name is None:
                 nested_tool_name = inferred
             if (not same_session and source is None and readable_by == TrustLevel.PUBLIC and source_trust_level == TrustLevel.PRIVATE.value
                     and nested_tool_name not in _NESTED_SENSITIVE_TOOLS):
@@ -2372,13 +2294,9 @@ def _target_tool_result(
                 depth=depth + 1,
                 history=history,
                 same_session=same_session,
-                source_trust_level=(
-                    source_trust_level if nested_tool_name in {"session_read", "session_tool_result_read"} else None
-                ),
+                source_trust_level=source_trust_level,
                 available_secret_references=available_secret_references,
             )
-            if not same_session and nested_tool_name == "run_tool_script" and readable_by == TrustLevel.PUBLIC:
-                message.pop("attachments", None)
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -2391,8 +2309,6 @@ def _inferred_tool_name(content: str, *, depth: int = 0) -> str | None:
         return None
     if not isinstance(payload, dict):
         return None
-    if isinstance(payload.get("scriptSteps"), list) and "runToolCalls" in payload:
-        return "run_tool_script"
     if isinstance(payload.get("memories"), list):
         return "context_search"
     items = payload.get("items")
@@ -2480,6 +2396,9 @@ def _compaction_boundary(records: list[Message], preferred: int, *, within_turn:
     safe = [0]
     tool_ends = []
     current_user = max((i for i, item in enumerate(records) if item.role == "user"), default=-1)
+    current_turn = (records[current_user].provider_data or {}).get("_matoloop", {}) if current_user >= 0 else {}
+    current_run = (current_turn.get("continuationRunId") or current_turn.get("turnWorkspace", {}).get("runId")
+                   or current_turn.get("requestId"))
     index = 0
     while index < len(records):
         item = records[index]
@@ -2491,10 +2410,15 @@ def _compaction_boundary(records: list[Message], preferred: int, *, within_turn:
             while cursor < len(records) and records[cursor].role == "tool":
                 present.add(records[cursor].tool_call_id)
                 cursor += 1
-            # Never compact a pending call, including a partially completed parallel batch.
-            if not expected or not expected <= present:
-                break
-            if index > current_user:
+            complete = expected and expected <= present
+            if not complete:
+                # The model projection treats missing results in past runs as interrupted.
+                # Without a separate run binding, a later user message may be live steering.
+                run_id = (item.provider_data or {}).get("_matoloop", {}).get("runId")
+                if (index >= current_user or getattr(item, "_interleaved_review", False)
+                        or not current_run or not run_id or run_id == current_run):
+                    break
+            elif index > current_user:
                 tool_ends.append(cursor)
             index = cursor
         else:

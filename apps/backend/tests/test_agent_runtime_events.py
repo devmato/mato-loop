@@ -93,8 +93,8 @@ def prepared_execution(monkeypatch):
     monkeypatch.setattr(AgentRuntime, "_prepare_run", AsyncMock())
 
 
-@pytest.mark.parametrize(("foreign_run", "scripted"), [(False, False), (True, False), (False, True)])
-async def test_terminalization_pairs_reused_ids_with_latest_own_batch(foreign_run, scripted) -> None:
+@pytest.mark.parametrize("foreign_run", [False, True])
+async def test_terminalization_pairs_reused_ids_with_latest_own_batch(foreign_run) -> None:
     session_id, run_id = uuid4(), uuid4()
     earlier_run_id = uuid4() if foreign_run else run_id
     records = [
@@ -103,23 +103,11 @@ async def test_terminalization_pairs_reused_ids_with_latest_own_batch(foreign_ru
         Message(id=uuid4(), session_id=session_id, role="tool", tool_call_id="reused",
                 provider_data={"_matoloop": {"runId": str(earlier_run_id)}}),
         Message(id=uuid4(), session_id=session_id, role="assistant", trust_level="private",
-                tool_calls=[{"id": "reused"}, {"id": "done"}],
+                tool_calls=[{"id": "reused"}, {"id": "done"}, {"id": "queued", "name": "edit_file"}],
                 provider_data={"_matoloop": {"runId": str(run_id)}}),
         Message(id=uuid4(), session_id=session_id, role="tool", tool_call_id="done",
                 provider_data={"_matoloop": {"runId": str(run_id)}}),
     ]
-    if scripted:
-        records[2].tool_calls[0]["name"] = "run_tool_script"
-        records[2].tool_calls.append({"id": "queued-direct", "name": "edit_file"})
-        records[3].provider_data["_matoloop"]["toolName"] = "read"
-        records[2].provider_data["_matoloop"]["scriptToolCalls"] = {
-            "started": {"scriptParent": "reused", "name": "write_file"},
-            "child-done": {"scriptParent": "reused", "name": "read"},
-        }
-        records.append(Message(id=uuid4(), session_id=session_id, role="tool", tool_call_id="child-done",
-                               provider_data={"_matoloop": {
-                                   "runId": str(run_id), "scriptParent": "reused", "toolName": "read",
-                               }}))
     db = AsyncMock(spec=AsyncSession)
     db.scalars.return_value = Mock(all=lambda: [
         item for item in records if item.provider_data["_matoloop"]["runId"] == str(run_id)
@@ -129,19 +117,8 @@ async def test_terminalization_pairs_reused_ids_with_latest_own_batch(foreign_ru
 
     inserted = db.add_all.call_args.args[0]
     assert [(item.tool_call_id, json.loads(item.content)["error"]["code"])
-            for item in inserted] == [("reused", "tool.executionInterrupted")] + (
-                [("queued-direct", "tool.executionInterrupted"), ("started", "tool.executionInterrupted")]
-                if scripted else []
-            )
-    if scripted:
-        assert inserted[1].provider_data["_matoloop"]["toolName"] == "edit_file"
-        assert json.loads(inserted[0].content)["runToolCalls"] == 4
-        assert inserted[-1].provider_data["_matoloop"]["scriptParent"] == "reused"
-        assert json.loads(inserted[0].content)["scriptSteps"] == [
-            {"tool": "write_file", "messageId": str(inserted[-1].id), "status": "error",
-             "errorCode": "tool.executionInterrupted"},
-            {"tool": "read", "messageId": str(records[-1].id), "status": "completed"},
-        ]
+            for item in inserted] == [("reused", "tool.executionInterrupted"), ("queued", "tool.executionInterrupted")]
+    assert inserted[1].provider_data["_matoloop"]["toolName"] == "edit_file"
 
 
 def test_run_timing_sums_active_segments_and_excludes_user_waits() -> None:

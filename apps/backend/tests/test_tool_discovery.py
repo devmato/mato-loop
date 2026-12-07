@@ -139,12 +139,15 @@ async def test_shared_tool_schema_loads_only_pinned_accounts_and_search_rechecks
     assert json.loads(result.content)["tools"] == []
 
 
-async def test_dispatch_keeps_pinned_and_discovered_connections_separate():
+async def test_dispatch_keeps_native_offer_stable_across_connection_changes():
     pinned, deferred = calendar("Pinned"), calendar("Deferred")
     profile = AgentProfile(name="Agent", instructions="Task")
     pinned.profile_permissions[profile.id] = IntegrationPermissions(tool_loading="all")
     instances = [pinned, deferred]
-    initial = offer(instances, profile, dispatch_targets={})
+    initial_targets = {}
+    initial = offer(instances, profile, dispatch_targets=initial_targets)
+    assert {str(pinned.id)} == set(dict(initial_targets["tasks_create"].integration_revisions))
+    assert "tasks_create" not in initial.tools
     context = SimpleNamespace(current_integrations=AsyncMock(return_value=IntegrationSettings(instances=instances)))
     result = await initial.tools["search_tools"].definition.handler(
         SearchToolsArguments(query="tasks_create", integration_id=deferred.id), context,
@@ -156,10 +159,11 @@ async def test_dispatch_keeps_pinned_and_discovered_connections_separate():
     dispatched = {}
     reloaded = offer(instances, profile, [record], dispatch_targets=dispatched)
     assert reloaded.schemas() == initial.schemas()
-    assert dispatched["tasks_create"].schema()["parameters"] == descriptor["parameters"]
+    assert set(dict(dispatched["tasks_create"].integration_revisions)) == {str(pinned.id), str(deferred.id)}
     assert descriptor["parameters"]["properties"]["integration_id"]["enum"] == [str(deferred.id)]
     reloaded_targets = {}
-    offer([pinned], profile, [record], dispatch_targets=reloaded_targets)
+    removed = offer([], profile, [record], dispatch_targets=reloaded_targets)
+    assert removed.schemas() == initial.schemas()
     assert "tasks_create" not in reloaded_targets
 
 

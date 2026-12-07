@@ -100,7 +100,6 @@ class ToolContext:
     skill_state: RunSkillState = field(default_factory=RunSkillState)
     check_permission: Callable[[ToolCall, PermissionRequest], Awaitable[PermissionDecision]] | None = None
     reuse_skill_history: bool = False
-    scripted: bool = False
     approval_resolution: dict[str, str] = field(default_factory=dict)
     user_denied: bool = False
     execution_client: ExecutionClient | None = None
@@ -113,7 +112,6 @@ class ToolContext:
     prepared_arguments: dict[str, str] = field(default_factory=dict)
     repository_target_paths: tuple[str, ...] = ()
     handler_started: Callable[[], None] | None = None
-    script_handler: Callable[[Any], Awaitable[ToolResult]] | None = None
 
     async def configured_integrations(self) -> IntegrationSettings:
         from mato_loop_backend.agent.subagents import integration_ceiling_ids

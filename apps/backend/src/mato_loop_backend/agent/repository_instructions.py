@@ -39,10 +39,44 @@ MAX_RULE_DIRECTORY_ENTRIES = 256
 MAX_CONCURRENT_REQUESTS = 16
 MAX_CACHED_TARGETS = 4096
 _TARGET_DIRECTORIES: OrderedDict[tuple[UUID, UUID, UUID, str, UUID, str], str] = OrderedDict()
+RepositoryAuthorizer = Callable[[PermissionRequest], Awaitable[PermissionDecision]]
+RepositoryAuthorizationBlock = Callable[[], Awaitable[RepositoryAuthorizer]]
 INCOMPLETE_INSTRUCTIONS_NOTICE = (
     "Some repository instructions could not be loaded. "
     "Do not assume the supplied rules are complete."
 )
+
+
+def repository_instruction_update(before: str, after: str) -> str:
+    if not before:
+        return after
+
+    def entries(prompt: str) -> dict[str, tuple[str, dict]]:
+        block, separator, _ = prompt.rpartition("\nEnd of repository instructions.")
+        _, line_break, payload = block.rpartition("\n")
+        if not separator or not line_break:
+            return {}
+        data = json.loads(payload)
+        return {entry["path"]: (kind, entry) for kind in ("files", "availableRules") for entry in data.get(kind, ())}
+
+    previous, current = entries(before), entries(after)
+    if not previous:
+        return after or "The previous repository context no longer applies."
+    delta: dict[str, list] = {}
+    for path, (kind, entry) in current.items():
+        if previous.get(path) != (kind, entry):
+            delta.setdefault(kind, []).append(entry)
+    removed = sorted(previous.keys() - current.keys())
+    if removed:
+        delta["removedPaths"] = removed
+    parts = ["Repository instructions changed. Replace earlier entries for the listed paths. Ignore removed paths; other entries still apply."]
+    if delta:
+        parts.append(json.dumps(delta, ensure_ascii=False))
+    if after.endswith(INCOMPLETE_INSTRUCTIONS_NOTICE):
+        parts.append(INCOMPLETE_INSTRUCTIONS_NOTICE)
+    elif before.endswith(INCOMPLETE_INSTRUCTIONS_NOTICE):
+        parts.append("The previous incomplete-instructions notice no longer applies.")
+    return "\n".join(parts)
 
 
 async def repository_boundary(
@@ -68,8 +102,9 @@ async def repository_boundary(
 async def repository_instructions_prompt(
     client: ExecutionClient,
     records: list[Message],
-    authorize: Callable[[PermissionRequest], Awaitable[PermissionDecision]],
+    authorize: RepositoryAuthorizer | None = None,
     *,
+    authorize_block: RepositoryAuthorizationBlock | None = None,
     fits_context: Callable[[str, frozenset[str]], Awaitable[bool]] | None = None,
     target_paths: tuple[str, ...] = (),
     checked_entries: dict[str, dict] | None = None,
@@ -81,6 +116,10 @@ async def repository_instructions_prompt(
     cwd = client.current_directory
     if not cwd:
         return ""
+    if authorize_block is not None:
+        authorize = await authorize_block()
+    if authorize is None:
+        raise TypeError("Repository discovery requires an authorizer")
     requests = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
     directory_entries: dict[str, set[str]] = {}
 
@@ -327,6 +366,29 @@ async def repository_instructions_prompt(
                 entry["status"] = exc.code
         entries.append(entry)
 
+    if checked_entries is not None:
+        workspace = [str(client.agent_id), cwd]
+        # A fresh listing proves absence, but does not authorize replaying an old body.
+        previous_paths = dict.fromkeys(
+            path for record in reversed(records)
+            if not getattr(record, "_interleaved_review", False)
+            for update in (record.provider_data or {}).get("_matoloop", {}).get("contextUpdates", [])
+            if update["key"] == "repository" and update["binding"].get("workspace") == workspace
+            for path in update["binding"].get("paths", [])
+        )
+        current = {entry["path"]: entry for entry in entries}
+        for path in list(previous_paths)[:MAX_INSTRUCTION_FILES]:
+            entry = current.get(path)
+            if entry is None and not known_missing(path):
+                continue
+            if entry is not None and entry["status"] != "missing":
+                continue
+            if await stat_permission(path) == "allowed":
+                if entry is None:
+                    entry = {"path": path, "status": "missing"}
+                    entries.append(entry)
+                entry["authorizedMissing"] = True
+
     def render() -> str:
         loaded = [
             {key: entry[key] for key in ("path", "directory", "content", "patterns") if key in entry}
@@ -386,14 +448,17 @@ async def check_repository_instruction_targets(
     request: PermissionRequest,
     client: ExecutionClient,
     records: list[Message],
-    authorize: Callable[[PermissionRequest], Awaitable[PermissionDecision]],
-    checked_entries: dict[str, dict],
+    authorize: RepositoryAuthorizer | None = None,
+    checked_entries: dict[str, dict] | None = None,
     target_paths: tuple[str, ...] = (),
     *,
+    authorize_block: RepositoryAuthorizationBlock | None = None,
     discovery_scope: tuple[UUID, UUID] | None = None,
     before_remote_io: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[dict | None, bool]:
     """Check host-resolved targets before effects, using the existing read policy."""
+    if checked_entries is None:
+        return None, False
     if request.capability not in {"filesystem.write", "filesystem.delete", "shell.read", "shell.write", "shell.delete"} and not (
         request.capability == "filesystem.read" and request.action_kind == "copy_path"
     ):
@@ -423,6 +488,7 @@ async def check_repository_instruction_targets(
     # Preserve the model snapshot's aggregate file budget when comparing instruction state.
     await repository_instructions_prompt(
         client, records, authorize, target_paths=paths, checked_entries=current_entries,
+        authorize_block=authorize_block,
         discovery_scope=discovery_scope, before_remote_io=before_remote_io,
     )
     changed = any(

@@ -1688,13 +1688,13 @@ async def test_session_payload_marks_latest_restart_error_retryable(input_outsid
         db.stream_scalars.assert_not_awaited()
 
 
-@pytest.mark.parametrize(("page_size", "neighbor_bytes", "continuation", "scripted", "newer", "first_view"), [
-    (1, 2_000, False, False, False, False), (2, 192_000, False, False, False, False),
-    (1, 2_000, True, False, False, False), (1, 2_000, False, True, False, False),
-    (2, 192_000, True, False, True, False), (20, 50_000, False, True, False, True),
+@pytest.mark.parametrize(("page_size", "neighbor_bytes", "continuation", "newer", "first_view"), [
+    (1, 2_000, False, False, False), (2, 192_000, False, False, False),
+    (1, 2_000, True, False, False), (2, 192_000, True, True, False),
+    (20, 50_000, False, False, True),
 ])
 async def test_session_message_page_keeps_non_tool_anchor_with_results_and_cursor(
-    page_size, neighbor_bytes, continuation, scripted, newer, first_view,
+    page_size, neighbor_bytes, continuation, newer, first_view,
 ) -> None:
     session_id = uuid4()
     created_at = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
@@ -1710,11 +1710,6 @@ async def test_session_message_page_keeps_non_tool_anchor_with_results_and_curso
     )
     assistant.tool_calls = [{"id": "call-1", "name": "read", "arguments": {}}]
     tool_result.tool_call_id = "call-1"
-    if scripted:
-        assistant.provider_data = {"_matoloop": {"scriptToolCalls": {
-            "step-1": {"id": "step-1", "name": "read", "arguments": {}, "scriptParent": "call-1"},
-        }}}
-        tool_result.tool_call_id = "step-1"
     for message in (neighbor, assistant, tool_result):
         message.attachments = []
     anchors = MagicMock()
@@ -1773,10 +1768,7 @@ async def test_session_message_page_keeps_non_tool_anchor_with_results_and_curso
     assert "messages_1.created_at DESC, messages_1.id DESC" in result_sql
     assert "messages_1.session_id = messages.session_id" in result_sql
     assert "runId" in result_query.compile().params.values()
-    assert set(next(value for value in result_query.compile().params.values()
-                    if isinstance(value, list) and "call-1" in value)) == (
-        {"call-1", "step-1"} if scripted else {"call-1"}
-    )
+    assert ["call-1"] in result_query.compile().params.values()
     assert continuation_id not in result_query.compile().params.values()
     if newer:
         assert "(messages.created_at, messages.id) >" in str(anchor_query)

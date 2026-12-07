@@ -13,7 +13,7 @@ from mato_loop_backend.agent.projection import (
     SESSION_TOOL_RESULT_CHUNK_CHARACTERS,
     _history_projection_stamp,
     _history_tool_result,
-    _script_result_hidden,
+    _private_tool_source,
     _shorten_evidence_output,
     _tool_result_page,
     _tool_result_reference,
@@ -122,13 +122,13 @@ def _message_item(
         item["toolCallId"] = message.tool_call_id
         if tool_name:
             item["toolName"] = tool_name
-    if _script_result_hidden(message, tool_name, TrustLevel.PUBLIC):
-        item["privateScriptSource"] = True
+    if _private_tool_source(message, TrustLevel.PUBLIC):
+        item["privateToolSource"] = True
     if message.tool_calls:
         item["toolCalls"] = [
             {"id": call.get("id"), "name": call.get("name")} for call in message.tool_calls
         ]
-    if (reference_tool_results or not _script_result_hidden(message, tool_name, target_trust_level)) and (attachments := _attachment_items(message)):
+    if (reference_tool_results or not _private_tool_source(message, target_trust_level)) and (attachments := _attachment_items(message)):
         item["attachments"] = attachments
     return item, remaining - len(content)
 
@@ -164,7 +164,7 @@ async def _session_tool_result_read(
     guarded = guarded_skill_result(message)
     replacement = None
     if guarded:
-        if context.check_permission is None or context.scripted:
+        if context.check_permission is None:
             return ToolResult.error("permission.denied")
         results = await prepare_skill_context(
             context.db, records, run_id=context.run_id, user_id=context.session.user_id,

@@ -48,7 +48,6 @@ from mato_loop_backend.agent.run_support import (
     logger,
 )
 from mato_loop_backend.agent.run_timing import run_timing_payload, transition_run_status
-from mato_loop_backend.agent.script_tools import SCRIPT_TOOL
 from mato_loop_backend.agent.session_context import prepare_session_contexts
 from mato_loop_backend.agent.session_secrets import session_secrets
 from mato_loop_backend.agent.session_settings import apply_run_session_settings
@@ -270,17 +269,13 @@ async def execute_loop_body(
     research_tool_calls_used = 0
     successful_research_calls: dict[str, dict[str, Any]] = {}
     tool_calls_used = 0
-    recorded_tool_calls = 0
     failed_tool_call_signatures: dict[str, str] = {}
+    failed_tool_call_ids: dict[str, str] = {}
+    repeat_notice_rounds: dict[str, int] = {}
     retried_transient_reads: set[str] = set()
-    repeated_tool_call_repair_available = True
     pending_tool_repairs: dict[str, Message] = {}
     budget_finalization = False
-    script_finalization = False
     omitted_patch_finalization = False
-    read_evidence_available = False
-    empty_script_rounds = 0
-    interrupted_script_actions: dict[tuple[str, str], UUID] = {}
     truncated_tool_batches = 0
     live_tool_calls: dict[UUID, list[dict[str, Any]]] = {}
     pseudonymization_key = (
@@ -318,14 +313,7 @@ async def execute_loop_body(
         if continuation_received or continuation_context_stale:
             model_repair_hint = None
             privacy_repair_notice_pending = False
-            empty_script_rounds = 0
-            script_finalization = False
             omitted_patch_finalization = False
-            read_evidence_available = False
-            interrupted_script_actions.clear()
-            for signature, code in tuple(failed_tool_call_signatures.items()):
-                if code in {"tool.scriptEditAlreadyApplied", "tool.scriptActionAlreadyApplied"}:
-                    failed_tool_call_signatures.pop(signature)
             if await cls._apply_continuation_profile(db, run):
                 agent_profile_id = run.agent_profile_id
                 prompt_agent_profile = await load_agent_profile(db, chat_session.user_id, agent_profile_id)
@@ -356,7 +344,7 @@ async def execute_loop_body(
                 await db.refresh(project)
             continuation_context_stale = False
         await deliver_updates(db, run, chat_session)
-        tool_budget_exhausted = script_finalization or budget_finalization or (
+        tool_budget_exhausted = budget_finalization or (
             tool_call_limit is not None and tool_calls_used >= tool_call_limit
         )
         tool_execution_stopped = tool_budget_exhausted or omitted_patch_finalization
@@ -526,10 +514,10 @@ async def execute_loop_body(
             memory_write_pending=memory_write_pending,
             source_review_pending=openscad_source_review_pending,
             render_pending=openscad_render_pending,
+            previous_tool_names=previous_tool_names,
             tool_budget_exhausted=tool_budget_exhausted,
             remaining_tool_calls=(None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used)),
             discovery_records=records[summary_boundary:],
-            previous_tool_names=previous_tool_names,
         )
         integration_settings = turn_tools.integration_settings
         execution_client = turn_tools.execution_client
@@ -553,21 +541,21 @@ async def execute_loop_body(
         context_timings["toolSelectionMs"] = round((time.monotonic() - tools_started) * 1000)
         repository_context_loader = None
         repository_entries = None
-        repository_authorize = None
+        repository_authorize_block = None
         if (_active_agent_profile is not None and _active_agent_profile.repository_instructions_enabled
                 and tool_settings.tool_availability.get("read", True)
                 and selected_execution_agent is not None and execution_client is not None
                 and execution_client.supports("filesystem.stat") and execution_client.supports("filesystem.read")):
             repository_entries = {}
-            repository_authorize = partial(
-                cls._authorize, db, run, chat_session,
+            repository_authorize_block = partial(
+                cls._repository_instruction_authorizer, db, run, chat_session,
                 ToolCall(id=f"repository-instructions:{run.id}", name="read",
                          arguments={"root": "computer", "path": "AGENTS.md"}),
-                root_files=root_files, check_only=True,
+                root_files=root_files,
             )
             repository_context_loader = partial(
                 repository_instructions_prompt,
-                execution_client, records, repository_authorize,
+                execution_client, records, authorize_block=repository_authorize_block,
                 checked_entries=repository_entries,
                 discovery_scope=(chat_session.user_id, chat_session.id),
                 before_remote_io=db.commit,
@@ -706,24 +694,20 @@ async def execute_loop_body(
             tool_context_parts=tool_context_parts,
             inactive_capability_groups=(), tool_call_limit=None)
         tool_context = tool_guidance_prompt((
-            *tool_context_parts, disabled_hint, profile_tool_context(inactive_capability_groups, None),
+            *tool_context_parts, *(turn_tools.dispatch_toolset.prompt_fragments if turn_tools.dispatch_toolset else ()),
+            disabled_hint, profile_tool_context(inactive_capability_groups, None),
         ))
         for current_toolset in (effective_toolset, turn_tools.dispatch_toolset):
             if current_toolset is not None and (calendar_context := current_toolset.default_calendar_prompt()):
                 revocable_context_parts.append(calendar_context)
                 break
-        finalization_context = (
-            "Tool execution stopped after repeated failed calls. Answer using the evidence already collected. "
-            "State what you could not verify. Do not invent results."
-            if script_finalization else None
-        )
         request_options: dict[str, Any] = {
             "provider": provider,
             "model": model,
             "tools": schemas,
             **({"execution_disabled_schemas": turn_tools.execution_disabled_schemas}
                if turn_tools.execution_disabled_schemas else {}),
-            "tool_choice": "none" if script_finalization else (
+            "tool_choice": (
                 "required" if not tool_budget_exhausted and (
                     memory_write_pending
                     or openscad_render_pending
@@ -776,7 +760,7 @@ async def execute_loop_body(
                 session_contexts=session_contexts,
                 load_skill_results=load_skill_results,
                 runtime_history=saved_runtime_history(records),
-                revocable_context="\n\n".join(filter(None, (*revocable_context_parts, review_context, finalization_context, model_repair_hint))),
+                revocable_context="\n\n".join(filter(None, (*revocable_context_parts, review_context, model_repair_hint))),
                 runtime_context="\n\n".join(part for part in (computer_context, git_context,
                     *turn_context_parts) if part) or None,
                 tool_context=tool_context,
@@ -1001,8 +985,7 @@ async def execute_loop_body(
             review_call = normalized_calls[0] if len(normalized_calls) == 1 else None
             if (
                 review_call is None or not (
-                    review_call.name == SCRIPT_TOOL and review_call.name in offered_tool_names
-                    or review_call.name == "read" and review_call.arguments.get("root") == review_root
+                    review_call.name == "read" and review_call.arguments.get("root") == review_root
                     and review_call.arguments.get("path") == review_path
                 )
             ):
@@ -1112,8 +1095,6 @@ async def execute_loop_body(
                 dispatch_toolset=dispatch_toolset,
                 rejected_dispatches=rejected_dispatches,
                 discoverable_dispatch_names=turn_tools.discoverable_dispatch_names,
-                script_names=turn_tools.script_names,
-                restore_script_arguments=result.restore_script_arguments,
                 delegation_tool_names=turn_tools.available_names,
                 root_files=root_files, memory_state=memory_state,
                 model=model, provider=provider, ai_settings=ai_settings,
@@ -1126,8 +1107,6 @@ async def execute_loop_body(
                 excluded_memory_content_hashes=excluded_memory_content_hashes,
                 delegated=delegated, max_tool_calls=tool_call_limit,
                 tool_calls_used=tool_calls_used,
-                recorded_tool_calls=recorded_tool_calls,
-                interrupted_script_actions=interrupted_script_actions,
                 execution_binding={
                     "executionAgentId": str(execution_client.agent_id) if execution_client else None,
                     "executionAgentAlias": selected_execution_agent.display_name if selected_execution_agent else None,
@@ -1135,8 +1114,9 @@ async def execute_loop_body(
                 rejected_batch_code=rejected_batch_code,
                 truncated_batch=truncated_batch,
                 tool_batch_exceeds_budget=tool_batch_exceeds_budget,
-                repeated_tool_call_repair_available=repeated_tool_call_repair_available,
                 failed_tool_call_signatures=failed_tool_call_signatures,
+                failed_tool_call_ids=failed_tool_call_ids,
+                repeat_notice_rounds=repeat_notice_rounds,
                 retried_transient_reads=retried_transient_reads,
                 successful_research_calls=successful_research_calls,
                 research_sources=research_sources, research_source_titles=research_source_titles,
@@ -1155,34 +1135,24 @@ async def execute_loop_body(
                 openscad_source_review_pending=openscad_source_review_pending,
                 openscad_source_review_retries=openscad_source_review_retries,
                 repository_entries=repository_entries,
-                repository_authorize=repository_authorize,
+                repository_authorize_block=repository_authorize_block,
                 pending_tool_repairs=pending_tool_repairs,
             )
         finally:
             cls._tool_active_runs.discard(run.id)
         if run.id in cls._redirected_runs and run.id in cls._user_cancelled_runs:
             raise asyncio.CancelledError
-        tool_calls_used += batch.script_tool_calls_used
-        recorded_tool_calls += batch.recorded_tool_calls
-        read_evidence_available |= batch.read_evidence_available
-        empty_script_rounds = (
-            empty_script_rounds + 1 if batch.script_no_progress and not batch.made_tool_progress else 0
-        )
         research_tool_calls_used = batch.research_tool_calls_used
         research_used = batch.research_used
         openscad_render_pending = batch.openscad_render_pending
         openscad_render_retries = batch.openscad_render_retries
-        review_source_was_pending = openscad_source_review_pending is not None
         openscad_source_review_pending = batch.openscad_source_review_pending
         openscad_source_review_retries = batch.openscad_source_review_retries
-        repeated_tool_call_seen = batch.repeated_tool_call_seen
         repeated_tool_call_limit_reached = batch.repeated_tool_call_limit_reached
         memory_workflow_started = batch.memory_workflow_started
         memory_workflow_resolved = batch.memory_workflow_resolved
         memory_write_attempted = batch.memory_write_attempted
         resolved_memory_outcome = batch.resolved_memory_outcome
-        if repeated_tool_call_seen:
-            repeated_tool_call_repair_available = False
         if omitted_patch_finalization:
             raise AgentRunError("agent.repeatedToolCall")
         if tool_budget_exhausted:
@@ -1196,10 +1166,6 @@ async def execute_loop_body(
             if not budget_finalization and truncated_tool_batches > TRUNCATED_TOOL_BATCH_RETRIES:
                 raise AgentRunError("agent.outputLimitReached")
             continue
-        if turn_tools.script_names and review_source_was_pending and openscad_source_review_pending is not None:
-            openscad_source_review_retries += 1
-            if openscad_source_review_retries > REQUIRED_OPENSCAD_SOURCE_REVIEW_RETRIES and not budget_finalization:
-                raise AgentRunError("agent.requiredOpenScadSourceReviewMissing")
         if memory_workflow_resolved:
             memory_write_pending = False
             memory_write_retries = 0
@@ -1214,13 +1180,10 @@ async def execute_loop_body(
                 memory_write_retries += 1
             if memory_write_retries > REQUIRED_MEMORY_WRITE_RETRIES and not budget_finalization:
                 raise AgentRunError("agent.requiredMemoryWriteMissing")
-        if (repeated_tool_call_limit_reached or empty_script_rounds >= 2) and not budget_finalization:
+        if repeated_tool_call_limit_reached and not budget_finalization:
             if not (memory_write_pending or openscad_render_pending or openscad_source_review_pending):
                 if batch.omitted_patch_repeat_limit_reached:
                     # The last tool result requests a final answer. Keep the next offer unchanged.
                     omitted_patch_finalization = True
                     continue
-                if turn_tools.script_names and (research_used or read_evidence_available):
-                    script_finalization = True
-                    continue
-            raise AgentRunError("tool.scriptNoProgress" if empty_script_rounds >= 2 else "agent.repeatedToolCall")
+            raise AgentRunError("agent.repeatedToolCall")

@@ -77,7 +77,7 @@ Ohne Modelltrennung ist das Dropdown ausgeblendet. Alle Modelle und Sessions gel
 
 Pseudonymisierung ist unabhängig vom Vertrauenslevel am Provider und optional am Modell einstellbar. Die ausdrückliche Auswahl **Öffentlich** schaltet sie im Formular zunächst ein; du kannst sie danach ausschalten. Die Auswahl **Privat** oder das Abschalten der Trennung ändert den gespeicherten Pseudonymisierungswert nicht. Sie erkennt bestimmte Kennungen und strukturierte Secrets, aber nicht beliebige vertrauliche Aussagen, Personen oder Orte. Bilder, Audio und andere Binärdaten werden nicht pseudonymisiert. Die Erkennung ersetzt keine bewusste Provider- und Datenwahl.
 
-Kurze reine Ziffernfolgen mit weniger als sieben Stellen ohne führende Null, etwa Issue-Nummern, werden nicht allein als Telefonnummer geschützt. Rufnummern mit internationaler Vorwahl wie `+49 1649` bleiben von dieser Ausnahme unberührt.
+Der Telefonfilter schützt klar formatierte internationale Rufnummern mit `+` sowie Rufnummern in eindeutigen Telefonfeldern oder direkt hinter Beschriftungen wie `Telefon:` oder `Mobil:`. Unbeschriftete nationale oder ungewöhnlich formatierte Rufnummern können unerkannt bleiben. Nutze für solche Daten ein Modell, dem du die Originalwerte anvertrauen kannst.
 
 ## Rückfragen und geschützte Eingaben
 

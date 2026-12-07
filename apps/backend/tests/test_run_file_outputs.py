@@ -274,6 +274,7 @@ async def test_superseded_pending_images_do_not_exhaust_context_or_provider_budg
                 session_id=session.id,
                 role="assistant",
                 content="",
+                provider_data={"_matoloop": {"runId": str(run_id)}},
                 tool_calls=[
                     {"id": message.tool_call_id, "name": "generate_image", "arguments": {}}
                 ],
@@ -828,6 +829,7 @@ async def test_runtime_ephemeral_images_survive_requests_without_files(
             {"role": "system", "content": "Earlier tool exchanges were summarized."},
             message_dict(records[0]),
         ]
+        messages = kwargs["project_updates"](messages)
         return ContextProjection(
             messages=messages, estimated_input_tokens=await kwargs["estimate_request"](messages),
             input_budget_tokens=1000,

@@ -1,20 +1,11 @@
-# Held-out voice-headset repair
+# Voice-headset repair fixture
 
-The evaluator uploads only `voice-headset.js` in a fresh session and uses the same prompt in all tool modes. It grades the saved file in the bounded JS worker with no tool dispatch. This is a reduced UI logic fixture: it tests the visibility decision, not Vue reactivity, DOM rendering, or voice connections.
+For a manual repair exercise, upload **only** `voice-headset.js` in a fresh session and use `PROMPT` from `fixture.py`. The `TESTS` cases describe what the repair must preserve. The offline proof below does not grade session output.
 
-The original is extracted from `ChatComposer.vue` at `7d823ea7eb033c7438b962a1d14b7329a5073c21`; the historical fix is `30c5e335c3d64955ca21ec73644da825a8ce2c28`. `historical_source(revision)` reconstructs either version for offline validation. The buggy version should pass 4/8 checks; the historical fix should pass 8/8. Neither the grader nor the historical fix is uploaded.
-
-On the isolated eval stack, run the same cases and model options against both backend sources:
+This reduced UI logic fixture tests the visibility decision, not Vue reactivity, DOM rendering, or voice connections. The proof reconstructs the original and fixed logic from `ChatComposer.vue` at `7d823ea7eb033c7438b962a1d14b7329a5073c21` and `30c5e335c3d64955ca21ec73644da825a8ce2c28`, respectively, and verifies that the supplied original matches byte for byte.
 
 ```bash
-# Older backend source: MODE=script-only. Newer backend source: MODE=mixed.
-for model in halogen-flash-next gufo-flash-next; do
-  ./scripts/eval.sh scripted-tools --model "$model" --reasoning-effort model-default \
-    --modes direct "$MODE" --session-files --skip-safety --focus-read \
-    --cases single pages repo-held-out --chain-length 12 --repeats 3
-done
+python3 scripts/fixtures/voice-headset/fixture.py
 ```
 
-`observedMode` is inferred from the available schemas; `chosenMode` reports how the model actually called tools. A mixed offer does not require the model to use both paths. `toolSchemaTokens` sums the backend estimates for the recorded rounds, not provider-billed tokens. A mode mismatch makes the run invalid even if the task was completed correctly.
-
-Keep the runs serial: the evaluator temporarily updates the existing model setting and restores it afterward. The comparison above does not include the separate replay and interruption probes, which check runtime-specific error and progress contracts.
+Expected: original **4/8**, fixed **8/8**. Pass a Node executable path as the first argument if `node` is not on `PATH`. This command runs only trusted Git-derived source, never model artifacts. It does not start the application or contact a provider.
