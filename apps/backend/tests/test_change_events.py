@@ -285,7 +285,7 @@ async def test_stream_requires_authentication_and_subscribes_only_to_the_current
         yield ChangeDelivery(ChangeBatch({("all", None)}), "initial")
         yield ChangeDelivery(ChangeBatch({
             ("voice_tasks", session_id), ("coding_executions", project_id), ("execution_agent_status", None),
-            ("codex_quota", session_id), ("shared_codex_quota", uuid4()),
+            ("provider_quota", session_id), ("shared_provider_quota", uuid4()),
         }), "other")
         yield ChangeDelivery(ChangeBatch({("project_summaries", project_id), ("messages", session_id)}), "summary")
 
@@ -303,7 +303,7 @@ async def test_stream_requires_authentication_and_subscribes_only_to_the_current
         "voice_tasks": {"resource": "voice_tasks", "sessionId": str(session_id)},
         "coding_executions": {"resource": "coding_executions", "projectId": str(project_id)},
         "execution_agent_status": {"resource": "execution_agent_status"},
-        "codex_quota": {"resource": "codex_quota", "providerId": str(session_id)},
+        "provider_quota": {"resource": "provider_quota", "providerId": str(session_id)},
     }
     assert {row["resource"]: row for row in payload[-1]} == {
         "project_summaries": {"resource": "project_summaries", "projectId": str(project_id), "summary": project},

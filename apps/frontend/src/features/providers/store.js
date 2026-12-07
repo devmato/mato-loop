@@ -121,12 +121,16 @@ export const useProviderStore = defineStore('providers', {
     personalProvidersEnabled: false,
     personalPolicyLoaded: false,
     codex: {},
-    codexQuota: null,
+    accountQuotas: {},
     loading: false,
     loadVersion: 0,
     lastLoadComplete: false
   }),
   getters: {
+    accountQuota: (state) => (providerId) => {
+      const entry = state.accountQuotas[providerId]
+      return entry && entry.owner === useAuthStore().userId ? entry : null
+    },
     modelOptions: (state) => effectiveModelOptions(state),
     capabilityOptions: (state) => (capability) => effectiveModelOptions(state, capability),
     visionModelOptions: (state) => effectiveVisionModelOptions(state),
@@ -146,21 +150,27 @@ export const useProviderStore = defineStore('providers', {
     }
   },
   actions: {
-    async fetchCodexQuota(providerId, signal) {
+    async fetchAccountQuota(providerId, { refresh = false } = {}) {
       const owner = useAuthStore().userId
-      if (!owner) return
-      const previous = this.codexQuota
+      if (!providerId || !owner) return
+      const previous = this.accountQuota(providerId)
       const request = {
-        providerId, owner, data: previous?.providerId === providerId && previous.owner === owner ? previous.data : null
+        owner, loading: true, data: previous?.data ?? null
       }
-      this.codexQuota = request
+      this.accountQuotas[providerId] = request
       let data = null
       try {
-        ({ data } = await api.get(`/providers/${providerId}/codex/quota`, { signal, suppressErrorToast: true }))
-      } catch { /* Quota is optional; do not interrupt the session. */ }
-      if (!signal?.aborted && useAuthStore().userId === owner && toRaw(this.codexQuota) === request) {
-        this.codexQuota = { providerId, owner, data }
+        ({ data } = await api.get(`/providers/${providerId}/quota`, { params: { refresh }, suppressErrorToast: true }))
+      } catch (error) {
+        if (request.data && (!error.response || error.response.status >= 500)) data = { ...request.data, stale: true }
       }
+      if (useAuthStore().userId === owner && toRaw(this.accountQuotas[providerId]) === request) {
+        this.accountQuotas[providerId] = { owner, data }
+      }
+    },
+    invalidateAccountQuota(providerId) {
+      if (providerId) delete this.accountQuotas[providerId]
+      else this.accountQuotas = {}
     },
     async fetchPersonalPolicy() {
       try {
@@ -291,6 +301,7 @@ export const useProviderStore = defineStore('providers', {
     },
     async removeProvider(id, scope = this.scope) {
       await api.delete(`/providers/configuration/${id}`, scopeConfig(scope))
+      this.invalidateAccountQuota(id)
       this.providers = this.providers.filter((provider) => provider.id !== id)
       this.models = this.models.filter((model) => model.providerId !== id)
       if (this.availableProviders) this.availableProviders = this.availableProviders.filter((provider) => provider.id !== id)
@@ -312,7 +323,7 @@ export const useProviderStore = defineStore('providers', {
       return (await api.get(`/providers/codex/login/${loginId}`, scopeConfig(this.scope))).data
     },
     async refreshAfterCodexLogin(providerId) {
-      this.codexQuota = null
+      this.invalidateAccountQuota(providerId)
       await this.fetchAll()
       const id = providerId
         || this.providers.find((provider) => provider.adapterType === 'openai-codex')?.id
@@ -322,7 +333,7 @@ export const useProviderStore = defineStore('providers', {
       const scope = this.scope
       const ids = new Set(this.providers.filter((provider) => provider.adapterType === 'openai-codex').map((provider) => provider.id))
       await api.delete('/providers/codex/logout', scopeConfig(scope))
-      if (ids.has(this.codexQuota?.providerId)) this.codexQuota = null
+      for (const id of ids) this.invalidateAccountQuota(id)
       if (this.scope === scope) this.codex = { authenticated: false, accountId: null }
       const disconnect = (provider) => ids.has(provider.id) ? { ...provider, hasCredential: false } : provider
       this.providers = this.providers.map(disconnect)

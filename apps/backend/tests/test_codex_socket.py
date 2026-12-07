@@ -175,6 +175,10 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
     sent = []
     connections = []
     received_limits = []
+
+    async def receive_limits(event):
+        received_limits.append(event)
+
     limits = {"type": "codex.rate_limits", "rate_limits": {"primary": {"used_percent": 25}}}
     answer = {
         "type": "message",
@@ -211,7 +215,7 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
                 body={"input": history},
                 timeout=5,
                 replay=_responses_replay_items,
-                on_rate_limits=received_limits.append,
+                on_rate_limits=receive_limits,
             )
             assert [event["type"] async for event in stream] == ["response.completed"]
         assert received_limits == [limits] * 3

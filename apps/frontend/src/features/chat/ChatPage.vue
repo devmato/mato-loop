@@ -220,6 +220,7 @@
           @update="!composerActionsDisabled && chat.updateActive($event)"
           @update:draft="updateComposerDraft"
         />
+        <SessionFooter v-if="showComposerStatus" composer />
       </div>
     </div>
     <span v-show="!routeSubagentId" class="app-sr-only" role="status" aria-live="polite" aria-atomic="true">
@@ -238,6 +239,7 @@
           <ControlCenterPanel
             maximizable
             :maximized="controlCenterMaximized"
+            :hide-session-footer="showComposerStatus"
             @toggle-maximized="controlCenterMaximized = !controlCenterMaximized"
           >
             <template v-if="showControlCenterNavigation" #navigation>
@@ -285,6 +287,7 @@ import { shellJobContextKey, useShellJobsStore } from './shell-jobs'
 import SessionTabs from './components/SessionTabs.vue'
 import SessionActivityStrip from 'src/features/chat/components/SessionActivityStrip.vue'
 import SessionSettingsFields from 'src/features/chat/components/SessionSettingsFields.vue'
+import SessionFooter from 'src/features/chat/components/SessionFooter.vue'
 import WorkspaceField from 'src/features/coding/WorkspaceField.vue'
 import ControlCenterPanel from 'src/app/control-center/ControlCenterPanel.vue'
 import SubagentInspector from 'src/features/subagents/SubagentInspector.vue'
@@ -297,6 +300,8 @@ import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useProviderStore } from 'stores/providers'
 import { useProjectStore } from 'stores/projects'
 import { useSessionTemplateStore } from 'src/features/settings/session-templates-store'
+import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
+import { useVoiceStore } from 'src/features/voice/store'
 import { useQuestionStore } from 'stores/questions'
 import { useSearchStore } from 'stores/search'
 import { useToolSettingsStore } from 'stores/tool-settings'
@@ -323,6 +328,8 @@ const $q = useQuasar()
 const { confirm } = useConfirm()
 const chat = useChatStore()
 const shellJobs = useShellJobsStore()
+const preferences = useUserPreferencesStore()
+const voice = useVoiceStore()
 const search = useSearchStore()
 const { enabled: sessionTabsEnabled, tabs: sessionTabs, position: sessionTabsPosition, activeKey: activeSessionTabKey } = useSessionTabs({ chat, route })
 const subagents = useSubagentStore()
@@ -608,6 +615,9 @@ const { maximized: controlCenterMaximized, showNavigation: showControlCenterNavi
   () => ({ maximized: ref(false) }),
   true
 )
+const showComposerStatus = computed(() => preferences.composerStatusEnabled && !$q.screen.lt.sm
+  && composerMatchesActive.value && !chat.loading && !composerReadOnly.value && !routeSubagentId.value
+  && !controlCenterMaximized.value && !voice.active)
 watch(desktopControlCenterOpen, (open) => {
   if (!open) controlCenterMaximized.value = false
 })

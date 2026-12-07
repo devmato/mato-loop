@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -836,7 +836,7 @@ class ProviderSettingsService:
             kind="codex-oauth",
             label="ChatGPT Codex",
             payload=token,
-            metadata={"accountId": token.get("account_id")},
+            metadata={"accountId": token.get("account_id"), "quotaRevision": uuid4().hex},
             credential=existing,
         )
         settings, current_owner_id = await load_settings(True)

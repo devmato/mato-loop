@@ -24,6 +24,11 @@
       </q-card-section>
       <q-separator />
       <q-card-section>
+        <q-toggle v-model="composerStatusEnabled" label="Statuszeile unter dem Composer anzeigen" :disable="settings.loading || settings.saving || !settings.loaded || settings.loadFailed" />
+        <p class="text-body2 app-muted q-mb-none q-mt-sm">Zeigt Kontextbelegung, Cache-Quote und verfügbares Codex-Kontingent. Auf dem Handy bleibt die Zeile ausgeblendet.</p>
+      </q-card-section>
+      <q-separator />
+      <q-card-section>
         <q-toggle v-model="trashEnabled" label="Papierkorb verwenden" :disable="settings.loading || settings.saving || !settings.loaded || settings.loadFailed" />
         <q-input v-model.number="trashRetentionDays" class="q-mt-md" outlined type="number" min="1" max="3650" step="1" label="Aufbewahrung in Tagen" :rules="[() => validRetention || 'Bitte eine ganze Zahl von 1 bis 3650 eingeben.']" :disable="settings.loading || settings.saving || !settings.loaded || settings.loadFailed" />
         <p class="text-body2 app-muted q-mb-none">Standardmäßig ausgeschaltet; Vorgabe für die Aufbewahrung: 30 Tage. Änderungen gelten nur für künftige Löschvorgänge. Deaktivieren leert den Papierkorb nicht; vorhandene Einträge bleiben über die Seitenleiste bis zu ihrer festen Frist wiederherstellbar.</p>
@@ -65,6 +70,7 @@ const $q = useQuasar()
 const { confirm } = useConfirm()
 const language = ref(null)
 const messageSize = ref('standard')
+const composerStatusEnabled = ref(false)
 const sessionsPosition = ref('belowProjects')
 const sessionsPageSize = ref(8)
 const sessionTabsEnabled = ref(false)
@@ -80,7 +86,7 @@ const trashEnabled = ref(false)
 const trashRetentionDays = ref(30)
 const validRetention = computed(() => Number.isInteger(trashRetentionDays.value) && trashRetentionDays.value >= 1 && trashRetentionDays.value <= 3650)
 const validSessionsPageSize = computed(() => Number.isInteger(sessionsPageSize.value) && sessionsPageSize.value >= 1 && sessionsPageSize.value <= 100)
-const dirty = computed(() => settings.loaded && (language.value !== settings.preferredLanguage || messageSize.value !== settings.messageSize || sessionsPosition.value !== settings.sessionsPosition || sessionsPageSize.value !== settings.sessionsPageSize || sessionTabsEnabled.value !== settings.sessionTabsEnabled || sessionTabsPosition.value !== settings.sessionTabsPosition || sessionTabsOrder.value !== settings.sessionTabsOrder || sessionTabsLimit.value !== settings.sessionTabsLimit || trashEnabled.value !== settings.trashEnabled || trashRetentionDays.value !== settings.trashRetentionDays))
+const dirty = computed(() => settings.loaded && (language.value !== settings.preferredLanguage || messageSize.value !== settings.messageSize || composerStatusEnabled.value !== settings.composerStatusEnabled || sessionsPosition.value !== settings.sessionsPosition || sessionsPageSize.value !== settings.sessionsPageSize || sessionTabsEnabled.value !== settings.sessionTabsEnabled || sessionTabsPosition.value !== settings.sessionTabsPosition || sessionTabsOrder.value !== settings.sessionTabsOrder || sessionTabsLimit.value !== settings.sessionTabsLimit || trashEnabled.value !== settings.trashEnabled || trashRetentionDays.value !== settings.trashRetentionDays))
 const languagePattern = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/
 const languageOptions = computed(() => {
   const options = [{ label: 'Automatisch', value: null }, { label: 'Deutsch', value: 'de-DE' }, { label: 'Englisch', value: 'en-US' }]
@@ -102,7 +108,7 @@ async function load() {
 async function save() {
   if (settings.loading || settings.saving || !settings.loaded || settings.loadFailed || !dirty.value || !validRetention.value || !validSessionsPageSize.value || !validSessionTabsLimit.value) return
   try {
-    await settings.saveSettings({ preferredLanguage: language.value, messageSize: messageSize.value, sessionsPosition: sessionsPosition.value, sessionsPageSize: sessionsPageSize.value, sessionTabsEnabled: sessionTabsEnabled.value, sessionTabsPosition: sessionTabsPosition.value, sessionTabsOrder: sessionTabsOrder.value, sessionTabsLimit: sessionTabsLimit.value, trashEnabled: trashEnabled.value, trashRetentionDays: trashRetentionDays.value })
+    await settings.saveSettings({ preferredLanguage: language.value, messageSize: messageSize.value, composerStatusEnabled: composerStatusEnabled.value, sessionsPosition: sessionsPosition.value, sessionsPageSize: sessionsPageSize.value, sessionTabsEnabled: sessionTabsEnabled.value, sessionTabsPosition: sessionTabsPosition.value, sessionTabsOrder: sessionTabsOrder.value, sessionTabsLimit: sessionTabsLimit.value, trashEnabled: trashEnabled.value, trashRetentionDays: trashRetentionDays.value })
     reset()
     $q.notify({ type: 'positive', message: 'Grundeinstellungen gespeichert.' })
   } catch { /* Central API toast. */ }
@@ -110,6 +116,7 @@ async function save() {
 function reset() {
   language.value = settings.preferredLanguage
   messageSize.value = settings.messageSize
+  composerStatusEnabled.value = settings.composerStatusEnabled
   sessionsPosition.value = settings.sessionsPosition
   sessionsPageSize.value = settings.sessionsPageSize
   sessionTabsEnabled.value = settings.sessionTabsEnabled

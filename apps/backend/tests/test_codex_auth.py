@@ -8,8 +8,8 @@ from mato_loop_backend.models import Credential
 from mato_loop_backend.providers.codex import auth as codex_auth
 
 
-@pytest.mark.parametrize("reconnected", [False, True])
-async def test_refresh_codex_credential_persists_rotated_token(monkeypatch, reconnected) -> None:
+@pytest.mark.parametrize(("reconnected", "account_changed"), [(False, False), (True, False), (False, True)])
+async def test_refresh_codex_credential_persists_rotated_token(monkeypatch, reconnected, account_changed) -> None:
     credential = Credential(
         id=uuid4(),
         kind="codex-oauth",
@@ -20,8 +20,8 @@ async def test_refresh_codex_credential_persists_rotated_token(monkeypatch, reco
     db = AsyncMock(spec=AsyncSession)
     db.get.return_value = credential
     db.scalar.return_value = None if reconnected else credential
-    current = {"access": "old", "refresh": "refresh"}
-    refreshed = {"access": "new", "refresh": "refresh"}
+    current = {"access": "old", "refresh": "refresh", "account_id": "account"}
+    refreshed = {"access": "new", "refresh": "refresh", "account_id": "other" if account_changed else "account"}
     monkeypatch.setattr(codex_auth, "read_credential", lambda _credential: current)
     monkeypatch.setattr(
         codex_auth.codex_oauth,
@@ -42,13 +42,17 @@ async def test_refresh_codex_credential_persists_rotated_token(monkeypatch, reco
         == refreshed
     )
 
+    metadata = {"accountId": "account"}
+    if account_changed:
+        metadata = store.await_args.kwargs["metadata"]
+        assert metadata["accountId"] == "other" and metadata["quotaRevision"]
     store.assert_awaited_once_with(
         db,
         owner_id=None,
         kind="codex-oauth",
         label="Codex",
         payload=refreshed,
-        metadata={"accountId": "account"},
+        metadata=metadata,
         credential=credential,
     )
     db.commit.assert_awaited_once()

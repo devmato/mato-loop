@@ -128,11 +128,11 @@ export const useChatStore = defineStore('chat', {
       const { modelId } = sessionModel(this.activeContext, providers, this.activeAgentProfileId)
       return (providers.availableModels || providers.models).find(model => model.id === modelId) || null
     },
-    selectedSessionCodexProviderId() {
+    selectedSessionQuotaProviderId() {
       const providers = useProviderStore()
       const provider = (providers.availableProviders || providers.providers)
         .find(item => item.id === this.selectedSessionModel?.providerId)
-      return provider?.adapterType === 'openai-codex' && provider.enabled && provider.hasCredential ? provider.id : null
+      return provider?.supportsAccountQuota && provider.enabled && provider.hasCredential ? provider.id : null
     },
     selectedSessionContext() {
       const entry = this.sessionModelContext

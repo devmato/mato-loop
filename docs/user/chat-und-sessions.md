@@ -47,7 +47,7 @@ Modellvorgaben gehören zu [Standardmodellen und Sessionvorlagen](provider-und-m
 
 Klicke unten unter **Control Center > Session** auf den Kontextbalken oder wähle **Statistik**. Der Balken zeigt das geschätzte belegte Eingabebudget der letzten verfügbaren Messung für das gewählte Modell. Die Tokenstatistik zeigt unter **Aktuelles Modell** die gemeldeten Werte für dieses Modell und seinen Anbieter. Mit **Ganze Session** siehst du die Werte über alle Modelle hinweg. Fehlende Tokenwerte erscheinen als Strich; die Anzahl erfasster Aufrufe zeigt, wie vollständig die Statistik ist.
 
-Bei einem verbundenen Codex-Modell zeigen die Balken neben dem Tacho, wie viel vom jeweiligen Limit noch übrig ist. `W` steht für das Wochenlimit. Die Werte aktualisieren sich auch bei Nutzung in anderen Sessions; die Reset-Zeiten stehen unter **Statistik**. Die Quote eines instanzweit verbundenen Kontos ist nur für Administratoren sichtbar.
+Aktiviere unter **Einstellungen > Grundeinstellungen** die Option **Statuszeile unter dem Composer anzeigen**, um die letzte Kontextmessung und die zuletzt gemeldete Cache-Quote des gewählten Modells am unteren Rand des Chatbereichs zu sehen. Zeige mit der Maus auf den Kontextbalken oder fokussiere ihn mit der Tastatur, um die genauen Werte zu sehen. Die Zeile bleibt beim Wechsel des Control-Center-Tabs sichtbar und wird auf dem Handy ausgeblendet. Bei einem verbundenen Codex-Modell zeigt sie zusätzlich die [verbleibende Kontoquote](provider-und-modelle.md#chatgpt-codex); `W` steht für das Wochenlimit.
 
 ## Befehle verwenden
 

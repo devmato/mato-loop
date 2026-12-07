@@ -203,15 +203,24 @@ class CodexOAuthManager:
             self.attempts.pop(key, None)
 
 
-def decode_account_id(access_token: str) -> str | None:
+def _account_claim(access_token: str, key: str) -> str | None:
     try:
         part = access_token.split(".")[1]
         part += "=" * (-len(part) % 4)
         payload = json.loads(base64.urlsafe_b64decode(part))
         auth = payload.get("https://api.openai.com/auth") or {}
-        return auth.get("chatgpt_account_id")
+        value = auth.get(key)
+        return value if isinstance(value, str) else None
     except (AttributeError, binascii.Error, IndexError, TypeError, ValueError, json.JSONDecodeError):
         return None
+
+
+def decode_account_id(access_token: str) -> str | None:
+    return _account_claim(access_token, "chatgpt_account_id")
+
+
+def decode_plan_type(access_token: str) -> str | None:
+    return _account_claim(access_token, "chatgpt_plan_type")
 
 
 async def request_device_code() -> _DeviceCodeResponse:

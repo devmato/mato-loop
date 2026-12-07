@@ -146,11 +146,16 @@ def _latest_model_context(provider_data: Any) -> dict[str, int | str] | None:
     if type(estimated) is not int or estimated < 0 or type(budget) is not int or budget <= 0:
         return None
     model_name = runtime_data.get("modelName")
-    return {
+    measurement: dict[str, int | str] = {
         "estimatedInputTokens": estimated,
         "inputBudgetTokens": budget,
         **({"modelName": model_name} if isinstance(model_name, str) and model_name else {}),
     }
+    if isinstance(usage := provider_data.get("usage"), dict):
+        input_tokens, cached_tokens = usage.get("input_tokens"), usage.get("cached_input_tokens")
+        if type(input_tokens) is int and type(cached_tokens) is int and input_tokens > 0 and 0 <= cached_tokens <= input_tokens:
+            measurement["cacheHitPercentage"] = round(100 * cached_tokens / input_tokens)
+    return measurement
 
 
 def model_available(ai: AiSettings, model_id: UUID | None) -> bool:
@@ -671,13 +676,20 @@ def _model_context_query(session_id: UUID, model: ModelConfig | None = None):
     performance = message.provider_data["_matoloop"]["performance"]
     estimated = performance["estimatedInputTokens"]
     budget = performance["inputBudgetTokens"]
+    usage = message.provider_data["usage"]
+    usage_fields = (
+        literal("usage").cast(String), func.jsonb_build_object(
+            literal("input_tokens").cast(String), usage["input_tokens"],
+            literal("cached_input_tokens").cast(String), usage["cached_input_tokens"],
+        ),
+    ) if model is not None else ()
     statement = select(func.jsonb_build_object(literal("_matoloop").cast(String), func.jsonb_build_object(
         literal("modelName").cast(String), message.model_name,
         literal("performance").cast(String), func.jsonb_build_object(
             literal("estimatedInputTokens").cast(String), estimated,
             literal("inputBudgetTokens").cast(String), budget,
         ),
-    )).cast(JSONB)).where(
+    ), *usage_fields).cast(JSONB)).where(
         message.session_id == session_id,
         message.role == "assistant",
         func.jsonb_typeof(estimated) == "number",

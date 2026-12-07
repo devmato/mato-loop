@@ -2129,6 +2129,7 @@ class UserPreferences(SettingsDocument):
     sessions_position: Literal["aboveProjects", "belowProjects"] = "belowProjects"
     sessions_page_size: int = Field(default=8, ge=1, le=100, strict=True)
     message_size: Literal["standard", "small"] = "standard"
+    composer_status_enabled: bool = False
     session_tabs_enabled: bool = False
     session_tabs_position: Literal["top", "bottom"] = "bottom"
     session_tabs_order: Literal["project", "added"] = "project"

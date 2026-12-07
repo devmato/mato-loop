@@ -155,9 +155,12 @@ async def test_session_model_context_skips_newer_messages_without_matching_conte
             ):
                 db.add(Message(session_id=session.id, role="assistant", provider_data={
                     "_matoloop": {"performance": performance | fields},
+                    "usage": {"input_tokens": 40, "cached_input_tokens": 30 if fields.get("estimatedInputTokens") == 41 else 0},
                 }))
                 await db.flush()
-            assert await session_model_context(db, session.id, model) == {"estimatedInputTokens": 41, "inputBudgetTokens": 100}
+            assert await session_model_context(db, session.id, model) == {
+                "estimatedInputTokens": 41, "inputBudgetTokens": 100, "cacheHitPercentage": 75,
+            }
     finally:
         await engine.dispose()
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from sqlalchemy import select
@@ -73,13 +73,16 @@ async def refresh_codex_credential(
                 raise ProviderError(
                     "ChatGPT Codex credential changed during refresh", code="provider.unavailable"
                 )
+            metadata = current.metadata_json
+            if refreshed.get("account_id") != payload.get("account_id"):
+                metadata = {**metadata, "accountId": refreshed.get("account_id"), "quotaRevision": uuid4().hex}
             await store_credential(
                 db,
                 owner_id=owner_id,
                 kind=current.kind,
                 label=current.label,
                 payload=refreshed,
-                metadata=current.metadata_json,
+                metadata=metadata,
                 credential=current,
             )
             await db.commit()

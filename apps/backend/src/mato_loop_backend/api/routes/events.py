@@ -66,7 +66,7 @@ def _event(kind: str, hints: list[ChangeHint], cursor: str | None = None) -> str
 
 
 def _hint(resource: str, resource_id: UUID | None) -> ChangeHint:
-    if resource.removeprefix("shared_") in {"codex_quota", "codex_quota_connection"}:
+    if resource.removeprefix("shared_") in {"provider_quota", "provider_quota_connection"}:
         return ChangeHint(resource=resource.removeprefix("shared_"), providerId=resource_id)
     if resource in PROJECT_RESOURCES:
         return ChangeHint(resource=resource, projectId=resource_id)
@@ -193,7 +193,7 @@ async def stream_changes(
                             else:
                                 other = [_hint(resource, target) for resource, target in changes
                                          if resource not in SUMMARY_RESOURCES
-                                         and (not resource.startswith("shared_codex_quota") or is_admin)]
+                                         and (not resource.startswith("shared_provider_quota") or is_admin)]
                                 has_summaries = any(resource in SUMMARY_RESOURCES for resource, _ in changes)
                                 if discarded:
                                     other.extend(_summary_hints(changes, ({}, {})))

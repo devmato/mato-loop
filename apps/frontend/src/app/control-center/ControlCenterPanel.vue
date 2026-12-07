@@ -254,7 +254,7 @@ import { symOutlinedLeftPanelClose, symOutlinedLeftPanelOpen } from '@quasar/ext
 
 defineOptions({ name: 'ControlCenterPanel' })
 
-const props = defineProps({ maximizable: Boolean, maximized: Boolean })
+const props = defineProps({ maximizable: Boolean, maximized: Boolean, hideSessionFooter: Boolean })
 const emit = defineEmits(['close', 'toggle-maximized'])
 const maximizeLabel = computed(() => props.maximized
   ? 'Chat wieder einblenden'
@@ -298,6 +298,7 @@ const activeFlexibleTabId = computed(() => (
 ))
 const activeFooter = computed(() => {
   const contentId = controlCenter.activeGlobalSectionId || controlCenter.activeTab?.appId
+  if (contentId === 'session' && props.hideSessionFooter) return null
   return contentId === 'browser' && !browser.ready ? null : content(contentId)?.footerComponent
 })
 const closedIntegrations = computed(() => controlCenterIntegrations.filter(

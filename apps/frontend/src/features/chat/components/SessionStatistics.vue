@@ -13,20 +13,6 @@
       </dl>
       <p v-else class="app-muted q-mb-none">Noch keine Kontextmessung verfügbar.</p>
 
-      <template v-if="quotaWindows.length">
-        <q-separator class="q-my-md" />
-        <h2 class="text-subtitle2 q-mt-none q-mb-sm">Codex-Kontoquote</h2>
-        <dl class="row q-col-gutter-md q-my-none">
-          <div v-for="(window, index) in quotaWindows" :key="index" class="col-6">
-            <dt class="text-caption app-muted">{{ codexWindowLabel(window.windowSeconds) || 'Limitfenster' }}</dt>
-            <dd class="q-ml-none">
-              {{ window.remainingPercent }} % übrig
-              <div v-if="window.resetAt" class="text-caption app-muted">Reset: {{ resetTime(window.resetAt) }}</div>
-            </dd>
-          </div>
-        </dl>
-      </template>
-
       <q-separator class="q-my-md" />
       <div class="row items-center justify-between q-gutter-x-sm q-mb-sm">
         <h2 class="text-subtitle2 q-my-none">Tokenstatistik</h2>
@@ -61,9 +47,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { useAuthStore } from 'stores/auth'
 import { useChatStore } from 'src/features/chat/store'
-import { codexWindowLabel } from 'src/features/chat/codex-quota'
 import { useProviderStore } from 'src/features/providers/store'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { formatMetricInteger, modelContextPercentage } from 'src/utils/resource-metrics'
@@ -72,7 +56,6 @@ defineOptions({ name: 'SessionStatistics' })
 
 const chat = useChatStore()
 const providers = useProviderStore()
-const auth = useAuthStore()
 const retry = ref(0)
 const statisticsScope = ref('model')
 const scopeOptions = [
@@ -95,12 +78,6 @@ const statistics = computed(() => {
   const entry = chat.sessionStatistics
   return entry && entry.sessionId === sessionId.value && entry.modelId === modelFilter.value ? entry : null
 })
-const quotaWindows = computed(() => {
-  const quota = providers.codexQuota
-  return chat.selectedSessionCodexProviderId && quota?.providerId === chat.selectedSessionCodexProviderId
-    && quota.owner === auth.userId ? quota.data?.windows || [] : []
-})
-const resetTime = (seconds) => new Date(seconds * 1000).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })
 const usage = computed(() => statistics.value?.data)
 const missingUsage = computed(() => usage.value?.callsWithUsage < usage.value?.modelCalls)
 const missingCache = computed(() => usage.value?.callsWithCache < usage.value?.modelCalls)

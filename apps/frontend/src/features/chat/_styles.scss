@@ -359,6 +359,10 @@
   padding-bottom: max(16px, env(safe-area-inset-bottom));
 }
 
+.chat-input-dock:has(> .composer-status) {
+  padding-bottom: 0;
+}
+
 .draft-project-select,
 .chat-start-select {
   min-width: 0;

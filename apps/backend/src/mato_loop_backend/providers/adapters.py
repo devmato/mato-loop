@@ -17,8 +17,10 @@ from mato_loop_backend.providers.base import (
 )
 from mato_loop_backend.providers.codex import adapter as codex_adapter
 from mato_loop_backend.providers.codex import oauth as codex_oauth
+from mato_loop_backend.providers.codex.quota import fetch_quota as fetch_codex_quota
 from mato_loop_backend.providers.github_copilot import adapter as copilot_adapter
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
+from mato_loop_backend.providers.quota import QuotaFetcher
 from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig
 
 ApiType = Literal["chat_completions", "responses"]
@@ -78,6 +80,7 @@ class ProviderAdapter:
     include_stream_usage: bool = False
     reasoning_profile_for_responses: bool = False
     controls_thinking_without_profile: bool = False
+    fetch_quota: QuotaFetcher | None = None
 
     def api_type(self, provider: LlmProviderConfig, model: ModelConfig) -> ApiType:
         if self.adapter_type == "github-copilot":
@@ -227,6 +230,7 @@ _CODEX = ProviderAdapter(
     adapter_type="openai-codex",
     discover=codex_adapter.discover,
     operation=codex_adapter.operation,
+    fetch_quota=fetch_codex_quota,
     forced_api_type="responses",
     codex_auth=True,
     model_prefix="openai-codex/",

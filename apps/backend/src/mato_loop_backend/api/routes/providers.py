@@ -19,6 +19,7 @@ from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.models import Credential, UserAccount
+from mato_loop_backend.providers.adapters import PROVIDER_ADAPTERS
 from mato_loop_backend.providers.azure_speech import validate_endpoint
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.codex.oauth import (
@@ -27,12 +28,13 @@ from mato_loop_backend.providers.codex.oauth import (
     oauth_manager,
     poll_device_code,
 )
-from mato_loop_backend.providers.codex.quota import (
-    CodexQuota,
-    load_codex_quota,
+from mato_loop_backend.providers.media import media_model_available
+from mato_loop_backend.providers.quota import (
+    ProviderQuota,
+    QuotaConnection,
+    load_quota,
     publish_quota_change,
 )
-from mato_loop_backend.providers.media import media_model_available
 from mato_loop_backend.providers.realtime.settings import (
     ADAPTER_TYPES,
     endpoint_for,
@@ -345,6 +347,11 @@ def _provider_config_payload(config: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _quota_fetcher(provider: LlmProviderConfig):
+    adapter = PROVIDER_ADAPTERS.get(provider.adapter_type)
+    return adapter.fetch_quota if adapter is not None else None
+
+
 def _settings_payload(
     settings: AiSettingsBase,
     *,
@@ -371,6 +378,7 @@ def _settings_payload(
                 "pseudonymizationEnabled": provider.pseudonymization_enabled,
                 "memoryPolicy": provider.memory_policy.value,
                 "hasCredential": provider.credential_id is not None,
+                "supportsAccountQuota": _quota_fetcher(provider) is not None,
                 "config": (
                     _provider_config_payload(provider.config)
                     if include_configuration
@@ -1138,20 +1146,20 @@ async def codex_login_status(
     }
 
 
-@router.get("/{provider_id}/codex/quota")
-async def codex_quota(
+@router.get("/{provider_id}/quota")
+async def provider_quota(
     provider_id: UUID,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     user: Annotated[UserAccount, Depends(require_user)],
-) -> CodexQuota | None:
+    refresh: bool = False,
+) -> ProviderQuota | None:
     response.headers["Cache-Control"] = "private, no-store"
     settings = await load_effective_ai(db, user.id)
     provider = next((item for item in settings.providers if item.id == provider_id), None)
     if (
         provider is None
         or not provider.enabled
-        or provider.adapter_type != "openai-codex"
         or provider.credential_id is None
     ):
         return None
@@ -1160,7 +1168,25 @@ async def codex_quota(
             return None
     elif provider.owner_id != user.id:
         return None
-    return await load_codex_quota(db, provider.credential_id, owner_id=provider.owner_id, provider_id=provider.id)
+    if (fetch := _quota_fetcher(provider)) is None:
+        return None
+    credential = await load_credential(db, provider.credential_id, owner_id=provider.owner_id)
+    if credential is None:
+        return None
+    connection = QuotaConnection.from_credential(provider.id, credential)
+    user_id = user.id
+    await db.rollback()
+    quota = await load_quota(connection, fetch, force=refresh)
+    # A reconnect or settings change may have completed while the upstream request was in flight.
+    current = await load_credential(db, connection.credential_id, owner_id=connection.owner_id)
+    if current is None or QuotaConnection.from_credential(provider.id, current) != connection:
+        return None
+    current_settings = await load_effective_ai(db, user_id)
+    if not any(item.id == provider.id and item.enabled and item.credential_id == connection.credential_id
+               and item.adapter_type == provider.adapter_type and item.owner_id == connection.owner_id
+               for item in current_settings.providers):
+        return None
+    return quota
 
 
 @router.get("/codex/status")

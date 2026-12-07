@@ -83,7 +83,7 @@ it('saves a personal language without changing instance settings', async () => {
   german.click()
   await vi.waitUntil(() => !root.querySelector('button').disabled)
   root.querySelector('button').click()
-  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/users/me/preferences', { preferredLanguage: 'de-DE', messageSize: 'standard', sessionsPosition: 'belowProjects', sessionsPageSize: 8, sessionTabsEnabled: false, sessionTabsPosition: 'bottom', sessionTabsOrder: 'project', sessionTabsLimit: 10, trashEnabled: false, trashRetentionDays: 30 }))
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/users/me/preferences', { preferredLanguage: 'de-DE', messageSize: 'standard', composerStatusEnabled: false, sessionsPosition: 'belowProjects', sessionsPageSize: 8, sessionTabsEnabled: false, sessionTabsPosition: 'bottom', sessionTabsOrder: 'project', sessionTabsLimit: 10, trashEnabled: false, trashRetentionDays: 30 }))
 })
 
 it('saves the chat and session display preferences through personal settings', async () => {
@@ -110,9 +110,10 @@ it('saves the chat and session display preferences through personal settings', a
   messageSize.querySelector('[role="combobox"]').click()
   const small = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find(item => item.querySelector('.q-item__label')?.textContent === 'Klein'))
   small.click()
+  ;[...root.querySelectorAll('[role="switch"]')].find(item => item.textContent.includes('Statuszeile unter dem Composer anzeigen')).click()
   await vi.waitUntil(() => !root.querySelector('button').disabled)
   root.querySelector('button').click()
-  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/users/me/preferences', { preferredLanguage: 'de-DE', messageSize: 'small', sessionsPosition: 'aboveProjects', sessionsPageSize: 35, sessionTabsEnabled: true, sessionTabsPosition: 'bottom', sessionTabsOrder: 'added', sessionTabsLimit: 12, trashEnabled: false, trashRetentionDays: 30 }))
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/users/me/preferences', { preferredLanguage: 'de-DE', messageSize: 'small', composerStatusEnabled: true, sessionsPosition: 'aboveProjects', sessionsPageSize: 35, sessionTabsEnabled: true, sessionTabsPosition: 'bottom', sessionTabsOrder: 'added', sessionTabsLimit: 12, trashEnabled: false, trashRetentionDays: 30 }))
 })
 
 it.each([true, false])('saves the base behavior while retaining visible global overrides (model distinction: %s)', async (modelTrustEnabled) => {

@@ -103,6 +103,10 @@
                   <q-btn flat round dense icon="more_vert" :aria-label="`Aktionen für ${provider.name}`">
                     <AppMenu>
                       <q-list dense style="min-width: 190px">
+                        <q-item v-if="canShowQuota(provider)" v-close-popup clickable @click="quotaProviderId = provider.id">
+                          <q-item-section avatar><q-icon name="speed" /></q-item-section>
+                          <q-item-section>Codex-Kontoquote</q-item-section>
+                        </q-item>
                         <q-item v-close-popup clickable :disable="!canEdit(provider) || !canTest(provider)" @click="testProvider(provider.id)">
                           <q-item-section avatar><q-icon name="network_check" /></q-item-section>
                           <q-item-section>Verbindung testen</q-item-section>
@@ -270,6 +274,34 @@
     </div>
 
     <q-inner-loading :showing="pageLoading && !llmProviders.length" />
+    <q-dialog v-if="quotaProvider" :model-value="true" aria-labelledby="codex-quota-title" @update:model-value="!$event && (quotaProviderId = null)">
+      <q-card class="full-width">
+        <q-card-section>
+          <h3 id="codex-quota-title" class="text-h6 q-my-none">Codex-Kontoquote</h3>
+          <div class="text-caption app-muted">{{ quotaProvider.name }}</div>
+        </q-card-section>
+        <q-card-section class="q-pt-none" :aria-busy="Boolean(activeQuota?.loading)">
+          <dl v-if="activeQuota?.data?.windows?.length" class="q-my-none">
+            <div v-for="(window, index) in activeQuota.data.windows" :key="index" class="q-mb-sm">
+              <dt class="text-weight-medium">{{ quotaWindowLabel(window.windowSeconds) || 'Limitfenster' }}</dt>
+              <dd class="q-ml-none">
+                {{ window.remainingPercent }} % übrig
+                <span v-if="window.resetAt" class="text-caption app-muted"> · Reset: {{ formatDate(window.resetAt * 1000) }}</span>
+              </dd>
+            </div>
+          </dl>
+          <p v-else-if="activeQuota?.loading" class="app-muted q-mb-none" role="status">Kontoquote wird geladen …</p>
+          <p v-else class="app-muted q-mb-none">Zurzeit ist keine Kontoquote verfügbar.</p>
+          <p v-if="activeQuota?.data?.stale" class="text-caption app-muted q-mt-sm q-mb-none" role="status">
+            Letzter bekannter Stand: {{ formatDate(Date.parse(activeQuota.data.observedAt)) }}
+          </p>
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat no-caps label="Aktualisieren" :loading="Boolean(activeQuota?.loading)" @click="providers.fetchAccountQuota(quotaProvider.id, { refresh: true })" />
+          <q-btn flat no-caps label="Schließen" v-close-popup />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
     <ProviderConfigDialog
       v-model="dialogOpen"
       :provider="selectedProvider"
@@ -294,6 +326,7 @@ import { useQuasar } from 'quasar'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from 'src/boot/axios'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
+import { quotaWindowLabel, useAccountQuota } from './account-quota'
 import ModelConfigDialog from 'src/features/providers/ModelConfigDialog.vue'
 import ProviderConfigDialog from 'src/features/providers/ProviderConfigDialog.vue'
 import { useConfirm } from 'src/composables/confirm'
@@ -360,7 +393,12 @@ const llmProviders = computed(() => listedProviders.value.filter((item) => (
 )))
 const personalBlocked = computed(() => !providers.personalProvidersEnabled && !auth.isAdmin)
 const canEdit = (provider) => provider.scope === scope.value && (admin ? auth.isAdmin : !personalBlocked.value)
+const canShowQuota = (provider) => canEdit(provider) && provider.supportsAccountQuota
+  && provider.enabled && provider.hasCredential
 const codexFor = (provider) => ({ authenticated: provider.hasCredential })
+const quotaProviderId = ref(null)
+const quotaProvider = computed(() => llmProviders.value.find(provider => provider.id === quotaProviderId.value && canShowQuota(provider)))
+const activeQuota = useAccountQuota(computed(() => quotaProvider.value?.id))
 
 async function prepareScope(scope) {
   providers.selectScope(scope)
@@ -663,6 +701,7 @@ async function removeProvider(provider) {
 
 watch(scope, () => {
   section.value = route.query.tab === 'management' ? 'management' : 'general'
+  quotaProviderId.value = null
   dialogOpen.value = false
   modelDialogOpen.value = false
   providerListLoaded.value = false

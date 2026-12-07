@@ -46,6 +46,7 @@ from mato_loop_backend.models.memory import (
 )
 from mato_loop_backend.models.setting import SettingRecord
 from mato_loop_backend.models.shell_job import ShellJob
+from mato_loop_backend.models.provider_quota import ProviderQuotaRecord
 from mato_loop_backend.models.token_usage import TokenUsage
 from mato_loop_backend.models.voice import VoiceConnection, VoiceDelegation, VoiceItem, VoiceOperation
 
@@ -88,6 +89,7 @@ __all__ = [
     "Project",
     "ProjectPlan",
     "ProjectPlanExecution",
+    "ProviderQuotaRecord",
     "QuestionRequest",
     "QueuedAttachment",
     "QueuedMessage",

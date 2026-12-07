@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.providers.base import (
     DeltaCallback,
     ProviderError,
@@ -11,26 +13,25 @@ from mato_loop_backend.providers.base import (
     ProviderResult,
     ReasoningDeltaCallback,
 )
+from mato_loop_backend.providers.codex import oauth as codex_oauth
+from mato_loop_backend.providers.codex.quota import (
+    fetch_quota,
+    quota_from_event,
+    quota_from_headers,
+    without_short_window,
+)
+from mato_loop_backend.providers.codex.socket import RetryOverHttp
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
+from mato_loop_backend.providers.quota import (
+    QuotaConnection,
+    QuotaSnapshot,
+    observe_quota,
+    schedule_quota_refresh,
+)
 from mato_loop_backend.settings.models import LlmProviderConfig
 
 if TYPE_CHECKING:
     from mato_loop_backend.providers.adapters import AdapterRuntime, ApiType, ProviderOperation
-
-from collections.abc import Mapping
-
-from mato_loop_backend.config import get_runtime_config
-from mato_loop_backend.providers.codex import oauth as codex_oauth
-from mato_loop_backend.providers.codex.quota import (
-    CodexQuota,
-    cache_quota,
-    quota_from_event,
-    quota_from_headers,
-    quota_key,
-    schedule_quota_refresh,
-)
-from mato_loop_backend.providers.codex.socket import RetryOverHttp
-
 
 async def discover(
     runtime: AdapterRuntime,
@@ -84,13 +85,16 @@ async def operation(
     if state is not None and state.binding != binding:
         state.binding, state.routing_token = binding, None
 
-    key = quota_key(credential) if getattr(credential, "kind", None) == "codex-oauth" else None
+    connection = (QuotaConnection.from_credential(provider.id, credential)
+                  if getattr(credential, "kind", None) == "codex-oauth" else None)
     observed_quota = False
+    plan = codex_oauth.decode_plan_type(refreshed["access"])
 
-    def capture_quota(quota: CodexQuota | None) -> None:
+    async def capture_quota(quota: QuotaSnapshot | None) -> None:
         nonlocal observed_quota
-        if key is not None and quota is not None:
-            cache_quota(key, provider.id, quota)
+        quota = without_short_window(quota, plan)
+        if connection is not None and quota is not None:
+            await observe_quota(connection, quota)
             observed_quota = True
 
     def capture_headers(response_headers: Mapping[str, str]) -> None:
@@ -98,11 +102,11 @@ async def operation(
         if state is not None and state.routing_token is None and token and len(token) <= 4096:
             state.routing_token = token
 
-    def capture_quota_headers(response_headers: Mapping[str, str]) -> None:
-        capture_quota(quota_from_headers(response_headers))
+    async def capture_quota_headers(response_headers: Mapping[str, str]) -> None:
+        await capture_quota(quota_from_headers(response_headers))
 
-    def capture_rate_limits(event: Mapping[str, object]) -> None:
-        capture_quota(quota_from_event(event))
+    async def capture_rate_limits(event: Mapping[str, object]) -> None:
+        await capture_quota(quota_from_event(event))
 
     websocket = bool(state is not None and request.prompt_cache_key and request.stream and get_runtime_config().codex_websocket_enabled)
 
@@ -124,11 +128,11 @@ async def operation(
             websocket = False
             raise
         except ProviderError as error:
-            if error.status_code == 429 and key is not None and not observed_quota:
-                schedule_quota_refresh(key, provider.id)
+            if error.status_code == 429 and connection is not None and not observed_quota:
+                schedule_quota_refresh(connection, fetch_quota)
             raise
-        if key is not None and not observed_quota:
-            schedule_quota_refresh(key, provider.id)
+        if connection is not None and not observed_quota:
+            schedule_quota_refresh(connection, fetch_quota)
         return result
 
     return execute
