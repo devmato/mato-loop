@@ -29,7 +29,8 @@ function invalidateQueueSession(store, sessionId) {
 
 export const outboxActions = {
     async send(content, { preserveDraft = false, interrupt = false, activeFile } = {}) {
-      if (this.loading || this.sessionVerifying || this.cachedTranscript || this.outboxSaving || this.historyActionPending || this.queueUndoId) return null
+      if (this.loading || this.sessionVerifying || this.cachedTranscript || this.current?.archived || this.current?.readOnly
+        || this.outboxSaving || this.historyActionPending || this.queueUndoId) return null
       const sessionId = this.current?.id
       const ownerUserId = this.draftOwnerUserId
       const draft = this.drafts.newSession
@@ -490,7 +491,7 @@ export const outboxActions = {
             runId: entry.id,
             suppressErrorToast: true
           })
-          if (result?.created) this.createdSessionResult = result
+          if (result?.created && this.selectedSessionId === result.sessionId) this.createdSessionResult = result
         } else if (entry.continuationRunId) {
           const payload = {
             content: entry.content,
@@ -627,6 +628,7 @@ export const outboxActions = {
     ) {
       const sessionLoadVersion = this.sessionLoadVersion
       const selectedSessionId = this.selectedSessionId
+      const owner = this.draftOwnerUserId
       const projectId = requestedProjectId === undefined ? this.sessionsProjectId : requestedProjectId
       this.running = !this.cancelRequested
       this.streamContent = ''
@@ -657,6 +659,7 @@ export const outboxActions = {
         const { data } = attachments.length
           ? await api.post('/sessions/with-attachments', buildAttachmentFormData(payload, attachments), ...config)
           : await api.post('/sessions', payload, ...config)
+        if (owner !== this.draftOwnerUserId) return null
         notifyWorktreeFallback(data)
         const userMessage = data.message || { id: `local-${Date.now()}`, role: 'user', content }
         if (runId) userMessage.renderId = runId
@@ -669,42 +672,40 @@ export const outboxActions = {
             : 1,
           messages: [userMessage]
         }
-        const wasStillSelected = this.sessionLoadVersion === sessionLoadVersion
+        const stillSelected = this.sessionLoadVersion === sessionLoadVersion
           && this.selectedSessionId === selectedSessionId
           && !this.current
-        if (wasStillSelected) {
+        if (stillSelected) {
           const controlCenter = useControlCenterStore()
-          try {
-            const reconciled = await controlCenter.attachCreatedSession(
-              session.id,
-              session.controlCenter
-            )
-            if (reconciled) session.controlCenter = reconciled
-          } catch {
-            if (
-              this.sessionLoadVersion === sessionLoadVersion
-              && this.selectedSessionId === selectedSessionId
-              && !this.current
-            ) controlCenter.syncSession(session)
-          }
+          this.current = session
+          this.selectedSessionId = session.id
+          this.watchRun(session.id, data.runId, {
+            status: 'queued',
+            modelName: data.modelName,
+            agentProfileId: data.agentProfileId,
+            activeDurationMs: data.activeDurationMs,
+            activeDurationRunning: data.activeDurationRunning,
+            activeTimingRevision: data.activeTimingRevision
+          })
+          // Binding is synchronous; saving any newer tab layout need not block the chat.
+          void controlCenter.attachCreatedSession(session.id, session.controlCenter).then(state => {
+            if (state && this.current?.id === session.id && this.sessionLoadVersion === sessionLoadVersion) {
+              this.current.controlCenter = state
+            }
+          }).catch(() => { /* The store restores the confirmed layout on failure. */ })
         }
-        const stillSelected = wasStillSelected
-          && this.sessionLoadVersion === sessionLoadVersion
-          && this.selectedSessionId === selectedSessionId
-          && !this.current
         const list = this.ensureSessionList(data.session.projectId)
-        if (list.loadRequest) {
-          try {
-            await list.loadRequest
-          } catch {
-            // The created session remains canonical even if the independent list load failed.
-          }
+        const insertSession = () => {
+          if (owner !== this.draftOwnerUserId || list.items.some(item => item.id === session.id)) return
+          list.version += 1
+          list.items = sortSessions([
+            { ...data.session, lastUserMessageAt: data.session.lastUserMessageAt || userMessage.createdAt,
+              activeRunStatus: session.activeRunStatus },
+            ...list.items
+          ])
         }
-        list.version += 1
-        list.items = sortSessions([
-          { ...data.session, lastUserMessageAt: data.session.lastUserMessageAt || userMessage.createdAt },
-          ...list.items.filter((item) => item.id !== session.id)
-        ])
+        if (list.loadRequest) void list.loadRequest.then(insertSession, insertSession)
+        else insertSession()
         const recordings = this.getAudioDictation(null, projectId)
         if (recordings) this.setAudioDictation(recordings, session.id)
         const composerProfileId = stillSelected
@@ -722,20 +723,8 @@ export const outboxActions = {
           this.queuedMessages[session.id] = [...(this.queuedMessages[session.id] || []), ...queue].sort(compareChatOutboxEntries)
           delete this.queuedMessages[key]
         }
-        if (stillSelected) {
-          this.current = session
-          this.selectedSessionId = session.id
-          this.watchRun(session.id, data.runId, {
-            status: 'queued',
-            modelName: data.modelName,
-            agentProfileId: data.agentProfileId,
-            activeDurationMs: data.activeDurationMs,
-            activeDurationRunning: data.activeDurationRunning,
-            activeTimingRevision: data.activeTimingRevision
-          })
-          await this.cancelActiveRun()
-        }
-        return { created: stillSelected, sessionId: session.id }
+        if (stillSelected && this.selectedSessionId === session.id) void this.cancelActiveRun()
+        return { created: stillSelected && this.selectedSessionId === session.id, sessionId: session.id }
       } catch (error) {
         if (
           this.sessionLoadVersion === sessionLoadVersion

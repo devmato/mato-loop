@@ -43,6 +43,7 @@ const { chat, confirm, notifications, projects, pending, quasar, routeUpdate, te
       sessionList(id) { return this.sessionLists[id ?? 'standalone'] },
       ensureSessionList(id) { return this.sessionLists[id ?? 'standalone'] },
       setSessionScope: vi.fn().mockResolvedValue(),
+      fetchDefaults: vi.fn().mockResolvedValue(),
       fetchPersonalChatBinding: vi.fn().mockResolvedValue(),
       loadSession: vi.fn().mockResolvedValue(),
       moveSession: vi.fn(async function (id, projectId) {

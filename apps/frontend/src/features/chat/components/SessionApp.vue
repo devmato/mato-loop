@@ -132,18 +132,22 @@
 import { computed, ref, watch } from 'vue'
 import SessionSettingsFields from 'src/features/chat/components/SessionSettingsFields.vue'
 import SessionStatistics from 'src/features/chat/components/SessionStatistics.vue'
+import { useSessionTemplateStore } from 'src/features/settings/session-templates-store'
 import { useConfirm } from 'src/composables/confirm'
 import { permissionGrantDisplay } from 'src/features/approvals/display'
 import { withRemovalNotice } from 'src/utils/notifications'
 import { useApprovalStore } from 'stores/approvals'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
+import { useIntegrationStore } from 'stores/integrations'
 
 defineOptions({ name: 'SessionApp' })
 
 const approvals = useApprovalStore()
 const chat = useChatStore()
 const controlCenter = useControlCenterStore()
+const templates = useSessionTemplateStore()
+const integrations = useIntegrationStore()
 const { confirm } = useConfirm()
 const revokingId = ref(null)
 const sessionGrants = computed(() => loadedGrantContext.value === grantContext.value
@@ -157,6 +161,12 @@ const loadedGrantContext = ref(null)
 const visible = computed(() => controlCenter.open && controlCenter.activeContentId === 'session')
 const showStatistics = computed(() => Boolean(chat.current && controlCenter.sessionSection === 'statistics'))
 const grantDisplay = (grant) => permissionGrantDisplay(grant, chat.cachedSessions)
+
+watch(() => visible.value && !showStatistics.value, shown => {
+  if (!shown) return
+  if (!templates.loading) void templates.load().catch(() => {})
+  void integrations.fetchEffectiveSearch().catch(() => {})
+}, { immediate: true })
 
 async function loadGrants() {
   if (!chat.current?.id || chat.loading) return

@@ -33,6 +33,8 @@ beforeEach(async () => {
   Object.assign(useControlCenterStore(), { activeGlobalSectionId: null, activeAppId: 'session' })
   await useControlCenterStore().setOpen(true)
   responses = {
+    '/session-templates': { templates: [] },
+    '/integrations/search': { effectiveEnabled: false },
     '/approvals/pending': [{
       id: 'approval', sessionId: 'parent', title: 'Datei lesen', createdAt,
       sourceSession: { title: 'Quellsession' }, riskLevel: 'low',

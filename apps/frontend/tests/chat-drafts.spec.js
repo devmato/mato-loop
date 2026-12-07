@@ -534,6 +534,7 @@ describe('chat drafts', () => {
 
     const creating = chat.startSession('Neue Session')
     await vi.waitFor(() => expect(api.patch).toHaveBeenCalled())
+    expect(await creating).toEqual({ created: true, sessionId: 'created-session' })
     api.get.mockReturnValue(new Promise(() => {}))
     void chat.loadSession('other-session')
     expect(controlCenter.sessionId).toBe('other-session')
@@ -550,7 +551,7 @@ describe('chat drafts', () => {
       }
     })
 
-    expect(await creating).toEqual({ created: false, sessionId: 'created-session' })
+    await Promise.resolve()
     expect(chat.current).toBeNull()
     expect(chat.selectedSessionId).toBe('other-session')
   })
@@ -795,7 +796,6 @@ describe('chat drafts', () => {
     const first = chat.updateActive({ session_template_id: 'first' })
     const latest = chat.updateActive({ session_template_id: 'latest' })
     chat.resetNewDraft('project-a')
-    responses[2]({ data: { sessionTemplateId: 'project-a-default' } })
     responses[0]({ data: { sessionTemplateId: 'first' } })
     await first
     responses[1]({ data: { sessionTemplateId: 'latest' } })
@@ -2596,6 +2596,7 @@ describe('chat drafts', () => {
 
     const loading = chat.fetchSessions()
     const creating = chat.startSession('Neue Session')
+    await vi.waitFor(() => expect(chat.watchRun).toHaveBeenCalledWith('new-session', 'run-1', expect.anything()))
     resolveList(sessionPage([{ id: 'old-session', projectId: null }], 'next-page'))
     await Promise.all([loading, creating])
 

@@ -486,6 +486,7 @@ export const sessionsActions = {
       const warm = Boolean(this.current)
       this.loading = Boolean(id) && !warm
       this.sessionVerifying = Boolean(id)
+      this.sessionHistoryBridging = false
       this.cachedTranscript = warm && this.sessionHistorySyncInterrupted
       this.olderMessagesLoading = false
       this.olderMessagesLoadFailed = false
@@ -538,13 +539,38 @@ export const sessionsActions = {
           // gap behind the scenes while its already positioned window is visible.
           const boundary = warm && !session.archived && !session.readOnly && cached.messages.find(message => message.role !== 'tool')
           const seenCursors = new Set()
+          let previousMessages, previousSummaries
           let historyFailed = false
+          const ready = () => {
+            this.cachedTranscript = false
+            this.sessionVerifying = false
+            this.loading = false
+            if (session.activeRun && this.runId !== session.activeRun.id) {
+              this.watchRun(id, session.activeRun.id, session.activeRun)
+            } else if (!session.activeRun && !this.running) {
+              this.clearActivity()
+            }
+          }
           while (boundary?.createdAt && session.nextMessageCursor && seenCursors.size < REOPEN_HISTORY_PAGE_LIMIT) {
             const cursor = session.nextMessageCursor
             if (seenCursors.has(cursor)) break
-            seenCursors.add(cursor)
             const oldest = session.messages.find(message => message.id === cursor)
             if (!oldest || compareMessages(oldest, boundary) <= 0) break
+            if (!seenCursors.size) {
+              // Keep the positioned window until the bridge completes, but use
+              // the confirmed settings and run immediately for new messages.
+              const confirmed = { ...session }
+              delete confirmed.messages
+              delete confirmed.contextSummaries
+              delete confirmed.nextMessageCursor
+              previousMessages = new Map(this.current.messages.map(row => [row.id, row]))
+              previousSummaries = new Map((this.current.contextSummaries || []).map(row => [row.id, row]))
+              this.sessionHistoryBridging = true
+              Object.assign(this.current, confirmed)
+              controlCenter.syncSession(session)
+              ready()
+            }
+            seenCursors.add(cursor)
             let data
             try {
               ({ data } = await api.get(`/sessions/${id}/messages`, {
@@ -565,20 +591,20 @@ export const sessionsActions = {
             const keys = new Map(cached.messages?.filter(message => message.renderId).map(message => [message.id, message.renderId]))
             session.messages = session.messages?.map(message => keys.has(message.id) ? { ...message, renderId: keys.get(message.id) } : message)
           }
-          controlCenter.syncSession(session)
+          const bridged = this.sessionHistoryBridging
+          if (bridged) {
+            const updates = (rows, previous) => (rows || []).filter(row => previous.get(row.id) !== row)
+            session.messages = mergeMessages(session.messages, updates(this.current.messages, previousMessages))
+            session.contextSummaries = mergeMessages(session.contextSummaries, updates(this.current.contextSummaries, previousSummaries))
+          } else controlCenter.syncSession(session)
           this.currentHistoryRevision = historyRevision
-          this.applySessionResult(session)
-          this.cachedTranscript = false
-          this.sessionVerifying = false
-          this.loading = false
+          this.applySessionResult(bridged ? { ...this.current, messages: session.messages,
+            contextSummaries: session.contextSummaries, nextMessageCursor: session.nextMessageCursor } : session)
           this.olderMessagesLoadFailed = historyFailed
-          if (session.activeRun && this.runId !== session.activeRun.id) {
-            this.watchRun(id, session.activeRun.id, session.activeRun)
-          } else if (!session.activeRun && !this.running) {
-            this.clearActivity()
-          }
+          if (!bridged) ready()
+          this.sessionHistoryBridging = false
           if (session.firstView) this.scheduleSessionDetails(id)
-          return session
+          return this.current
         } catch (error) {
           if (!stillSelected()) return
           if (warm && !sessionAccessFailed(error) && this.current?.id === id) {
@@ -592,6 +618,7 @@ export const sessionsActions = {
           if (this.sessionLoadVersion === loadVersion) {
             this.loading = false
             this.sessionVerifying = false
+            this.sessionHistoryBridging = false
             this.sessionLoadPromise = null
           }
         }
@@ -630,6 +657,7 @@ export const sessionsActions = {
       this.loadError = error
       this.loading = false
       this.sessionVerifying = false
+      this.sessionHistoryBridging = false
       this.cachedTranscript = false
       this.sessionLoadPromise = null
     },
@@ -1074,6 +1102,7 @@ export const sessionsActions = {
       if (sessionId) this.setSessionRunStatus(sessionId, null)
     },
     setSessionRunStatus(sessionId, status) {
+      if (this.current?.id === sessionId) this.current.activeRunStatus = status
       this.updateCachedSession(sessionId, (session) => ({ ...session, activeRunStatus: status }))
     },
     updateSessionSummary(session) {

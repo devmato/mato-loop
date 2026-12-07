@@ -669,7 +669,10 @@ describe('voice attachment composer', () => {
   it.each(['limit', 'server error'])('keeps verified history when the reopen bridge stops at the %s', async (reason) => {
     const message = minute => ({ id: `m${minute}`, role: 'user', createdAt: `2026-01-01T00:0${minute}:00Z` })
     chat.cacheSessionWindow({ id: 'session-1', messages: [message(0)] })
+    let releasePage
+    const firstPage = new Promise(resolve => { releasePage = resolve })
     const page = vi.fn(async ({ params: { cursor } }) => {
+      if (cursor === 'm6') await firstPage
       if (reason === 'server error' && cursor === 'm5') throw { response: { status: 500 } }
       const older = message(Number(cursor.slice(1)) - 1)
       return { data: { items: [older], nextCursor: older.id } }
@@ -678,7 +681,11 @@ describe('voice attachment composer', () => {
       data: { id: 'session-1', messages: [message(6)], nextMessageCursor: 'm6' }
     }))
 
-    await chat.loadSession('session-1')
+    const opening = chat.loadSession('session-1')
+    await vi.waitFor(() => expect(page).toHaveBeenCalled())
+    expect(chat.sessionVerifying).toBe(false)
+    releasePage()
+    await opening
     expect([page.mock.calls.length, chat.current?.messages.map(item => item.id), chat.current?.nextMessageCursor, chat.loadError])
       .toEqual(reason === 'limit' ? [2, ['m4', 'm5', 'm6'], 'm4', null] : [2, ['m5', 'm6'], 'm5', null])
   })

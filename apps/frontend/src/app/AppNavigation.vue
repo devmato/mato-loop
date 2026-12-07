@@ -496,16 +496,19 @@ async function logout() {
   await auth.logout()
 }
 
-watch(selectedProjectId, (projectId, previousProjectId) => {
-  if (projectId) {
-    projectsSectionOpen.value = true
-    expandedProjects[projectId] = true
-  } else if (previousProjectId) {
-    sessionsSectionOpen.value = true
+watch([selectedProjectId, () => route.name === 'chat' && !routeSessionId.value
+  && !Object.hasOwn(route.query, 'personal')], ([projectId, draft], [previousProjectId] = []) => {
+  if (projectId !== previousProjectId) {
+    if (projectId) {
+      projectsSectionOpen.value = true
+      expandedProjects[projectId] = true
+    } else if (previousProjectId) {
+      sessionsSectionOpen.value = true
+    }
+    void chat.setSessionScope(projectId).catch(() => {})
   }
-  void chat.setSessionScope(projectId)
-    .then(() => chat.fetchDefaults(projectId))
-    .catch(() => {})
+  // The draft scope is selected synchronously; its defaults do not need the sidebar page.
+  if (draft) void chat.fetchDefaults(projectId).catch(() => {})
 }, { immediate: true })
 
 watch(() => drawerOpen.value ? [

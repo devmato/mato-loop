@@ -288,7 +288,6 @@ import { useApprovalStore } from 'stores/approvals'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
 import { useExecutionAgentStore } from 'stores/execution-agents'
-import { useIntegrationStore } from 'stores/integrations'
 import { useProviderStore } from 'stores/providers'
 import { useProjectStore } from 'stores/projects'
 import { useSessionTemplateStore } from 'src/features/settings/session-templates-store'
@@ -325,7 +324,6 @@ const approvals = useApprovalStore()
 const questions = useQuestionStore()
 const executionAgents = useExecutionAgentStore()
 const instanceLimits = useInstanceLimitsStore()
-const integrations = useIntegrationStore()
 const providers = useProviderStore()
 const projects = useProjectStore()
 const templates = useSessionTemplateStore()
@@ -562,7 +560,7 @@ const transcriptMessageActions = {
   'prepared-reply': sendPreparedAnswer, 'trust-image-origin': trustImageOrigin
 }
 watch(() => transcriptView.value && !transcriptView.value.transcriptPreparing && !transcriptView.value.historyWindow && followingBottom.value
-  && !chat.loadError && !chat.cachedTranscript && !chat.sessionVerifying && chat.current?.id === routeSessionId.value ? routeSessionId.value : null,
+  && !chat.loadError && !chat.transcriptUnverified && chat.current?.id === routeSessionId.value ? routeSessionId.value : null,
 id => { chat.liveTranscriptSessionId = id }, { immediate: true, flush: 'post' })
 const sessionLoadErrorMessage = computed(() => (
   apiErrorMessage(chat.loadError, 'Die Session konnte nicht geladen werden.')
@@ -763,16 +761,17 @@ async function changeDraftProject(projectId) {
 async function loadBackgroundData() {
   await Promise.allSettled([
     providers.fetchEffective(),
-    templates.load(),
-    integrations.fetchEffectiveSearch(),
     approvals.ensurePending(),
     questions.ensurePending(),
-    chat.fetchDefaults(),
     toolSettings.fetchAvailability(),
     instanceLimits.fetchSettings(),
     agentProfiles.fetchAgents()
   ])
 }
+
+watch(isNewConversation, shown => {
+  if (shown) void templates.load().catch(() => {})
+}, { immediate: true })
 
 async function send(content, options) {
   if (composerActionsDisabled.value) return

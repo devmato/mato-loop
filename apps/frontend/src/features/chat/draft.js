@@ -90,6 +90,7 @@ export const draftActions = {
       this.selectedSessionId = null
       this.loading = false
       this.sessionVerifying = false
+      this.sessionHistoryBridging = false
       this.cachedTranscript = false
       this.cancelQueueDrain()
       this.clearAllAttachmentDrafts()
@@ -498,6 +499,5 @@ export const draftActions = {
         this.audioDictations.newSession = null
       }
       this.persistDrafts()
-      void this.fetchDefaults(projectId).catch(() => {})
     },
 }

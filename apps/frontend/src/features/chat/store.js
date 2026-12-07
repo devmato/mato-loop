@@ -34,6 +34,7 @@ export const useChatStore = defineStore('chat', {
     sessionHistorySyncInterrupted: false,
     cachedTranscript: false,
     sessionVerifying: false,
+    sessionHistoryBridging: false,
     loading: false,
     running: false,
     stopping: false,
@@ -102,7 +103,7 @@ export const useChatStore = defineStore('chat', {
     createdSessionResult: null
   }),
   getters: {
-    transcriptUnverified: (state) => state.sessionVerifying || state.cachedTranscript,
+    transcriptUnverified: (state) => state.sessionVerifying || state.cachedTranscript || state.sessionHistoryBridging,
     activeSessionList: (state) => state.sessionLists[sessionScopeKey(state.sessionsProjectId)]
       || emptySessionList(),
     sessions() {
@@ -175,7 +176,7 @@ export const useChatStore = defineStore('chat', {
     },
     queuedSendReady() {
       if (!this.outboxLoaded) return false
-      if (this.loading || this.sessionRequestController || this.stopping) return false
+      if (this.loading || this.sessionRequestController && !this.sessionHistoryBridging || this.stopping) return false
       if (this.historyActionPending || this.queueUndoId || this.sessionSettingsPending > 0) return false
       const entry = this.activeQueuedMessages.find((item) => !item.serverQueued)
       if (!entry || entry.paused || entry.id === this.pendingOutboxEntry?.id) return false
