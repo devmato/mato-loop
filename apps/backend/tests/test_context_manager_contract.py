@@ -15,6 +15,7 @@ from mato_loop_backend.agent.context import ContextManager, record_tool_previews
 from mato_loop_backend.agent.memory_context import MemoryTurn
 from mato_loop_backend.agent.projection import (
     _HOST_RETAINED_TOOL_RESULT,
+    _HOST_TOOL_PREVIEW_REFERENCE,
     _SHORTENED_TOOL_OUTPUT,
     CHECKPOINT_HEADER,
     MAX_ATTACHMENT_EXCERPT_CHARACTERS,
@@ -28,6 +29,7 @@ from mato_loop_backend.agent.projection import (
     _shorten_evidence_output,
     _strip_projection_metadata,
     _summary_source,
+    _tool_preview,
     _tool_result_page,
     checkpoint_header,
     checkpoint_text,
@@ -1813,6 +1815,11 @@ def test_browser_effect_outcomes_survive_context_shortening(kind, error):
         assert payload["playwrightCode"].get("attempted") == value["playwrightCode"].get("attempted")
     minimal = _shorten_evidence_output(shortened, 0)
     assert json.loads(minimal)[kind].get("errorCode") == error
+    preview = _tool_preview({
+        "role": "tool", "content": content,
+        _HOST_TOOL_PREVIEW_REFERENCE: _omitted_tool_result(uuid4(), content),
+    }, 0, pseudonymization_enabled=False)
+    assert json.loads(preview)[kind] == json.loads(minimal)[kind]
     messages = [{"role": "tool", "content": content}]
     _limit_tool_output_tokens(messages, [0], 10, 4, omitted_marker="omitted", fair_share=True)
     assert json.loads(messages[0]["content"]) == json.loads(minimal)
@@ -3692,15 +3699,20 @@ async def test_first_turn_shortens_tool_output_before_compaction(
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-async def test_new_tool_output_does_not_rebudget_a_sent_preview(legacy) -> None:
+@pytest.mark.parametrize(("serialize", "history_key", "api_type"), [
+    (service_module._chat_body, "messages", "chat_completions"),
+    (service_module._responses_body, "input", "responses"),
+])
+async def test_new_tool_output_does_not_rebudget_a_sent_preview(legacy, serialize, history_key, api_type) -> None:
     session = _session()
     records = [_message(session.id, "user", "Compare the two results.")]
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     model = _model(context_window_tokens=262_144 if legacy else 5_000)
-    settings = _settings(protected_recent_turns=2) if legacy else _settings()
+    settings = _settings(protected_recent_turns=3)
     provider = LlmProviderConfig(
         id=model.provider_id, name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False,
+        config={"api_type": api_type},
     )
 
     async def wire():
@@ -3712,7 +3724,7 @@ async def test_new_tool_output_does_not_rebudget_a_sent_preview(legacy) -> None:
             provider=provider, model=model, messages=projection.messages, tools=[],
         )
         record_tool_previews(records, projection)
-        return _chat_messages(prepared.request.messages)
+        return serialize(prepared.request)[history_key]
 
     if legacy:
         for i in range(16):
@@ -4596,6 +4608,7 @@ async def test_compaction_does_not_make_revocable_session_facts_durable() -> Non
     assert fact not in projection.context_summary.content
     assert records[0].content in summarize.await_args.args[0] + projection.context_summary.content
     assert fact not in projection.messages[1]["content"]
+    record_tool_previews(records, projection)
     db.scalar.return_value = projection.context_summary
     reloaded = await _build_context(db, **kwargs)
     assert not reloaded.compacted
@@ -4700,6 +4713,7 @@ async def test_long_single_turn_compacts_reloads_and_keeps_honest_coverage() -> 
         assert [(item.id, item.content, item.tool_calls, item.provider_data) for item in records] == snapshot
 
         summary.id = uuid4()  # Emulate the database-assigned identity for the next reload.
+        record_tool_previews(records, projection)
         db.scalar.return_value = summary
         summarize.reset_mock()
         reloaded = await build()

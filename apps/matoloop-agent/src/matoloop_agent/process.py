@@ -14,6 +14,7 @@ import signal
 import stat
 import sys
 import time
+from codecs import getincrementaldecoder
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 
@@ -26,6 +27,79 @@ from .filesystem import Filesystem, _parts, _path
 from .posix_process import descriptor_argv, descriptor_cwd
 
 StreamCallback = Callable[[str, str], Awaitable[None]]
+
+
+class ProcessOutput:
+    """Stream the beginning and retain a bounded end for each output channel."""
+
+    _marker = b"\n[Middle of process output omitted]\n"
+
+    def __init__(self, limit: int, stream: StreamCallback, *, retain_tail: bool = True) -> None:
+        self.stream = stream
+        self.tail_limit = limit // 8 if retain_tail else 0
+        self.head_remaining = limit - 2 * self.tail_limit
+        self.sent = dict.fromkeys(("stdout", "stderr"), 0)
+        self.truncated = dict.fromkeys(self.sent, False)
+        self.tails = {channel: b"" for channel in self.sent}
+
+    async def _send(self, channel: str, data: bytes) -> None:
+        text = data.decode("utf-8", errors="ignore")
+        if text:
+            await self.stream(channel, text)
+            self.sent[channel] += len(text.encode("utf-8"))
+
+    async def drain(self, channel: str, reader: asyncio.StreamReader) -> None:
+        decoder = getincrementaldecoder("utf-8")(errors="replace")
+        while chunk := await reader.read(16 * 1024):
+            await self._append(channel, decoder.decode(chunk).encode("utf-8"))
+        await self._append(channel, decoder.decode(b"", final=True).encode("utf-8"))
+
+    async def _append(self, channel: str, data: bytes) -> None:
+        if self.head_remaining and data:
+            head = data[: self.head_remaining].decode("utf-8", errors="ignore").encode("utf-8")
+            self.head_remaining -= len(head)
+            data = data[len(head) :]
+            if data:
+                self.head_remaining = 0
+            await self._send(channel, head)
+        if data:
+            if not self.tail_limit:
+                self.truncated[channel] = True
+                return
+            tail = self.tails[channel] + data
+            if self.truncated[channel] or len(tail) > self.tail_limit:
+                self.truncated[channel] = True
+                # Retain one byte before the cut to recognize a complete first line.
+                tail = tail[-(self.tail_limit - len(self._marker) + 1) :]
+            self.tails[channel] = tail
+
+    async def finish(self) -> None:
+        for channel, tail in self.tails.items():
+            if self.truncated[channel] and tail:
+                await self._send(channel, self._marker)
+                # A line cut at the start could hide the header name from the redactor.
+                boundary = min(
+                    (i for i in (tail.find(b"\n"), tail.find(b"\r")) if i >= 0),
+                    default=len(tail),
+                )
+                tail = tail[boundary + 1 :]
+            # Keep each event bounded; a UTF-8 character may straddle a chunk boundary.
+            start = 0
+            while start < len(tail):
+                end = min(start + 16 * 1024, len(tail))
+                while end < len(tail) and tail[end] & 0xC0 == 0x80:
+                    end += 1
+                await self._send(channel, tail[start:end])
+                start = end
+
+    async def finish_bounded(self) -> None:
+        try:
+            await asyncio.wait_for(self.finish(), timeout=1)
+        except TimeoutError:
+            for channel, tail in self.tails.items():
+                if tail:
+                    self.truncated[channel] = True
+
 
 _BASH_LANGUAGE = Language(tree_sitter_bash.language())
 EXECUTION_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -2040,30 +2114,10 @@ class ProcessRunner:
             raise AgentError("process.startFailed", "Process could not be started") from exc
         finally:
             os.close(cwd_fd)
-        sent = {"stdout": 0, "stderr": 0}
-        truncated = {"stdout": False, "stderr": False}
-        total_sent = 0
-
-        async def drain(channel: str, reader: asyncio.StreamReader) -> None:
-            nonlocal total_sent
-            while chunk := await reader.read(16 * 1024):
-                remaining = self.max_output - total_sent
-                if remaining <= 0:
-                    truncated[channel] = True
-                    continue
-                text = chunk.decode("utf-8", errors="replace")
-                encoded = text.encode("utf-8")
-                if len(encoded) > remaining:
-                    text = encoded[:remaining].decode("utf-8", errors="ignore")
-                    encoded = text.encode("utf-8")
-                    truncated[channel] = True
-                sent[channel] += len(encoded)
-                total_sent += len(encoded)
-                await stream(channel, text)
-
+        output = ProcessOutput(self.max_output, stream, retain_tail=not environment)
         drain_tasks = [
-            asyncio.create_task(drain("stdout", process.stdout)),
-            asyncio.create_task(drain("stderr", process.stderr)),
+            asyncio.create_task(output.drain("stdout", process.stdout)),
+            asyncio.create_task(output.drain("stderr", process.stderr)),
         ]
         timed_out = False
         try:
@@ -2082,14 +2136,15 @@ class ProcessRunner:
             await self._terminate(process)
             await self._finish_drains(process, drain_tasks)
             raise
+        await output.finish_bounded()
         return {
             "exitCode": process.returncode,
             "timedOut": timed_out,
             "durationMs": round((time.monotonic() - started) * 1000),
-            "stdoutBytes": sent["stdout"],
-            "stderrBytes": sent["stderr"],
-            "stdoutTruncated": truncated["stdout"],
-            "stderrTruncated": truncated["stderr"],
+            "stdoutBytes": output.sent["stdout"],
+            "stderrBytes": output.sent["stderr"],
+            "stdoutTruncated": output.truncated["stdout"] or drain_tasks[0].cancelled(),
+            "stderrTruncated": output.truncated["stderr"] or drain_tasks[1].cancelled(),
         }
 
     @staticmethod

@@ -173,6 +173,20 @@ async def complete_model_turn(
         model=model, target_trust_level=trust_level,
     )
     correlation_id = f"model:{model_request}"
+    tool_names = {
+        call["id"]: call["name"]
+        for message in request_messages for call in message.get("tool_calls") or ()
+    } if diagnostics_active else {}
+    cache_tool_results = {
+        message["tool_call_id"]: {
+            "messageId": message["source_message_id"],
+            "toolName": tool_names.get(message["tool_call_id"]),
+            **projection.tool_result_diagnostics.get(message["source_message_id"], {}),
+        }
+        for message in request_messages
+        if diagnostics_active and message.get("role") == "tool"
+        and message.get("tool_call_id") and message.get("source_message_id")
+    }
 
     def on_transport_event(event_type: str, payload: dict) -> None:
         schedule_diagnostic_event(session.user_id, event_type, component="provider", session_id=session.id,
@@ -217,6 +231,8 @@ async def complete_model_turn(
             # The run keeps its execution slot, not its database connection.
             before_transport=db.commit,
             usage_context=UsageContext(session.user_id, "chat", session.id, run.id),
+            cache_model_request=model_request,
+            cache_tool_results=cache_tool_results,
         )
     except asyncio.CancelledError:
         if run.id in runtime._user_cancelled_runs or run.id not in runtime._pending_continuations:

@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable
 from .config import AgentConfig
 from .errors import AgentError
 from .filesystem_windows import WindowsFilesystem
-from .process import ProcessRunner, _command_categories
+from .process import ProcessOutput, ProcessRunner, _command_categories
 from .windows_paths import absolute, native
 
 # Parse with the same installed PowerShell engine that executes the command.
@@ -430,27 +430,10 @@ class WindowsProcess:
             stderr=asyncio.subprocess.PIPE,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
         )
-        sent = {"stdout": 0, "stderr": 0}
-        truncated = {"stdout": False, "stderr": False}
-
-        async def drain(channel, reader):
-            while data := await reader.read(16 * 1024):
-                remaining = self.max_output - sum(sent.values())
-                if remaining <= 0:
-                    truncated[channel] = True
-                    continue
-                text = data.decode("utf-8", errors="replace")
-                encoded = text.encode("utf-8")
-                if len(encoded) > remaining:
-                    text = encoded[:remaining].decode("utf-8", errors="ignore")
-                    truncated[channel] = True
-                sent[channel] += len(text.encode("utf-8"))
-                if text:
-                    await stream(channel, text)
-
+        output = ProcessOutput(self.max_output, stream, retain_tail=not environment)
         timed_out = False
         tasks = [
-            asyncio.create_task(drain(name, reader))
+            asyncio.create_task(output.drain(name, reader))
             for name, reader in (("stdout", process.stdout), ("stderr", process.stderr))
         ]
         try:
@@ -484,15 +467,16 @@ class WindowsProcess:
             process._transport.close()
             for channel, task in zip(("stdout", "stderr"), tasks, strict=True):
                 if not task.done() or task.cancelled():
-                    truncated[channel] = True
+                    output.truncated[channel] = True
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+        await output.finish_bounded()
         return {
             "exitCode": process.returncode,
             "timedOut": timed_out,
             "durationMs": round((time.monotonic() - started) * 1000),
-            "stdoutBytes": sent["stdout"],
-            "stderrBytes": sent["stderr"],
-            "stdoutTruncated": truncated["stdout"],
-            "stderrTruncated": truncated["stderr"],
+            "stdoutBytes": output.sent["stdout"],
+            "stderrBytes": output.sent["stderr"],
+            "stdoutTruncated": output.truncated["stdout"],
+            "stderrTruncated": output.truncated["stderr"],
         }

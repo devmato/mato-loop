@@ -193,11 +193,24 @@ class ProcessExecutionTests(unittest.IsolatedAsyncioTestCase):
         for pty in (False, True):
             result, output = await self.execute(
                 pty,
-                "python3 -c 'print(\"x\" * 4000); raise SystemExit(7)'",
+                'python3 -c \'import sys; print("x" * 4000, flush=True); '
+                'print("final stdout"); print("final diagnostic", file=sys.stderr); '
+                "raise SystemExit(7)'",
             )
             self.assertEqual(result["exitCode"], 7)
             self.assertTrue(result["stdoutTruncated"])
             self.assertLessEqual(len(output.encode()), 1024)
+            if not pty:
+                self.assertTrue(
+                    all(
+                        text in output
+                        for text in (
+                            "[Middle of process output omitted]",
+                            "final stdout",
+                            "final diagnostic",
+                        )
+                    )
+                )
 
     async def test_cwd_swaps_and_executable_validation_do_not_follow_symlinks(self) -> None:
         outside = self.home / "outside"

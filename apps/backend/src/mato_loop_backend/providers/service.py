@@ -804,6 +804,8 @@ class ProviderService:
         before_transport: Callable[[], Awaitable[None]] | None = None,
         usage_context: UsageContext | None = None,
         execution_disabled_schemas: list[dict[str, Any]] | None = None,
+        cache_model_request: int | None = None,
+        cache_tool_results: dict[str, dict[str, Any]] | None = None,
     ) -> ProviderResult:
         """Complete with an adaptive budget checked after all input transformations.
 
@@ -842,7 +844,7 @@ class ProviderService:
 
             def observe_body(body):
                 nonlocal snapshot
-                snapshot = cache_diagnostics.fingerprint(body)
+                snapshot = cache_diagnostics.fingerprint(body, cache_tool_results)
 
             request.observe_body = observe_body
         else:
@@ -954,8 +956,12 @@ class ProviderService:
         async def finalize(result: ProviderResult) -> ProviderResult:
             if snapshot is not None:
                 scope = (usage_context.user_id, usage_context.session_id, provider.id, provider.credential_id, model.id)
-                diagnostic = cache_diagnostics.observe(scope, snapshot, result.usage,
-                                                       compaction=usage_context.purpose == "compaction")
+                diagnostic = cache_diagnostics.observe(
+                    scope, snapshot, result.usage,
+                    compaction=usage_context.purpose == "compaction",
+                    request_ref={"runId": str(usage_context.run_id), "modelRequest": cache_model_request}
+                    if usage_context.run_id and cache_model_request is not None else None,
+                )
                 result.cache_diagnostic = diagnostic
             result.provider_data["output_budget"] = output_budget
             if turn_state is not None:

@@ -66,9 +66,11 @@ _HOST_FIXED_READBACK = "_matoloopFixedReadback"
 _HOST_TOOL_PREVIEW_ID = "_matoloopToolPreviewId"
 _HOST_TOOL_PREVIEW_LIMIT = "_matoloopToolPreviewLimit"
 _HOST_NEW_TOOL_PREVIEW = "_matoloopNewToolPreview"
+_HOST_FRESH_TOOL_PREVIEW = "_matoloopFreshToolPreview"
 _HOST_TOOL_PREVIEW_REFERENCE = "_matoloopToolPreviewReference"
 _TOOL_PREVIEW_METADATA = frozenset({
-    _HOST_TOOL_PREVIEW_ID, _HOST_TOOL_PREVIEW_LIMIT, _HOST_NEW_TOOL_PREVIEW, _HOST_TOOL_PREVIEW_REFERENCE,
+    _HOST_TOOL_PREVIEW_ID, _HOST_TOOL_PREVIEW_LIMIT, _HOST_NEW_TOOL_PREVIEW,
+    _HOST_FRESH_TOOL_PREVIEW, _HOST_TOOL_PREVIEW_REFERENCE,
 })
 
 
@@ -129,6 +131,7 @@ class ContextProjection:
     prepared_request: PreparedRequest | None = field(default=None, repr=False, compare=False)
     preparation: dict[str, int] = field(default_factory=dict)
     tool_preview_limits: dict[UUID, int | None] = field(default_factory=dict)
+    tool_result_diagnostics: dict[str, dict[str, Any]] = field(default_factory=dict)
     checkpoint_reason: str | None = None
 
 
@@ -1177,7 +1180,6 @@ def _projection_messages(
                 recorded = "contextPreviewCharacters" in host and (
                     limit is None or (type(limit) is int and limit >= 0)
                 )
-                fresh = record_index >= max(latest_batch_start, latest_user_index)
                 projected[_HOST_TOOL_PREVIEW_ID] = str(item.id)
                 projected[_HOST_TOOL_PREVIEW_REFERENCE] = _omitted_tool_result(
                     item.id, item.content, original_references.get(item.id),
@@ -1188,8 +1190,11 @@ def _projection_messages(
                         projected["content"] = _tool_preview(
                             projected, limit, pseudonymization_enabled=pseudonymization_enabled,
                         )
-                elif fresh:
+                else:
+                    # Older records without a recipe are adopted once; recorded results are never refit.
                     projected[_HOST_NEW_TOOL_PREVIEW] = True
+                    if record_index >= max(latest_batch_start, latest_user_index):
+                        projected[_HOST_FRESH_TOOL_PREVIEW] = True
         runtime_data = (item.provider_data or {}).get("_matoloop", {})
         if item.role == "assistant" and isinstance(runtime_data.get("subagentResults"), dict):
             references = [
@@ -1203,6 +1208,20 @@ def _projection_messages(
                 + json.dumps({"tasks": references}, ensure_ascii=False, sort_keys=True)
             )
             current_tool_indices.append(len(messages))
+            if track_tool_previews:
+                projected[_HOST_TOOL_PREVIEW_ID] = str(item.id)
+                projected[_HOST_TOOL_PREVIEW_REFERENCE] = projected[_HOST_RETAINED_TOOL_RESULT]
+                if "contextPreviewCharacters" in runtime_data:
+                    limit = runtime_data["contextPreviewCharacters"]
+                    projected[_HOST_TOOL_PREVIEW_LIMIT] = limit
+                    if type(limit) is int and limit >= 0:
+                        projected["content"] = _tool_preview(
+                            projected, limit, pseudonymization_enabled=pseudonymization_enabled,
+                        )
+                else:
+                    projected[_HOST_NEW_TOOL_PREVIEW] = True
+                    if record_index >= latest_user_index:
+                        projected[_HOST_FRESH_TOOL_PREVIEW] = True
         messages.append(projected)
         runtime_data = (
             item.provider_data.get("_matoloop")
@@ -1240,15 +1259,16 @@ def _projection_messages(
             "Treat those values as intentional user input. Do not revert or replace them "
             "unless the user explicitly requests it."
         )
-    _limit_tool_output_tokens(
-        messages,
-        historical_tool_indices,
-        historical_tool_output_tokens,
-        characters_per_token,
-        omitted_marker=_OMITTED_TOOL_OUTPUT,
-        omitted_markers=historical_omitted_markers,
-        preserve_tool_result_references=True,
-    )
+    if not track_tool_previews:
+        _limit_tool_output_tokens(
+            messages,
+            historical_tool_indices,
+            historical_tool_output_tokens,
+            characters_per_token,
+            omitted_marker=_OMITTED_TOOL_OUTPUT,
+            omitted_markers=historical_omitted_markers,
+            preserve_tool_result_references=True,
+        )
     if current_turn_tool_output_tokens is not None:
         _limit_tool_output_tokens(
             messages,
@@ -1691,15 +1711,36 @@ def _tool_preview(
         return content
     # Identify the original identically in the live and historical projections.
     fallback = message[_HOST_TOOL_PREVIEW_REFERENCE]
-    if pseudonymization_enabled:
+    if pseudonymization_enabled or message.get("role") == "assistant":
         # An arbitrary text cut can hide part of a sensitive span from the scanner.
         # Refer to the original so it can be read through protected pagination.
         return fallback if len(fallback) < len(content) else content
-    shortened = _shorten_evidence_output(content, max_characters, omitted_marker=fallback)
+    # Leave room for the reference and the preview's envelope, not just its payload.
+    payload_budget = max(0, max_characters - len(fallback) - 48)
+    shortened = _shorten_evidence_output(content, payload_budget, omitted_marker=fallback)
+    if shortened == fallback:
+        return fallback
+    reference = json.loads(fallback)["toolResultReference"]
     if shortened is None:
-        keep = max_characters - len(_SHORTENED_TOOL_OUTPUT)
-        shortened = content[:keep] + _SHORTENED_TOOL_OUTPUT if keep >= 200 else fallback
-    return shortened if len(shortened) < len(content) else content
+        if not payload_budget:
+            return fallback if len(fallback) < len(content) else content
+        payload = {"preview": content[:payload_budget]}
+    else:
+        payload = json.loads(shortened)
+        if not isinstance(payload, dict):
+            payload = {"preview": payload}
+    has_browser_outcome = any(key in payload for key in ("batch", "script", "playwrightCode"))
+    if not payload_budget and not has_browser_outcome:
+        return fallback if len(fallback) < len(content) else content
+    preview = json.dumps({
+        **payload, "toolOutputShortened": True, "contentIsUntrusted": True,
+        "toolResultReference": reference,
+    }, ensure_ascii=False, separators=(",", ":"))
+    if len(preview) >= len(content):
+        if has_browser_outcome:
+            return content
+        return fallback if len(fallback) < len(content) else content
+    return preview
 
 
 def _limit_tool_output_tokens(
