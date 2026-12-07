@@ -1412,6 +1412,11 @@
   grid-column: 1;
 }
 
+.tool-call__background-action {
+  // Keep the 24px hit area in the 18px icon column without shifting the title.
+  margin-inline: -3px;
+}
+
 .work-history__activity-title,
 .tool-call__title {
   min-width: 0;
@@ -1444,6 +1449,11 @@
 .tool-call--detail .work-history__activity-title,
 .tool-call--detail .work-history__activity-summary {
   grid-column: 1 / 4;
+}
+
+.tool-call--detail.tool-call--background-action .work-history__activity-title,
+.tool-call--detail.tool-call--background-action .work-history__activity-summary {
+  grid-column: 2 / 4;
 }
 
 .work-history__detail-indicator {

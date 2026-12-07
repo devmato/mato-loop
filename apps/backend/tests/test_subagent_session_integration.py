@@ -168,6 +168,68 @@ async def test_message_queue_persists_deduplicates_and_dispatches_fifo_with_uplo
     assert (missing.status_code, missing.json()["error"]["code"]) == (404, "session.messageNotFound")
 
 
+@pytest.mark.parametrize("blocker", [None, "workspace", "preflight"])
+async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, monkeypatch, blocker):
+    from mato_loop_backend.execution import DirectoryResult, ExecutionClient, shell_jobs
+    from mato_loop_backend.execution.manager import execution_agent_connections
+    from mato_loop_backend.models import ShellJob
+    from mato_loop_backend.sessions import message_queue
+
+    db = tree.db
+    session, origin, _ = tree.records[0]
+    agent = ExecutionAgent(user_id=session.user_id, alias="Workstation")
+    db.add(agent)
+    await db.flush()
+    session_id = session.id
+    session.agent_profile_id = PLAN_PROFILE_ID
+    session.preferred_execution_agent_id = agent.id
+    session.current_directory = "/changed" if blocker == "workspace" else "/work"
+    origin.execution_agent_id = agent.id
+    origin.execution_agent_revision = agent.revision
+    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: {
+        "filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep",
+    })
+    resolved = DirectoryResult(path=session.current_directory)
+    monkeypatch.setattr(ExecutionClient, "request", AsyncMock(side_effect=[
+        resolved, ExecutionClientError("file.pathNotFound") if blocker == "preflight" else resolved,
+    ]))
+    job = dict(id=uuid4(), session_id=session.id, run_id=origin.id, tool_call_id="shell",
+               execution_agent_id=agent.id, command="printf ready", status="running",
+               started_at=datetime.now(UTC), output={})
+    db.add_all([ShellJob(**job), Message(session_id=session.id, role="tool", tool_call_id="shell", content="{}",
+                             trust_level="private", provider_data={"_matoloop": {
+                                 "runId": str(origin.id), "toolName": "shell_run",
+                                 "shellExecution": {"id": str(job['id']), "currentDirectory": "/work"},
+                             }})])
+    origin.status = "waiting_approval"
+    await db.commit()
+    monkeypatch.setattr(shell_jobs, "AsyncSessionFactory", lambda: nullcontext(db))
+    monkeypatch.setattr(message_queue, "AsyncSessionFactory", lambda: nullcontext(db))
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible", trust_level="private")
+    model = ModelConfig(provider_id=provider.id, model_id="model")
+    monkeypatch.setattr(mock_agent_runtime, "load_effective_ai", AsyncMock(return_value=AiSettings(
+        providers=[provider], models=[model], default_model_id=model.id,
+    )))
+    schedule = Mock()
+    monkeypatch.setattr(AgentRuntime, "_schedule_run", schedule)
+    live = shell_jobs.LiveShellJob(ShellJob(**job), tree.user.id)
+    live.detached.set()
+    await live.finish("completed", 0)
+    entry_id = await db.scalar(select(QueuedMessage.id).where(QueuedMessage.session_id == session_id))
+    await message_queue.deliver_next(session.id)
+    before = schedule.call_count
+    origin.status = "completed"
+    await db.commit()
+    await message_queue.deliver_next(session_id)
+    await message_queue.deliver_next(session_id)
+    if blocker:
+        assert (schedule.call_count, await db.get(AgentRun, entry_id), await db.get(QueuedMessage, entry_id)) == (0, None, None)
+        return
+    [call] = schedule.call_args_list
+    anchor = await db.get(Message, call.args[0].input_message_id)
+    assert (before, anchor.role, anchor.provider_data["_matoloop"]["origin"]) == (0, "assistant", "host")
+
+
 async def test_message_submission_lookup_only_returns_owned_root_messages(tree, client):
     session, run, message = tree.records[0]
     child, child_run, _ = tree.records[1]

@@ -2738,6 +2738,9 @@ async def delete_session(
     keep_worktree: bool = False,
     expired_only: bool = False,
 ) -> None:
+    from mato_loop_backend.execution import shell_jobs
+    from mato_loop_backend.voice.admission import active_connection
+
     item = await db.scalar(
         select(ChatSession).where(
             ChatSession.id == session_id,
@@ -2749,8 +2752,6 @@ async def delete_session(
         raise SessionServiceError(404, "session.notFound")
     if item.parent_session_id is not None:
         raise SessionServiceError(403, "session.readOnly")
-    from mato_loop_backend.voice.admission import active_connection
-
     if expired_only and (item.delete_at is None or item.delete_at > datetime.now(UTC)):
         return
 
@@ -2918,6 +2919,8 @@ async def delete_session(
         ).limit(1)
     )).all():
         raise SessionServiceError(409, "session.runAlreadyActive")
+    if not await shell_jobs.stop_scope(user_id, storage_session_ids):
+        raise SessionServiceError(409, "process.outcomeUnknown")
     trashed_trees = []
     try:
         for storage_session_id, project_id in storage_sessions:

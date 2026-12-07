@@ -103,14 +103,19 @@
       </template>
       <template #overlay>
         <SessionActivityStrip
-          v-if="!composerReadOnly && (showActivityChips || showScrollToBottom)"
-          :key="routeSessionId"
+          v-if="showActivityChips || showShellJobs || (!composerReadOnly && showScrollToBottom)"
+          :key="composerScopeKey"
           :todos="showActivityChips ? chat.current.todos || emptyItems : emptyItems"
           :subagents="showActivityChips ? activeSubagents : emptyItems"
+          :session-id="shellJobSessionId"
+          :shell-jobs="showShellJobs ? shellJobs.activeJobs : emptyItems"
+          :pending-jobs="shellJobs.pending"
+          :shell-stop-disabled="!canStopShellJob"
+          @shell-job-action="runShellJobAction"
         >
           <template #end>
             <q-btn
-              v-if="showScrollToBottom"
+              v-if="!composerReadOnly && showScrollToBottom"
               class="chat-scroll-to-bottom"
               round
               unelevated
@@ -259,7 +264,7 @@
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { useRoute, useRouter } from 'vue-router'
 import RequestDock from 'src/features/chat/components/RequestDock.vue'
@@ -276,6 +281,7 @@ import { newSessionQueueKey, queueKeyForEntry, sessionScopeKey } from './state'
 import { readComposerDraft as parseComposerDraft } from './quote-drafts'
 import { useChatNavigation } from './useChatNavigation'
 import { useSessionTabs } from './useSessionTabs'
+import { shellJobContextKey, useShellJobsStore } from './shell-jobs'
 import SessionTabs from './components/SessionTabs.vue'
 import SessionActivityStrip from 'src/features/chat/components/SessionActivityStrip.vue'
 import SessionSettingsFields from 'src/features/chat/components/SessionSettingsFields.vue'
@@ -316,6 +322,7 @@ const router = useRouter()
 const $q = useQuasar()
 const { confirm } = useConfirm()
 const chat = useChatStore()
+const shellJobs = useShellJobsStore()
 const search = useSearchStore()
 const { enabled: sessionTabsEnabled, tabs: sessionTabs, position: sessionTabsPosition, activeKey: activeSessionTabKey } = useSessionTabs({ chat, route })
 const subagents = useSubagentStore()
@@ -408,6 +415,35 @@ const composerScopeKey = computed(() => JSON.stringify([
 const composerReadOnly = computed(() => Boolean(
   routeSession.value?.readOnly || routeSession.value?.archived || routeSession.value?.archivedAt
 ))
+const shellJobSessionId = computed(() => chat.draftOwnerUserId && !chat.loadError
+  && chat.selectedSessionId === routeSessionId.value && chat.current?.id === routeSessionId.value
+  ? routeSessionId.value : null)
+watch([shellJobSessionId, () => chat.draftOwnerUserId], ([id, owner]) => {
+  shellJobs.setSession(id, owner)
+  if (id) void shellJobs.refresh(id).catch(() => {})
+}, { immediate: true, flush: 'sync' })
+onBeforeUnmount(() => shellJobs.setSession(null, null))
+const canStopShellJob = computed(() => Boolean(shellJobSessionId.value && !routeSubagentId.value && !routeSession.value?.readOnly))
+const canBackgroundShellJob = computed(() => canStopShellJob.value && !composerReadOnly.value)
+async function runShellJobAction(job, action) {
+  const id = shellJobSessionId.value
+  const owner = chat.draftOwnerUserId
+  const allowed = action === 'stop' ? canStopShellJob : canBackgroundShellJob
+  if (!allowed.value || shellJobs.pending.has(job.id)) return
+  if (action === 'stop' && !await confirm('Der laufende Shell-Befehl wird abgebrochen.', 'Shell-Befehl stoppen?', { okLabel: 'Stoppen' })) return
+  if (id !== shellJobSessionId.value || owner !== chat.draftOwnerUserId || !allowed.value) return
+  try {
+    const updated = await shellJobs.performAction(id, job.id, action)
+    if (action === 'background' && updated?.background) $q.notify({ type: 'positive', message: 'Shell-Befehl in den Hintergrund verschoben.' })
+  } catch { /* Central API toast. */ }
+}
+provide(shellJobContextKey, {
+  sessionId: shellJobSessionId,
+  canAct: canBackgroundShellJob,
+  pending: computed(() => shellJobs.pending),
+  findForCall: shellJobs.findForCall,
+  performAction: runShellJobAction
+})
 const composerMatchesActive = computed(() => routeSessionId.value
   ? chat.current?.id === routeSessionId.value
   : !personalRequested.value && !chat.current && chat.selectedSessionId === null
@@ -537,8 +573,9 @@ const trustedImageOrigins = computed(() => (
 ))
 const showTranscript = computed(() => !chat.loadError && Boolean(routeSessionId.value
   ? chat.current?.id === routeSessionId.value : chat.current || chat.activeQueuedMessages.length))
-const showActivityChips = computed(() => Boolean(showTranscript.value && routeSession.value
+const showActivityChips = computed(() => Boolean(!composerReadOnly.value && showTranscript.value && routeSession.value
   && (chat.current.todos?.length || activeSubagents.value.length)))
+const showShellJobs = computed(() => Boolean(shellJobSessionId.value && !routeSubagentId.value && shellJobs.activeJobs.length))
 const showScrollToBottom = computed(() => showTranscript.value && transcriptView.value?.showScrollToBottom)
 const followingBottom = computed(() => transcriptView.value?.followingBottom ?? true)
 const positionLoadFailed = computed(() => transcriptView.value?.positionLoadFailed)

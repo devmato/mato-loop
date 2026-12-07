@@ -7,6 +7,7 @@ import { useApprovalStore } from 'stores/approvals'
 import { useAutomationStore } from 'stores/automations'
 import { useBrowserStore } from 'stores/browser'
 import { useChatStore } from 'src/features/chat/store'
+import { useShellJobsStore } from 'src/features/chat/shell-jobs'
 import { useSessionTabsStore } from 'src/features/chat/session-tabs-store'
 import { useVoiceStore } from 'src/features/voice/store'
 import { useControlCenterStore } from 'stores/control-center'
@@ -39,6 +40,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   const automations = useAutomationStore()
   const browser = useBrowserStore()
   const chat = useChatStore()
+  const shellJobs = useShellJobsStore()
   const sessionTabs = useSessionTabsStore()
   const voice = useVoiceStore()
   const home = useHomeStore()
@@ -240,6 +242,11 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     const projectChanges = changes.filter(change => change.resource === 'project_summaries' && change.projectId)
     const requests = []
     const reload = (resource, request, sessionId = null) => requests.push({ resource, sessionId, request })
+    const shellJobSessionId = shellJobs.sessionId
+    if (shellJobSessionId && shellJobSessionId === routeSessionId.value && route.name === 'chat'
+      && (all || changes.some(change => change.resource === 'shell_jobs' && (!change.sessionId || change.sessionId === shellJobSessionId)))) {
+      reload('shell_jobs', shellJobs.refresh(shellJobSessionId, config), shellJobSessionId)
+    }
     const queueChanges = changes.filter(change => change.resource === 'message_queue')
     if (all || queueChanges.some(change => !change.sessionId)) reload('message_queue', chat.refreshServerQueue())
     else if (queueChanges.length) {
@@ -348,6 +355,9 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     source.onopen = () => {
       if (disposed || changeSource !== source) return
       heartbeat()
+      if (shellJobs.sessionId && shellJobs.sessionId === routeSessionId.value && route.name === 'chat') {
+        queueChanges([{ resource: 'shell_jobs', sessionId: shellJobs.sessionId }])
+      }
     }
     source.onerror = () => {
       if (!disposed && changeSource === source) chat.setSessionHistorySyncInterrupted(true)

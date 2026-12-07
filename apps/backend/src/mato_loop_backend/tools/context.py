@@ -100,6 +100,7 @@ class ToolContext:
     skill_state: RunSkillState = field(default_factory=RunSkillState)
     check_permission: Callable[[ToolCall, PermissionRequest], Awaitable[PermissionDecision]] | None = None
     reuse_skill_history: bool = False
+    shell_background_allowed: bool = False
     approval_resolution: dict[str, str] = field(default_factory=dict)
     user_denied: bool = False
     execution_client: ExecutionClient | None = None

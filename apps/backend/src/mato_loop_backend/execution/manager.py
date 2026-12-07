@@ -217,8 +217,10 @@ class ExecutionAgentConnectionManager:
         timeout: float | None = None,
         on_event: EventHandler | None = None,
         expected_generation: int | None = None,
+        request_id: UUID | None = None,
+        on_dispatched: Callable[[], None] | None = None,
     ) -> ResponseMessage:
-        request = RequestMessage(id=uuid4(), operation=operation, arguments=arguments)
+        request = RequestMessage(id=request_id or uuid4(), operation=operation, arguments=arguments)
         payload = request.model_dump_json(by_alias=True)
         if len(payload.encode("utf-8")) > MAX_REQUEST_BYTES:
             raise ExecutionAgentError("executionAgent.requestTooLarge")
@@ -254,6 +256,8 @@ class ExecutionAgentConnectionManager:
                             raise ExecutionAgentError("executionAgent.replaced")
                     pending.dispatched = True
                     await connection.websocket.send_text(payload)
+                    if on_dispatched is not None:
+                        on_dispatched()
                 return await asyncio.shield(pending.future)
         except TimeoutError as exc:
             await self._abandon(agent_id, connection, generation, request.id)

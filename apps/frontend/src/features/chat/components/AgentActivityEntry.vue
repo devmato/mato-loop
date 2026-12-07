@@ -64,21 +64,31 @@
     </div>
   </div>
   <div
-    v-else-if="!outputOnly && ['tool', 'reasoning', 'context-summary'].includes(entry.type)"
+    v-else-if="(!outputOnly || showLiveGroupedShell) && ['tool', 'reasoning', 'context-summary'].includes(entry.type)"
     :class="isTool ? 'work-history__tool' : hasDetails ? 'work-history__reasoning' : 'work-history__reasoning-static'"
   >
     <AgentActivityRow
-      v-if="!entry.detailOnly || summary || hasDetails || statusIcon"
+      v-if="!entry.detailOnly || summary || hasDetails || statusIcon || canBackgroundShell"
       manual-focus
-      :class="isTool ? ['tool-call tool-call__header', `tool-call--${status.name}`, { 'tool-call--detail': entry.detailOnly }] : 'work-history__reasoning-header'"
+      :class="isTool ? ['tool-call tool-call__header', `tool-call--${status.name}`, { 'tool-call--detail': entry.detailOnly, 'tool-call--background-action': canBackgroundShell }] : 'work-history__reasoning-header'"
       :clickable="hasDetails"
       :aria-expanded="hasDetails ? detailsOpen : undefined"
       :aria-controls="hasDetails ? detailsId : undefined"
       :aria-label="hasDetails ? detailsLabel : undefined"
       @click="toggleDetails"
     >
+      <q-btn
+        v-if="canBackgroundShell"
+        class="work-history__activity-icon tool-call__background-action app-muted"
+        flat dense round padding="3px"
+        aria-label="In den Hintergrund"
+        :disable="shellJobContext.pending.value.has(linkedShellJob.id)"
+        @click.stop="shellJobContext.performAction(linkedShellJob, 'background')" @keydown.stop @keyup.stop
+      >
+        <q-icon name="flip_to_back" size="18px" aria-hidden="true" />
+      </q-btn>
       <q-icon
-        v-if="identity.icon && !entry.detailOnly"
+        v-else-if="identity.icon && !entry.detailOnly"
         :name="identity.icon"
         size="18px"
         class="work-history__activity-icon"
@@ -115,14 +125,21 @@
           <q-btn flat dense label="Erneut laden" @click="loadFullResult" />
         </div>
         <p v-else-if="tool.argumentsTruncated" role="status">Tool-Argumente sind noch nicht vollständig geladen.</p>
-        <ShellToolOutput v-if="shellCommandText" :command="shellCommandText" :output="shellOutput" />
+        <ShellToolOutput
+          v-if="terminalCommand"
+          :session-id="linkedShellJob?.background ? shellJobContext.sessionId.value : null"
+          :job-id="linkedShellJob?.background ? linkedShellJob.id : null"
+          :command="terminalCommand"
+          :output="shellOutput"
+          :exit-code="linkedShellJob?.exitCode"
+        />
         <div v-for="(item, index) in toolDetails" :key="index" class="q-mb-sm">
           <div class="text-weight-medium">{{ item.label }}</div>
           <ul v-if="item.format === 'list'" class="q-my-none q-pl-md"><li v-for="(value, i) in item.value" :key="i">{{ value }}</li></ul>
           <pre v-else-if="item.format === 'code'" class="activity-row__code q-ma-none">{{ item.value }}</pre>
           <div v-else>{{ item.value }}</div>
         </div>
-        <div v-if="resultMessage?.content && !shellCommandText && !errorDetails" class="q-mb-sm">
+        <div v-if="resultMessage?.content && !terminalCommand && !errorDetails" class="q-mb-sm">
           <div class="text-weight-medium">Tool-Ergebnis{{ resultMessage.contentTruncated ? ' (Vorschau)' : '' }}</div>
           <pre class="activity-row__code q-ma-none">{{ resultMessage.content }}</pre>
         </div>
@@ -179,7 +196,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, inject, nextTick, ref, useId, watch } from 'vue'
 import { api } from 'src/boot/axios'
 import { useChatStore } from 'src/features/chat/store'
 import { useSubagentStore } from 'src/stores/subagents'
@@ -189,6 +206,7 @@ import ChatFiles from 'src/features/chat/components/ChatFiles.vue'
 import MessageContent from 'src/features/chat/components/MessageContent.vue'
 import ShellToolOutput from 'src/features/chat/components/ShellToolOutput.vue'
 import SubagentRows from 'src/features/subagents/SubagentRows.vue'
+import { emptyShellJobOutput, shellJobContextKey, shellJobHasAction, shellJobStatus } from 'src/features/chat/shell-jobs'
 import { parseToolResult, shellCommand, toolIdentity, toolPresentation, toolStatus } from 'src/features/chat/tool-display'
 import { chatMessageText } from 'src/features/chat/transcript'
 
@@ -233,9 +251,24 @@ const resultMessage = computed(() => hydratedResult.value && hydratedResult.valu
 const result = computed(() => isTool.value ? parseToolResult(resultMessage.value?.content, props.entry.tool.name, resultMessage.value) : {})
 const toolInfo = computed(() => isTool.value ? toolPresentation(tool.value, props.entry.approval?.details?.displayItems) : null)
 const shellCommandText = computed(() => isTool.value ? shellCommand(tool.value) : '')
-const emptyShellOutput = Object.freeze({})
+const shellJobContext = inject(shellJobContextKey, null)
+const linkedShellJob = computed(() => {
+  if (!isTool.value || props.readOnly || !shellJobContext?.sessionId.value
+    || !['shell_run', 'shell.run'].includes(tool.value?.name)) return null
+  const message = resultMessage.value
+  const sessionId = message?.sessionId || tool.value.sessionId
+  if (sessionId && sessionId !== shellJobContext.sessionId.value) return null
+  const jobId = result.value.jobId
+  return shellJobContext.findForCall(props.entry.runId || message?.runId, tool.value.id, jobId)
+    || (jobId ? { id: jobId, background: true } : null)
+})
+const terminalCommand = computed(() => linkedShellJob.value?.command || shellCommandText.value)
+const canBackgroundShell = computed(() => shellJobContext?.canAct.value && !linkedShellJob.value?.background
+  && shellJobHasAction(linkedShellJob.value, 'background'))
+const showLiveGroupedShell = computed(() => props.entry.detailOnly && props.entry.active
+  && shellJobContext?.canAct.value && Boolean(linkedShellJob.value))
 const shellOutput = computed(() => typeof result.value.stdout === 'string' ? result.value
-  : props.entry.readProcessOutput?.(props.entry.tool.id) || props.entry.processOutput || emptyShellOutput)
+  : props.entry.readProcessOutput?.(props.entry.tool.id) || props.entry.processOutput || emptyShellJobOutput)
 const status = computed(() => {
   if (isGroup.value) {
     const statuses = props.entry.items.map(toolStatus)
@@ -251,6 +284,9 @@ const statusIcon = computed(() => ({
 })[status.value.name])
 const summary = computed(() => {
   if (!isTool.value) return reasoningSummary.value ? '' : props.entry.presentation?.summary
+  if (linkedShellJob.value?.status) {
+    return [toolInfo.value.summary, shellJobStatus(linkedShellJob.value)].filter(Boolean).join(' · ')
+  }
   return result.value.summary || toolInfo.value.summary
 })
 const errorDetails = computed(() => result.value.errorMessage || '')
@@ -262,7 +298,7 @@ const hasDetails = computed(() => {
       .replace(/^\*{1,2}|\*{1,2}$/g, '').replace(/\s+/g, ' ').trim()
     return Boolean(text && text !== reasoningSummary.value)
   }
-  return Boolean(tool.value?.argumentsTruncated || resultMessage.value?.content || errorDetails.value || shellCommandText.value || toolDetails.value.length || props.entry.text?.trim() || props.entry.blocks?.length)
+  return Boolean(linkedShellJob.value || tool.value?.argumentsTruncated || resultMessage.value?.content || errorDetails.value || shellCommandText.value || toolDetails.value.length || props.entry.text?.trim() || props.entry.blocks?.length)
 })
 const detailKey = computed(() => isTool.value ? `${props.entry.runId || ''}:${props.entry.tool.id || props.entry.key}` : props.entry.key)
 const detailsOpen = computed(() => props.expandedDetails.has(detailKey.value))

@@ -213,6 +213,8 @@ _SHELL_DELETE = ToolAction(
     "shell.delete", "Erkannte Shell-Löschaktionen", category="delete", mutates=True
 )
 
+_SHELL_JOB_STOP = ToolAction("shell.job.stop", "Shell-Hintergrundjob stoppen", category="write", mutates=True)
+
 _SYSTEM_INFO = ToolAction(
     "system.info", "Systeminformationen", category="read"
 )

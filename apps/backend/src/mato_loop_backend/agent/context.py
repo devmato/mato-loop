@@ -180,7 +180,8 @@ def project_context_updates(
     for index, message in enumerate(messages):
         projected.append(message)
         source = message.get("source_message_id") or source
-        if index + 1 == len(messages) or not messages[index + 1].get(HOST_RUNTIME_CONTEXT):
+        if (index + 1 == len(messages) or messages[index + 1].get("source_message_id")
+                or not messages[index + 1].get(HOST_RUNTIME_CONTEXT)):
             projected.extend(replay.pop(source, ()))
             source = None
     pending = []
@@ -220,9 +221,9 @@ def record_context_updates(records: list[Message], updates: list[dict]) -> None:
         }}
 
 
-def context_stamp(records: list[Message], key: str, content: str) -> list[str] | None:
+def context_stamp(records: list[Message], key: str, content: str, *, host_turn: Message | None = None) -> list[str] | None:
     users = (item for item in reversed(records) if item.role == "user" and item.error_code is None)
-    current = next(users, None)
+    current = host_turn if host_turn is not None else next(users, None)
     if current is None or not content:
         return None
     digest = hashlib.sha256(content.encode()).hexdigest()
@@ -231,7 +232,7 @@ def context_stamp(records: list[Message], key: str, content: str) -> list[str] |
         return host.get("turnContextAnchors", {}).get(key)
 
     stamp = saved(current)
-    if not stamp:
+    if not stamp and host_turn is None:
         for previous in users:
             host = (previous.provider_data or {}).get("_matoloop", {})
             stamp = saved(previous)
@@ -253,8 +254,9 @@ def with_runtime_context(
     return [*messages[:pos], block, *messages[pos:]]
 
 
-def place_turn_context(messages: list[dict[str, Any]], records: list[Message], key: str, content: str):
-    stamp = context_stamp(records, key, content)
+def place_turn_context(messages: list[dict[str, Any]], records: list[Message], key: str, content: str, *,
+                       host_turn: Message | None = None):
+    stamp = context_stamp(records, key, content, host_turn=host_turn)
     anchor = stamp[1] if stamp else None
     if stamp and not any(m.get("source_message_id") == anchor for m in messages):
         anchor = next((m["source_message_id"] for m in reversed(messages)
@@ -364,9 +366,20 @@ class ContextManager:
         # attached to this session for updating replay and compaction state.
         projection_records = {item.id: _projection_record(item) for item in records}
         current_user = next((item for item in reversed(records) if item.role == "user"), None)
+        host_turn = agent_projection.shell_completion_turn(
+            records, attachment_service.run_id if attachment_service else None, target_trust_level,
+        )
+        reminder_anchor = host_turn if host_turn is not None else current_user
         runtime_stamp = None
         revocable_stamp = None
         reminders = {str(message_id): text for message_id, text in (runtime_history or {}).items()}
+        for item in records:
+            if agent_projection.shell_completion_visible(item, target_trust_level):
+                saved = item.provider_data["_matoloop"].get("runtimeContext")
+                if isinstance(saved, dict) and saved.get("replaySafe") is True and isinstance(saved.get("text"), str):
+                    reminders[str(item.id)] = saved["text"]
+        if host_turn is not None and runtime_context:
+            reminders[str(host_turn.id)] = runtime_context
         tool_history = (agent_projection._ToolHistory(list(projection_records.values()))
                         if load_skill_results is not None else None)
 
@@ -407,8 +420,8 @@ class ContextManager:
                 elif message.get(agent_projection._HOST_TOOL_RESULT_REFERENCE):
                     result_diagnostics[source] = {"representation": "preview-or-reference"}
             changed = False
-            if current_user is not None:
-                data = current_user.provider_data or {}
+            if reminder_anchor is not None:
+                data = reminder_anchor.provider_data or {}
                 host = data.get("_matoloop", {})
                 anchors = host.get("turnContextAnchors", {})
                 updated_anchors = dict(anchors)
@@ -417,16 +430,16 @@ class ContextManager:
                 if revocable_stamp:
                     updated_anchors["access"] = revocable_stamp
                 if updated_anchors != anchors:
-                    current_user.provider_data = {**data, "_matoloop": {**host, "turnContextAnchors": updated_anchors}}
+                    reminder_anchor.provider_data = {**data, "_matoloop": {**host, "turnContextAnchors": updated_anchors}}
                     changed = True
-                data = current_user.provider_data or {}
+                data = reminder_anchor.provider_data or {}
                 host = data.get("_matoloop", {})
                 # Keep this turn's reminder so later state changes append instead of moving it.
                 saved = ({"text": runtime_context, "replaySafe": True}
-                         if runtime_stamp and runtime_stamp[1] == str(current_user.id) else host.get("runtimeContext"))
+                         if runtime_stamp and runtime_stamp[1] == str(reminder_anchor.id) else host.get("runtimeContext"))
                 updated_host = {**host, **({"runtimeContext": saved} if saved else {})}
                 if updated_host != host:
-                    current_user.provider_data = {**data, "_matoloop": updated_host}
+                    reminder_anchor.provider_data = {**data, "_matoloop": updated_host}
                     changed = True
             for item in (active_records if readback_limits else ()):
                 if item.id not in readback_limits or getattr(item, "_interleaved_review", False):
@@ -503,12 +516,12 @@ class ContextManager:
                             replayed.append(runtime_context_message(text))
                     messages = replayed
                 if runtime_context:
-                    runtime_stamp = context_stamp(records, "runtime", runtime_context)
+                    runtime_stamp = context_stamp(records, "runtime", runtime_context, host_turn=host_turn)
                     anchor = runtime_stamp[1] if runtime_stamp else None
                     if anchor not in reminders or not any(message.get("source_message_id") == anchor for message in messages):
-                        messages, runtime_stamp = place_turn_context(messages, records, "runtime", runtime_context)
+                        messages, runtime_stamp = place_turn_context(messages, records, "runtime", runtime_context, host_turn=host_turn)
                 if revocable_context:
-                    messages, revocable_stamp = place_turn_context(messages, records, "access", revocable_context)
+                    messages, revocable_stamp = place_turn_context(messages, records, "access", revocable_context, host_turn=host_turn)
                 if project_updates is not None:
                     messages = project_updates(messages)
                 total = await estimate_request(messages)
@@ -613,7 +626,7 @@ class ContextManager:
             )
             # Only canonical completed prefixes may become shared durable summaries.
             boundary = min(boundary, next((i for i, item in enumerate(active_records)
-                if getattr(item, "_interleaved_review", False)), len(active_records)))
+                if getattr(item, "_interleaved_review", False) or (host_turn is not None and item.id == host_turn.id)), len(active_records)))
             safe = {0}
             high_position = -1
             for index, item in enumerate(active_records[:boundary], 1):
@@ -656,8 +669,12 @@ class ContextManager:
             # Keep the newest completed messages as bounded text beside the summary.
             tail_tokens = max(0, min(15_000, target_tokens - estimated - summary_reserve - summary_overhead))
             # Use only what the normal projection made visible, never raw canonical text.
+            # Shell job evidence and captured readbacks stay in the source chat, not a shared summary.
+            shell_updates = {str(item) for item in agent_projection.shell_job_result_ids(records)}
+            shell_updates.update(str(item.id) for item in prefix if agent_projection._shell_job_results(item) is not None)
             wire_history = {message.get("source_message_id"): message
-                            for message in agent_projection.model_browser_observations(base_messages)}
+                            for message in agent_projection.model_browser_observations(base_messages)
+                            if message.get("source_message_id") not in shell_updates}
             transcript = []
             raw_results: set[UUID | tuple[UUID, str]] = set()
             for item in prefix:
@@ -677,6 +694,9 @@ class ContextManager:
             def projected_prefix(boundary):
                 cut = next((i for i, message in enumerate(base_messages)
                             if boundary is not None and message.get("source_message_id") == str(boundary.id)), 0)
+                if any(message.get("source_message_id") in shell_updates for message in base_messages[:cut]):
+                    # Preserve the fast path only for an authorized, intact wire prefix.
+                    return []
                 result = [dict(message) for message in base_messages[:cut]]
                 agent_projection._strip_projection_metadata(result)
                 return result

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -20,8 +21,14 @@ from mato_loop_backend.execution import (
 )
 from mato_loop_backend.execution.manager import execution_agent_connections
 from mato_loop_backend.execution.protocol import MAX_REQUEST_BYTES, RequestMessage
+from mato_loop_backend.execution.shell_jobs import (
+    BackgroundSource,
+    LiveShellJob,
+    matching_background_job,
+    register,
+)
 from mato_loop_backend.execution.terminals import ShellOutput, terminal_coordinator
-from mato_loop_backend.models import AgentRun, ExecutionAgent, UserAccount
+from mato_loop_backend.models import AgentRun, ExecutionAgent, ShellJob, UserAccount
 from mato_loop_backend.permissions.policy import (
     PermissionDecision,
     administrator_permission,
@@ -227,7 +234,7 @@ async def _change_directory(
     return ToolResult.json({"currentDirectory": result.path})
 
 
-async def _run_process(
+async def _capture_process(
     context: ToolContext,
     operation: str,
     arguments: dict[str, Any],
@@ -236,15 +243,13 @@ async def _run_process(
     executed_arguments: dict[str, Any],
     redacted_values: tuple[str, ...] = (),
     inspection: ShellInspectResult | None = None,
+    execution: ShellOutput,
+    job: LiveShellJob | None = None,
 ) -> ToolResult:
     output = {"stdout": "", "stderr": ""}
     published_output = dict(output)
     consumed_output = {"stdout": 0, "stderr": 0}
     client = files_access.workspace_client(context)
-    # Inspection and authorization are complete. Do not retain the run's DB
-    # connection for the lifetime of the remote process or its output stream.
-    await context.db.commit()
-    execution = ShellOutput(str(uuid4()), datetime.now(UTC))
     async with terminal_coordinator.capture_shell_output(
         user_id=context.session.user_id,
         session_id=context.session.id,
@@ -259,6 +264,14 @@ async def _run_process(
         prefix = "sudo " if operation == "administrator.run" else "$ "
         await display(f"\n{prefix}{command}\n")
 
+        async def emit(channel: str, text: str) -> None:
+            await display(text)
+            if job is None or not job.detached.is_set():
+                await run_events.publish(context.run_id, {
+                    "type": "process.output", "toolCallId": context.tool_call.id,
+                    "stream": channel, "delta": text,
+                })
+
         async def publish(event: Any) -> None:
             channel = event.event
             output[channel] += event.data
@@ -267,31 +280,31 @@ async def _run_process(
             )[channel]
             if text:
                 consumed_output[channel] = max(output[channel].rfind("\n"), output[channel].rfind("\r")) + 1
-                await display(text)
-                await run_events.publish(context.run_id, {
-                    "type": "process.output", "toolCallId": context.tool_call.id,
-                    "stream": channel, "delta": text,
-                })
                 published_output[channel] += text
+                if job:
+                    job.set_output(dict(published_output))
+                await emit(channel, text)
 
         result = None
         try:
             result = await client.request(
                 operation, arguments, ProcessResult, timeout=3_610, on_event=publish,
+                **({"request_id": job.row.id, "on_dispatched": job.ready.set} if job else {}),
             )
             assert isinstance(result, ProcessResult)
         finally:
             truncated = (result.stdout_truncated or result.stderr_truncated) if result else bool(redacted_values)
             safe_output = redact_process_output(output, redacted_values, truncated=truncated)
-            if safe_output != published_output:
-                for channel, text in safe_output.items():
-                    delta = text[len(published_output[channel]):]
-                    if delta:
-                        await display(delta)
-                        await run_events.publish(context.run_id, {
-                            "type": "process.output", "toolCallId": context.tool_call.id,
-                            "stream": channel, "delta": delta,
-                        })
+            if job:
+                job.set_output({**safe_output, "truncated": truncated})
+            for channel, text in safe_output.items():
+                if delta := text[len(published_output[channel]):]:
+                    await emit(channel, delta)
+    if job:
+        await job.finish(
+            "timed_out" if result.timed_out else "failed" if result.exit_code != 0 else "completed",
+            result.exit_code,
+        )
     error = (ToolResult.error("process.timedOut" if result.timed_out else "process.commandFailed")
              if result.timed_out or result.exit_code != 0 else None)
     tool_result = ToolResult.json(
@@ -312,6 +325,113 @@ async def _run_process(
         tool_result.is_error = True
         tool_result.metadata.update(error.metadata)
     return tool_result
+
+
+def _pending_shell_result(
+    job_id: str, status: str, source: BackgroundSource | None, *, metadata: dict | None = None,
+) -> ToolResult:
+    transition = {
+        "user": "The user moved the running command to the background.",
+        "auto": "The host moved the command to the background after the foreground wait time.",
+        "agent": "You started the command in the background.",
+    }.get(source, "The command is running in the background.")
+    return ToolResult.json({
+        "jobId": job_id, "status": status, "backgroundSource": source,
+        "message": f"{transition} The same process is still running. No final output or exit status is available. "
+                   "Continue independent work. Wait for the host's final result before taking any step that depends on it. "
+                   "Do not predict the result, poll for completion, or repeat the command. "
+                   "If no independent work remains, briefly report that the command is still running.",
+    }, metadata=metadata)
+
+
+async def _run_process(
+    context: ToolContext, operation: str, arguments: dict[str, Any], *,
+    requested_arguments: dict[str, Any], executed_arguments: dict[str, Any],
+    redacted_values: tuple[str, ...] = (), inspection: ShellInspectResult | None = None,
+    background: bool = False,
+) -> ToolResult:
+    from mato_loop_backend.settings.models import UserPreferences
+    from mato_loop_backend.settings.store import SettingsStore
+
+    eligible = context.shell_background_allowed and operation == "shell.run" and not redacted_values
+    if background and not eligible:
+        return ToolResult.error("process.backgroundUnavailable")
+    preferences = await SettingsStore.load(context.db, UserPreferences, user_id=context.session.user_id) if eligible else None
+    await context.db.commit()
+    job_id = uuid4()
+    execution = ShellOutput(str(job_id), datetime.now(UTC))
+    options = dict(requested_arguments=requested_arguments, executed_arguments=executed_arguments,
+                   redacted_values=redacted_values, inspection=inspection, execution=execution)
+    if not eligible:
+        return await _capture_process(context, operation, arguments, **options)
+
+    client = files_access.workspace_client(context)
+    command_key = (arguments["currentDirectory"], arguments["command"])
+    if existing := matching_background_job(context.session.id, context.run_id, client.agent_id, command_key):
+        return _pending_shell_result(str(existing.row.id), existing.row.status, existing.background_source)
+    command = redact_process_output({"command": arguments["command"]})["command"].replace("\x00", "")
+    job = LiveShellJob(ShellJob(
+        id=job_id, session_id=context.session.id, run_id=context.run_id, tool_call_id=context.tool_call.id,
+        execution_agent_id=client.agent_id, command=command, status="running", started_at=execution.started_at,
+        output={"stdout": "", "stderr": ""},
+    ), context.session.user_id, command_key=command_key)
+
+    async def execute() -> ToolResult:
+        try:
+            return await _capture_process(context, operation, arguments, job=job, **options)
+        except asyncio.CancelledError:
+            await job.finish("unknown")
+            raise
+        except ExecutionClientError as exc:
+            status = "cancelled" if exc.code == "process.interrupted" else (
+                "unknown" if exc.code.endswith("outcomeUnknown") else "failed"
+            )
+            await job.finish(status)
+            raise
+        except Exception:
+            await job.finish("unknown")
+            raise
+
+    task = asyncio.create_task(execute())
+    register(job, task)
+    ready = asyncio.create_task(job.ready.wait())
+    detached = asyncio.create_task(job.detached.wait())
+    try:
+        await asyncio.wait((task, ready), return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            return task.result()
+        job.publish()
+        if not background:
+            delay = preferences.shell_background_after_seconds if preferences and preferences.shell_auto_background else None
+            timeout = arguments.get("timeoutSeconds")
+            if timeout is not None and delay is not None and timeout <= delay:
+                delay = None
+            done, _ = await asyncio.wait((task, detached), timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+            if task in done and not job.detached.is_set():
+                return task.result()
+        if not job.detached.is_set():
+            await job.background("agent" if background else "auto")
+        if not job.detached.is_set():
+            return await task
+        return _pending_shell_result(execution.id, "running", job.background_source, metadata={
+            "shellExecution": {"id": execution.id, "startedAt": execution.started_at.isoformat(),
+                               "currentDirectory": command_key[0]},
+        })
+    except asyncio.CancelledError:
+        if job.detached.is_set():
+            await job.stop(suppress_wakeup=True)
+        else:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        raise
+    except Exception:
+        if not job.detached.is_set() and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        raise
+    finally:
+        ready.cancel()
+        detached.cancel()
 
 
 async def _authorize_shell(context: ToolContext, requests, reference=None) -> bool:
@@ -344,6 +464,8 @@ async def _authorize_shell(context: ToolContext, requests, reference=None) -> bo
 
 
 async def _shell_run(arguments: ShellRunArguments, context: ToolContext) -> ToolResult:
+    if arguments.background and (not context.shell_background_allowed or arguments.elevated or arguments.environment):
+        return ToolResult.error("process.backgroundUnavailable")
     client = files_access.workspace_client(context)
     if client.current_directory is None:
         return ToolResult.error("permission.denied")
@@ -450,6 +572,7 @@ async def _shell_run(arguments: ShellRunArguments, context: ToolContext) -> Tool
         executed_arguments=executed,
         redacted_values=tuple(environment.values()),
         inspection=inspection,
+        background=arguments.background,
     )
 
 
@@ -517,6 +640,10 @@ SHELL_RUN = ToolDefinition(
              "Normal consent is computer/category-bound. The user can edit staged commands; results report "
              "requested and executed arguments. Optional timeout: seconds, 0 < timeout <= 3600; null uses the "
              "agent default, capped locally. Nonzero exits/timeouts return errors with bounded output. "
+             "For a standalone command in an interactive chat, use background=true to return a job ID "
+             "before it finishes. A user action or preference can also move a waiting command to the background. "
+             "A running job is not a successful result. Continue only independent work; do not poll or rerun it. "
+             "The host delivers the terminal result. Backgrounding does not extend the hard time limit. "
              "elevated=true runs as administrator with the same category checks. Use environment references; "
              "sudo preserves only explicitly named variables. Omit sudo_password_ref to reuse authentication "
              "or request missing administrator input directly. Pass an existing matching reference explicitly; "

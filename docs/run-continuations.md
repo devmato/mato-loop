@@ -21,4 +21,18 @@ The transcript keeps earlier standalone answers and visible outputs above a dire
 
 Elevated shell retry detection includes the selected agent and effective sudo reference, including automatically reused references. Newly supplied authentication allows the same command to be retried; unchanged authentication or input for another agent does not reset failed-call protection. A `process.sudoAuthFailed` response discards the matching temporary sudo reference so protected input can collect a correction. Other process errors retain it, and stored personal variables are never deleted by this recovery.
 
+## Background shell jobs
+
+An admitted `shell_run` in a regular chat can return a job ID while the same process keeps running. Explicit background starts, user actions on the tool entry, and the personal foreground-wait timer all use the same transition. The existing hard timeout, execution-agent binding, and command approval still apply. Commands with elevated access or protected environment references and commands outside regular chats stay in the foreground.
+
+The pending tool result names who moved the command to the background and records the first successful transition as `backgroundSource: agent`, `user`, or `auto`. A later request to detach the same job does not change it.
+
+The job retains bounded redacted output and a terminal status separately from the original run. A normal response does not stop the job. Explicitly stopping the originating run requests job cancellation and suppresses automatic continuation; stopping an individual job does not stop the chat. A lost execution is marked unknown. The job result and an internal reference in the existing message queue are saved together. Once the chat has no active run, the queue can admit one same-session continuation. The result is host-origin evidence, not a user message or an authorization. The agent waits for the result before dependent steps, then continues any unfinished work with normal permissions without repeating the original command. Eligibility is checked against current session and model access.
+
+In a regular chat, `shell_job` lists jobs or inspects bounded output on demand using the original `shell_run` result's trust level. Stopping requires a specific job ID and uses the same cancellation path as the chip, with a separate agent permission. The model's tool contracts do not change as jobs start, produce output, or finish.
+
+A failed cancel send leaves the job running and the stop action available. A sent cancel is not a confirmed stop. Account deactivation and chat or project removal stop scoped background jobs without waking a new agent run. If a live job does not confirm termination, removal returns an error rather than proceeding. A running or stopping job also prevents removal of its worktree.
+
+## Elevated environments
+
 For `shell_run(elevated=true)`, the backend resolves only explicitly requested environment references after authorization. The Agent passes the validated environment as structured data to its fixed privileged worker, never in the command or argument vector. The worker supplies only those values and its host-controlled execution environment to the isolated command. Sudo cannot silently drop a requested variable. The existing output redaction covers both the sudo password and explicit environment values.

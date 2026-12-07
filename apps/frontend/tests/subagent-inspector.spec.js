@@ -20,6 +20,7 @@ import SubagentInspector from '../src/features/subagents/SubagentInspector.vue'
 import SubagentRows from '../src/features/subagents/SubagentRows.vue'
 import AgentActivityPanel from '../src/features/chat/components/AgentActivityPanel.vue'
 import SessionActivityStrip from '../src/features/chat/components/SessionActivityStrip.vue'
+import { shellJobContextKey, useShellJobsStore } from '../src/features/chat/shell-jobs'
 import RequestDock from '../src/features/chat/components/RequestDock.vue'
 import FileChanges from '../src/features/chat/components/FileChanges.vue'
 import SubagentRequestLink from '../src/features/subagents/SubagentRequestLink.vue'
@@ -311,6 +312,63 @@ describe('subagent inspector navigation and presentation', () => {
     await new Promise((resolve) => terminal.write('', resolve))
     expect(Array.from({ length: 5 }, (_, index) => terminal.buffer.active.getLine(index).translateToString(true)))
       .toEqual(['$ sudo -n true', 'printf "done\\n"', 'first', 'done', 'warning'])
+  })
+
+  it('moves a live shell call from a collapsed tool group to the activity strip without remounting its terminal', async () => {
+    vi.spyOn(Terminal.prototype, 'open').mockImplementation(() => {})
+    vi.spyOn(Terminal.prototype, 'loadAddon').mockImplementation(() => {})
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    vi.stubGlobal('EventSource', class { addEventListener() {} close() {} })
+    const pinia = createPinia()
+    const jobs = useShellJobsStore(pinia)
+    jobs.setSession('session', 'owner')
+    const job = { id: 'job', runId: 'run', toolCallId: 'call', status: 'running', command: 'sleep 10', background: false, actions: ['background'] }
+    jobs.applySummary('session', job)
+    api.post.mockResolvedValueOnce({ data: { ...job, background: true, actions: ['stop'] } })
+    const entry = { key: 'call', type: 'tool', runId: 'run', batchId: 'batch', tool: { id: 'call', name: 'shell_run', arguments: { command: job.command } } }
+    root = document.createElement('div')
+    document.body.append(root)
+    app = createApp({ render: () => [
+      h(AgentActivityPanel, {
+        running: true,
+        activity: { phase: 'processing_tool', toolCallId: 'call' },
+        history: { entries: [{ ...entry, key: 'previous', tool: { ...entry.tool, id: 'previous' }, result: {} }, entry] }
+      }),
+      h(SessionActivityStrip, { sessionId: 'session', shellJobs: jobs.activeJobs })
+    ] })
+    app.provide(shellJobContextKey, {
+      sessionId: ref('session'), canAct: ref(true), pending: computed(() => jobs.pending), findForCall: jobs.findForCall,
+      performAction: (job, action) => jobs.performAction('session', job.id, action)
+    })
+    app.use(pinia).use(Quasar, { components })
+    mountApp()
+    const terminal = () => root.querySelector('.work-history__reasoning-detail .shell-tool-output')
+    const action = () => root.querySelector('button[aria-label="In den Hintergrund"]')
+    const chip = () => root.querySelector('button.session-activity__chip[aria-label^="Shell:"]')
+    const collapsedAction = action()
+    expect([root.querySelector('.work-history__tool-group-header')?.getAttribute('aria-expanded'), Boolean(collapsedAction)])
+      .toEqual(['false', true])
+    root.querySelector('.tool-call__header').click()
+    await nextTick()
+    expect(action()).toBe(collapsedAction)
+    const originalTerminal = terminal()
+    const before = [Boolean(originalTerminal), Boolean(action()), Boolean(chip())]
+    action().click()
+    await vi.waitFor(() => expect([before, [terminal() === originalTerminal, Boolean(action()), Boolean(chip())]])
+      .toEqual([[true, true, false], [true, false, true]]))
+    chip().click()
+    await nextTick()
+    const panel = () => root.querySelector('[aria-label="Shell-Ausgabe"]')
+    const wasOpen = Boolean(panel())
+    chip().click()
+    await nextTick()
+    expect(panel()).toBeNull()
+    chip().click()
+    await nextTick()
+    jobs.applySummary('session', { ...job, background: true, status: 'completed', exitCode: 0, actions: [] })
+    await nextTick()
+    expect([wasOpen, Boolean(chip()), Boolean(panel()), terminal() === originalTerminal])
+      .toEqual([true, false, false, true])
   })
 
   it('keeps status text neutral and only marks working squares for animation', async () => {

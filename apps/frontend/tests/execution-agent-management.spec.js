@@ -16,6 +16,7 @@ vi.mock('quasar', async () => ({
 vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), patch: vi.fn(), post: vi.fn() } }))
 
 import ExecutionAgentSettingsPage from '../src/features/computers/ExecutionAgentSettingsPage.vue'
+import ComputerSettingsPage from '../src/features/computers/ComputerSettingsPage.vue'
 import { useExecutionAgentStore } from '../src/stores/execution-agents'
 import { notifyError } from 'src/utils/notifications'
 import { api } from 'src/boot/axios'
@@ -28,12 +29,12 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-function mountPage() {
+function mountPage(component = ExecutionAgentSettingsPage) {
   window.scrollTo = vi.fn()
   root = document.createElement('div')
   document.body.append(root)
   const pinia = createPinia()
-  app = createApp({ render: () => h(ExecutionAgentSettingsPage) })
+  app = createApp({ render: () => h(component) })
   app.use(pinia)
   app.use(Quasar, {
     components: {
@@ -48,6 +49,20 @@ function mountPage() {
   app.mount(root)
   return pinia
 }
+
+it('opens shell settings first and shows the existing device manager in the second tab', async () => {
+  api.get.mockResolvedValue({ data: { items: [] } })
+  mountPage(ComputerSettingsPage)
+  const tabs = [...root.querySelectorAll('[role="tab"]')]
+  const initial = [
+    ...tabs.map(tab => [tab.querySelector('.q-tab__label').textContent, tab.getAttribute('aria-selected')]),
+    Boolean(root.querySelector('input[type="number"]')),
+    root.textContent.includes('Computer hinzufügen')
+  ]
+  tabs[1].click()
+  await vi.waitFor(() => expect([initial, root.textContent.includes('Computer hinzufügen')])
+    .toEqual([[['Einstellungen', 'true'], ['Geräte', 'false'], true, false], true]))
+})
 
 it.each([
   [{ loading: true, loaded: false, loadFailed: false }, 'Computer werden geladen …'],

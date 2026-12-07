@@ -33,6 +33,7 @@ from mato_loop_backend.sessions.state import deleted_session_clause, session_wor
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running", "waiting_approval", "waiting_input")
+SHELL_RESULT = "_shell_result"
 _deliveries: dict[UUID, asyncio.Task[None]] = {}
 _history_undos: set[UUID] = set()
 
@@ -125,6 +126,7 @@ def entry_payload(entry, session):
 async def list_entries(db, user_id, *, session_ids=None):
     statement = select(QueuedMessage, ChatSession).join(ChatSession).where(
         ChatSession.user_id == user_id, ~deleted_session_clause(),
+        ~QueuedMessage.payload.has_key(SHELL_RESULT),
     )
     if session_ids is not None:
         statement = statement.where(QueuedMessage.session_id.in_(session_ids))
@@ -161,8 +163,10 @@ async def _lock_queue_head(db, session_id, owner_id):
         AgentRun.session_id == session_id, AgentRun.parent_run_id.is_(None), AgentRun.status.in_(ACTIVE),
     )):
         return None, None
+    # User submissions retain FIFO priority. Internal completions may not block them.
+    internal = QueuedMessage.payload.has_key(SHELL_RESULT)
     entry = await db.scalar(select(QueuedMessage).where(QueuedMessage.session_id == session_id)
-                            .order_by(QueuedMessage.position).limit(1).execution_options(populate_existing=True))
+                            .order_by(internal, QueuedMessage.position).limit(1).execution_options(populate_existing=True))
     return session, entry
 
 
@@ -183,6 +187,11 @@ async def deliver_next(session_id):
         if entry is None or entry.paused:
             return
         entry_id = entry.id
+        if SHELL_RESULT in entry.payload:
+            from mato_loop_backend.agent.shell_job_delivery import admit
+
+            await admit(db, session, entry)
+            return
         try:
             if blocked := await session_work_blocked(db, session):
                 raise SessionServiceError(409, blocked)

@@ -1,39 +1,66 @@
 <template>
-  <div v-if="todos.length || subagents.length || $slots.end" class="session-activity">
+  <div v-if="todos.length || subagents.length || shellJobs.length || $slots.end" class="session-activity">
     <div class="row no-wrap items-center session-activity__chips">
-      <q-btn
+      <SessionActivityChip
         v-if="todos.length"
-        type="button"
-        dense no-caps rounded unelevated
         icon="checklist"
-        class="session-activity__chip text-caption"
         :aria-label="`Aufgaben · ${completedCount} von ${todos.length} erledigt`"
-        :aria-expanded="selected === 'todos'"
+        :expanded="selected === 'todos'"
         :aria-controls="selected === 'todos' ? detailsId : undefined"
         @click="toggle('todos')"
       >
         <span class="session-activity__label">Aufgaben ·</span>
         <span class="session-activity__count session-activity__count--tasks">{{ completedCount }}/{{ todos.length }}</span>
-      </q-btn>
-      <q-btn
+      </SessionActivityChip>
+      <SessionActivityChip
         v-if="subagents.length"
-        type="button"
-        dense no-caps rounded unelevated
         icon="account_tree"
-        class="session-activity__chip text-caption"
         :aria-label="`Subagenten · ${subagents.length} aktiv`"
-        :aria-expanded="selected === 'subagents'"
+        :expanded="selected === 'subagents'"
         :aria-controls="selected === 'subagents' ? detailsId : undefined"
         @click="toggle('subagents')"
       >
         <span class="session-activity__label">Subagenten ·</span>
         <span class="session-activity__count">{{ subagents.length }}</span>
         <span class="session-activity__label">aktiv</span>
-      </q-btn>
+      </SessionActivityChip>
+      <div v-if="shellJobs.length" class="session-activity__jobs row no-wrap items-center q-py-xs">
+        <SessionActivityChip
+          v-for="job in shellJobs" :key="job.id"
+          icon="terminal"
+          :aria-label="`Shell: ${job.command || 'Befehl'} · ${shellJobStatus(job)}`"
+          :expanded="job.id === selectedJob?.id"
+          :aria-controls="job.id === selectedJob?.id ? detailsId : undefined"
+          @click="toggle(job.id)"
+        >
+          <span class="ellipsis">{{ job.command || 'Shell-Befehl' }}</span>
+          <template #action>
+            <q-btn
+              v-if="!shellStopDisabled && shellJobHasAction(job, 'stop')"
+              dense round flat size="sm"
+              class="col-auto q-mr-xs"
+              :aria-label="`Shell-Befehl stoppen: ${job.command || 'Befehl'}`"
+              :disable="pendingJobs.has(job.id)"
+              @click="emit('shell-job-action', job, 'stop')"
+            >
+              <q-icon name="crop_square" color="negative" aria-hidden="true" />
+            </q-btn>
+          </template>
+        </SessionActivityChip>
+      </div>
       <div v-if="$slots.end" class="session-activity__end"><slot name="end" /></div>
     </div>
     <q-card v-if="selected" :id="detailsId" flat class="session-activity__details app-surface overflow-hidden q-mb-xs">
-      <template v-if="selected === 'todos'">
+      <div v-if="selectedJob" role="region" aria-label="Shell-Ausgabe">
+        <ShellToolOutput
+          :key="selectedJob.id"
+          class="no-border-radius"
+          :session-id="sessionId"
+          :job-id="selectedJob.id"
+          :command="selectedJob.command || ''"
+        />
+      </div>
+      <template v-else-if="selected === 'todos'">
         <q-linear-progress
           :value="completedCount / todos.length"
           :color="completedCount === todos.length ? 'positive' : 'primary'"
@@ -64,19 +91,28 @@
 
 <script setup>
 import { computed, ref, useId, watch } from 'vue'
+import SessionActivityChip from 'src/features/chat/components/SessionActivityChip.vue'
+import ShellToolOutput from 'src/features/chat/components/ShellToolOutput.vue'
 import SubagentRows from 'src/features/subagents/SubagentRows.vue'
+import { shellJobHasAction, shellJobStatus } from 'src/features/chat/shell-jobs'
 
 const props = defineProps({
+  sessionId: { type: String, default: null },
   todos: { type: Array, default: () => [] },
-  subagents: { type: Array, default: () => [] }
+  subagents: { type: Array, default: () => [] },
+  shellJobs: { type: Array, default: () => [] },
+  pendingJobs: { type: Set, default: () => new Set() },
+  shellStopDisabled: Boolean
 })
+const emit = defineEmits(['shell-job-action'])
 const detailsId = useId()
 const selected = ref(null)
+const selectedJob = computed(() => props.shellJobs.find(job => job.id === selected.value))
 function toggle(section) {
   selected.value = selected.value === section ? null : section
 }
-watch(() => [props.todos.length, props.subagents.length], ([todos, subagents]) => {
-  if ((selected.value === 'todos' && !todos) || (selected.value === 'subagents' && !subagents)) selected.value = null
+watch(() => [props.todos.length, props.subagents.length, selectedJob.value], ([todos, subagents, job]) => {
+  if (!(selected.value === 'todos' ? todos : selected.value === 'subagents' ? subagents : job)) selected.value = null
 })
 
 const statusIcon = {
@@ -105,13 +141,16 @@ const completedCount = computed(() => props.todos.filter((todo) => todo.status =
   gap: 8px;
 }
 
-.session-activity__chip {
+.session-activity__jobs {
+  min-width: 0;
+  overflow-x: auto;
+  gap: 8px;
   pointer-events: auto;
-  min-height: 30px;
-  padding-inline: 8px;
-  border: 1px solid var(--app-surface-border);
-  background: var(--app-surface);
-  color: var(--app-text);
+}
+
+.session-activity__jobs :deep(.session-activity__chip-frame) {
+  flex: 0 0 auto;
+  max-width: min(16rem, 42cqw);
 }
 
 .session-activity__count {
@@ -138,21 +177,6 @@ const completedCount = computed(() => props.todos.filter((todo) => todo.status =
   .session-activity__label {
     display: none;
   }
-}
-
-.session-activity__chip[aria-expanded='true'] {
-  border-color: var(--q-primary);
-}
-
-.session-activity__chip :deep(.q-btn__content) {
-  min-width: 0;
-  flex-wrap: nowrap;
-  gap: 4px;
-}
-
-.session-activity__chip :deep(.q-icon.on-left) {
-  flex-shrink: 0;
-  margin-right: 0;
 }
 
 .session-activity__list {

@@ -624,6 +624,10 @@ async def execute_tool_batch(
                 skill_state=skill_state,
                 check_permission=partial(runtime._authorize, db, run, session, root_files=root_files, check_only=True),
                 reuse_skill_history=not delegated and session.session_type == "chat" and not run.automation_origin,
+                shell_background_allowed=(
+                    not delegated and not run.automation_origin
+                    and session.session_type == "chat" and session.parent_session_id is None
+                ),
                 approval_resolution=approval_resolution, execution_client=execution_client,
                 session_read_cursors=session_read_cursors, one_time_secrets=one_time_secrets,
                 run_secret_refs=run_secret_refs,

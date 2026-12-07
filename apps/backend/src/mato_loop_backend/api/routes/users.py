@@ -17,6 +17,7 @@ from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.agent.session_secrets import session_secrets
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.execution import shell_jobs
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.memory.dreaming import DreamingService
 from mato_loop_backend.models import (
@@ -40,7 +41,9 @@ from mato_loop_backend.sessions.state import deleted_session_clause
 from mato_loop_backend.settings import SettingsStore, UserPreferences
 from mato_loop_backend.settings.models import (
     DEFAULT_SESSION_TABS_LIMIT,
+    DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS,
     MAX_SESSION_TABS_LIMIT,
+    MAX_SHELL_BACKGROUND_AFTER_SECONDS,
     SessionTabs,
 )
 
@@ -97,18 +100,18 @@ class UserPreferencesRequest(BaseModel):
     session_tabs_limit: int = Field(default=DEFAULT_SESSION_TABS_LIMIT, alias="sessionTabsLimit", ge=1, le=MAX_SESSION_TABS_LIMIT, strict=True)
     trash_enabled: bool = Field(default=False, alias="trashEnabled")
     trash_retention_days: int = Field(default=30, alias="trashRetentionDays", ge=1, le=3650)
+    shell_auto_background: StrictBool = Field(default=True, alias="shellAutoBackground")
+    shell_background_after_seconds: int = Field(
+        default=DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS, alias="shellBackgroundAfterSeconds",
+        ge=1, le=MAX_SHELL_BACKGROUND_AFTER_SECONDS, strict=True,
+    )
     preferred_language: str | None = Field(
         default=None, alias="preferredLanguage", min_length=2, max_length=35,
         pattern=r"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$",
     )
 
 
-@router.get("/me/preferences")
-async def get_user_preferences(
-    user: Annotated[UserAccount, Depends(require_user)],
-    db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> dict:
-    settings = await SettingsStore.load(db, UserPreferences, user_id=user.id)
+def _user_preferences_payload(settings: UserPreferences) -> dict:
     return {
         "preferredLanguage": settings.preferred_language,
         "messageSize": settings.message_size,
@@ -120,7 +123,18 @@ async def get_user_preferences(
         "sessionTabsLimit": settings.session_tabs_limit,
         "trashEnabled": settings.trash_enabled,
         "trashRetentionDays": settings.trash_retention_days,
+        "shellAutoBackground": settings.shell_auto_background,
+        "shellBackgroundAfterSeconds": settings.shell_background_after_seconds,
     }
+
+
+@router.get("/me/preferences")
+async def get_user_preferences(
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict:
+    settings = await SettingsStore.load(db, UserPreferences, user_id=user.id)
+    return _user_preferences_payload(settings)
 
 
 @router.put("/me/preferences")
@@ -134,18 +148,7 @@ async def update_user_preferences(
         setattr(settings, field, getattr(payload, field))
     await SettingsStore.save(db, settings, user_id=user.id)
     await db.commit()
-    return {
-        "preferredLanguage": settings.preferred_language,
-        "messageSize": settings.message_size,
-        "sessionsPosition": settings.sessions_position,
-        "sessionsPageSize": settings.sessions_page_size,
-        "sessionTabsEnabled": settings.session_tabs_enabled,
-        "sessionTabsPosition": settings.session_tabs_position,
-        "sessionTabsOrder": settings.session_tabs_order,
-        "sessionTabsLimit": settings.session_tabs_limit,
-        "trashEnabled": settings.trash_enabled,
-        "trashRetentionDays": settings.trash_retention_days,
-    }
+    return _user_preferences_payload(settings)
 
 
 class SessionTabUsage(BaseModel):
@@ -318,7 +321,9 @@ async def _quiesce_user_jobs(db: AsyncSession, user_id: UUID) -> None:
             next_attempt_at=None,
         )
     )
+    await shell_jobs.suppress_wakeups(db, user_id)
     await db.commit()
+    stopped_shells = await shell_jobs.stop_scope(user_id)
     coding_executions = list(
         (
             await db.execute(
@@ -368,6 +373,8 @@ async def _quiesce_user_jobs(db: AsyncSession, user_id: UUID) -> None:
         )
     )
     await db.commit()
+    if not stopped_shells and not await shell_jobs.stop_scope(user_id):
+        raise ApiError(409, "process.outcomeUnknown")
 
 
 async def _shielded_quiesce(db: AsyncSession, user_id: UUID) -> None:

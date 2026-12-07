@@ -15,6 +15,7 @@ from fastapi import (
     File,
     Form,
     Query,
+    Request,
     UploadFile,
     status,
 )
@@ -38,7 +39,8 @@ from mato_loop_backend.agent.run_timing import run_timing_payload
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.chat_history import ChatHistoryError, ChatHistoryService
-from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.config import get_runtime_config
+from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session
 from mato_loop_backend.diagnostics.timing import (
     TimedJSONResponse,
     TimedRoute,
@@ -48,7 +50,7 @@ from mato_loop_backend.diagnostics.timing import (
 )
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.events import run_events
-from mato_loop_backend.execution import execution_agent_connections
+from mato_loop_backend.execution import execution_agent_connections, shell_jobs
 from mato_loop_backend.files.service import RootFileError
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.media.attachments import (
@@ -72,6 +74,7 @@ from mato_loop_backend.models import (
     Project,
     QueuedAttachment,
     QueuedMessage,
+    ShellJob,
     UserAccount,
     WebSearchPolicy,
 )
@@ -785,10 +788,12 @@ async def remove_queued_message(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     require_present: bool = False,
 ) -> Response:
-    from mato_loop_backend.sessions.message_queue import remove_entry
+    from mato_loop_backend.sessions.message_queue import SHELL_RESULT, remove_entry
 
     await _queue_session(db, session_id, user.id)
     entry = await db.get(QueuedMessage, request_id)
+    if entry is not None and SHELL_RESULT in entry.payload:
+        raise ApiError(404, "session.messageNotFound")
     if entry is None or entry.session_id != session_id:
         await _raise_if_queue_admitted(db, session_id, request_id)
         if require_present:
@@ -804,9 +809,11 @@ async def update_queued_message(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> Response:
+    from mato_loop_backend.sessions.message_queue import SHELL_RESULT
+
     await _queue_session(db, session_id, user.id)
     entry = await db.get(QueuedMessage, request_id)
-    if entry is None or entry.session_id != session_id:
+    if entry is None or entry.session_id != session_id or SHELL_RESULT in entry.payload:
         raise ApiError(404, "session.notFound")
     entry.paused, entry.error_code = payload.paused, None
     await db.commit()
@@ -1454,6 +1461,85 @@ async def cancel_run(
     if not AgentRuntime.cancel(run_id, redirected=redirect):
         raise ApiError(409, "session.runInactive")
     return run_payload(run)
+
+
+@router.get("/{session_id}/shell-jobs")
+async def list_shell_jobs(
+    session_id: UUID,
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> list[dict]:
+    if await _owned_session(db, session_id, user.id) is None:
+        raise ApiError(404, "session.notFound")
+    return await shell_jobs.list_jobs(db, session_id)
+
+
+@router.post("/{session_id}/shell-jobs/{job_id}/{action}")
+async def control_shell_job(
+    session_id: UUID,
+    job_id: UUID,
+    action: Literal["background", "stop"],
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict:
+    if await _mutable_session(db, session_id, user.id) is None:
+        raise ApiError(404, "session.notFound")
+    job = shell_jobs.live_job(session_id, job_id)
+    if job is None:
+        row = await db.get(ShellJob, job_id)
+        if row is None or row.session_id != session_id:
+            raise ApiError(404, "process.jobNotFound")
+        return shell_jobs.job_payload(row)
+    await db.rollback()
+    return await (job.background("user") if action == "background" else job.stop())
+
+
+@router.get("/{session_id}/shell-jobs/{job_id}/events")
+async def stream_shell_job(
+    session_id: UUID,
+    job_id: UUID,
+    request: Request,
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> StreamingResponse:
+    user_id = user.id
+    if await _owned_session(db, session_id, user_id) is None:
+        raise ApiError(404, "session.notFound")
+    live = shell_jobs.live_job(session_id, job_id)
+    row = None if live is not None else await db.get(ShellJob, job_id)
+    if live is None and (row is None or row.session_id != session_id):
+        raise ApiError(404, "process.jobNotFound")
+    saved = None if row is None else {"job": shell_jobs.job_payload(row), "output": row.output}
+    token = request.cookies.get(get_runtime_config().session_cookie_name)
+    await db.rollback()
+
+    async def events():
+        loop = asyncio.get_running_loop()
+        auth_at = loop.time() + 15
+        while True:
+            if loop.time() >= auth_at:
+                async with AsyncSessionFactory() as auth_db:
+                    try:
+                        current_user = await require_user(auth_db, token)
+                    except ApiError:
+                        return
+                    if current_user.id != user_id or await _owned_session(auth_db, session_id, user_id) is None:
+                        return
+                auth_at = loop.time() + 15
+            changed = live.changed if live is not None else None
+            payload = {"job": live.summary(), "output": live.row.output} if live is not None else saved
+            yield f"event: shell.job\ndata: {json.dumps(payload)}\n\n"
+            if payload["job"]["status"] not in shell_jobs.ACTIVE or changed is None:
+                return
+            try:
+                await asyncio.wait_for(changed.wait(), timeout=max(0, auth_at - loop.time()))
+                await asyncio.sleep(0.10)  # Bound full snapshot frequency during bursty output.
+            except TimeoutError:
+                yield ": keepalive\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-store", "X-Accel-Buffering": "no",
+    })
 
 
 @router.get("/{session_id}/runs/{run_id}/events")

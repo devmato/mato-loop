@@ -2,7 +2,7 @@
   <section>
     <header class="settings-section-header">
       <div>
-        <h2 class="text-h6 text-weight-bold q-my-none">Computer</h2>
+        <h3 class="text-h6 text-weight-bold q-my-none">Geräte</h3>
         <p class="text-body2 app-muted q-mb-none q-mt-xs">
           Lokale Datei- und Shell-Funktionen mit MatoLoop verbinden.
         </p>

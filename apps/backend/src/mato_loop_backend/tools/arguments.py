@@ -569,6 +569,19 @@ class MovePathArguments(CopyPathArguments):
     pass
 
 
+class ShellJobArguments(ToolArguments):
+    action: Literal["list", "status", "stop"] = Field(
+        description="Use stop to cancel the specified job, status to inspect it, and list to discover jobs."
+    )
+    job_id: UUID | None = Field(default=None, description="Job ID from shell_run or list. Omit for list.")
+
+    @model_validator(mode="after")
+    def require_job_id_for_single_job(self) -> ShellJobArguments:
+        if (self.job_id is None) != (self.action == "list"):
+            raise invalid_argument("Omit job_id for list; provide it for status or stop.", field="job_id")
+        return self
+
+
 class ShellRunArguments(ElevatedArguments):
     command: str = Field(
         min_length=1,
@@ -578,6 +591,10 @@ class ShellRunArguments(ElevatedArguments):
             'for example "uname -r\\ndf -h" instead of "uname -r; df -h". '
             "Indent blocks and wrap long lines without changing exit behavior."
         ),
+    )
+    background: bool = Field(
+        default=False, strict=True,
+        description="Start an ordinary shell command in the background in an interactive chat.",
     )
     environment: dict[
         Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")],

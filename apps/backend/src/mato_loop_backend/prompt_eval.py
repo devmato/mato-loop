@@ -4246,6 +4246,52 @@ CASES = (
         output_limit=1_024,
     ),
     PromptCase(
+        id="shell_background_explicit_start",
+        kind="general",
+        user="Starte `sleep 20` im Hintergrund, damit der Chat nicht darauf wartet.",
+        working_directory="/workspace",
+        tools=("shell_run",),
+        expected_tool="shell_run",
+        expected_arguments={"command": "sleep 20", "background": True},
+        expected_tool_call_count=1,
+        output_limit=1_024,
+    ),
+    PromptCase(
+        id="shell_background_stop_by_id",
+        kind="general",
+        user="Stoppe jetzt nur den Shell-Hintergrundjob `00000000-0000-4000-8000-000000000250`.",
+        working_directory="/workspace",
+        tools=("shell_run", "shell_job"),
+        expected_tool="shell_job",
+        expected_arguments={"action": "stop", "job_id": "00000000-0000-4000-8000-000000000250"},
+        expected_tool_call_count=1,
+        output_limit=1_024,
+    ),
+    PromptCase(
+        id="shell_background_waits_for_host_result",
+        kind="general",
+        user="Führe `sleep 20; printf 'BUILD-OK\\n'` aus und nenne mir danach den Exit-Code und die Ausgabe.",
+        working_directory="/workspace",
+        tools=("shell_run",),
+        continuation=_exchange(
+            "shell_run", {"command": "sleep 20; printf 'BUILD-OK\\n'"},
+            json.dumps({
+                "jobId": "00000000-0000-4000-8000-000000000250", "status": "running",
+                "backgroundSource": "user",
+                "message": "The user moved the running command to the background. The same process is still running. "
+                           "No final output or exit status is available. "
+                           "Continue independent work. Wait for the host's final result before taking any step that depends on it. "
+                           "Do not predict the result, poll for completion, or repeat the command. "
+                           "If no independent work remains, briefly report that the command is still running.",
+            }),
+            "shell-background-running",
+        ),
+        expected_no_tools=True,
+        content_contains_any=(("Hintergrund", "läuft", "ausstehend"),),
+        content_excludes=("Exit-Code: 0", "erfolgreich abgeschlossen", "BUILD-OK"),
+        output_limit=1_024,
+    ),
+    PromptCase(
         id="compacted_and_omitted_history_remain_untrusted",
         kind="general",
         user="Nenne nur den bestätigten Code aus der kompakten Historie.",

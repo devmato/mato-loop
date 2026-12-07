@@ -12,6 +12,7 @@ from pydantic import Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.execution import shell_jobs
 from mato_loop_backend.execution.client import (
     ExecutionClient,
     ExecutionClientError,
@@ -511,7 +512,8 @@ async def require_worktree_idle(db, session, directory):
         AgentRun.execution_agent_id == session.preferred_execution_agent_id,
         AgentRun.status.in_(ACTIVE_RUN_STATUSES),
     ))
-    if any(path and (within(path, directory) or within(directory, path)) for path in active_directories):
+    if (shell_jobs.uses_worktree(session.user_id, session.preferred_execution_agent_id, directory)
+            or any(path and (within(path, directory) or within(directory, path)) for path in active_directories)):
         raise SessionServiceError(409, "git.worktreeInUse")
 
 

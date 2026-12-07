@@ -1,6 +1,7 @@
 """PostgreSQL lock-order regressions using committed rows and independent connections."""
 
 import asyncio
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -13,8 +14,17 @@ from sqlalchemy.pool import NullPool
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.automations import AutomationService
 from mato_loop_backend.config import get_runtime_config
+from mato_loop_backend.execution import shell_jobs
 from mato_loop_backend.files.storage import SessionStorage
-from mato_loop_backend.models import Automation, AutomationRun, ChatSession, Project, UserAccount
+from mato_loop_backend.models import (
+    AgentRun,
+    Automation,
+    AutomationRun,
+    ChatSession,
+    Project,
+    ShellJob,
+    UserAccount,
+)
 from mato_loop_backend.sessions import fork, trash
 from mato_loop_backend.sessions.state import session_work_blocked
 from mato_loop_backend.settings import SettingsStore, UserPreferences
@@ -92,6 +102,40 @@ async def test_automation_claim_skips_session_locked_by_trash(committed_trash, m
         assert not await AutomationService.process_next(db)
         assert await db.scalar(select(AutomationRun.status).where(AutomationRun.id == state.run_id)) == "cancelled"
     start.assert_not_awaited()
+
+
+async def test_trash_stops_detached_shell_before_hiding_chat(committed_trash, monkeypatch):
+    state = committed_trash
+    async with state.factory() as db:
+        run = AgentRun(session_id=state.session_id, status="completed")
+        db.add(run)
+        await db.flush()
+        fields = dict(id=uuid4(), session_id=state.session_id, run_id=run.id, tool_call_id="shell",
+                      command="sleep 10", status="running", started_at=datetime.now(UTC), output={})
+        db.add(ShellJob(**fields))
+        await db.commit()
+    job = shell_jobs.LiveShellJob(ShellJob(**fields), state.user_id)
+    job.detached.set()
+    cancel_sent = asyncio.Event()
+    monkeypatch.setitem(shell_jobs._live, job.row.id, job)
+    monkeypatch.setattr(shell_jobs, "AsyncSessionFactory", state.factory)
+
+    async def cancel(*_args):
+        cancel_sent.set()
+        return True
+
+    async def finish():
+        await cancel_sent.wait()
+        await job.finish("cancelled")
+
+    monkeypatch.setattr(shell_jobs.execution_agent_connections, "cancel", cancel)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        tasks.create_task(finish())
+        async with state.factory() as db:
+            await trash.move_to_trash(db, await db.get(ChatSession, state.session_id))
+    async with state.factory() as db:
+        saved = await db.get(ShellJob, job.row.id)
+        assert (saved.status, saved.suppress_wakeup) == ("cancelled", True)
 
 
 async def test_project_trash_allows_source_locked_fork_foreign_key(committed_trash, monkeypatch):

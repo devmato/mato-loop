@@ -55,6 +55,7 @@ from mato_loop_backend.agent.run_timing import run_timing_payload, transition_ru
 from mato_loop_backend.agent.session_context import prepare_session_contexts
 from mato_loop_backend.agent.session_secrets import session_secrets
 from mato_loop_backend.agent.session_settings import apply_run_session_settings
+from mato_loop_backend.agent.shell_job_delivery import is_shell_continuation
 from mato_loop_backend.agent.skill_context import prepare_skill_context
 from mato_loop_backend.agent.subagents import (
     apply_delegation_ceiling,
@@ -122,6 +123,11 @@ from mato_loop_backend.web.access import webfetch_available
 _EMPTY_RESPONSE_REPAIR_HINT = (
     "The previous model turn returned neither assistant text nor a tool call. Continue the "
     "latest user request now with either a valid tool call or a non-empty final answer."
+)
+_SIMULATED_TOOL_CALL_REPAIR_HINT = (
+    "Your previous reply printed a tool call as text. It was not executed. "
+    "If the current user request still needs an action, call the available tool directly before replying. "
+    "Otherwise, answer without printing a tool call."
 )
 _PRIVACY_TOOL_REPAIR_NOTICE = "privacy.toolCallRepairing"
 _PRIVACY_TOOL_REPAIR_HINT = (
@@ -220,6 +226,8 @@ async def execute_loop_body(
     if not isinstance(input_message, Message):
         input_message = next((item for item in reversed(await cls._records(db, chat_session.id)) if item.role == "user"), None)
     input_metadata = (input_message.provider_data or {}).get("_matoloop", {}) if input_message else {}
+    shell_continuation = is_shell_continuation(run, input_message)
+    preserve_user_turn = shell_continuation
     budgets = input_metadata.get("maxToolCallsByRun", {})
     tool_call_limit = budgets.get(
         str(run.id), input_metadata.get(
@@ -256,6 +264,7 @@ async def execute_loop_body(
     def next_helper_request() -> int:
         return model_requests + 1
     empty_response_retries = 0
+    simulated_tool_call_repair_used = False
     privacy_repair_used = False
     model_repair_hint: str | None = None
     privacy_repair_notice_pending = False
@@ -310,6 +319,7 @@ async def execute_loop_body(
     while True:
         continuation_received = await cls._await_continuations(run.id)
         if continuation_received:
+            preserve_user_turn = False
             if run.status == "waiting_input":
                 transition_run_status(run, "running")
                 await db.commit()
@@ -382,6 +392,14 @@ async def execute_loop_body(
             await load_effective_ai(db, chat_session.user_id),
             chat_session, agent_profile_id,
         )
+        # A saved run snapshot cannot authorize new evidence after a trust change.
+        if shell_continuation:
+            current_model = agent_run_support._model_for_id(ai_settings, run.model_config_id or ai_settings.default_model_id)
+            current_provider = agent_run_support._provider_for_model(ai_settings, current_model) if current_model else None
+            if (current_provider is None or current_model is None
+                    or effective_model_trust(current_provider, current_model) != model_trust_level
+                    or (chat_session.trust_level == TrustLevel.PUBLIC.value and model_trust_level != TrustLevel.PUBLIC)):
+                raise AgentRunError("session.queueContextChanged")
         runtime_settings = await SettingsStore.load(db, AgentRuntimeSettings)
         instance_limits = await SettingsStore.load(db, InstanceLimits)
         memory_settings = await SettingsStore.load(
@@ -428,7 +446,7 @@ async def execute_loop_body(
                 provider_turn_state.chat_usage = ChatUsageSample.restore(
                     (previous.provider_data or {}).get('_matoloop', {}).get('chatUsageSample'))
             provider_turn_message_id = current_user.id
-        if current_user is not None:
+        if current_user is not None and not preserve_user_turn:
             data = current_user.provider_data or {}
             metadata = data.get("_matoloop", {})
             updated = dict(metadata)
@@ -642,14 +660,15 @@ async def execute_loop_body(
                          if inactive_workflow_tools else "")
         # Snapshot only host policy descriptions; never persist live references, paths or computer data here.
         turn_profile = profile_instructions
-        if current_user is not None:
+        profile_anchor = input_message if preserve_user_turn else current_user
+        if profile_anchor is not None:
             turn_profile = "\n\n".join(filter(None, (turn_profile,
                 profile_tool_context((), tool_call_limit if model.supports_tools else None),
                 "Profile permits temporary file writes: " + ("yes" if tool_settings._temporary_files_enabled else "no"))))
-            data = current_user.provider_data or {}
+            data = profile_anchor.provider_data or {}
             metadata = data.get("_matoloop", {})
             if metadata.get("agentProfileInstructions") != turn_profile:
-                current_user.provider_data = {**data, "_matoloop": {**metadata, "agentProfileInstructions": turn_profile}}
+                profile_anchor.provider_data = {**data, "_matoloop": {**metadata, "agentProfileInstructions": turn_profile}}
                 await db.commit()
         render_system_prompt = partial(
             general_system_prompt,
@@ -1065,10 +1084,15 @@ async def execute_loop_body(
             logger.warning("Agent run %s received an empty model response; retrying", run.id)
             continue
         empty_response_retries = 0
-        rejected_final_response = (
-            tool_execution_stopped and not normalized_calls
-            and agent_run_support._has_simulated_tool_call(assistant_content)
-        )
+        simulated_tool_call = not normalized_calls and agent_run_support._has_simulated_tool_call(assistant_content)
+        if simulated_tool_call and not tool_execution_stopped:
+            if simulated_tool_call_repair_used or not offered_tool_names:
+                await discard_model_response()
+                raise AgentRunError("agent.simulatedToolCall")
+            simulated_tool_call_repair_used = True
+            await discard_model_response(retry_hint=_SIMULATED_TOOL_CALL_REPAIR_HINT)
+            continue
+        rejected_final_response = tool_execution_stopped and simulated_tool_call
         if privacy_repair_notice_pending:
             visible_response.warnings.append(_PRIVACY_TOOL_REPAIR_NOTICE)
             privacy_repair_notice_pending = False

@@ -575,6 +575,8 @@ export function parseToolResult(content, toolName = null, message = null) {
       error,
       errorMessage: error ? apiErrorMessage(error, 'Die Tool-Aktion ist fehlgeschlagen.') : null,
       ...(summary ? { summary: truncate(summary) } : {}),
+      ...(['shell_run', 'shell.run'].includes(toolName) && typeof value?.jobId === 'string'
+        ? { jobId: value.jobId } : {}),
       ...(hasProcessOutput
         ? {
             stdout: processValue.stdout || '',

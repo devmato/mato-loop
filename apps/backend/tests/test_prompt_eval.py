@@ -127,7 +127,7 @@ def test_inventory_is_complete() -> None:
         "pdf",
         "provider",
     } <= categories
-    assert 80 <= len(CASES) <= 279
+    assert 80 <= len(CASES) <= 282
     assert {case.scope for case in CASES} == {
         "hard",
         "quality",
@@ -378,7 +378,7 @@ def test_agent_web_routing_cases_offer_real_production_schemas() -> None:
         assert set(by_name) == {"web_search", "webfetch", "shell_run"}
         properties = by_name["shell_run"]["parameters"]["properties"]
         assert set(properties) == {
-            "_reason", "command", "environment", "timeout", "elevated", "sudo_password_ref",
+            "_reason", "command", "environment", "timeout", "elevated", "sudo_password_ref", "background",
         }
         assert properties["timeout"]["default"] is None
         assert properties["timeout"]["anyOf"] == [

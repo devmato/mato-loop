@@ -110,6 +110,8 @@ from mato_loop_backend.settings.models import (
     LlmProviderConfig,
     ModelConfig,
 )
+from mato_loop_backend.tools.computer import SHELL_RUN
+from mato_loop_backend.tools.shell_job import SHELL_JOB
 
 
 def _session() -> ChatSession:
@@ -155,6 +157,146 @@ async def test_deferred_child_results_fit_small_context_with_retrieval_reference
     assert projection.estimated_input_tokens <= projection.input_budget_tokens and all(
         value in str(projection.messages) for value in (str(child_id), str(result_id), "session_read")
     )
+
+
+def _shell_completion(session, run_id):
+    delivered = _message(session.id, "assistant", "Shell job finished")
+    delivered.trust_level = TrustLevel.PRIVATE.value
+    delivered.provider_data = {"_matoloop": {
+        "origin": "host", "runId": str(run_id),
+        "shellJobSessionId": str(session.id),
+        "shellJobResults": [{"status": "completed", "output": {"stdout": "private shell evidence"}}],
+    }}
+    return delivered
+
+
+def test_shell_job_evidence_requires_matching_trust():
+    run_id = uuid4()
+    delivered = _shell_completion(_session(), run_id)
+
+    def visible(recipient, trust):
+        messages = _projection_messages(
+            "System", None, [delivered], trust,
+            attachment_service=AttachmentService(run_id=recipient),
+        )
+        return messages[-1]["role"], "private shell evidence" in messages[-1]["content"]
+
+    assert [visible(run_id, TrustLevel.PRIVATE), visible(run_id, TrustLevel.PUBLIC),
+            visible(uuid4(), TrustLevel.PRIVATE)] == [("user", True), ("assistant", False), ("user", True)]
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", [
+    (service_module._chat_body, "messages", "chat_completions"),
+    (service_module._responses_body, "input", "responses"),
+])
+async def test_shell_completion_appends_to_the_serialized_provider_prefix(monkeypatch, serialize, history_key, api_type):
+    session = _session()
+    model = _model(context_window_tokens=32_000)
+    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible",
+                                 config={"api_type": api_type})
+    tools = [SHELL_RUN.schema(), SHELL_JOB.schema()]
+    run_id = uuid4()
+    user = _message(session.id, "user", "Run the check.")
+    user.provider_data = {"_matoloop": {"agentProfileInstructions": "Original profile"}}
+    answer = _message(session.id, "assistant", "The check is running.")
+    done = _shell_completion(session, run_id)
+
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
+
+    async def request(records, recipient, profile, runtime):
+        projection, _, _ = await build_turn_context(
+            None, db, AgentRun(id=recipient, session_id=session.id), session,
+            ai_settings=AiSettings(providers=[provider], models=[model]), model=model,
+            trust_level=TrustLevel.PRIVATE, settings=_settings(), instance_limits=InstanceLimits(),
+            records=records, system_prompt="System", runtime_instructions=profile, schemas=tools,
+            offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
+            memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": tools,
+                                                         "pseudonymization_enabled": False},
+            live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+            runtime_context=runtime, runtime_history=turn_context.saved_runtime_history(records),
+        )
+        body = serialize(projection.prepared_request.request)
+        return body["tools"], body[history_key]
+
+    first = await request([user, answer], uuid4(), "Original profile", "Original runtime")
+    completion = await request([user, answer, done], run_id, "Completion profile", "Completion runtime")
+    done.provider_data = {"_matoloop": {**done.provider_data["_matoloop"], "agentProfileInstructions": "Completion profile"}}
+    following = await request([user, answer, done, _message(session.id, "assistant", "It finished."),
+                               _message(session.id, "user", "Thanks.")], uuid4(), "Next profile", "Next runtime")
+    completion_suffix = json.dumps(completion[1][len(first[1]):])
+    assert (completion[0], completion[1][:len(first[1])], following[0], following[1][:len(completion[1])],
+            all(text in completion_suffix for text in ("private shell evidence", "Completion runtime", "Completion profile"))) == (
+        first[0], first[1], completion[0], completion[1], True,
+    )
+
+
+async def test_shell_completion_fits_with_exit_code_and_readback():
+    session = _session()
+    run_id, job_id = uuid4(), uuid4()
+    done = _shell_completion(session, run_id)
+    done.provider_data["_matoloop"]["shellJobResults"] = [{
+        "id": str(job_id), "status": "failed", "exitCode": 7,
+        "output": {"stdout": "large preview " * 280},
+    }]
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    result = await _build_context(
+        db, chat_session=session, records=[_message(session.id, "user", "Run the check."), done],
+        system_prompt="System", tool_schemas=[], model=_model(context_window_tokens=3_000), settings=_settings(),
+        summarize=AsyncMock(), target_trust_level=TrustLevel.PRIVATE, attachment_service=AttachmentService(run_id=run_id),
+    )
+    content = result.messages[-1]["content"]
+    assert ("large preview" in content, str(job_id) in content, '"exitCode":7' in content,
+            '"status":"failed"' in content, 'shell_job with action="status"' in content) == (False, True, True, True, True)
+
+
+async def test_compaction_excludes_shell_job_tool_output_from_both_inputs():
+    session = _session()
+    records = [_message(session.id, role, content) for role, content in [
+        ("user", "Inspect the job."), ("assistant", ""), ("tool", '{"output":{"stdout":"private job bytes"}}'),
+        ("assistant", "Earlier context. " * 220), ("user", "Continue."),
+    ]]
+    records[1].tool_calls = [{"id": "call", "name": "shell_job", "arguments": {"action": "list"}}]
+    records[2].tool_call_id = "call"
+    records[2].trust_level = "private"
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    summarize = AsyncMock(return_value=SummaryResult("Summary", None))
+    summarize_prefix = AsyncMock(return_value=None)
+    await _build_context(
+        db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        model=_model(context_window_tokens=4_000), settings=_settings(compaction_trigger_ratio=0.6),
+        summarize=summarize, summarize_prefix=summarize_prefix, target_trust_level=TrustLevel.PRIVATE,
+    )
+    assert (summarize.await_count, "private job bytes" in str(summarize.await_args),
+            "private job bytes" in str(summarize_prefix.await_args)) == (1, False, False)
+
+
+async def test_shell_completion_repairs_a_text_only_followup_call(monkeypatch):
+    from runtime_helpers import _runtime_setup, _search_call, _search_result, _tool_messages
+
+    from mato_loop_backend.agent.runtime import AgentRuntime
+
+    db, run, _, _, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(content="I'll continue.<tool_call>\n<function=web_search>\n</function>\n</tool_call>"),
+        ProviderResult(content="", tool_calls=[_search_call("next", "Follow-up")]),
+        ProviderResult(content="Done"),
+    ])
+    session = db.get.return_value
+    session.session_type = "chat"
+    records = await AgentRuntime._records(db, session.id)
+    completion = _shell_completion(session, run.id)
+    run.input_message_id = completion.id
+    records.append(completion)
+    db.get.side_effect = lambda model, _id: completion if model is Message else session
+
+    await AgentRuntime._execute_loop(db, run)
+
+    assert [(message.tool_call_id, json.loads(message.content)) for message in _tool_messages(db)] == [
+        ("next", json.loads(_search_result().content)),
+    ]
 
 
 def _attach_image(

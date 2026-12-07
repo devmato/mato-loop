@@ -43,7 +43,10 @@ async def test_language_preference_is_owner_bound_and_preserves_other_preference
     db = AsyncMock(spec=AsyncSession)
     result = await user_routes.update_user_preferences(user_routes.UserPreferencesRequest(preferredLanguage="de-DE"), user, db)
     assert (result, settings.dark_mode, load.await_args.kwargs, save.await_args.kwargs) == (
-        {"preferredLanguage": "de-DE", "messageSize": "standard", "sessionsPosition": "belowProjects", "sessionsPageSize": 8, "sessionTabsEnabled": True, "sessionTabsPosition": "bottom", "sessionTabsOrder": "project", "sessionTabsLimit": 10, "trashEnabled": False, "trashRetentionDays": 30}, True,
+        {"preferredLanguage": "de-DE", "messageSize": "standard", "sessionsPosition": "belowProjects",
+         "sessionsPageSize": 8, "sessionTabsEnabled": True, "sessionTabsPosition": "bottom", "sessionTabsOrder": "project",
+         "sessionTabsLimit": 10, "trashEnabled": False, "trashRetentionDays": 30, "shellAutoBackground": True,
+         "shellBackgroundAfterSeconds": 30}, True,
         {"user_id": user.id, "for_update": True}, {"user_id": user.id},
     )
 
@@ -65,6 +68,7 @@ async def test_sessions_position_round_trip_preserves_language(monkeypatch, posi
         "sessionTabsOrder": "project",
         "sessionTabsLimit": 10,
         "trashEnabled": False, "trashRetentionDays": 30,
+        "shellAutoBackground": True, "shellBackgroundAfterSeconds": 30,
     }
 
 
@@ -120,7 +124,13 @@ async def test_message_size_preference_round_trip():
     user, db = _user(), AsyncMock(spec=AsyncSession)
     db.scalar.return_value = SettingRecord(key=UserPreferences.settings_key, user_id=user.id, data={})
     await user_routes.update_user_preferences(user_routes.UserPreferencesRequest(messageSize="small"), user, db)
-    assert (await user_routes.get_user_preferences(user, db))["messageSize"] == "small"
+    await user_routes.update_user_preferences(
+        user_routes.UserPreferencesRequest(shellAutoBackground=False, shellBackgroundAfterSeconds=45), user, db,
+    )
+    settings = await user_routes.get_user_preferences(user, db)
+    assert (settings["messageSize"], settings["shellAutoBackground"], settings["shellBackgroundAfterSeconds"]) == (
+        "small", False, 45,
+    )
 
 
 async def test_workspace_state_persists_order_preview_and_partial_fields():
@@ -317,11 +327,13 @@ async def test_quiesce_cancels_agent_and_dream_runs(monkeypatch) -> None:
     db.scalars.return_value = result
     coding_result = MagicMock()
     coding_result.all.return_value = []
-    db.execute.side_effect = [MagicMock(), coding_result, MagicMock()]
+    db.execute.side_effect = [MagicMock(), MagicMock(), coding_result, MagicMock()]
     cancel = AsyncMock(return_value=True)
+    stop_shells = AsyncMock(return_value=True)
     cancel_titles = AsyncMock(return_value=True)
     wait = AsyncMock()
     monkeypatch.setattr(user_routes.AgentRuntime, "cancel_and_wait", cancel)
+    monkeypatch.setattr(user_routes.shell_jobs, "stop_scope", stop_shells)
     monkeypatch.setattr(
         user_routes.AgentRuntime,
         "cancel_and_wait_user_title_tasks",
@@ -332,12 +344,14 @@ async def test_quiesce_cancels_agent_and_dream_runs(monkeypatch) -> None:
     await user_routes._quiesce_user_jobs(db, user_id)
 
     cancel.assert_awaited_once_with(run_id)
+    stop_shells.assert_awaited_once_with(user_id)
     cancel_titles.assert_awaited_once_with(user_id)
     wait.assert_awaited_once_with(user_id)
-    assert db.execute.await_count == 3
+    assert db.execute.await_count == 4
     assert "memory_dream_runs" in str(db.execute.await_args_list[0].args[0])
-    assert "project_plan_executions" in str(db.execute.await_args_list[1].args[0])
-    assert "agent_runs" in str(db.execute.await_args_list[2].args[0])
+    assert "shell_jobs" in str(db.execute.await_args_list[1].args[0])
+    assert "project_plan_executions" in str(db.execute.await_args_list[2].args[0])
+    assert "agent_runs" in str(db.execute.await_args_list[3].args[0])
 
 
 async def test_quiesce_continues_after_terminal_coding_race(monkeypatch) -> None:
@@ -352,7 +366,7 @@ async def test_quiesce_continues_after_terminal_coding_race(monkeypatch) -> None
     db.scalars.return_value = runs
     coding = MagicMock()
     coding.all.return_value = [(uuid4(), projects[0]), (uuid4(), projects[1])]
-    db.execute.side_effect = [MagicMock(), coding, MagicMock()]
+    db.execute.side_effect = [MagicMock(), MagicMock(), coding, MagicMock()]
     cancel = AsyncMock(
         side_effect=[
             user_routes.ProjectCodingError("project.executionNotCancellable"),

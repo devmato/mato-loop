@@ -2,7 +2,9 @@ import asyncio
 import base64
 import hashlib
 import json
+from contextlib import nullcontext
 from dataclasses import replace
+from datetime import UTC, datetime
 from io import BytesIO
 from threading import Event
 from types import SimpleNamespace
@@ -37,6 +39,7 @@ from mato_loop_backend.execution import (
     WorkspacePatchResult,
     WorkspaceReadResult,
     WorkspaceWriteResult,
+    shell_jobs,
     transfer_tickets,
 )
 from mato_loop_backend.execution import (
@@ -69,6 +72,7 @@ from mato_loop_backend.models import (
     ExecutionAgent,
     PermissionGrant,
     QuestionRequest,
+    ShellJob,
 )
 from mato_loop_backend.permissions.policy import (
     PermissionDecision,
@@ -86,6 +90,8 @@ from mato_loop_backend.permissions.policy import (
     shell_prefix_allowed,
 )
 from mato_loop_backend.providers.base import ToolCall
+from mato_loop_backend.sessions.coding import require_worktree_idle
+from mato_loop_backend.sessions.service import SessionServiceError
 from mato_loop_backend.settings import (
     IntegrationSettings,
     ToolExecutionPolicy,
@@ -96,11 +102,16 @@ from mato_loop_backend.settings import (
     sysadmin_profile,
 )
 from mato_loop_backend.tools.administrator import AdministratorAuthenticationResult
-from mato_loop_backend.tools.arguments import ProtectedQuestionResolution, ShellRunArguments
+from mato_loop_backend.tools.arguments import (
+    ProtectedQuestionResolution,
+    ShellJobArguments,
+    ShellRunArguments,
+)
 from mato_loop_backend.tools.catalog import tool_registry
 from mato_loop_backend.tools.computer import _authorize_shell, _run_process, _shell_run
 from mato_loop_backend.tools.context import ToolContext
 from mato_loop_backend.tools.process_output import redact_process_output
+from mato_loop_backend.tools.shell_job import _shell_job
 
 
 class FakeExecutionClient:
@@ -160,6 +171,79 @@ def _tools(operations):
     )
 
 
+@pytest.mark.parametrize("same_session,visible,allow_stop,stops", [
+    (False, True, True, 0), (True, False, True, 0), (True, True, False, 0), (True, True, True, 1),
+])
+async def test_shell_job_stop_is_scoped_and_authorized(tmp_path, monkeypatch, same_session, visible, allow_stop, stops):
+    job_id = uuid4()
+    args = ShellJobArguments(action="stop", job_id=job_id)
+    context = _context(tmp_path, ToolCall(id="job", name="shell_job", arguments={}),
+                       SimpleNamespace(current_directory="/work"),
+                       decision=PermissionDecision.ALLOW if allow_stop else PermissionDecision.DENY)
+    context.shell_background_allowed = True
+    row = ShellJob(id=job_id, session_id=context.session.id if same_session else uuid4(), command="sleep 10")
+    context.db.get.return_value = row
+    context.db.scalars.return_value.all = Mock(return_value=[str(job_id)] if visible else [])
+    stop = AsyncMock(return_value={"status": "stopping"})
+    monkeypatch.setattr(shell_jobs, "live_job", lambda *_: SimpleNamespace(stop=stop, user_id=context.session.user_id))
+    result = await _shell_job(args, context)
+    assert (stop.await_count, result.is_error) == (stops, not stops)
+
+
+@pytest.mark.parametrize("send_failure", [False, TimeoutError()])
+async def test_live_shell_job_stop_can_retry_failed_send(monkeypatch, send_failure):
+    job = shell_jobs.LiveShellJob(ShellJob(
+        id=uuid4(), session_id=uuid4(), run_id=uuid4(), execution_agent_id=uuid4(),
+        command="sleep 10", status="running", started_at=datetime.now(UTC),
+    ), uuid4())
+    job.ready.set()
+    job.detached.set()
+    cancel = AsyncMock(side_effect=[send_failure, True])
+    monkeypatch.setattr(shell_jobs.execution_agent_connections, "cancel", cancel)
+
+    failed, accepted = await job.stop(), await job.stop()
+
+    assert (failed["status"], failed["actions"], accepted["status"]) == ("running", ["stop"], "stopping")
+
+
+async def test_stopping_shell_job_keeps_worktree_in_use(monkeypatch):
+    session = ChatSession(id=uuid4(), user_id=uuid4(), preferred_execution_agent_id=uuid4())
+    row = ShellJob(id=uuid4(), session_id=session.id, execution_agent_id=session.preferred_execution_agent_id,
+                   status="stopping")
+    job = shell_jobs.LiveShellJob(row, session.user_id, command_key=("/work/tree/src", "sleep 10"))
+    job.detached.set()
+    monkeypatch.setitem(shell_jobs._live, row.id, job)
+
+    with pytest.raises(SessionServiceError, match="git.worktreeInUse"):
+        await require_worktree_idle(AsyncMock(scalars=AsyncMock(return_value=[])), session, "/work/tree")
+
+
+async def test_repeated_shell_call_returns_the_existing_background_job(tmp_path, monkeypatch):
+    agent_id, job_id = uuid4(), uuid4()
+    context = _context(tmp_path, ToolCall(id="retry", name="shell_run", arguments={}),
+                       SimpleNamespace(agent_id=agent_id, current_directory="/work"))
+    context.shell_background_allowed = True
+    process_args = {"currentDirectory": "/work", "command": "sleep 10"}
+    live = shell_jobs.LiveShellJob(ShellJob(
+        id=job_id, session_id=context.session.id, run_id=context.run_id,
+        execution_agent_id=agent_id, status="running", started_at=datetime.now(UTC), output={},
+    ), context.session.user_id, command_key=("/work", "sleep 10"))
+    live.ready.set()
+    context.db.add = Mock()
+    context.db.scalar.side_effect = [context.session.user_id, context.session, False]
+    monkeypatch.setattr(shell_jobs, "AsyncSessionFactory", lambda: nullcontext(context.db))
+    await live.background("user")
+    await live.background("auto")
+    monkeypatch.setitem(shell_jobs._live, job_id, live)
+    monkeypatch.setattr("mato_loop_backend.settings.store.SettingsStore.load", AsyncMock(return_value=None))
+    capture = AsyncMock(side_effect=AssertionError("The existing process must not be started again"))
+    monkeypatch.setattr("mato_loop_backend.tools.computer._capture_process", capture)
+    result = await _run_process(context, "shell.run", process_args, requested_arguments={}, executed_arguments={})
+    payload = json.loads(result.content)
+    assert (payload["jobId"], payload["backgroundSource"]) == (str(job_id), "user")
+    assert payload["message"].startswith("The user moved the running command to the background.")
+
+
 def test_shell_tool_cannot_select_execution_targets() -> None:
     tools = _tools({"shell.run"})
     shell = next(item for item in tools.schemas() if item["name"] == "shell_run")
@@ -170,6 +254,7 @@ def test_shell_tool_cannot_select_execution_targets() -> None:
     assert set(secret_input["parameters"]["properties"]) == {"inputs"}
     assert set(shell["parameters"]["properties"]) == {
         "_reason",
+        "background",
         "command",
         "environment",
         "timeout",

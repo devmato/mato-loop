@@ -6,7 +6,7 @@ import traceback
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import case, delete, inspect, select, tuple_, update
@@ -132,6 +132,9 @@ from mato_loop_backend.tools.contracts import (
 from mato_loop_backend.tools.display import tool_display
 from mato_loop_backend.tools.registry import _tool_available
 
+if TYPE_CHECKING:
+    from mato_loop_backend.agent.shell_job_delivery import ShellContinuation
+
 
 @dataclass(frozen=True)
 class _AuthorizationInputs:
@@ -211,6 +214,7 @@ class AgentRuntime:
         expected_handoff_model: list[str] | None = None,
         command_context_snapshot: dict | None = None,
         resolved_directory: ResolvedRunDirectory | None = None,
+        shell_continuation: ShellContinuation | None = None,
     ) -> AgentRun:
         if (source_type, source_provider, source_endpoint_id) != ("app", None, None) and (
             source_type != "endpoint"
@@ -264,7 +268,7 @@ class AgentRuntime:
         from mato_loop_backend.sessions.service import SessionServiceError
 
         await cls._ensure_user_active(db, chat_session.user_id, for_update=True)
-        selected_command = parse_command(content) if voice_connection_id is None else None
+        selected_command = parse_command(content) if voice_connection_id is None and shell_continuation is None else None
         command_data = None
         if selected_command is not None:
             try:
@@ -317,7 +321,8 @@ class AgentRuntime:
             raise AgentRunError("session.modelToolsUnavailable")
         if handoff_private and (chat_session.trust_level == "public" or trust_level == TrustLevel.PUBLIC):
             raise AgentRunError("session.handoffPrivateTarget")
-        if voice_connection_id is None and chat_session.trust_level is None and not (automation_run is not None and model_id_override is not None):
+        if (voice_connection_id is None and shell_continuation is None and chat_session.trust_level is None
+                and not (automation_run is not None and model_id_override is not None)):
             chat_session.trust_level = trust_level.value if provider and model else TrustLevel.PRIVATE.value
         pseudonymization_enabled = (
             provider is not None and model is not None
@@ -376,7 +381,22 @@ class AgentRuntime:
             )
             chat_session.agent_profile_id = profile_id
         run_id = run_id or uuid4()
-        message = Message(
+        run = AgentRun(
+            id=run_id,
+            session_id=chat_session.id,
+            automation_origin=automation_run is not None,
+            agent_profile_id=profile_id,
+            status="queued",
+            model_config_id=model_id,
+            model_name=(model.name or model.model_id) if model is not None else None,
+            trust_level=trust_level.value,
+            pseudonymization_enabled=pseudonymization_enabled,
+            execution_agent_id=(execution_agent.id if execution_agent else None),
+            execution_agent_revision=(execution_agent.revision if execution_agent else None),
+            current_directory_snapshot=current_directory,
+            execution_operations=execution_operations,
+        )
+        message = shell_continuation.message(run, chat_session) if shell_continuation else Message(
             session_id=chat_session.id,
             role="user",
             content=content,
@@ -400,23 +420,9 @@ class AgentRuntime:
             source_endpoint_id=source_endpoint_id,
         )
         agent_run_support._snapshot_tool_call_limit(message, run_id, profile.max_tool_calls if profile is not None else 25)
-        run = AgentRun(
-            id=run_id,
-            session_id=chat_session.id,
-            automation_origin=automation_run is not None,
-            agent_profile_id=profile_id,
-            status="queued",
-            model_config_id=model_id,
-            model_name=(model.name or model.model_id) if model is not None else None,
-            trust_level=trust_level.value,
-            pseudonymization_enabled=pseudonymization_enabled,
-            execution_agent_id=(execution_agent.id if execution_agent else None),
-            execution_agent_revision=(execution_agent.revision if execution_agent else None),
-            current_directory_snapshot=current_directory,
-            execution_operations=execution_operations,
-        )
         db.add_all([message, run])
-        generate_title = voice_connection_id is None and chat_session.title_generation_status == TitleGenerationStatus.PENDING.value
+        generate_title = (shell_continuation is None and voice_connection_id is None
+                          and chat_session.title_generation_status == TitleGenerationStatus.PENDING.value)
         if generate_title:
             chat_session.title_generation_status = TitleGenerationStatus.RUNNING.value
         created_attachments = []
@@ -446,11 +452,15 @@ class AgentRuntime:
             await cls._ensure_user_active(db, chat_session.user_id, for_update=True)
             await db.flush()
             run.input_message_id = message.id
+            if shell_continuation is not None:
+                await cls._prepare_run(db, run, keep_transaction=True)
+                shell_continuation.validate_workspace(run)
             if automation_run is not None:
                 automation_run.agent_run_id = run.id
                 automation_run.status = "running"
                 automation_run.started_at = datetime.now(UTC)
-            await EpisodeIndexService.enqueue(db, message)
+            if shell_continuation is None:
+                await EpisodeIndexService.enqueue(db, message)
             for position, attachment in enumerate(attachments or []):
                 created_attachments.append(
                     await attachment_service.create_attachment(
@@ -465,7 +475,7 @@ class AgentRuntime:
                         category="user_upload",
                     )
                 )
-            if voice_connection_id is None and chat_session.title == "Neue Session":
+            if shell_continuation is None and voice_connection_id is None and chat_session.title == "Neue Session":
                 initial_content = content.strip() or ", ".join(
                     attachment.filename or "attachment"
                     for attachment in created_attachments
@@ -517,6 +527,12 @@ class AgentRuntime:
         if blocked := await session_work_blocked(db, chat_session):
             raise AgentRunError(blocked)
         if failed_run.session_id != chat_session.id or failed_run.status != "failed":
+            raise AgentRunError("session.retryUnavailable")
+        from mato_loop_backend.agent.shell_job_delivery import is_shell_continuation
+
+        anchor = await db.get(Message, failed_run.input_message_id) if failed_run.input_message_id else None
+        if is_shell_continuation(failed_run, anchor):
+            # Normal retry would revalidate the earlier user command and replace its history suffix.
             raise AgentRunError("session.retryUnavailable")
         await cls._ensure_user_active(db, chat_session.user_id, for_update=True)
         from mato_loop_backend.sessions.service import SessionServiceError
@@ -1087,6 +1103,7 @@ class AgentRuntime:
     @classmethod
     async def _run(cls, run_id: UUID) -> None:
         session_id: UUID | None = None
+        shell_continuation = False
         try:
             async with AsyncSessionFactory() as db:
                 run = await db.get(AgentRun, run_id)
@@ -1165,16 +1182,23 @@ class AgentRuntime:
                     )
                     input_message = await db.get(Message, run.input_message_id) if run.input_message_id else None
                     input_metadata = (input_message.provider_data or {}).get("_matoloop", {}) if isinstance(input_message, Message) else {}
-                    before_execution = input_metadata.get("executionStarted") is not True
+                    from mato_loop_backend.agent.shell_job_delivery import is_shell_continuation
+
+                    shell_continuation = is_shell_continuation(run, input_message)
+                    before_execution = not shell_continuation and input_metadata.get("executionStarted") is not True
+                    bound_directory = run.current_directory_snapshot
                     await cls._prepare_run(db, run)
+                    if shell_continuation and run.current_directory_snapshot != bound_directory:
+                        raise AgentRunError("session.queueContextChanged")
                     before_execution = False
-                    if isinstance(input_message, Message):
+                    if isinstance(input_message, Message) and not shell_continuation:
                         input_message.provider_data = {
                             **(input_message.provider_data or {}),
                             "_matoloop": {**input_metadata, "executionStarted": True},
                         }
                         await db.commit()
-                    await cls._transcribe_voice_messages(db, run)
+                    if not shell_continuation:
+                        await cls._transcribe_voice_messages(db, run)
                     await cls._execute_loop(db, run, visible_response)
                     await cls._finalize_run_files(db, run)
                     transition_run_status(run, "completed")
@@ -1182,7 +1206,8 @@ class AgentRuntime:
                     await cls._persist_run_duration(db, run)
                     from mato_loop_backend.automations import AutomationService
 
-                    await AutomationService.enqueue_event(db, run, "agent_response")
+                    if not shell_continuation:
+                        await AutomationService.enqueue_event(db, run, "agent_response")
                     if run.result_message_id is not None:
                         result = await db.get(Message, run.result_message_id)
                         if result is not None:
@@ -1216,6 +1241,10 @@ class AgentRuntime:
                         raise
                     user_cancelled = run_id in cls._user_cancelled_runs
                     await db.rollback()
+                    if user_cancelled:
+                        from mato_loop_backend.execution.shell_jobs import stop_run
+
+                        await stop_run(session_id, run_id)
                     await cls._terminalize_incomplete_tool_calls(db, session_id, run_id=run_id)
                     cancelled_run = await db.get(AgentRun, run_id)
                     interrupted_message = None
@@ -1389,7 +1418,8 @@ class AgentRuntime:
                         await cls._persist_run_duration(db, failed_run)
                         from mato_loop_backend.automations import AutomationService
 
-                        await AutomationService.enqueue_event(db, failed_run, "agent_error")
+                        if not shell_continuation:
+                            await AutomationService.enqueue_event(db, failed_run, "agent_error")
                         await db.commit()
                     except Exception:
                         logger.exception("Could not persist failure state for agent run %s", run_id)

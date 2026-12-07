@@ -4,7 +4,7 @@ Ein verbundener MatoLoop Agent ermöglicht Datei- und Shell-Zugriffe auf deinem 
 
 ## Computer einrichten
 
-1. Öffne **Einstellungen > Computer > Computer hinzufügen**.
+1. Öffne **Einstellungen > Computer > Geräte > Computer hinzufügen**.
 2. Wähle Plattform, Installationsweg und Zugriffsrichtlinien.
 3. Installiere und kopple den Agenten wie im passenden Abschnitt unten beschrieben. Du benötigst Backend-Adresse, Computer-ID und das einmalig sichtbare Token mit begrenzter Gültigkeit.
 4. Wähle den verbundenen Computer und den [Arbeitsordner der Session](dateien-und-arbeitsordner.md#arbeitsordner-auswahlen).
@@ -103,6 +103,14 @@ Neuladen, Zuklappen und Sessionwechsel erhalten die persönliche Shell. Der neue
 Jeder Agentenbefehl startet einen frischen Prozess im gewählten Sessionordner. Variablen, Aliase, Funktionen und `cd` werden weder zwischen Aufrufen noch aus deinem persönlichen Terminal übernommen. Wechsle den Session-Arbeitsordner ausdrücklich; zusammengehörige Shellschritte gehören in denselben Aufruf.
 
 Unter Linux bleibt `HOME` das Benutzerverzeichnis des ausführenden Betriebssystemkontos, auch im Worktree und im persönlichen Terminal. `PWD` bezeichnet den Arbeitsordner. Programme können dadurch deine Benutzerkonfiguration verwenden, etwa die globale Git-Identität; im Container gilt das Benutzerverzeichnis des Containerkontos. Andere Host-Umgebungsvariablen werden nicht pauschal übernommen. Temporärdateien gehören weiterhin in den Session-Tempordner.
+
+## Lange Agentenbefehle im Hintergrund ausführen
+
+Klick links am laufenden Shell-Aufruf auf die zwei versetzten Flächen (**In den Hintergrund**). Die Ausgabe muss dafür nicht aufgeklappt sein. Der Befehl läuft ohne Neustart weiter, und der Agent kann weiter auf Chatnachrichten reagieren. Klick auf seinen Chip neben **Aufgaben** und **Subagenten**, um die schreibgeschützte Live-Ausgabe ein- oder auszuklappen. Das quadratische Stopp-Symbol am Chip ist ohne Hover sichtbar und stoppt nach einer Rückfrage nur diesen Befehl. Nach Jobende verschwinden Chip und Panel; die Ausgabe bleibt am ursprünglichen Tool-Aufruf.
+
+Unter **Einstellungen → Computer** stellst du im Tab **Einstellungen** die Wartezeit im Vordergrund ein. Standardmäßig wechselt der Befehl nach 30 Sekunden in den Hintergrund; das harte Laufzeitlimit bleibt unverändert. Auch ohne Automatik kannst du einen Befehl manuell verschieben, und der Agent kann ihn direkt im Hintergrund starten. Die Funktion gilt für direkte Shell-Aufrufe im Chat, nicht für Aufrufe mit Administratorrechten oder expliziten geschützten Umgebungswerten, Toolskripte, Subagenten oder Automationen.
+
+Sobald der Befehl endet, erhält der Agent das Ergebnis, sofern das aktuelle Profil und die Datenfreigabe das zulassen. Ein normales Antwortende lässt den Prozess weiterlaufen; der Stoppknopf eines laufenden Chats beendet auch Jobs dieses Laufs. Bei Verbindungsverlust kann der Status unbekannt bleiben. Der Befehl wird nicht automatisch neu gestartet.
 
 ## Aktualisieren oder Probleme beheben
 

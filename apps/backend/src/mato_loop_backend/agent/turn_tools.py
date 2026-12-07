@@ -187,6 +187,8 @@ def select_turn_tools(
         if (not main_chat or run.automation_origin or delegated
                 or (active_profile is not None and (active_profile.base_profile_id or active_profile.id) == PLAN_PROFILE_ID)):
             toolset = toolset.without("session_handoff", "project_create")
+        if not main_chat or run.automation_origin or delegated:
+            toolset = toolset.without("shell_job")
         if ceiling is not None:
             toolset = toolset.only(*ceiling["toolNames"]).without("task")
         elif active_profile is None or not active_profile.delegation_enabled:

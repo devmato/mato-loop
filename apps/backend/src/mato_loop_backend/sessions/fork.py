@@ -12,8 +12,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent.projection import (
+    _PRIVATE_TOOL_RESULT,
     _SUMMARY_EVIDENCE_MARKER,
     COMPACTION_HEADINGS,
+    shell_job_result_ids,
 )
 from mato_loop_backend.chat_history import ChatHistoryService
 from mato_loop_backend.files.service import RootFileError, RootFileService
@@ -85,6 +87,7 @@ async def _fork_session(
         boundary = next((index for index, message in enumerate(messages)
                          if message.id == active_run.input_message_id), 0)
         messages = messages[:boundary]
+    restricted_jobs = shell_job_result_ids(messages)
     summaries = list((await db.scalars(select(ContextSummary).where(ContextSummary.session_id == source.id))).all())
     message_ids = {message.id for message in messages}
     summaries = [summary for summary in summaries if summary.covered_through_message_id in message_ids]
@@ -125,10 +128,31 @@ async def _fork_session(
             runtime = data.setdefault("_matoloop", {})
             # Historical run markers keep tool batches ordered; no run records are copied.
             runtime.pop("pendingAttachments", None)
+            runtime.pop("shellJobResults", None)
+            runtime.pop("shellJobSessionId", None)
+            runtime.pop("shellRequestId", None)
+            runtime.pop("shellExecution", None)
+            content = original.content
+            if original.id in restricted_jobs:
+                content = _PRIVATE_TOOL_RESULT
+                runtime.pop("liveHistoryProjection", None)
             if original.error_code:
                 runtime["historicalError"] = {"code": original.error_code, "params": original.error_params}
             tool_calls = deepcopy(original.tool_calls)
             edited_calls = runtime.get("userEditedToolCalls") or {}
+            job_calls = {
+                call["id"] for call in tool_calls or [] if call.get("id") and (
+                    call.get("name") == "shell_job" or (call.get("name") == "call_tool"
+                        and isinstance(call.get("arguments"), dict) and call["arguments"].get("name") == "shell_job")
+                )
+            }
+            if job_calls:
+                for call in tool_calls or []:
+                    if call.get("id") in job_calls:
+                        call["arguments"] = {}
+                        edited_calls.pop(call["id"], None)
+                # Opaque adapter replay can contain a second copy of the arguments.
+                data.pop("responses_output_items", None)
             _remap_tool_call_references([
                 *(tool_calls or []),
                 *(data.get("responses_output_items") or []),
@@ -136,7 +160,7 @@ async def _fork_session(
                   for call in tool_calls or [] if call.get("id") in edited_calls),
             ], references)
             message = Message(
-                id=ids[original.id], session_id=target.id, content=original.content,
+                id=ids[original.id], session_id=target.id, content=content,
                 provider_data=data,
                 **{key: deepcopy(getattr(original, key)) for key in (
                     "role", "model_name", "generation_status", "trust_level", "tool_call_id",

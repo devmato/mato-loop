@@ -154,6 +154,9 @@ async def _application_lifespan(_app: FastAPI):
                 )
                 .values(title_generation_status=TitleGenerationStatus.FAILED.value)
             )
+            from mato_loop_backend.execution import shell_jobs
+
+            await shell_jobs.recover(db)
             await DreamingService.recover(db)
             await db.commit()
             session_locations = dict(
@@ -192,6 +195,7 @@ async def _application_lifespan(_app: FastAPI):
     except Exception:
         logger.exception("Failed to clean up stale runs and interactions during startup")
     from mato_loop_backend.api.trash_retention import purge_expired
+    from mato_loop_backend.execution import shell_jobs
     from mato_loop_backend.execution.cleanup import process_pending as cleanup_computer_data
 
     BackgroundProcessing.start((("trash", purge_expired, 3600), ("computer cleanup", cleanup_computer_data, 30)))
@@ -227,6 +231,7 @@ async def _application_lifespan(_app: FastAPI):
         from mato_loop_backend.execution.browsers import browser_coordinator
         from mato_loop_backend.integrations.mcp.oauth import oauth_logins
 
+        await shell_jobs.shutdown()
         await asyncio.gather(
             terminal_coordinator.shutdown(), browser_coordinator.shutdown(), AgentRuntime.shutdown(), voice_coordinator.shutdown()
         )

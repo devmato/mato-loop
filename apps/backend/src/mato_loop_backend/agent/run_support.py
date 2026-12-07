@@ -196,7 +196,7 @@ def _has_simulated_tool_call(content: str) -> bool:
                 "\n" if child.type in {"softbreak", "hardbreak"} else "\0"
                 for child in token.children or []
             )
-            if re.search(r"(?:^|\n)<tool_call>\s*<function=[A-Za-z_]\w*>", text):
+            if re.search(r"<tool_call>\s*<function=[A-Za-z_]\w*>", text):
                 return True
     return False
 

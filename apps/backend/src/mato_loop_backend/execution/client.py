@@ -526,6 +526,8 @@ class ExecutionClient:
         *,
         timeout: float | None = None,
         on_event: Callable[[EventMessage], Awaitable[None] | None] | None = None,
+        request_id: UUID | None = None,
+        on_dispatched: Callable[[], None] | None = None,
     ) -> ExecutionResult:
         if not self.supports(operation):
             raise ExecutionClientError("executionAgent.operationUnavailable")
@@ -536,6 +538,7 @@ class ExecutionClient:
                 arguments,
                 timeout=timeout,
                 on_event=on_event,
+                **({"request_id": request_id, "on_dispatched": on_dispatched} if request_id is not None else {}),
                 **({"expected_generation": self.expected_generation} if self.expected_generation is not None else {}),
             )
         except ExecutionAgentError as exc:

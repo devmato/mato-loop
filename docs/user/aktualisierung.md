@@ -35,7 +35,7 @@ Nach einem Server-Update kann die installierte Web-App oben mittig melden: **Ein
 
 ## Computer-Agents aktualisieren
 
-Öffne **Einstellungen > Computer > Verwalten > Aktionen > Agent aktualisieren**. **Agents aktualisieren (N)** neben **Computer hinzufügen** startet mehrere verbundene, updatefähige Computer nach einer gemeinsamen Bestätigung. Eine gemeinsame Meldung zeigt den Fortschritt und fasst die bestätigten Ergebnisse zusammen. Erwartete Verbindungsfehler der betroffenen Computer erscheinen währenddessen nicht als separate rote Meldungen. Details findest du im Wartungsstatus des jeweiligen Computers.
+Öffne **Einstellungen > Computer > Geräte > Verwalten > Aktionen > Agent aktualisieren**. **Agents aktualisieren (N)** neben **Computer hinzufügen** startet mehrere verbundene, updatefähige Computer nach einer gemeinsamen Bestätigung. Eine gemeinsame Meldung zeigt den Fortschritt und fasst die bestätigten Ergebnisse zusammen. Erwartete Verbindungsfehler der betroffenen Computer erscheinen währenddessen nicht als separate rote Meldungen. Details findest du im Wartungsstatus des jeweiligen Computers.
 
 Die Aktualisierung verwendet den exakten Commit des laufenden Backends, auch wenn dieser älter ist. Dirty- oder unbekannte Backendstände liefern kein verwaltetes Installationsziel. Lokale Checkouts bleiben ein ausdrücklicher Entwicklungsweg und werden nicht durch verwaltete Updates verändert.
 
@@ -44,7 +44,7 @@ Alternativ verwendest du bei Docker `docker compose exec matoloop-agent matoloop
 !!! warning "Manuelle Updates unterbrechen Arbeit"
     Laufende MatoLoop-Aktionen auf dem Computer werden abgebrochen; Terminals, Browser und Browser-Setup werden geschlossen, auch aus anderen Chats. Ungespeicherte Eingaben können verloren gehen. Voraussetzungen und nötige sudo-Eingaben werden vorher geprüft. Bereits gestartete geschützte Dateischreibvorgänge dürfen abschließen; bei zu langer Wartezeit startet das Update nicht. Bei älteren Agents musst du laufende Vorgänge vorher selbst beenden.
 
-Native Linux-Wartung kann eine geschützte sudo-Eingabe benötigen. Optional hinterlegst du unter **Computer > Verwalten > Einstellungen > sudo-Passwort** ein eigenes Secret aus **Variablen & Secrets**. Die Zuordnung gewährt weder sudo-Rechte noch Aktionsfreigaben; das Konto benötigt diese Rechte bereits. Entfernen der Zuordnung oder Entkoppeln löscht das Secret nicht. Windows verwendet den installierten Wartungstask; Docker und passwortloses sudo benötigen kein hinterlegtes Passwort.
+Native Linux-Wartung kann eine geschützte sudo-Eingabe benötigen. Optional hinterlegst du unter **Computer > Geräte > Verwalten > Einstellungen > sudo-Passwort** ein eigenes Secret aus **Variablen & Secrets**. Die Zuordnung gewährt weder sudo-Rechte noch Aktionsfreigaben; das Konto benötigt diese Rechte bereits. Entfernen der Zuordnung oder Entkoppeln löscht das Secret nicht. Windows verwendet den installierten Wartungstask; Docker und passwortloses sudo benötigen kein hinterlegtes Passwort.
 
 macOS verwendet die verwaltete Benutzerinstallation ohne sudo-Passwort. Der Agent ist nur während der Benutzeranmeldung verfügbar; beachte die [macOS-Einrichtung](computer-und-terminal.md#unter-macos-mit-apple-silicon-installieren).
 
@@ -106,7 +106,7 @@ Beim Wechsel zur alleinigen Tool-Konfiguration entfernt die Datenmigration alte 
 
 ### Windows-CLI nachrüsten
 
-Führe bei alten Windows-Installationen den aktuellen Installationsbefehl aus **Einstellungen > Computer** einmal erneut aus. Deinstalliere oder bereinige vorher nichts: Kopplung und Workspace bleiben erhalten. Starte danach ein neues Terminal. Die CLI-Einrichtung erfolgt vor dem Versionswechsel und kann nach einem fehlgeschlagenen Update bestehen bleiben.
+Führe bei alten Windows-Installationen den aktuellen Installationsbefehl aus **Einstellungen > Computer > Geräte** einmal erneut aus. Deinstalliere oder bereinige vorher nichts: Kopplung und Workspace bleiben erhalten. Starte danach ein neues Terminal. Die CLI-Einrichtung erfolgt vor dem Versionswechsel und kann nach einem fehlgeschlagenen Update bestehen bleiben.
 
 ### Automationen und Aufnahmen
 

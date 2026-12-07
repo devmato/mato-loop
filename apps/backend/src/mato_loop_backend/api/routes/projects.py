@@ -18,6 +18,7 @@ from mato_loop_backend.agent.session_secrets import session_secrets
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.automations import ACTIVE_STATUSES, automation_impact_token
 from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.execution import shell_jobs
 from mato_loop_backend.files.storage import SessionStorage, SessionStorageError
 from mato_loop_backend.models import (
     AgentRun,
@@ -690,6 +691,8 @@ async def purge_project(
         if attempt == 1:
             raise ApiError(409, "session.runAlreadyActive")
 
+    if not await shell_jobs.stop_scope(owner_id, storage_session_ids):
+        raise ApiError(409, "process.outcomeUnknown")
     extra_storage = dict(
         [(child_id, child_project) for child_id, child_project in descendants
            if child_project != project_db_id]

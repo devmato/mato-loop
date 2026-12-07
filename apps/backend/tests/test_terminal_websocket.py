@@ -137,6 +137,7 @@ async def test_opening_terminal_keeps_output_when_provider_reuses_call_id_in_one
         db=env.db,
         session=env.session, tool_call=SimpleNamespace(id="isolated"), run_id=uuid4(),
         execution_client=SimpleNamespace(agent_id=env.agent.id, request=execute),
+        shell_background_allowed=False,
     )
     env.db.add = Mock()
     env.db.flush = AsyncMock()

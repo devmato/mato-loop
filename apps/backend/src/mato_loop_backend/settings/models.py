@@ -2116,6 +2116,8 @@ def validate_session_tabs(tabs: list[SessionTab]) -> list[SessionTab]:
 SessionTabs = Annotated[list[SessionTab], Field(max_length=100), AfterValidator(validate_session_tabs)]
 MAX_SESSION_TABS_LIMIT = 20
 DEFAULT_SESSION_TABS_LIMIT = 10
+MAX_SHELL_BACKGROUND_AFTER_SECONDS = 3600
+DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS = 30
 
 
 class UserPreferences(SettingsDocument):
@@ -2137,6 +2139,11 @@ class UserPreferences(SettingsDocument):
     trash_retention_days: int = Field(default=30, ge=1, le=3650)
     project_order: list[UUID] = Field(default_factory=list)
     default_execution_agent_id: UUID | None = None
+    shell_auto_background: StrictBool = True
+    shell_background_after_seconds: int = Field(
+        default=DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS, ge=1,
+        le=MAX_SHELL_BACKGROUND_AFTER_SECONDS, strict=True,
+    )
     preferred_language: str | None = Field(
         default=None, min_length=2, max_length=35,
         pattern=r"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$",

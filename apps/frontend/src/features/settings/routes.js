@@ -18,7 +18,7 @@ export const settingsRoutes = [
   },
   { path: 'model-defaults', name: 'settings-model-defaults', component: () => import('./ModelDefaultsPage.vue'), meta: { settingsLabel: 'Standardmodelle', settingsIcon: 'stars' } },
   {
-    path: 'execution-agents', name: 'settings-execution-agents', component: () => import('src/features/computers/ExecutionAgentSettingsPage.vue'),
+    path: 'execution-agents', name: 'settings-execution-agents', component: () => import('src/features/computers/ComputerSettingsPage.vue'),
     meta: { settingsLabel: 'Computer', settingsIcon: 'computer' }
   },
   {

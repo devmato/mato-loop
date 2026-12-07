@@ -4,9 +4,11 @@ import { api } from 'src/boot/axios'
 
 export const DEFAULT_SESSION_TABS_LIMIT = 10
 export const MAX_SESSION_TABS_LIMIT = 20
+export const DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS = 30
+export const MAX_SHELL_BACKGROUND_AFTER_SECONDS = 3600
 
 export const useUserPreferencesStore = defineStore('user-preferences', {
-  state: () => ({ preferredLanguage: null, messageSize: 'standard', sessionsPosition: 'belowProjects', sessionsPageSize: 8, sessionTabsEnabled: false, sessionTabsPosition: 'bottom', sessionTabsOrder: 'project', sessionTabsLimit: DEFAULT_SESSION_TABS_LIMIT, trashEnabled: false, trashRetentionDays: 30, loading: false, loaded: false, loadFailed: false, saving: false, loadRequest: null }),
+  state: () => ({ preferredLanguage: null, messageSize: 'standard', sessionsPosition: 'belowProjects', sessionsPageSize: 8, sessionTabsEnabled: false, sessionTabsPosition: 'bottom', sessionTabsOrder: 'project', sessionTabsLimit: DEFAULT_SESSION_TABS_LIMIT, trashEnabled: false, trashRetentionDays: 30, shellAutoBackground: true, shellBackgroundAfterSeconds: DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS, loading: false, loaded: false, loadFailed: false, saving: false, loadRequest: null }),
   actions: {
     applySettings(data) {
       this.preferredLanguage = data.preferredLanguage
@@ -19,6 +21,8 @@ export const useUserPreferencesStore = defineStore('user-preferences', {
       this.sessionTabsLimit = Math.min(data.sessionTabsLimit ?? DEFAULT_SESSION_TABS_LIMIT, MAX_SESSION_TABS_LIMIT)
       this.trashEnabled = data.trashEnabled ?? false
       this.trashRetentionDays = data.trashRetentionDays ?? 30
+      this.shellAutoBackground = data.shellAutoBackground ?? true
+      this.shellBackgroundAfterSeconds = data.shellBackgroundAfterSeconds ?? DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS
     },
     async fetchSettings() {
       if (this.loadRequest) return this.loadRequest

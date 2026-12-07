@@ -949,6 +949,22 @@ describe('voice attachment composer', () => {
     expect(root.querySelector('[data-message-id="command"] .chat-message__content')?.textContent).toBe(prompt)
   })
 
+  it('can stop an existing background shell job in an archived chat', async () => {
+    chat.outboxLoaded = true
+    const job = { id: 'job', command: 'sleep 10', status: 'running', background: true, actions: ['stop'] }
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
+      ? { id: 'session-1', archived: true, messages: [] }
+      : url.endsWith('/shell-jobs') ? [job] : url.endsWith('/children') ? [] : { items: [] } }))
+    mocks.api.post.mockResolvedValue({ data: { ...job, status: 'stopping', actions: [] } })
+    showPage.value = true
+    const stop = () => root.querySelector('button[aria-label="Shell-Befehl stoppen: sleep 10"]')
+    await vi.waitFor(() => {
+      if (!stop()) throw new Error('Shell stop button not available yet')
+    })
+    await click('Shell-Befehl stoppen: sleep 10')
+    expect(mocks.api.post).toHaveBeenCalledWith('/sessions/session-1/shell-jobs/job/stop')
+  })
+
   it('runs /stop during a non-queued response without sending or consuming attached draft material', async () => {
     chat.outboxLoaded = true
     mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'

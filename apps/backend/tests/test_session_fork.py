@@ -115,6 +115,39 @@ async def test_fork_copies_conversation_and_files_and_handles_transaction_failur
     assert AttachmentService(storage).read_derived_text(copied_attachment, target.id) == "original"
 
 
+async def test_fork_removes_background_shell_job_references_and_output(tmp_path, monkeypatch):
+    user_id, session_id, job_id = uuid4(), uuid4(), str(uuid4())
+    storage = SessionStorage(tmp_path / "sessions")
+    storage.provision(session_id, user_id=user_id)
+    output = "Source-only job log"
+    messages = [
+        Message(id=uuid4(), session_id=session_id, role="tool", tool_call_id="launch", attachments=[],
+                content=json.dumps({"jobId": job_id, "status": "running"}), provider_data={"_matoloop": {
+                    "toolName": "shell_run", "shellExecution": {"id": job_id},
+                }}),
+        Message(id=uuid4(), session_id=session_id, role="assistant", content="", attachments=[],
+                tool_calls=[{"id": "inspect", "name": "shell_job", "arguments": {"action": "status", "job_id": job_id}}]),
+        Message(id=uuid4(), session_id=session_id, role="tool", tool_call_id="inspect", attachments=[],
+                content=json.dumps({"output": {"stdout": output}})),
+        Message(id=uuid4(), session_id=session_id, role="tool", tool_call_id="read", attachments=[],
+                content=json.dumps({"toolName": "shell_job", "content": output}),
+                provider_data={"_matoloop": {"toolName": "session_tool_result_read"}}),
+    ]
+    for message in messages:
+        message.created_at = datetime.now(UTC)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.side_effect = [ChatSession(id=session_id, user_id=user_id, title="Source"), False, False, None]
+    db.scalars.side_effect = [Mock(all=Mock(return_value=messages)), Mock(all=Mock(return_value=[]))]
+    monkeypatch.setattr(fork, "SessionStorage", lambda: storage)
+    monkeypatch.setattr(fork.SettingsStore, "load", AsyncMock(return_value=InstanceLimits()))
+
+    await fork.fork_session(db, session_id, user_id)
+
+    copied = [call.args[0] for call in db.add.call_args_list if isinstance(call.args[0], Message)]
+    payload = json.dumps([(item.content, item.tool_calls, item.provider_data) for item in copied])
+    assert not any(value in payload for value in (job_id, output, "shellExecution"))
+
+
 @pytest.mark.parametrize("finalized", [False, True])
 async def test_fork_during_run_copies_only_completed_history_and_file_revisions(tmp_path, monkeypatch, finalized):
     user_id, session_id, run_id = uuid4(), uuid4(), uuid4()
