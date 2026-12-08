@@ -49,6 +49,7 @@ from mato_loop_backend.providers.output_budget import (
 )
 from mato_loop_backend.providers.service import ProviderService, _with_retries
 from mato_loop_backend.providers.settings_service import ProviderSettingsService
+from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings.models import (
     AgentRuntimeSettings,
     AiSettings,
@@ -127,9 +128,24 @@ async def test_stale_server_count_cannot_bypass_final_budget():
             AsyncMock(spec=AsyncSession), provider=provider, model=model, tools=[],
             messages=[{"role": "user", "content": "x" * 10_000}], estimated_input_tokens=100,
             counted_input_fingerprint=prepared.input_token_fingerprint, safety_reserve_tokens=0,
-            prepared_request=prepared,
         )
     assert error.value.code == "agent.contextWindowExceeded"
+
+
+async def test_chat_dispatch_rejects_changed_prepared_input():
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
+    model = ModelConfig(provider_id=provider.id, model_id="test")
+    options = dict(provider=provider, model=model, tools=[])
+    prepared = await ProviderService.prepare_request(
+        messages=[{"role": "user", "content": "Original"}], **options,
+    )
+    messages = prepared.source_messages
+    messages[0]["content"] = "Changed"
+    with pytest.raises(RuntimeError, match="Chat request inputs changed"):
+        await ProviderService.complete(
+            AsyncMock(spec=AsyncSession), messages=messages, prepared_request=prepared,
+            usage_context=UsageContext(uuid4(), "chat"), **options,
+        )
 
 
 def _png_bytes() -> bytes:
@@ -293,7 +309,7 @@ async def test_complete_relaxes_only_llamacpp_repetition_limits(
 
     request = transport.await_args.kwargs["request"]
     sent = request.tools
-    assert (sent is not tools) is projected
+    assert (sent != tools) is projected
     assert ("maxItems" not in sent[0]["parameters"]) is projected
     assert ("maxLength" not in sent[0]["parameters"]["$defs"]["Item"]) is projected
     assert sent[0]["parameters"]["minItems"] == 1

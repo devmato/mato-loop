@@ -11,10 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.activity import reasoning_activity_label
-from mato_loop_backend.agent.projection import (
-    ContextProjection,
-    model_browser_observations,
-)
+from mato_loop_backend.agent.projection import ContextProjection
 from mato_loop_backend.agent.research import _research_snapshot
 from mato_loop_backend.agent.run_contracts import _VisibleResponse
 from mato_loop_backend.agent.run_support import GATED_DELTA_CHARACTERS, logger
@@ -27,7 +24,6 @@ from mato_loop_backend.events import run_events
 from mato_loop_backend.memory.episode_indexing import EpisodeIndexService
 from mato_loop_backend.models import AgentRun, ChatSession, Message, WebSearchPolicy
 from mato_loop_backend.providers.base import (
-    ProviderImageInput,
     ProviderResult,
     ProviderTurnState,
     PublicReasoning,
@@ -57,7 +53,6 @@ async def complete_model_turn(
     visible_response: _VisibleResponse,
     *,
     projection: ContextProjection,
-    ephemeral_images: dict[tuple[UUID, int, str, int], ProviderImageInput],
     model: ModelConfig,
     trust_level: TrustLevel,
     request_options: dict[str, Any],
@@ -168,10 +163,10 @@ async def complete_model_turn(
                 },
             )
 
-    request_messages, request_images = run_support._project_ephemeral_images(
-        model_browser_observations(projection.messages), ephemeral_images,
-        model=model, target_trust_level=trust_level,
-    )
+    prepared = projection.prepared_request
+    if prepared is None:
+        raise RuntimeError("Chat context must be prepared before dispatch")
+    request_messages, request_images = prepared.source_messages, prepared.source_images
     correlation_id = f"model:{model_request}"
     tool_names = {
         call["id"]: call["name"]
@@ -206,7 +201,7 @@ async def complete_model_turn(
                 "timeoutSeconds": request_options["timeout"],
                 "estimatedInputTokens": projection.estimated_input_tokens,
                 "reservedOutputTokens": projection.reserved_output_tokens,
-                "imageCount": len(request_images),
+                "imageCount": len(request_images or ()),
                 "messages": request_messages, "tools": schemas,
             },
         )
@@ -222,7 +217,7 @@ async def complete_model_turn(
             counted_input_fingerprint=projection.counted_input_fingerprint,
             reserved_output_tokens=projection.reserved_output_tokens,
             safety_reserve_tokens=settings.safety_reserve_tokens,
-            prepared_request=projection.prepared_request,
+            prepared_request=prepared,
             on_delta=on_delta, on_reasoning=on_reasoning,
             on_warning=on_warning, on_retry=on_provider_retry,
             on_transport_event=on_transport_event if diagnostics_active else None,
@@ -252,6 +247,9 @@ async def complete_model_turn(
         raise
     finally:
         runtime._provider_active_runs.discard(run.id)
+        # Direct images passed to dispatch are copies, not the run's retained images.
+        for image in request_images or ():
+            image.data = b""
     diagnostic = result.cache_diagnostic
     if projection.compacted:
         diagnostic.pop("warning", None)

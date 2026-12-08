@@ -39,9 +39,11 @@ async def test_usage_tracks_each_retry(monkeypatch, accounting_fails):
         ProviderResult(content="ok", usage={"input_tokens": 10, "output_tokens": 2}),
     ]))
     context = UsageContext(uuid4(), "chat")
+    inputs = dict(provider=provider, model=model, messages=[], tools=[])
+    prepared = await service.ProviderService.prepare_request(**inputs)
 
     result = await service.ProviderService.complete(
-        AsyncMock(), provider=provider, model=model, messages=[], tools=[],
+        AsyncMock(), **inputs, prepared_request=prepared,
         usage_context=context, safety_reserve_tokens=100,
     )
 
@@ -124,11 +126,13 @@ async def test_session_chat_usage_weights_only_reported_cache_data(request):
             usage = await session_chat_usage(db, session_id, owner.id, model=model)
             assert usage.model_dump() == {
                 "inputTokens": 520, "outputTokens": 10, "cachedInputTokens": 80,
-                "cacheWriteInputTokens": 20, "cacheHitPercentage": 67,
+                "uncachedInputTokens": None, "cacheWriteInputTokens": 20, "cacheHitPercentage": 67,
                 "modelCalls": 3, "callsWithUsage": 2, "callsWithCache": 2,
             }
-            empty = await session_chat_usage(db, empty_session_id, owner.id)
-            assert empty == usage_service.SessionChatUsage()
+            db.add(TokenUsage(**(defaults | dict(session_id=empty_session_id))))
+            await db.flush()
+            assert (await session_chat_usage(db, empty_session_id, owner.id)).uncachedInputTokens == 20
+            assert await session_chat_usage(db, uuid4(), owner.id) == usage_service.SessionChatUsage()
     finally:
         await engine.dispose()
 

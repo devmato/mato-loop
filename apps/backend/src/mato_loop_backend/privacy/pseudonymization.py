@@ -274,6 +274,13 @@ class RequestPseudonymizer:
         try:
             protected = copy.deepcopy(messages)
             for message in protected:
+                if message.pop("_host_replayed_context", False):
+                    current = message.pop("_host_current_context_text", None)
+                    if isinstance(current, str):
+                        wire, originals, _ = self._protect_text(current, None)
+                        if wire == message["content"]:
+                            self._originals.update(originals)
+                    continue
                 content = message.get("content")
                 readback_limit = message.pop(READBACK_LIMIT, None)
                 if isinstance(content, str):

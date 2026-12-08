@@ -16,7 +16,9 @@ import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.context import (
     load_context_bodies,
     load_missing_attachments,
+    record_context_updates,
     record_tool_previews,
+    transmitted_context_updates,
 )
 from mato_loop_backend.agent.media_model_helpers import media_model_handlers
 from mato_loop_backend.agent.memory_context import MemoryCache, prepare_memory_context
@@ -60,7 +62,7 @@ from mato_loop_backend.agent.subagents import (
     wait_for_children,
 )
 from mato_loop_backend.agent.tool_round import execute_tool_batch
-from mato_loop_backend.agent.turn_context import build_turn_context, saved_runtime_history
+from mato_loop_backend.agent.turn_context import build_turn_context
 from mato_loop_backend.agent.turn_tools import select_turn_tools
 from mato_loop_backend.auth.credentials import CredentialCipher
 from mato_loop_backend.automations import AutomationService
@@ -652,7 +654,6 @@ async def execute_loop_body(
             project_instructions=project_instructions,
             project_execution_agent_id=project.default_execution_agent_id if project is not None else None,
             project_directory=project.default_current_directory if project is not None else None,
-            memory_context_enabled=memory_state.read_enabled,
             memory_overview_prefetched=memory_overview_prefetched,
             openscad_render_pending=openscad_render_pending,
             openscad_source_review_pending=openscad_source_review_pending,
@@ -660,7 +661,6 @@ async def execute_loop_body(
             memory_write_outcome=memory_write_outcome,
             research_tool_calls_used=research_tool_calls_used,
             research_tool_call_limit=None,
-            include_local_time=False,
             offered_tool_names=frozenset(effective_toolset.tools if effective_toolset else ()) | inactive_workflow_tools,
             tool_instructions=(
                 effective_toolset.prompt_fragments if effective_toolset else ()
@@ -681,11 +681,9 @@ async def execute_loop_body(
             },
         )
 
-        turn_context_parts: list[str] = []
-        revocable_context_parts: list[str] = []
+        host_context: dict[str, str] = {}
         tool_context_parts: list[str] = []
-        system_prompt = render_system_prompt(turn_context_parts=turn_context_parts,
-            revocable_context_parts=revocable_context_parts,
+        system_prompt = render_system_prompt(host_context=host_context,
             tool_context_parts=tool_context_parts,
             inactive_capability_groups=(), tool_call_limit=None)
         tool_context = tool_guidance_prompt((
@@ -694,7 +692,7 @@ async def execute_loop_body(
         ))
         for current_toolset in (effective_toolset, turn_tools.dispatch_toolset):
             if current_toolset is not None and (calendar_context := current_toolset.default_calendar_prompt()):
-                revocable_context_parts.append(calendar_context)
+                host_context["calendar"] = calendar_context
                 break
         request_options: dict[str, Any] = {
             "provider": provider,
@@ -754,9 +752,12 @@ async def execute_loop_body(
                 runtime_instructions=turn_profile,
                 session_contexts=session_contexts,
                 load_skill_results=load_skill_results,
-                runtime_history=saved_runtime_history(records),
-                revocable_context="\n\n".join(filter(None, (*revocable_context_parts, review_context, model_repair_hint))),
-                runtime_context="\n\n".join((computer_context, *turn_context_parts)),
+                host_context={
+                    **host_context,
+                    "computer": computer_context or "",
+                    "pending review": review_context,
+                    "model repair": model_repair_hint or "",
+                },
                 tool_context=tool_context,
                 discovered_tools=None if tool_budget_exhausted else turn_tools.discovered_tool_catalog(),
                 round_context="\n\n".join(filter(None, (
@@ -807,7 +808,6 @@ async def execute_loop_body(
             model_turn = await complete_model_turn(
                 cls, db, run, chat_session, visible_response,
                 projection=projection,
-                ephemeral_images=ephemeral_images,
                 model=model,
                 trust_level=model_trust_level,
                 request_options=request_options,
@@ -834,7 +834,11 @@ async def execute_loop_body(
             continuation_context_stale = True
             continue
         model_repair_hint = None
-        if record_tool_previews(records, projection):
+        sent_host_context = transmitted_context_updates(
+            projection.prepared_request.request.messages,
+        ) if projection.prepared_request is not None else []
+        record_context_updates(records, sent_host_context)
+        if record_tool_previews(records, projection) or sent_host_context:
             await db.commit()
         result = model_turn.result
         provider_duration_ms = model_turn.duration_ms

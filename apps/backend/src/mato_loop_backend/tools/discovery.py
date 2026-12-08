@@ -75,7 +75,10 @@ CALL_TOOL = "call_tool"
 
 
 class CallToolArguments(ToolArguments):
-    name: str = Field(min_length=1, max_length=64, description="Exact tool name returned by search_tools.")
+    name: str = Field(
+        min_length=1, max_length=64,
+        description="Exact name from a result with callVia=call_tool or from the call_tool catalog.",
+    )
     arguments: dict = Field(description="Arguments matching the discovered tool's parameters schema.")
 
 

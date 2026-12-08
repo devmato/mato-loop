@@ -683,7 +683,8 @@ def shell_job_result_ids(records: list[Message]) -> set[UUID]:
     return restricted
 
 
-def _attachment_text_excerpts(items, session_id, service, remaining: int, *, share_budget: bool) -> list[str]:
+def _attachment_text_excerpts(items, session_id, service, remaining: int, *, share_budget: bool,
+                              included: list | None = None) -> list[str]:
     excerpts = []
     for index, attachment in enumerate(items):
         limit = remaining // (len(items) - index) if share_budget else remaining
@@ -699,13 +700,18 @@ def _attachment_text_excerpts(items, session_id, service, remaining: int, *, sha
         if len(excerpt) < len(text):
             marker += "\n[Attachment text truncated by the host.]"
         excerpts.append(marker + "\n[End of untrusted attachment text]")
+        if included is not None:
+            included.append(attachment)
     return excerpts
 
 
-def upload_text_excerpts(message, service: AttachmentService | None, budget: int, pdf_context: dict | None) -> list[str]:
+def upload_text_excerpts(message, service: AttachmentService | None, budget: int, pdf_context: dict | None) -> tuple[list[str], list]:
     items = [item for item in model_attachments(message) if item.kind in {"text", "document"}
              and not (item.metadata_json or {}).get("protectedInput") and str(item.id) not in (pdf_context or {})]
-    return _attachment_text_excerpts(items, message.session_id, service or AttachmentService(), budget, share_budget=True)
+    included: list = []
+    excerpts = _attachment_text_excerpts(items, message.session_id, service or AttachmentService(), budget,
+                                         share_budget=True, included=included)
+    return excerpts, included
 
 
 def message_dict(
@@ -920,6 +926,7 @@ def _projection_messages(
     memory_contexts: dict[UUID, str] | None = None,
     session_contexts: dict[UUID, str | dict[str, str]] | None = None,
     skill_results: dict[UUID, str] | None = None,
+    replay_destination: dict | None = None,
     tool_history: _ToolHistory | None = None,
     tool_snapshots: list[dict[str, Any]] | None = None,
     tool_snapshot_characters: int = 8_000,
@@ -938,6 +945,7 @@ def _projection_messages(
     track_tool_previews: bool = False,
     available_secret_references: set[str] | None = None,
 ) -> list[dict[str, Any]]:
+    from mato_loop_backend.agent.context import retain_tool_result, retained_tool_result
     from mato_loop_backend.tools.catalog import tool_registry
 
     records = [item for item in records if item.error_code is None]
@@ -1069,7 +1077,6 @@ def _projection_messages(
         (index + 1 for index in range(len(records) - 1, -1, -1) if records[index].role != "tool"), 0,
     )
     browser_inspect_calls: set[str] = set()
-    user_edited_tool_arguments = False
     previous_memory_context = None
     previous_selection = None
     previous_profile_instructions = None
@@ -1146,6 +1153,14 @@ def _projection_messages(
                 item.id in (omitted_tool_result_ids or ())
                 or (item.provider_data or {}).get("_matoloop", {}).get("contextOutputOmitted") is True
             )
+            retainable = bool(replay_destination and not omitted and guarded_skill_result(item)
+                              and not getattr(item, "_interleaved_review", False))
+            if retainable and (saved := retained_tool_result(projected, item, replay_destination, "skill result")) is not None:
+                # The saved result is already fitted, sanitized and bound to its destination.
+                if (skill_results or {}).get(item.id) in (None, UNAVAILABLE_SKILL_LOAD, UNAVAILABLE_SKILL_REFERENCE):
+                    saved["_host_inactive_skill_result"] = True
+                messages.append(saved)
+                continue
             binding = tool_execution_binding(item)
             if binding.get("executionAgentId") and tool_name:
                 projected["recorded_computer"] = binding
@@ -1270,6 +1285,17 @@ def _projection_messages(
                     projected[_HOST_NEW_TOOL_PREVIEW] = True
                     if record_index >= max(latest_batch_start, latest_user_index):
                         projected[_HOST_FRESH_TOOL_PREVIEW] = True
+            if retainable:
+                try:
+                    payload = json.loads(projected["content"])
+                except ValueError:
+                    payload = None
+                # Working-copy paths and placeholders must be projected from current state.
+                if (isinstance(payload, dict) and not payload.get("computerBasePath") and not payload.get("filesBasePath")
+                        and ("authorizedSkill" in payload
+                             or ((item.provider_data or {}).get("_matoloop", {}).get("skillReferenceRead")
+                                 and not payload.get("skillReferenceUnavailable") and not payload.get("resultReference")))):
+                    retain_tool_result(projected, item, replay_destination, "skill result")
         runtime_data = (item.provider_data or {}).get("_matoloop", {})
         if item.role == "assistant" and isinstance(runtime_data.get("subagentResults"), dict):
             references = [
@@ -1319,12 +1345,6 @@ def _projection_messages(
             if isinstance(item.provider_data, dict)
             else None
         )
-        if (
-            item.role == "tool"
-            and isinstance(runtime_data, dict)
-            and runtime_data.get("userEditedArguments") is True
-        ):
-            user_edited_tool_arguments = True
         profile_instructions = (
             runtime_data.get("agentProfileInstructions", "")
             if (item.role == "user" or shell_completion) and isinstance(runtime_data, dict) else ""
@@ -1360,13 +1380,6 @@ def _projection_messages(
                 projected[_HOST_NEW_TOOL_PREVIEW] = True
                 if record_index >= latest_user_index:
                     projected[_HOST_FRESH_TOOL_PREVIEW] = True
-    if user_edited_tool_arguments:
-        messages[0]["content"] += (
-            "\n\nThe transcript contains tool calls whose arguments the user edited and "
-            "approved before execution. The projected calls contain the executed values. "
-            "Treat those values as intentional user input. Do not revert or replace them "
-            "unless the user explicitly requests it."
-        )
     if not track_tool_previews:
         _limit_tool_output_tokens(
             messages,

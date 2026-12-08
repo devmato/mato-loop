@@ -42,11 +42,13 @@ async def test_waiting_model_turns_release_postgres_connections(request, monkeyp
 
     async def turn():
         session = ChatSession(id=uuid4(), user_id=uuid4(), title="Pool regression")
+        messages = [{"role": "user", "content": "Hi"}]
+        prepared = await service.ProviderService.prepare_request(provider=provider, model=model, messages=messages, tools=[])
         async with sessions() as db:
             await complete_model_turn(
                 AgentRuntime, db, AgentRun(id=uuid4(), session_id=session.id), session, _VisibleResponse(),
-                projection=ContextProjection([{"role": "user", "content": "Hi"}], 10, 4096),
-                ephemeral_images={}, model=model, trust_level=TrustLevel.PUBLIC,
+                projection=ContextProjection(messages, 10, 4096, prepared_request=prepared),
+                model=model, trust_level=TrustLevel.PUBLIC,
                 request_options={"provider": provider, "model": model, "tools": []},
                 settings=AgentRuntimeSettings(), schemas=[], model_request=1, user_message=None, hold_response=False,
             )

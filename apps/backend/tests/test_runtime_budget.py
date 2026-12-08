@@ -47,10 +47,12 @@ async def test_unresolved_tool_placeholder_repair(monkeypatch, repair_fails) -> 
     )
     complete = ProviderService.complete
     attempts = 0
+    attempted_requests = []
 
     async def complete_with_rejection(db, **kwargs):
         nonlocal attempts
         attempts += 1
+        attempted_requests.append(kwargs)
         if attempts == 1 or repair_fails:
             await kwargs["on_delta"]("Rejected draft")
             raise UnresolvedToolPlaceholder()
@@ -66,7 +68,8 @@ async def test_unresolved_tool_placeholder_repair(monkeypatch, repair_fails) -> 
 
     assert (
         attempts,
-        ["Regenerate the needed calls" in item["revocable_context"] for item in projections],
+        [any("Regenerate the needed calls" in (message.get("content") or "") for message in item["messages"])
+         for item in attempted_requests],
         [event["code"] for event in events if event["type"] == "run.warning"],
         [event["type"] for event in events if event["type"] == "message.continued"],
         [call.args[0].id for call in tool_registry._execute_definition.await_args_list],

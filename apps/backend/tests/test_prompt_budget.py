@@ -1,5 +1,3 @@
-from datetime import UTC, datetime
-
 from mato_loop_backend.agent.media_prompt_profiles import Z_IMAGE_TURBO_GENERATE_INSTRUCTIONS
 from mato_loop_backend.agent.projection import estimate_tokens
 from mato_loop_backend.agent.prompts import (
@@ -26,9 +24,9 @@ from mato_loop_backend.tools.discovery import offer_integration_tools
 
 def test_private_history_instruction_is_model_bound_not_session_bound() -> None:
     session = ChatSession(trust_level="private")
-    prompt = general_system_prompt(session, tool_context_parts=[], model_trust_level=TrustLevel.PUBLIC, include_local_time=False)
+    prompt = general_system_prompt(session, tool_context_parts=[], host_context={}, model_trust_level=TrustLevel.PUBLIC)
     session.trust_level = "public"
-    assert general_system_prompt(session, tool_context_parts=[], model_trust_level=TrustLevel.PUBLIC, include_local_time=False) == prompt
+    assert general_system_prompt(session, tool_context_parts=[], host_context={}, model_trust_level=TrustLevel.PUBLIC) == prompt
     assert "No other proactive discovery." in prompt
 
 
@@ -90,6 +88,7 @@ def test_full_initial_tool_contract_stays_within_conservative_budget() -> None:
         tool_settings=settings,
     )
     tool_context: list[str] = []
+    host_context: dict[str, str] = {}
     prompt = general_system_prompt(
         ChatSession(
             title="Test",
@@ -97,9 +96,8 @@ def test_full_initial_tool_contract_stays_within_conservative_budget() -> None:
             web_search_policy="available",
         ),
         tool_context_parts=tool_context,
-        memory_context_enabled=True,
+        host_context=host_context,
         model_trust_level=TrustLevel.PUBLIC,
-        current_datetime=datetime(2026, 8, 7, 17, 49, tzinfo=UTC),
         research_tool_call_limit=8,
         offered_tool_names=frozenset(effective.tools),
         tool_instructions=(
@@ -122,7 +120,7 @@ def test_full_initial_tool_contract_stays_within_conservative_budget() -> None:
         offered_tool_names=frozenset(effective.tools),
     )
     schemas = effective.schemas()
-    prompt_tokens = estimate_tokens("\n\n".join((prompt, tool_guidance_prompt(tool_context))), 4.0)
+    prompt_tokens = estimate_tokens("\n\n".join((prompt, tool_guidance_prompt(tool_context), *host_context.values())), 4.0)
     prompt_tokens += estimate_tokens(memory_prompt, 4.0)
     schema_tokens = estimate_tokens(schemas, 4.0)
 

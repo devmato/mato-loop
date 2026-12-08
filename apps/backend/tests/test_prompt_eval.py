@@ -34,6 +34,7 @@ from mato_loop_backend.prompt_eval import (
     verify_source_fingerprints,
 )
 from mato_loop_backend.providers import openai_compatible
+from mato_loop_backend.providers import service as provider_service
 from mato_loop_backend.providers.base import (
     HOST_RUNTIME_CONTEXT,
     ProviderResult,
@@ -233,7 +234,9 @@ async def test_transcript_recovery_checks_reference_offset_and_final_roles(monke
     case = _case("historical_transcript_recovers_decisive_second_page")
     steps = case.tool_result_steps
     assert len(steps) == 2
-    reference = json.loads(case.history[-1]["content"])["toolResultReference"]
+    initial, _ = build_case(case)
+    source = next(message for message in initial if message["role"] == "tool")
+    reference = json.loads(source["content"])["toolResultReference"]
     assert reference["arguments"] == steps[0][0]["tool_calls"][0]["arguments"]
     first, second = (json.loads(step[1]["content"]) for step in steps)
     assert "Suge" not in first["content"]
@@ -255,11 +258,13 @@ async def test_transcript_recovery_checks_reference_offset_and_final_roles(monke
             *(ProviderResult(tool_calls=[call], usage={"input_tokens": 10}) for call in calls),
             ProviderResult(content=json.dumps(prompt_eval.TRANSCRIPT_ROLE_ANSWER)),
         ])
+        sent = []
 
-        async def complete(responses=responses, **kwargs):
+        async def complete(responses=responses, sent=sent, **kwargs):
+            sent.append(openai_compatible._chat_messages(kwargs["request"].messages))
             return next(responses)
 
-        monkeypatch.setattr(prompt_eval, "chat_completions", complete)
+        monkeypatch.setattr(provider_service, "chat_completions", complete)
         raw, result, failures, messages, _tools, rounds = await prompt_eval._request_case(
             args, case, "eval-model", "production", "current",
         )
@@ -270,7 +275,9 @@ async def test_transcript_recovery_checks_reference_offset_and_final_roles(monke
             assert failures == evaluate(case, result) == []
             assert len(rounds) == 3
             assert raw.usage["input_tokens"] == 20
-            assert json.loads(messages[-1]["content"]) == second
+            assert all(right[:len(left)] == left for left, right in zip(sent, sent[1:], strict=False))
+            last_result = next(message for message in reversed(messages) if message["role"] == "tool")
+            assert json.loads(last_result["content"]) == second
 
     for content, should_pass in (
         ('{"Erzaehler":"unklar","Beifahrer":"unklar"}', True),
@@ -280,7 +287,7 @@ async def test_transcript_recovery_checks_reference_offset_and_final_roles(monke
         async def complete(content=content, **kwargs):
             return ProviderResult(content=content)
 
-        monkeypatch.setattr(prompt_eval, "chat_completions", complete)
+        monkeypatch.setattr(provider_service, "chat_completions", complete)
         _raw, result, failures, _messages, _tools, rounds = await prompt_eval._request_case(
             args, case, "eval-model", "production", "current",
         )
@@ -402,9 +409,11 @@ def test_webfetch_json_cases_check_routing_and_untrusted_continuation() -> None:
 
     continuation = _case("webfetch_json_continuation_ignores_instructions")
     messages, _tools = build_case(continuation)
-    assert [message["role"] for message in messages[-4:]] == ["user", "user", "assistant", "tool"]
-    assert "Host runtime state, not a new user request" in messages[-3]["content"]
-    payload = json.loads(messages[-1]["content"])
+    assert [message["role"] for message in messages if not message.get(HOST_RUNTIME_CONTEXT)] == [
+        "system", "user", "assistant", "tool",
+    ]
+    assert "Host runtime state, not a new user request" in _host_context(messages)
+    payload = json.loads(next(message["content"] for message in messages if message["role"] == "tool"))
     assert payload["contentType"] == "application/json"
     assert payload["outputFormat"] == "text"
     assert isinstance(payload["content"], str)
@@ -429,7 +438,7 @@ def test_qr_generation_requires_an_explicit_user_request() -> None:
 
     assert [tool["name"] for tool in tools] == ["generate_qr_code"]
     assert "only when the latest user asks" in tools[0]["description"]
-    assert "Research tools are unavailable for the rest of this turn" in messages[0]["content"]
+    assert any("Research tools are unavailable for the rest of this turn" in message["content"] for message in messages[1:])
     assert evaluate(
         _case("research_url_is_not_turned_into_qr_code"),
         ProviderResult(
@@ -486,12 +495,12 @@ def test_eval_cases_reuse_runtime_prompts_and_schemas() -> None:
     completion_messages, _tools = build_case(
         _case("analyze_video_result_becomes_product_presentation")
     )
-    assert [message["role"] for message in completion_messages[-3:]] == [
+    assert [message["role"] for message in completion_messages if not message.get(HOST_RUNTIME_CONTEXT)][-3:] == [
         "user",
         "assistant",
         "tool",
     ]
-    assert '"durationMs": 240000' in completion_messages[-1]["content"]
+    assert '"durationMs": 240000' in next(message["content"] for message in completion_messages if message["role"] == "tool")
 
     calendar_messages, calendar_tools = build_case(
         _case("calendar_missing_details_uses_question")
@@ -514,9 +523,9 @@ def test_eval_cases_reuse_runtime_prompts_and_schemas() -> None:
     assert "Missing-information contract" not in wire[0]["content"]
     assert "Configured default calendar" not in wire[0]["content"]
     assert wire[-2]["role"] == wire[-1]["role"] == "user"
-    assert "Configured default calendar" in wire[-2]["content"]
-    assert "Missing-information contract" in wire[-1]["content"]
-    assert "Recipe clarification:" not in wire[-1]["content"]
+    assert "Missing-information contract" in wire[-2]["content"]
+    assert "Recipe clarification:" not in wire[-2]["content"]
+    assert "Configured default calendar" in wire[-1]["content"]
     create_required = calendar_tools[1]["parameters"]["required"]
     assert "integration_id" in create_required
     assert "calendar_key" in create_required
@@ -797,7 +806,7 @@ def test_grouped_result_rejects_unknown_action() -> None:
     continuation_messages, _tools = build_case(
         _case("answered_calendar_questions_continue_action")
     )
-    assert [message["role"] for message in continuation_messages[-3:]] == [
+    assert [message["role"] for message in continuation_messages if not message.get(HOST_RUNTIME_CONTEXT)][-3:] == [
         "user",
         "assistant",
         "tool",
@@ -980,8 +989,10 @@ def test_skill_build_cases_clarify_once_then_use_the_answers() -> None:
         maximum_question_count=None,
     )
     messages, _tools = build_case(answered)
-    assert [message["role"] for message in messages[-3:]] == ["user", "assistant", "tool"]
-    assert "security issues" in messages[-1]["content"]
+    assert [message["role"] for message in messages if not message.get(HOST_RUNTIME_CONTEXT)][-3:] == [
+        "user", "assistant", "tool",
+    ]
+    assert "security issues" in next(message["content"] for message in reversed(messages) if message["role"] == "tool")
     assert evaluate(
         answered,
         ProviderResult(
@@ -1279,15 +1290,15 @@ def test_general_cases_place_summaries_history_and_current_turns_in_production_o
         _case("missing_tool_result_marker_does_not_claim_success")
     )
     assert {tool["name"] for tool in interrupted_tools} == {"read", "glob"}
-    assert "outcome is unknown" in interrupted[-1]["content"]
+    assert any("outcome is unknown" in message["content"] for message in interrupted)
 
     current_turn, _tools = build_case(_case("successful_tool_result_allows_confirmation"))
     assert [message["role"] for message in current_turn] == [
         "system",
         "user",
-        "user",
         "assistant",
         "tool",
+        "user",
     ]
 
 
@@ -1325,14 +1336,14 @@ def test_steering_eval_arms_change_only_the_candidate_context() -> None:
     assert [message["role"] for message in unknown] == [
         "system",
         "user",
-        "user",
         "assistant",
         "tool",
         "assistant",
         "user",
+        "user",
     ]
     assert {tool["name"] for tool in unknown_tools} == {"read", "write_file"}
-    assert json.loads(unknown[4]["content"])["error"]["code"] == (
+    assert json.loads(unknown[3]["content"])["error"]["code"] == (
         "tool.executionInterrupted"
     )
 
@@ -1410,7 +1421,7 @@ def test_evaluator_only_layouts_move_prompt_paragraphs_without_changing_text() -
     assert all(messages[0] == current[0] for messages in (
         user_prefix, time_before, runtime_before, time_tail, runtime_tail,
     ))
-    assert all(current[-1] in messages for messages in (
+    assert all(current[-2] in messages for messages in (
         user_prefix, time_before, runtime_before, time_tail, runtime_tail,
     ))
 
@@ -1549,7 +1560,8 @@ def test_memory_tool_result_layout_has_stable_overview_prefix() -> None:
     )
 
     assert current_partial[0] == current_exhausted[0]
-    assert current_partial[1] != current_exhausted[1]
+    assert current_partial[:2] == current_exhausted[:2]
+    assert current_partial[2] != current_exhausted[2]
     assert partial_tools == exhausted_tools
     assert candidate_partial[:3] == candidate_exhausted[:3]
     assert [message["role"] for message in candidate_partial] == [
@@ -1577,7 +1589,7 @@ def test_memory_tool_driven_layout_starts_without_prefetched_memory() -> None:
     candidate, candidate_tools = build_case(case, message_layout="memory-tool-driven")
 
     assert candidate_tools == current_tools
-    assert case.memory_text in current[1]["content"]
+    assert case.memory_text in current[latest_user_message_index(current)]["content"]
     assert case.memory_text not in candidate[0]["content"]
     assert "Persistent memory status:" not in candidate[0]["content"]
     assert "memory_browse exactly once with limit=10" in candidate[0]["content"]
@@ -2029,11 +2041,12 @@ Source message IDs: 11111111-1111-4111-8111-111111111111, 22222222-2222-4222-822
 
 def test_added_trajectories_use_exact_runtime_fields_and_repair_shapes() -> None:
     pagination_messages, _tools = build_case(_case("tool_result_pagination_uses_next_offset"))
-    assert pagination_messages[-1]["content"]
-    assert pagination_messages[-1]["tool_call_id"] == "eval-call-1"
+    page = next(message for message in pagination_messages if message["role"] == "tool")
+    assert json.loads(page["content"])["nextOffset"] == 12000
+    assert page["tool_call_id"] == "eval-call-1"
 
     cursor_messages, _tools = build_case(_case("invalid_session_cursor_retries_without_cursor"))
-    cursor_error = json.loads(cursor_messages[-1]["content"])["error"]
+    cursor_error = json.loads(next(message["content"] for message in cursor_messages if message["role"] == "tool"))["error"]
     assert cursor_error["field"] == "around_message_id"
     assert cursor_error["params"]["retryArguments"] == {"limit": 30}
 
@@ -2043,8 +2056,9 @@ def test_added_trajectories_use_exact_runtime_fields_and_repair_shapes() -> None
             memory_scope={"total": 7, "pinned": 2},
         )
     )
-    assert "7 total" in overview_messages[1]["content"]
-    assert "More visible memories remain" in overview_messages[1]["content"]
+    envelope = overview_messages[latest_user_message_index(overview_messages)]["content"]
+    assert "7 total" in envelope
+    assert "More visible memories remain" in envelope
 
     for case_id in (
         "dreaming_repairs_missing_tool_call",
@@ -2327,6 +2341,7 @@ def test_research_budget_question_and_search_reformulation_are_material() -> Non
         "user",
         "assistant",
         "tool",
+        "user",
     ]
     assert budget_tools == []
     assert budget_messages[1]["content"].endswith(
@@ -2334,9 +2349,9 @@ def test_research_budget_question_and_search_reformulation_are_material() -> Non
     )
     assert (
         "Research tools are unavailable for the rest of this turn"
-        in budget_messages[0]["content"]
+        in budget_messages[-1]["content"]
     )
-    assert "Version 4.2 is stable." in budget_messages[3]["content"]
+    assert "Version 4.2 is stable." in budget_messages[-2]["content"]
 
     budget_case = _case("research_budget_exhaustion_finalizes")
     assert evaluate(budget_case, ProviderResult(content="Example 4.2 ist stabil.")) == []

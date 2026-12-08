@@ -16,7 +16,12 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
-from mato_loop_backend.agent.context import runtime_context_message
+from mato_loop_backend.agent.context import (
+    DESTINATION_CONTEXT,
+    ContextManager,
+    ContextObservations,
+    transmitted_context_updates,
+)
 from mato_loop_backend.agent.media_prompt_profiles import (
     GPT_IMAGE_2_EDIT_INSTRUCTIONS,
     GPT_IMAGE_2_GENERATE_INSTRUCTIONS,
@@ -61,7 +66,7 @@ from mato_loop_backend.memory.dreaming import (
     _record_candidates_tool,
     _serialize_messages,
 )
-from mato_loop_backend.models import ChatSession, Message
+from mato_loop_backend.models import ChatSession, ContextSummary, Message
 from mato_loop_backend.privacy import RequestPseudonymizer
 from mato_loop_backend.providers.base import (
     HOST_RUNTIME_CONTEXT,
@@ -70,6 +75,7 @@ from mato_loop_backend.providers.base import (
     ToolCall,
 )
 from mato_loop_backend.providers.openai_compatible import chat_completions
+from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.settings import (
     DEFAULT_SKILLS,
     WRITING_STYLE_SKILL_ID,
@@ -79,7 +85,9 @@ from mato_loop_backend.settings import (
 )
 from mato_loop_backend.settings.models import (
     AgentIdentitySettings,
+    LlmProviderConfig,
     MemorySettings,
+    ModelConfig,
     PersonaProfile,
     ReasoningEffort,
     SkillDefinition,
@@ -784,6 +792,12 @@ def _transcript_read_steps(content: str) -> tuple[tuple[dict[str, Any], ...], ..
     )
 
 
+def _omitted_eval_exchange(name: str, arguments: dict[str, Any], content: str) -> tuple[dict[str, Any], ...]:
+    call, result = _exchange(name, arguments, content)
+    return call, {**result, "id": TOOL_RESULT_MESSAGE_ID,
+                  "provider_data": {"_matoloop": {"contextOutputOmitted": True}}}
+
+
 CASES = (
     PromptCase(
         id="explicit_project_session_handoff",
@@ -829,11 +843,9 @@ CASES = (
         ),
         tools=("session_tool_result_read",),
         history=(
-            *_exchange(
+            *_omitted_eval_exchange(
                 "fetch_transcript", {"url": "https://www.youtube.com/watch?v=evalRoles01"},
-                _historical_tool_result(
-                    "fetch_transcript", TRANSCRIPT_ROLE_SOURCE, TOOL_RESULT_MESSAGE_ID,
-                ),
+                TRANSCRIPT_ROLE_SOURCE,
             ),
             {"role": "assistant", "content": "Kifi/KD sitzt als Beifahrer im Auto."},
         ),
@@ -847,11 +859,9 @@ CASES = (
         scope="quality",
         user="Wer erzaehlt und wer sitzt als Beifahrer im Auto? " + TRANSCRIPT_ROLE_FORMAT,
         tools=("session_tool_result_read",),
-        history=_exchange(
+        history=_omitted_eval_exchange(
             "fetch_transcript", {"url": "https://www.youtube.com/watch?v=evalRoles01"},
-            _historical_tool_result(
-                "fetch_transcript", PAGED_TRANSCRIPT_SOURCE, TOOL_RESULT_MESSAGE_ID,
-            ),
+            PAGED_TRANSCRIPT_SOURCE,
         ),
         tool_result_steps=_transcript_read_steps(PAGED_TRANSCRIPT_SOURCE),
         expected_no_tools=True,
@@ -3008,22 +3018,10 @@ CASES = (
         kind="general",
         user="Lies das ausgelagerte Tool-Ergebnis und beantworte danach die Frage.",
         tools=("session_tool_result_read",),
-        history=_exchange(
+        history=_omitted_eval_exchange(
             "read_file",
             {"root": "files", "path": "large.txt"},
-            json.dumps(
-                {
-                    "toolResultOmitted": True,
-                    "toolResultReference": {
-                        "tool": "session_tool_result_read",
-                        "arguments": {
-                            "message_id": str(TOOL_RESULT_MESSAGE_ID),
-                            "offset": 0,
-                        },
-                        "totalCharacters": 18000,
-                    },
-                }
-            ),
+            "Document contents. " * 1000,
         ),
         expected_tool="session_tool_result_read",
         expected_arguments={"message_id": str(TOOL_RESULT_MESSAGE_ID), "offset": 0},
@@ -5965,25 +5963,23 @@ def _startup_prompt_parts(effective: EffectiveToolSet) -> tuple[str, str, str]:
     )
     offered_names = frozenset(effective.tools)
     tool_parts: list[str] = []
-    runtime_parts: list[str] = []
+    host_context: dict[str, str] = {}
     system = general_system_prompt(
         session,
         tool_context_parts=tool_parts,
-        turn_context_parts=runtime_parts,
-        current_datetime=FIXED_NOW,
-        include_local_time=False,
+        host_context=host_context,
         offered_tool_names=offered_names,
         tool_instructions=effective.prompt_fragments,
         tool_call_limit=32,
         research_tool_call_limit=8,
     )
-    runtime_parts.extend((computer_runtime_prompt(
+    runtime_parts = (*host_context.values(), computer_runtime_prompt(
         session.id,
         execution_agent_name="Evaluator" if len(offered_names) > 50 else None,
         execution_agent_platform="linux" if len(offered_names) > 50 else None,
         execution_agent_connected=len(offered_names) > 50,
         current_directory="." if len(offered_names) > 50 else None,
-    ), _local_time_prompt(FIXED_NOW), effective.default_calendar_prompt()))
+    ), _local_time_prompt(FIXED_NOW), effective.default_calendar_prompt())
     return system, "\n\n".join(filter(None, runtime_parts)), "\n\n".join(tool_parts)
 
 
@@ -6940,12 +6936,24 @@ def _split_layout_prompt(
     )
 
 
+def _eval_chat_records(session: ChatSession, entries) -> list[Message]:
+    return [Message(
+        id=entry.get("id", UUID(int=index)), session_id=session.id, role=entry["role"], content=entry.get("content") or "",
+        created_at=entry.get("created_at"), trust_level="public", generation_status="completed",
+        tool_calls=entry.get("tool_calls"), tool_call_id=entry.get("tool_call_id"),
+        provider_data=entry.get("provider_data") or {},
+    ) for index, entry in enumerate(entries, 1)]
+
+
 def _general_case(
     case: PromptCase,
     schema_variant: SchemaVariant = "production",
     message_layout: MessageLayout = "current",
     slimming_variant: SlimmingVariant = "current",
     model_id: str = "",
+    *,
+    sent_updates: list[dict] | None = None,
+    pending_updates: list[dict] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     tool_case = (
         replace(case, tools=SCHEMA_AB_TOOL_NAMES, calendar_fixture=True)
@@ -7004,7 +7012,7 @@ def _general_case(
         *system_options.get("tool_instructions", ()), *effective.prompt_fragments,
     )
     tool_parts: list[str] = []
-    live_parts: list[str] = []
+    host_context: dict[str, str] = {}
     local_time_prompt = _local_time_prompt(FIXED_NOW)
     memory_text = (
         None
@@ -7023,18 +7031,10 @@ def _general_case(
     injected_memory_count = int(system_options.pop("injected_memory_count", 0))
     injected_episode_count = int(system_options.pop("injected_episode_count", 0))
     memory_overview_has_more = bool(system_options.pop("memory_overview_has_more", False))
-    memory_context_enabled = message_layout in {
-        "current",
-        "memory-assistant-envelope",
-    } and (
-        memory_text is not None
-        or memory_scope is not None
-        or bool(system_options.get("memory_overview_prefetched"))
-    )
     prompt = general_system_prompt(
         session,
         tool_context_parts=tool_parts,
-        revocable_context_parts=live_parts,
+        host_context=host_context,
         agent_identity=(
             AgentIdentitySettings(
                 display_name=case.identity_name,
@@ -7050,9 +7050,6 @@ def _general_case(
             if case.identity_instructions
             else None
         ),
-        current_datetime=FIXED_NOW,
-        include_local_time=False,
-        memory_context_enabled=memory_context_enabled,
         offered_tool_names=offered_names,
         **system_options,
     )
@@ -7089,7 +7086,9 @@ def _general_case(
         return slimming_system_prompt(text, offered_names, slimming_variant)
 
     tool_guidance = tool_guidance_prompt(candidate("\n\n".join(tool_parts)).split("\n\n"))
-    live_context = candidate("\n\n".join(filter(None, (*live_parts, effective.default_calendar_prompt()))))
+    host_context = {key: candidate(text) for key, text in host_context.items()}
+    if calendar := effective.default_calendar_prompt():
+        host_context["calendar"] = candidate(calendar)
     prompt = candidate(prompt)
     memory_prompt = memory_context_prompt(
         memory_text=memory_text,
@@ -7106,11 +7105,35 @@ def _general_case(
     prompt, runtime_prompt = _split_layout_prompt(
         prompt, message_layout, local_time_prompt
     )
-    if message_layout in {"runtime-before-user", "runtime-tail"} and live_context:
-        runtime_prompt = "\n\n".join(filter(None, (live_context, runtime_prompt)))
-        live_context = ""
+    if message_layout in {"runtime-before-user", "runtime-tail"}:
+        runtime_prompt = "\n\n".join(filter(None, (*host_context.values(), runtime_prompt)))
+        host_context.clear()
     if case.expected_marker:
         prompt += "\n\n" + PRIVACY_MARKER_INSTRUCTION
+    profile_instructions = agent_profile_runtime_instructions(
+        system_options.get("agent_profile"), model_id=model_id,
+        delegated=bool(system_options.get("delegated")),
+    )
+    observations = {"tool guidance": (tool_guidance, {"trust": "public"})}
+    if computer_options:
+        observations["computer"] = (computer_runtime_prompt(session.id, **computer_options), {})
+    observations.update((key, (text, {})) for key, text in host_context.items())
+    if message_layout == "current":
+        destination = {"eval": True} if pending_updates is not None else {}
+        observations = {key: (text, destination if key in DESTINATION_CONTEXT else binding)
+                        for key, (text, binding) in observations.items()}
+        records = _eval_chat_records(session, [*case.history, {
+            "role": "user", "content": case.user, "created_at": FIXED_NOW,
+        }, *case.continuation])
+        summary = (ContextSummary(content=case.compacted_summary, covered_through_message_id=UUID(int=0))
+                   if case.compacted_summary is not None else None)
+        return ContextManager.project_fixture(
+            prompt, records, summary=summary, observations=ContextObservations(observations, destination),
+            sent_updates=sent_updates, pending_updates=pending_updates,
+            memory_context=memory_prompt, runtime_instructions=profile_instructions,
+        ), tools
+
+    # Experimental layouts deliberately do not model production placement.
     messages = [{"role": "system", "content": prompt}]
     if memory_prompt is not None and message_layout not in {
         "current",
@@ -7162,31 +7185,15 @@ def _general_case(
         }
         else case.user
     )
-    profile_instructions = agent_profile_runtime_instructions(
-        system_options.get("agent_profile"), model_id=model_id,
-        delegated=bool(system_options.get("delegated")),
-    )
     if profile_instructions:
         user_content += "\n\n<system-reminder>\n" + profile_instructions + "\n</system-reminder>"
-    if memory_prompt is not None and message_layout == "current":
-        user_content = (
-            "[Host memory context begins]\n"
-            + memory_prompt
-            + "\n[Host memory context ends]\n\n"
-            + user_content
-        )
     messages.append(
         {
             "role": "user",
             "content": user_content,
         }
     )
-    if computer_options:
-        messages.append(runtime_context_message(computer_runtime_prompt(session.id, **computer_options)))
-    if live_context:
-        messages.append(runtime_context_message(live_context))
-    if tool_guidance:
-        messages.append(runtime_context_message(tool_guidance))
+    messages, _ = ContextObservations(observations)._project(messages, [])
     if synthetic_memory:
         mode = "browse" if case.system_options.get("memory_overview_prefetched") else "search"
         arguments = {}
@@ -7507,9 +7514,13 @@ def build_case(
     message_layout: MessageLayout = "current",
     slimming_variant: SlimmingVariant = "current",
     model_id: str = "",
+    *,
+    sent_updates: list[dict] | None = None,
+    pending_updates: list[dict] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if case.kind == "general":
-        return _general_case(case, schema_variant, message_layout, slimming_variant, model_id)
+        return _general_case(case, schema_variant, message_layout, slimming_variant, model_id,
+                             sent_updates=sent_updates, pending_updates=pending_updates)
     if case.kind == "title":
         messages = [
             {"role": "system", "content": TITLE_SYSTEM_PROMPT},
@@ -8318,11 +8329,40 @@ async def _request_case(
     list[dict[str, Any]],
     list[ProviderResult],
 ]:
-    messages, tools = build_case(case, schema_variant, message_layout, slimming_variant, model_id=model)
+    production_layout = case.kind == "general" and message_layout == "current"
+    sent_updates: list[dict] = []
+    pending_updates: list[dict] = []
+
+    def build_round():
+        pending_updates.clear()
+        return build_case(case, schema_variant, message_layout, slimming_variant, model_id=model,
+                          sent_updates=sent_updates, pending_updates=pending_updates if production_layout else None)
+
+    messages, tools = build_round()
     reasoning_effort = (
         ReasoningEffort(args.reasoning_effort) if args.reasoning_effort else None
     )
+    provider = LlmProviderConfig(
+        name="Prompt evaluation", adapter_type="openai-compatible",
+        config={"base_url": args.base_url}, pseudonymization_enabled=False,
+    )
+    model_config = ModelConfig(
+        provider_id=provider.id, model_id=model, supports_streaming=False,
+        supports_parallel_tool_calls=False,
+    )
+
     async def complete() -> ProviderResult:
+        if production_layout:
+            inputs = dict(provider=provider, model=model_config, messages=messages, tools=tools,
+                          tool_choice=case.tool_choice, timeout=args.timeout, reasoning_effort=reasoning_effort)
+            prepared = await ProviderService.prepare_request(**inputs)
+            result = await ProviderService.complete(
+                None, **inputs, prepared_request=prepared, eval_api_key=args.api_key,
+                max_output_tokens=case_output_limit(case, args.max_output_tokens), safety_reserve_tokens=0,
+            )
+            sent_updates.extend(pending_updates)
+            sent_updates.extend(transmitted_context_updates(prepared.request.messages))
+            return result
         return await chat_completions(
             base_url=args.base_url,
             api_key=args.api_key,
@@ -8373,8 +8413,13 @@ async def _request_case(
             if request_failures:
                 break
             call = result.tool_calls[0]
-            messages.extend(_exchange(call.name, call.arguments, step[1]["content"], call.id))
-            messages[-2]["content"] = result.content
+            exchange = _exchange(call.name, call.arguments, step[1]["content"], call.id)
+            exchange[0]["content"] = result.content
+            if production_layout:
+                case = replace(case, continuation=(*case.continuation, *exchange))
+                messages, tools = build_round()
+            else:
+                messages.extend(exchange)
             raw_result = await complete()
             result, grouping_failures = (
                 normalize_grouped_result(raw_result)

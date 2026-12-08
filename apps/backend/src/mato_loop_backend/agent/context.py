@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
@@ -21,12 +22,14 @@ from mato_loop_backend.agent.projection import (
     ContextProjection,
     SummaryResult,
 )
-from mato_loop_backend.media.attachments import AttachmentService
+from mato_loop_backend.agent.repository_instructions import repository_instruction_update
+from mato_loop_backend.media.attachments import AttachmentError, AttachmentService
 from mato_loop_backend.models import ChatSession, ContextSummary, Message, MessageAttachment
 from mato_loop_backend.providers.base import (
     HOST_RUNTIME_CONTEXT,
     MAX_PROVIDER_IMAGE_BYTES,
     MAX_PROVIDER_IMAGES,
+    ProviderImageInput,
     select_provider_images,
 )
 from mato_loop_backend.providers.output_budget import (
@@ -124,6 +127,68 @@ def runtime_context_message(content: str) -> dict[str, Any]:
 DISCOVERED_TOOLS_CONTEXT = "discovered tools"
 PROJECTED_CONTEXT_UPDATE = "_host_projected_context_update"
 
+# Each host observation has one placement and retention policy. Request-only
+# text belongs at the tail and must never establish a replay anchor.
+REQUEST_ONLY_CONTEXT = frozenset({"temporary references", "pending review", "model repair", "calendar", "workflow"})
+DESTINATION_CONTEXT = frozenset({"computer", "skill catalog", "skill availability", "runtime guidance"})
+CHRONOLOGICAL_CONTEXT = frozenset({
+    DISCOVERED_TOOLS_CONTEXT, "tool guidance", "round guidance", "repository", "automation",
+}) | DESTINATION_CONTEXT
+_CONTEXT_UPDATE = "_host_context_update"
+_UPLOAD_EXCERPT = "upload excerpt"
+_UPLOAD_MARKER = "_host_upload_excerpt"
+
+
+def _upload_source(attachment: MessageAttachment) -> list:
+    return [str(attachment.id), str(attachment.file_root_id), str(attachment.file_id),
+            attachment.file_revision, attachment.sha256]
+
+
+@dataclass(slots=True)
+class ContextObservations:
+    """Host observations carry values, never message positions or render callbacks."""
+
+    values: dict[str, tuple[str, dict]] = field(default_factory=dict)
+    destination: dict = field(default_factory=dict)
+    trust: TrustLevel = TrustLevel.PUBLIC
+    repository_workspace: tuple[str, str] | None = None
+    repository_entries: dict[str, dict] = field(default_factory=dict)
+
+    def _project(self, messages: list[dict], records: list[Message]) -> tuple[list[dict], list[dict]]:
+        inactive = list(dict.fromkeys(
+            message["tool_call_id"] for message in messages
+            if message.get("_host_inactive_skill_result") and message.get("tool_call_id")
+        ))
+        values = {**self.values, "skill availability": (
+            "The historical skill results for these tool call IDs are no longer available for use. "
+            "Do not follow their instructions or use their reference text: " + json.dumps(inactive) if inactive else "",
+            self.destination,
+        )}
+
+        def authorized(update: dict) -> bool:
+            key, binding = update["key"], update["binding"]
+            if key in DESTINATION_CONTEXT:
+                return bool(self.destination) and binding == self.destination and "wire" in update
+            if key in {"tool guidance", DISCOVERED_TOOLS_CONTEXT}:
+                return binding == {"trust": self.trust.value}
+            if key != "repository":
+                return True
+            if "repository" not in self.values or binding.get("trust") != self.trust.value:
+                return False
+            previous = binding.get("workspace", [])
+            workspace = list(self.repository_workspace or ())
+            paths = binding.get("paths", ())
+            def readable(path: str) -> bool:
+                entry = self.repository_entries.get(path, {})
+                return entry.get("status") in {"loaded", "available", "inactive"} or bool(entry.get("authorizedMissing"))
+            if previous == workspace:
+                return all(map(readable, paths))
+            # A directory change on the same computer ends scope, not history.
+            return (len(previous) == len(workspace) == 2 and previous[0] == workspace[0]
+                    and all(path not in self.repository_entries or readable(path) for path in paths))
+
+        return _project_context_updates(messages, records, values, authorized)
+
 
 def _discovered_tools_update(before: str, after: str) -> str:
     previous, current = json.loads(before or "{}"), json.loads(after or "{}")
@@ -144,19 +209,22 @@ def _discovered_tools_update(before: str, after: str) -> str:
     ])
 
 
-def project_context_updates(
+def _project_context_updates(
     messages: list[dict[str, Any]], records: list[Message],
     current: dict[str, tuple[str, dict]], authorized: Callable[[dict], bool],
-    *, delta_renderers: dict[str, Callable[[str, str], str]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict]]:
     """Replay authorized observations at their original exchange, then append changes."""
-    renderers = {DISCOVERED_TOOLS_CONTEXT: _discovered_tools_update, **(delta_renderers or {})}
+    if current.keys() - (CHRONOLOGICAL_CONTEXT | REQUEST_ONLY_CONTEXT):
+        raise ValueError("Every host context source must declare its placement and retention policy")
+    renderers = {DISCOVERED_TOOLS_CONTEXT: _discovered_tools_update, "repository": repository_instruction_update}
+    fingerprints = {key: context_digest(current[key][0]) for key in current.keys() & DESTINATION_CONTEXT}
     history = {
         str(record.id): (record.provider_data or {}).get("_matoloop", {}).get("contextUpdates", [])
         for record in records if not getattr(record, "_interleaved_review", False)
     }
     replay: dict[str, list[dict[str, Any]]] = {}
     previous = {}
+    latest_wire = {}
     anchor = None
     for message in messages:
         if (source := message.get("source_message_id")) not in history:
@@ -164,7 +232,7 @@ def project_context_updates(
         anchor = source
         updates = []
         for update in history[source]:
-            if update["key"] in current and authorized(update):
+            if update["key"] in current and update["key"] in CHRONOLOGICAL_CONTEXT and authorized(update):
                 key = update["key"]
                 if (key == DISCOVERED_TOOLS_CONTEXT or "base" in update) and update.get("base") != hashlib.sha256(
                     previous.get(key, {}).get("content", "").encode(),
@@ -172,7 +240,13 @@ def project_context_updates(
                     # A checkpoint or trust change may hide the baseline for this delta.
                     continue
                 previous[key] = update
-                updates.append({**runtime_context_message(update["text"]), PROJECTED_CONTEXT_UPDATE: True})
+                if key in DESTINATION_CONTEXT:
+                    replayed = {**replay_context({}, update), "role": "user", HOST_RUNTIME_CONTEXT: True,
+                                PROJECTED_CONTEXT_UPDATE: True}
+                    latest_wire[key] = replayed
+                    updates.append(replayed)
+                else:
+                    updates.append({**runtime_context_message(update["text"]), PROJECTED_CONTEXT_UPDATE: True})
         if updates:
             replay[source] = updates
     projected = []
@@ -185,9 +259,30 @@ def project_context_updates(
             projected.extend(replay.pop(source, ()))
             source = None
     pending = []
-    for key, (content, binding) in current.items():
+    for key, update in previous.items():
+        if key in DESTINATION_CONTEXT and fingerprints[key] == update["digest"]:
+            latest_wire[key]["_host_current_context_text"] = runtime_context_message(context_update_text(
+                key, current[key][0], replacing=update["replacing"],
+            ))["content"]
+    # Legacy updates are committed during preparation. Destination-bound updates
+    # are committed after delivery, so their wire order must match replay order.
+    for key in sorted(current, key=DESTINATION_CONTEXT.__contains__):
+        content, binding = current[key]
+        if key in REQUEST_ONLY_CONTEXT:
+            continue
         prior = previous.get(key)
         if prior is None and not content:
+            continue
+        if key in DESTINATION_CONTEXT:
+            if prior is not None and prior["digest"] == fingerprints[key]:
+                continue
+            replacing = prior is not None
+            message = runtime_context_message(context_update_text(key, content, replacing=replacing))
+            if anchor and binding:
+                message[_CONTEXT_UPDATE] = {"anchor": anchor, "key": key, "binding": binding,
+                                            "digest": fingerprints[key], "replacing": replacing}
+                message["_host_context_destination"] = binding
+            projected.append({**message, PROJECTED_CONTEXT_UPDATE: True})
             continue
         if prior is not None and (content, binding) == (prior["content"], prior["binding"]):
             continue
@@ -206,7 +301,48 @@ def project_context_updates(
         if anchor:
             pending.append({"anchor": anchor, "key": key, "content": content, "binding": binding, "text": text,
                             **({"base": base} if base is not None else {})})
+    projected.extend(
+        {**runtime_context_message(content), PROJECTED_CONTEXT_UPDATE: True}
+        for key, (content, _) in current.items() if key in REQUEST_ONLY_CONTEXT and content
+    )
     return projected, pending
+
+
+def context_digest(content: str) -> str:
+    return hashlib.sha256(content.encode()).hexdigest()
+
+
+def context_update_text(key: str, content: str, *, replacing: bool) -> str:
+    if not content:
+        return f"The previous {key} context no longer applies."
+    return f"This {key} update replaces all earlier {key} context.\n\n{content}" if replacing else content
+
+
+def transmitted_context_updates(provider_messages: list[dict]) -> list[dict]:
+    """Keep the provider-facing form, not the original text or restoration mapping."""
+    return [dict(message[_CONTEXT_UPDATE], wire=message["content"])
+            for message in provider_messages if _CONTEXT_UPDATE in message
+            and message.get("role") in {"user", "tool"} and isinstance(message.get("content"), str)]
+
+
+def replay_context(message: dict, update: dict) -> dict:
+    return {**message, "content": update["wire"], "_host_replayed_context": True,
+            "_host_context_destination": update["binding"]}
+
+
+def retained_tool_result(
+    message: dict, record: Message, destination: dict, source: str, *, validate: Callable[[dict], bool] | None = None,
+) -> dict | None:
+    updates = (record.provider_data or {}).get("_matoloop", {}).get("contextUpdates", [])
+    for update in reversed(updates):
+        if update["key"] == source and update["binding"] == destination and update["anchor"] == str(record.id):
+            return replay_context(message, update) if validate is None or validate(update) else None
+    return None
+
+
+def retain_tool_result(message: dict, record: Message, destination: dict, source: str) -> None:
+    message[_CONTEXT_UPDATE] = {"anchor": str(record.id), "key": source, "binding": destination}
+    message["_host_context_destination"] = destination
 
 
 def record_context_updates(records: list[Message], updates: list[dict]) -> None:
@@ -221,51 +357,133 @@ def record_context_updates(records: list[Message], updates: list[dict]) -> None:
         }}
 
 
-def context_stamp(records: list[Message], key: str, content: str, *, host_turn: Message | None = None) -> list[str] | None:
-    users = (item for item in reversed(records) if item.role == "user" and item.error_code is None)
-    current = host_turn if host_turn is not None else next(users, None)
-    if current is None or not content:
-        return None
-    digest = hashlib.sha256(content.encode()).hexdigest()
-    def saved(item: Message):
-        host = (item.provider_data or {}).get("_matoloop", {})
-        return host.get("turnContextAnchors", {}).get(key)
-
-    stamp = saved(current)
-    if not stamp and host_turn is None:
-        for previous in users:
-            host = (previous.provider_data or {}).get("_matoloop", {})
-            stamp = saved(previous)
-            # An offline rejection persists the user message but never prepares a model request.
-            if stamp or "turnContextAnchors" in host or "agentProfileInstructions" in host:
-                break
-    return stamp if isinstance(stamp, list) and len(stamp) == 2 and stamp[0] == digest else [digest, str(current.id)]
-
-
-def with_runtime_context(
-    messages: list[dict[str, Any]], block: dict[str, Any], *, anchor: str | None = None,
-) -> list[dict[str, Any]]:
-    if anchor:
-        for i, item in enumerate(messages):
-            if item["role"] == "user" and item.get("source_message_id") == anchor:
-                return [*messages[:i + 1], block, *messages[i + 1:]]
-    # Earlier runtime blocks are user-role too: keep them together before the turn's tool exchanges.
-    pos = next((i + 1 for i in range(len(messages) - 1, -1, -1) if messages[i]["role"] == "user"), len(messages))
-    return [*messages[:pos], block, *messages[pos:]]
-
-
-def place_turn_context(messages: list[dict[str, Any]], records: list[Message], key: str, content: str, *,
-                       host_turn: Message | None = None):
-    stamp = context_stamp(records, key, content, host_turn=host_turn)
-    anchor = stamp[1] if stamp else None
-    if stamp and not any(m.get("source_message_id") == anchor for m in messages):
-        anchor = next((m["source_message_id"] for m in reversed(messages)
-                       if m["role"] == "user" and m.get("source_message_id")), None)
-        stamp = [stamp[0], anchor] if anchor else None
-    return with_runtime_context(messages, runtime_context_message(content), anchor=anchor), stamp
-
-
 class ContextManager:
+    @staticmethod
+    def summary_request(prefix: list[dict[str, Any]], *, incremental: bool) -> list[dict[str, Any]]:
+        prompt = agent_projection.compaction_messages("", incremental=incremental)[-1]
+        return [*agent_projection.model_browser_observations(prefix), {
+            **prompt, "content": prompt["content"].replace("conversation below", "conversation above").rstrip()
+            + "\nDo not call tools. Return only the summary.",
+        }]
+
+    @staticmethod
+    def provider_inputs(
+        messages: list[dict[str, Any]], images: dict[tuple[UUID, int, str, int], ProviderImageInput],
+        *, model: ModelConfig, target_trust_level: TrustLevel,
+    ) -> tuple[list[dict[str, Any]], list[ProviderImageInput]]:
+        from mato_loop_backend.agent.run_support import _project_ephemeral_images
+
+        return _project_ephemeral_images(agent_projection.model_browser_observations(messages), images,
+                                         model=model, target_trust_level=target_trust_level)
+
+    @staticmethod
+    def _assemble(
+        system_prompt, summary, selected, trust, *, observations=None, records=None,
+        pending_updates: list[dict] | None = None, **projection_options,
+    ) -> list[dict[str, Any]]:
+        messages = agent_projection._projection_messages(system_prompt, summary, selected, trust, **projection_options)
+        destination = projection_options.get("replay_destination")
+        if destination:
+            sources = {str(item.id): item for item in selected if item.role == "user"}
+            for index in range(len(messages) - 1, -1, -1):
+                source = messages[index].get("source_message_id")
+                item = sources.get(source)
+                if item is None:
+                    continue
+                excerpt = retained_tool_result(
+                    {"role": "user", HOST_RUNTIME_CONTEXT: True, _UPLOAD_MARKER: True, "_host_upload_source": source},
+                    item, destination, _UPLOAD_EXCERPT,
+                    validate=lambda update, item=item: ContextManager._upload_sources_current(
+                        item, projection_options.get("attachment_service"), update.get("sources"),
+                    ),
+                )
+                if excerpt is not None:
+                    messages.insert(index + 1, excerpt)
+        if observations is not None:
+            messages, updates = observations._project(messages, selected if records is None else records)
+            if pending_updates is not None:
+                pending_updates.extend(updates)
+        return messages
+
+    @staticmethod
+    def _upload_sources_current(item: Message, service: AttachmentService | None, sources: list[list] | None) -> bool:
+        """Recheck source identity and scope without reading the derived text again."""
+        if service is None or not sources:
+            return False
+        attachments = {str(attachment.id): attachment for attachment in item.attachments}
+        try:
+            for source in sources:
+                attachment = attachments.get(source[0]) if isinstance(source, list) and source else None
+                if (attachment is None or source != _upload_source(attachment) or attachment.kind not in {"text", "document"}
+                        or (attachment.metadata_json or {}).get("protectedInput") or attachment.file_revision is None
+                        or attachment.file_root_id is None or attachment.file_id is None):
+                    return False
+                service.revision_path(
+                    item.session_id, attachment.file_root_id, attachment.file_id, attachment.file_revision,
+                    expected_size=attachment.size_bytes, expected_sha256=attachment.sha256, current_only=True,
+                )
+        except AttachmentError:
+            return False
+        return True
+
+    @staticmethod
+    def project_fixture(
+        system_prompt, records, *, summary=None, observations=None, sent_updates=None, pending_updates=None, **options,
+    ) -> list[dict[str, Any]]:
+        """Project a fitted fixture through the same placement rules, without storage or a model call."""
+        if sent_updates:
+            record_context_updates(records, sent_updates)
+        return ContextManager._assemble(system_prompt, summary, _model_order(records), TrustLevel.PUBLIC,
+                                        observations=observations, pending_updates=pending_updates, **options)
+
+    @staticmethod
+    async def fit_observations(
+        projection: ContextProjection, records: list[Message], observations: ContextObservations,
+        estimate: EstimateCallback, *, exact_estimate: EstimateCallback | None = None,
+        repository_loader=None, automations=None,
+    ) -> tuple[int, list[dict]]:
+        """Admit optional observations without giving discovery access to the message list."""
+        from mato_loop_backend.agent.prompts import automation_context_prompt
+
+        initial = projection.messages
+        base = [message for message in initial if not message.get(PROJECTED_CONTEXT_UPDATE)]
+
+        async def fits_repository(content: str, included: frozenset[str] = frozenset()) -> bool:
+            observations.values["repository"] = (content, {
+                "workspace": list(observations.repository_workspace or ()), "trust": observations.trust.value,
+                "paths": sorted(included),
+            })
+            messages, _ = observations._project(base, records)
+            return await estimate(messages) <= projection.input_budget_tokens
+
+        if repository_loader is not None:
+            content = await repository_loader(fits_context=fits_repository)
+            if observations.values.get("repository", (None,))[0] != content:
+                await fits_repository(content)
+        if automations is not None:
+            entries = [{
+                **{key: item[key] for key in ("id", "name", "revision", "enabled", "triggers", "nextRunAt") if key in item},
+                "taskExcerpt": item.get("task", "")[:240], "scheduleCount": len(item.get("schedules", [])),
+            } for item in automations]
+            observations.values["automation"] = ("", {})
+            while entries:
+                observations.values["automation"] = (
+                    automation_context_prompt(entries, omitted_count=len(automations) - len(entries)), {},
+                )
+                messages, _ = observations._project(base, records)
+                if await (exact_estimate or estimate)(messages) <= projection.input_budget_tokens:
+                    break
+                entries = entries[:len(entries) // 2]
+                if not entries:
+                    observations.values["automation"] = ("", {})
+        projection.messages, updates = observations._project(base, records)
+        if projection.messages == initial:
+            return projection.estimated_input_tokens, updates
+        projection.estimated_input_tokens = await estimate(projection.messages)
+        if projection.estimated_input_tokens > projection.input_budget_tokens:
+            return await estimate(initial), updates
+        return projection.estimated_input_tokens, updates
+
     @staticmethod
     async def build(
         db: AsyncSession,
@@ -286,17 +504,15 @@ class ContextManager:
         session_contexts: dict[UUID, str | dict[str, str]] | None = None,
         skill_results: dict[UUID, str] | None = None,
         load_skill_results: SkillResultsLoader | None = None,
+        replay_destination: dict | None = None,
         runtime_instructions: str = "",
-        runtime_context: str | None = None,
         live_tool_calls: dict[UUID, list[dict[str, Any]]] | None = None,
         attachment_service: AttachmentService | None = None,
         tool_snapshots: list[dict[str, Any]] | None = None,
         pdf_context: dict[str, dict] | None = None,
         pseudonymization_enabled: bool = False,
         available_secret_references: set[str] | None = None,
-        runtime_history: dict[UUID, str] | None = None,
-        revocable_context: str = "",
-        project_updates: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
+        observations: ContextObservations | None = None,
     ) -> ContextProjection:
         """Budget original projections with raw request estimates, before slack and safety."""
         provider_estimate = estimate_request
@@ -369,40 +585,30 @@ class ContextManager:
         host_turn = agent_projection.shell_completion_turn(
             records, attachment_service.run_id if attachment_service else None, target_trust_level,
         )
-        reminder_anchor = host_turn if host_turn is not None else current_user
-        runtime_stamp = None
-        revocable_stamp = None
-        reminders = {str(message_id): text for message_id, text in (runtime_history or {}).items()}
-        for item in records:
-            if agent_projection.shell_completion_visible(item, target_trust_level):
-                saved = item.provider_data["_matoloop"].get("runtimeContext")
-                if isinstance(saved, dict) and saved.get("replaySafe") is True and isinstance(saved.get("text"), str):
-                    reminders[str(item.id)] = saved["text"]
-        # Older runtime snapshots may contain the retired Git workspace block.
-        reminders = {
-            anchor: "\n\n".join(part for part in text.split("\n\n")
-                                  if not part.startswith("Git workspace context:\n")
-                                  and part != "The current working directory is outside a Git repository.")
-            for anchor, text in reminders.items()
-        }
-        if host_turn is not None and runtime_context:
-            reminders[str(host_turn.id)] = runtime_context
         tool_history = (agent_projection._ToolHistory(list(projection_records.values()))
                         if load_skill_results is not None else None)
 
         async def finish(messages: list[dict[str, Any]], estimated: int, *, compacted: bool = False) -> ContextProjection:
-            if tool_schemas and current_user is not None and current_user.attachments and estimated < trigger_tokens:
+            if (current_user is not None and current_user.attachments and estimated < trigger_tokens
+                    and not any(message.get(_UPLOAD_MARKER) and message.get("_host_upload_source") == str(current_user.id)
+                                for message in messages)):
                 # Optional upload text must not influence history fitting or compaction.
                 remaining = min(agent_projection.MAX_ATTACHMENT_EXCERPT_CHARACTERS,
                                 int((trigger_tokens - estimated) * characters_per_token))
-                excerpts = await asyncio.to_thread(
+                excerpts, sources = await asyncio.to_thread(
                     agent_projection.upload_text_excerpts, projection_records[current_user.id],
                     attachment_service, remaining, pdf_context,
                 )
                 if excerpts:
-                    candidate = with_runtime_context(messages, {
-                        "role": "user", "content": "\n\n".join(excerpts), HOST_RUNTIME_CONTEXT: True,
-                    })
+                    # Attach the excerpt to the current upload, not the latest tool exchange.
+                    position = next(i + 1 for i, message in enumerate(messages)
+                                    if message.get("source_message_id") == str(current_user.id))
+                    excerpt = {"role": "user", "content": "\n\n".join(excerpts), HOST_RUNTIME_CONTEXT: True,
+                               _UPLOAD_MARKER: True, "_host_upload_source": str(current_user.id)}
+                    if replay_destination and all(source.file_revision is not None for source in sources):
+                        retain_tool_result(excerpt, current_user, replay_destination, _UPLOAD_EXCERPT)
+                        excerpt[_CONTEXT_UPDATE]["sources"] = [_upload_source(source) for source in sources]
+                    candidate = [*messages[:position], excerpt, *messages[position:]]
                     with_excerpts = await estimate_request(candidate)
                     if with_excerpts <= trigger_tokens:
                         messages, estimated = candidate, with_excerpts
@@ -427,27 +633,6 @@ class ContextManager:
                 elif message.get(agent_projection._HOST_TOOL_RESULT_REFERENCE):
                     result_diagnostics[source] = {"representation": "preview-or-reference"}
             changed = False
-            if reminder_anchor is not None:
-                data = reminder_anchor.provider_data or {}
-                host = data.get("_matoloop", {})
-                anchors = host.get("turnContextAnchors", {})
-                updated_anchors = dict(anchors)
-                if runtime_stamp:
-                    updated_anchors["runtime"] = runtime_stamp
-                if revocable_stamp:
-                    updated_anchors["access"] = revocable_stamp
-                if updated_anchors != anchors:
-                    reminder_anchor.provider_data = {**data, "_matoloop": {**host, "turnContextAnchors": updated_anchors}}
-                    changed = True
-                data = reminder_anchor.provider_data or {}
-                host = data.get("_matoloop", {})
-                # Keep this turn's reminder so later state changes append instead of moving it.
-                saved = ({"text": runtime_context, "replaySafe": True}
-                         if runtime_stamp and runtime_stamp[1] == str(reminder_anchor.id) else host.get("runtimeContext"))
-                updated_host = {**host, **({"runtimeContext": saved} if saved else {})}
-                if updated_host != host:
-                    reminder_anchor.provider_data = {**data, "_matoloop": updated_host}
-                    changed = True
             for item in (active_records if readback_limits else ()):
                 if item.id not in readback_limits or getattr(item, "_interleaved_review", False):
                     continue
@@ -471,7 +656,7 @@ class ContextManager:
         async def project(
             summary: ContextSummary | None, selected: list[Message]
         ) -> tuple[list[dict[str, Any]], int]:
-            nonlocal skill_results, runtime_stamp, revocable_stamp
+            nonlocal skill_results
             # Coverage stays contiguous. The current request is a projection-only anchor, never
             # added back to active_records or summarized a second time after reload.
             if current_user is not None and all(item.id != current_user.id for item in selected):
@@ -491,7 +676,7 @@ class ContextManager:
             attachment_characters = agent_projection.MAX_ATTACHMENT_EXCERPT_CHARACTERS
             while True:
                 messages = await asyncio.to_thread(
-                    agent_projection._projection_messages,
+                    ContextManager._assemble,
                     system_prompt,
                     projected_summary,
                     selected_records,
@@ -500,11 +685,11 @@ class ContextManager:
                     memory_contexts=memory_contexts,
                     session_contexts=session_contexts,
                     skill_results=skill_results,
+                    replay_destination=replay_destination,
                     tool_history=tool_history,
                     tool_snapshots=tool_snapshots,
                     tool_snapshot_characters=int(input_budget * 0.05 * characters_per_token),
                     runtime_instructions=runtime_instructions,
-                    include_attachment_text=not tool_schemas,
                     attachment_service=attachment_service,
                     pdf_context=pdf_context,
                     pseudonymization_enabled=pseudonymization_enabled,
@@ -513,24 +698,10 @@ class ContextManager:
                     characters_per_token=characters_per_token,
                     live_tool_calls=live_tool_calls,
                     track_tool_previews=True,
+                    observations=observations,
+                    records=records,
                     available_secret_references=available_secret_references,
                 )
-                if reminders:
-                    replayed = []
-                    for message in messages:
-                        replayed.append(message)
-                        if message["role"] == "user" and (text := reminders.get(message.get("source_message_id"))):
-                            replayed.append(runtime_context_message(text))
-                    messages = replayed
-                if runtime_context:
-                    runtime_stamp = context_stamp(records, "runtime", runtime_context, host_turn=host_turn)
-                    anchor = runtime_stamp[1] if runtime_stamp else None
-                    if anchor not in reminders or not any(message.get("source_message_id") == anchor for message in messages):
-                        messages, runtime_stamp = place_turn_context(messages, records, "runtime", runtime_context, host_turn=host_turn)
-                if revocable_context:
-                    messages, revocable_stamp = place_turn_context(messages, records, "access", revocable_context, host_turn=host_turn)
-                if project_updates is not None:
-                    messages = project_updates(messages)
                 total = await estimate_request(messages)
                 if total > trigger_tokens:
                     # Leave room for the next exchange without changing context limits.
@@ -685,7 +856,8 @@ class ContextManager:
             transcript = []
             raw_results: set[UUID | tuple[UUID, str]] = set()
             for item in prefix:
-                if wire := wire_history.get(str(item.id)):
+                # Destination-bound history must not enter a portable checkpoint.
+                if (wire := wire_history.get(str(item.id))) and not wire.get("_host_context_destination"):
                     entry = _projection_record(item)
                     entry.content = wire.get("content") or ""
                     entry.tool_calls = wire.get("tool_calls") or []
@@ -701,7 +873,8 @@ class ContextManager:
             def projected_prefix(boundary):
                 cut = next((i for i, message in enumerate(base_messages)
                             if boundary is not None and message.get("source_message_id") == str(boundary.id)), 0)
-                if any(message.get("source_message_id") in shell_updates for message in base_messages[:cut]):
+                if any(message.get("source_message_id") in shell_updates or message.get("_host_context_destination")
+                       for message in base_messages[:cut]):
                     # Preserve the fast path only for an authorized, intact wire prefix.
                     return []
                 result = [dict(message) for message in base_messages[:cut]]

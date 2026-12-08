@@ -27,6 +27,7 @@ from mato_loop_backend.media.attachments import (
     latest_image_references,
     validate_image,
 )
+from mato_loop_backend.models import Credential
 from mato_loop_backend.privacy import (
     ProtectionCache,
     PseudonymizationError,
@@ -247,7 +248,7 @@ async def _provider_projection(
         projected.pop("source_message_id", None)
         projected.pop("image_reference_offset", None)
         recorded_computer = projected.pop("recorded_computer", None)
-        if projected.get("role") == "tool":
+        if projected.get("role") == "tool" and not projected.get("_host_replayed_context"):
             content = projected.get("content") or ""
             try:
                 payload = json.loads(content)
@@ -516,24 +517,73 @@ async def _with_retries(
     raise ProviderError("Provider request failed", code="provider.requestFailed")
 
 
-@dataclass(slots=True, repr=False)
+@dataclass(slots=True, repr=False, frozen=True)
 class PreparedRequest:
-    request: ProviderRequest
+    _request: ProviderRequest
     adapter: ProviderAdapter
     api_type: ApiType
     pseudonymizer: RequestPseudonymizer | None
     estimated_input_tokens: int
-    inputs: tuple[Any, ...]
+    _inputs: tuple[Any, ...]
+
+    @property
+    def request(self) -> ProviderRequest:
+        return deepcopy(self._request)
+
+    @property
+    def source_messages(self) -> list[dict[str, Any]]:
+        return deepcopy(self._inputs[2])
+
+    @property
+    def source_images(self) -> list[ProviderImageInput] | None:
+        return deepcopy(self._inputs[9])
 
     @property
     def input_token_fingerprint(self) -> str | None:
-        if self.adapter.adapter_type != "openai-compatible" or self.api_type != "chat_completions" or self.request.media:
+        if self.adapter.adapter_type != "openai-compatible" or self.api_type != "chat_completions" or self._request.media:
             return None
-        payload = [self.request.continuation_scope, chat_token_count_payload(self.request)]
+        payload = [self._request.continuation_scope, chat_token_count_payload(self._request)]
         return hashlib.sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
+def _context_destination(
+    provider: LlmProviderConfig, adapter: ProviderAdapter, credential: Credential | None,
+    trust: str, protected: bool,
+) -> dict[str, Any]:
+    # Copilot resolves its actual tenant at dispatch. Without a verified destination,
+    # never use prior delivery as authority to replay context.
+    if adapter.adapter_type == "github-copilot" or (provider.credential_id and credential is None):
+        return {}
+    destination = {
+        "provider": str(provider.id), "adapter": adapter.adapter_type,
+        "endpoint": adapter.endpoint(provider), "owner": str(provider.owner_id),
+        "credential": str(provider.credential_id), "trust": trust, "protected": protected,
+    }
+    if adapter.codex_auth:
+        account = (credential.metadata_json or {}).get("accountId") if credential is not None else None
+        if not account:
+            return {}
+        destination["account"] = account
+    elif credential is not None:
+        destination["revision"] = hashlib.sha256(credential.encrypted_payload).hexdigest()
+    return destination
+
+
+def _check_context_destination(messages: list[dict[str, Any]], destination: dict[str, Any]) -> None:
+    if any((binding := message.get("_host_context_destination")) and binding != destination for message in messages):
+        raise ProviderError("Provider destination changed while preparing context", code="provider.configurationInvalid")
+
+
 class ProviderService:
+    @staticmethod
+    async def context_destination(db: AsyncSession, provider: LlmProviderConfig, trust: TrustLevel, protected: bool) -> dict:
+        adapter = PROVIDER_ADAPTERS.get(provider.adapter_type)
+        if adapter is None:
+            return {}
+        credential = (await load_credential(db, provider.credential_id, owner_id=provider.owner_id, populate_existing=True)
+                      if provider.credential_id else None)
+        return _context_destination(provider, adapter, credential, trust.value, protected)
+
     @staticmethod
     async def count_input_tokens(
         db: AsyncSession, *, provider: LlmProviderConfig, prepared: PreparedRequest,
@@ -542,7 +592,7 @@ class ProviderService:
             provider.adapter_type != "openai-compatible"
             or prepared.api_type != "chat_completions"
             or not provider.config.get("base_url")
-            or prepared.request.media
+            or prepared._request.media
         ):
             return None
         credential = (
@@ -550,7 +600,13 @@ class ProviderService:
             if provider.credential_id else None
         )
         payload = read_credential(credential) if credential else {}
-        return await count_chat_tokens(provider, prepared.request, api_key=payload.get("api_key"))
+        request = prepared.request
+        if any(message.get("_host_context_destination") for message in request.messages):
+            destination = _context_destination(provider, prepared.adapter, credential,
+                                               request.continuation_scope["trustLevel"],
+                                               prepared.pseudonymizer is not None)
+            _check_context_destination(request.messages, destination)
+        return await count_chat_tokens(provider, request, api_key=payload.get("api_key"))
 
     @staticmethod
     async def discover_models(
@@ -606,7 +662,7 @@ class ProviderService:
             pseudonymization_enabled, pseudonymization_key, image_inputs, media_inputs,
             prompt_cache_key, required_image_ids, reasoning_effort, execution_disabled_schemas,
         )
-        if prepared_request is not None and prepared_request.inputs == inputs:
+        if prepared_request is not None and prepared_request._inputs == inputs:
             return prepared_request
         if model.provider_id != provider.id:
             raise ProviderError(
@@ -762,12 +818,13 @@ class ProviderService:
         if pseudonymizer is not None:
             pseudonymizer.retain_transmitted(body)
         return PreparedRequest(
-            request, adapter, api_type, pseudonymizer,
+            deepcopy(request), adapter, api_type, pseudonymizer,
             estimate_request_input_tokens(
                 body, model.characters_per_token,
                 reasoning_token_estimates=reasoning_token_estimates,
             ),
-            deepcopy(inputs),
+            # The protection cache is a shared service with a lock, not request data.
+            deepcopy(inputs, {id(pseudonymization_cache): pseudonymization_cache}),
         )
 
     @staticmethod
@@ -807,6 +864,7 @@ class ProviderService:
         execution_disabled_schemas: list[dict[str, Any]] | None = None,
         cache_model_request: int | None = None,
         cache_tool_results: dict[str, dict[str, Any]] | None = None,
+        eval_api_key: str | None = None,
     ) -> ProviderResult:
         """Complete with an adaptive budget checked after all input transformations.
 
@@ -818,6 +876,8 @@ class ProviderService:
         explicit value preserves the caller's snapshot without another lookup.
         before_transport runs once, after credential preparation and before any completion attempt.
         """
+        if usage_context is not None and usage_context.purpose == "chat" and prepared_request is None:
+            raise RuntimeError("Chat requests must be prepared before dispatch")
         prepared = await ProviderService.prepare_request(
             provider=provider,
             model=model,
@@ -837,6 +897,8 @@ class ProviderService:
             prepared_request=prepared_request,
             execution_disabled_schemas=execution_disabled_schemas,
         )
+        if prepared_request is not None and prepared is not prepared_request:
+            raise RuntimeError("Chat request inputs changed after context preparation")
         request = prepared.request
         request.turn_state = turn_state
         snapshot = None
@@ -1038,17 +1100,26 @@ class ProviderService:
             else None
         )
         payload = read_credential(credential) if credential and not adapter.codex_auth else {}
+        if eval_api_key is not None and (
+            prepared_request is None or usage_context is not None
+            or adapter.adapter_type != "openai-compatible" or provider.credential_id is not None
+        ):
+            raise RuntimeError("Evaluation credentials require a standalone prepared OpenAI-compatible request")
         operation = await adapter.operation(
             _adapter_runtime(),
             db,
             provider,
             credential,
-            payload.get("api_key"),
+            eval_api_key if eval_api_key is not None else payload.get("api_key"),
             api_type,
             request,
             delta_callback,
             reasoning_callback,
         )
+        if any(message.get("_host_context_destination") for message in request.messages):
+            destination = _context_destination(provider, adapter, credential, request.continuation_scope["trustLevel"],
+                                               pseudonymizer is not None)
+            _check_context_destination(request.messages, destination)
         if before_transport is not None:
             await before_transport()
 

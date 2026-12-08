@@ -24,6 +24,7 @@ class SessionChatUsage(BaseModel):
     inputTokens: int | None = None
     outputTokens: int | None = None
     cachedInputTokens: int | None = None
+    uncachedInputTokens: int | None = None
     cacheWriteInputTokens: int | None = None
     cacheHitPercentage: int | None = None
     modelCalls: int = 0
@@ -36,7 +37,7 @@ async def session_chat_usage(
 ) -> SessionChatUsage:
     # Compute both sides of the rate from the same calls, including explicit misses.
     cache_reported = (
-        (TokenUsage.input_tokens > 0) & (TokenUsage.cached_input_tokens >= 0)
+        (TokenUsage.input_tokens >= 0) & (TokenUsage.cached_input_tokens >= 0)
         & (TokenUsage.cached_input_tokens <= TokenUsage.input_tokens)
     )
     statement = select(
@@ -62,6 +63,7 @@ async def session_chat_usage(
     return SessionChatUsage(
         inputTokens=input_tokens, outputTokens=output_tokens,
         cachedInputTokens=cached_tokens, cacheWriteInputTokens=written_tokens,
+        uncachedInputTokens=measured_input - hit_tokens if calls and calls == calls_with_cache else None,
         cacheHitPercentage=round(100 * hit_tokens / measured_input) if measured_input else None,
         modelCalls=calls, callsWithUsage=calls_with_usage, callsWithCache=calls_with_cache,
     )

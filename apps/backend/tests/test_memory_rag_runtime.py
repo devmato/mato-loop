@@ -431,7 +431,7 @@ async def _runtime_setup(
         if kwargs.get("memory_context") is not None:
             messages.append({"role": "assistant", "content": kwargs["memory_context"]})
         messages.append({"role": "user", "content": records[-1].content})
-        messages = kwargs["project_updates"](messages)
+        messages, _ = kwargs["observations"]._project(messages, records)
         return ContextProjection(
             messages=messages,
             estimated_input_tokens=await kwargs["estimate_request"](messages),
@@ -951,7 +951,9 @@ async def test_ordinary_follow_up_reuses_one_query_for_durable_and_episode_conte
     EpisodeRetrievalService.recent.assert_not_awaited()
     EpisodeRetrievalService.retrieve.assert_awaited_once()
     assert EpisodeRetrievalService.retrieve.await_args.kwargs["query_embedding"] == [0.0]
-    messages = projections[0]["project_updates"]([{"role": "system", "content": projections[0]["system_prompt"]}])
+    messages, _ = projections[0]["observations"]._project(
+        [{"role": "system", "content": projections[0]["system_prompt"]}], [],
+    )
     assert any("do not claim nothing is stored when visible entries are reported" in message["content"]
                for message in messages)
 
@@ -991,7 +993,7 @@ async def test_context_overflow_drops_session_bootstrap_before_failing(
     async def build_candidate(*_args, **kwargs):
         if reference.anchor_content in (kwargs.get("memory_context") or ""):
             raise ContextError("agent.contextWindowExceeded")
-        fallback_projection.messages = kwargs["project_updates"](fallback_projection.messages)
+        fallback_projection.messages, _ = kwargs["observations"]._project(fallback_projection.messages, [user])
         return fallback_projection
 
     build = AsyncMock(side_effect=build_candidate)
@@ -1121,11 +1123,14 @@ async def test_memory_write_workflow_discards_drafts_until_write_resolves(
         == {"context_search", "memory_browse", "memory_write"}
         for request in requests[1:4]
     )
-    assert "Required memory mutation" in projections[1]["revocable_context"]
-    assert "Host-confirmed memory outcome" in projections[-1]["revocable_context"]
-    assert "memory_write succeeded" in projections[-1]["revocable_context"]
+    pending = "\n".join(message.get("content") or "" for message in requests[1]["messages"])
+    final = "\n".join(message.get("content") or "" for message in requests[-1]["messages"])
+    assert "Required memory mutation" in pending
+    assert "Required memory mutation" not in final
+    assert "Host-confirmed memory outcome" in final
+    assert "memory_write succeeded" in final
     assert refreshed_pin.content in projections[-1]["memory_context"]
-    assert "already stored" not in projections[-1]["revocable_context"]
+    assert "already stored" not in final
     persisted_assistant_texts = [
         call.args[0].content
         for call in db.add.call_args_list

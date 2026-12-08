@@ -7,11 +7,19 @@ from uuid import uuid4
 import pytest
 
 import mato_loop_backend.tools.discovery as discovery_module
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.projection import _projection_messages
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.integrations.mcp.adapter import mcp_model_tool_name
 from mato_loop_backend.integrations.registry import effective_execution_integration_settings
-from mato_loop_backend.models import ContextSummary, Message, WebSearchPolicy
+from mato_loop_backend.media.attachments import AttachmentService
+from mato_loop_backend.models import (
+    ChatSession,
+    ContextSummary,
+    Message,
+    MessageAttachment,
+    WebSearchPolicy,
+)
 from mato_loop_backend.providers.base import ProviderRequest, ProviderResult, ToolCall
 from mato_loop_backend.providers.openai_compatible import _chat_body, _responses_body
 from mato_loop_backend.settings import SettingsStore
@@ -397,13 +405,61 @@ async def test_runtime_persists_search_results_before_offering_discovered_tools(
     assert [name in {tool["name"] for tool in request["tools"]} for request in requests] == [False, True, True]
 
 
+@pytest.mark.parametrize("uploaded", [False, True])
+async def test_runtime_accepts_direct_session_read_with_or_without_upload(monkeypatch, uploaded):
+    from runtime_helpers import _runtime_setup, _tool_messages
+
+    build = ContextManager.build
+    execute = tool_registry._execute_definition
+    db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[ToolCall("read", "session_read", {"limit": 1})]),
+        ProviderResult(content="OK", finish_reason="stop"),
+    ], search_policy=WebSearchPolicy.DISABLED, user_content="Call session_read once and reply OK.")
+    session = db.get.return_value
+    session.session_type = "chat"
+    records = await AgentRuntime._records(db, run.session_id)
+    if uploaded:
+        records[0].attachments = [MessageAttachment(
+            id=uuid4(), kind="text", mime_type="text/plain", filename="probe.txt", file_path="probe.txt",
+            file_root_id=session.id, file_id=uuid4(), file_revision=1,
+        )]
+        monkeypatch.setattr(AttachmentService, "read_derived_text", lambda *a, **kw: "Synthetic upload evidence")
+        monkeypatch.setattr(AttachmentService, "revision_path", Mock())
+
+    def add(item):
+        if isinstance(item, Message):
+            item.id, item.created_at = uuid4(), datetime.now(UTC)
+            records.append(item)
+
+    db.add.side_effect = add
+    def scalar(statement):
+        column = statement.column_descriptions[0]
+        if column["entity"] is ContextSummary:
+            return None
+        if column["entity"] is ChatSession:
+            return False if "delete_at" in str(statement) else session
+        return True
+
+    db.scalar.side_effect = scalar
+    db.scalars.side_effect = lambda stmt: Mock(all=lambda: records if "FROM messages" in str(stmt) else [])
+    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
+    monkeypatch.setattr(tool_registry, "_execute_definition", execute)
+    await AgentRuntime._execute_loop(db, run)
+
+    assert "session_read" in {tool["name"] for tool in requests[0]["tools"]}
+    assert ("Synthetic upload evidence" in json.dumps(requests[0]["messages"])) is uploaded
+    assert [(m.provider_data["_matoloop"]["toolName"], m.error_code) for m in _tool_messages(db)] == [
+        ("session_read", None),
+    ]
+
+
 async def test_runtime_supplies_default_calendar_after_dispatch_discovery(monkeypatch, skill_library):
     from runtime_helpers import _runtime_setup
 
     instance = calendar()
     key = f"calendar:{'a' * 32}"
     execute = tool_registry._execute_definition
-    db, run, _, projections, _ = await _runtime_setup(monkeypatch, [
+    db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
         ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "calendar_query_events"})]),
         ProviderResult(content="Done", finish_reason="stop"),
     ], integration_settings=IntegrationSettings(instances=[instance]), integration_tool_loading="on_demand")
@@ -429,7 +485,8 @@ async def test_runtime_supplies_default_calendar_after_dispatch_discovery(monkey
     monkeypatch.setattr(tool_registry, "_execute_definition", execute)
     await AgentRuntime._execute_loop(db, run)
 
-    assert [key in projection["revocable_context"] for projection in projections] == [False, True]
+    assert [any(key in (message.get("content") or "") for message in request["messages"])
+            for request in requests] == [False, True]
 
 
 async def test_youtube_research_discovers_transcript_tool(monkeypatch, skill_library):

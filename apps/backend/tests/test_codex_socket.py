@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -34,7 +35,8 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     provider.adapter_type, provider.credential_id = "openai-codex", uuid4()
     provider.pseudonymization_enabled = pseudonymization
     monkeypatch.setattr(service.ProviderService, "complete", staticmethod(complete))
-    monkeypatch.setattr(service, "load_credential", AsyncMock(return_value=object()))
+    credential = SimpleNamespace(metadata_json={"accountId": "fixture"})
+    monkeypatch.setattr(service, "load_credential", AsyncMock(return_value=credential))
     monkeypatch.setattr(service, "refresh_codex_credential", AsyncMock(return_value={"access": "fixture", "account_id": "fixture"}))
     monkeypatch.setattr(service, "start_attempt", AsyncMock(return_value=None))
     db.add.side_effect = lambda record: AgentRuntime._records.return_value.append(record) if isinstance(record, Message) else None
@@ -56,7 +58,9 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
             if len(requests) <= 2:
                 call = completed_call if len(requests) == 1 else {**completed_call, "id": "abandoned", "call_id": "abandoned"}
                 if len(requests) == 1:
+                    await socket.send_json({"type": "response.metadata", "headers": {"X-Codex-Turn-State": "fixture-turn-state"}})
                     await socket.send_json({"type": "response.output_text.delta", "delta": "Checking sources."})
+                    await socket.send_json({"type": "response.output_item.done", "item": commentary})
                 await socket.send_json({"type": "response.output_item.done", "item": call})
                 if len(requests) == 2:
                     await socket.send_json({"type": "response.output_text.delta", "delta": "Interrupted draft"})
@@ -66,7 +70,7 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
                     break
             else:
                 await socket.send_json({"type": "response.output_text.delta", "delta": answer})
-            await socket.send_json({"type": "response.completed", "response": {"id": "response-1", "output": [commentary, completed_call] if len(requests) == 1 else []}})
+            await socket.send_json({"type": "response.completed", "response": {"id": "response-1"}})
         return socket
 
     app = web.Application()
@@ -91,6 +95,7 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
         return
     assert len(requests) == 3 and connections[0] is connections[1] and connections[1] is not connections[2]
     assert requests[1]["previous_response_id"] == "response-1" and "previous_response_id" not in requests[2]
+    assert [body.get("client_metadata") for body in requests] == [None, {"x-codex-turn-state": "fixture-turn-state"}, {"x-codex-turn-state": "fixture-turn-state"}]
     assert requests[2]["input"] == requests[0]["input"] + _responses_replay_items([commentary, completed_call]) + requests[1]["input"]
     assert any(event.get("providerAttempt") == 2 and event.get("modelRequest") == 2 for event in events)
     assert [msg.content for msg in _assistant_messages(db) if msg.content] == ["Checking sources.", answer]
@@ -194,8 +199,9 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
         async for frame in socket:
             sent.append(json.loads(frame.data))
             await socket.send_json(limits)
+            await socket.send_json({"type": "response.output_item.done", "item": answer})
             await socket.send_json(
-                {"type": "response.completed", "response": {"id": "r", "output": [answer]}}
+                {"type": "response.completed", "response": {"id": "r"}}
             )
         return socket
 
@@ -207,22 +213,34 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
         await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
         old = [{"role": "user", "content": "then-visible evidence"}]
         latest = [{"role": "user", "content": "next"}]
-        for history in (old, old + _responses_replay_items([answer]) + latest, latest):
+        after_answer = old + _responses_replay_items([answer])
+        for index, (history, tier) in enumerate((
+            (old, None), (after_answer + latest, None),
+            (after_answer + latest + _responses_replay_items([answer]), None),
+            (after_answer + latest + _responses_replay_items([answer]) * 2, "priority"),
+            (latest, "priority"),
+        )):
             stream = codex_socket.events(
                 url=f"http://127.0.0.1:{unused_tcp_port}/responses",
-                headers={},
+                headers={"x-codex-turn-state": "previous-turn"} if index == 0 else {},
                 scope={},
-                body={"input": history},
+                body={"input": history, "service_tier": tier, "client_metadata": {"request": str(index)}},
                 timeout=5,
                 replay=_responses_replay_items,
                 on_rate_limits=receive_limits,
             )
-            assert [event["type"] async for event in stream] == ["response.completed"]
-        assert received_limits == [limits] * 3
+            assert [event["type"] async for event in stream] == ["response.output_item.done", "response.completed"]
+        assert received_limits == [limits] * 5
         assert [(body.get("previous_response_id"), body["input"]) for body in sent] == [
             (None, old),
             ("r", latest),
+            ("r", []),
+            (None, after_answer + latest + _responses_replay_items([answer]) * 2),
             (None, latest),
+        ]
+        assert [body["client_metadata"] for body in sent] == [
+            {"request": "0", "x-codex-turn-state": "previous-turn"},
+            *({"request": str(index)} for index in range(1, 5)),
         ]
         assert len(connections) == 1
     finally:

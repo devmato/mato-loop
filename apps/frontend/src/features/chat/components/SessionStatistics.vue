@@ -86,10 +86,11 @@ const metrics = computed(() => [
   { label: 'Modellaufrufe', value: count(usage.value?.modelCalls) },
   ...(allModels.value ? [{ label: 'Nutzeranfragen', value: count(chat.current?.userRequestCount) }] : []),
   { label: 'Prompt-Cache-Quote', value: usage.value?.cacheHitPercentage == null ? '–' : `${usage.value.cacheHitPercentage} %` },
-  { label: 'Eingabetokens', value: count(usage.value?.inputTokens) },
+  { label: 'Eingabetokens gesamt', value: count(usage.value?.inputTokens) },
+  { label: 'Davon aus dem Cache', value: count(usage.value?.cachedInputTokens) },
+  { label: 'Eingabetokens ohne Cache-Treffer', value: count(usage.value?.uncachedInputTokens) },
+  { label: 'Cache geschrieben (Tokens)', value: count(usage.value?.cacheWriteInputTokens) },
   { label: 'Ausgabetokens', value: count(usage.value?.outputTokens) },
-  { label: 'Cache gelesen (Tokens)', value: count(usage.value?.cachedInputTokens) },
-  { label: 'Cache geschrieben (Tokens)', value: count(usage.value?.cacheWriteInputTokens) }
 ])
 
 watch([sessionId, modelFilter, () => chat.currentHistoryRevision, () => chat.running || Boolean(chat.current?.activeRun), retry], ([id, modelId], _previous, onCleanup) => {

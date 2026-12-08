@@ -102,7 +102,7 @@ async def test_session_automation_context_refreshes_between_model_requests(monke
     assert requests[0]["tools"] == requests[1]["tools"]
     assert [tool["name"] for tool in requests[0]["tools"] if tool["name"] in {"notify", "silence"}] == ["notify", "silence"]
     assert [
-        task in request["messages"][-1]["content"]
+        any(task in (message.get("content") or "") for message in request["messages"])
         for task, request in zip(("Watch the job", "Watch the updated job"), requests, strict=True)
     ] == [True, True]
 
@@ -288,7 +288,7 @@ async def test_runtime_projects_only_selected_connected_computer_system_info(
 
     await AgentRuntime._execute_loop(db, run)
 
-    prompt = _projections[0]["runtime_context"]
+    prompt = "\n".join(message.get("content") or "" for message in requests[0]["messages"][1:])
     system = requests[0]["messages"][0]["content"]
     assert "Selected computer context:" not in system
     assert "Unselected CPU" not in prompt
@@ -363,13 +363,13 @@ async def test_runtime_rebinds_computer_after_exclusive_switch_without_new_run(m
 
     assert len(requests) == 4
     initial_prompt = requests[0]["messages"][0]["content"]
-    assert "No MatoLoop Agent is selected" in _projections[0]["runtime_context"]
+    assert any("No MatoLoop Agent is selected" in (message.get("content") or "") for message in requests[0]["messages"])
     assert initial_prompt == requests[1]["messages"][0]["content"]
     before, after = ({tool["name"]: tool for tool in request["tools"]} for request in requests[:2])
     assert set(computer_tools).isdisjoint(before) and before == after
     assert "call_tool" in before
     assert all(name in before["search_tools"]["description"] for name in computer_tools)
-    switched = _projections[2]["runtime_context"]
+    switched = "\n".join(message.get("content") or "" for message in requests[2]["messages"][1:])
     assert f'"id": "{new_id}"' in switched
     assert '"currentDirectory": "/srv/new"' in switched
     assert any(tool["name"] == "shell_run" for tool in requests[2]["tools"])
@@ -660,8 +660,8 @@ async def test_generated_openscad_source_requires_a_successful_render(monkeypatc
         "required",
         "auto",
     ]
-    assert "has not been rendered successfully" in projections[1]["revocable_context"]
-    assert "must be reviewed before finalizing" in projections[4]["revocable_context"]
+    assert any("has not been rendered successfully" in (message.get("content") or "") for message in requests[1]["messages"])
+    assert any("must be reviewed before finalizing" in (message.get("content") or "") for message in requests[4]["messages"])
     assert not any(
         "cube(1)" in message.content for message in _assistant_messages(db)
     )
@@ -2237,8 +2237,10 @@ async def test_empty_response_after_search_is_repaired(monkeypatch) -> None:
 
     assert len(requests) == 3
     assert projections[2]["system_prompt"] == projections[1]["system_prompt"]
-    assert "previous model turn returned neither" not in projections[1]["revocable_context"]
-    assert "previous model turn returned neither" in projections[2]["revocable_context"]
+    assert [
+        any("previous model turn returned neither" in (message.get("content") or "") for message in request["messages"])
+        for request in requests
+    ] == [False, False, True]
     assert sum(event["type"] == "message.continued" for event in events) == 1
     final_messages = [message for message in _assistant_messages(db) if not message.tool_calls]
     assert [message.content for message in final_messages] == [answer]

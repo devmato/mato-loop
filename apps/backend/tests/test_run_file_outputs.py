@@ -829,7 +829,7 @@ async def test_runtime_ephemeral_images_survive_requests_without_files(
             {"role": "system", "content": "Earlier tool exchanges were summarized."},
             message_dict(records[0]),
         ]
-        messages = kwargs["project_updates"](messages)
+        messages, _ = kwargs["observations"]._project(messages, records)
         return ContextProjection(
             messages=messages, estimated_input_tokens=await kwargs["estimate_request"](messages),
             input_budget_tokens=1000,

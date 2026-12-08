@@ -13,6 +13,14 @@ import aiohttp
 
 from mato_loop_backend.providers.base import ProviderError
 
+_TURN_STATE = "x-codex-turn-state"
+# Same continuation properties as Codex rust-v0.174.0. Delivery options and
+# per-frame routing metadata do not change the referenced response context.
+_CONTINUATION_FIELDS = (
+    "model", "tools", "tool_choice", "parallel_tool_calls", "reasoning", "store",
+    "stream", "include", "service_tier", "prompt_cache_key", "prompt_cache_options", "text",
+)
+
 
 def _digest(value: Any) -> bytes:
     return hashlib.sha256(
@@ -84,11 +92,14 @@ async def events(
     on_response_headers: Callable[[Mapping[str, str]], None] | None = None,
     on_rate_limits: Callable[[Mapping[str, object]], Awaitable[None]] | None = None,
 ) -> AsyncIterator[dict]:
-    key = _digest([url, scope, {k: v for k, v in headers.items() if k != "x-codex-turn-state"}])
-    invariant = _digest({k: v for k, v in body.items() if k != "input"})
+    handshake = {k: v for k, v in headers.items() if k.lower() != _TURN_STATE}
+    key = _digest([url, scope, handshake])
+    invariant = _digest([body.get(field) for field in _CONTINUATION_FIELDS])
     history = [_fingerprint(item) for item in body["input"]]
     channel = _idle.pop(key, None)
     message = {**body, "type": "response.create"}
+    if token := headers.get(_TURN_STATE):
+        message["client_metadata"] = {**(body.get("client_metadata") or {}), _TURN_STATE: token}
     if channel:
         if channel.expiry:
             channel.expiry.cancel()
@@ -97,7 +108,6 @@ async def events(
             not channel.ws.closed
             and channel.response_id
             and channel.invariant == invariant
-            and n < len(history)
             and history[:n] == channel.prefix
         ):
             message.update(input=body["input"][n:], previous_response_id=channel.response_id)
@@ -111,6 +121,8 @@ async def events(
     ws = None
     reused = channel is not None
     close_code = None
+    completed_items: list[Any] = []
+    saw_output = False
     try:
         async with asyncio.timeout(timeout):
             ws = (
@@ -119,7 +131,7 @@ async def events(
                 else await client.ws_connect(
                     url.replace("https://", "wss://", 1),
                     max_msg_size=16 << 20,
-                    headers={**headers, "OpenAI-Beta": "responses_websockets=2026-02-06"},
+                    headers={**handshake, "OpenAI-Beta": "responses_websockets=2026-02-06"},
                 )
             )
             stage = "send"
@@ -166,28 +178,42 @@ async def events(
                     metadata_headers = event.get("headers")
                     if on_response_headers and isinstance(metadata_headers, dict):
                         for name, value in metadata_headers.items():
-                            if (name.lower() == "x-codex-turn-state" and isinstance(value, str)
+                            if (name.lower() == _TURN_STATE and isinstance(value, str)
                                     and value.isascii() and value.isprintable() and value == value.strip()):
-                                on_response_headers({"x-codex-turn-state": value})
+                                on_response_headers({_TURN_STATE: value})
                                 break
                     continue
                 started = True
+                if kind == "response.output_item.done":
+                    completed_items.append(event.get("item"))
+                elif isinstance(kind, str) and kind.startswith((
+                    "response.output_", "response.function_call_", "response.reasoning_",
+                )):
+                    saw_output = True
                 if kind == "response.completed":
                     response = event.get("response") or {}
-                    output = response.get("output") or []
+                    # The terminal frame can contain just the ID and usage. Codex
+                    # takes the prior response items from the completed stream events.
+                    terminal_output = response.get("output") or []
+                    output = completed_items or terminal_output
                     items = replay(output)
-                    # Do not silently drop unsupported output, refusals, phases or reasoning on continuation.
+                    # Check both views when present. A delta must not retain output
+                    # that the current authorized projection did not replay.
                     replayable = (
                         response.get("id")
-                        and items
+                        and isinstance(terminal_output, list)
+                        and (items or not saw_output)
                         and len(items) == len(output)
+                        and (not completed_items or not terminal_output or (
+                            len(terminal_output) == len(items) and replay(terminal_output) == items
+                        ))
                         and all(
                             x.get("phase") in (None, "final_answer", "commentary")
                             and (
                                 x.get("type") != "message"
                                 or all(p.get("type") == "output_text" for p in x.get("content", []))
                             )
-                            for x in output
+                            for x in (*completed_items, *terminal_output)
                         )
                     )
                     # Full input without a previous response starts an independent chain on this socket.
