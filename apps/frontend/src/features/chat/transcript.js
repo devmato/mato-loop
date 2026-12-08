@@ -112,12 +112,14 @@ export function buildChatTranscript(
   const latestUser = messages.findLast((message) => message.role === 'user')
   const continuingLatestUser = running && runId && latestUser?.continuationRunId === runId
   if (liveMessage) {
+    if (runId && !liveMessage.runId) liveMessage = { ...liveMessage, runId }
     // The status can follow a direct message immediately. Streamed text still belongs to its source.
     const followDirectMessage = continuingLatestUser && !hasMessageText(liveMessage)
     const originIndex = followDirectMessage ? messages.lastIndexOf(latestUser)
       : liveMessage.userMessageId
         ? messages.findIndex((message) => message.id === liveMessage.userMessageId)
-        : messages.findIndex((message) => message.toolCalls?.some((tool) => tool.id === activeToolCallId))
+        : messages.findIndex((message) => (!runId || !message.runId || message.runId === runId)
+          && message.toolCalls?.some((tool) => tool.id === activeToolCallId))
     const nextUserIndex = originIndex >= 0
       ? messages.findIndex((message, index) => index > originIndex && message.role === 'user') : -1
     if (!liveMessage.userMessageId || originIndex >= 0) {
@@ -164,13 +166,14 @@ export function buildChatTranscript(
   let executionBlocked = false
   const transcriptMessages = messages
     .map((message, index) => ({ message, index }))
-    .filter(({ message }) => message.role !== 'tool' && message.kind !== 'subagent_update')
+    .filter(({ message }) => message.role !== 'tool'
+      && !['subagent_update', 'shell_job_update'].includes(message.kind))
     .map(({ message, index }) => ({
       ...message,
       content: message.error ? apiErrorMessage(message.error) : message.content,
       _sourceIndex: index,
       toolCalls: (message.toolCalls || []).map((tool, toolIndex) => {
-        const currentRound = running && (index > lastUserIndex || Boolean(runId && message.runId === runId))
+        const currentRound = running && (runId && message.runId ? message.runId === runId : index > lastUserIndex)
         const result = results.get(message)?.get(tool.id) || null
         const toolRunId = message.runId || result?.runId || (currentRound ? runId : null)
         const requestKey = `${toolRunId || ''}:${tool.id}`
@@ -251,6 +254,7 @@ export function buildChatTranscript(
 
   const groupedMessages = []
   let assistantSection = []
+  let sectionRunId = null
   let turnStartedAt = null
   let turnRenderId = null
   let continuedHistoryId = null
@@ -303,7 +307,7 @@ export function buildChatTranscript(
     const activeDurationMs = reversedSection.find((message) => (
       Number.isInteger(message.activeDurationMs) && message.activeDurationMs >= 0
     ))?.activeDurationMs ?? null
-    const currentTurn = running && assistantSection.some((message) => (
+    const currentTurn = running && (!runId || !sectionRunId || sectionRunId === runId) && assistantSection.some((message) => (
       message === live || message._sourceIndex > lastUserIndex || (!liveContinuation && (
         message.contextSummaryEntry?.current || message.toolCalls.some((tool) => tool.active || tool.approval || tool.question)
       ))
@@ -381,16 +385,19 @@ export function buildChatTranscript(
       delete message._timelineId
     }
     assistantSection = []
+    sectionRunId = null
     continuedHistoryId = null
   }
 
   for (const message of transcriptMessages) {
     if (message.role === 'assistant') {
-      if (message.sourceType === 'automationRun') {
+      const newRun = sectionRunId && message.runId && message.runId !== sectionRunId
+      if (newRun || message.sourceType === 'automationRun') {
         flushAssistantSection()
-        turnRenderId = message.id
+        turnRenderId = message.runId || message.id
         turnStartedAt = message.createdAt || null
       }
+      sectionRunId ||= message.runId
       assistantSection.push(message)
       continue
     }

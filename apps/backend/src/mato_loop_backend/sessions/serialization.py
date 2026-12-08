@@ -485,9 +485,13 @@ def message_payload(
         item.role == "assistant" and runtime_data.get("origin") == "host"
         and isinstance(runtime_data.get("subagentResults"), dict)
     )
+    shell_job_update = (
+        item.role == "assistant" and runtime_data.get("origin") == "host"
+        and isinstance(runtime_data.get("shellJobResults"), list)
+    )
     content = (
         error.message if error
-        else "" if subagent_update
+        else "" if subagent_update or shell_job_update
         else canonical_assistant_content(item.content) if item.role == "assistant"
         else item.content
     )
@@ -518,7 +522,10 @@ def message_payload(
         "id": str(item.id),
         "role": item.role,
         **({"requestId": runtime_data["requestId"]} if item.role == "user" and isinstance(runtime_data.get("requestId"), str) else {}),
-        "kind": "runtime_error" if error else "subagent_update" if subagent_update else "message",
+        "kind": (
+            "runtime_error" if error else "subagent_update" if subagent_update
+            else "shell_job_update" if shell_job_update else "message"
+        ),
         "state": "error" if error else "normal",
         "origin": "host" if error or runtime_data.get("origin") == "host" else item.role,
         "content": content,

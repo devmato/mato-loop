@@ -47,7 +47,7 @@ class ShellContinuation:
         job.delivered_at = now
         return Message(
             session_id=session.id, role="assistant", trust_level=run.trust_level,
-            content="Ein Hintergrundprozess wurde abgeschlossen.", created_at=now, attachments=[],
+            content="", created_at=now, attachments=[],
             provider_data={"_matoloop": {
                 "origin": "host", "runId": str(run.id),
                 "agentProfileId": str(run.agent_profile_id) if run.agent_profile_id else None,

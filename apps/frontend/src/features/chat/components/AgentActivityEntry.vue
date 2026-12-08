@@ -85,7 +85,7 @@
         :disable="shellJobContext.pending.value.has(linkedShellJob.id)"
         @click.stop="shellJobContext.performAction(linkedShellJob, 'background')" @keydown.stop @keyup.stop
       >
-        <q-icon name="flip_to_back" size="18px" aria-hidden="true" />
+        <q-icon name="move_down" size="18px" aria-hidden="true" />
       </q-btn>
       <q-icon
         v-else-if="identity.icon && !entry.detailOnly"

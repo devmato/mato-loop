@@ -9,6 +9,31 @@ import {
 } from '../src/features/chat/transcript'
 
 describe('chat transcript', () => {
+  it('does not prepend background job updates to the final reply', () => {
+    const { messages } = buildChatTranscript([
+      { id: 'start', role: 'user', content: 'Start' },
+      ...['first', 'second'].map(id => ({
+        id, role: 'assistant', kind: 'shell_job_update', continuationSegment: true,
+        content: 'Ein Hintergrundprozess wurde abgeschlossen.'
+      })),
+      { id: 'final', role: 'assistant', content: 'Done' }
+    ])
+    expect(messages.map(chatMessageText)).toEqual(['Start', 'Done'])
+  })
+
+  it('keeps both run answers visible when a later run has no new user message', () => {
+    const history = [
+      { id: 'user', role: 'user', content: 'Question' },
+      { id: 'first', role: 'assistant', runId: 'run-1', content: 'Answer' }
+    ]
+    const followup = { id: 'followup', role: 'assistant', content: 'Follow-up' }
+    expect([
+      buildChatTranscript(history, [], { running: true, runId: 'run-2', liveMessage: followup }),
+      buildChatTranscript([...history, { ...followup, runId: 'run-2' }])
+    ].map(({ messages }) => messages.map(({ content }) => content)))
+      .toEqual([['Question', 'Answer', 'Follow-up'], ['Question', 'Answer', 'Follow-up']])
+  })
+
   it('updates the live reply including its continuation prefix without rebuilding the transcript', () => {
     const text = ref('First chunk')
     const hasText = computed(() => Boolean(text.value))

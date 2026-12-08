@@ -128,11 +128,15 @@ async def _fork_session(
             runtime = data.setdefault("_matoloop", {})
             # Historical run markers keep tool batches ordered; no run records are copied.
             runtime.pop("pendingAttachments", None)
-            runtime.pop("shellJobResults", None)
+            shell_job_results = runtime.pop("shellJobResults", None)
             runtime.pop("shellJobSessionId", None)
             runtime.pop("shellRequestId", None)
             runtime.pop("shellExecution", None)
-            content = original.content
+            shell_job_update = (
+                original.role == "assistant" and runtime.get("origin") == "host"
+                and isinstance(shell_job_results, list)
+            )
+            content = "" if shell_job_update else original.content
             if original.id in restricted_jobs:
                 content = _PRIVATE_TOOL_RESULT
                 runtime.pop("liveHistoryProjection", None)

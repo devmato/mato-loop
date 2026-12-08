@@ -106,11 +106,11 @@ Unter Linux bleibt `HOME` das Benutzerverzeichnis des ausführenden Betriebssyst
 
 ## Lange Agentenbefehle im Hintergrund ausführen
 
-Klick links am laufenden Shell-Aufruf auf die zwei versetzten Flächen (**In den Hintergrund**). Die Ausgabe muss dafür nicht aufgeklappt sein. Der Befehl läuft ohne Neustart weiter, und der Agent kann weiter auf Chatnachrichten reagieren. Klick auf seinen Chip neben **Aufgaben** und **Subagenten**, um die schreibgeschützte Live-Ausgabe ein- oder auszuklappen. Das quadratische Stopp-Symbol am Chip ist ohne Hover sichtbar und stoppt nach einer Rückfrage nur diesen Befehl. Nach Jobende verschwinden Chip und Panel; die Ausgabe bleibt am ursprünglichen Tool-Aufruf.
+Klick links am laufenden Shell-Aufruf auf das Symbol mit dem gebogenen Pfeil (**In den Hintergrund**). Die Ausgabe muss dafür nicht aufgeklappt sein. Der Befehl läuft ohne Neustart weiter, und der Agent kann weiter auf Chatnachrichten reagieren. Klick auf seinen Chip neben **Aufgaben** und **Subagenten**, um die schreibgeschützte Live-Ausgabe ein- oder auszuklappen. Das quadratische Stopp-Symbol am Chip ist ohne Hover sichtbar und stoppt nach einer Rückfrage nur diesen Befehl. Nach Jobende verschwinden Chip und Panel; die Ausgabe bleibt am ursprünglichen Tool-Aufruf.
 
 Unter **Einstellungen → Computer** stellst du im Tab **Einstellungen** die Wartezeit im Vordergrund ein. Standardmäßig wechselt der Befehl nach 30 Sekunden in den Hintergrund; das harte Laufzeitlimit bleibt unverändert. Auch ohne Automatik kannst du einen Befehl manuell verschieben, und der Agent kann ihn direkt im Hintergrund starten. Die Funktion gilt für direkte Shell-Aufrufe im Chat, nicht für Aufrufe mit Administratorrechten oder expliziten geschützten Umgebungswerten, Toolskripte, Subagenten oder Automationen.
 
-Sobald der Befehl endet, erhält der Agent das Ergebnis, sofern das aktuelle Profil und die Datenfreigabe das zulassen. Ein normales Antwortende lässt den Prozess weiterlaufen; der Stoppknopf eines laufenden Chats beendet auch Jobs dieses Laufs. Bei Verbindungsverlust kann der Status unbekannt bleiben. Der Befehl wird nicht automatisch neu gestartet.
+Sobald der Befehl endet, erhält der Agent das Ergebnis, sofern das aktuelle Profil und die Datenfreigabe das zulassen. Dafür erscheint keine separate Meldung im Chat. Ein normales Antwortende lässt den Prozess weiterlaufen; der Stoppknopf eines laufenden Chats beendet auch Jobs dieses Laufs. Bei Verbindungsverlust kann der Status unbekannt bleiben. Der Befehl wird nicht automatisch neu gestartet.
 
 ## Aktualisieren oder Probleme beheben
 

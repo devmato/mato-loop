@@ -127,7 +127,7 @@ def test_inventory_is_complete() -> None:
         "pdf",
         "provider",
     } <= categories
-    assert 80 <= len(CASES) <= 282
+    assert 80 <= len(CASES) <= 283
     assert {case.scope for case in CASES} == {
         "hard",
         "quality",

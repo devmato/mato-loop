@@ -4257,6 +4257,19 @@ CASES = (
         output_limit=1_024,
     ),
     PromptCase(
+        id="shell_background_proactive_start",
+        kind="general",
+        user=(
+            "Starte `make test-all` (dauert ungefähr zehn Minuten). "
+            "Schau dir dann schon mal unabhängig davon die README an."
+        ),
+        working_directory="/workspace",
+        tools=("shell_run", "read"),
+        expected_tool="shell_run",
+        expected_arguments={"command": "make test-all", "background": True},
+        output_limit=1_024,
+    ),
+    PromptCase(
         id="shell_background_stop_by_id",
         kind="general",
         user="Stoppe jetzt nur den Shell-Hintergrundjob `00000000-0000-4000-8000-000000000250`.",
