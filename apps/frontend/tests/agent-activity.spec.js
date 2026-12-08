@@ -90,16 +90,13 @@ describe('agent activity', () => {
     })
     expect(agentRunPresentation({
       running: true,
-      activity: { phase: 'compacting_context' },
-      streamContextSummary: {
-        content: 'Goal\nWeiterarbeiten\n\nFacts\nDer bisherige Kontext wird verdichtet'
-      }
+      activity: { phase: 'compacting_context', activityLabel: 'Kontext verdichten' }
     })).toMatchObject({
       showActivity: true,
-      label: 'Kontext verdichten',
+      label: 'Gesprächskontext wird verdichtet',
       summary: '',
-      announcement: 'Kontext verdichten',
-      entry: { presentation: { icon: 'compress' } }
+      announcement: 'Gesprächskontext wird verdichtet',
+      entry: { type: 'context-summary', text: 'Warte auf Zusammenfassung …', presentation: { icon: 'compress' } }
     })
     expect(agentRunPresentation({
       running: true,

@@ -1206,12 +1206,13 @@ describe('subagent inspector navigation and presentation', () => {
     ['compaction', { phase: 'compacting_context' }, { key: 'summary', type: 'context-summary', current: true, text: 'Kontext', presentation: { title: 'Gesprächskontext wird verdichtet' } }]
   ])('keeps current %s subtly collapsible', async (_kind, activity, entry) => {
     const pinia = createPinia()
+    const contextSummary = ref(null)
     root = document.createElement('div')
     document.body.append(root)
     app = createApp({
       render: () => h(AgentActivityPanel, {
         history: { entries: entry.type === 'context-summary' ? [] : [entry] }, running: true, activity,
-        contextSummary: entry.type === 'context-summary' ? { content: entry.text } : null
+        contextSummary: contextSummary.value
       })
     })
     app.use(pinia).use(Quasar, { components })
@@ -1224,6 +1225,11 @@ describe('subagent inspector navigation and presentation', () => {
     reasoningHeader.click()
     await nextTick()
     expect(reasoningHeader.getAttribute('aria-expanded')).toBe('true')
+    if (entry.type === 'context-summary') {
+      contextSummary.value = { content: entry.text }
+      await nextTick()
+      expect(root.querySelector('.work-history__reasoning-detail')?.textContent).toBe(entry.text)
+    }
   })
 
   it('keeps past commentary in history without marking it active', async () => {

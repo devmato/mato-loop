@@ -5,7 +5,7 @@ const LABELS = {
   submitting: 'Verarbeite Anfrage',
   queued: 'Verarbeite Anfrage',
   preparing_context: 'Verarbeite Anfrage',
-  compacting_context: 'Kontext verdichten',
+  compacting_context: 'Gesprächskontext wird verdichtet',
   waiting_approval: 'Freigabe erforderlich',
   waiting_input: 'Antwort erforderlich',
   finalizing: 'Abschließen',
@@ -54,6 +54,7 @@ export function runWarningEntries(warnings = [], keyPrefix = 'warning', live = f
 }
 
 export function agentActivityLabel(activity) {
+  if (activity?.phase === 'compacting_context') return LABELS.compacting_context
   const suppliedLabel = typeof activity?.activityLabel === 'string' ? activity.activityLabel.trim() : ''
   if (suppliedLabel) return activity.activityLabel
   if (['preparing_context', 'waiting_model'].includes(activity?.phase)) {
@@ -202,10 +203,11 @@ export function agentRunPresentation({
       key: `live-reasoning-${activity.modelRequest ?? 0}`, type: 'reasoning', blocks: reasoningBlocks(streamReasoning),
       presentation: { ...reasoningHistoryPresentation(streamReasoning), title: label, summary }
     }
-    else if (activity?.phase === 'compacting_context' && streamContextSummary?.content) entry = {
-      key: `live-context-summary-${activity.startedAt ?? 0}`, type: 'context-summary', text: streamContextSummary.content,
-      warning: streamContextSummary.isFallback,
-      presentation: { title: 'Gesprächskontext wird verdichtet', icon: 'compress' }
+    else if (activity?.phase === 'compacting_context' && !approval && !question) entry = {
+      key: `live-context-summary-${activity.startedAt ?? 0}`, type: 'context-summary',
+      text: streamContextSummary?.content?.trim() ? streamContextSummary.content : 'Warte auf Zusammenfassung …',
+      warning: streamContextSummary?.isFallback,
+      presentation: { title: label, icon: ACTIVITY_ICONS.compacting_context }
     }
   }
   entry ||= {
