@@ -55,7 +55,7 @@ def repairable_tool_error(call: ToolCall, metadata: dict[str, Any], *, workflow:
         return False
     return (workflow and code != "agent.repeatedToolCall") or metadata.get("toolRepair") == "pending" or metadata.get("argumentsRejected") is True or metadata.get("retryAfterFreshApproval") is True or code in {
         "question.exclusiveCallRequired", "skill.loadMustBeExclusive", "executionAgent.exclusiveCallRequired",
-        "browser.observationUnstable", "webfetch.emptyResponse",
+        "browser.observationUnstable", "webfetch.emptyResponse", "file.omittedContent",
     } or (call.name in {"edit_file", "write_file", "apply_patch"} and code in {
         "file.changed", "file.editTextNotFound", "file.editTextNotUnique", "file.patchContextMismatch",
-    }) or (call.name == "apply_patch" and code == "file.omittedContent")
+    })

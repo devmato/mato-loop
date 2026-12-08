@@ -315,13 +315,13 @@ async def test_unrelated_success_does_not_reset_failed_call_protection(monkeypat
     other = ToolCall("other", "read", {"root": "session", "path": "other.txt"})
     db, run, requests, _projections, _events = await _runtime_setup(
         monkeypatch,
-        [ProviderResult(tool_calls=[call]) for call in [failed, other, failed, other, failed]],
+        [ProviderResult(tool_calls=[call]) for call in [failed, other, failed, other, failed]]
+        + [ProviderResult(content="The file was not written.")],
         max_tool_calls=None, search_policy=WebSearchPolicy.AVAILABLE,
     )
     tool_registry._execute_definition.side_effect = [ToolResult.error("file.notFound"), ToolResult("text", {}), ToolResult("text", {})]
-    with pytest.raises(AgentRunError, match="agent.repeatedToolCall"):
-        await AgentRuntime._execute_loop(db, run)
-    assert len(requests) == 5
+    await AgentRuntime._execute_loop(db, run)
+    assert len(requests) == 6
     assert tool_registry._execute_definition.await_count == 3
     assert _tool_messages(db)[-1].provider_data["_matoloop"]["errorCode"] == "agent.repeatedToolCall"
 

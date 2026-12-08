@@ -293,7 +293,7 @@ async def persist_model_response(
     openscad_source_review_pending: tuple[str, str] | None,
     rejected_batch_code: str | None,
     rejected_final_response: bool,
-    tool_budget_exhausted: bool,
+    completion_cause: str | None,
     performance: dict[str, Any],
     memory_overview_runtime_state: dict[str, Any] | None,
     streamed_reasoning_state: dict[str, Any],
@@ -315,8 +315,8 @@ async def persist_model_response(
         or bool(rejected_batch_code)
     )
     message_warnings = list(visible_response.warnings)
-    if tool_budget_exhausted:
-        message_warnings.append("agent.toolCallLimitReached")
+    if completion_cause is not None:
+        message_warnings.append(completion_cause)
     provider_data = run_support._safe_provider_data(result.provider_data, calls)
     provider_data.pop("output_budget", None)
     if hide_tool_round:
@@ -333,7 +333,7 @@ async def persist_model_response(
         **({'chatUsageSample': chat_usage_sample} if chat_usage_sample else {}),
         **run_support._run_metadata(run),
         **({"dispatchedToolCallIds": routed_ids} if (routed_ids := [call.id for call in calls if call.via_dispatch]) else {}),
-        **({"completionCause": "agent.toolCallLimitReached"} if tool_budget_exhausted else {}),
+        **({"completionCause": completion_cause} if completion_cause else {}),
         "performance": performance,
         **({"warnings": message_warnings} if message_warnings else {}),
         **({"continuationSegment": True} if not calls and has_children(run.id) else {}),

@@ -234,8 +234,8 @@ async def execute_definition(
     if omitted_field is not None:
         return ToolResult.error(
             "file.omittedContent", field=omitted_field,
-            params={"hint": "Read the affected files and construct a new patch. Do not copy historical patch arguments."}
-            if call.name == "apply_patch" else None,
+            params={"hint": "Reread the affected files and build fresh arguments from their current contents. "
+                            "Do not reuse omitted historical content."},
         )
     if tool.default_arguments and tool.default_arguments.keys().isdisjoint(raw_arguments):
         raw_arguments = {**tool.default_arguments, **raw_arguments}

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from runtime_helpers import _runtime_setup, _tool_messages
+from runtime_helpers import _assistant_messages, _runtime_setup, _tool_messages
 
 from mato_loop_backend.agent.projection import message_dict
 from mato_loop_backend.agent.run_contracts import AgentRunError
@@ -112,9 +112,8 @@ async def test_repeated_batch_gets_one_model_round_to_repair(monkeypatch, repair
         assert len(requests) == 4
         assert tool_registry._execute_definition.await_count == 4
     else:
-        with pytest.raises(AgentRunError, match="agent.repeatedToolCall"):
-            await AgentRuntime._execute_loop(db, run)
-        assert len(requests) == 3
+        await AgentRuntime._execute_loop(db, run)
+        assert len(requests) == 4
         assert tool_registry._execute_definition.await_count == 2
 
     assert [message_payload(message).get("argumentsRejected", False) for message in _tool_messages(db)
@@ -126,11 +125,10 @@ async def test_repeated_batch_gets_one_model_round_to_repair(monkeypatch, repair
 async def test_changing_reason_does_not_retry_execution_failure(monkeypatch):
     calls = [read_call(str(i), _reason=f"Begründung {i}") for i in range(3)]
     db, run, _, _, _ = await _runtime_setup(
-        monkeypatch, [ProviderResult(tool_calls=[call]) for call in calls],
+        monkeypatch, [ProviderResult(tool_calls=[call]) for call in calls] + [ProviderResult(content="Not found.")],
         search_policy=WebSearchPolicy.AVAILABLE, tool_result=ToolResult.error("file.notFound"),
     )
-    with pytest.raises(AgentRunError, match="agent.repeatedToolCall"):
-        await AgentRuntime._execute_loop(db, run)
+    await AgentRuntime._execute_loop(db, run)
     tool_registry._execute_definition.assert_awaited_once()
     assert all(not message_payload(message).get("argumentsRejected") for message in _tool_messages(db))
 
@@ -218,17 +216,22 @@ def test_omitted_historical_patch_is_rejected_before_schema_validation():
     ) == "patchText"
 
 
-@pytest.mark.parametrize("outcome", ["repaired", "finalized", "ignored"])
-async def test_omitted_patch_uses_internal_repair_before_finalization(monkeypatch, outcome):
-    first = ToolCall("patch-1", "apply_patch", {
-        "patchText": {"characters": 11, "redacted": True},
-    })
+@pytest.mark.parametrize(("tool", "outcome"), [
+    ("apply_patch", "repaired"), ("apply_patch", "ignored"), ("edit_file", "finalized"),
+])
+async def test_omitted_content_uses_internal_repair_before_finalization(monkeypatch, tool, outcome):
+    def omitted(call_id, length):
+        if tool == "apply_patch":
+            return ToolCall(call_id, tool, {"patchText": {"characters": length, "redacted": True}})
+        return ToolCall(call_id, tool, {
+            "path": "note.txt", "oldString": f"[Persisted edit text omitted: {length} characters.]", "newString": "new",
+        })
+
+    first = omitted("first", 11)
     write = ToolCall("write", "write_file", {
         "root": "session", "path": "note.txt", "content": "fresh",
     })
-    repeated = ToolCall("patch-2", "apply_patch", {
-        "patchText": {"characters": 999, "redacted": True},
-    })
+    repeated = omitted("repeat", 999)
     fresh = ToolCall("patch-3", "apply_patch", {
         "patchText": "*** Begin Patch\n*** Add File: other.txt\n+fresh\n*** End Patch",
     })
@@ -238,13 +241,13 @@ async def test_omitted_patch_uses_internal_repair_before_finalization(monkeypatc
             ProviderResult(tool_calls=[first]),
             ProviderResult(tool_calls=[write]),
             ProviderResult(tool_calls=[repeated]),
-            ProviderResult(tool_calls=[fresh if outcome == "repaired" else replace(repeated, id="patch-3")]),
+            ProviderResult(tool_calls=[fresh if outcome == "repaired" else replace(repeated, id="repeat-again")]),
             ProviderResult(tool_calls=[read_call("unexpected")]) if outcome == "ignored"
             else ProviderResult(content="Partial work reported."),
         ],
         search_policy=WebSearchPolicy.AVAILABLE,
         execution_agent_id=uuid4(),
-        execution_operations=("filesystem.patch",),
+        execution_operations=("filesystem.patch", "filesystem.edit"),
     )
     run.current_directory_snapshot = "/work"
     patch_handler = AsyncMock(return_value=ToolResult.json({"files": [{"path": "other.txt", "operation": "add"}]}))
@@ -265,19 +268,21 @@ async def test_omitted_patch_uses_internal_repair_before_finalization(monkeypatc
     results = _tool_messages(db)
     initial = next(event for event in events if event.get("toolCallId") == first.id and event["type"] == "tool.completed")
     assert initial["metadata"]["toolRepair"] == "pending"
-    assert "construct a new patch" in json.loads(results[0].content)["error"]["params"]["hint"]
+    assert "build fresh arguments" in json.loads(results[0].content)["error"]["params"]["hint"]
     if outcome == "repaired":
         patch_handler.assert_awaited_once()
         assert message_payload(results[2])["toolRepair"] == "recovered"
     else:
         patch_handler.assert_not_awaited()
         assert [call.args[0].name for call in tool_registry._execute_definition.await_args_list] == [
-            "apply_patch", "write_file",
+            tool, "write_file",
         ]
         assert "without calling tools" in json.loads(results[3].content)["error"]["params"]["hint"]
         assert len(requests) == 5
         assert requests[-1]["tools"] == requests[-2]["tools"]
         assert requests[-1]["tool_choice"] == requests[-2]["tool_choice"] == "auto"
+        if outcome == "finalized":
+            assert _assistant_messages(db)[-1].content == "Partial work reported."
 
 
 async def test_instruction_deferral_does_not_resolve_failed_edit(monkeypatch):

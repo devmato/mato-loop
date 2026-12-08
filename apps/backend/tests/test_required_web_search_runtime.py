@@ -2645,7 +2645,7 @@ async def test_repeated_failed_tool_call_gets_one_correction_turn(monkeypatch) -
     assert _assistant_messages(db)[-1].content == "Korrigierte Antwort"
 
 
-async def test_second_repeated_failed_tool_call_ends_the_run(monkeypatch) -> None:
+async def test_second_repeated_failed_tool_call_finalizes_the_run(monkeypatch) -> None:
     arguments = {"url": "https://example.test/missing"}
     db, run, requests, _projections, _events = await _runtime_setup(
         monkeypatch,
@@ -2662,6 +2662,7 @@ async def test_second_repeated_failed_tool_call_ends_the_run(monkeypatch) -> Non
                 tool_calls=[ToolCall("fetch-repeated-again", "webfetch", arguments)],
                 finish_reason="tool_calls",
             ),
+            ProviderResult(content="Quelle konnte nicht geladen werden.", finish_reason="stop"),
         ],
         search_policy=WebSearchPolicy.AVAILABLE,
     )
@@ -2669,12 +2670,11 @@ async def test_second_repeated_failed_tool_call_ends_the_run(monkeypatch) -> Non
         "webfetch.requestFailed", params={"statusCode": 404}
     )
 
-    with pytest.raises(AgentRunError) as exc_info:
-        await AgentRuntime._execute_loop(db, run)
+    await AgentRuntime._execute_loop(db, run)
 
-    assert exc_info.value.code == "agent.repeatedToolCall"
-    assert len(requests) == 3
+    assert len(requests) == 4
     tool_registry._execute_definition.assert_awaited_once()
+    assert _assistant_messages(db)[-1].provider_data["_matoloop"]["completionCause"] == "agent.repeatedToolCall"
 
 
 async def test_directory_change_allows_retrying_a_failed_workspace_call(monkeypatch) -> None:

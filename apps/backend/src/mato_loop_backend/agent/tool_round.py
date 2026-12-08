@@ -82,7 +82,7 @@ def _diagnostic_tool_error(
     validation = metadata.get("argumentsRejected") is True and code == "tool.invalidArguments"
     if validation:
         phase = "validation"
-    elif code == "tool.cursorInvalid":
+    elif code in {"tool.cursorInvalid", "file.omittedContent"}:
         phase = "tool"
     else:
         return {}
@@ -286,7 +286,6 @@ class ToolBatchResult:
     openscad_source_review_pending: tuple[str, str] | None = None
     openscad_source_review_retries: int = 0
     repeated_tool_call_limit_reached: bool = False
-    omitted_patch_repeat_limit_reached: bool = False
     user_denied_batch: bool = False
     memory_workflow_started: bool = False
     memory_workflow_resolved: bool = False
@@ -333,7 +332,7 @@ async def execute_tool_batch(
     truncated_batch: bool,
     tool_batch_exceeds_budget: bool,
     failed_tool_call_signatures: dict[str, str],
-    failed_tool_call_ids: dict[str, str],
+    failed_tool_call_details: dict[str, tuple[str, str | None, str | None]],
     repeat_notice_rounds: dict[str, int],
     retried_transient_reads: set[str],
     successful_research_calls: dict[str, dict[str, Any]],
@@ -366,7 +365,7 @@ async def execute_tool_batch(
 
     def clear_failure(signature: str) -> None:
         failed_tool_call_signatures.pop(signature, None)
-        failed_tool_call_ids.pop(signature, None)
+        failed_tool_call_details.pop(signature, None)
         repeat_notice_rounds.pop(signature, None)
 
     state = ToolBatchResult(
@@ -533,27 +532,25 @@ async def execute_tool_batch(
         ):
             first_notice = repeat_notice_rounds.setdefault(failure_signature, model_request) == model_request
             prior_error = failed_tool_call_signatures[failure_signature]
-            omitted_patch_retry = (
-                call.name == "apply_patch" and prior_error == "file.omittedContent"
-            )
             if not first_notice:
                 state.repeated_tool_call_limit_reached = True
-                state.omitted_patch_repeat_limit_reached = omitted_patch_retry
-            hint = "This call did not run. Use the previous error to correct the action before trying again."
-            if omitted_patch_retry:
-                hint = (
-                    "Tool execution stopped. Report what was completed and what remains without calling tools."
-                    if state.omitted_patch_repeat_limit_reached
-                    else "Read the affected files and construct a new patch. Do not copy historical patch arguments."
-                )
+            hint = (
+                "This call did not run. Correct the previous error or use a different approach."
+                if first_notice else
+                "Tool execution stopped. Report what was completed and what remains without calling tools."
+            )
+            if first_notice and prior_error == "file.omittedContent":
+                hint = "This call did not run. Reread the affected files and build fresh arguments from their current contents."
+            previous_id, field, reason = failed_tool_call_details[failure_signature]
+            previous_code = prior_error.split(":", 1)[0]
             content = json.dumps(error_payload(
-                "agent.repeatedToolCall", params={"hint": hint} if hint else None,
+                "agent.repeatedToolCall", field=field,
+                params={"hint": hint, "previousErrorCode": previous_code, **({"reason": reason} if reason else {})},
             ), ensure_ascii=False)
-            metadata = {"errorCode": "agent.repeatedToolCall"}
-            if previous_id := failed_tool_call_ids.get(failure_signature):
-                metadata["repeatOf"] = {"toolCallId": previous_id, "errorCode": prior_error.split(":", 1)[0]}
-            if omitted_patch_retry:
-                metadata["omittedPatchRetry"] = True
+            metadata = {
+                "errorCode": "agent.repeatedToolCall",
+                "repeatOf": {"toolCallId": previous_id, "errorCode": previous_code},
+            }
             if first_notice:
                 metadata["toolRepair"] = "pending"
             if first_notice and prior_error == "tool.invalidArguments:notStarted":
@@ -819,6 +816,9 @@ async def execute_tool_batch(
             limits=limits, attachment_service=attachment_service,
             execution_binding=execution_binding,
         )
+        error_details = _diagnostic_tool_error(content, metadata, (
+            DISPATCH_TOOL if rejected_dispatch is not None else bound_tool.definition if bound_tool else None
+        ))
         if persistence_started_at is not None:
             state.last_result_persisted_at = time.monotonic()
             schedule_diagnostic_event(
@@ -834,9 +834,7 @@ async def execute_tool_batch(
                     **({"repeatOf": metadata["repeatOf"]} if "repeatOf" in metadata else {}),
                     **({"argumentsStatus": call.arguments_status}
                        if metadata.get("errorCode") and call.arguments_status is not None else {}),
-                    **_diagnostic_tool_error(content, metadata, (
-                        DISPATCH_TOOL if rejected_dispatch is not None else bound_tool.definition if bound_tool else None
-                    )),
+                    **error_details,
                 },
             )
         for previous_repair in previous_repairs:
@@ -939,7 +937,7 @@ async def execute_tool_batch(
             # Validation repairs may change metadata; execution retries must change the action.
             failure_signature = validation_signature if error_code == "tool.invalidArguments" else call_signature
             repeat_notice_rounds.pop(failure_signature, None)
-            failed_tool_call_ids[failure_signature] = call.id
+            failed_tool_call_details[failure_signature] = (call.id, error_details.get("errorField"), error_details.get("errorReason"))
             failed_tool_call_signatures[failure_signature] = (
                 "tool.invalidArguments:notStarted" if metadata.get("argumentsRejected") is True else
                 "approval.targetChanged:notStarted" if metadata.get("retryAfterFreshApproval") is True else error_code

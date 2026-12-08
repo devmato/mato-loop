@@ -5239,6 +5239,61 @@ async def test_harness_preserves_wire_prefix_when_tool_execution_is_disabled(mon
     assert tool_registry._execute_definition.await_count == 1
 
 
+@pytest.mark.usefixtures("skill_library")
+async def test_codex_repair_finalization_only_appends_to_the_wire_prefix(monkeypatch):
+    from runtime_helpers import _assistant_messages, _runtime_setup, _tool_messages
+
+    from mato_loop_backend.agent.runtime import AgentRuntime
+    from mato_loop_backend.providers.base import ToolCall
+    from mato_loop_backend.settings import SettingsStore
+    from mato_loop_backend.settings.models import AiProviderSettings
+    from mato_loop_backend.tools.catalog import tool_registry
+    from mato_loop_backend.tools.registry import ToolRegistry
+
+    invalid = [ToolCall(f"invalid-{i}", "apply_patch", {}) for i in range(3)]
+    build = ContextManager.build
+    db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
+        *(ProviderResult(tool_calls=[call]) for call in invalid),
+        ProviderResult(content="No patch was applied."),
+    ], max_tool_calls=None, model_id="openai-codex/gpt-6.2-sol",
+        execution_agent_id=uuid4(), execution_operations=("filesystem.patch",))
+    run.current_directory_snapshot = "/work"
+    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
+    records = await AgentRuntime._records(db, run.session_id)
+
+    def add(item):
+        if isinstance(item, Message):
+            item.id = item.id or uuid4()
+            item.created_at = item.created_at or datetime.now(UTC)
+            records.append(item)
+
+    db.add.side_effect = add
+    db.get.return_value.session_type = "chat"
+    load_settings = SettingsStore.load
+    credential_id = uuid4()
+
+    async def settings(*args, **kwargs):
+        value = await load_settings(*args, **kwargs)
+        if isinstance(value, AiProviderSettings):
+            value.providers[0].adapter_type = "openai-codex"
+            value.providers[0].credential_id = credential_id
+        return value
+
+    monkeypatch.setattr(SettingsStore, "load", settings)
+    tool_registry._execute_definition.side_effect = partial(ToolRegistry._execute_definition, tool_registry)
+    await AgentRuntime._execute_loop(db, run)
+
+    before, final = [service_module._responses_body(item["prepared_request"].request) for item in requests[-2:]]
+    assert {**final, "input": final["input"][:len(before["input"])]} == before
+    assert "Tool execution stopped" in final["input"][-1]["content"][0]["text"]
+    repeated = json.loads(_tool_messages(db)[-1].content)["error"]
+    assert (repeated["field"], repeated["params"]["reason"], repeated["params"]["previousErrorCode"]) == (
+        "patchText", "missing", "tool.invalidArguments",
+    )
+    tool_registry._execute_definition.assert_awaited_once()
+    assert _assistant_messages(db)[-1].content == "No patch was applied."
+
+
 @pytest.mark.parametrize(
     ("adapter_type", "api_type"),
     [("openai-compatible", "chat_completions"), ("openai-compatible", "responses"),
