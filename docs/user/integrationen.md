@@ -7,7 +7,7 @@ Verbinde hier Kalender, E-Mail und andere Dienste mit MatoLoop. Gemeinsame Verbi
 1. Öffne im passenden Bereich **Integrationen > Verwaltung > Integration hinzufügen**.
 2. Wähle Typ, Anbieter und Name, dann **Weiter**.
 3. Ergänze die in der folgenden Übersicht genannten Angaben und wähle **Speichern**. Erst jetzt wird die Verbindung angelegt.
-4. Wähle **Verbindung testen**. Der Test verwendet die gespeicherten Werte; speichere Änderungen daher vorher.
+4. Wähle **Verbindung testen**. Der Test verwendet die gespeicherten Werte; speichere Änderungen daher vorher. [Microsoft 365 testest du in deinen persönlichen Einstellungen](#microsoft-365-postfach-lesen), nicht in der Administration.
 5. Prüfe **Berechtigungen** und die Verfügbarkeit für das gewünschte Agentenprofil.
 
 Der Stift in der Liste öffnet dieselbe Seite zum Bearbeiten. Leere Credential-Felder behalten gespeicherte Zugangsdaten. **Speichern** übernimmt den aktiven Tab. Tabwechsel erhalten Entwürfe; beim Verlassen kannst du sie verwerfen.
@@ -96,7 +96,7 @@ Verbinde dein eigenes Firmen-/Schulkonto: **E-Mails lesen** ist die Grundfunktio
 | Verfahren | Entra-Konfiguration | Voraussetzung |
 | --- | --- | --- |
 | Gerätecode | [Öffentliche Clientflows aktivieren](#geratecode-offentliche-clientflows-aktivieren) | Kein Secret und keine Rückruf-URL; Conditional Access kann Gerätecode sperren |
-| Browser-Anmeldung | Unter **Authentifizierung** eine Plattform **Web** mit `https://<dein-matoloop-host>/api/integrations/microsoft365/oauth/callback` anlegen; unter **Zertifikate & Geheimnisse** ein Client-Secret erstellen | Öffentliche MatoLoop-Basis-URL unter **Administration > Grundeinstellungen** korrekt setzen; HTTPS verwenden, HTTP nur für `localhost` |
+| Browser-Anmeldung | Unter **Authentifizierung** eine Plattform **Web** mit `https://<dein-matoloop-host>/api/integrations/microsoft365/oauth/callback` anlegen; unter **Zertifikate & Geheimnisse** ein Client-Secret erstellen | Öffentliche MatoLoop-Basis-URL unter **Administration > Grundeinstellungen** korrekt setzen; HTTPS verwenden, HTTP nur für `localhost`. MatoLoop zeigt die genaue Rückruf-URL an, sobald du **Browser-Anmeldung (mit Client-Secret)** auswählst. |
 
 Beide Verfahren können dieselbe App nutzen. Beim Client-Secret brauchst du den **Wert**, nicht die Secret-ID. Kopiere ihn nur in MatoLoops Passwortfeld, nicht in Chat oder Logs. Nach Ablauf ersetze ihn und melde dich erneut an.
 
@@ -116,7 +116,7 @@ Das erlaubt Gerätecode-Anmeldungen ohne Secret, macht dein Postfach aber nicht 
 Die Info-Knöpfe neben **Microsoft 365** und **Signatur (optional)** zeigen Einrichtungshinweise und Bildlimits, ohne das Formular dauerhaft zu verlängern.
 
 1. Als Administrator: Wähle **Administration > Integrationen > Verwaltung > Integration hinzufügen > Microsoft 365**. Trage Mandanten-ID, Anwendungs-ID und Anmeldeverfahren ein, bei Browser-Anmeldung auch das Secret. Wähle **Speichern**. Microsoft 365 kann nicht persönlich angelegt oder gelöscht werden; Benutzer verbinden sich mit derselben globalen Instanz.
-2. Jeder Benutzer öffnet die globale Verbindung unter **Einstellungen > Integrationen** und wählt **Bei Microsoft anmelden > Microsoft öffnen**. Melde dich mit dem eigenen Firmenkonto an und bestätige die angeforderten Rechte. Gib beim Gerätecode den angezeigten Code ein. Lass MatoLoop geöffnet, bis **Microsoft 365 ist verbunden.** erscheint. Bei Browser-Anmeldung muss die angezeigte Rückruf-URL exakt zur Entra-Registrierung passen. MatoLoop speichert das Microsoft-Token getrennt für jeden Benutzer; das Client-Secret bleibt global.
+2. Öffne unter **Einstellungen > Integrationen > Verwaltung** die globale Verbindung (standardmäßig **Microsoft Graph**) und wähle **Bei Microsoft anmelden > Microsoft öffnen**. Melde dich mit deinem Firmenkonto an und bestätige die angeforderten Rechte. Gib beim Gerätecode den angezeigten Code ein. Lass MatoLoop geöffnet, bis **Microsoft 365 ist verbunden.** erscheint. Bei Browser-Anmeldung muss die angezeigte Rückruf-URL exakt zur Entra-Registrierung passen. MatoLoop speichert das Microsoft-Token getrennt für jeden Benutzer; das Client-Secret bleibt global.
 3. Wähle unter den persönlichen Microsoft-365-Rechten nur die Funktionen, die du verwenden möchtest, und speichere deine persönliche Signatur. Funktionen, die die Administration global deaktiviert hat, sind ausgegraut und nicht auswählbar. Danach verbindest du dein Microsoft-Konto und wählst **Verbindung testen**. Eine Änderung der ausgewählten Funktionen erfordert eine neue Microsoft-Anmeldung.
 
 Die Administration verwaltet nur die gemeinsame Konfiguration sowie die global erlaubten Funktionen. Benutzeranmeldung, persönliche Rechte, Signatur und postfachbezogener Verbindungstest gehören ausschließlich zu den persönlichen Einstellungen.

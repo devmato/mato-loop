@@ -35,6 +35,7 @@
               outlined
               label="Name"
               maxlength="160"
+              :hide-bottom-space="form.integration_type === 'microsoft365'"
               lazy-rules
               :rules="[requiredRule]"
             />
@@ -61,12 +62,21 @@
               <div v-if="adminManagedMicrosoft" class="text-caption app-muted">
                 Die ausgewählten Funktionen sind die globale Obergrenze. Jeder Benutzer wählt darunter seine eigenen Rechte aus.
               </div>
-              <div class="row q-col-gutter-md">
-                <q-input dense v-model.trim="form.microsoftTenantId" outlined hide-bottom-space label="Mandanten-ID (Tenant-ID)" class="col-12 col-sm-6" lazy-rules :rules="[requiredRule]" />
-                <q-input dense v-model.trim="form.microsoftClientId" outlined hide-bottom-space label="Anwendungs-ID (Client-ID)" class="col-12 col-sm-6" lazy-rules :rules="[requiredRule]" />
-                <AppSelect dense v-model="form.microsoftAuthFlow" outlined emit-value map-options label="Anmeldeverfahren" :class="form.microsoftAuthFlow === 'browser' ? 'col-12 col-sm-6' : 'col-12'" :options="microsoftAuthFlows" />
-                <q-input v-if="form.microsoftAuthFlow === 'browser'" dense v-model="form.microsoftClientSecret" outlined hide-bottom-space type="password" autocomplete="new-password" class="col-12 col-sm-6" :label="integration?.hasClientSecret ? 'Neues Client-Secret (optional)' : 'Client-Secret'" lazy-rules :rules="integration?.hasClientSecret && integration.config?.auth_flow === 'browser' && form.microsoftTenantId === integration.config?.tenant_id && form.microsoftClientId === integration.config?.client_id ? [] : [requiredRule]" />
+              <div>
+                <div class="row q-col-gutter-md">
+                  <q-input dense v-model.trim="form.microsoftTenantId" outlined hide-bottom-space label="Mandanten-ID (Tenant-ID)" class="col-12 col-sm-6" lazy-rules :rules="[requiredRule]" />
+                  <q-input dense v-model.trim="form.microsoftClientId" outlined hide-bottom-space label="Anwendungs-ID (Client-ID)" class="col-12 col-sm-6" lazy-rules :rules="[requiredRule]" />
+                  <AppSelect dense v-model="form.microsoftAuthFlow" outlined emit-value map-options label="Anmeldeverfahren" :class="form.microsoftAuthFlow === 'browser' ? 'col-12 col-sm-6' : 'col-12'" :options="microsoftAuthFlows" />
+                  <q-input v-if="form.microsoftAuthFlow === 'browser'" dense v-model="form.microsoftClientSecret" outlined hide-bottom-space type="password" autocomplete="new-password" class="col-12 col-sm-6" :label="integration?.hasClientSecret ? 'Neues Client-Secret (optional)' : 'Client-Secret'" lazy-rules :rules="integration?.hasClientSecret && integration.config?.auth_flow === 'browser' && form.microsoftTenantId === integration.config?.tenant_id && form.microsoftClientId === integration.config?.client_id ? [] : [requiredRule]" />
+                </div>
               </div>
+              <q-banner v-if="showMicrosoftBrowserSetup" dense rounded class="app-surface-tonal">
+                Registriere in Microsoft Entra unter <strong>Authentifizierung → Web</strong> die Rückruf-URL:
+                <div v-if="microsoftCallbackUrl"><code style="overflow-wrap: anywhere">{{ microsoftCallbackUrl }}</code></div>
+                <div v-else-if="generalSettings.loading" role="status">Rückruf-URL wird geladen …</div>
+                <div v-else>Prüfe die öffentliche MatoLoop-URL unter <strong>Administration → Grundeinstellungen</strong>. Verwende HTTPS (HTTP nur für localhost).</div>
+                <div class="q-mt-xs">Verwende den <strong>Wert</strong> des Client-Secrets, nicht die Secret-ID.</div>
+              </q-banner>
               <div class="row q-col-gutter-sm">
                 <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftAllowDrafts" label="E-Mail-Entwürfe in Outlook erstellen" /></div>
                 <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftAllowSend" label="E-Mails senden" /></div>
@@ -311,12 +321,14 @@
               <div v-else class="text-caption">Nach dem Speichern kannst du die Einrichtung öffnen.</div>
             </template>
         </q-card-section>
-        <q-separator />
-        <q-card-section v-if="!adminManagedMicrosoft">
-          <q-btn outline no-caps icon="network_check" label="Verbindung testen" :loading="testing" :disable="!integration || saving || dirty || microsoftLoginBusy" @click="testConnection" />
-          <div v-if="!integration || dirty" class="text-caption app-muted q-mt-sm">Speichere die Konfiguration vor dem Verbindungstest.</div>
-          <div v-if="testResult" class="text-body2 q-mt-sm" role="status">{{ testResult }}</div>
-        </q-card-section>
+        <template v-if="!adminManagedMicrosoft">
+          <q-separator />
+          <q-card-section>
+            <q-btn outline no-caps icon="network_check" label="Verbindung testen" :loading="testing" :disable="!integration || saving || dirty || microsoftLoginBusy" @click="testConnection" />
+            <div v-if="!integration || dirty" class="text-caption app-muted q-mt-sm">Speichere die Konfiguration vor dem Verbindungstest.</div>
+            <div v-if="testResult" class="text-body2 q-mt-sm" role="status">{{ testResult }}</div>
+          </q-card-section>
+        </template>
         </q-card>
       </q-form>
       <q-card v-if="readOnly" flat class="app-surface q-mt-md">
@@ -360,11 +372,7 @@
             <p>Registriere in Microsoft Entra eine App mit der delegierten Berechtigung <code>Mail.Read</code>. Der Zugriff gilt für dein eigenes Firmen-/Schulkonto; freigegebene Postfächer werden nicht unterstützt.</p>
             <h3 class="text-subtitle2 q-mb-sm">Anmeldung</h3>
             <p v-if="form.microsoftAuthFlow === 'device_code'">Aktiviere in der Entra-App „Öffentliche Clientflows zulassen“. Kein Client-Secret und keine Rückruf-URL nötig. Firmenrichtlinien können dieses Verfahren sperren.</p>
-            <template v-else>
-              <p>Registriere eine Web-Rückruf-URL für die öffentliche MatoLoop-Adresse und hinterlege ein Client-Secret:</p>
-              <p><code style="overflow-wrap: anywhere">{{ microsoftCallbackUrl }}</code></p>
-              <p>Maßgeblich ist die konfigurierte öffentliche Basis-URL. Die Anmeldung zeigt Microsoft die tatsächlich verwendete URL.</p>
-            </template>
+            <p v-else>Die Rückruf-URL und den Hinweis zum Client-Secret findest du direkt unter dem Anmeldeverfahren.</p>
             <p v-if="scope === 'instance'">Speichere die globale Konfiguration. Jeder Benutzer meldet sich anschließend unter seinen persönlichen Integrations-Einstellungen bei Microsoft an.</p>
             <p v-else>Speichere zuerst die Einstellungen und melde dich danach bei Microsoft an.</p>
             <h3 class="text-subtitle2 q-mb-sm">Optionale Zugriffe</h3>
@@ -387,6 +395,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { useConfirm } from 'src/composables/confirm'
+import { useGeneralSettingsStore } from 'src/features/settings/general-settings-store'
 import { useAuthStore } from 'stores/auth'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useIntegrationStore } from 'stores/integrations'
@@ -404,6 +413,7 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const { confirm } = useConfirm()
+const generalSettings = useGeneralSettingsStore()
 const integrations = useIntegrationStore()
 const integration = ref(null)
 const loading = ref(false)
@@ -418,8 +428,6 @@ const delegatedMicrosoft = computed(() => integration.value?.integrationType ===
   && integration.value?.scope === 'instance'
   && integration.value?.userScoped === true)
 const readOnly = computed(() => scope.value === 'personal' && delegatedMicrosoft.value)
-const adminManagedMicrosoft = computed(() => scope.value === 'instance'
-  && integration.value?.integrationType === 'microsoft365')
 const section = computed({
   get: () => isEditing.value && route.query.tab === 'permissions' ? 'permissions' : 'settings',
   set: (tab) => router.replace({ query: { ...route.query, tab } })
@@ -443,7 +451,6 @@ const microsoftAuthFlows = [
   { label: 'Gerätecode (ohne Client-Secret)', value: 'device_code' },
   { label: 'Browser-Anmeldung (mit Client-Secret)', value: 'browser' }
 ]
-const microsoftCallbackUrl = `${window.location.origin}/api/integrations/microsoft365/oauth/callback`
 const baseUrlLabel = computed(
   () => `${selectedProvider.value?.label}-Basis-URL`
 )
@@ -464,6 +471,15 @@ const executionAgentOptions = computed(() => {
   return options
 })
 const form = reactive(defaultForm())
+const adminManagedMicrosoft = computed(() => scope.value === 'instance' && form.integration_type === 'microsoft365')
+const showMicrosoftBrowserSetup = computed(() => adminManagedMicrosoft.value && form.microsoftAuthFlow === 'browser')
+const microsoftCallbackUrl = computed(() => {
+  const base = generalSettings.effectivePublicBaseUrl
+  if (!base || generalSettings.loading || generalSettings.loadFailed) return ''
+  const { protocol, hostname } = new URL(base)
+  if (protocol !== 'https:' && !(protocol === 'http:' && hostname === 'localhost')) return ''
+  return `${base}/api/integrations/microsoft365/oauth/callback`
+})
 const selectedProvider = computed(() => providersForType(form.integration_type).find(item => item.provider === form.provider_type))
 const isWebIq = computed(() => ['webiq', 'webiq_search'].includes(form.provider_type))
 const webIqTimeoutMax = computed(() => form.provider_type === 'webiq_search' ? 35 : 120)
@@ -882,6 +898,14 @@ async function confirmDiscardedChanges() {
 }
 
 watch([() => route.name, () => route.params.integrationId, () => route.query.type, () => route.query.name], load, { immediate: true })
+watch(showMicrosoftBrowserSetup, async (show) => {
+  if (!show || generalSettings.loading) return
+  try {
+    await generalSettings.fetchSettings()
+  } catch {
+    // The central API interceptor displays the error.
+  }
+})
 watch(section, (tab) => { if (tab === 'permissions') accessOpened.value = true }, { immediate: true })
 watch(form, () => { testResult.value = '' })
 onBeforeRouteLeave(confirmDiscardedChanges)
