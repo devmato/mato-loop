@@ -239,7 +239,6 @@ const showInstances = computed(() => section.value === 'management')
 const personalIntegrations = computed(
   () => [
     ...instanceIntegrations.value,
-    ...integrations.microsoft365.accounts,
     ...integrations.tbsDesk.accounts,
     ...integrations.openscad.instances,
     ...integrations.coding.instances,

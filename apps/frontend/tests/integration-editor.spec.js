@@ -14,6 +14,7 @@ vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm }) }))
 
 import Dialog from '../src/features/integrations/IntegrationCreateDialog.vue'
 import Editor from '../src/features/integrations/IntegrationEditorPage.vue'
+import Settings from '../src/features/integrations/IntegrationSettingsPage.vue'
 import SignatureEditor from '../src/features/mail/MailSignatureEditor.vue'
 import { useAuthStore } from '../src/stores/auth'
 import { useIntegrationStore } from '../src/stores/integrations'
@@ -127,10 +128,30 @@ it('pastes Outlook tables and formatting without loading missing images or keepi
   expect(app.config.globalProperties.$q.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }))
 })
 
+it('shows one connect action for the global Microsoft Graph connection in user settings', async () => {
+  const graph = { id: 'graph', name: 'Microsoft Graph', integrationType: 'microsoft365', providerType: 'microsoft_graph', scope: 'instance', userScoped: true, enabled: true }
+  const originalGet = api.get.getMockImplementation()
+  api.get.mockImplementation(async (url) => {
+    if (url === '/integrations/microsoft365') return { data: { accounts: [graph] } }
+    if (url === '/integrations/visible') return { data: [{ ...graph, config: {} }] }
+    if (url === '/execution-agents') return { data: { items: [] } }
+    return originalGet(url)
+  })
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/integrations', name: 'settings-integrations', component: Settings, children: [
+      { path: ':integrationId/edit', name: 'settings-integration-edit', component: Editor }
+    ] }
+  ] })
+  await router.push('/integrations?tab=management')
+  mount(() => h(RouterView), createPinia(), router)
+  await vi.waitFor(() => expect(root.querySelectorAll('[aria-label="Microsoft Graph verbinden"]')).toHaveLength(1))
+})
+
 it.each(['device_code', 'browser'])('saves global Microsoft 365 %s settings without a user login', async (flow) => {
   const originalGet = api.get.getMockImplementation()
   let connection = null
   api.get.mockImplementation(async (url, ...args) => {
+    if (url === '/general-settings') return { data: { effectivePublicBaseUrl: 'https://public.matoloop.test' } }
     if (url === '/integrations/catalog') return { data: { adapters: [
       ...adapters, { integrationType: 'microsoft365', adapterType: 'microsoft_graph', executionLocation: 'backend', availability: 'full' }
     ] } }
@@ -142,6 +163,7 @@ it.each(['device_code', 'browser'])('saves global Microsoft 365 %s settings with
     return { data: { status: 'ok' } }
   })
   const { router } = await mountEditor('instance', true, 'microsoft365')
+  expect(button('Verbindung testen')).toBeUndefined()
   expect(root.textContent).not.toContain('Signatur (optional)')
   await fill('Mandanten-ID (Tenant-ID)', '11111111-1111-4111-8111-111111111111')
   await fill('Anwendungs-ID (Client-ID)', '22222222-2222-4222-8222-222222222222')
@@ -153,7 +175,7 @@ it.each(['device_code', 'browser'])('saves global Microsoft 365 %s settings with
       expect(option).toBeTruthy()
     })
     option.click()
-    await nextTick()
+    await vi.waitFor(() => expect(root.textContent).toContain('https://public.matoloop.test/api/integrations/microsoft365/oauth/callback'))
     await fill('Client-Secret', 'test-client-secret')
     for (const label of ['E-Mail-Entwürfe in Outlook erstellen', 'E-Mails senden', 'E-Mails und Entwürfe löschen', 'Kalender lesen', 'Termine erstellen und ändern', 'Termine löschen', 'Microsoft To Do lesen', 'Aufgaben, Listen und Anhänge erstellen und ändern', 'Aufgaben, Listen und Anhänge löschen']) {
       [...root.querySelectorAll('.q-toggle')].find((item) => item.textContent.includes(label)).click()
@@ -164,7 +186,7 @@ it.each(['device_code', 'browser'])('saves global Microsoft 365 %s settings with
   root.querySelector('[aria-label="Hinweise zur Microsoft-365-Einrichtung"]').click()
   await vi.waitUntil(() => document.getElementById('microsoft-info-title'))
   const info = document.getElementById('microsoft-info-title').closest('.q-card')
-  expect(info.textContent).toContain(flow === 'device_code' ? 'Öffentliche Clientflows zulassen' : '/api/integrations/microsoft365/oauth/callback')
+  expect(info.textContent).toContain(flow === 'device_code' ? 'Öffentliche Clientflows zulassen' : 'direkt unter dem Anmeldeverfahren')
   expect(info.textContent).toContain('Mail.ReadWrite')
   info.querySelector('[aria-label="Dialog schließen"]').click()
   await vi.waitUntil(() => !document.getElementById('microsoft-info-title'))
