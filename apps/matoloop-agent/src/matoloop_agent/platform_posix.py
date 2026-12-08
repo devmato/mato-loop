@@ -19,7 +19,7 @@ from .credentials_linux import LinuxCredentialStore
 from .filesystem import Filesystem
 from .platform import RuntimeServices
 from .process import ProcessRunner
-from .protocol import ARGUMENT_MODELS
+from .protocol import ARGUMENT_MODELS, INTERACTIVE_SHELL_RUN_OPERATION
 from .search import FilesystemSearch
 from .terminal import TerminalManager
 from .transfer import TransferClient
@@ -62,7 +62,7 @@ class PosixPlatform:
         if shutil.which("git") is None:
             operations = {op for op in operations if not op.startswith("git.")}
         if process.shell is None:
-            operations.discard("shell.run")
+            operations -= {"shell.run", INTERACTIVE_SHELL_RUN_OPERATION}
         if not terminal.available:
             operations = {op for op in operations if not op.startswith("terminal.")}
         if search.executable is None:

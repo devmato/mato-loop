@@ -26,11 +26,15 @@ ACTIVE = ("running", "stopping")
 BackgroundSource = Literal["user", "auto", "agent"]
 
 
-def model_output(output: dict) -> dict:
+def model_output(output: dict, *, failed: bool = False) -> dict:
     redacted = redact_process_output({
         key: text if isinstance(text := output.get(key), str) else "" for key in ("stdout", "stderr")
     })
-    preview = {key: text[:4000] for key, text in redacted.items()}
+    marker = "\n[Middle omitted by host]\n"
+    preview = {
+        key: text[:1000] + marker + text[-(3000 - len(marker)):] if failed and len(text) > 4000 else text[:4000]
+        for key, text in redacted.items()
+    }
     return {**preview, "truncated": bool(output.get("truncated")) or preview != redacted}
 
 
@@ -153,6 +157,7 @@ class LiveShellJob:
             self.row.completed_at = datetime.now(UTC)
             # Teardown can wait for the remote request without waiting on its own DB locks.
             self.process_done.set()
+        queued = False
         if self.detached.is_set():
             async with AsyncSessionFactory() as db:
                 # Lock the parent before the job, matching trash/delete and queue admission.
@@ -169,8 +174,13 @@ class LiveShellJob:
                     ).returning(ShellJob))
                     if saved is not None and not saved.suppress_wakeup:
                         stage_delivery(db, saved.id, saved.session_id)
+                        queued = True
                     await db.commit()
         self.publish()
+        if queued:
+            from mato_loop_backend.sessions.message_queue import schedule_delivery
+
+            schedule_delivery(self.row.session_id)
 
 
 _live: dict[UUID, LiveShellJob] = {}

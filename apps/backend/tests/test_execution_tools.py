@@ -2788,17 +2788,20 @@ async def test_managed_delete_preparation_keeps_the_delete_category(tmp_path):
     assert requests[0].effective_session_grants[0].capability == "category.delete"
 
 
-@pytest.mark.parametrize("timeout", [None, 0.25, 3600])
+@pytest.mark.parametrize("timeout,interactive_wire", [(None, False), (None, True), (0.25, True), (3600, True)])
 @pytest.mark.parametrize(
     ("exit_code", "timed_out", "error_code"),
     [(0, False, None), (7, False, "process.commandFailed"), (-15, True, "process.timedOut"),
      (0, True, "process.timedOut")],
 )
 async def test_shell_timeout_and_process_evidence(
-    tmp_path, timeout, exit_code, timed_out, error_code,
+    tmp_path, monkeypatch, timeout, interactive_wire, exit_code, timed_out, error_code,
 ) -> None:
     call = ToolCall("shell", "shell_run", {"command": "printf evidence", "timeout": timeout})
-    client = FakeExecutionClient({}, {"shell.inspect", "shell.run", "terminal.run"})
+    operations = {"shell.inspect", "shell.run", "terminal.run"}
+    if interactive_wire:
+        operations.add("shell.run.interactive")
+    client = FakeExecutionClient({}, operations)
     process = ProcessResult(
         exit_code=exit_code, timed_out=timed_out, duration_ms=123, stdout_bytes=8,
         stderr_bytes=10, stdout_truncated=True, stderr_truncated=False,
@@ -2819,13 +2822,19 @@ async def test_shell_timeout_and_process_evidence(
         if operation == "shell.inspect":
             assert arguments == {"command": "printf evidence", "currentDirectory": client.current_directory}
             return inspection
-        assert arguments["timeoutSeconds"] == timeout
+        if interactive_wire and timeout is None:
+            assert (operation, "timeoutSeconds" in arguments, kwargs["timeout"]) == (
+                "shell.run.interactive", False, None,
+            )
+        else:
+            assert (operation, arguments["timeoutSeconds"], kwargs["timeout"]) == ("shell.run", timeout, 3610)
         assert arguments["expectedInspectionRevision"] == "a" * 64
-        assert kwargs["timeout"] == 3610
         return await execute(**kwargs)
 
     client.request = AsyncMock(side_effect=request)
     context = _context(tmp_path, call, client)
+    context.shell_background_allowed = True
+    monkeypatch.setattr("mato_loop_backend.settings.store.SettingsStore.load", AsyncMock(return_value=None))
     result = await _tools(client.operations).execute(call, context)
     payload = json.loads(result.content)
 

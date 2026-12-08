@@ -13,6 +13,7 @@ MAX_REQUEST_BYTES = 262_144
 MAX_EVENT_BYTES = 65_536
 MAX_OUTPUT_BYTES = 1_048_576
 MCP_MANAGE_OPERATION = "integration.mcp.manage"
+INTERACTIVE_SHELL_RUN_OPERATION = "shell.run.interactive"
 SUPPORTED_OPERATIONS = frozenset(
     {
         "cache.clear",
@@ -56,6 +57,7 @@ SUPPORTED_OPERATIONS = frozenset(
         "maintenance.update",
         "maintenance.update.interrupt",
         "shell.run",
+        INTERACTIVE_SHELL_RUN_OPERATION,
         "shell.inspect",
         "shell.classify",
         "administrator.run",

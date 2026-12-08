@@ -32,6 +32,7 @@ from .protocol import (
     GrepArguments,
     Hello,
     ImportArguments,
+    InteractiveShellArguments,
     ListArguments,
     MaintenanceStartArguments,
     MkdirArguments,
@@ -502,20 +503,22 @@ class MatoLoopAgent:
                 return await _run_mutation(self.cache.store, arguments.artifact, handle)
             finally:
                 await asyncio.to_thread(export.__exit__, None, None, None)
-        if isinstance(arguments, ShellArguments):
+        if isinstance(arguments, (ShellArguments, InteractiveShellArguments)):
             if stream is None:
 
                 async def stream(_channel: str, _data: str) -> None:
                     return None
 
+            interactive = isinstance(arguments, InteractiveShellArguments)
             return await self.process.exec(
                 current_directory=arguments.current_directory,
                 command=arguments.command,
-                timeout=arguments.timeout_seconds,
+                timeout=None if interactive else arguments.timeout_seconds,
                 stream=stream,
                 expected_inspection_revision=arguments.expected_inspection_revision,
-                environment=arguments.environment,
+                environment=None if interactive else arguments.environment,
                 temporary_session_id=arguments.temporary_session_id,
+                interactive=interactive,
             )
         if isinstance(arguments, ShellInspectArguments):
             return await asyncio.to_thread(

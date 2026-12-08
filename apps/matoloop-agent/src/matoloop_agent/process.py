@@ -1445,6 +1445,7 @@ class ProcessRunner:
             raise ValueError("configured executable is unavailable") from exc
         self.default_timeout = config.default_timeout_seconds
         self.max_timeout = config.max_timeout_seconds
+        self.interactive_timeout = config.interactive_shell_timeout_seconds
         self.max_output = config.max_output_bytes
         self.filesystem = filesystem
 
@@ -2079,8 +2080,13 @@ class ProcessRunner:
         expected_inspection_revision: str | None = None,
         environment: dict[str, str] | None = None,
         temporary_session_id: str | None = None,
+        interactive: bool = False,
     ) -> dict:
-        timeout = self.execution_timeout(timeout)
+        timeout = (
+            self.interactive_timeout
+            if interactive and timeout is None
+            else self.execution_timeout(timeout)
+        )
         argv, inspection = self.execution_argv(
             current_directory=current_directory,
             command=command,

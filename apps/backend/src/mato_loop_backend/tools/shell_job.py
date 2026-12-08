@@ -66,8 +66,11 @@ async def _shell_job(arguments: ShellJobArguments, context: ToolContext) -> Tool
     if stop:
         payload = await live.stop() if live is not None else shell_jobs.job_payload(row)
         return ToolResult.json({"jobId": str(job_id), "status": payload["status"]})
-    return ToolResult.json({"job": _summary(row, live), "contentIsUntrusted": True,
-                            "output": shell_jobs.model_output(live.row.output if live is not None else row.output)})
+    current = live.row if live is not None else row
+    return ToolResult.json({
+        "job": _summary(row, live), "contentIsUntrusted": True,
+        "output": shell_jobs.model_output(current.output, failed=current.status not in (*shell_jobs.ACTIVE, "completed")),
+    })
 
 
 SHELL_JOB = ToolDefinition(

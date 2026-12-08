@@ -483,9 +483,12 @@ def _silenced_run_clause(source, run_id):
 
 
 def unread_response_clause():
-    silenced = _silenced_run_clause(Message, Message.provider_data["_matoloop"]["runId"].as_string())
+    host = Message.provider_data["_matoloop"]
+    silenced = _silenced_run_clause(Message, host["runId"].as_string())
+    shell_update = (host["origin"].as_string() == "host") & host.has_key("shellJobResults")
     return and_(
         Message.role == "assistant",
+        shell_update.is_not(True),
         or_(Message.error_code.is_not(None), ~silenced),
     )
 

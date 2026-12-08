@@ -649,6 +649,34 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                 {"CUSTOM_VALUE": "explicit"},
             )
 
+    async def test_interactive_shell_uses_only_an_explicit_machine_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve()
+            for cap in ({}, {"maxTimeoutSeconds": 0.05}):
+                with self.subTest(cap=cap):
+                    config = configuration(
+                        directory,
+                        shellExecutable=Path("/bin/sh"),
+                        defaultTimeoutSeconds=0.05,
+                        **cap,
+                    )
+                    agent = MatoLoopAgent(config, "test-key")
+                    command = "sleep 0.2"
+                    inspection = agent.process.inspect_shell(command, str(directory))
+                    result = await agent.dispatch(
+                        Request(
+                            type="request",
+                            id=REQUEST_ID,
+                            operation="shell.run.interactive",
+                            arguments={
+                                "command": command,
+                                "currentDirectory": str(directory),
+                                "expectedInspectionRevision": inspection["inspectionRevision"],
+                            },
+                        )
+                    )
+                    self.assertEqual(result["timedOut"], bool(cap))
+
     async def test_connection_retry_reloads_rotated_access_key(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             agent = MatoLoopAgent(configuration(Path(temporary)), "old-key")

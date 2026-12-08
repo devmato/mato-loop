@@ -20,7 +20,11 @@ from mato_loop_backend.execution import (
     SystemInfoResult,
 )
 from mato_loop_backend.execution.manager import execution_agent_connections
-from mato_loop_backend.execution.protocol import MAX_REQUEST_BYTES, RequestMessage
+from mato_loop_backend.execution.protocol import (
+    INTERACTIVE_SHELL_RUN_OPERATION,
+    MAX_REQUEST_BYTES,
+    RequestMessage,
+)
 from mato_loop_backend.execution.shell_jobs import (
     BackgroundSource,
     LiveShellJob,
@@ -288,7 +292,9 @@ async def _capture_process(
         result = None
         try:
             result = await client.request(
-                operation, arguments, ProcessResult, timeout=3_610, on_event=publish,
+                operation, arguments, ProcessResult,
+                timeout=None if operation == INTERACTIVE_SHELL_RUN_OPERATION else 3_610,
+                on_event=publish,
                 **({"request_id": job.row.id, "on_dispatched": job.ready.set} if job else {}),
             )
             assert isinstance(result, ProcessResult)
@@ -353,7 +359,10 @@ async def _run_process(
     from mato_loop_backend.settings.models import UserPreferences
     from mato_loop_backend.settings.store import SettingsStore
 
-    eligible = context.shell_background_allowed and operation == "shell.run" and not redacted_values
+    eligible = (
+        context.shell_background_allowed and operation == "shell.run"
+        and not redacted_values and not arguments.get("environment")
+    )
     if background and not eligible:
         return ToolResult.error("process.backgroundUnavailable")
     preferences = await SettingsStore.load(context.db, UserPreferences, user_id=context.session.user_id) if eligible else None
@@ -369,6 +378,9 @@ async def _run_process(
     command_key = (arguments["currentDirectory"], arguments["command"])
     if existing := matching_background_job(context.session.id, context.run_id, client.agent_id, command_key):
         return _pending_shell_result(str(existing.row.id), existing.row.status, existing.background_source)
+    if arguments.get("timeoutSeconds") is None and client.supports(INTERACTIVE_SHELL_RUN_OPERATION):
+        operation = INTERACTIVE_SHELL_RUN_OPERATION
+        arguments = {key: value for key, value in arguments.items() if key != "timeoutSeconds"}
     command = redact_process_output({"command": arguments["command"]})["command"].replace("\x00", "")
     job = LiveShellJob(ShellJob(
         id=job_id, session_id=context.session.id, run_id=context.run_id, tool_call_id=context.tool_call.id,
@@ -638,15 +650,17 @@ SHELL_RUN = ToolDefinition(
              "Inspection checks required read/write/delete categories before execution. Read means no known "
              "mutation, not absence of side effects; incomplete analysis is separate. This is not an OS sandbox. "
              "Normal consent is computer/category-bound. The user can edit staged commands; results report "
-             "requested and executed arguments. Optional timeout: seconds, 0 < timeout <= 3600; null uses the "
-             "agent default, capped locally. Nonzero exits/timeouts return errors with bounded output. "
+             "requested and executed arguments. Use timeout only to set a hard stop in seconds (0 < timeout <= 3600). "
+             "Ordinary interactive commands without it have no default time limit on compatible agents. "
+             "Any configured machine maximum still applies. Other commands and older agents use their existing "
+             "default when no timeout is set. Nonzero exits/timeouts return errors with bounded output. "
              "In an interactive chat, set background=true when the user asks for it or when a command is "
              "likely to take a while (for example a build or full test suite) and you can continue independent "
              "work or keep the chat free. Keep short commands in the foreground when you need the result "
              "immediately. Background starts can return a job ID before the command finishes. The host can "
              "also move a waiting command to the background based on a user action or preference. "
              "A running job is not a successful result. Continue only independent work; do not poll or rerun it. "
-             "The host delivers the terminal result. Backgrounding does not extend the hard time limit. "
+             "The host delivers the terminal result. Backgrounding does not change any hard time limit. "
              "elevated=true runs as administrator with the same category checks. Use environment references; "
              "sudo preserves only explicitly named variables. Omit sudo_password_ref to reuse authentication "
              "or request missing administrator input directly. Pass an existing matching reference explicitly; "

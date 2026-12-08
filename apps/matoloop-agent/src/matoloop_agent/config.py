@@ -72,6 +72,11 @@ class AgentConfig(BaseModel):
     _data_directory: Path = PrivateAttr(default_factory=Path.cwd)
 
     @property
+    def interactive_shell_timeout_seconds(self) -> float | None:
+        # The legacy field default is not an administrator-configured maximum.
+        return self.max_timeout_seconds if "max_timeout_seconds" in self.model_fields_set else None
+
+    @property
     def data_dir(self) -> Path:
         return self._data_directory
 

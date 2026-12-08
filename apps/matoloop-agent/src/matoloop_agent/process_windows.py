@@ -190,6 +190,7 @@ class WindowsProcess:
         self.max_output = config.max_output_bytes
         self.default_timeout = config.default_timeout_seconds
         self.max_timeout = config.max_timeout_seconds
+        self.interactive_timeout = config.interactive_shell_timeout_seconds
 
     def inspect_shell(self, command: str, current_directory: str) -> dict:
         self.filesystem.resolve_directory(current_directory)
@@ -378,13 +379,18 @@ class WindowsProcess:
         expected_inspection_revision: str | None = None,
         environment: dict[str, str] | None = None,
         temporary_session_id: str | None = None,
+        interactive: bool = False,
     ) -> dict:
         inspection = await asyncio.to_thread(self.inspect_shell, command, current_directory)
         if expected_inspection_revision is not None and (
             inspection["inspectionRevision"] != expected_inspection_revision
         ):
             raise AgentError("process.inspectionChanged", "PowerShell inspection changed")
-        timeout = min(timeout or self.default_timeout, self.max_timeout)
+        timeout = (
+            self.interactive_timeout
+            if interactive and timeout is None
+            else min(timeout or self.default_timeout, self.max_timeout)
+        )
         env = {
             name: value
             for name, value in os.environ.items()

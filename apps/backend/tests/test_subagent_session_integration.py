@@ -169,8 +169,9 @@ async def test_message_queue_persists_deduplicates_and_dispatches_fifo_with_uplo
     assert (missing.status_code, missing.json()["error"]["code"]) == (404, "session.messageNotFound")
 
 
-@pytest.mark.parametrize("blocker", [None, "workspace", "preflight"])
+@pytest.mark.parametrize("blocker", [None, "workspace", "preflight", "active"])
 async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, monkeypatch, blocker):
+    from mato_loop_backend.agent.shell_job_delivery import deliver_round
     from mato_loop_backend.execution import DirectoryResult, ExecutionClient, shell_jobs
     from mato_loop_backend.execution.manager import execution_agent_connections
     from mato_loop_backend.models import ShellJob
@@ -187,6 +188,8 @@ async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, mon
     session.current_directory = "/changed" if blocker == "workspace" else "/work"
     origin.execution_agent_id = agent.id
     origin.execution_agent_revision = agent.revision
+    origin.current_directory_snapshot = "/work"
+    origin.trust_level = "private"
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: {
         "filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep",
     })
@@ -194,14 +197,16 @@ async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, mon
     monkeypatch.setattr(ExecutionClient, "request", AsyncMock(side_effect=[
         resolved, ExecutionClientError("file.pathNotFound") if blocker == "preflight" else resolved,
     ]))
-    job = dict(id=uuid4(), session_id=session.id, run_id=origin.id, tool_call_id="shell",
-               execution_agent_id=agent.id, command="printf ready", status="running",
-               started_at=datetime.now(UTC), output={})
-    db.add_all([ShellJob(**job), Message(session_id=session.id, role="tool", tool_call_id="shell", content="{}",
-                             trust_level="private", provider_data={"_matoloop": {
-                                 "runId": str(origin.id), "toolName": "shell_run",
-                                 "shellExecution": {"id": str(job['id']), "currentDirectory": "/work"},
-                             }})])
+    job_count = {"workspace": 1, "preflight": 1, "active": 4}.get(blocker, 2)
+    jobs = [dict(id=uuid4(), session_id=session.id, run_id=origin.id, tool_call_id=f"shell-{i}",
+                 execution_agent_id=agent.id, command="printf ready", status="running",
+                 started_at=datetime.now(UTC), output={}) for i in range(job_count)]
+    for job in jobs:
+        db.add_all([ShellJob(**job), Message(session_id=session.id, role="tool", tool_call_id=job["tool_call_id"],
+                                            content="{}", trust_level="private", provider_data={"_matoloop": {
+                                                "runId": str(origin.id), "toolName": "shell_run",
+                                                "shellExecution": {"id": str(job["id"]), "currentDirectory": "/work"},
+                                            }})])
     origin.status = "waiting_approval"
     await db.commit()
     monkeypatch.setattr(shell_jobs, "AsyncSessionFactory", lambda: nullcontext(db))
@@ -213,12 +218,36 @@ async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, mon
     )))
     schedule = Mock()
     monkeypatch.setattr(AgentRuntime, "_schedule_run", schedule)
-    live = shell_jobs.LiveShellJob(ShellJob(**job), tree.user.id)
-    live.detached.set()
-    await live.finish("completed", 0)
-    entry_id = await db.scalar(select(QueuedMessage.id).where(QueuedMessage.session_id == session_id))
+    monkeypatch.setattr(message_queue, "schedule_delivery", Mock())
+
+    async def finish(job):
+        live = shell_jobs.LiveShellJob(ShellJob(**job), tree.user.id)
+        live.detached.set()
+        live.set_output({"stdout": "progress\n" * 1000 + "FAILED test_example", "stderr": ""})
+        await live.finish("failed", 7)
+
+    for job in jobs[:2]:
+        await finish(job)
+    entry_id = await db.scalar(select(QueuedMessage.id).where(QueuedMessage.session_id == session_id)
+                               .order_by(QueuedMessage.position).limit(1))
     await message_queue.deliver_next(session.id)
     before = schedule.call_count
+    if blocker == "active":
+        origin.status = "running"
+        await db.commit()
+        await deliver_round(db, session, origin)
+        for job in jobs[2:]:
+            await finish(job)
+        await deliver_round(db, session, origin)
+        await deliver_round(db, session, origin)
+        anchors = (await db.scalars(select(Message).where(
+            Message.session_id == session_id, Message.provider_data["_matoloop"].has_key("shellJobRoundUpdate"),
+        ).order_by(Message.created_at, Message.id))).all()
+        assert (schedule.call_count, [[item["id"] for item in msg.provider_data["_matoloop"]["shellJobResults"]]
+                                      for msg in anchors]) == (
+            0, [[str(job["id"]) for job in batch] for batch in (jobs[:2], jobs[2:])],
+        )
+        return
     origin.status = "completed"
     await db.commit()
     await message_queue.deliver_next(session_id)
@@ -228,7 +257,11 @@ async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, mon
         return
     [call] = schedule.call_args_list
     anchor = await db.get(Message, call.args[0].input_message_id)
-    assert (before, anchor.role, anchor.provider_data["_matoloop"]["origin"]) == (0, "assistant", "host")
+    host = anchor.provider_data["_matoloop"]
+    assert (before, anchor.role, host["origin"], [
+        (item["id"], item["exitCode"], item["output"]["stdout"].endswith("FAILED test_example"))
+        for item in host["shellJobResults"]
+    ]) == (0, "assistant", "host", [(str(job["id"]), 7, True) for job in jobs])
 
 
 async def test_message_submission_lookup_only_returns_owned_root_messages(tree, client):

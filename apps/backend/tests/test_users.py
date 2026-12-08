@@ -46,7 +46,7 @@ async def test_language_preference_is_owner_bound_and_preserves_other_preference
         {"preferredLanguage": "de-DE", "messageSize": "standard", "composerStatusEnabled": False, "sessionsPosition": "belowProjects",
          "sessionsPageSize": 8, "sessionTabsEnabled": True, "sessionTabsPosition": "bottom", "sessionTabsOrder": "project",
          "sessionTabsLimit": 10, "trashEnabled": False, "trashRetentionDays": 30, "shellAutoBackground": True,
-         "shellBackgroundAfterSeconds": 30}, True,
+         "shellBackgroundAfterSeconds": 120}, True,
         {"user_id": user.id, "for_update": True}, {"user_id": user.id},
     )
 
@@ -69,7 +69,7 @@ async def test_sessions_position_round_trip_preserves_language(monkeypatch, posi
         "sessionTabsOrder": "project",
         "sessionTabsLimit": 10,
         "trashEnabled": False, "trashRetentionDays": 30,
-        "shellAutoBackground": True, "shellBackgroundAfterSeconds": 30,
+        "shellAutoBackground": True, "shellBackgroundAfterSeconds": 120,
     }
 
 

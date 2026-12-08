@@ -4,7 +4,7 @@ import { api } from 'src/boot/axios'
 
 export const DEFAULT_SESSION_TABS_LIMIT = 10
 export const MAX_SESSION_TABS_LIMIT = 20
-export const DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS = 30
+export const DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS = 120
 export const MAX_SHELL_BACKGROUND_AFTER_SECONDS = 3600
 
 export const useUserPreferencesStore = defineStore('user-preferences', {

@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from mato_loop_backend.change_events import change_events
 from mato_loop_backend.execution.protocol import (
+    INTERACTIVE_SHELL_RUN_OPERATION,
     MAX_EVENT_BYTES,
     MAX_MESSAGE_BYTES,
     MAX_OUTPUT_BYTES,
@@ -246,7 +247,7 @@ class ExecutionAgentConnectionManager:
             await self._abandon(agent_id, connection, generation, request.id)
             raise ValueError("timeout must be positive")
         try:
-            async with asyncio.timeout(effective_timeout):
+            async with asyncio.timeout(effective_timeout) as deadline:
                 async with connection.send_lock:
                     async with self._lock:
                         if (
@@ -258,6 +259,9 @@ class ExecutionAgentConnectionManager:
                     await connection.websocket.send_text(payload)
                     if on_dispatched is not None:
                         on_dispatched()
+                if operation == INTERACTIVE_SHELL_RUN_OPERATION:
+                    # Bound dispatch, but let the Agent enforce any configured process cap.
+                    deadline.reschedule(None)
                 return await asyncio.shield(pending.future)
         except TimeoutError as exc:
             await self._abandon(agent_id, connection, generation, request.id)

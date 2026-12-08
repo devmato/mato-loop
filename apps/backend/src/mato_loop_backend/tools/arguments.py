@@ -608,7 +608,7 @@ class ShellRunArguments(ElevatedArguments):
     ] = Field(default_factory=dict, max_length=32)
     timeout: float | None = Field(
         default=None, strict=True, gt=0, le=3600,
-        description="Time limit in seconds. Null uses the agent default; the local agent maximum applies.",
+        description="Hard time limit in seconds, even in the background. The computer's configured cap still applies.",
     )
 
     @field_validator("environment")

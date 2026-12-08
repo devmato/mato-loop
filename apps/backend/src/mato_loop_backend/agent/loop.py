@@ -55,7 +55,7 @@ from mato_loop_backend.agent.run_timing import run_timing_payload, transition_ru
 from mato_loop_backend.agent.session_context import prepare_session_contexts
 from mato_loop_backend.agent.session_secrets import session_secrets
 from mato_loop_backend.agent.session_settings import apply_run_session_settings
-from mato_loop_backend.agent.shell_job_delivery import is_shell_continuation
+from mato_loop_backend.agent.shell_job_delivery import deliver_round, is_shell_continuation
 from mato_loop_backend.agent.skill_context import prepare_skill_context
 from mato_loop_backend.agent.subagents import (
     apply_delegation_ceiling,
@@ -396,14 +396,18 @@ async def execute_loop_body(
             await load_effective_ai(db, chat_session.user_id),
             chat_session, agent_profile_id,
         )
-        # A saved run snapshot cannot authorize new evidence after a trust change.
-        if shell_continuation:
+        # A saved run snapshot cannot authorize new shell evidence after a trust change.
+        if shell_continuation or run.execution_agent_id is not None and not delegated and not run.automation_origin:
             current_model = agent_run_support._model_for_id(ai_settings, run.model_config_id or ai_settings.default_model_id)
             current_provider = agent_run_support._provider_for_model(ai_settings, current_model) if current_model else None
-            if (current_provider is None or current_model is None
-                    or effective_model_trust(current_provider, current_model) != model_trust_level
-                    or (chat_session.trust_level == TrustLevel.PUBLIC.value and model_trust_level != TrustLevel.PUBLIC)):
+            same_trust = (current_provider is not None and current_model is not None
+                          and effective_model_trust(current_provider, current_model) == model_trust_level
+                          and (chat_session.trust_level != TrustLevel.PUBLIC.value or model_trust_level == TrustLevel.PUBLIC))
+            if not same_trust and shell_continuation:
                 raise AgentRunError("session.queueContextChanged")
+            if same_trust:
+                await deliver_round(db, chat_session, run)
+                apply_run_session_settings(chat_session, run)
         runtime_settings = await SettingsStore.load(db, AgentRuntimeSettings)
         instance_limits = await SettingsStore.load(db, InstanceLimits)
         memory_settings = await SettingsStore.load(

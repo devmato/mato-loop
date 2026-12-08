@@ -24,7 +24,7 @@ from .errors import AgentError
 from .filesystem_windows import WindowsFilesystem
 from .platform import FilesystemAdapter, RuntimeServices
 from .process_windows import WindowsProcess
-from .protocol import ARGUMENT_MODELS
+from .protocol import ARGUMENT_MODELS, INTERACTIVE_SHELL_RUN_OPERATION
 from .search_windows import WindowsSearch
 from .transfer import TransferClient
 
@@ -234,6 +234,7 @@ class WindowsPlatform:
             "cache.clear",
             "shell.inspect",
             "shell.run",
+            INTERACTIVE_SHELL_RUN_OPERATION,
         )
         return RuntimeServices(
             platform=self,
