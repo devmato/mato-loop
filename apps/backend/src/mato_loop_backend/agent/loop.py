@@ -18,17 +18,10 @@ from mato_loop_backend.agent.context import (
     load_missing_attachments,
     record_tool_previews,
 )
-from mato_loop_backend.agent.git_context import (
-    assigned_checkout,
-    confirm_assigned_checkout,
-    git_runtime_prompt,
-    working_directory_repository,
-)
 from mato_loop_backend.agent.media_model_helpers import media_model_handlers
 from mato_loop_backend.agent.memory_context import MemoryCache, prepare_memory_context
 from mato_loop_backend.agent.model_turn import complete_model_turn, persist_model_response
 from mato_loop_backend.agent.pdf_attachments import prepare_pdf_attachments
-from mato_loop_backend.agent.project_worktrees import prepare_project_worktrees
 from mato_loop_backend.agent.projection import ContextError
 from mato_loop_backend.agent.prompts import (
     RESEARCH_CITATION_HINT,
@@ -317,8 +310,6 @@ async def execute_loop_body(
         if had_draft:
             await run_events.publish(run.id, {"type": "message.continued"})
 
-    git_probe_key = None
-    git_probe_cache = {}
     last_tool_result_at: float | None = None
     while True:
         continuation_received = await cls._await_continuations(run.id)
@@ -497,20 +488,6 @@ async def execute_loop_body(
             db, chat_session, records, run_id=run.id, profile=_active_agent_profile,
             trust_level=model_trust_level, authorize=session_context_authorize,
         )
-        async def authorize_project_metadata(request, root_files=root_files):
-            return await cls._authorize(
-                db, run, chat_session,
-                ToolCall(id=f"project-worktrees:{run.id}",
-                         name="read" if request.capability in {"file.read", "filesystem.read"} else "context_search",
-                         arguments={}),
-                request, root_files=root_files, check_only=True,
-            )
-
-        for message_id, worktrees in (await prepare_project_worktrees(
-            db, chat_session, project, records, run_id=run.id,
-            trust_level=model_trust_level, authorize=authorize_project_metadata,
-        )).items():
-            session_contexts[message_id] = {"session": session_contexts.get(message_id, ""), "worktrees": worktrees}
         if chat_session.parent_session_id is None and has_other_runs(run.id, chat_session.id):
             # Interleaved review can copy a message before the checkpoint is validated.
             await load_context_bodies(db, records, {item.id for item in records})
@@ -644,25 +621,8 @@ async def execute_loop_body(
             temporary_files_enabled=None,
             separate_selection=separate_selection,
             current_directory=run.current_directory_snapshot,
+            coding_workspace=chat_session.coding_workspace if not delegated else None,
         )
-        git_context = None
-        if not delegated:
-            can_probe = connected and "read" in turn_tools.available_names
-            probe_key = (provider_turn_message_id, run.execution_agent_id, run.current_directory_snapshot, can_probe)
-            if probe_key != git_probe_key:
-                git_probe_cache.clear()
-                git_probe_key = probe_key
-            active_root, active_checked = await working_directory_repository(
-                db, execution_client if can_probe else None,
-                authorize_project_metadata, git_probe_cache,
-            )
-            if active_root is not None:
-                await confirm_assigned_checkout(db, chat_session, run.execution_agent_id, active_root)
-            assignment = await assigned_checkout(db, chat_session)
-            git_context = git_runtime_prompt(
-                assignment, active_root, selected_id=run.execution_agent_id, connected=connected,
-                current_directory=run.current_directory_snapshot, active_checked=active_checked,
-            )
         inactive_workflow_tools = {s["name"] for s in schemas} - offered_tool_names
         disabled_hint = ("Currently unavailable; do not call: " + ", ".join(sorted(inactive_workflow_tools))
                          if inactive_workflow_tools else "")
@@ -796,8 +756,7 @@ async def execute_loop_body(
                 load_skill_results=load_skill_results,
                 runtime_history=saved_runtime_history(records),
                 revocable_context="\n\n".join(filter(None, (*revocable_context_parts, review_context, model_repair_hint))),
-                runtime_context="\n\n".join(part for part in (computer_context, git_context,
-                    *turn_context_parts) if part) or None,
+                runtime_context="\n\n".join((computer_context, *turn_context_parts)),
                 tool_context=tool_context,
                 discovered_tools=None if tool_budget_exhausted else turn_tools.discovered_tool_catalog(),
                 round_context="\n\n".join(filter(None, (

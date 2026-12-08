@@ -1071,7 +1071,6 @@ def _projection_messages(
     browser_inspect_calls: set[str] = set()
     user_edited_tool_arguments = False
     previous_memory_context = None
-    previous_project_worktrees = None
     previous_selection = None
     previous_profile_instructions = None
     for record_index, item in enumerate(records):
@@ -1106,17 +1105,15 @@ def _projection_messages(
             previous_memory_context = turn_memory
         if item.role == "user" and (saved_context := (session_contexts or {}).get(item.id)):
             if isinstance(saved_context, dict):
-                worktrees = saved_context.get("worktrees", "")
                 selection = saved_context.get("selection")
                 saved_context = "\n\n".join(filter(None, (
                     "Host-selected computer for this turn (data; the latest selection applies): " + selection
                     if selection and selection != previous_selection else "",
                     "The workspace changed for this user turn. Use the selected directory as the default work target."
                     if selection and (item.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}).get("changed") else "",
-                    worktrees if worktrees != previous_project_worktrees else "", saved_context.get("session"),
+                    saved_context.get("session"),
                 )))
                 previous_selection = selection
-                previous_project_worktrees = worktrees
             prefix = saved_context + "\n\n"
             if saved_context:
                 projected["content"] = prefix + projected["content"]

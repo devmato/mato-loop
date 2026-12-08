@@ -1418,38 +1418,39 @@ async def test_optional_upload_text_is_not_read_without_context_headroom():
 ])
 @pytest.mark.parametrize("has_assignment", [False, True])
 async def test_live_workspace_changes_preserve_serialized_prefix(serialize, history_key, api_type, has_assignment):
-    from mato_loop_backend.agent.git_context import git_runtime_prompt
-
     session = _session()
     agent_id, other_id = uuid4(), uuid4()
     model = _model(context_window_tokens=32_000)
     provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible",
                                  config={"api_type": api_type})
-    assignment = ({"executionAgentId": str(agent_id), "computer": "Mac", "checkout": "/work/assigned",
-                   "assignedWorktree": "/work/assigned", "repository": "/work/main"}
-                  if has_assignment else None)
-    repo = "/work/assigned"
-    outside = None
+    session.coding_workspace = ({"mode": "worktree", "executionAgentId": str(agent_id),
+                                 "path": "/work/assigned", "repository": "/work/main"}
+                                if has_assignment else None)
     records = [_message(session.id, "user", "Inspect the checkout.")]
+    records[0].provider_data = {"_matoloop": {"runtimeContext": {
+        "replaySafe": True,
+        "text": 'Old runtime reminder.\n\nGit workspace context:\n{"repository": "/work/main"}',
+    }}}
+    records.extend([_message(session.id, "assistant", "Continuing."), _message(session.id, "user", "Continue.")])
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     retained = None
-    for selected_id, cwd, active in (
-        (agent_id, "/work/assigned", repo), (agent_id, "/tmp/scratch", outside),
-        (other_id, "/other/home", outside), (agent_id, "/work/assigned", repo),
+    for selected_id, cwd, in_worktree in (
+        (agent_id, "/work/assigned/src", True), (agent_id, "/work/assigned-other", False),
+        (other_id, "/work/assigned/src", False), (agent_id, "/work/assigned/src", True),
     ):
         session.current_directory = cwd
-        system = general_system_prompt(session, include_local_time=False, offered_tool_names=frozenset({"read"}))
+        system = general_system_prompt(session, include_local_time=False, offered_tool_names=frozenset({"read"}),
+                                       project_name="Test", project_directory="/work/main",
+                                       project_execution_agent_id=agent_id)
         live = computer_runtime_prompt(session.id, execution_agent_id=selected_id,
                                        execution_agent_name="Mac" if selected_id == agent_id else "Linux",
-                                       execution_agent_connected=True, current_directory=cwd)
-        git = git_runtime_prompt(assignment, active, selected_id=selected_id, connected=True,
-                                 current_directory=cwd, active_checked=True)
+                                       execution_agent_connected=True, current_directory=cwd,
+                                       coding_workspace=session.coding_workspace)
         projection = await _build_context(
             db, chat_session=session, records=records, system_prompt=system, tool_schemas=[], model=model,
-            settings=_settings(), summarize=AsyncMock(), runtime_context=live + "\n\n" + git,
-            runtime_history={item.id: saved["text"] for item in records
-                             if (saved := (item.provider_data or {}).get("_matoloop", {}).get("runtimeContext"))},
+            settings=_settings(), summarize=AsyncMock(), runtime_context=live,
+            runtime_history=turn_context.saved_runtime_history(records),
         )
         prepared = await ProviderService.prepare_request(
             provider=provider, model=model, tools=[], messages=projection.messages, pseudonymization_enabled=False,
@@ -1460,10 +1461,12 @@ async def test_live_workspace_changes_preserve_serialized_prefix(serialize, hist
             # A changed reminder is appended; the previous one stays at its turn.
             assert json.dumps(history[:len(retained)]) == json.dumps(retained)
         retained = history
-        tail = str(body[history_key][-1])
-        assert ('"assignedWorktree": "/work/assigned"' in tail) == has_assignment
-        assert (('"notInRepository"' if has_assignment else "outside a Git repository") in tail) == (active is outside)
-        assert ('"otherComputer"' in tail) == (has_assignment and selected_id == other_id)
+        assert (
+            "/work/main" in str(history),
+            "Git workspace context:" in str(history),
+            f'"currentDirectory": "{cwd}"' in str(history[-1]),
+            '"workspaceKind": "worktree"' in str(history[-1]),
+        ) == (not has_assignment, False, True, has_assignment and in_worktree)
         answer = _message(session.id, "assistant", "Continuing.")
         records.extend([answer, _message(session.id, "user", "Continue.")])
 

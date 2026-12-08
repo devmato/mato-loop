@@ -32,6 +32,7 @@ from mato_loop_backend.permissions.policy import (
 from mato_loop_backend.sessions.service import (
     SessionServiceError,
     add_directory_grant,
+    remember_computer_directory,
     resolve_computer_switch,
     validate_execution_preferences,
 )
@@ -199,6 +200,27 @@ async def test_switch_uses_new_session_start_directory_when_source_path_is_missi
     result = await resolve_computer_switch(db, agent.user_id, agent.id, uuid4(), "/project", None)
 
     assert result == (("/home/user", "auto", False) if home_policy == "auto" else (None, None, False))
+
+
+@pytest.mark.parametrize("worktree", [False, True])
+async def test_switch_round_trip_keeps_local_path_or_remembers_worktree_subdirectory(monkeypatch, worktree):
+    first = _agent()
+    second = _agent(first.user_id)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.side_effect = [second, first]
+    path = "/home/user/repo/src"
+    binding = {"mode": "worktree", "executionAgentId": str(first.id), "path": "/home/user/repo"} if worktree else None
+    start = "/home/user" if worktree else path
+    request = AsyncMock(side_effect=[DirectoryResult(path=start), DirectoryResult(path=path)])
+    monkeypatch.setattr(ExecutionClient, "request", request)
+    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: frozenset({"filesystem.resolve"}))
+
+    away, _, _ = await resolve_computer_switch(db, first.user_id, second.id, first.id, path, binding)
+    directories = remember_computer_directory(None, first.id, path)
+    back, _, restored = await resolve_computer_switch(
+        db, first.user_id, first.id, second.id, away, binding, remembered_directory=directories[str(first.id)],
+    )
+    assert (away, back, restored, request.await_args_list[0].args[1]["path"]) == (start, path, True, start)
 
 
 @pytest.mark.parametrize("remembered_result", [ExecutionClientError("file.pathNotFound"), DirectoryResult(path="/old")])

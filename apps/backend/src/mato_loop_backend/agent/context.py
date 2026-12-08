@@ -378,6 +378,13 @@ class ContextManager:
                 saved = item.provider_data["_matoloop"].get("runtimeContext")
                 if isinstance(saved, dict) and saved.get("replaySafe") is True and isinstance(saved.get("text"), str):
                     reminders[str(item.id)] = saved["text"]
+        # Older runtime snapshots may contain the retired Git workspace block.
+        reminders = {
+            anchor: "\n\n".join(part for part in text.split("\n\n")
+                                  if not part.startswith("Git workspace context:\n")
+                                  and part != "The current working directory is outside a Git repository.")
+            for anchor, text in reminders.items()
+        }
         if host_turn is not None and runtime_context:
             reminders[str(host_turn.id)] = runtime_context
         tool_history = (agent_projection._ToolHistory(list(projection_records.values()))

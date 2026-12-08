@@ -252,7 +252,7 @@ async def test_runtime_projects_only_selected_connected_computer_system_info(
     session = db.get.return_value
     session.coding_workspace = {"mode": "worktree", "executionAgentId": str(agent_id),
                                 "path": "/work/assigned", "repository": "/work/main"}
-    run.current_directory_snapshot = "/tmp/scratch"
+    run.current_directory_snapshot = "/work/assigned/src" if state == "connected" else "/tmp/scratch"
     if delegated:
         session.parent_session_id = uuid4()
     agent = ExecutionAgent(
@@ -292,12 +292,12 @@ async def test_runtime_projects_only_selected_connected_computer_system_info(
     system = requests[0]["messages"][0]["content"]
     assert "Selected computer context:" not in system
     assert "Unselected CPU" not in prompt
-    assert ('"assignedWorktree": "/work/assigned"' in prompt) == (
-        not delegated and state in {"connected", "offline", "unselected"}
+    assert ("/work/main" in prompt, '"workspaceKind": "worktree"' in prompt) == (
+        False, not delegated and state == "connected",
     )
     if state == "connected":
         context = json.loads(prompt.split("Selected computer context:\n", 1)[1].splitlines()[0])
-        assert context["currentDirectory"] == "/tmp/scratch"
+        assert context["currentDirectory"] == "/work/assigned/src"
         assert context["systemInfo"] == {
             "operatingSystem": "Linux", "distribution": "Debian GNU/Linux 13 (trixie)", "architecture": "x86_64",
         }

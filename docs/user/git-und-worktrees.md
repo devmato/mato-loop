@@ -2,7 +2,7 @@
 
 Git läuft auf dem ausgewählten Computer mit dessen Git-Installation und Anmeldung. Es gibt keine eigene Git-Integration oder Backend-Clonefunktion. Die **Git**-App im Control Center zeigt Änderungen und verwaltet den Arbeitsbereich; Agentenaufträge verwenden die normalen Shell-Rechte.
 
-In Projekt-Sessions erhält der Agent bei vorhandenen Leserechten eine kompakte Übersicht der Worktrees im Repository auf dem Projektcomputer, mit zugeordneten Hauptsessions desselben Projekts. Dafür brauchst du kein zusätzliches Tool zu aktivieren. Die Übersicht bleibt innerhalb eines Nutzerturns unverändert; Kürzungen und eine nicht verfügbare Repository-Prüfung werden gekennzeichnet. Eine fehlende Sessionzuordnung bedeutet nicht, dass der Worktree ungenutzt ist. Vor Änderungen oder einer Bereinigung muss der Agent den aktuellen Git-Zustand und die Nutzung prüfen; die Übersicht erteilt keine zusätzlichen Rechte.
+Im Chat verwendet der Agent den ausgewählten Computer und Arbeitsordner. Wenn du einen Worktree auswählst, wird er zum Arbeitsordner der Session. Die Übersicht der Worktrees findest du weiterhin in der **Git**-App; sie wird nicht automatisch in den Chat geladen.
 
 ## Ein Repository verwenden
 
