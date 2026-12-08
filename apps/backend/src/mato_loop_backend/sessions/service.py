@@ -1648,6 +1648,7 @@ async def create_session(
     handoff_private: bool = False,
     handoff_source_model_id: UUID | None = None,
     expected_handoff_start: tuple[UUID, list[str]] | None = None,
+    after_acceptance: Callable[[Callable[[], Awaitable[None]]], None] | None = None,
 ) -> dict[str, Any]:
     duplicate = await duplicate_submission(db, payload.run_id, user.id)
     if duplicate is not None:
@@ -1691,6 +1692,12 @@ async def create_session(
         if (item.agent_profile_id, binding) != expected_handoff_start:
             raise SessionServiceError(409, "session.queueContextChanged")
     ai = apply_session_ai(ai, item)
+    ordinary_first_turn = (
+        bool(content) and not attachments and command is None and project is None
+        and item.workspace_mode == "local" and item.preferred_execution_agent_id is None
+        and payload.active_file is None and message_source is None and handoff_source_id is None
+        and not handoff_private and expected_handoff_start is None
+    )
     model_id = ai.default_model_id
     if handoff_private and content is not None and expected_handoff_start is None:
         model = model_for_session(ai, model_id)
@@ -1776,6 +1783,12 @@ async def create_session(
                 ))
     request_id = payload.run_id
     await db.flush()
+    dispatch: Callable[[], Awaitable[None]] | None = None
+
+    def defer_dispatch(callback: Callable[[], Awaitable[None]]) -> None:
+        nonlocal dispatch
+        dispatch = callback
+
     try:
         await asyncio.to_thread(session_storage.provision, item_id, item_project_id, user_id=user.id)
         if content is None:
@@ -1794,6 +1807,8 @@ async def create_session(
                 run_id=request_id,
                 attachments=attachments,
                 active_file=await active_file_payload(payload.active_file, item, db),
+                **({"prepared_session_ai": ai} if ordinary_first_turn else {}),
+                **({"after_acceptance": defer_dispatch} if ordinary_first_turn and after_acceptance is not None else {}),
                 **({"message_source": message_source} if message_source else {}),
                 **({"handoff_source_id": handoff_source_id, "handoff_private": handoff_private}
                    if handoff_source_id is not None else {}),
@@ -1827,21 +1842,31 @@ async def create_session(
     except Exception:
         await db.rollback()
         raise
-    await db.refresh(item)
-    if content is None:
-        return {"session": await session_serializer(db, item, last_message_at=None), **worktree_warning}
-    user_message = await latest_user_message(db, item.id)
-    return {
-        **worktree_warning,
-        "session": await session_serializer(
-            db, item, last_message_at=user_message.created_at
-        ),
-        "message": message_serializer(user_message),
-        "runId": str(run.id),
-        "agentProfileId": str(run.agent_profile_id) if run.agent_profile_id else None,
-        "modelName": run.model_name,
-        **run_timing_payload(run),
-    }
+    try:
+        await db.refresh(item)
+        if content is None:
+            return {"session": await session_serializer(db, item, last_message_at=None), **worktree_warning}
+        user_message = await latest_user_message(db, item.id)
+        result = {
+            **worktree_warning,
+            "session": await session_serializer(
+                db, item, last_message_at=user_message.created_at,
+                **({"session_ai": ai} if ordinary_first_turn else {}),
+            ),
+            "message": message_serializer(user_message),
+            "runId": str(run.id),
+            "agentProfileId": str(run.agent_profile_id) if run.agent_profile_id else None,
+            "modelName": run.model_name,
+            **run_timing_payload(run),
+        }
+    except BaseException:
+        # A committed submission must still run if building its acknowledgement fails.
+        if dispatch is not None:
+            await dispatch()
+        raise
+    if dispatch is not None and after_acceptance is not None:
+        after_acceptance(dispatch)
+    return result
 
 
 async def save_handoff_note(
@@ -2093,14 +2118,13 @@ async def send_message(
         # Save the new workspace, not the submission prepared for the old one.
         await db.commit()
         raise SessionServiceError(409, "git.worktreeReattached")
-    active = await db.scalar(
-        select(AgentRun).where(
+    if await db.scalar(
+        select(AgentRun.id).where(
             AgentRun.session_id == session_id,
             AgentRun.parent_run_id.is_(None),
             AgentRun.status.in_(ACTIVE_RUN_STATUSES),
         )
-    )
-    if active:
+    ) is not None:
         raise SessionServiceError(409, "session.runAlreadyActive")
     requested_profile = (
         payload.agent_profile_id or await default_agent_profile_id(db)

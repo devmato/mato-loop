@@ -12,6 +12,11 @@ import { notifyWorktreeFallback, OUTBOX_RETRY_MS } from 'src/features/chat/model
 import { equalJson, reuseList } from 'src/utils/api-snapshot'
 
 const queueRefreshScopes = new WeakMap()
+const directSubmissions = new WeakMap()
+
+function directRequests(store) {
+  return directSubmissions.get(store.$state) || new Map()
+}
 
 function queueRefreshScope(store) {
   const state = store.$state
@@ -28,24 +33,28 @@ function invalidateQueueSession(store, sessionId) {
 }
 
 export const outboxActions = {
-    async send(content, { preserveDraft = false, interrupt = false, activeFile } = {}) {
-      if (this.loading || this.sessionVerifying || this.cachedTranscript || this.current?.archived || this.current?.readOnly
-        || this.outboxSaving || this.historyActionPending || this.queueUndoId) return null
+    async send(content, { preserveDraft = false, interrupt = false, activeFile, canSubmit } = {}) {
+      const blocked = () => this.loading || this.sessionVerifying || this.cachedTranscript || this.current?.archived
+        || this.current?.readOnly || this.historyActionPending || this.queueUndoId
+      if (blocked() || this.outboxSaving || (canSubmit && !canSubmit())) return null
       const sessionId = this.current?.id
       const ownerUserId = this.draftOwnerUserId
+      const version = this.outboxLoadVersion
+      const key = this.activeQueueKey
       const draft = this.drafts.newSession
+      const stillTargeted = () => this.draftOwnerUserId === ownerUserId && this.outboxLoadVersion === version
+        && this.current?.id === sessionId && this.activeQueueKey === key
+        && (sessionId || this.drafts.newSession === draft) && (!canSubmit || canSubmit()) && !blocked()
       this.outboxSaving = true
       let entry
-      let submitImmediately = false
+      let delivery
       try {
         while (this.sessionSettingsPromise) await this.sessionSettingsPromise
-        if (this.draftOwnerUserId !== ownerUserId || this.current?.id !== sessionId
-          || (!sessionId && this.drafts.newSession !== draft)) return null
+        if (!stillTargeted()) return null
         if (!this.current && this.draftPreviewRequests[sessionScopeKey(this.sessionsProjectId)]) {
           await this.waitForDraftDefaults()
-          if (this.current || this.drafts.newSession !== draft) return null
         }
-        if (this.historyActionPending || this.sessionSettingsPending) return null
+        if (!stillTargeted() || this.sessionSettingsPending) return null
         if (/^\/fork(?:\s|$)/iu.test(String(content || '').trim())) {
           if (String(content).trim().toLowerCase() !== '/fork' || (!preserveDraft && this.activeAttachmentDraft.length)) {
             notifyError({}, '/fork wird ohne Argumente oder neue Anhänge ausgeführt.')
@@ -53,38 +62,24 @@ export const outboxActions = {
           }
           return await this.forkSession()
         }
-        const interruptRun = interrupt && this.running && Boolean(this.current)
+        // Wait only until local recovery can rule out an earlier same-session entry.
+        if (!this.outboxLoaded && this.outboxLoadPromise) await this.outboxLoadPromise
+        if (!stillTargeted() || this.sessionSettingsPending) return null
+        const interruptRun = interrupt && this.running && Boolean(sessionId)
           && (!this.runSessionId || this.runSessionId === this.current.id)
-        submitImmediately = !this.running
-          && !this.stopping
-          && !this.runId
-          && !this.activeQueuedMessages.length
-          && !this.queueDrainPromise
-          && !this.messageQueueActive
-        if (submitImmediately) {
-          this.running = true
-          this.setActivity('submitting', { startedAt: new Date().toISOString() })
-        }
-        if (this.outboxLoadPromise) await this.outboxLoadPromise
-        entry = await this.queueMessage(content, { preserveDraft, interrupt: interruptRun, activeFile })
+        const immediate = this.outboxLoaded && !interruptRun && !this.stopping && !this.running && !this.runId
+          && !this.activeQueuedMessages.length && !this.messageQueueActive
+          && (preserveDraft || !this.activeAttachmentDraft.length) && !/^\s*\//u.test(String(content || ''))
+        entry = await this.queueMessage(content, {
+          preserveDraft, interrupt: interruptRun, activeFile,
+          ...(immediate ? { submit: (entry, saved) => { delivery = this.submitDirectOutboxEntry(key, entry, saved) } } : {})
+        })
       } finally {
-        this.outboxSaving = false
+        if (this.draftOwnerUserId === ownerUserId && this.outboxLoadVersion === version) this.outboxSaving = false
       }
-      if (!entry) {
-        if (submitImmediately) {
-          this.running = false
-          this.stopping = false
-          this.cancelRequested = false
-          this.clearActivity()
-        }
-        return null
-      }
-      if (submitImmediately) {
-        this.running = false
-      }
-      return this.drainOutbox()
+      return delivery || (entry ? this.drainOutbox() : null)
     },
-    async queueMessage(content, { preserveDraft = false, interrupt = false, activeFile } = {}) {
+    async queueMessage(content, { preserveDraft = false, interrupt = false, activeFile, submit } = {}) {
       const ownerUserId = this.draftOwnerUserId
       const loadVersion = this.outboxLoadVersion
       if (!ownerUserId) return null
@@ -92,6 +87,7 @@ export const outboxActions = {
       const attachments = preserveDraft ? [] : [...this.activeAttachmentDraft]
       if (!text && !attachments.length) return null
       const sessionId = this.current?.id || null
+      const draft = this.drafts.newSession
       const entry = {
         id: randomUuid(),
         ownerUserId,
@@ -124,17 +120,22 @@ export const outboxActions = {
           ? { continuationRunId: this.runId } : {}),
         paused: false
       }
-      if (sessionId && entry.agentProfileId) {
-        this.drafts.sessionAgentProfiles[sessionId] = entry.agentProfileId
-        this.persistDrafts()
+      const key = queueKeyForEntry(entry)
+      const insert = () => {
+        const queue = this.queuedMessages[key] ||= []
+        queue.push(entry)
+        queue.sort(compareChatOutboxEntries)
+        if (!queue[0].paused) delete this.queuedSendPausedSessions[key]
+        return queue.find(item => item.id === entry.id)
       }
-      this.pendingOutboxEntry = { ...entry, preserveDraft }
+      this.pendingOutboxEntry = submit ? null : { ...entry, preserveDraft }
       const save = markRaw(saveChatOutboxEntry(toRaw(entry)))
       this.pendingOutboxSave = save
+      if (submit) submit(insert(), save)
       try {
         await save
-      } catch (error) {
-        notifyError({}, 'Die Nachricht konnte nicht auf diesem Gerät vorgemerkt werden.')
+      } catch {
+        if (!submit) notifyError({}, 'Die Nachricht konnte nicht auf diesem Gerät vorgemerkt werden.')
         return null
       } finally {
         if (this.pendingOutboxEntry?.id === entry.id) this.pendingOutboxEntry = null
@@ -144,21 +145,18 @@ export const outboxActions = {
         await deleteChatOutboxEntry(entry.id).catch(() => {})
         return null
       }
-      const key = queueKeyForEntry(entry)
-      if (!this.queuedMessages[key]) this.queuedMessages[key] = []
-      this.queuedMessages[key].push(entry)
-      this.queuedMessages[key].sort(compareChatOutboxEntries)
-      if (!this.queuedMessages[key][0].paused) delete this.queuedSendPausedSessions[key]
-      if (!preserveDraft) {
-        this.clearAttachmentDraft(sessionId)
+      if (!submit) insert()
+      if (sessionId && entry.agentProfileId) this.drafts.sessionAgentProfiles[sessionId] = entry.agentProfileId
+      if (!preserveDraft && (sessionId || this.drafts.newSessions[sessionScopeKey(entry.projectId)] === draft)) {
+        this.clearAttachmentDraft(sessionId, entry.projectId)
         if (sessionId) delete this.drafts.sessionMessages[sessionId]
-        else this.drafts.newSession.message = ''
-        this.persistDrafts()
+        else draft.message = ''
       }
+      if (!preserveDraft || (sessionId && entry.agentProfileId)) this.persistDrafts()
       return entry
     },
     async removeQueuedMessage(id, key = this.activeQueueKey, { undoEntry, stillOwned = () => true } = {}) {
-      if (id === this.queueSendingEntryId) return null
+      if (id === this.queueSendingEntryId || directRequests(this).has(key)) return null
       const queue = this.queuedMessages[key] || []
       const entry = queue.find((item) => item.id === id) || undoEntry
       if (!entry) return null
@@ -214,7 +212,8 @@ export const outboxActions = {
       const owner = this.draftOwnerUserId
       const version = this.outboxLoadVersion
       const stillOwned = () => owner === this.draftOwnerUserId && version === this.outboxLoadVersion
-      const sending = id === this.queueSendingEntryId
+      const direct = directRequests(this).get(key)
+      const sending = direct?.id === id ? direct.request : id === this.queueSendingEntryId ? this.queueDrainPromise : null
       const saving = id === this.pendingOutboxEntry?.id ? this.pendingOutboxSave : null
       let entry = this.queuedMessages[key]?.find((item) => item.id === id)
       if (!entry && !saving) return null
@@ -227,7 +226,7 @@ export const outboxActions = {
         }
         // An aborted HTTP request may already have committed on the server.
         if (sending) {
-          await withProgressNotice(() => this.queueDrainPromise, 'Versand wird geprüft, bevor die Nachricht rückgängig gemacht wird …')
+          await withProgressNotice(() => sending, 'Versand wird geprüft, bevor die Nachricht rückgängig gemacht wird …')
         }
         if (!entry || !stillOwned()) return null
         const sessionId = entry.sessionId || null
@@ -374,6 +373,7 @@ export const outboxActions = {
         if (this.queueDrainPromise === request) this.queueDrainPromise = null
         if (
           Object.entries(this.queuedMessages).some(([key, queue]) => {
+            if (directRequests(this).has(key)) return false
             const entry = queue.find((item) => !item.serverQueued)
             return entry && !entry.paused && (entry.sessionId || key === this.activeQueueKey)
           })
@@ -384,11 +384,23 @@ export const outboxActions = {
       this.cancelQueueDrain()
       if (this.historyActionPending || this.queueUndoId || this.sessionSettingsPending || this.stopping) return null
       const entry = Object.entries(this.queuedMessages)
-        .filter(([key]) => key === this.activeQueueKey || !key.startsWith('new:'))
+        .filter(([key]) => !directRequests(this).has(key) && (key === this.activeQueueKey || !key.startsWith('new:')))
         .map(([, queue]) => queue.find((item) => !item.serverQueued)).filter((item) => item && !item.paused)
         .sort(compareChatOutboxEntries)[0]
       if (!entry) return null
       return this.submitOutboxEntry(entry)
+    },
+    async submitDirectOutboxEntry(key, entry, saved) {
+      let requests = directSubmissions.get(this.$state)
+      if (!requests) directSubmissions.set(this.$state, requests = new Map())
+      const request = this.submitOutboxEntry(entry, { saved })
+      requests.set(key, { id: entry.id, request })
+      try {
+        return await request
+      } finally {
+        if (requests.get(key)?.request === request) requests.delete(key)
+        if (this.queuedMessages[key]?.some(item => !item.serverQueued && !item.paused)) this.scheduleQueueDrain()
+      }
     },
     async refreshServerQueue(sessionIds = null) {
       const owner = this.draftOwnerUserId, version = this.outboxLoadVersion
@@ -431,7 +443,7 @@ export const outboxActions = {
         if (!applies(key)) continue
         const ids = new Set((incoming.get(key) || []).map(entry => entry.id))
         for (const entry of this.queuedMessages[key] || []) {
-          if (!entry.serverQueued && ids.has(entry.id)) accepted.push(entry.id)
+          if (!entry.serverQueued && ids.has(entry.id) && directRequests(this).get(key)?.id !== entry.id) accepted.push(entry.id)
         }
       }
       if (accepted.length) await deleteChatOutboxEntries(accepted)
@@ -476,7 +488,9 @@ export const outboxActions = {
         await this.refreshSession(currentId, { suppressErrorToast: true }).catch(() => {})
       }
     },
-    async submitOutboxEntry(entry) {
+    async submitOutboxEntry(entry, { saved = Promise.resolve() } = {}) {
+      const owner = this.draftOwnerUserId, version = this.outboxLoadVersion
+      const stillOwned = () => owner === this.draftOwnerUserId && version === this.outboxLoadVersion
       this.queueSendingEntryId = entry.id
       try {
         let result
@@ -491,7 +505,7 @@ export const outboxActions = {
             runId: entry.id,
             suppressErrorToast: true
           })
-          if (result?.created && this.selectedSessionId === result.sessionId) this.createdSessionResult = result
+          if (stillOwned() && result?.created && this.selectedSessionId === result.sessionId) this.createdSessionResult = result
         } else if (entry.continuationRunId) {
           const payload = {
             content: entry.content,
@@ -503,6 +517,7 @@ export const outboxActions = {
           const { data } = await (entry.attachments.length
             ? api.post(`${url}/with-attachments`, buildAttachmentFormData(payload, entry.attachments), { suppressErrorToast: true })
             : api.post(url, payload, { suppressErrorToast: true }))
+          if (!stillOwned()) return null
           entry.sentMessageId = data.message.id
           data.message.renderId = entry.id
           this.updateCachedSession(entry.sessionId, (session) => ({ ...session, lastUserMessageAt: data.message.createdAt }))
@@ -531,21 +546,49 @@ export const outboxActions = {
             ...(entry.activeFile ? { active_file: entry.activeFile } : {})
           }
           const config = { suppressErrorToast: true }
-          await (entry.attachments.length
+          const { data } = await (entry.attachments.length
             ? api.post(
                 `/sessions/${entry.sessionId}/messages/with-attachments`,
                 buildAttachmentFormData(payload, entry.attachments),
                 config
               )
             : api.post(`/sessions/${entry.sessionId}/messages`, payload, config))
-          entry.serverQueued = true
-          invalidateQueueSession(this, entry.sessionId)
-          await deleteChatOutboxEntry(entry.id)
-          await this.refreshServerQueue([entry.sessionId])
-          return { created: false, sessionId: entry.sessionId }
+          if (!stillOwned()) return null
+          if (data?.message?.id) {
+            const message = { ...data.message, requestId: data.message.requestId || entry.id, renderId: entry.id }
+            entry.sentMessageId = message.id
+            const updateActivity = session => {
+              if (!message.createdAt) return session
+              const latest = previous => Date.parse(previous) > Date.parse(message.createdAt) ? previous : message.createdAt
+              return { ...session, lastUserMessageAt: latest(session.lastUserMessageAt), lastMessageAt: latest(session.lastMessageAt) }
+            }
+            this.updateCachedSession(entry.sessionId, updateActivity)
+            if (this.current?.id === entry.sessionId && this.selectedSessionId === entry.sessionId) {
+              Object.assign(this.current, updateActivity(this.current))
+              if (!this.current.messages.some(item => item.id === message.id)) {
+                const later = this.current.messages.findIndex(item => item.createdAt && message.createdAt && item.createdAt > message.createdAt)
+                if (later < 0) this.current.messages.push(message)
+                else this.current.messages.splice(later, 0, message)
+                if (Number.isInteger(this.current.userRequestCount)) this.current.userRequestCount += 1
+              }
+              this.updateSessionSummary(this.current)
+              if (data.runId && !this.runId) this.watchRun(entry.sessionId, data.runId, { ...data, status: 'queued' })
+            }
+            result = { created: false, sessionId: entry.sessionId }
+          } else {
+            entry.serverQueued = true
+            invalidateQueueSession(this, entry.sessionId)
+            await saved.catch(() => {})
+            await deleteChatOutboxEntry(entry.id)
+            if (stillOwned()) await this.refreshServerQueue([entry.sessionId])
+            return { created: false, sessionId: entry.sessionId }
+          }
         }
+        await saved.catch(() => {})
+        if (!stillOwned()) return null
         const key = queueKeyForEntry(entry)
         await deleteChatOutboxEntry(entry.id)
+        if (!stillOwned()) return null
         const queue = this.queuedMessages[key] || []
         this.queuedMessages[key] = queue.filter((item) => item.id !== entry.id)
         if (!this.queuedMessages[key].length) delete this.queuedMessages[key]
@@ -554,6 +597,8 @@ export const outboxActions = {
         releaseAttachmentDrafts(entry.attachments)
         return result
       } catch (error) {
+        await saved.catch(() => {})
+        if (!stillOwned()) return null
         const key = queueKeyForEntry(entry)
         if (entry.serverQueued) return { created: false, sessionId: entry.sessionId }
         const stillQueued = this.queuedMessages[key]?.some((item) => item.id === entry.id)

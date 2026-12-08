@@ -176,12 +176,19 @@ class AgentRuntime:
             raise AgentRunError("auth.accountDisabled")
 
     @classmethod
-    def _schedule_run(cls, run: AgentRun) -> asyncio.Task[None]:
+    def _schedule_run(cls, run: AgentRun, *, accepted: asyncio.Event | None = None) -> asyncio.Task[None]:
         run_id = run.id
         existing = cls._tasks.get(run_id)
         if existing is not None and not existing.done():
             return existing
-        task = asyncio.create_task(cls._run(run_id))
+        if accepted is None:
+            task = asyncio.create_task(cls._run(run_id))
+        else:
+            async def execute_after_acceptance() -> None:
+                await accepted.wait()
+                await cls._run(run_id)
+
+            task = asyncio.create_task(execute_after_acceptance())
         cls._tasks[run_id] = task
 
         def forget_run(_task: asyncio.Task[None]) -> None:
@@ -190,6 +197,21 @@ class AgentRuntime:
 
         task.add_done_callback(forget_run)
         return task
+
+    @classmethod
+    def _dispatch_accepted_run(
+        cls, run: AgentRun, message: Message, chat_session: ChatSession, generate_title: bool,
+        accepted: asyncio.Event | None,
+    ) -> None:
+        run_task = cls._schedule_run(run, accepted=accepted) if accepted is not None else cls._schedule_run(run)
+        if generate_title:
+            title_task = asyncio.create_task(
+                cls._generate_title(
+                    run.id, chat_session.id, message.id, chat_session.title, after=run_task,
+                )
+            )
+            cls._title_tasks[title_task] = chat_session.user_id
+            title_task.add_done_callback(lambda task: cls._title_tasks.pop(task, None))
 
     @classmethod
     async def start(
@@ -215,6 +237,8 @@ class AgentRuntime:
         command_context_snapshot: dict | None = None,
         resolved_directory: ResolvedRunDirectory | None = None,
         shell_continuation: ShellContinuation | None = None,
+        prepared_session_ai: AiSettings | None = None,
+        after_acceptance: Callable[[Callable[[], Awaitable[None]]], None] | None = None,
     ) -> AgentRun:
         if (source_type, source_provider, source_endpoint_id) != ("app", None, None) and (
             source_type != "endpoint"
@@ -302,10 +326,9 @@ class AgentRuntime:
             raise AgentRunError("agentProfile.selectedUnavailable") from exc
         if not profile.enabled:
             raise AgentRunError("agentProfile.selectedUnavailable")
-        ai_settings = apply_session_ai(
+        ai_settings = prepared_session_ai if prepared_session_ai is not None else apply_session_ai(
             await load_effective_ai(db, chat_session.user_id), chat_session, profile.id
         )
-        instance_limits = await SettingsStore.load(db, InstanceLimits)
         model_id = model_id_override or ai_settings.default_model_id
         model = agent_run_support._model_for_id(ai_settings, model_id)
         provider = agent_run_support._provider_for_model(ai_settings, model) if model is not None else None
@@ -426,7 +449,9 @@ class AgentRuntime:
         if generate_title:
             chat_session.title_generation_status = TitleGenerationStatus.RUNNING.value
         created_attachments = []
-        attachment_service = AttachmentService(settings=instance_limits)
+        attachment_service = AttachmentService(
+            settings=await SettingsStore.load(db, InstanceLimits) if attachments else None,
+        )
 
         async def rollback_and_discard() -> None:
             try:
@@ -498,19 +523,15 @@ class AgentRuntime:
         except BaseException:
             await rollback_after_uncertain_commit()
             raise
-        run_task = cls._schedule_run(run)
-        if generate_title:
-            title_task = asyncio.create_task(
-                cls._generate_title(
-                    run.id,
-                    chat_session.id,
-                    message.id,
-                    chat_session.title,
-                    after=run_task,
-                )
-            )
-            cls._title_tasks[title_task] = chat_session.user_id
-            title_task.add_done_callback(lambda task: cls._title_tasks.pop(task, None))
+        accepted = None
+        if after_acceptance is not None and not cancelled:
+            accepted = asyncio.Event()
+
+            async def acknowledge() -> None:
+                accepted.set()
+
+            after_acceptance(acknowledge)
+        cls._dispatch_accepted_run(run, message, chat_session, generate_title, accepted)
         if cancelled:
             raise asyncio.CancelledError
         return run
@@ -845,12 +866,9 @@ class AgentRuntime:
 
     @classmethod
     async def cancel_and_wait(cls, run_id: UUID) -> bool:
-        task = cls._tasks.get(run_id)
-        if task is None or task.done():
+        if not cls.cancel(run_id):
             return False
-        cls._user_cancelled_runs.add(run_id)
-        if run_id in cls._cancellable_runs and task.cancelling() == 0:
-            task.cancel()
+        task = cls._tasks[run_id]
         await asyncio.shield(asyncio.gather(task, return_exceptions=True))
         return True
 

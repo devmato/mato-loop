@@ -479,7 +479,7 @@ export const sessionsActions = {
       const known = [this.findCachedSession(id), tabs.summaries[id]]
       const cached = id && this.draftOwnerUserId && !known.some(session => session?.archived || session?.archivedAt || session?.readOnly)
         ? this.sessionDetails.find(session => session.id === id && Array.isArray(session.messages)
-          && !session.archived && !session.readOnly)
+          && !session.archived && !session.archivedAt && !session.readOnly)
         : null
       this.current = cached && !cached.historyStale
         ? { ...cached, messages: [...cached.messages], contextSummaries: [...(cached.contextSummaries || [])] } : null
@@ -530,6 +530,7 @@ export const sessionsActions = {
             signal: controller.signal, params: { historyPreview: true, firstView: true }
           })
           if (!stillSelected()) return
+          if (session?.id !== id) throw new Error('Session verification returned a different session')
           if (session.readOnly && session.parentSessionId) {
             this.current = null
             this.sessionDetails = this.sessionDetails.filter(item => item.id !== id)
@@ -537,7 +538,8 @@ export const sessionsActions = {
           }
           // A cold open never waits for paging. A warm view can bridge the
           // gap behind the scenes while its already positioned window is visible.
-          const boundary = warm && !session.archived && !session.readOnly && cached.messages.find(message => message.role !== 'tool')
+          const boundary = warm && !session.archived && !session.archivedAt && !session.readOnly
+            && cached.messages.find(message => message.role !== 'tool')
           const seenCursors = new Set()
           let previousMessages, previousSummaries
           let historyFailed = false
@@ -1020,6 +1022,12 @@ export const sessionsActions = {
       const { data } = await api.post(`/sessions/${id}/archive`, { archived })
       this.removeCachedSession(id)
       if (this.current?.id === id) this.current = { ...this.current, ...data }
+      if (archived && this.selectedSessionId === id && this.sessionRequestController) {
+        // An older response must not make an archived session writable again.
+        this.sessionRequestController.abort()
+        this.sessionLoadPromise = null
+        void this.loadSession(id).catch(() => {})
+      }
       return data
     },
     async deleteSession(id, { permanent = false, automationMode = null, automationImpact = null, worktreeImpact = null, keepWorktree = false, suppressErrorToast = false } = {}) {
@@ -1068,7 +1076,10 @@ export const sessionsActions = {
       this.clearAttachmentDraft(id)
       this.setAudioDictation(null, id)
       this.persistDrafts()
-      if (this.current?.id === id) this.current = null
+      if (this.selectedSessionId === id) this.clearFailedSessionLoad(id, {
+        response: { status: 404, data: { error: { code: 'session.notFound' } } }
+      })
+      else if (this.current?.id === id) this.current = null
     },
     async sessionDeleteImpact(id, { suppressErrorToast = false } = {}) {
       const { data } = await api.get(
@@ -1143,7 +1154,7 @@ export const sessionsActions = {
         ? JSON.stringify([messages, contextSummaries]).length * 2 : Infinity
       // Never slice a cursor window: the cursor would skip dropped carriers, and
       // a slice could separate an assistant section from its tool results.
-      if (session.archived || session.readOnly) { this.sessionDetails = others; return }
+      if (session.archived || session.archivedAt || session.readOnly) { this.sessionDetails = others; return }
       if (!Number.isFinite(size) || size > SESSION_CACHE_BYTES
         || (nextMessageCursor && !messages.some(message => message.id === nextMessageCursor))) return
       const open = new Set(useSessionTabsStore().items.map(tab => tab.sessionId))

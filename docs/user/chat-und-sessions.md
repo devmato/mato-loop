@@ -96,6 +96,14 @@ Text, Zitate, Kommentare und Anhänge bleiben mit dem Entwurf erhalten. Beim Sen
 
 Der Kopierbutton in der Metazeile übernimmt den vollständigen Markdown-Antworttext inklusive Codeblöcken, aber ohne Aktivitäten und Metadaten. Er erscheint, wenn du die Antwort mit der Maus berührst oder den Button per Tastatur fokussierst; auf Touch-Geräten bleibt er sichtbar.
 
+## Eine Nachricht absenden
+
+In einer freien, bereits bestätigten Session beginnt die Übertragung einer einfachen Textnachricht sofort. Der Browser sichert sie parallel, statt vor der Übertragung darauf zu warten. Eine geplante Nachricht behält ihren Platz in der Warteschlange.
+
+In einer neuen Session ohne Projekt, Computer oder Anhänge bestätigt MatoLoop eine normale Textnachricht, sobald sie gespeichert ist. Erst danach bereitet der Server die Antwort vor.
+
+Beim Öffnen einer bereits besuchten Session kannst du im angezeigten Verlauf schon schreiben und Enter drücken. **Nachricht vorgemerkt · Versand nach der Prüfung** bedeutet: MatoLoop gleicht die Session noch mit dem Server ab. Wechselst du vorher erneut oder ist die Session nicht mehr beschreibbar, wird die Nachricht nicht gesendet und bleibt im Entwurf der ursprünglichen Session.
+
 ## Während einer Antwort eingreifen
 
 **Jetzt senden** ergänzt den laufenden Auftrag um deine Nachricht. Eine Modellanfrage wird neu aufgebaut; aktive Tool-Arbeit darf zuerst enden. Überholte Freigaben und Rückfragen werden ohne unfertige Antworten geschlossen, auch bei zugehörigen Subagenten. Diese warten dann im selben Lauf auf eine neue Anweisung des Hauptagenten oder werden von ihm gezielt gestoppt. Andere Subagenten können weiterarbeiten. Neue Anweisungen erlauben keine gesperrten Aktionen.

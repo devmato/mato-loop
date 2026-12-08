@@ -1,3 +1,4 @@
+import asyncio
 import json
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
@@ -362,6 +363,42 @@ async def client(tree):
     app.dependency_overrides[get_db_session] = db_override
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
         yield client
+
+
+async def test_first_text_submission_is_persisted_and_acknowledged_before_dispatch(tree, client, monkeypatch):
+    from mato_loop_backend.sessions import templates
+
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible")
+    model = ModelConfig(provider_id=provider.id, model_id="test-model")
+    ai = AiSettings(providers=[provider], models=[model], default_model_id=model.id)
+    monkeypatch.setattr(templates, "load_effective_ai", AsyncMock(return_value=ai))
+    dispatch = []
+    request_id = uuid4()
+    acknowledged = None
+    commit = AsyncMock(wraps=tree.db.commit)
+    monkeypatch.setattr(tree.db, "commit", commit)
+
+    async def execute(run_id):
+        dispatch.append((run_id, commit.await_count, acknowledged))
+
+    monkeypatch.setattr(AgentRuntime, "_run", execute)
+    monkeypatch.setattr(AgentRuntime, "_generate_title", AsyncMock())
+    app = client._transport.app
+
+    async def observe_acknowledgement(scope, receive, send):
+        async def send_and_record(event):
+            nonlocal acknowledged
+            await send(event)
+            if event["type"] == "http.response.body" and not event.get("more_body"):
+                acknowledged = json.loads(event["body"])["message"]["id"]
+
+        await app(scope, receive, send_and_record)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(observe_acknowledgement), base_url="http://test") as http:
+        response = await http.post("/api/sessions", json={"content": "First message", "run_id": str(request_id)})
+    response.raise_for_status()
+    await asyncio.sleep(0)
+    assert dispatch == [(request_id, 1, str((await tree.db.get(AgentRun, request_id)).input_message_id))]
 
 
 async def test_http_repeat_retry_preserves_failed_runs_and_original_input(tree, client, monkeypatch):

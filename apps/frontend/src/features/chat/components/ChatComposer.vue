@@ -170,7 +170,7 @@
               class="composer-action"
               :color="queueSend && !webSessionCommand ? 'secondary' : 'primary'"
               :icon="queueSend && !webSessionCommand ? 'schedule_send' : 'arrow_upward'"
-              :aria-label="webSessionCommand ? 'Befehl ausführen' : voiceActivity ? voiceSendLabel : queueSend ? 'Nachricht vormerken' : 'Nachricht jetzt senden'"
+              :aria-label="webSessionCommand ? 'Befehl ausführen' : voiceActivity ? voiceSendLabel : deferSend || queueSend ? 'Nachricht vormerken' : 'Nachricht jetzt senden'"
               type="button"
               :loading="sendingRecording || starting || finalizing"
               :disable="stopping || (voiceActivity && !canFinishAndSend)"
@@ -216,7 +216,7 @@
               class="composer-action"
               :color="queueSend && !webSessionCommand ? 'secondary' : 'primary'"
               :icon="queueSend && !webSessionCommand ? 'schedule_send' : 'arrow_upward'"
-              :aria-label="webSessionCommand ? 'Befehl ausführen' : voiceActivity ? voiceSendLabel : queueSend ? 'Nachricht vormerken' : 'Nachricht senden'"
+              :aria-label="webSessionCommand ? 'Befehl ausführen' : voiceActivity ? voiceSendLabel : deferSend || queueSend ? 'Nachricht vormerken' : 'Nachricht senden'"
               type="button"
               :loading="sendingRecording || starting || finalizing"
               :disable="voiceActivity ? !canFinishAndSend : sendDisabled"
@@ -263,6 +263,7 @@ const props = defineProps({
   draftScopeKey: { type: String, default: null },
   draftDisabled: { type: Boolean, default: undefined },
   disabled: Boolean,
+  deferSend: Boolean,
   running: Boolean,
   stopping: Boolean,
   queueMode: Boolean,
@@ -387,14 +388,15 @@ const canFinishAndSend = computed(() => (
   && editingQuote.value === null && modelAvailable.value && (!props.running || props.queueMode)
 ))
 const sendDisabled = computed(() => (
-  inputDisabled.value
+  (inputDisabled.value && !props.deferSend)
   || editingQuote.value !== null
-  || (props.running && !props.queueMode && !webSessionCommand.value)
+  || (props.deferSend && (webSessionCommand.value || slashQuery.value !== null))
+  || (!props.deferSend && props.running && !props.queueMode && !webSessionCommand.value)
   || starting.value
   || recording.value
   || finalizing.value
   || sendingRecording.value
-  || (!modelAvailable.value && !webSessionCommand.value)
+  || (!modelAvailable.value && !webSessionCommand.value && !props.deferSend)
   || !draftHasContent.value
 ))
 const canSendDuringRun = computed(() => props.running && (voiceActivity.value || (
@@ -470,7 +472,7 @@ function outgoingContent() {
 }
 
 function submit(event, fromSendButton = false) {
-  if (event?.isComposing) return
+  if (event?.isComposing || event?.repeat) return
   if (!webSessionCommand.value && paletteOpen.value && (commandList.value?.pending || commandList.value?.selectSuggestion())) return
   if (recording.value) {
     void finishAndSendRecording(fromSendButton)
@@ -483,7 +485,7 @@ function submit(event, fromSendButton = false) {
     return
   }
   if (fromSendButton) lockStopAfterSend()
-  emit('send', outgoingContent(), { interrupt: props.running && !queueSend.value })
+  emit('send', outgoingContent(), { interrupt: !props.deferSend && props.running && !queueSend.value }, props.draftScopeKey)
 }
 
 function updateQueueModifier(event) {
@@ -534,6 +536,7 @@ function handleComposerKeydown(event) {
 async function finishAndSendRecording(fromSendButton) {
   if (!canFinishAndSend.value || !recordingScope) return
   const scope = recordingScope
+  const draftScopeKey = props.draftScopeKey
   const content = outgoingContent()
   const interrupt = props.running && !queueSend.value
   sendingRecording.value = true
@@ -547,7 +550,7 @@ async function finishAndSendRecording(fromSendButton) {
       || !chat.activeAttachmentDraft.some((attachment) => attachment.file === recordedFile && attachment.voiceMessage)
     ) return
     if (fromSendButton) lockStopAfterSend()
-    emit('send', content, { interrupt })
+    emit('send', content, { interrupt }, draftScopeKey)
   } finally {
     sendingRecording.value = false
   }
@@ -714,6 +717,7 @@ defineExpose({
   focus: focusInput,
   showCommandHelp: () => { commandHelpOpen.value = true },
   insertQuote,
+  modelAvailable,
   quoteEditing: computed(() => editingQuote.value !== null),
   cancelAudioActivity,
   prepareAudioNavigation,

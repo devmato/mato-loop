@@ -74,7 +74,9 @@ def validated_summary(calls, evidence_ids: set[UUID]) -> dict[str, Any]:
     return summary.model_dump(mode="json")
 
 
-async def prepare_summary(db, session, settings, model, *, explicit: bool) -> tuple[dict | None, list[Message]]:
+async def prepare_summary(
+    db, session, settings, model, *, explicit: bool, runtime: AgentRuntimeSettings | None = None,
+) -> tuple[dict | None, list[Message]]:
     from mato_loop_backend.memory.dreaming import (
         DreamingService,
         _fit_message_batch,
@@ -102,7 +104,7 @@ async def prepare_summary(db, session, settings, model, *, explicit: bool) -> tu
     messages = await DreamingService._next_messages(
         db, session.id, UUID(checkpoint) if checkpoint else None, settings.dreaming_max_batch_messages,
     )
-    runtime = await SettingsStore.load(db, AgentRuntimeSettings)
+    runtime = runtime or await SettingsStore.load(db, AgentRuntimeSettings)
     messages = _fit_message_batch(messages, model, safety_reserve_tokens=runtime.safety_reserve_tokens)
     limit = _source_character_limit(model, safety_reserve_tokens=runtime.safety_reserve_tokens)
     while messages and len(_serialize_messages(messages)) + len(json.dumps(previous)) + len(SUMMARY_PROMPT) > limit:

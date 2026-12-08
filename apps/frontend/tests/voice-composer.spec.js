@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { IDBFactory } from 'fake-indexeddb'
 import { createApp, defineComponent, h, nextTick, ref, shallowRef } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -702,6 +703,41 @@ describe('voice attachment composer', () => {
     denySession({ response: { status: 404, data: { error: { code: 'session.notFound' } } } })
     await vi.waitFor(() => expect(root.textContent).toContain('Session konnte nicht geladen werden'))
     expect([cached(), chat.sessionDetails]).toEqual([null, []])
+  })
+
+  it.each(['verified', 'forbidden', 'archived', 'deleted', 'network error', 'switched'])('handles a held warm send when the session is %s', async outcome => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    const message = { id: 'cached', role: 'user', content: 'Cached target' }
+    chat.cacheSessionWindow({ id: 'session-1', messages: [message] })
+    chat.drafts.sessionMessages['session-1'] = 'Target draft'
+    chat.drafts.sessionMessages['session-2'] = 'Other draft'
+    chat.outboxLoaded = true
+    let finish, deny
+    const response = new Promise((resolve, reject) => { finish = resolve; deny = reject })
+    mocks.api.get.mockImplementation(url => url === '/sessions/session-1' ? response : Promise.resolve({
+      data: url === '/sessions/session-2' ? { id: 'session-2', messages: [] } : { items: [] }
+    }))
+    mocks.api.post.mockResolvedValue({ data: { message: { id: 'submitted', role: 'user', content: 'Target draft' } } })
+    const sent = () => mocks.api.post.mock.calls.filter(([url]) => /^\/sessions\/[^/]+\/messages$/u.test(url))
+    showPage.value = true
+    await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) [data-message-id="cached"]')).not.toBeNull())
+    const input = root.querySelector('.chat-composer__input')
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await nextTick()
+    expect([input.value, root.textContent.includes('Versand nach der Prüfung'), sent()]).toEqual(['Target draft', true, []])
+
+    if (outcome === 'switched') await router.push('/?session=session-2')
+    if (outcome === 'deleted' || outcome === 'forbidden') deny({ response: { status: outcome === 'deleted' ? 404 : 403 } })
+    else if (outcome === 'network error') deny(new Error('Interrupted'))
+    else finish({ data: { id: 'session-1', messages: [message], archived: outcome === 'archived' } })
+
+    if (outcome === 'verified') {
+      await vi.waitFor(() => expect(sent()).toEqual([['/sessions/session-1/messages', expect.objectContaining({ content: 'Target draft' }), expect.anything()]]))
+    } else {
+      await vi.waitFor(() => expect([chat.sessionVerifying, root.textContent.includes('Versand nach der Prüfung')]).toEqual([false, false]))
+      expect([sent(), chat.drafts.sessionMessages['session-1'], chat.drafts.sessionMessages['session-2']])
+        .toEqual([[], 'Target draft', 'Other draft'])
+    }
   })
 
   it('opens at the bottom without fetching a saved reading anchor outside the loaded history', async () => {

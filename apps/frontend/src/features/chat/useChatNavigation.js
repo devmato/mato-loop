@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useSessionTabsStore } from './session-tabs-store'
 
-export function useChatNavigation({ chat, route, router, composer, controlCenter, subagents, projects }) {
+export function useChatNavigation({ chat, route, router, composer, controlCenter, subagents, projects, transcriptPositioned }) {
   const tabs = useSessionTabsStore()
   const queryId = key => computed(() => typeof route.query[key] === 'string' ? route.query[key] : null)
   const routeSessionId = queryId('session')
@@ -43,10 +43,12 @@ export function useChatNavigation({ chat, route, router, composer, controlCenter
       && destination.value === request.destination && chat.draftOwnerUserId === request.owner
     const id = routeSessionId.value
     audioNavigationPending.value = Boolean(composer.value?.hasAudioActivity?.())
-    try {
-      await composer.value?.prepareAudioNavigation?.()
-    } finally {
-      if (operation === request) audioNavigationPending.value = false
+    if (audioNavigationPending.value) {
+      try {
+        await composer.value?.prepareAudioNavigation?.()
+      } finally {
+        if (operation === request) audioNavigationPending.value = false
+      }
     }
     if (!current()) return
     if (personalRequested.value) {
@@ -81,14 +83,21 @@ export function useChatNavigation({ chat, route, router, composer, controlCenter
     }
   }
 
-  watch(destination, (_, previous) => {
+  watch([destination, () => chat.draftOwnerUserId], ([, owner], [previous, previousOwner]) => {
     // Attaching a just-created session preserves its composer and pending message DOM.
-    if (routeSessionId.value && previous?.startsWith('draft:') && chat.current?.id === routeSessionId.value) return
+    if (owner === previousOwner && routeSessionId.value && previous?.startsWith('draft:') && chat.current?.id === routeSessionId.value) return
     void loadRouteSession()
   }, { immediate: true })
   watch(routeProjectId, () => { void reconcileProject() })
   watch(() => routeSessionId.value === chat.current?.id && !chat.sessionVerifying && !chat.cachedTranscript
-    ? routeSessionId.value : null, id => { void subagents.loadChildren(id) }, { immediate: true })
+    ? routeSessionId.value : null, id => {
+    if (!id) void subagents.loadChildren(null)
+  }, { flush: 'post' })
+  watch(() => (transcriptPositioned.value || routeSubagentId.value)
+    && routeSessionId.value === chat.current?.id && !chat.sessionVerifying && !chat.cachedTranscript
+    ? routeSessionId.value : null, id => {
+    if (id && subagents.parentId !== id) void subagents.loadChildren(id)
+  }, { immediate: true, flush: 'post' })
   watch(() => chat.createdSessionResult, async result => {
     if (!result) return
     if (!routeSessionId.value) useSessionTabsStore().attachDraft(result.sessionId, result.projectId || routeProjectId.value)

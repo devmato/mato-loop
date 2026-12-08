@@ -99,6 +99,7 @@ export const draftActions = {
       this.queuedMessages = {}
       this.pendingOutboxEntry = null
       this.pendingOutboxSave = null
+      this.outboxSaving = false
       this.queueUndoId = null
       this.queuedSendPausedSessions = {}
       this.outboxLoaded = !ownerUserId
@@ -156,8 +157,8 @@ export const draftActions = {
             .map(([key]) => [key, true])
         )
         this.outboxLoaded = true
-        try { await this.refreshServerQueue() } catch { /* The local offline buffer remains usable. */ }
         if (ownerUserId === this.draftOwnerUserId && loadVersion === this.outboxLoadVersion) this.scheduleQueueDrain(0)
+        void this.refreshServerQueue().catch(() => { /* The local offline buffer remains usable. */ })
       } catch (error) {
         if (ownerUserId === this.draftOwnerUserId && loadVersion === this.outboxLoadVersion) {
           this.outboxLoadFailed = true
@@ -387,6 +388,8 @@ export const draftActions = {
       )
       this.queuedMessages = {}
       this.pendingOutboxEntry = null
+      this.pendingOutboxSave = null
+      this.outboxSaving = false
       this.queuedSendPausedSessions = {}
       this.outboxLoaded = !ownerUserId
       this.outboxLoadVersion += 1

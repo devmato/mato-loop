@@ -1162,13 +1162,13 @@ async def test_dreaming_queue_queries_exclude_automation_sessions() -> None:
     rows = Mock()
     rows.all.return_value = []
     db = AsyncMock(spec=AsyncSession)
-    db.scalars.return_value = rows
+    db.execute.return_value = rows
 
     assert await DreamingService.enqueue(
         db, trigger=MemoryDreamTrigger.MANUAL, user_id=uuid4()
     ) == []
 
-    enqueue_sql = str(db.scalars.await_args.args[0])
+    enqueue_sql = str(db.execute.await_args.args[0])
     assert "chat_sessions.memory_mode" in enqueue_sql
     assert "chat_sessions.session_type" in enqueue_sql
 
@@ -1192,8 +1192,8 @@ async def test_dreaming_queue_fits_sources_using_loaded_runtime_safety(monkeypat
         Message(id=uuid4(), role="assistant", content="Answer", created_at=datetime.now(UTC)),
     ]
     db = AsyncMock(spec=AsyncSession)
-    db.scalars.return_value = Mock(all=Mock(return_value=[session]))
-    db.scalar.side_effect = [None, None, MemoryDreamState(session_id=session.id), None]
+    db.execute.return_value = Mock(all=Mock(return_value=[(session.id, session.user_id)]))
+    db.scalar.side_effect = [session, False, MemoryDreamState(session_id=session.id), None]
     monkeypatch.setattr(DreamingService, "_next_messages", AsyncMock(return_value=messages))
     monkeypatch.setattr(
         "mato_loop_backend.memory.dreaming.load_effective_ai",

@@ -96,6 +96,25 @@ describe('chat message queue', () => {
     global.URL = originalURL
   })
 
+  it('starts the HTTP request before saving an ordinary text message locally', async () => {
+    const chat = useChatStore()
+    activeSession(chat)
+    let finishSave
+    const save = vi.spyOn(outboxStorage, 'saveChatOutboxEntry').mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve }))
+    api.post.mockResolvedValueOnce({ data: { queued: true } })
+    try {
+      const sending = chat.send('Sofort abschicken')
+      try {
+        expect(api.post).toHaveBeenCalledOnce()
+      } finally {
+        finishSave?.()
+        await sending
+      }
+    } finally {
+      save.mockRestore()
+    }
+  })
+
   it('shows a pending send as active across navigation until delivery fails', async () => {
     const chat = useChatStore()
     activeSession(chat)
@@ -324,7 +343,7 @@ describe('chat message queue', () => {
     expect(chat.activeQueuedMessages).toEqual([])
     expect(displayed.every((count) => count === 1)).toBe(true)
     expect(chat.current.messages).toEqual([
-      { id: 'message-1', requestId: expect.any(String), role: 'user', content: 'Jetzt senden' }
+      { id: 'message-1', requestId: expect.any(String), renderId: expect.any(String), role: 'user', content: 'Jetzt senden' }
     ])
   })
 
@@ -942,6 +961,7 @@ describe('chat message queue', () => {
   it('restores a message while its first local save is pending and never submits it', async () => {
     const chat = useChatStore()
     activeSession(chat)
+    chat.running = true
     chat.setDraft('Bearbeiten')
     const sending = chat.send('Bearbeiten')
     const undoing = chat.restoreQueuedMessage(chat.activePendingMessage.id)
@@ -1237,7 +1257,7 @@ describe('chat message queue', () => {
     await chat.drainOutbox()
     expect([displayed, chat.activeQueuedMessages, api.post.mock.calls.filter(([url]) => url !== '/sessions/defaults').length]).toEqual([
       newSession ? [{ id: 'accepted', role: 'user', content: entry.content, renderId: entry.id, queueRecoveryId: entry.id }]
-        : [expect.objectContaining({ id: entry.id, content: entry.content, deliveryStatus: 'queued' })], [], 1
+        : [expect.objectContaining({ id: 'accepted', requestId: entry.id, content: entry.content })], [], 1
     ])
   })
 

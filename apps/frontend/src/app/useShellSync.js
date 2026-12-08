@@ -188,6 +188,20 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     return document.visibilityState === 'visible' || change.resource === 'notifications'
   }
 
+  function refreshHomeRanking(config) {
+    if (!home.loaded && !home.loadRequest) return
+    if (!home.displayed || document.visibilityState !== 'visible') {
+      if (!home.stale || home.loadRequest) home.invalidate()
+      return
+    }
+    // Keep ranking off the critical path for transcript and status updates.
+    homeRefreshTimer ??= window.setTimeout(() => {
+      homeRefreshTimer = null
+      if (home.displayed && document.visibilityState === 'visible') void home.load(config).catch(() => {})
+      else if (!home.stale || home.loadRequest) home.invalidate()
+    }, 500)
+  }
+
   function scheduleChangeRefresh(delay = 50) {
     if (!refreshing && refreshTimer === null && pendingChanges.size
       && (document.visibilityState === 'visible' || pendingChanges.has('notifications:'))) {
@@ -243,8 +257,17 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
         missing.forEach(({ projectId }) => requests.push({ resource: 'project_summaries', projectId, request }))
       }
     }
-    if (all || resources.has('approvals')) reload('approvals', approvals.fetchPending(config))
-    if (all || resources.has('questions')) reload('questions', questions.fetchPending(config))
+    for (const [resource, store] of [['approvals', approvals], ['questions', questions]]) {
+      if (!all && !resources.has(resource)) continue
+      // These hints don't contain a session summary. Only a new request can
+      // add a row or affect activity; resolving one just changes its badge.
+      const seen = !all && (home.loaded || home.loadRequest) ? new Set(store.pending.map(item => item.id)) : null
+      const request = store.fetchPending(config)
+      reload(resource, seen ? request.then(() => {
+        if (!disposed && store.pending.some(item => item.sessionId && item.sessionId !== chat.personalChatSessionId
+          && item.actionKind !== 'terminal_command' && !seen.has(item.id))) refreshHomeRanking(config)
+      }) : request)
+    }
     if (all || resources.has('notifications')) reload('notifications', notifications.fetchLatest(config))
     if (all || resources.has('workspace')) reload('workspace', sessionTabs.refreshWorkspace(config))
     if (executionAgents.loaded || executionAgents.loading || executionAgents.loadFailed) {
@@ -252,21 +275,9 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
       else if (resources.has('execution_agent_status')) reload('execution_agent_status', executionAgents.fetchStatus(config))
     }
     if (refreshAllLists || resources.has('projects')) reload('sessions', chat.refreshTabSummaries())
-    const readChanges = listChanges.filter(change => change.resource === 'session_read')
-    const refreshHomeReads = readChanges.length > 0 && (home.loadRequest
-      || readChanges.some(change => !change.sessionId || typeof change.summary?.hasUnreadMessages !== 'boolean'))
-    if (home.loaded && readChanges.length && !refreshHomeReads) home.applyReadStatus(readChanges)
-    if ((sessionsChanged || refreshHomeReads || resources.has('home') || resources.has('projects'))
-      && (home.loaded || home.loadRequest)) {
-      if (home.displayed) {
-        // Home ordering is not part of chat navigation. Batch bursts without
-        // delaying updates to the selected transcript, approvals or questions.
-        homeRefreshTimer ??= window.setTimeout(() => {
-          homeRefreshTimer = null
-          if (home.displayed && document.visibilityState === 'visible') void home.load(config).catch(() => {})
-          else if (!home.stale || home.loadRequest) home.invalidate()
-        }, 500)
-      } else if (!home.stale || home.loadRequest) home.invalidate()
+    if (home.loaded || home.loadRequest) {
+      const needsRanking = listChanges.length > 0 && home.applySessionChanges(listChanges, chat.personalChatSessionId)
+      if (needsRanking || all || resources.has('home') || resources.has('projects')) refreshHomeRanking(config)
     }
     if (sessionsChanged || resources.has('session_read')) {
       if (route.name === 'chat' && routeSessionId.value

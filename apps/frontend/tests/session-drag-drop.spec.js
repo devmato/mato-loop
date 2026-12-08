@@ -105,10 +105,6 @@ vi.mock('src/features/chat/store', async () => {
   return { useChatStore: () => store }
 })
 vi.mock('stores/projects', () => ({ useProjectStore: () => projects }))
-vi.mock('src/features/home/store', () => {
-  const store = { loaded: false, displayed: false, load: vi.fn().mockResolvedValue(), invalidate: vi.fn(), applyReadStatus: vi.fn() }
-  return { useHomeStore: () => store }
-})
 vi.mock('stores/approvals', () => ({ useApprovalStore: () => pending }))
 vi.mock('stores/questions', () => ({ useQuestionStore: () => pending }))
 vi.mock('stores/agent-identity', () => ({ useAgentIdentityStore: () => ({ fetchIdentity: vi.fn().mockResolvedValue() }) }))
@@ -165,7 +161,6 @@ let app, root
 beforeEach(async () => {
   vi.clearAllMocks()
   useInAppNotificationStore().unreadCount = 0
-  useHomeStore().loaded = false
   document.head.innerHTML = '<title>MatoLoop</title><link rel="icon" type="image/svg+xml" href="/icons/matoloop.svg">'
   useAutomationStore().items = []
   quasar.dark.isActive = false
@@ -196,6 +191,7 @@ beforeEach(async () => {
   root = document.createElement('div')
   app = createApp(MainLayout)
   app.use(createPinia())
+  useHomeStore().loaded = false
   app.config.globalProperties.$q = quasar
   const container = { render() { return h('div', this.$slots.default?.()) } }
   for (const name of ['QLayout', 'QDrawer', 'QToolbar', 'QSpace', 'QSeparator', 'QScrollArea', 'QItem', 'QItemSection', 'QItemLabel', 'QIcon', 'QList', 'QAvatar', 'QBadge', 'QCard', 'QCardSection', 'QCardActions', 'QCheckbox', 'QBanner', 'QPageContainer', 'RouterLink']) {
@@ -338,33 +334,34 @@ it.each([false, true])('refreshes displayed Home and only invalidates hidden Hom
   home.loaded = true
   home.displayed = displayed
   const load = vi.spyOn(home, 'load').mockResolvedValue()
+  const invalidate = vi.spyOn(home, 'invalidate')
   useRoute().query = { session: 'standalone' }
   try {
     EventSource.instances[0].emit([{ resource: 'projects' }])
     await vi.advanceTimersByTimeAsync(550)
-    expect([load.mock.calls.length, home.invalidate.mock.calls.length]).toEqual(displayed ? [1, 0] : [0, 1])
-  } finally { home.displayed = false; load.mockRestore(); visibility.mockRestore() }
+    expect([load.mock.calls.length, invalidate.mock.calls.length]).toEqual(displayed ? [1, 0] : [0, 1])
+  } finally { load.mockRestore(); invalidate.mockRestore(); visibility.mockRestore() }
 })
 
-it.each(['enriched', 'missing', 'in flight'])('reconciles Home for a %s read hint', async (kind) => {
+it.each([
+  ['run status', { activeRunStatus: 'running', hasUnreadMessages: true }, 'running', true],
+  ['read acknowledgement', { activeRunStatus: null, hasUnreadMessages: false }, null, false],
+  ['missing summary', undefined, null, true],
+  ['newly relevant', { activeRunStatus: 'waiting_input', hasUnreadMessages: true }, null, true]
+])('reconciles Home for %s', async (kind, summary, status, unread) => {
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   const home = useHomeStore()
   const load = vi.spyOn(home, 'load').mockResolvedValue()
-  Object.assign(home, { loaded: true, displayed: true, loadRequest: kind === 'in flight' ? Promise.resolve() : null })
+  Object.assign(home, { loaded: true, displayed: true, sessions: [{ id: 'standalone', activeRunStatus: null, hasUnreadMessages: true }] })
   try {
-    const change = { resource: 'session_read', sessionId: 'standalone' }
-    if (kind !== 'missing') change.summary = { id: change.sessionId, hasUnreadMessages: false }
+    const sessionId = kind === 'newly relevant' ? 'not-on-home' : 'standalone'
+    const change = { resource: kind === 'read acknowledgement' || !summary ? 'session_read' : 'sessions', sessionId }
+    if (summary) change.summary = { id: sessionId, ...summary }
     EventSource.instances[0].emit([change])
     await vi.advanceTimersByTimeAsync(550)
-    if (kind === 'enriched') {
-      expect(home.applyReadStatus).toHaveBeenCalledExactlyOnceWith([change])
-      expect(load).not.toHaveBeenCalled()
-    } else {
-      expect(home.applyReadStatus).not.toHaveBeenCalled()
-      expect(load).toHaveBeenCalledExactlyOnceWith({ suppressErrorToast: true })
-    }
+    expect([home.sessions[0].activeRunStatus, home.sessions[0].hasUnreadMessages, load.mock.calls.length])
+      .toEqual([status, unread, !summary || kind === 'newly relevant' ? 1 : 0])
   } finally {
-    Object.assign(home, { displayed: false, loadRequest: null })
     load.mockRestore()
     visibility.mockRestore()
   }

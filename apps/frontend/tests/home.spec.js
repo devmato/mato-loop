@@ -32,10 +32,12 @@ it('shows the initial Home list while a queued refresh is pending', async () => 
   const home = useHomeStore()
   const visit = home.beginVisit()
   const refresh = home.load()
-  const data = { items: [{ id: 'one' }] }
+  const data = { items: [{ id: 'one', activeRunStatus: 'queued', hasUnreadMessages: false }] }
+  const summary = { ...data.items[0], activeRunStatus: 'running' }
+  home.applySessionChanges([{ resource: 'sessions', sessionId: 'one', summary }])
   finishInitial({ data })
   try {
-    await vi.waitFor(() => expect(home.loaded && home.sessions).toEqual(data.items))
+    await vi.waitFor(() => expect(home.loaded && home.sessions).toEqual([summary]))
   } finally {
     finishRefresh({ data })
     await Promise.all([visit, refresh])

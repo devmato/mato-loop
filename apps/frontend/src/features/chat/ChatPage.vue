@@ -207,6 +207,7 @@
           :read-draft="readComposerDraft"
           :draft-disabled="composerDraftDisabled"
           :disabled="composerActionsDisabled"
+          :defer-send="canHoldSend"
           :running="composerMatchesActive && !chat.loading && chat.running"
           :stopping="chat.stopping"
           :queue-mode="chat.messageQueueActive"
@@ -220,6 +221,9 @@
           @update="!composerActionsDisabled && chat.updateActive($event)"
           @update:draft="updateComposerDraft"
         />
+        <div v-if="heldSend" class="text-caption app-muted q-mt-xs" role="status">
+          Nachricht vorgemerkt · Versand nach der Prüfung
+        </div>
         <SessionFooter v-if="showComposerStatus" composer />
       </div>
     </div>
@@ -266,7 +270,7 @@
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { useRoute, useRouter } from 'vue-router'
 import RequestDock from 'src/features/chat/components/RequestDock.vue'
@@ -389,6 +393,8 @@ async function openGitDiff(path) {
 }
 const transcriptView = ref(null)
 const composer = ref(null)
+const transcriptPositioned = computed(() => Boolean(transcriptView.value
+  && (!transcriptView.value.transcriptPreparing || transcriptView.value.positionLoadFailed)))
 const trustedImageOriginsBySession = ref(new Map())
 const sendingMessageId = computed(() => chat.queueSendingEntryId || (
   chat.activity.phase === 'submitting' || chat.activePendingMessage?.continuationRunId
@@ -407,7 +413,7 @@ const liveWorkHistory = computed(() => ({
 }))
 const { routeSessionId, routeProjectId, routeMessageId, routeSubagentId, routeSession,
   destination, personalRequested, newSessionRequested, audioNavigationPending, loadRouteSession } = useChatNavigation({
-  chat, route, router, composer, controlCenter, subagents, projects
+  chat, route, router, composer, controlCenter, subagents, projects, transcriptPositioned
 })
 const isNewConversation = computed(() => !routeSessionId.value && !chat.current && !chat.loading && !chat.loadError)
 const showHome = computed(() => isNewConversation.value && !newSessionRequested.value && !chat.activeQueuedMessages.length)
@@ -416,6 +422,7 @@ const draftProjectLabel = computed(() => routeProjectId.value
   : 'Ohne Projekt')
 const changingDraftProject = ref(false)
 const submittingDraftScopeKey = ref(null)
+const heldSend = shallowRef(null)
 const composerScopeKey = computed(() => JSON.stringify([
   chat.draftOwnerUserId, routeSessionId.value, routeSessionId.value ? null : routeProjectId.value
 ]))
@@ -423,12 +430,19 @@ const composerReadOnly = computed(() => Boolean(
   routeSession.value?.readOnly || routeSession.value?.archived || routeSession.value?.archivedAt
 ))
 const shellJobSessionId = computed(() => chat.draftOwnerUserId && !chat.loadError
+  && !chat.sessionVerifying && !chat.cachedTranscript
   && chat.selectedSessionId === routeSessionId.value && chat.current?.id === routeSessionId.value
   ? routeSessionId.value : null)
 watch([shellJobSessionId, () => chat.draftOwnerUserId], ([id, owner]) => {
   shellJobs.setSession(id, owner)
-  if (id) void shellJobs.refresh(id).catch(() => {})
 }, { immediate: true, flush: 'sync' })
+let loadedShellJobSessionId = null
+watch(() => transcriptPositioned.value && !routeSubagentId.value ? shellJobSessionId.value : null, id => {
+  if (!id || id === loadedShellJobSessionId) return
+  loadedShellJobSessionId = id
+  void shellJobs.refresh(id).catch(() => { if (loadedShellJobSessionId === id) loadedShellJobSessionId = null })
+}, { immediate: true, flush: 'post' })
+watch(shellJobSessionId, () => { loadedShellJobSessionId = null }, { flush: 'sync' })
 onBeforeUnmount(() => shellJobs.setSession(null, null))
 const canStopShellJob = computed(() => Boolean(shellJobSessionId.value && !routeSubagentId.value && !routeSession.value?.readOnly))
 const canBackgroundShellJob = computed(() => canStopShellJob.value && !composerReadOnly.value)
@@ -452,7 +466,7 @@ provide(shellJobContextKey, {
   performAction: runShellJobAction
 })
 const composerMatchesActive = computed(() => routeSessionId.value
-  ? chat.current?.id === routeSessionId.value
+  ? chat.current?.id === routeSessionId.value && chat.selectedSessionId === routeSessionId.value
   : !personalRequested.value && !chat.current && chat.selectedSessionId === null
     && chat.sessionsProjectId === routeProjectId.value)
 const composerHasDraftScope = computed(() => Boolean(chat.draftOwnerUserId) && !chat.loadError && (
@@ -464,9 +478,13 @@ const pendingDraft = computed(() => {
     routeSessionId.value || newSessionQueueKey(routeProjectId.value)
   ))
 })
-const composerActionsDisabled = computed(() => !composerHasDraftScope.value || !composerMatchesActive.value
-  || chat.loading || chat.sessionVerifying || chat.cachedTranscript || changingDraftProject.value || !chat.outboxLoaded || chat.outboxSaving
-  || chat.historyActionPending || Boolean(chat.queueUndoId) || pendingDraft.value
+const composerBlocked = computed(() => !composerHasDraftScope.value || !composerMatchesActive.value
+  || chat.loading || chat.cachedTranscript || audioNavigationPending.value || Boolean(routeSubagentId.value)
+  || changingDraftProject.value || chat.historyActionPending || Boolean(chat.queueUndoId) || pendingDraft.value)
+const canHoldSend = computed(() => Boolean(routeSessionId.value) && !composerBlocked.value && !heldSend.value
+  && !submittingDraftScopeKey.value && (chat.sessionVerifying || chat.sessionHistoryBridging))
+const composerActionsDisabled = computed(() => composerBlocked.value || chat.transcriptUnverified
+  || !chat.outboxLoaded || chat.outboxSaving || Boolean(heldSend.value)
   || (!routeSessionId.value && chat.activeQueuedMessages.length > 0))
 const composerDraftDisabled = computed(() => !composerHasDraftScope.value || pendingDraft.value
   || chat.historyActionPending || Boolean(chat.queueUndoId)
@@ -807,12 +825,10 @@ async function changeDraftProject(projectId) {
 
 async function loadBackgroundData() {
   await Promise.allSettled([
-    providers.fetchEffective(),
-    approvals.ensurePending(),
-    questions.ensurePending(),
     toolSettings.fetchAvailability(),
     instanceLimits.fetchSettings(),
-    agentProfiles.fetchAgents()
+    agentProfiles.fetchAgents(),
+    !executionAgents.loaded && executionAgents.fetchAll()
   ])
 }
 
@@ -820,8 +836,52 @@ watch(isNewConversation, shown => {
   if (shown) void templates.load().catch(() => {})
 }, { immediate: true })
 
-async function send(content, options) {
-  if (composerActionsDisabled.value) return
+let composerRouteVersion = 0
+watch([destination, routeMessageId, routeSubagentId, () => chat.draftOwnerUserId], () => {
+  composerRouteVersion += 1
+  heldSend.value = null
+}, { flush: 'sync' })
+onBeforeUnmount(() => { composerRouteVersion += 1 })
+
+function send(content, options, emittedScopeKey) {
+  if (emittedScopeKey !== composerScopeKey.value) return
+  const sessionId = routeSessionId.value
+  const owner = chat.draftOwnerUserId
+  const routeVersion = composerRouteVersion
+  const loadVersion = chat.sessionLoadVersion
+  const stillHere = () => route.name === 'chat' && composerRouteVersion === routeVersion
+    && chat.draftOwnerUserId === owner && routeSessionId.value === sessionId
+    && chat.sessionLoadVersion === loadVersion && composerMatchesActive.value && !routeSubagentId.value
+  const canSubmit = () => stillHere() && !chat.transcriptUnverified && !chat.loadError && !composerReadOnly.value
+  if (canHoldSend.value) {
+    // Keep the draft and attachments in their original scope until the normal outbox accepts them.
+    const draft = readComposerDraft()
+    const attachments = chat.activeAttachmentDraft.map(item => item.id)
+    const activeFile = workspace.activeFileSnapshot(chat.current.preferredExecutionAgentId)
+    const draftUnchanged = () => draft === readComposerDraft() && attachments.length === chat.activeAttachmentDraft.length
+      && chat.activeAttachmentDraft.every((item, index) => item.id === attachments[index])
+    heldSend.value = { content, options: { ...options, activeFile }, stillHere, draftUnchanged,
+      canSubmit: () => canSubmit() && draftUnchanged() }
+    return
+  }
+  if (!composerActionsDisabled.value) void submitDraft(content, { ...options, canSubmit })
+}
+
+watch(() => {
+  const intent = heldSend.value
+  if (!intent) return null
+  if (!intent.stillHere() || !intent.draftUnchanged() || composerBlocked.value || chat.outboxLoadFailed) return 'discard'
+  if (chat.transcriptUnverified || !chat.outboxLoaded || chat.outboxSaving) return null
+  if (!composer.value?.modelAvailable) return providers.loading ? null : 'discard'
+  return 'submit'
+}, result => {
+  if (!result) return
+  const intent = heldSend.value
+  heldSend.value = null
+  if (result === 'submit') void submitDraft(intent.content, { ...intent.options, canSubmit: intent.canSubmit })
+}, { flush: 'post' })
+
+async function submitDraft(content, options) {
   const scopeKey = composerScopeKey.value
   submittingDraftScopeKey.value = scopeKey
   try {
@@ -915,9 +975,15 @@ onMounted(() => {
   messageTimestampTimer = window.setInterval(() => {
     messageTimestampNow.value = Date.now()
   }, 60_000)
-  void loadBackgroundData()
-  if (!executionAgents.loaded) void executionAgents.fetchAll().catch(() => {})
+  void Promise.allSettled([providers.fetchEffective(), approvals.ensurePending(), questions.ensurePending()])
 })
+let backgroundDataStarted = false
+watch(() => isNewConversation.value || Boolean(shellJobSessionId.value
+  && (transcriptPositioned.value || routeSubagentId.value)) || Boolean(chat.loadError), ready => {
+  if (!ready || backgroundDataStarted) return
+  backgroundDataStarted = true
+  void loadBackgroundData()
+}, { immediate: true, flush: 'post' })
 onBeforeUnmount(() => {
   chat.liveTranscriptSessionId = null
   controlCenterMaximized.value = false

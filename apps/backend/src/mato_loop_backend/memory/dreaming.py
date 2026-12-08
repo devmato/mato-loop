@@ -86,6 +86,7 @@ from mato_loop_backend.user_profile import user_profile_content_hashes
 
 logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
+MAX_SCHEDULED_DREAMS_PER_SCAN = 32
 MAX_DREAMING_OUTPUT_REPAIRS = 2
 DREAMING_EXTRACTION_OUTPUT_TOKENS = 4_096
 DREAMING_RECONCILIATION_OUTPUT_TOKENS = 4_096
@@ -1264,159 +1265,155 @@ class DreamingService:
         session_id: UUID | None = None,
         user_id: UUID | None = None,
     ) -> list[MemoryDreamRun]:
-        statement = (
-            select(ChatSession)
-            .join(UserAccount, UserAccount.id == ChatSession.user_id)
-            .where(
-                ChatSession.memory_mode == MemoryMode.FULL.value,
-                ChatSession.session_type == "chat",
-                ChatSession.parent_session_id.is_(None),
-                ~deleted_session_clause(),
-                UserAccount.is_active.is_(True),
-            )
+        now = datetime.now(UTC)
+        scheduled = trigger == MemoryDreamTrigger.SCHEDULED
+        active = select(AgentRun.id).where(
+            AgentRun.session_id == ChatSession.id,
+            AgentRun.parent_run_id.is_(None),
+            AgentRun.status.in_(["queued", "running", "waiting_approval", "waiting_input"]),
+        ).exists()
+        pending = select(MemoryDreamRun.id).where(
+            MemoryDreamRun.session_id == ChatSession.id,
+            MemoryDreamRun.status.in_(["queued", "running"]),
+        ).exists()
+        not_due = select(MemoryDreamState.session_id).where(
+            MemoryDreamState.session_id == ChatSession.id,
+            MemoryDreamState.next_scheduled_at > now,
+        ).exists()
+        filters = (
+            ChatSession.memory_mode == MemoryMode.FULL.value,
+            ChatSession.session_type == "chat",
+            ChatSession.parent_session_id.is_(None),
+            ~deleted_session_clause(),
+            UserAccount.is_active.is_(True),
+            ~active, ~pending,
+            *((~not_due,) if scheduled else ()),
         )
+        statement = select(ChatSession.id, ChatSession.user_id).join(
+            UserAccount, UserAccount.id == ChatSession.user_id,
+        ).where(*filters)
         if session_id is not None:
             statement = statement.where(ChatSession.id == session_id)
         if user_id is not None:
             statement = statement.where(ChatSession.user_id == user_id)
-        sessions = list(
-            (
-                await db.scalars(
-                    statement.order_by(ChatSession.updated_at).with_for_update(skip_locked=True)
-                )
-            ).all()
-        )
+        if scheduled:
+            statement = statement.where(select(Message.id).where(
+                Message.session_id == ChatSession.id,
+                Message.role == "assistant",
+                Message.generation_status == "completed",
+                Message.error_code.is_(None),
+                Message.content != "",
+            ).exists())
+        candidates = (await db.execute(statement.order_by(ChatSession.updated_at, ChatSession.id))).all()
+        await db.commit()
         runs: list[MemoryDreamRun] = []
         settings_by_user: dict[UUID, MemorySettings] = {}
         ai_by_user: dict[UUID, AiSettings] = {}
-        now = datetime.now(UTC)
-        for session in sessions:
-            ai = ai_by_user.get(session.user_id)
+        runtime = None
+        for candidate_id, owner_id in candidates:
+            ai = ai_by_user.get(owner_id)
             if ai is None:
-                ai = await load_effective_ai(db, session.user_id)
-                ai_by_user[session.user_id] = ai
+                ai = ai_by_user[owner_id] = await load_effective_ai(db, owner_id)
+                settings_by_user[owner_id] = await SettingsStore.load(db, MemorySettings, user_id=owner_id)
+                await db.commit()
+            memory = settings_by_user[owner_id]
             model, _provider = _model_and_provider(ai)
-            if model is None:
-                continue
-            memory = settings_by_user.get(session.user_id)
-            if memory is None:
-                memory = await SettingsStore.load(
-                    db, MemorySettings, user_id=session.user_id
-                )
-                settings_by_user[session.user_id] = memory
             available, _reason = dreaming_availability(
-                memory,
-                ai,
-                automatic=trigger == MemoryDreamTrigger.SCHEDULED,
+                memory, ai, automatic=scheduled,
             )
-            if not available:
+            if not available or model is None:
                 continue
-            active = await db.scalar(
-                select(AgentRun.id).where(
-                    AgentRun.session_id == session.id,
-                    AgentRun.parent_run_id.is_(None),
-                    AgentRun.status.in_(["queued", "running", "waiting_approval", "waiting_input"]),
-                )
+            if runtime is None:
+                runtime = await SettingsStore.load(db, AgentRuntimeSettings)
+                await db.commit()
+            # Lock one session, never its joined account. Recheck after gaining
+            # the lock: queue admission and another scheduler may have advanced it.
+            session = await db.scalar(
+                select(ChatSession).join(UserAccount, UserAccount.id == ChatSession.user_id)
+                .where(ChatSession.id == candidate_id, ChatSession.user_id == owner_id, *filters)
+                .with_for_update(of=ChatSession, skip_locked=True)
+                .execution_options(populate_existing=True),
             )
-            if active is not None:
-                continue
-            pending = await db.scalar(
-                select(MemoryDreamRun.id).where(
-                    MemoryDreamRun.session_id == session.id,
-                    MemoryDreamRun.status.in_(["queued", "running"]),
-                )
-            )
-            if pending is not None:
-                continue
-            state = await db.scalar(
-                select(MemoryDreamState).where(MemoryDreamState.session_id == session.id)
-            )
-            if state is None:
-                state = MemoryDreamState(session_id=session.id)
-                db.add(state)
-                await db.flush()
-            if (
-                trigger == MemoryDreamTrigger.SCHEDULED
-                and state.next_scheduled_at is not None
-                and state.next_scheduled_at > now
+            run = None
+            if session is not None and not await db.scalar(
+                select(or_(active, pending, not_due) if scheduled else or_(active, pending))
+                .select_from(ChatSession).where(ChatSession.id == candidate_id)
             ):
-                continue
-            messages = await DreamingService._next_messages(
-                db, session.id, state.last_processed_message_id, memory.dreaming_max_batch_messages
-            ) if memory.memory_extraction_enabled else []
-            while messages and messages[-1].role != "assistant":
-                messages.pop()
-            runtime_settings = await SettingsStore.load(db, AgentRuntimeSettings)
-            messages = _fit_message_batch(
-                messages, model, safety_reserve_tokens=runtime_settings.safety_reserve_tokens,
-            )
-            from mato_loop_backend.memory.session_summaries import prepare_summary
-
-            summary, summary_messages = await prepare_summary(
-                db, session, memory, model, explicit=session_id is not None,
-            )
-            memory_pending = bool(messages)
-            if not messages:
-                messages = summary_messages
-            if not messages:
-                continue
-            latest_at = messages[-1].created_at
-            if (
-                trigger == MemoryDreamTrigger.SCHEDULED
-                and latest_at is not None
-                and latest_at > now - timedelta(minutes=memory.dreaming_idle_minutes)
-            ):
-                continue
-            run = MemoryDreamRun(
-                session_id=session.id,
-                status=MemoryDreamStatus.QUEUED.value,
-                trigger=trigger.value,
-                source_from_message_id=messages[0].id,
-                source_to_message_id=messages[-1].id,
-                source_message_count=len(messages),
-                memory_completed_at=None if memory_pending else now,
-                summary_status="pending" if summary else "disabled",
-                summary=summary,
-            )
-            existing = await db.scalar(
-                select(MemoryDreamRun).where(
-                    MemoryDreamRun.session_id == session.id,
-                    MemoryDreamRun.source_from_message_id == run.source_from_message_id,
-                    MemoryDreamRun.source_to_message_id == run.source_to_message_id,
-                    MemoryDreamRun.status.in_(["blocked", "failed", "cancelled"]),
-                    MemoryDreamRun.memory_completed_at.is_(None),
+                run = await DreamingService._enqueue_session(
+                    db, session, trigger, memory, model, runtime, now, explicit=session_id is not None,
                 )
-            ) if memory_pending else None
-            if existing is not None:
-                if (
-                    trigger == MemoryDreamTrigger.MANUAL
-                    and existing.status
-                    in {
-                        MemoryDreamStatus.BLOCKED.value,
-                        MemoryDreamStatus.FAILED.value,
-                        MemoryDreamStatus.CANCELLED.value,
-                    }
-                ):
-                    existing.status = MemoryDreamStatus.QUEUED.value
-                    existing.trigger = trigger.value
-                    existing.attempts = 0
-                    existing.error = None
-                    existing.started_at = None
-                    existing.completed_at = None
-                    existing.next_attempt_at = None
-                    if summary is not None and (existing.summary_status != "completed" or existing.summary is None):
-                        existing.summary = summary
-                        existing.summary_status = "pending"
-                        existing.summary_error = None
-                    runs.append(existing)
-                continue
-            db.add(run)
-            state.next_scheduled_at = now + timedelta(
-                minutes=memory.dreaming_interval_minutes
-            )
-            runs.append(run)
-        await db.commit()
+            await db.commit()
+            if run is not None:
+                runs.append(run)
+                if scheduled and len(runs) >= MAX_SCHEDULED_DREAMS_PER_SCAN:
+                    break
         return runs
+
+    @staticmethod
+    async def _enqueue_session(
+        db: AsyncSession, session: ChatSession, trigger: MemoryDreamTrigger, memory: MemorySettings,
+        model: ModelConfig, runtime: AgentRuntimeSettings, now: datetime, *, explicit: bool,
+    ) -> MemoryDreamRun | None:
+        from mato_loop_backend.memory.session_summaries import prepare_summary
+
+        state = await db.scalar(select(MemoryDreamState).where(MemoryDreamState.session_id == session.id))
+        messages = await DreamingService._next_messages(
+            db, session.id, state.last_processed_message_id if state else None, memory.dreaming_max_batch_messages,
+        ) if memory.memory_extraction_enabled else []
+        while messages and messages[-1].role != "assistant":
+            messages.pop()
+        messages = _fit_message_batch(messages, model, safety_reserve_tokens=runtime.safety_reserve_tokens)
+        summary, summary_messages = await prepare_summary(
+            db, session, memory, model, explicit=explicit, runtime=runtime,
+        )
+        memory_pending = bool(messages)
+        if not messages:
+            messages = summary_messages
+        if not messages:
+            return None
+        latest_at = messages[-1].created_at
+        if (trigger == MemoryDreamTrigger.SCHEDULED and latest_at is not None
+                and latest_at > now - timedelta(minutes=memory.dreaming_idle_minutes)):
+            return None
+        run = MemoryDreamRun(
+            session_id=session.id,
+            status=MemoryDreamStatus.QUEUED.value,
+            trigger=trigger.value,
+            source_from_message_id=messages[0].id,
+            source_to_message_id=messages[-1].id,
+            source_message_count=len(messages),
+            memory_completed_at=None if memory_pending else now,
+            summary_status="pending" if summary else "disabled",
+            summary=summary,
+        )
+        existing = await db.scalar(select(MemoryDreamRun).where(
+            MemoryDreamRun.session_id == session.id,
+            MemoryDreamRun.source_from_message_id == run.source_from_message_id,
+            MemoryDreamRun.source_to_message_id == run.source_to_message_id,
+            MemoryDreamRun.status.in_(["blocked", "failed", "cancelled"]),
+            MemoryDreamRun.memory_completed_at.is_(None),
+        )) if memory_pending else None
+        if existing is not None:
+            if trigger != MemoryDreamTrigger.MANUAL:
+                return None
+            existing.status = MemoryDreamStatus.QUEUED.value
+            existing.trigger = trigger.value
+            existing.attempts = 0
+            existing.error = None
+            existing.started_at = None
+            existing.completed_at = None
+            existing.next_attempt_at = None
+            if summary is not None and (existing.summary_status != "completed" or existing.summary is None):
+                existing.summary = summary
+                existing.summary_status = "pending"
+                existing.summary_error = None
+            return existing
+        if state is None:
+            state = MemoryDreamState(session_id=session.id)
+            db.add(state)
+        db.add(run)
+        state.next_scheduled_at = now + timedelta(minutes=memory.dreaming_interval_minutes)
+        return run
 
     @staticmethod
     async def _next_messages(
@@ -1527,7 +1524,7 @@ class DreamingService:
                 ),
             )
             .order_by(MemoryDreamRun.created_at, MemoryDreamRun.id)
-            .with_for_update(skip_locked=True)
+            .with_for_update(of=MemoryDreamRun, skip_locked=True)
             .limit(1)
         )
         if run is None:

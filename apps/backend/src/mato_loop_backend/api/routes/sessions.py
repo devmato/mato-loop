@@ -11,6 +11,7 @@ from uuid import UUID
 
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     File,
     Form,
@@ -33,6 +34,7 @@ from pydantic import (
 from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from starlette.types import Receive, Scope, Send
 
 from mato_loop_backend.agent.run_contracts import AgentRunError
 from mato_loop_backend.agent.run_timing import run_timing_payload
@@ -393,6 +395,7 @@ async def _session_payload(
     last_message_at: Any = _LAST_MESSAGE_AT_UNSET,
     has_unread_messages: bool | None = None,
     base_ai: AiSettings | None = None,
+    session_ai: AiSettings | None = None,
     memory_settings: MemorySettings | None = None,
     archived: bool | None = None,
     workspace_context: dict[str, Any] | None = None,
@@ -411,7 +414,7 @@ async def _session_payload(
             last_message_at=last_message_at,
             has_unread_messages=has_unread_messages,
         ), "archived": archived}
-    ai = apply_session_ai(
+    ai = session_ai if session_ai is not None else apply_session_ai(
         base_ai if base_ai is not None else await load_effective_ai(db, item.user_id), item
     )
     memory = memory_settings if memory_settings is not None else await SettingsStore.load(
@@ -577,6 +580,8 @@ async def _create_session(
     user: UserAccount,
     db: AsyncSession,
     attachments: list[AttachmentInput] | None = None,
+    *,
+    background_tasks: BackgroundTasks | None = None,
 ) -> dict:
     try:
         return await session_service.create_session(
@@ -588,22 +593,35 @@ async def _create_session(
             session_serializer=_session_payload,
             message_serializer=message_payload,
             duplicate_submission=_duplicate_submission_response,
+            after_acceptance=background_tasks.add_task if background_tasks is not None else None,
         )
     except session_service.SessionServiceError as exc:
         _raise_api_error(exc)
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+class SessionCreationResponse(TimedJSONResponse):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        background, self.background = self.background, None
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # The committed run must also proceed if the client disconnects during acknowledgement.
+            if background is not None:
+                await background()
+
+
+@router.post("", status_code=status.HTTP_201_CREATED, response_class=SessionCreationResponse)
 async def create_session(
     payload: SessionCreateRequest,
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
+    background_tasks: BackgroundTasks = None,
 ) -> dict:
     if payload.voice_attachment_indices:
         raise ApiError(422, "validation.invalid", field="voiceAttachmentIndices")
     if payload.content is None and (payload.run_id is not None or payload.active_file is not None):
         raise ApiError(422, "validation.invalid", field="content")
-    return await _create_session(payload, user, db)
+    return await _create_session(payload, user, db, background_tasks=background_tasks)
 
 
 @router.post("/with-attachments", status_code=status.HTTP_201_CREATED)
