@@ -640,6 +640,7 @@ const messages = {
   'session.filesReferenced': ({ params }) => `${params?.referenceCount ?? 'Eine oder mehrere'} Dateireferenz${params?.referenceCount === 1 ? '' : 'en'} mit dieser Session ${params?.referenceCount === 1 ? 'verhindert' : 'verhindern'} den Vorgang.`,
   'session.messageNotFound': () => 'Die Chatnachricht wurde nicht gefunden.',
   'session.modelUnavailable': () => 'Das ausgewählte Modell ist nicht verfügbar.',
+  'session.modelSelectionRequired': () => 'Der öffentliche Standard wird für diesen privaten Chat nicht automatisch verwendet. Wähle ein Modell, um fortzufahren.',
   'session.modelToolsUnavailable': () => 'Das ausgewählte Modell unterstützt keine Tools und kann nicht als Agentmodell verwendet werden.',
   'session.notFound': () => 'Die Session wurde nicht gefunden.',
   'session.retryUnavailable': () => 'Diese fehlgeschlagene Antwort kann nicht mehr erneut versucht werden.',

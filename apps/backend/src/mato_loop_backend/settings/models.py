@@ -1395,6 +1395,7 @@ class AiProviderSettings(AiSettingsBase):
 class AiSettings(AiProviderSettings, ModelDefaults):
     """Resolved runtime inventory and defaults; not a persisted settings document."""
     title_vision_fallback_enabled: bool = True
+    _model_selection_required: bool = PrivateAttr(default=False)
 
 
 class UserAiSettings(AiSettingsBase):

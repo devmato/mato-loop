@@ -10,6 +10,7 @@ from mato_loop_backend.models import UserAccount
 from mato_loop_backend.providers.settings_service import (
     DEFAULT_MODEL_FIELDS,
     model_reference_available,
+    without_retired_defaults,
 )
 from mato_loop_backend.security import require_admin, require_user
 from mato_loop_backend.sessions.service import SessionServiceError
@@ -41,12 +42,14 @@ async def get_defaults(user: Annotated[UserAccount, Depends(require_user)], db: 
     instance = await SettingsStore.load(db, ModelDefaultsSettings)
     configured = instance if scope == "instance" else await SettingsStore.load(db, UserModelDefaultsSettings, user_id=user.id)
     effective = await load_effective_ai(db, user.id, include_personal=scope == "personal")
+    configured = without_retired_defaults(effective, configured)
+    inherited = without_retired_defaults(effective, instance) if scope == "personal" else ModelDefaults()
     fields = set(ModelDefaults.model_fields)
     profiles = await load_effective_agent_profiles(db, user.id, include_personal=scope == "personal", include_integrations=scope == "personal")
     return {
         "personalSettingsEnabled": instance.personal_settings_enabled,
         "configured": configured.model_dump(mode="json", by_alias=True, include=fields),
-        "inherited": instance.model_dump(mode="json", by_alias=True, include=fields) if scope == "personal" else ModelDefaults().model_dump(mode="json", by_alias=True),
+        "inherited": inherited.model_dump(mode="json", by_alias=True, include=fields),
         "effective": effective.model_dump(mode="json", by_alias=True, include=fields),
         "profiles": [{"id": str(profile.id), "name": profile.name} for profile in profiles.profiles if profile.enabled],
     }

@@ -8,7 +8,7 @@ import pytest
 from mato_loop_backend import assistant
 from mato_loop_backend.assistant import ASSISTANT_SKILL_ID, AssistantService, AssistantSettings
 from mato_loop_backend.automations import AutomationError
-from mato_loop_backend.models import ChatSession
+from mato_loop_backend.models import Automation, ChatSession
 from mato_loop_backend.settings.models import GENERAL_PROFILE_ID
 
 
@@ -60,7 +60,9 @@ async def test_initialization_guard_only_blocks_assigned_automation(monkeypatch)
 async def test_uninitialized_assistant_fails_before_model_or_runtime(monkeypatch):
     from mato_loop_backend.agent.runtime import AgentRuntime
 
-    automation = SimpleNamespace(id=uuid4(), user_id=uuid4(), execution_session_id=uuid4())
+    automation = Automation(
+        id=uuid4(), user_id=uuid4(), execution_session_id=uuid4(), model_reselection_required=False,
+    )
     run = SimpleNamespace(id=uuid4(), automation_id=automation.id, definition_snapshot={"task": "Review"})
     db = AsyncMock()
     db.scalar.return_value = run

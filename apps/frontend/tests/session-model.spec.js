@@ -16,7 +16,12 @@ it('resolves each agent override above session and effective defaults', () => {
   providers.models[0].availability = 'missing'
   providers.models[1].supportsTools = false
   selections.push(sessionModel(session, providers, 'plan'))
+  selections.push(sessionModel({ ...session, modelId: null, trustLevel: 'private' }, providers, 'plan'))
+  providers.models[1].supportsTools = true
+  selections.push(sessionModel({ modelId: 'session', sessionProfile: { modelReselectionAgentIds: ['plan'] } }, providers, 'plan'))
   expect(selections).toEqual([
-    { modelId: 'plan-model', reasoningEffort: 'high' }, { modelId: 'session', reasoningEffort: null }, { modelId: 'global', reasoningEffort: 'low' }, { modelId: 'build-model', reasoningEffort: 'high' }, { modelId: 'plan-model', reasoningEffort: 'high' }
+    { modelId: 'plan-model', reasoningEffort: 'high' }, { modelId: 'session', reasoningEffort: null }, { modelId: 'global', reasoningEffort: 'low' }, { modelId: 'build-model', reasoningEffort: 'high' }, { modelId: 'session', reasoningEffort: 'low' },
+    { modelId: null, reasoningEffort: null, modelSelectionRequired: true },
+    { modelId: null, reasoningEffort: null, modelSelectionRequired: true }
   ])
 })

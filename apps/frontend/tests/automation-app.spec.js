@@ -125,6 +125,12 @@ it('saves and clears the run-only model override and preserves it when pausing',
   expect(store.updateAutomation).toHaveBeenLastCalledWith('automation', expect.objectContaining({ modelId: 'model' }))
 })
 
+it('disables manual start until a replacement for the private model is selected', async () => {
+  await mount({ ...definition(), enabled: false, modelSelectionRequired: true })
+  const start = [...root.querySelectorAll('button')].find((button) => button.textContent.includes('Jetzt ausführen'))
+  expect(start?.disabled).toBe(true)
+})
+
 it('saves an event trigger through the normal automation form', async () => {
   const { page, store } = await mount()
   root.querySelector('.q-checkbox').click()

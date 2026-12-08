@@ -35,6 +35,7 @@ from mato_loop_backend.api.routes.providers import (
 from mato_loop_backend.api.routes.providers import (
     test_model as run_model_test,
 )
+from mato_loop_backend.models import ChatSession
 from mato_loop_backend.providers import azure_speech
 from mato_loop_backend.providers.codex import oauth as codex_oauth
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
@@ -48,7 +49,9 @@ from mato_loop_backend.settings import (
     ToolSettings,
     UserAiSettings,
 )
+from mato_loop_backend.settings.effective import apply_session_ai
 from mato_loop_backend.settings.models import (
+    GENERAL_PROFILE_ID,
     LlmProviderConfig,
     MemoryPolicy,
     ModelAvailability,
@@ -66,6 +69,7 @@ from mato_loop_backend.settings.models import (
 def _db() -> AsyncMock:
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
+    db.scalars.return_value = Mock(all=Mock(return_value=[]))
     return db
 
 
@@ -366,7 +370,7 @@ async def test_provider_transport_change_invalidates_discovered_models(monkeypat
 
     assert provider.models_last_synced_at is None
     assert model.availability == ModelAvailability.MISSING
-    assert defaults.default_model_id == model.id
+    assert defaults.default_model_id is None
 
 
 async def test_update_openai_provider_rejects_other_adapter(monkeypatch) -> None:
@@ -387,7 +391,7 @@ async def test_update_openai_provider_rejects_other_adapter(monkeypatch) -> None
     assert exc_info.value.code == "provider.notFound"
 
 
-async def test_sync_adds_updates_and_marks_discovered_models_missing(monkeypatch) -> None:
+async def test_sync_adds_updates_and_removes_missing_discovered_models(monkeypatch) -> None:
     provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
     manual = ModelConfig(provider_id=provider.id, model_id="same", name="Manuell")
     present = ModelConfig(
@@ -440,7 +444,7 @@ async def test_sync_adds_updates_and_marks_discovered_models_missing(monkeypatch
     assert present.availability == ModelAvailability.AVAILABLE
     assert present.last_seen_at is not None
     assert present.discovery_metadata == {"owned_by": "vendor"}
-    assert missing.availability == ModelAvailability.MISSING
+    assert missing not in settings.models
     added = next(item for item in settings.models if item.model_id == "opaque/vendor:model@1")
     assert added.origin == ModelOrigin.DISCOVERED
     assert added.enabled is False
@@ -450,7 +454,7 @@ async def test_sync_adds_updates_and_marks_discovered_models_missing(monkeypatch
     assert added.use_discovered_context_window is True
     assert added.max_output_tokens is None
     assert added.discovered_max_output_tokens is None
-    assert defaults.default_model_id == missing.id
+    assert defaults.default_model_id is None
     assert provider.models_last_synced_at is not None
     assert result["models"][-1]["modelId"] == "opaque/vendor:model@1"
 
@@ -823,7 +827,7 @@ async def test_manual_model_crud_and_toggles(monkeypatch) -> None:
 
     await set_model_enabled(model.id, EnabledRequest(enabled=False), db)
     assert model.enabled is False
-    assert defaults.default_model_id == model.id
+    assert defaults.default_model_id is None
     assert defaults.compaction_model_id is None
     assert defaults.title_generation_model_id is None
 
@@ -846,7 +850,7 @@ async def test_manual_model_crud_and_toggles(monkeypatch) -> None:
     assert updated.supports_parallel_tool_calls is False
 
     await set_provider_enabled(provider.id, EnabledRequest(enabled=False), db)
-    assert defaults.default_model_id == model.id
+    assert defaults.default_model_id is None
 
     provider.enabled = True
     await delete_model(updated.id, db)
@@ -875,9 +879,10 @@ async def test_instance_model_disable_removes_default_references_for_all_users(
         SettingsStore,
         "load_optional",
         AsyncMock(
-            side_effect=lambda _db, _kind, *, user_id=None, **_kwargs: instance if user_id is None else dict(
-                user_documents
-            )[user_id]
+            side_effect=lambda _db, kind, *, user_id=None, **_kwargs: (
+                (instance if user_id is None else dict(user_documents)[user_id])
+                if kind in {ModelDefaultsSettings, UserModelDefaultsSettings} else None
+            )
         ),
     )
     save = AsyncMock()
@@ -890,7 +895,8 @@ async def test_instance_model_disable_removes_default_references_for_all_users(
 
     overrides = [instance, *(document for _, document in user_documents)]
     assert all(
-        override.profile_models[profile_id].model_id == model.id and not set(override.model_dump(exclude_none=True)) & {
+        profile_id not in override.profile_models and not set(override.model_dump(exclude_none=True)) & {
+            "default_model_id",
             "compaction_model_id",
             "title_generation_model_id",
         }
@@ -910,7 +916,7 @@ async def test_personal_model_delete_cleans_only_owner_defaults(
     instance = ModelDefaultsSettings(default_model_id=model.id)
     personal = UserModelDefaultsSettings(default_model_id=model.id)
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=instance))
-    load_optional = AsyncMock(return_value=personal)
+    load_optional = AsyncMock(side_effect=lambda _db, kind, **_kwargs: personal if kind is UserModelDefaultsSettings else None)
     monkeypatch.setattr(SettingsStore, "load_optional", load_optional)
     list_scopes = AsyncMock()
     monkeypatch.setattr(SettingsStore, "list_user_scopes", list_scopes)
@@ -920,8 +926,8 @@ async def test_personal_model_delete_cleans_only_owner_defaults(
     await ProviderSettingsService.delete_model(db, ai, owner_id, model.id)
 
     assert instance.default_model_id == model.id
-    assert personal.default_model_id == model.id
-    load_optional.assert_awaited_once_with(
+    assert personal.default_model_id is None
+    load_optional.assert_any_await(
         db, UserModelDefaultsSettings, user_id=owner_id, for_update=True
     )
     list_scopes.assert_not_awaited()
@@ -988,6 +994,25 @@ async def test_duplicate_model_id_is_rejected_per_provider(monkeypatch) -> None:
     assert exc_info.value.code == "provider.modelIdConflict"
 
 
+async def test_removing_private_override_does_not_expose_history_to_public_session_model(monkeypatch):
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
+    public = ModelConfig(provider_id=provider.id, model_id="public")
+    private = ModelConfig(provider_id=provider.id, model_id="private", trust_level="private")
+    settings = AiSettings(providers=[provider], models=[public, private])
+    _mock_settings(monkeypatch, settings)
+    session = ChatSession(
+        agent_profile_id=GENERAL_PROFILE_ID,
+        model_config_id=public.id,
+        session_profile={"agent_models": {str(GENERAL_PROFILE_ID): {"model_id": str(private.id)}}},
+    )
+    db = _db()
+    db.scalars.return_value.all.return_value = [session]
+
+    await ProviderSettingsService.delete_model(db, settings, None, private.id)
+
+    assert apply_session_ai(settings, session)._model_selection_required
+
+
 @pytest.mark.parametrize("scope", ["instance", "personal"])
 @pytest.mark.parametrize("origin", [ModelOrigin.MANUAL, ModelOrigin.DISCOVERED])
 async def test_model_delete_clears_defaults_and_sessions_in_its_scope(
@@ -1022,7 +1047,7 @@ async def test_model_delete_clears_defaults_and_sessions_in_its_scope(
         return settings if loaded_type is settings_type else instance
 
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=load))
-    monkeypatch.setattr(SettingsStore, "load_optional", AsyncMock(return_value=defaults))
+    monkeypatch.setattr(SettingsStore, "load_optional", AsyncMock(side_effect=lambda _db, kind, **_kwargs: defaults if isinstance(defaults, kind) else None))
     monkeypatch.setattr(SettingsStore, "list_user_scopes", AsyncMock(return_value=[]))
     monkeypatch.setattr(SettingsStore, "save", AsyncMock())
     db = _db()
@@ -1030,10 +1055,8 @@ async def test_model_delete_clears_defaults_and_sessions_in_its_scope(
     await delete_model(model.id, db, scope=scope, user=user)
 
     assert settings.models == []
-    assert defaults.default_model_id == model.id
-    assert all(getattr(defaults, field) is None for field in default_fields if field != 'default_model_id')
+    assert all(getattr(defaults, field) is None for field in default_fields)
     assert defaults.dreaming_reasoning_effort is None
-    db.execute.assert_not_awaited()
 
 
 async def test_model_specific_test_uses_selected_model(monkeypatch) -> None:
@@ -1085,7 +1108,7 @@ async def test_provider_delete_clears_default_without_selecting_another(monkeypa
     await delete_provider(first_provider.id, _db())
 
     assert settings.models == [second_model]
-    assert defaults.default_model_id == first_model.id
+    assert defaults.default_model_id is None
     assert defaults.compaction_model_id is None
     assert defaults.title_generation_model_id is None
 
@@ -1295,7 +1318,6 @@ async def test_provider_deletion_clears_sessions_and_credentials_in_its_scope(
 
     await delete_provider(provider.id, db, scope=scope, user=user)
 
-    db.execute.assert_not_awaited()
     delete_credential.assert_awaited_once_with(
         db, provider.credential_id, owner_id=user.id if scope == "personal" else None
     )
@@ -1520,10 +1542,13 @@ async def test_provider_identity_updates_invalidate_caps_in_both_origins(monkeyp
     assert untouched.discovered_max_output_tokens == 256
     monkeypatch.setattr(ProviderService, "discover_models", AsyncMock(return_value=[]))
     await sync_provider_models(provider.id, _db())
-    assert model.discovered_max_output_tokens is None
-    assert model.enabled is True
-    assert model.availability == (ModelAvailability.MISSING if origin == ModelOrigin.DISCOVERED else ModelAvailability.AVAILABLE)
-    assert model.max_output_tokens == 64_000
+    if origin == ModelOrigin.DISCOVERED:
+        assert model not in settings.models
+    else:
+        assert model.discovered_max_output_tokens is None
+        assert model.enabled is True
+        assert model.availability == ModelAvailability.AVAILABLE
+        assert model.max_output_tokens == 64_000
     assert untouched.discovered_max_output_tokens == 256
 
 

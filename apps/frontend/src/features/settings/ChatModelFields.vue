@@ -17,7 +17,7 @@ const props = defineProps({ modelValue: { type: Object, required: true }, inheri
 const emit = defineEmits(['update:modelValue'])
 const providers = useProviderStore()
 const selected = computed(() => (providers.availableModels || providers.models).find((model) => model.id === (props.modelValue.modelId || props.inherited.modelId)))
-const modelOptions = computed(() => [{ label: 'Automatische Auswahl', value: null }, ...providers.selectionOptions(props.modelValue.modelId || props.inherited.modelId, true)])
+const modelOptions = computed(() => [{ label: 'Automatische Auswahl', value: null }, ...providers.selectionOptions(true)])
 const reasoningOptions = computed(() => [{ label: 'Automatische Auswahl', value: null }, ...modelReasoningEffortOptions(selected.value).filter((item) => item.value !== null)])
 const reasoningLabel = computed(() => {
   const inherited = selected.value?.reasoningEfforts?.includes(props.inherited.reasoningEffort) ? props.inherited.reasoningEffort : null

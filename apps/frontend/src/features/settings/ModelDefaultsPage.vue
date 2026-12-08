@@ -108,7 +108,7 @@ const fields = [
   { key: 'realtimeModelId', label: 'Echtzeit-Sprachmodus', capability: 'realtime_audio' },
   { key: 'audioGenerationModelId', label: 'Audioerzeugung', capability: 'audio_generation' }, { key: 'audioTranscriptionModelId', label: 'Transkription', capability: 'audio_transcription' }
 ]
-const options = (field) => [{ label: 'Automatische Auswahl', value: null }, ...(field.options ? providers[field.options] : providers.selectionOptions(form.value[field.key], field.tools, field.capability || 'chat'))]
+const options = (field) => [{ label: 'Automatische Auswahl', value: null }, ...(field.options ? providers[field.options] : providers.selectionOptions(field.tools, field.capability || 'chat'))]
 const effectiveLabel = (field) => {
   const modelId = form.value[field.key] || store.inherited[field.key]
     || (field.key === 'imageEditingModelId' ? form.value.imageGenerationModelId || store.inherited.imageGenerationModelId : null)

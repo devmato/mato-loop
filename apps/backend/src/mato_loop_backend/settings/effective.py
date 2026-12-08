@@ -34,6 +34,7 @@ from mato_loop_backend.settings.models import (
     UserIntegrationSettings,
     UserModelDefaultsSettings,
     UserToolSettings,
+    effective_model_trust,
     resolve_agent_profile,
 )
 from mato_loop_backend.settings.session_profiles import ChatModelOverride, SessionProfileSnapshot
@@ -44,20 +45,37 @@ if TYPE_CHECKING:
 
 def apply_session_ai(settings: AiSettings, session: ChatSession, profile_id: UUID | None = None) -> AiSettings:
     from mato_loop_backend.providers.reasoning import reasoning_profile
-    from mato_loop_backend.providers.settings_service import available_model
+    from mato_loop_backend.providers.settings_service import available_model, retired_model
 
     effective = settings.model_copy(deep=True)
     configuration = SessionProfileSnapshot.model_validate(session.session_profile or {})
     agent_id = profile_id or session.agent_profile_id
     override = configuration.agent_models.get(agent_id, ChatModelOverride())
     profile_override = settings.profile_models.get(agent_id, ChatModelOverride())
-    candidates = (override.model_id, session.model_config_id, profile_override.model_id, settings.default_model_id)
-    effective.default_model_id = next((model_id for model_id in candidates if model_id is not None), None)
-    effective.reasoning_effort = override.reasoning_effort or session.reasoning_effort or profile_override.reasoning_effort or effective.reasoning_effort
-    inherited_reasoning = override.reasoning_effort is None and session.reasoning_effort is None
+    choices = (override, ChatModelOverride(model_id=session.model_config_id, reasoning_effort=session.reasoning_effort),
+               profile_override, ChatModelOverride(model_id=settings.default_model_id, reasoning_effort=settings.reasoning_effort))
+    valid = [index for index, choice in enumerate(choices) if choice.model_id is None or not retired_model(settings, choice.model_id)]
+    selected = next((index for index in valid if choices[index].model_id is not None), None)
+    effective.default_model_id = choices[selected].model_id if selected is not None else None
+    model = available_model(settings, effective.default_model_id)
+    provider = next((item for item in settings.providers if model and item.id == model.provider_id), None)
+    # An inherited default is not consent to send existing private history to a public model.
+    effective._model_selection_required = bool(
+        provider and model and effective_model_trust(provider, model) == TrustLevel.PUBLIC
+        and (
+            agent_id in configuration.model_reselection_agent_ids
+            or (session.trust_level == TrustLevel.PRIVATE
+                and (selected >= 2 or any(index not in valid for index in range(selected))))
+        )
+    )
+    if effective._model_selection_required:
+        effective.default_model_id = None
+        effective.reasoning_effort = None
+        return effective
+    effort_index = next((index for index in valid if choices[index].reasoning_effort is not None), None)
+    effective.reasoning_effort = choices[effort_index].reasoning_effort if effort_index is not None else None
+    inherited_reasoning = effort_index is not None and effort_index >= 2
     if effective.reasoning_effort is not None and inherited_reasoning:
-        model = available_model(settings, effective.default_model_id)
-        provider = next((item for item in settings.providers if model and item.id == model.provider_id), None)
         profile = reasoning_profile(model.model_id, model.discovery_metadata) if model else None
         if not (provider and (
             provider.adapter_type in {"openai-codex", "lemonade"}
@@ -152,18 +170,16 @@ async def load_effective_agent_identity(
 
 
 async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal: bool = True) -> AiSettings:
+    from mato_loop_backend.providers.settings_service import without_retired_defaults
+
     inventory = await SettingsStore.load(db, AiProviderSettings)
     defaults = await SettingsStore.load_optional(db, ModelDefaultsSettings) or ModelDefaultsSettings()
-    values = defaults.model_dump(include=set(ModelDefaults.model_fields), exclude_none=True)
+    defaults = without_retired_defaults(inventory, defaults)
+    instance = AiSettings.model_validate({**inventory.model_dump(include=set(AiProviderSettings.model_fields)),
+                                         **defaults.model_dump(include=set(ModelDefaults.model_fields), exclude_none=True)})
     personal_defaults = None
     if include_personal and await personal_settings_allowed(db, user_id, defaults.personal_settings_enabled):
         personal_defaults = await SettingsStore.load_optional(db, UserModelDefaultsSettings, user_id=user_id) or UserModelDefaultsSettings()
-        values.update(personal_defaults.model_dump(exclude={"profile_models", "speech_generation_voices"}, exclude_none=True))
-        values["speech_generation_voices"] = {
-            **defaults.speech_generation_voices,
-            **personal_defaults.speech_generation_voices,
-        }
-    instance = AiSettings.model_validate({**inventory.model_dump(include=set(AiProviderSettings.model_fields)), **values})
     personal = await SettingsStore.load_optional(db, UserAiSettings, user_id=user_id) if include_personal else None
     for provider in instance.providers:
         provider.owner_id = None
@@ -178,6 +194,11 @@ async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal
         )
 
     if personal_defaults is not None:
+        personal_defaults = without_retired_defaults(instance, personal_defaults)
+        for field in set(ModelDefaults.model_fields) - {"profile_models", "speech_generation_voices"}:
+            if (value := getattr(personal_defaults, field)) is not None:
+                setattr(instance, field, value)
+        instance.speech_generation_voices.update(personal_defaults.speech_generation_voices)
         for profile_id, choice in personal_defaults.profile_models.items():
             fields = choice.model_dump(exclude_none=True)
             inherited = instance.profile_models.get(profile_id, ChatModelOverride())

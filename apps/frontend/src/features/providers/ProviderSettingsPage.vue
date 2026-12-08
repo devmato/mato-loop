@@ -618,6 +618,10 @@ async function toggleProvider(provider, enabled) {
 }
 
 async function toggleModel(model, provider, enabled) {
+  if (!enabled && !await confirm(
+    `Modell „${model.name || model.modelId}“ deaktivieren? Es verschwindet aus der Modellauswahl und seine Zuordnungen werden zurückgesetzt.`,
+    'Modell deaktivieren', { okLabel: 'Deaktivieren' }
+  )) return
   modelToggleLoading[model.id] = true
   try {
     await prepareScope(provider.scope)

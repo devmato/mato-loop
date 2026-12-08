@@ -136,18 +136,7 @@ export const useProviderStore = defineStore('providers', {
     visionModelOptions: (state) => effectiveVisionModelOptions(state),
     videoModelOptions: (state) => effectiveVideoModelOptions(state),
     audioAnalysisModelOptions: (state) => effectiveAudioAnalysisModelOptions(state),
-    selectionOptions: (state) => (modelId, requiresTools = false, capability = 'chat') => {
-      const options = effectiveModelOptions(state, capability, requiresTools)
-      if (!modelId || options.some((option) => option.value === modelId)) return options
-      const models = state.availableModels || state.models
-      const providers = state.availableProviders || state.providers
-      const selectedModel = models.find((model) => model.id === modelId)
-      if (selectedModel) {
-        const provider = providers.find((item) => item.id === selectedModel.providerId)
-        return [modelOption(selectedModel, provider, true), ...options]
-      }
-      return [{ label: 'Modell nicht verfügbar', primaryLabel: 'Modell nicht verfügbar', value: modelId, disable: true }, ...options]
-    }
+    selectionOptions: (state) => (requiresTools = false, capability = 'chat') => effectiveModelOptions(state, capability, requiresTools)
   },
   actions: {
     async fetchAccountQuota(providerId, { refresh = false } = {}) {

@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from mato_loop_backend.providers.settings_service import available_model
+from mato_loop_backend.providers.settings_service import available_model, retired_model
 from mato_loop_backend.sessions.service import SessionServiceError
 from mato_loop_backend.settings import (
     SettingsStore,
@@ -16,6 +16,15 @@ from mato_loop_backend.settings.session_profiles import (
     SessionTemplatesSettings,
     UserSessionTemplatesSettings,
 )
+
+
+def without_retired_agent_models(ai, configuration):
+    return configuration.model_copy(update={
+        "agent_models": {
+            key: choice for key, choice in configuration.agent_models.items()
+            if choice.model_id is None or not retired_model(ai, choice.model_id)
+        },
+    })
 
 
 def validate_chat_model(ai, choice: ChatModelOverride, inherited_model_id=None, *, defer_unavailable=False):

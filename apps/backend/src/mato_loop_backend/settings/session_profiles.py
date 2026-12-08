@@ -49,6 +49,7 @@ class SessionProfileConfig(BaseModel):
 class SessionProfileSnapshot(SessionProfileConfig):
     template_id: UUID | None = None
     context_state: SessionContextState = Field(default_factory=SessionContextState)
+    model_reselection_agent_ids: list[UUID] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class SessionTemplate(SessionProfileConfig, ChatModelOverride):

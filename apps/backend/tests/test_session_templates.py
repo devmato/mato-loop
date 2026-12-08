@@ -189,7 +189,7 @@ async def test_standard_model_change_revalidates_preserved_profile_reasoning(doc
 
 
 @pytest.mark.parametrize("unavailable", ["missing", "providers_disabled"])
-async def test_unavailable_personal_profile_model_keeps_selection(documents, unavailable):
+async def test_unavailable_personal_profile_model_inherits_valid_default(documents, unavailable):
     user_id = uuid4()
     provider = LlmProviderConfig(name="Global", adapter_type="openai-compatible")
     standard, profile = [ModelConfig(provider_id=provider.id, model_id=name) for name in ("standard", "profile")]
@@ -201,8 +201,10 @@ async def test_unavailable_personal_profile_model_keeps_selection(documents, una
     documents[UserModelDefaultsSettings, user_id] = UserModelDefaultsSettings(profile_models={PLAN_PROFILE_ID: ChatModelOverride(model_id=personal.id)})
     db = AsyncMock(spec=AsyncSession)
     db.get.return_value = UserAccount(id=user_id, is_admin=False)
-    selected = apply_session_ai(await load_effective_ai(db, user_id), ChatSession(agent_profile_id=PLAN_PROFILE_ID))
-    assert selected.default_model_id == personal.id
+    ai = await load_effective_ai(db, user_id)
+    fresh = apply_session_ai(ai, ChatSession(agent_profile_id=PLAN_PROFILE_ID))
+    private = apply_session_ai(ai, ChatSession(agent_profile_id=PLAN_PROFILE_ID, trust_level="private"))
+    assert (fresh.default_model_id, private.default_model_id, private._model_selection_required) == (profile.id, None, True)
 
 
 @pytest.mark.parametrize("invalid", ["profile", "model", "tools", "reasoning"])
@@ -259,7 +261,7 @@ async def test_agent_model_requires_configured_selection(documents, explicit):
     documents[AiProviderSettings, None] = AiProviderSettings(providers=[provider], models=models)
     documents[ModelDefaultsSettings, None] = ModelDefaultsSettings(default_model_id=models[0].id if explicit else None)
     effective = await load_effective_ai(AsyncMock(spec=AsyncSession), uuid4())
-    assert effective.default_model_id == (models[0].id if explicit else None)
+    assert effective.default_model_id is None
 
 
 @pytest.mark.parametrize("scope,allowed,admin,available", [
@@ -350,6 +352,8 @@ async def test_personal_gates_and_admin_exception(documents, admin):
     db.get.return_value = user
     personal_model = uuid4()
     own = SessionTemplate(name="Own", agent_ids=[GENERAL_PROFILE_ID], start_agent_id=GENERAL_PROFILE_ID)
+    provider = LlmProviderConfig(name="Provider", adapter_type="openai-compatible")
+    documents[AiProviderSettings, None] = AiProviderSettings(providers=[provider], models=[ModelConfig(id=personal_model, provider_id=provider.id, model_id="personal")])
     documents[ModelDefaultsSettings, None] = ModelDefaultsSettings(personal_settings_enabled=False, profile_models={PLAN_PROFILE_ID: ChatModelOverride(reasoning_effort="low")})
     documents[UserModelDefaultsSettings, user.id] = UserModelDefaultsSettings(default_model_id=personal_model, profile_models={PLAN_PROFILE_ID: ChatModelOverride(reasoning_effort="high")})
     documents[SessionTemplatesSettings, None] = SessionTemplatesSettings(personal_settings_enabled=False)
@@ -357,7 +361,7 @@ async def test_personal_gates_and_admin_exception(documents, admin):
     ai = await load_effective_ai(db, user.id)
     assert (ai.default_model_id, ai.profile_models[PLAN_PROFILE_ID].reasoning_effort, len(await available_templates(db, user.id))) == (personal_model if admin else None, "high" if admin else "low", 3 if admin else 2)
     if admin:
-        await save_defaults(ModelDefaults(), user, db, "personal")
+        await save_defaults(ModelDefaults(profile_models={}), user, db, "personal")
         await save_template(own.id, own, user, db, "personal")
     else:
         with pytest.raises(ApiError, match="modelDefaults.personalDisabled"):

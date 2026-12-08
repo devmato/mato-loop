@@ -977,6 +977,14 @@ async def test_can_disable_automation_with_unchanged_unavailable_model(monkeypat
     assert automation.enabled is False
 
 
+async def test_manual_start_requires_reselection_after_private_model_removal(monkeypatch):
+    automation = Automation(id=uuid4(), user_id=uuid4(), model_reselection_required=True)
+    monkeypatch.setattr(AutomationService, "owned", AsyncMock(return_value=automation))
+
+    with pytest.raises(AutomationError, match="session.modelSelectionRequired"):
+        await AutomationService.enqueue_manual(AsyncMock(spec=AsyncSession), automation.id, automation.user_id)
+
+
 async def test_unavailable_automation_override_fails_without_starting_runtime(monkeypatch):
     from mato_loop_backend.agent.runtime import AgentRuntime
     from mato_loop_backend.settings import AiSettings

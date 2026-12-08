@@ -1536,11 +1536,13 @@ async def prepare_new_session(
     handoff_private: bool = False,
     lock_profile: bool = False,
 ) -> tuple[ChatSession, AiSettings, str | None]:
+    from mato_loop_backend.providers.settings_service import retired_model
     from mato_loop_backend.sessions.commands import command_profile_id
     from mato_loop_backend.sessions.templates import (
         load_template,
         validate_chat_model,
         validate_session_profile,
+        without_retired_agent_models,
     )
     from mato_loop_backend.settings.session_profiles import ChatModelOverride
 
@@ -1548,6 +1550,7 @@ async def prepare_new_session(
     configuration = payload.session_profile or template.snapshot()
     # Initial client notes cannot self-declare public classification or a host revision.
     configuration.context_state = configuration.context_state.model_copy(update={"trust_level": "private", "revision": 0})
+    configuration.model_reselection_agent_ids = []
     configuration.template_id = template.id
     configuration.worktrees_enabled = template.worktrees_enabled
     agent_profile_id = command_profile_id(command, payload.agent_profile_id or template.start_agent_id)
@@ -1564,6 +1567,9 @@ async def prepare_new_session(
     configured_model = payload.model_id if "model_id" in fields else template.model_id
     configured_reasoning = payload.reasoning_effort if "reasoning_effort" in fields else template.reasoning_effort
     ai = await validate_session_profile(db, user_id, configuration, model_id=configured_model, defer_unavailable=True)
+    if configured_model is not None and retired_model(ai, configured_model):
+        configured_model = configured_reasoning = None
+    configuration = without_retired_agent_models(ai, configuration)
     validate_chat_model(ai, ChatModelOverride(model_id=configured_model, reasoning_effort=configured_reasoning), defer_unavailable=True)
     await validate_agent_profile(db, user_id, agent_profile_id, for_update=lock_profile)
     agent_id = (
@@ -2363,8 +2369,8 @@ async def update_session(
     ) or (
         "session_profile" in fields
         and payload.session_profile is not None
-        and payload.session_profile.model_dump(exclude={"agent_models", "context_state", "assistant_context", "keyboard_agent_ids"})
-        != SessionProfileSnapshot.model_validate(item.session_profile or {}).model_dump(exclude={"agent_models", "context_state", "assistant_context", "keyboard_agent_ids"})
+        and payload.session_profile.model_dump(exclude={"agent_models", "context_state", "assistant_context", "keyboard_agent_ids", "model_reselection_agent_ids"})
+        != SessionProfileSnapshot.model_validate(item.session_profile or {}).model_dump(exclude={"agent_models", "context_state", "assistant_context", "keyboard_agent_ids", "model_reselection_agent_ids"})
     ):
         await db.execute(
             delete(PermissionGrant).where(
@@ -2416,8 +2422,20 @@ async def update_session(
         # Context changes use revision-checked state, not profile metadata.
         # update_session holds the owner-bound session row lock before profile effects.
         await db.refresh(item, attribute_names=["session_profile"])
-        stored_context = SessionProfileSnapshot.model_validate(item.session_profile or {}).context_state
-        item.session_profile = {**payload.session_profile.model_dump(mode="json"), "context_state": stored_context.model_dump(mode="json")}
+        stored_profile = SessionProfileSnapshot.model_validate(item.session_profile or {})
+        configuration = payload.session_profile.model_copy(update={
+            "context_state": stored_profile.context_state,
+            "model_reselection_agent_ids": [
+                agent_id for agent_id in stored_profile.model_reselection_agent_ids
+                if not (
+                    "session_template_id" not in fields
+                    and (choice := payload.session_profile.agent_models.get(agent_id)) is not None
+                    and choice.model_id is not None
+                    and choice.model_id != getattr(stored_profile.agent_models.get(agent_id), "model_id", None)
+                )
+            ],
+        })
+        item.session_profile = configuration.model_dump(mode="json")
     if fields & {"session_profile", "agent_profile_id"}:
         from mato_loop_backend.settings.effective import session_agent_allowed
 
@@ -2432,11 +2450,16 @@ async def update_session(
             raise SessionServiceError(400, "session.modelUnavailable")
         if "model_id" in fields:
             item.model_config_id = payload.model_id
+            if payload.model_id is not None and "session_template_id" not in fields:
+                configuration = SessionProfileSnapshot.model_validate(item.session_profile or {})
+                if target_profile_id in configuration.model_reselection_agent_ids:
+                    configuration.model_reselection_agent_ids.remove(target_profile_id)
+                    item.session_profile = configuration.model_dump(mode="json")
         ai = apply_session_ai(ai, item, target_profile_id)
         effective_model_id = ai.default_model_id
-        if not model_available(ai, effective_model_id):
+        if not ai._model_selection_required and not model_available(ai, effective_model_id):
             raise SessionServiceError(409, "session.modelUnavailable")
-        if not model_supports_tools(ai, effective_model_id):
+        if not ai._model_selection_required and not model_supports_tools(ai, effective_model_id):
             raise SessionServiceError(409, "session.modelToolsUnavailable")
     if "agent_profile_id" in fields:
         agent_profile_id = target_profile_id

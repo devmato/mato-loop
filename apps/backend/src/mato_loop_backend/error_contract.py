@@ -463,6 +463,7 @@ _MESSAGES = {
     "question.rejected": "The user dismissed the question without answering.",
     "session.modelToolsUnavailable": "The selected model does not support the required tools.",
     "session.modelUnavailable": "The selected model is unavailable.",
+    "session.modelSelectionRequired": "Choose a model before continuing. A public default cannot be selected automatically for a private session.",
     "session.messageNotFound": "The chat message was not found.",
     "session.automationOutputLinked": "The chat session is an automation output target.",
     "session.automationOutputRequired": "The chat session is required by an automation.",

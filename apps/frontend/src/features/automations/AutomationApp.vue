@@ -40,8 +40,8 @@
               <q-item-section side @click.stop @keydown.stop>
                 <q-btn flat round dense icon="more_vert" :aria-label="`Aktionen für ${item.name}`" :disable="saving || starting">
                   <AppMenu><q-list dense>
-                    <q-item clickable v-close-popup :disable="archived || Boolean(item.effectiveState?.activeRunStatus)" @click="runNow(item)"><q-item-section>Jetzt ausführen</q-item-section></q-item>
-                    <q-item clickable v-close-popup :disable="archived" @click="toggleEnabled(item)"><q-item-section>{{ item.enabled ? 'Deaktivieren' : 'Aktivieren' }}</q-item-section></q-item>
+                    <q-item clickable v-close-popup :disable="archived || item.modelSelectionRequired || Boolean(item.effectiveState?.activeRunStatus)" @click="runNow(item)"><q-item-section>Jetzt ausführen</q-item-section></q-item>
+                    <q-item clickable v-close-popup :disable="archived || item.modelSelectionRequired" @click="toggleEnabled(item)"><q-item-section>{{ item.enabled ? 'Deaktivieren' : 'Aktivieren' }}</q-item-section></q-item>
                     <q-item clickable v-close-popup class="text-negative" @click="remove(item)"><q-item-section>Entfernen</q-item-section></q-item>
                   </q-list></AppMenu>
                 </q-btn>
@@ -55,6 +55,7 @@
             <template #action><q-btn flat no-caps color="primary" label="Aktuellen Stand laden" @click="reload" /></template>
           </q-banner>
           <q-banner v-if="archived" rounded class="app-surface-tonal q-mb-md">Diese Session ist archiviert. Automationen ruhen bis zur Wiederherstellung.</q-banner>
+          <q-banner v-if="definition?.modelSelectionRequired" rounded class="app-surface-tonal q-mb-md">Das private Modell ist nicht mehr verfügbar. Wähle unter Weitere Optionen ein Ausführungsmodell und speichere die Automation.</q-banner>
           <q-form ref="formRef" :inert="saving ? '' : null" @submit.prevent="save">
             <div class="row items-center q-mb-sm">
               <h3 class="text-subtitle2 text-weight-bold q-my-none col">Auftrag</h3>
@@ -110,8 +111,8 @@
         <div v-if="dirty" class="text-caption app-muted q-px-sm q-pb-xs">Ungespeicherte Änderungen</div>
         <div class="row items-center q-gutter-xs">
           <q-btn v-if="dirty || !definition" unelevated no-caps no-wrap color="primary" label="Speichern" :loading="saving" :disable="archived || conflict" @click="save" />
-          <q-btn v-if="definition" :unelevated="!dirty" :flat="dirty" no-caps no-wrap color="primary" icon="play_arrow" label="Jetzt ausführen" :loading="starting" :disable="dirty || archived || conflict || busy || saving" @click="runNow(definition)" />
-          <q-btn v-if="definition && !archived" flat no-caps no-wrap :icon="savedState.enabled ? 'pause' : 'play_arrow'" :label="savedState.enabled ? 'Deaktivieren' : 'Aktivieren'" :disable="dirty || conflict || saving" @click="toggleEnabled(definition)" />
+          <q-btn v-if="definition" :unelevated="!dirty" :flat="dirty" no-caps no-wrap color="primary" icon="play_arrow" label="Jetzt ausführen" :loading="starting" :disable="dirty || archived || conflict || busy || saving || definition.modelSelectionRequired" @click="runNow(definition)" />
+          <q-btn v-if="definition && !archived" flat no-caps no-wrap :icon="savedState.enabled ? 'pause' : 'play_arrow'" :label="savedState.enabled ? 'Deaktivieren' : 'Aktivieren'" :disable="dirty || conflict || saving || definition.modelSelectionRequired" @click="toggleEnabled(definition)" />
         </div>
       </footer>
     </template>
@@ -162,10 +163,10 @@ const taskExpanded = ref(false)
 const expandedSchedule = ref(null)
 const form = reactive({ name: '', task: '', modelId: null, enabled: true, schedules: [], triggers: [] })
 const modelOptions = computed(() => {
-  const options = providers.selectionOptions(form.modelId, true)
+  const options = providers.selectionOptions(true)
+  if (definition.value?.modelSelectionRequired) return options
   return [
     { label: 'Aktuelles Sessionmodell', value: null },
-    ...(form.modelId && !options.some((item) => item.value === form.modelId) ? [{ label: 'Modell nicht verfügbar', value: form.modelId, disable: true }] : []),
     ...options
   ]
 })
@@ -289,7 +290,7 @@ async function save() {
 }
 
 async function runNow(item = definition.value) {
-  if (!item || item.effectiveState?.activeRunStatus || dirty.value || archived.value || starting.value || saving.value || conflict.value || automations.pendingRemovals.has(item.id)) return
+  if (!item || item.modelSelectionRequired || item.effectiveState?.activeRunStatus || dirty.value || archived.value || starting.value || saving.value || conflict.value || automations.pendingRemovals.has(item.id)) return
   const current = version
   starting.value = true
   try { await automations.runNow(item.id, item.revision) } catch {
@@ -298,7 +299,7 @@ async function runNow(item = definition.value) {
 }
 
 async function toggleEnabled(item = definition.value) {
-  if (!item || saving.value || dirty.value || conflict.value || automations.pendingRemovals.has(item.id)) return
+  if (!item || item.modelSelectionRequired || saving.value || dirty.value || conflict.value || automations.pendingRemovals.has(item.id)) return
   const current = version
   saving.value = true
   try {

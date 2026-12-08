@@ -86,6 +86,9 @@
             </div>
           </div>
         </q-banner>
+        <div v-if="effectiveSelection.modelSelectionRequired" class="text-caption app-muted q-mb-xs" role="status">
+          Das öffentliche Standardmodell wird für diesen privaten Verlauf nicht automatisch verwendet. Wähle ein Modell, um fortzufahren.
+        </div>
         <div class="chat-composer__footer row items-center">
           <SessionSettingsFields
             class="chat-composer__fields"
@@ -349,9 +352,9 @@ const audioScope = computed(() => ({
 }))
 const currentDictation = computed(() => props.session && chat.getAudioDictation(audioScope.value.sessionId, audioScope.value.projectId))
 const recordingDuration = computed(() => formatAttachmentDuration(recordingDurationMs.value) || '0:00')
-const effectiveModelId = computed(() => sessionModel(props.session, providers, chat.activeAgentProfileId).modelId)
-const modelAvailable = computed(() => providers.selectionOptions(null, true)
-  .some((option) => option.value === effectiveModelId.value && !option.disable))
+const effectiveSelection = computed(() => sessionModel(props.session, providers, chat.activeAgentProfileId))
+const modelAvailable = computed(() => providers.selectionOptions(true)
+  .some((option) => option.value === effectiveSelection.value.modelId && !option.disable))
 const transcriptionModelAvailable = computed(() => (
   Boolean(providers.modelDefaults.audioTranscriptionModelId)
   && providers.capabilityOptions('audio_transcription')
@@ -397,7 +400,7 @@ const sendDisabled = computed(() => (
   || recording.value
   || finalizing.value
   || sendingRecording.value
-  || (!modelAvailable.value && !webSessionCommand.value && !props.deferSend)
+  || (!webSessionCommand.value && (effectiveSelection.value.modelSelectionRequired || (!modelAvailable.value && !props.deferSend)))
   || !draftHasContent.value
 ))
 const canSendDuringRun = computed(() => props.running && (voiceActivity.value || (

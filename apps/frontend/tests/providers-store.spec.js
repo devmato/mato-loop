@@ -64,9 +64,7 @@ describe('provider store', () => {
       trustIcon: 'public',
       disable: false
     }])
-    for (const id of ['m3', 'deleted']) {
-      expect(store.selectionOptions(id)).toEqual([expect.objectContaining({ value: id, disable: true }), ...store.modelOptions])
-    }
+    expect(store.selectionOptions()).toEqual(store.modelOptions)
   })
 
   it('offers only effective tool-capable chat models for skill creation', () => {
@@ -97,7 +95,7 @@ describe('provider store', () => {
     ]
 
     expect(store.modelOptions.map((option) => option.value)).toEqual(['legacy'])
-    expect(store.selectionOptions(null).map((option) => option.value)).toEqual(['legacy'])
+    expect(store.selectionOptions().map((option) => option.value)).toEqual(['legacy'])
     expect(store.capabilityOptions('image_generation').map((option) => option.value)).toEqual(['image'])
     expect(store.capabilityOptions('speech_generation')).toEqual([])
   })
@@ -394,13 +392,13 @@ describe('provider store', () => {
       { id: 'private', providerId: 'p1', name: 'Privat', enabled: true, trustLevel: null, effectiveTrustLevel: 'private' }
     ]
 
-    expect(store.selectionOptions('public')).toEqual([
+    expect(store.selectionOptions()).toEqual([
       { label: 'Öffentlich · Lokal', primaryLabel: 'Öffentlich', caption: 'Lokal', value: 'public', trustLevel: 'public', trustIcon: 'public', disable: false },
       { label: 'Privat · Lokal', primaryLabel: 'Privat', caption: 'Lokal', value: 'private', trustLevel: 'private', trustIcon: 'lock', disable: false }
     ])
   })
 
-  it('keeps an unavailable default visible without offering it as a new selection', () => {
+  it('omits a disabled model from the selection list', () => {
     const store = useProviderStore()
     store.providers = [{ id: 'p1', name: 'Lokal', enabled: true, adapterType: 'openai-compatible' }]
     store.models = [
@@ -409,8 +407,7 @@ describe('provider store', () => {
     ]
 
     expect(store.modelOptions.map((option) => option.value)).toEqual(['available'])
-    expect(store.selectionOptions('stored')).toEqual([
-      { label: 'Alt · Lokal', primaryLabel: 'Alt', caption: 'Lokal', value: 'stored', trustLevel: 'private', trustIcon: 'lock', disable: true },
+    expect(store.selectionOptions()).toEqual([
       { label: 'Neu · Lokal', primaryLabel: 'Neu', caption: 'Lokal', value: 'available', trustLevel: 'public', trustIcon: 'public', disable: false }
     ])
   })

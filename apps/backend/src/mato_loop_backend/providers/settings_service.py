@@ -1,14 +1,16 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Set
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
+from sqlalchemy import case, cast, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.models import Credential, UserAccount
+from mato_loop_backend.models import Automation, ChatSession, Credential, UserAccount
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.media import media_model_available
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
@@ -26,11 +28,17 @@ from mato_loop_backend.settings.models import (
     ModelAvailability,
     ModelCapability,
     ModelConfig,
+    ModelDefaults,
     ModelDefaultsSettings,
     ModelInputModality,
     ModelOrigin,
     TrustLevel,
     UserModelDefaultsSettings,
+    effective_model_trust,
+)
+from mato_loop_backend.settings.session_profiles import (
+    SessionTemplatesSettings,
+    UserSessionTemplatesSettings,
 )
 
 SettingsApiScope = Literal["instance", "personal"]
@@ -178,6 +186,34 @@ def model_reference_available(
     )
 
 
+def retired_model(settings: AiSettingsBase, model_id: UUID) -> bool:
+    return not any(
+        item.id == model_id and item.enabled and item.availability != ModelAvailability.MISSING
+        for item in settings.models
+    )
+
+
+def without_retired_defaults[Defaults: ModelDefaults](settings: AiSettingsBase, defaults: Defaults) -> Defaults:
+    result = defaults.model_copy(deep=True)
+    for field in DEFAULT_MODEL_FIELDS:
+        value = getattr(result, field)
+        if value is not None and retired_model(settings, value):
+            setattr(result, field, None)
+            if field == "default_model_id":
+                result.reasoning_effort = None
+            elif field == "dreaming_model_id":
+                result.dreaming_reasoning_effort = None
+    result.profile_models = {
+        key: choice for key, choice in result.profile_models.items()
+        if choice.model_id is None or not retired_model(settings, choice.model_id)
+    }
+    result.speech_generation_voices = {
+        key: value for key, value in result.speech_generation_voices.items()
+        if not retired_model(settings, key)
+    }
+    return result
+
+
 def _ensure_unique_model_id(
     settings: AiSettingsBase,
     *,
@@ -212,10 +248,13 @@ async def clear_invalid_model_defaults(
     settings: AiSettingsDocument,
     owner_id: UUID | None,
     candidate_ids: set[UUID],
+    *,
+    private_candidates: Set[UUID] = frozenset(),
 ) -> None:
     if not candidate_ids:
         return
 
+    retired_ids = {model_id for model_id in candidate_ids if retired_model(settings, model_id)}
     owners = [owner_id] if owner_id else [None, *await SettingsStore.list_user_scopes(db, UserModelDefaultsSettings)]
     for user_id in owners:
         document = await SettingsStore.load_optional(db, UserModelDefaultsSettings if user_id else ModelDefaultsSettings, user_id=user_id, for_update=True)
@@ -223,13 +262,19 @@ async def clear_invalid_model_defaults(
             continue
         changed = False
         for field in DEFAULT_MODEL_FIELDS:
-            if field == "default_model_id":
-                continue  # Keep the unavailable chat selection until its owner replaces it.
             value = getattr(document, field)
+            if field == "default_model_id" and value not in retired_ids:
+                continue
             if value in candidate_ids and not model_reference_available(settings, field, value):
                 setattr(document, field, None)
-                if field == "dreaming_model_id":
+                if field == "default_model_id":
+                    document.reasoning_effort = None
+                elif field == "dreaming_model_id":
                     document.dreaming_reasoning_effort = None
+                changed = True
+        for profile_id, choice in list(document.profile_models.items()):
+            if choice.model_id in retired_ids:
+                del document.profile_models[profile_id]
                 changed = True
         for model_id, voice in list(document.speech_generation_voices.items()):
             if model_id not in candidate_ids:
@@ -244,6 +289,76 @@ async def clear_invalid_model_defaults(
                 changed = True
         if changed:
             await SettingsStore.save(db, document, user_id=user_id)
+
+    if not retired_ids:
+        return
+    owners = [owner_id] if owner_id else [None, *await SettingsStore.list_user_scopes(db, UserSessionTemplatesSettings)]
+    for user_id in owners:
+        kind = UserSessionTemplatesSettings if user_id else SessionTemplatesSettings
+        templates = await SettingsStore.load_optional(db, kind, user_id=user_id, for_update=True)
+        if templates is None:
+            continue
+        changed = False
+        for template in templates.templates:
+            if template.model_id in retired_ids:
+                template.model_id = template.reasoning_effort = None
+                changed = True
+            for profile_id, choice in list(template.agent_models.items()):
+                if choice.model_id in retired_ids:
+                    del template.agent_models[profile_id]
+                    changed = True
+        if changed:
+            await SettingsStore.save(db, templates, user_id=user_id)
+
+    # Keep historical run bindings intact; only future session and automation choices change.
+    retired_strings = {str(model_id) for model_id in retired_ids}
+    private_retired = private_candidates & retired_ids
+    private_retired_strings = {str(model_id) for model_id in private_retired}
+    sessions = select(ChatSession).where(or_(
+        ChatSession.model_config_id.in_(retired_ids),
+        *(ChatSession.session_profile.path_exists(cast(
+            f'$.agent_models.* ? (@.model_id == "{model_id}")', JSONPATH,
+        )) for model_id in sorted(retired_ids)),
+    ))
+    automations = update(Automation).where(Automation.model_id.in_(retired_ids))
+    if owner_id is not None:
+        sessions = sessions.where(ChatSession.user_id == owner_id)
+        automations = automations.where(Automation.user_id == owner_id)
+    for session in (await db.scalars(sessions.order_by(ChatSession.id).with_for_update().execution_options(populate_existing=True))).all():
+        data = session.session_profile or {}
+        needs_selection = set(data.get("model_reselection_agent_ids", []))
+        if session.model_config_id in private_retired and session.agent_profile_id is not None:
+            needs_selection.add(str(session.agent_profile_id))
+        if session.model_config_id in retired_ids:
+            session.model_config_id = None
+            session.reasoning_effort = None
+        choices = data.get("agent_models", {})
+        remaining = {key: value for key, value in choices.items() if value.get("model_id") not in retired_strings}
+        if len(remaining) != len(choices):
+            needs_selection.update(
+                key for key in choices.keys() - remaining.keys()
+                if session.trust_level == TrustLevel.PRIVATE or choices[key].get("model_id") in private_retired_strings
+            )
+        if len(remaining) != len(choices) or needs_selection != set(data.get("model_reselection_agent_ids", [])):
+            session.session_profile = {
+                **data, "agent_models": remaining,
+                **({"model_reselection_agent_ids": sorted(needs_selection)} if needs_selection else {}),
+            }
+    # A scheduler cannot consent to switching a private automation to a public
+    # session model. Require the owner to review it before enabling it again.
+    await db.execute(automations.values(
+        model_id=None, revision=Automation.revision + 1,
+        **({
+            "enabled": case((Automation.model_id.in_(private_retired), False), else_=Automation.enabled),
+            "model_reselection_required": Automation.model_reselection_required | Automation.model_id.in_(private_retired),
+        } if private_retired else {}),
+    ))
+
+
+def private_models(settings: AiSettingsBase, candidates: set[UUID]) -> set[UUID]:
+    providers = {item.id: item for item in settings.providers}
+    return {item.id for item in settings.models if item.id in candidates
+            and item.provider_id in providers and effective_model_trust(providers[item.provider_id], item) == TrustLevel.PRIVATE}
 
 
 class ProviderSettingsService:
@@ -301,6 +416,12 @@ class ProviderSettingsService:
         credential_id = provider_config.credential_id if provider_config else None
         previous_config = dict(provider_config.config) if provider_config else None
         stripped_key = api_key.strip() if api_key else ""
+        invalidated_model_ids = (
+            {item.id for item in settings.models if item.provider_id == provider_config.id}
+            if provider_config is not None and (previous_config != config or stripped_key or remove_api_key)
+            else set()
+        )
+        private_candidates = private_models(settings, invalidated_model_ids) if invalidated_model_ids else set()
         if remove_api_key and credential_id:
             await delete_credential(
                 db, credential_id, owner_id=provider_config.owner_id
@@ -347,11 +468,8 @@ class ProviderSettingsService:
                 db,
                 settings,
                 owner_id,
-                {
-                    item.id
-                    for item in settings.models
-                    if item.provider_id == provider_config.id
-                },
+                invalidated_model_ids,
+                private_candidates=private_candidates,
             )
         await cls.save(db, settings, owner_id)
         return provider_config
@@ -472,16 +590,15 @@ class ProviderSettingsService:
             db, current_provider, load_credential=load_credential
         ):
             raise ProviderSettingsError("provider.configurationChanged")
+        previous_ids = {item.id for item in settings.models if item.provider_id == provider_id}
+        private_candidates = private_models(settings, previous_ids)
         cls._reconcile_discovered_models(settings, current_provider, discovered)
         await clear_invalid_model_defaults(
             db,
             settings,
             owner_id,
-            {
-                item.id
-                for item in settings.models
-                if item.provider_id == current_provider.id
-            },
+            previous_ids,
+            private_candidates=private_candidates,
         )
         await cls.save(db, settings, owner_id)
         await db.commit()
@@ -644,6 +761,11 @@ class ProviderSettingsService:
                     value.supports_streaming = (
                         ModelCapability.CHAT in discovered_model.capabilities
                     )
+        settings.models = [
+            item for item in settings.models
+            if not (item.provider_id == provider_config.id
+                    and item.origin == ModelOrigin.DISCOVERED and item.model_id not in discovered_by_id)
+        ]
         for value in settings.models:
             if (
                 value.provider_id == provider_config.id
@@ -651,8 +773,6 @@ class ProviderSettingsService:
             ):
                 value.discovered_max_prompt_tokens = None
                 value.discovered_max_output_tokens = None
-                if value.origin == ModelOrigin.DISCOVERED:
-                    value.availability = ModelAvailability.MISSING
         provider_config.models_last_synced_at = synced_at
 
     @classmethod
@@ -744,9 +864,10 @@ class ProviderSettingsService:
                 if key not in {"api_model_id", "service_tier", "supports_reasoning_effort_updates"}
             }
         validated.resolve_context_window(model_provider.adapter_type)
+        private_candidates = private_models(settings, {current.id})
         settings.models[settings.models.index(current)] = validated
         await clear_invalid_model_defaults(
-            db, settings, owner_id, {validated.id}
+            db, settings, owner_id, {validated.id}, private_candidates=private_candidates,
         )
         await cls.save(db, settings, owner_id)
         await db.commit()
@@ -765,7 +886,7 @@ class ProviderSettingsService:
             raise ProviderSettingsError("provider.modelUnavailable")
         value.enabled = enabled
         await clear_invalid_model_defaults(
-            db, settings, owner_id, {value.id}
+            db, settings, owner_id, {value.id}, private_candidates=private_models(settings, {value.id}),
         )
         await cls.save(db, settings, owner_id)
         await db.commit()
@@ -779,9 +900,10 @@ class ProviderSettingsService:
         model_id: UUID,
     ) -> None:
         value = model(settings, model_id)
+        private_candidates = private_models(settings, {value.id})
         settings.models.remove(value)
         await clear_invalid_model_defaults(
-            db, settings, owner_id, {value.id}
+            db, settings, owner_id, {value.id}, private_candidates=private_candidates,
         )
         await cls.save(db, settings, owner_id)
         await db.commit()
@@ -800,6 +922,7 @@ class ProviderSettingsService:
         removed_model_ids = {
             item.id for item in settings.models if item.provider_id == provider_id
         }
+        private_candidates = private_models(settings, removed_model_ids)
         settings.providers = [
             item for item in settings.providers if item.id != provider_id
         ]
@@ -807,7 +930,7 @@ class ProviderSettingsService:
             item for item in settings.models if item.provider_id != provider_id
         ]
         await clear_invalid_model_defaults(
-            db, settings, owner_id, removed_model_ids
+            db, settings, owner_id, removed_model_ids, private_candidates=private_candidates,
         )
         if value.credential_id:
             await delete_credential(

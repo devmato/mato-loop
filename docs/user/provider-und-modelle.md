@@ -90,11 +90,11 @@ Eine ausdrücklich im Chat gewünschte Stimme hat Vorrang, beispielsweise `de-DE
 
 ## Modelle synchronisieren
 
-Neu erkannte Modelle beginnen normalerweise deaktiviert; bestimmte hostseitig ergänzte native Medienmodelle können aktiv sein. Aktiviere und teste benötigte Modelle. Synchronisierung erhält interne IDs und eigene Laufzeiteinstellungen, kennzeichnet verschwundene Modelle als **Nicht verfügbar** und löscht sie nicht automatisch.
+Neu erkannte Modelle beginnen normalerweise deaktiviert; bestimmte hostseitig ergänzte native Medienmodelle können aktiv sein. Aktiviere und teste benötigte Modelle. Die Synchronisierung erhält interne IDs und eigene Laufzeiteinstellungen für weiterhin gemeldete Modelle. Meldet der Provider ein zuvor automatisch erkanntes Modell nach erfolgreicher Synchronisierung nicht mehr, wird es entfernt. Manuell angelegte Einträge bleiben erhalten. Ein Synchronisierungsfehler ändert den letzten gültigen Katalog nicht.
 
 Bei OpenAI-kompatiblen Providern erkennt MatoLoop explizite Fähigkeitslisten und Fähigkeitsobjekte. `chat_completion` und `function_calling` werden als **Chat** und `image_to_image` als **Bildbearbeitung** übernommen; `vision` allein bedeutet nicht Bildbearbeitung. Unbekannte Fähigkeiten werden ignoriert. Fehlende oder unvollständige Angaben kannst du am Modell unter **Modellfähigkeiten** korrigieren, auch bei automatisch entdeckten Modellen. Verbindliche Providerangaben, etwa von Azure Speech oder Lemonade, bleiben schreibgeschützt. Automatisch übernommene Fähigkeiten folgen späteren Providerangaben, solange du sie nicht geändert hast. Eigene Änderungen bleiben bei der Synchronisierung erhalten. Ältere Modelle ohne gespeicherten Vergleichswert behalten ihre vorhandenen Fähigkeiten; ergänze fehlende Fähigkeiten dort bei Bedarf einmal selbst. Erkannte Fähigkeiten ersetzen keine Tool-Berechtigungen und erteilen keine Aktionsrechte.
 
-Löschen entfernt passende Standardmodellzuordnungen und explizite sessionweite Verweise. Nicht verfügbare agentenspezifische Sessionwerte werden bei der Auflösung übersprungen. Eine spätere Synchronisierung kann das externe Modell mit einer neuen internen ID wieder anlegen. Ein Fehler bei der Synchronisierung ersetzt nicht den zuletzt gültigen Katalog.
+Wird ein Modell gelöscht, deaktiviert oder bei der Synchronisierung entfernt, verschwindet es aus der Modellauswahl. Betroffene Zuordnungen fallen auf die jeweils geerbte Vorgabe zurück. Deaktivierte Modelle bleiben in der Provider-Verwaltung sichtbar, damit du sie wieder aktivieren kannst. Alte Zuordnungen werden dabei nicht wiederhergestellt.
 
 ## Laufzeiteinstellungen
 
@@ -104,7 +104,7 @@ Unter **Kontextlimit** zeigt MatoLoop das effektive Fenster und, falls bekannt, 
 
 Reasoning-Stufen erscheinen nur für unterstützte Modelle. Verfügbare Stufen und Standards hängen vom Provider und dessen erkanntem Modellprofil ab; synchronisiere nach Provideränderungen.
 
-Das gewählte Chatmodell sieht den bisherigen Sitzungsverlauf – auch Nachrichten, Bilder, Tool-Ergebnisse und Zusammenfassungen von privaten Modellen. Das gilt auch beim Wechsel auf ein Agentenprofil mit eigenem Modell. Ist das gewählte oder geerbte Modell nicht verfügbar, startet kein Lauf. Wähle im Chat ein verfügbares Modell. Andere Sitzungen, private Erinnerungen und private Profilfelder werden dadurch nicht neu zugänglich. Die Pseudonymisierung bleibt unverändert. Siehe [Datenfreigabe](freigaben-und-datenfreigabe.md).
+Das gewählte Chatmodell sieht den bisherigen Sitzungsverlauf – auch Nachrichten, Bilder, Tool-Ergebnisse und Zusammenfassungen von privaten Modellen. Das gilt auch beim Wechsel auf ein Agentenprofil mit eigenem Modell. Für einen privaten Verlauf übernimmt MatoLoop kein öffentliches Standardmodell automatisch. Die Auswahl bleibt leer, bis du ein Modell auswählst; bis dahin startet kein Lauf mit dem öffentlichen Standard. Andere Sitzungen, private Erinnerungen und private Profilfelder werden dadurch nicht neu zugänglich. Die Pseudonymisierung bleibt unverändert. Siehe [Datenfreigabe](freigaben-und-datenfreigabe.md).
 
 Ohne eigenes Modell für die Kontextkomprimierung fasst das Sitzungsmodell den Verlauf zusammen. Konfigurierst du ein anderes Modell dafür, kann es den Verlauf ebenfalls erhalten – auch wenn es öffentlich ist.
 

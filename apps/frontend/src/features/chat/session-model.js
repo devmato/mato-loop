@@ -2,12 +2,20 @@ export function sessionModel(session, providers, agentId = session?.agentProfile
   const override = session?.sessionProfile?.agentModels?.[agentId] || {}
   const defaults = providers.modelDefaults
   const profileOverride = defaults?.profileModels?.[agentId] || {}
-  const candidates = [override.modelId, session?.modelId, profileOverride.modelId, defaults?.defaultModelId]
-  const modelId = candidates.find(Boolean) || null
-  let reasoningEffort = override.reasoningEffort || session?.reasoningEffort || profileOverride.reasoningEffort || defaults?.reasoningEffort || null
-  if (!(override.reasoningEffort || session?.reasoningEffort)) {
-    const model = (providers.availableModels || providers.models).find((item) => item.id === modelId)
-    if (!model?.reasoningEfforts?.includes(reasoningEffort)) reasoningEffort = null
+  const models = providers.availableModels || providers.models
+  const choices = [override, session || {}, profileOverride, { modelId: defaults?.defaultModelId, reasoningEffort: defaults?.reasoningEffort }]
+  const retired = (choice) => Boolean(choice.modelId && !models.some((model) =>
+    model.id === choice.modelId && model.enabled && model.availability !== 'missing' && model.availability !== 'unavailable'))
+  const index = choices.findIndex((choice) => choice.modelId && !retired(choice))
+  const modelId = index === -1 ? null : choices[index].modelId
+  const option = providers.selectionOptions(true).find((item) => item.value === modelId && !item.disable)
+  const privateHistory = session?.trustLevel === 'private'
+  if (option?.trustLevel === 'public' && (session?.sessionProfile?.modelReselectionAgentIds?.includes(agentId)
+    || (privateHistory && (index >= 2 || choices.slice(0, index).some(retired))))) {
+    return { modelId: null, reasoningEffort: null, modelSelectionRequired: true }
   }
+  const effortIndex = choices.findIndex((choice) => choice.reasoningEffort && !retired(choice))
+  let reasoningEffort = effortIndex === -1 ? null : choices[effortIndex].reasoningEffort
+  if (effortIndex >= 2 && !models.find((model) => model.id === modelId)?.reasoningEfforts?.includes(reasoningEffort)) reasoningEffort = null
   return { modelId, reasoningEffort }
 }

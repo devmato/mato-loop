@@ -330,6 +330,8 @@ class AgentRuntime:
             await load_effective_ai(db, chat_session.user_id), chat_session, profile.id
         )
         model_id = model_id_override or ai_settings.default_model_id
+        if model_id_override is None and ai_settings._model_selection_required:
+            raise AgentRunError("session.modelSelectionRequired")
         model = agent_run_support._model_for_id(ai_settings, model_id)
         provider = agent_run_support._provider_for_model(ai_settings, model) if model is not None else None
         trust_level = effective_model_trust(provider, model) if provider and model else TrustLevel.PUBLIC
@@ -559,6 +561,8 @@ class AgentRuntime:
         from mato_loop_backend.sessions.service import SessionServiceError
 
         ai_settings = apply_session_ai(await load_effective_ai(db, chat_session.user_id), chat_session)
+        if before_execution and ai_settings._model_selection_required:
+            raise AgentRunError("session.modelSelectionRequired")
         model_id = ai_settings.default_model_id if before_execution else failed_run.model_config_id
         agent_id = chat_session.preferred_execution_agent_id if before_execution else failed_run.execution_agent_id
         model = agent_run_support._model_for_id(ai_settings, model_id)

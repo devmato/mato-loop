@@ -221,8 +221,9 @@ it('submits a fully typed bare command directly but only completes an unfinished
 })
 
 describe('voice attachment composer', () => {
-  it('blocks sending the draft until the unavailable chat model is replaced', async () => {
+  it('keeps a private draft unsent until a public fallback is explicitly selected', async () => {
     session.value.modelId = 'removed'
+    session.value.trustLevel = 'private'
     chat.setDraft('Continue')
     await nextTick()
     await click('Nachricht senden')

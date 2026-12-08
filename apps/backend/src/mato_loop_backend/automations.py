@@ -262,6 +262,8 @@ class AutomationService:
     ) -> Automation:
         if automation.revision != expected_revision:
             raise AutomationError("automation.changed", params={"currentRevision": automation.revision})
+        if automation.model_reselection_required and enabled and model_id is None:
+            raise AutomationError("session.modelSelectionRequired", field="modelId")
         if enabled:
             from mato_loop_backend.assistant import require_assistant_initialized
 
@@ -270,6 +272,8 @@ class AutomationService:
             await AutomationService.validate_model(db, automation.user_id, model_id)
         automation.name = name
         automation.model_id = model_id
+        if model_id is not None:
+            automation.model_reselection_required = False
         automation.task = task
         automation.enabled = enabled
         if not enabled:
@@ -308,6 +312,8 @@ class AutomationService:
         automation = await AutomationService.owned(db, automation_id, user_id, for_update=True)
         if expected_revision is not None and automation.revision != expected_revision:
             raise AutomationError("automation.changed", params={"currentRevision": automation.revision})
+        if automation.model_reselection_required:
+            raise AutomationError("session.modelSelectionRequired", field="modelId")
         session = await db.get(ChatSession, automation.execution_session_id)
         if session is not None and (blocked := await session_work_blocked(db, session)):
             raise AutomationError(blocked)
@@ -489,6 +495,9 @@ class AutomationService:
         if run.definition_snapshot.get("errorCode"):
             await AutomationService._fail_start(db, run_id, run.definition_snapshot["errorCode"])
             return True
+        if automation.model_reselection_required:
+            await AutomationService._fail_start(db, run_id, "session.modelSelectionRequired")
+            return True
         try:
             # Null follows the effective session model at start, not at enqueue time.
             from mato_loop_backend.assistant import require_assistant_initialized
@@ -496,6 +505,7 @@ class AutomationService:
             await require_assistant_initialized(db, automation)
             model_id = run.definition_snapshot.get("modelId")
             model_id = UUID(model_id) if model_id is not None else None
+            # Do not silently rewrite the execution model of an already accepted job.
             await AutomationService.validate_model(db, session.user_id, model_id)
             run.definition_snapshot = {
                 **run.definition_snapshot, "runtime": {

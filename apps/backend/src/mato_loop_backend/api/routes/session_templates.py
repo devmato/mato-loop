@@ -8,14 +8,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.models import UserAccount
+from mato_loop_backend.providers.settings_service import retired_model
 from mato_loop_backend.security import require_admin, require_user
 from mato_loop_backend.sessions.service import SessionServiceError
 from mato_loop_backend.sessions.templates import (
     available_templates,
     validate_chat_model,
     validate_session_profile,
+    without_retired_agent_models,
 )
-from mato_loop_backend.settings import SettingsStore
+from mato_loop_backend.settings import SettingsStore, load_effective_ai
 from mato_loop_backend.settings.session_profiles import (
     DEFAULT_TEMPLATE_ID,
     SessionTemplate,
@@ -47,7 +49,18 @@ async def load_scoped(db, user, scope, *, for_update=False):
 async def list_templates(user: Annotated[UserAccount, Depends(require_user)], db: Annotated[AsyncSession, Depends(get_db_session)], scope: Scope | None = None):
     instance = await SettingsStore.load(db, SessionTemplatesSettings)
     entries = await available_templates(db, user.id) if scope is None else [(item, scope) for item in (await load_scoped(db, user, scope))[0].templates]
-    return {"templates": [{**item.model_dump(mode="json", by_alias=True), "name": "Allgemein" if item.id == DEFAULT_TEMPLATE_ID and item.name == "Default" else item.name, "scope": owner} for item, owner in entries], "personalSettingsEnabled": instance.personal_settings_enabled, "defaultTemplateId": str(DEFAULT_TEMPLATE_ID)}
+    ai = await load_effective_ai(db, user.id, include_personal=scope != "instance")
+    templates = []
+    for item, owner in entries:
+        item = without_retired_agent_models(ai, item)
+        if item.model_id is not None and retired_model(ai, item.model_id):
+            item.model_id = item.reasoning_effort = None
+        templates.append({
+            **item.model_dump(mode="json", by_alias=True),
+            "name": "Allgemein" if item.id == DEFAULT_TEMPLATE_ID and item.name == "Default" else item.name,
+            "scope": owner,
+        })
+    return {"templates": templates, "personalSettingsEnabled": instance.personal_settings_enabled, "defaultTemplateId": str(DEFAULT_TEMPLATE_ID)}
 
 
 @router.put("/personal-enabled")

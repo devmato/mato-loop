@@ -80,6 +80,7 @@ from mato_loop_backend.models import (
     UserAccount,
     WebSearchPolicy,
 )
+from mato_loop_backend.providers.settings_service import retired_model
 from mato_loop_backend.providers.usage import SessionChatUsage, session_chat_usage
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions import service as session_service
@@ -115,7 +116,7 @@ from mato_loop_backend.sessions.serialization import (
     session_payload as _serialize_session_payload,
 )
 from mato_loop_backend.sessions.state import deleted_session_clause
-from mato_loop_backend.sessions.templates import load_template
+from mato_loop_backend.sessions.templates import load_template, without_retired_agent_models
 from mato_loop_backend.settings import (
     AiSettings,
     InstanceLimits,
@@ -689,6 +690,9 @@ async def session_defaults(
     configured_model = payload.model_id if "model_id" in payload.model_fields_set else template.model_id
     configured_reasoning = payload.reasoning_effort if "reasoning_effort" in payload.model_fields_set else template.reasoning_effort
     memory_mode = payload.memory_mode or MemoryMode(template.memory_mode)
+    if configured_model is not None and retired_model(ai, configured_model):
+        configured_model = configured_reasoning = None
+    configuration = without_retired_agent_models(ai, configuration)
     draft = ChatSession(user_id=user.id, agent_profile_id=selected_agent_profile_id, model_config_id=configured_model, reasoning_effort=configured_reasoning, session_profile=configuration.model_dump(mode="json"), memory_mode=memory_mode.value)
     ai = apply_session_ai(ai, draft)
     selected_model_id = ai.default_model_id
@@ -728,6 +732,7 @@ async def session_defaults(
         "modelUnavailableReason": (
             None
             if model and model.supports_tools
+            else "session.modelSelectionRequired" if ai._model_selection_required
             else (
                 "session.modelToolsUnavailable"
                 if model is not None

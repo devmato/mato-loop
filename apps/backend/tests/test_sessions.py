@@ -3643,7 +3643,6 @@ async def test_session_model_switch_can_replace_unavailable_selection(monkeypatc
     profile = SessionProfileSnapshot(agent_models={PLAN_PROFILE_ID: ChatModelOverride(model_id=uuid4(), reasoning_effort="high"), BUILD_PROFILE_ID: ChatModelOverride(model_id=uuid4())})
     session = ChatSession(id=uuid4(), user_id=user.id, title="Test", agent_profile_id=PLAN_PROFILE_ID, model_config_id=plain_chat.id, memory_mode="disabled", session_profile=profile.model_dump(mode="json"))
     before = apply_session_ai(ai, session)
-    unavailable = profile.agent_models[PLAN_PROFILE_ID].model_id
     profile.agent_models[PLAN_PROFILE_ID] = ChatModelOverride(model_id=replacement.id)
     db = AsyncMock(spec=AsyncSession)
     db.scalar.side_effect = [session.id, session, False, None]
@@ -3651,7 +3650,7 @@ async def test_session_model_switch_can_replace_unavailable_selection(monkeypatc
 
     await update_session(session.id, SessionUpdateRequest(session_profile=profile), user, db)
 
-    assert (before.default_model_id, before.reasoning_effort, apply_session_ai(ai, session).default_model_id) == (unavailable, "high", replacement.id)
+    assert (before.default_model_id, before.reasoning_effort, apply_session_ai(ai, session).default_model_id) == (plain_chat.id, None, replacement.id)
 
 
 @pytest.mark.parametrize("explicit", [True, False])
