@@ -34,13 +34,15 @@ it('adds labeled phone numbers, validates them, and lets the user remove an entr
 
   const button = (text) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim().endsWith(text))
   const inputs = () => [...root.querySelectorAll('input[type="tel"]')]
+  const addFieldDialog = () => document.querySelector('[aria-labelledby="add-profile-field-title"]')
   await vi.waitFor(() => expect(button('Angabe hinzufügen')?.disabled).toBe(false))
   for (let count = 1; count <= 2; count++) {
     button('Angabe hinzufügen').click()
-    const option = await vi.waitUntil(() => [...document.querySelectorAll('.q-dialog .q-item__label')]
+    const option = await vi.waitUntil(() => [...(addFieldDialog()?.querySelectorAll('.q-item__label') ?? [])]
       .find((label) => label.textContent.trim() === 'Telefonnummer')?.closest('.q-item'))
     option.click()
     await vi.waitFor(() => expect(inputs()).toHaveLength(count))
+    await vi.waitUntil(() => !addFieldDialog())
   }
   await nextTick()
   button('Speichern').click()
