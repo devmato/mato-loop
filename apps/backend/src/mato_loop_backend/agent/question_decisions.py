@@ -5,8 +5,10 @@ from datetime import UTC, datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent.runtime import AgentRuntime
+from mato_loop_backend.agent.subagents import apply_delegation_ceiling, delegation_snapshot
 from mato_loop_backend.events import run_events
 from mato_loop_backend.models import AgentRun, ChatSession, QuestionRequest
+from mato_loop_backend.permissions.resolution import tool_execution_policy
 from mato_loop_backend.personal_variables import (
     PersonalVariableError,
     create_personal_variable,
@@ -15,9 +17,12 @@ from mato_loop_backend.personal_variables import (
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
     ToolExecutionPolicy,
+    TrustLevel,
     load_agent_profile_tools,
 )
+from mato_loop_backend.tools.actions import _SECRETS_WRITE
 from mato_loop_backend.tools.arguments import (
+    PersonalVariableSaveSelection,
     ProtectedQuestionArguments,
     ProtectedQuestionResolution,
     QuestionArguments,
@@ -36,6 +41,35 @@ class QuestionDecisionError(RuntimeError):
         self.field = field
 
 
+async def _save_selected_variables(
+    db: AsyncSession,
+    request: QuestionRequest,
+    selected: dict[str, PersonalVariableSaveSelection],
+    answers: dict[str, list[str]],
+) -> None:
+    run = await db.get(AgentRun, request.run_id)
+    session = await db.get(ChatSession, run.session_id) if run is not None else None
+    if session is None or (session.parent_session_id or session.id) != request.session_id:
+        raise QuestionDecisionError(409, "question.runInactive")
+    try:
+        settings, _profile = await load_agent_profile_tools(
+            db, session.user_id, run.agent_profile_id or session.agent_profile_id,
+            TrustLevel(run.trust_level),
+        )
+    except AgentProfileUnavailable:
+        raise QuestionDecisionError(403, "permission.denied") from None
+    apply_delegation_ceiling(settings, await delegation_snapshot(db, run, session))
+    if (not settings.tool_availability.get("secret_input", True)
+            or tool_execution_policy(settings, _SECRETS_WRITE.capability) == ToolExecutionPolicy.DISABLED):
+        raise QuestionDecisionError(403, "permission.denied")
+
+    # The submitted selection confirms creation under these exact names. Values stay protected.
+    for question_id, selection in selected.items():
+        await create_personal_variable(
+            db, session.user_id, value=answers[question_id][0], **selection.model_dump(),
+        )
+
+
 async def answer_question(
     db: AsyncSession,
     request: QuestionRequest,
@@ -44,6 +78,7 @@ async def answer_question(
     idempotent_same_result: bool = False,
     remember_for_session: list[str] | None = None,
     skipped_question_ids: list[str] | None = None,
+    save_variables: dict[str, PersonalVariableSaveSelection] | None = None,
 ) -> dict[str, str]:
     protected = bool(
         request.questions
@@ -98,6 +133,15 @@ async def answer_question(
         raise QuestionDecisionError(
             422, "question.invalidAnswer", field="remember_for_session"
         )
+    if save_variables and (
+        not isinstance(questions, ProtectedQuestionArguments)
+        or not save_variables.keys() <= {
+            question.id for question in questions.questions
+            if question.allow_personal_variable_save and validated_answers[question.id]
+        }
+        or remembered & save_variables.keys()
+    ):
+        raise QuestionDecisionError(422, "question.invalidAnswer", field="save_variables")
 
     if not AgentRuntime.claim_question_resolution(request.id):
         request.status = "expired"
@@ -137,6 +181,18 @@ async def answer_question(
                 question.id: ["received"] if validated_answers[question.id] else []
                 for question in questions.questions
             }
+            if save_variables:
+                try:
+                    await _save_selected_variables(db, request, save_variables, validated_answers)
+                except BaseException as exc:
+                    try:
+                        await db.rollback()
+                    finally:
+                        AgentRuntime.release_question_resolution(request_id)
+                    if isinstance(exc, PersonalVariableError):
+                        raise QuestionDecisionError(409, exc.code, field=exc.field) from exc
+                    raise
+                durable_protected = True
         elif validated_answers[questions.questions[0].id]:
             durable_protected = True
             question = questions.questions[0]

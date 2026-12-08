@@ -65,6 +65,10 @@ export const useQuestionStore = defineStore('questions', {
           custom: {},
           customOn: {},
           skipped: {},
+          saveVariables: Object.fromEntries(request.questions
+            .filter((question) => question.allow_personal_variable_save === true)
+            .map(({ id }) => [id, { enabled: false, name: id, description: '', secret: true }])
+          ),
           rememberForSession: Object.fromEntries(
             request.questions.filter((question) => question.one_time === true).map((question) => [question.id, false])
           )
@@ -72,13 +76,14 @@ export const useQuestionStore = defineStore('questions', {
       }
       return this.drafts[request.id]
     },
-    async answer(id, answers, rememberForSession = [], skippedQuestionIds = []) {
+    async answer(id, answers, rememberForSession = [], skippedQuestionIds = [], saveVariables = {}) {
       this.submittingId = id
       try {
         await api.post(`/questions/${id}/answers`, {
           answers,
           ...(rememberForSession.length ? { remember_for_session: rememberForSession } : {}),
-          ...(skippedQuestionIds.length ? { skipped_question_ids: skippedQuestionIds } : {})
+          ...(skippedQuestionIds.length ? { skipped_question_ids: skippedQuestionIds } : {}),
+          ...(Object.keys(saveVariables).length ? { save_variables: saveVariables } : {})
         })
         this.revision += 1
         this.pending = this.pending.filter((item) => item.id !== id)

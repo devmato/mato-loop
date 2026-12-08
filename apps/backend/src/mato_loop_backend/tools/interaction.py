@@ -150,6 +150,9 @@ async def collect_secret_input(
             "unanswered": [],
             "instruction": SECRET_INPUT_USAGE,
         })
+    allow_save = permissions_resolution.tool_execution_policy(
+        context.tool_settings, _SECRETS_WRITE.capability
+    ) != ToolExecutionPolicy.DISABLED
     answers = await context.ask_user(
         ProtectedQuestionArguments(
             questions=[
@@ -159,6 +162,7 @@ async def collect_secret_input(
                     question=item.question,
                     type="password" if item.masked else "value",
                     one_time=True,
+                    allow_personal_variable_save=allow_save and not item.administrator,
                     administrator=administrator if item.administrator else None,
                 )
                 for item in missing

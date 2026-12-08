@@ -17,6 +17,10 @@ from pydantic_core import PydanticCustomError
 
 from mato_loop_backend.automations import AutomationError, next_run_at
 from mato_loop_backend.models import MemoryCategory
+from mato_loop_backend.personal_variables import (
+    PERSONAL_VARIABLE_DESCRIPTION_MAX_LENGTH,
+    PERSONAL_VARIABLE_NAME_PATTERN,
+)
 from mato_loop_backend.settings.models import TrustLevel, normalize_agent_display_name
 from mato_loop_backend.tools.argument_errors import invalid_argument
 
@@ -246,9 +250,17 @@ class QuestionArguments(ToolArguments):
         return self
 
 
+class PersonalVariableSaveSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: str = Field(pattern=PERSONAL_VARIABLE_NAME_PATTERN.pattern)
+    description: str | None = Field(default=None, max_length=PERSONAL_VARIABLE_DESCRIPTION_MAX_LENGTH)
+    secret: bool
+
+
 class PersonalVariableSaveProposal(ToolArguments):
-    name: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,119}$")
-    description: str | None = Field(default=None, max_length=500)
+    name: str = Field(pattern=PERSONAL_VARIABLE_NAME_PATTERN.pattern)
+    description: str | None = Field(default=None, max_length=PERSONAL_VARIABLE_DESCRIPTION_MAX_LENGTH)
     secret: bool
     action: Literal["create", "update"]
     variable_id: UUID | None = None
@@ -271,6 +283,7 @@ class ProtectedQuestionItem(QuestionBase):
     type: Literal["value", "password"]
     save_proposal: PersonalVariableSaveProposal | None = None
     one_time: bool = False
+    allow_personal_variable_save: bool = False
     administrator: AdministratorQuestionTarget | None = None
 
     @model_validator(mode="after")
@@ -279,6 +292,8 @@ class ProtectedQuestionItem(QuestionBase):
             raise invalid_argument("Omit defaults for protected questions.", field="default_answers")
         if self.administrator is not None and (not self.one_time or self.type != "password"):
             raise invalid_argument("Administrator input requires one_time=true and type=password.", field="administrator")
+        if self.allow_personal_variable_save and (not self.one_time or self.administrator is not None):
+            raise invalid_argument("Only non-administrator one-time input supports optional storage.", field="allow_personal_variable_save")
         if (self.save_proposal is None) == (not self.one_time):
             raise invalid_argument("Provide either save_proposal or one_time=true, not both.", field="save_proposal")
         if self.save_proposal is not None and (

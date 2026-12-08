@@ -20,6 +20,7 @@ from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.models import AgentRun, ChatSession, QuestionRequest, UserAccount
 from mato_loop_backend.security import require_user
+from mato_loop_backend.tools.arguments import PersonalVariableSaveSelection
 
 router = APIRouter(prefix="/questions", dependencies=[Depends(require_user)])
 
@@ -37,6 +38,7 @@ class QuestionAnswerRequest(BaseModel):
     skipped_question_ids: list[
         Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,79}$")]
     ] = Field(default_factory=list, max_length=5)
+    save_variables: dict[str, PersonalVariableSaveSelection] = Field(default_factory=dict, max_length=5)
 
 
 @router.get("/pending")
@@ -100,6 +102,7 @@ async def answer_question(
             payload.answers,
             remember_for_session=payload.remember_for_session,
             skipped_question_ids=payload.skipped_question_ids,
+            save_variables=payload.save_variables,
         )
     except QuestionDecisionError as exc:
         raise ApiError(exc.status_code, exc.code, field=exc.field) from exc

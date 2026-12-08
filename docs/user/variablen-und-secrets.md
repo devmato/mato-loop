@@ -32,7 +32,7 @@ Benötigt ein Tool ein Passwort oder einen Token, kann MatoLoop eine geschützte
 
 - Eine einmalige Eingabe bleibt standardmäßig nur im aktuellen Lauf verfügbar und verschwindet mit dessen Ende.
 - **Für diese Session merken** behält einen ausgefüllten Wert in Session-Arbeitsspeicher für spätere Läufe. Ein Backend-Neustart verliert diese temporären Werte.
-- Dauerhafte Speicherung unter Variablen & Secrets erfolgt separat mit einer ausdrücklich bestätigten Speicherrückfrage oder deiner eigenen Oberflächeingabe.
+- Wenn **Dauerhaft speichern** angeboten wird, kannst du einen ausgefüllten Wert direkt unter **Variablen & Secrets** ablegen. Passe den vorgeschlagenen Namen bei Bedarf an und ergänze optional eine Beschreibung. Lass für Zugangsdaten **Als Secret schützen** aktiviert. Erst **Fertig** speichert. Bereits vorhandene Namen werden nicht überschrieben.
 
 Unter **Session > Freigaben** siehst du auch die Namen der aktuell für diese Session gemerkten Variablen und Secrets, niemals deren Werte. Über den Papierkorb kannst du einzelne Werte nach Bestätigung löschen; ihre bisherigen Referenzen werden dadurch ungültig. Bereits gestartete Aktionen werden nicht rückgängig gemacht. Diese Einträge erteilen keine Aktionsrechte; **Alle Session-Freigaben widerrufen** entfernt die gemerkten Werte nicht.
 

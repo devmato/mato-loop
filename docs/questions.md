@@ -51,8 +51,13 @@ reference or passwordless sudo is available. The suspended tool resumes after in
 model turn, then independently authorizes its action. Skipping, rejecting, or expiring input
 stops that invocation. `secret_input` remains available for advance or grouped credential input.
 Only filled fields receive secret references or can be remembered for the session. A skipped
-administrator password supplies no authentication. Temporary protected answers persist only a received
-marker for filled fields and an empty list for skipped fields; their values are never persisted.
+administrator password supplies no authentication. When policy permits, the owner can explicitly
+save a filled non-administrator `secret_input` field as a new personal variable instead of
+remembering it for the session. The answer API accepts `save_variables` keyed by question ID,
+with a name, secret flag, and optional description. It rechecks policy, rejects duplicate names
+and commits all selected saves with the answer. Protected answers persist only a received marker
+for filled fields and an empty list for skipped fields; selected values go only to the credential
+store. Optional saving does not change the references returned to the model.
 `secret_input` returns the available references in `environment` and the skipped input names in
 `unanswered`, with instructions to explain blocked work instead of assuming values or repeating
 skipped questions unless requested. An empty durable-storage answer creates or updates nothing;

@@ -108,6 +108,51 @@ it('masks password questions, submits exact values, and clears failed drafts', a
   await vi.waitFor(() => expect(input.value).toBe(''))
 })
 
+it('submits the chosen name and type only after confirming durable storage', async () => {
+  api.post.mockResolvedValue({ data: { status: 'answered' } })
+  const request = {
+    id: 'question-1',
+    questions: [{
+      id: 'API_TOKEN', header: 'Token', question: 'Wie lautet der Token?',
+      type: 'password', one_time: true, allow_personal_variable_save: true
+    }]
+  }
+  root = document.createElement('div')
+  document.body.append(root)
+  app = createApp({ render: () => h(QuestionDock, { request }) })
+  app.use(createPinia()).use(Quasar, { components: {
+    QBanner, QBtn, QCard, QCardActions, QCardSection, QCheckbox, QIcon,
+    QInput, QRadio, QResizeObserver, QSeparator, QSpace, QTooltip
+  } })
+  app.mount(root)
+
+  const checkbox = (text) => [...root.querySelectorAll('[role="checkbox"]')]
+    .find((item) => item.textContent.includes(text))
+  const fill = (input, value) => {
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  const finish = () => [...root.querySelectorAll('button')]
+    .find((button) => button.textContent === 'Fertig').click()
+  fill(root.querySelector('input[type="password"]'), 'example value')
+  checkbox('Für diese Session merken').click()
+  checkbox('Dauerhaft speichern').click()
+  await nextTick()
+  const name = root.querySelector('input[maxlength="120"]')
+  fill(name, '')
+  finish()
+  expect(api.post).not.toHaveBeenCalled()
+  fill(name, 'MY_TOKEN')
+  checkbox('Als Secret schützen').click()
+  await nextTick()
+  finish()
+
+  await vi.waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/questions/question-1/answers', {
+    answers: { API_TOKEN: ['example value'] },
+    save_variables: { API_TOKEN: { name: 'MY_TOKEN', description: '', secret: false } }
+  }))
+})
+
 it.each([[false, false], [true, false], [true, true]])('submits protected credentials with optional session retention (admin=%s, early=%s)', async (administrator, early) => {
   api.post.mockRejectedValue(new Error('network'))
   const request = {

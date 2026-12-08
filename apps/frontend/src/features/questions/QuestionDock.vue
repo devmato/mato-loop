@@ -28,7 +28,7 @@
         </template>
         <template v-else>
           Diese Antwort wird im laufenden Durchlauf verwendet. Du kannst sie stattdessen flüchtig für diese
-          Session merken lassen; sie wird nicht dauerhaft gespeichert.
+          Session merken lassen<span v-if="!current.allow_personal_variable_save">; sie wird nicht dauerhaft gespeichert</span>.
         </template>
       </q-banner>
 
@@ -125,7 +125,51 @@
           :aria-labelledby="questionLabelId"
           @update:model-value="setFreeText"
         />
-        <template v-if="oneTime">
+        <template v-if="current.allow_personal_variable_save">
+          <q-checkbox dense
+            v-model="selection.enabled"
+            color="primary"
+            label="Dauerhaft speichern"
+            :disable="busy"
+            class="q-mt-sm"
+          />
+          <template v-if="selection.enabled">
+            <div class="text-caption app-muted q-ml-sm">
+              Mit „Fertig“ speicherst du einen ausgefüllten Wert unter „Variablen &amp; Secrets“.
+            </div>
+            <q-input dense outlined
+              ref="variableNameInput"
+              v-model.trim="selection.name"
+              label="Variablenname"
+              maxlength="120"
+              autocomplete="off"
+              hide-bottom-space
+              :error="Boolean(nameError)"
+              :error-message="nameError"
+              :disable="busy"
+              class="q-mt-sm"
+            />
+            <q-input dense outlined
+              v-model="selection.description"
+              label="Beschreibung (optional)"
+              maxlength="500"
+              autocomplete="off"
+              :disable="busy"
+              class="q-mt-sm"
+            />
+            <q-checkbox dense
+              v-model="selection.secret"
+              color="primary"
+              label="Als Secret schützen"
+              :disable="busy"
+              class="q-mt-sm"
+            />
+            <div v-if="!selection.secret" class="text-caption app-muted q-ml-sm">
+              Der gespeicherte Wert ist unter „Variablen &amp; Secrets“ sichtbar.
+            </div>
+          </template>
+        </template>
+        <template v-if="oneTime && !selection?.enabled">
           <q-checkbox dense
             v-model="draft.rememberForSession[current.id]"
             color="primary"
@@ -203,13 +247,24 @@ const draft = questions.ensureDraft(props.request)
 const optionsElement = ref(null)
 const customInput = ref(null)
 const freeTextInput = ref(null)
+const variableNameInput = ref(null)
 const questionHeading = ref(null)
+const validateSave = ref(false)
 const current = computed(() => props.request.questions[draft.index])
 const currentAnswers = computed(() => draft.answers[current.value.id] || [])
 const currentOptions = computed(() => new Set((current.value.options || []).map((option) => option.label)))
 const customText = computed(() => draft.custom[current.value.id] || '')
 const customSelected = computed(() => draft.customOn[current.value.id] === true)
 const oneTime = computed(() => current.value.one_time === true)
+const selection = computed(() => Object.hasOwn(draft.saveVariables, current.value.id)
+  ? draft.saveVariables[current.value.id] : null)
+const validName = (name) => /^[A-Za-z_][A-Za-z0-9_]{0,119}$/.test(name)
+const nameError = computed(() => {
+  if (!validateSave.value || !currentAnswers.value.length || !selection.value?.enabled || validName(selection.value.name)) return ''
+  return selection.value.name
+    ? 'Verwende Buchstaben, Ziffern und Unterstriche. Beginne nicht mit einer Ziffer.'
+    : 'Gib einen Variablennamen ein.'
+})
 const saveProposal = computed(() => {
   const proposal = current.value.save_proposal
   return proposal && typeof proposal === 'object' && typeof proposal.name === 'string' && proposal.name
@@ -218,7 +273,8 @@ const saveProposal = computed(() => {
 })
 const last = computed(() => draft.index === props.request.questions.length - 1)
 const rememberedQuestionIds = computed(() => props.request.questions
-  .filter((item) => item.one_time === true && draft.rememberForSession[item.id] === true && draft.answers[item.id]?.length)
+  .filter((item) => item.one_time === true && draft.rememberForSession[item.id] === true
+    && !draft.saveVariables[item.id]?.enabled && draft.answers[item.id]?.length)
   .map((item) => item.id))
 const skippedQuestionIds = computed(() => props.request.questions
   .filter((item) => draft.skipped[item.id] && !draft.answers[item.id]?.length)
@@ -276,12 +332,24 @@ function skip() {
   delete draft.custom[id]
   draft.customOn[id] = false
   draft.rememberForSession[id] = false
+  if (selection.value) selection.value.enabled = false
   next()
 }
 
 async function finish() {
+  const saveVariables = Object.fromEntries(Object.entries(draft.saveVariables)
+    .filter(([id, entry]) => entry.enabled && draft.answers[id]?.length)
+    .map(([id, { name, description, secret }]) => [id, { name, description, secret }]))
+  const invalidIndex = props.request.questions.findIndex(({ id }) =>
+    Object.hasOwn(saveVariables, id) && !validName(saveVariables[id].name))
+  if (invalidIndex !== -1) {
+    validateSave.value = true
+    draft.index = invalidIndex
+    void nextTick(() => variableNameInput.value?.focus())
+    return
+  }
   try {
-    await questions.answer(props.request.id, draft.answers, rememberedQuestionIds.value, skippedQuestionIds.value)
+    await questions.answer(props.request.id, draft.answers, rememberedQuestionIds.value, skippedQuestionIds.value, saveVariables)
   } catch {
     // Axios already displayed the API error.
   } finally {

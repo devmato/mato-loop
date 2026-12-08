@@ -27,8 +27,9 @@ from mato_loop_backend.events import run_events
 from mato_loop_backend.models import AgentRun, ChatSession, QuestionRequest, UserAccount
 from mato_loop_backend.personal_variables import PersonalVariableError
 from mato_loop_backend.providers.base import ToolCall
-from mato_loop_backend.settings import ToolSettings
+from mato_loop_backend.settings import ToolExecutionPolicy, ToolSettings
 from mato_loop_backend.tools.arguments import (
+    PersonalVariableSaveSelection,
     ProtectedQuestionArguments,
     ProtectedQuestionResolution,
     QuestionArguments,
@@ -444,6 +445,43 @@ async def test_one_time_secret_is_delivered_but_never_persisted(monkeypatch, pas
         ),
     )
     assert result == {"status": "answered"}
+
+
+@pytest.mark.parametrize("policy", [ToolExecutionPolicy.ASK, ToolExecutionPolicy.DISABLED])
+async def test_secret_input_saves_only_with_current_write_policy(monkeypatch, policy) -> None:
+    request = QuestionRequest(
+        id=uuid4(), session_id=uuid4(), run_id=uuid4(), tool_call_id="call-1", status="pending",
+        questions=[{
+            "id": "TOKEN", "header": "Token", "question": "Enter token", "type": "password",
+            "one_time": True, "allow_personal_variable_save": True,
+        }],
+    )
+    run = AgentRun(id=request.run_id, session_id=request.session_id, trust_level="private")
+    session = ChatSession(id=request.session_id, user_id=uuid4())
+    db = AsyncMock(spec=AsyncSession)
+    db.get.side_effect = [run, session]
+    settings = ToolSettings()
+    settings.permissions.policies["secrets.write"] = policy
+    save = AsyncMock()
+    resolve = Mock(return_value=True)
+    monkeypatch.setattr(question_decisions_module, "create_personal_variable", save)
+    monkeypatch.setattr(question_decisions_module, "load_agent_profile_tools", AsyncMock(return_value=(settings, None)))
+    monkeypatch.setattr(AgentRuntime, "claim_question_resolution", Mock(return_value=True))
+    monkeypatch.setattr(AgentRuntime, "resolve_question", resolve)
+    monkeypatch.setattr(run_events, "publish", AsyncMock())
+    answers = {"TOKEN": ["test value"]}
+    selection = {"TOKEN": PersonalVariableSaveSelection(name="MY_TOKEN", secret=True)}
+
+    if policy == ToolExecutionPolicy.DISABLED:
+        with pytest.raises(QuestionDecisionError, match="permission.denied"):
+            await answer_question_decision(db, request, answers, save_variables=selection)
+        save.assert_not_awaited()
+        return
+
+    await answer_question_decision(db, request, answers, save_variables=selection)
+    save.assert_awaited_once_with(db, session.user_id, name="MY_TOKEN", value="test value", secret=True, description=None)
+    assert request.answers == {"TOKEN": ["received"]}
+    resolve.assert_called_once_with(request.id, ProtectedQuestionResolution(answers))
 
 
 async def test_protected_answer_failure_releases_resolution(monkeypatch) -> None:
