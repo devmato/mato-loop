@@ -985,6 +985,16 @@ describe('voice attachment composer', () => {
     expect(root.querySelector('[data-message-id="command"] .chat-message__content')?.textContent).toBe(prompt)
   })
 
+  it('renders the context measurement inside the composer card', async () => {
+    useUserPreferencesStore().composerStatusEnabled = true
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
+      ? { id: 'session-1', messages: [] }
+      : url.endsWith('/model-context') ? { estimatedInputTokens: 24_000, inputBudgetTokens: 96_000 } : { items: [] } }))
+    showPage.value = true
+
+    await vi.waitFor(() => expect(root.querySelector('.chat-composer__card > .composer-status button')?.textContent).toContain('≈ 25 %'))
+  })
+
   it('can stop an existing background shell job in an archived chat', async () => {
     chat.outboxLoaded = true
     const job = { id: 'job', command: 'sleep 10', status: 'running', background: true, actions: ['stop'] }

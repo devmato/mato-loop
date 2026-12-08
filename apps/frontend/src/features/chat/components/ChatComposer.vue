@@ -225,6 +225,7 @@
           </div>
         </div>
       </q-form>
+      <slot name="status" />
     </q-card>
   </div>
 </template>

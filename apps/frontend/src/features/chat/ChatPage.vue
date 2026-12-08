@@ -220,11 +220,14 @@
           @stop="chat.stop"
           @update="!composerActionsDisabled && chat.updateActive($event)"
           @update:draft="updateComposerDraft"
-        />
+        >
+          <template #status>
+            <SessionFooter v-if="showComposerStatus" composer />
+          </template>
+        </ChatComposer>
         <div v-if="heldSend" class="text-caption app-muted q-mt-xs" role="status">
           Nachricht vorgemerkt · Versand nach der Prüfung
         </div>
-        <SessionFooter v-if="showComposerStatus" composer />
       </div>
     </div>
     <span v-show="!routeSubagentId" class="app-sr-only" role="status" aria-live="polite" aria-atomic="true">

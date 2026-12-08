@@ -24,7 +24,7 @@
       </q-card-section>
       <q-separator />
       <q-card-section>
-        <q-toggle v-model="composerStatusEnabled" label="Statuszeile unter dem Composer anzeigen" :disable="settings.loading || settings.saving || !settings.loaded || settings.loadFailed" />
+        <q-toggle v-model="composerStatusEnabled" label="Statuszeile im Composer anzeigen" :disable="settings.loading || settings.saving || !settings.loaded || settings.loadFailed" />
         <p class="text-body2 app-muted q-mb-none q-mt-sm">Zeigt Kontextbelegung, Cache-Quote und verfügbares Codex-Kontingent. Auf dem Handy bleibt die Zeile ausgeblendet.</p>
       </q-card-section>
       <q-separator />
