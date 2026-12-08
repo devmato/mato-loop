@@ -31,7 +31,7 @@
               <q-chip dense outline :icon="variable.secret ? 'lock' : 'visibility'">{{ variable.secret ? 'Secret' : 'Variable' }}</q-chip>
             </div>
             <q-item-label v-if="variable.description" caption lines="2">{{ variable.description }}</q-item-label>
-            <q-item-label caption lines="2">{{ variable.secret ? 'Wert ausgeblendet' : variable.value }}</q-item-label>
+            <q-item-label caption lines="2">{{ variable.secret ? `Automatischer Zugriff: ${accessLabel(variable.automatic_access)}` : variable.value }}</q-item-label>
           </q-item-section>
           <q-item-section side top>
             <div class="row items-center no-wrap q-gutter-xs">
@@ -78,6 +78,16 @@
             <q-banner v-if="form.secret" rounded class="app-surface-tonal">
               Der Wert ist nach dem Speichern nicht mehr sichtbar.
             </q-banner>
+            <AppSelect
+              v-if="form.secret"
+              v-model="automaticAccess"
+              outlined
+              emit-value
+              map-options
+              label="Automatischer Zugriff"
+              :options="accessOptions"
+              hint="Ohne automatischen Zugriff ist eine Freigabe nötig."
+            />
           </q-card-section>
           <q-separator />
           <q-card-actions align="right" class="q-pa-md">
@@ -94,6 +104,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import AppPage from 'src/shared/ui/AppPage.vue'
+import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { useConfirm } from 'src/composables/confirm'
 import { withRemovalNotice } from 'src/utils/notifications'
 import { usePersonalVariableStore } from 'stores/personal-variables'
@@ -107,18 +118,27 @@ const dialogOpen = ref(false)
 const selected = ref(null)
 const saving = ref(false)
 const removingId = ref(null)
+const automaticAccess = ref('disabled')
+const accessOptions = [
+  { value: 'disabled', label: 'Deaktiviert' },
+  { value: 'private_models', label: 'Nur private Modelle' },
+  { value: 'all_models', label: 'Alle Modelle' }
+]
+const accessLabel = (value) => accessOptions.find((option) => option.value === value)?.label ?? accessOptions[0].label
 const visibleVariables = computed(() => variables.variables.filter((variable) => variable.id !== removingId.value))
 const form = reactive({ name: '', description: '', value: '', secret: false })
 const requiredRule = (value) => String(value || '').length > 0 || 'Pflichtfeld'
 
 function openCreate() {
   selected.value = null
+  automaticAccess.value = 'disabled'
   Object.assign(form, { name: '', description: '', value: '', secret: false })
   dialogOpen.value = true
 }
 
 function openEdit(variable) {
   selected.value = variable
+  automaticAccess.value = variable.automatic_access ?? 'disabled'
   Object.assign(form, { name: variable.name, description: variable.description || '', value: variable.secret ? '' : variable.value, secret: variable.secret })
   dialogOpen.value = true
 }
@@ -136,6 +156,7 @@ async function save() {
   try {
     const payload = { name: form.name, description: form.description.trim() || null, value: form.value, secret: form.secret }
     if (selected.value?.secret && form.secret && !form.value) delete payload.value
+    if (form.secret) payload.automatic_access = automaticAccess.value
     if (selected.value) await variables.updateVariable(selected.value.id, payload)
     else await variables.createVariable(payload)
     clearValue()

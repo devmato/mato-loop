@@ -168,6 +168,9 @@ export function approvalResource(approval, sessions = [], computers = []) {
   if (approval?.resourceType === 'personal_variable_collection') {
     return { label: 'Variablen & Secrets', value: 'Eigene Variablen und Secrets' }
   }
+  if (['personal_secret_access', 'personal_secret'].includes(approval?.resourceType)) {
+    return { label: 'Secrets', value: approval.resourceDisplay || 'Ausgewählte Secrets' }
+  }
   if (approval?.resourceType === 'skill') {
     return { label: 'Skill', value: approval?.resourceDisplay ? `„${approval.resourceDisplay}“` : 'Ausgewählter Skill' }
   }

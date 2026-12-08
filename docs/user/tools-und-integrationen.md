@@ -22,7 +22,7 @@ Ohne Modelltrennung bearbeitest du unter **Alle Modelle** die privaten Werte. Ö
 
 **Komfortabel** ist die Vorgabe für private, **Ausgewogen** für öffentliche Modelle. Beide erlauben öffentliche Recherche, Sessions lesen und durchsuchen, Memories lesen, Session-Dateien lesen und bearbeiten, Dateien bereitstellen, Medien erzeugen/verarbeiten, Skills laden, aktuelle Tool-Ergebnisse nachlesen und **Computer anzeigen** automatisch. Diese Ausnahmen gelten auch in den großzügigeren Presets, nicht bei **Alles bestätigen**. **Computer übernehmen** bleibt eine separate Schreibaktion. Die Sichtbarkeit deiner Memories bleibt dabei unverändert. Zugriffe öffentlicher Modelle auf andere private Sessions bleiben sensibles Lesen und folgen der entsprechenden Preset-Spalte. Zusätzlich erforderliche Quell-, Ziel- und Verbindungsrechte bleiben bestehen.
 
-**Variablen und Secrets verwenden** verlangt in jedem Preset eine Freigabe, sofern keine eigene Regel oder passende Freigabe besteht. Für Browser gelten [gesonderte Vorgaben](browser.md#rechte-und-risiken).
+**Variablen und Secrets verwenden** verlangt standardmäßig eine Freigabe. Für Secrets kannst du den [automatischen Zugriff pro Eintrag](variablen-und-secrets.md#gespeicherte-werte-verwalten) einstellen. Für Browser gelten [gesonderte Vorgaben](browser.md#rechte-und-risiken).
 
 !!! warning "Automatisch ist keine Sicherheitsgarantie"
     Deaktivierte Fähigkeiten, Eigentümergrenzen und technische Sperren gelten weiter. Ein erlaubter Shell-Befehl oder Website-Klick kann trotzdem löschen, obwohl das Preset Löschaktionen bestätigen lässt. Die Kategorien erkennen nicht jede Wirkung beliebiger Programme oder Webseiten. Sensible Inhalte werden ebenfalls nicht vollständig erkannt.

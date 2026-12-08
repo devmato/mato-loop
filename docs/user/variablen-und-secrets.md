@@ -12,6 +12,14 @@ Normale Variablen zeigen ihren Wert an; Secrets sind nach dem Speichern ausgeble
 
 Beim Bearbeiten eines Secrets kannst du **Neuer Wert (optional)** leer lassen, um den gespeicherten Wert zu erhalten. Für einen Austausch gibst du einen neuen Wert ein. Löschen benötigt eine Bestätigung und kann spätere davon abhängige Tool-Aufrufe verhindern; bereits erfolgte externe Verwendung lässt sich dadurch nicht rückgängig machen.
 
+Unter **Automatischer Zugriff** legst du pro Secret fest, wann MatoLoop beim Suchen oder Verwenden nachfragt:
+
+- **Deaktiviert** (Standard): Alle Modelle benötigen eine Freigabe.
+- **Nur private Modelle**: Private Modelle greifen ohne Secret-Rückfrage zu; öffentliche Modelle brauchen eine Freigabe.
+- **Alle Modelle**: Private und öffentliche Modelle greifen ohne Secret-Rückfrage zu. Wähle das nur, wenn beide das Secret in Tools verwenden dürfen.
+
+**Für diese Session erlauben** gilt nur für die angezeigten Secrets und den aktuellen Modell-Vertrauensstatus sowie das Agentenprofil. Die Einstellung erteilt keine Freigabe für die eigentliche Aktion und hebt keine Toolsperren auf.
+
 ## Mehrere Zugangsdaten für Skills verwenden
 
 Wenn ein Skill einen Basisnamen für Secrets vorgibt, kannst du den Namen direkt verwenden oder ihn um einen Unterstrich und einen Zusatz erweitern. So passen etwa `API_TOKEN` und `API_TOKEN_ARBEIT` beide zum Basisnamen `API_TOKEN`.

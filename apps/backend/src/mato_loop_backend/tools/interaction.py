@@ -11,7 +11,6 @@ from mato_loop_backend.agent.session_settings import apply_run_session_settings
 from mato_loop_backend.agent.subagents import permission_origin
 from mato_loop_backend.models import AgentRun, ExecutionAgent
 from mato_loop_backend.notifications import NotificationDraft, NotificationService
-from mato_loop_backend.permissions.policy import personal_variables_permission
 from mato_loop_backend.personal_variables import (
     get_personal_variable,
     get_personal_variable_by_name,
@@ -37,7 +36,7 @@ from mato_loop_backend.tools.arguments import (
 from mato_loop_backend.tools.context import ToolContext as ToolContext
 from mato_loop_backend.tools.contracts import ToolDefinition as ToolDefinition
 from mato_loop_backend.tools.contracts import ToolResult as ToolResult
-from mato_loop_backend.tools.secrets import effective_sudo_reference
+from mato_loop_backend.tools.secrets import allow_personal_variables, effective_sudo_reference
 
 SECRET_INPUT_USAGE = (
     "Continue the requested work in this run where the available inputs are sufficient; "
@@ -73,10 +72,6 @@ async def _question(arguments: QuestionArguments, context: ToolContext) -> ToolR
 async def _variable_read(
     arguments: VariableReadArguments, context: ToolContext
 ) -> ToolResult:
-    if not await tools_access.allow(
-        context, personal_variables_permission(context.session.user_id)
-    ):
-        return ToolResult.error("permission.denied")
     if arguments.name is not None:
         variable = await get_personal_variable_by_name(
             context.db, context.session.user_id, arguments.name
@@ -93,6 +88,8 @@ async def _variable_read(
                 if variable.metadata_json.get("secret") is True
                 and (variable.label.lower() == base or variable.label.lower().startswith(f"{base}_"))
             ]
+    if not await allow_personal_variables(context, variables):
+        return ToolResult.error("permission.denied")
     return ToolResult.json(
         {
             "variables": [

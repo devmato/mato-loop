@@ -14,6 +14,7 @@ from mato_loop_backend.personal_variables import (
     PERSONAL_VARIABLE_DESCRIPTION_MAX_LENGTH,
     PERSONAL_VARIABLE_NAME_PATTERN,
     PersonalVariableError,
+    SecretAutomaticAccess,
     create_personal_variable,
     get_personal_variable,
     list_personal_variables,
@@ -31,6 +32,7 @@ class PersonalVariableRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120, pattern=PERSONAL_VARIABLE_NAME_PATTERN.pattern)
     description: str | None = Field(default=None, max_length=PERSONAL_VARIABLE_DESCRIPTION_MAX_LENGTH)
     value: str | None = None
+    automatic_access: SecretAutomaticAccess | None = None
     secret: bool
 
     @model_validator(mode="after")
@@ -46,6 +48,7 @@ class PersonalVariableUpdateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120, pattern=PERSONAL_VARIABLE_NAME_PATTERN.pattern)
     description: str | None = Field(default=None, max_length=PERSONAL_VARIABLE_DESCRIPTION_MAX_LENGTH)
     value: str | None = None
+    automatic_access: SecretAutomaticAccess | None = None
     secret: bool
 
 
@@ -69,7 +72,7 @@ async def list_variables(
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> list[dict[str, object]]:
     return [
-        personal_variable_payload(variable)
+        personal_variable_payload(variable, include_access=True)
         for variable in await list_personal_variables(db, user.id)
     ]
 
@@ -89,9 +92,10 @@ async def create_variable(
             value=payload.value,
             secret=payload.secret,
             description=payload.description,
+            automatic_access=payload.automatic_access,
         )
         await db.commit()
-        return personal_variable_payload(variable)
+        return personal_variable_payload(variable, include_access=True)
     except PersonalVariableError as exc:
         raise _api_error(exc) from exc
 
@@ -112,9 +116,10 @@ async def update_variable(
             value=payload.value,
             secret=payload.secret,
             description=payload.description,
+            automatic_access=payload.automatic_access,
         )
         await db.commit()
-        return personal_variable_payload(variable)
+        return personal_variable_payload(variable, include_access=True)
     except PersonalVariableError as exc:
         raise _api_error(exc) from exc
 

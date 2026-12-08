@@ -511,6 +511,16 @@ async def test_saved_variable_is_linked_and_runtime_reads_its_current_value(monk
         await runtime.runtime_arguments(None, local, uuid4(), user_id=owner_id)
 
 
+async def test_runtime_cannot_use_linked_secret_without_approval(monkeypatch):
+    reference = uuid4()
+    variable = SimpleNamespace(id=reference, label="TOKEN", metadata_json=dict(secret=True))
+    monkeypatch.setattr(runtime, "get_personal_variable", AsyncMock(return_value=variable))
+    monkeypatch.setattr(runtime, "personal_variable_value", Mock(side_effect=AssertionError))
+    context = SimpleNamespace(ask=AsyncMock(return_value=PermissionDecision.USER_DENIED))
+    with pytest.raises(McpClientError, match="permission.denied"):
+        await runtime.referenced_environment(None, uuid4(), {"TOKEN": reference}, context=context)
+
+
 @pytest.mark.parametrize(("changes", "status", "code"), [
     (
         {"environment": {f"KEY_{i}": "x" for i in range(128)}, "environmentSecrets": {"TOKEN": "x"}},

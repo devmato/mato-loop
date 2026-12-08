@@ -58,7 +58,7 @@ from mato_loop_backend.tools.personal_integrations import (
     _SECRETS,
     manage_integrations,
 )
-from mato_loop_backend.tools.secrets import resolve_secret_refs
+from mato_loop_backend.tools.secrets import allow_personal_variables, resolve_secret_refs
 from mato_loop_backend.tools.validation import argument_error
 from mato_loop_backend.user_profile import PROFILE_FIELDS, user_profile_runtime_payload
 
@@ -267,24 +267,18 @@ async def _personal_settings(
             denied = await _authorize(context, action, area)
             if denied:
                 return denied
-            if not await tools_access.allow(
-                context, personal_variables_permission(context.session.user_id)
-            ):
+            if arguments.variable_id is None:
+                variables = await list_personal_variables(context.db, context.session.user_id)
+            else:
+                variable = await get_personal_variable(context.db, context.session.user_id, arguments.variable_id)
+                if variable is None:
+                    return ToolResult.error("personalVariable.notFound")
+                variables = [variable]
+            if not await allow_personal_variables(context, variables):
                 return ToolResult.error("permission.denied")
-            context.tool_settings = await tools_access.profile_tool_settings(context)
-            if permissions_resolution.tool_execution_policy(
-                context.tool_settings, "secrets.access", ToolExecutionPolicy.ASK
-            ) == ToolExecutionPolicy.DISABLED:
-                return ToolResult.error("tool.unavailable")
-            variables = await list_personal_variables(context.db, context.session.user_id)
-            if arguments.variable_id is not None and not any(
-                item.id == arguments.variable_id for item in variables
-            ):
-                return ToolResult.error("personalVariable.notFound")
             return ToolResult.json({"variables": [
                 {**personal_variable_payload(item), "valueRef": str(item.id)}
                 for item in variables
-                if arguments.variable_id is None or item.id == arguments.variable_id
             ]})
         current = (
             await get_personal_variable(context.db, context.session.user_id, arguments.variable_id)

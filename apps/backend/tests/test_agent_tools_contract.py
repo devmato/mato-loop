@@ -2821,7 +2821,7 @@ async def test_personal_integration_resolves_owned_stored_secret_with_access_app
         IntegrationSettings: IntegrationSettings(),
         UserIntegrationSettings: UserIntegrationSettings(),
     }[model]))
-    variable = SimpleNamespace(id=variable_id, label="CALENDAR_PASSWORD")
+    variable = SimpleNamespace(id=variable_id, label="CALENDAR_PASSWORD", metadata_json={"secret": True})
     lookup = AsyncMock(return_value=variable)
     monkeypatch.setattr(tool_secrets, "get_personal_variable", lookup)
     monkeypatch.setattr(tool_secrets, "personal_variable_value", lambda _variable: "private-password")

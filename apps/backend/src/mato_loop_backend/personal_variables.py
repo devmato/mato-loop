@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Literal, get_args
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -15,6 +16,12 @@ PERSONAL_VARIABLE_LIMIT = 100
 PERSONAL_VARIABLE_VALUE_MAX_BYTES = 64 * 1024
 PERSONAL_VARIABLE_DESCRIPTION_MAX_LENGTH = 500
 PERSONAL_VARIABLE_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,119}$")
+SecretAutomaticAccess = Literal["disabled", "private_models", "all_models"]
+
+
+def secret_automatic_access(variable: Credential) -> SecretAutomaticAccess:
+    value = variable.metadata_json.get("automatic_access")
+    return value if value in get_args(SecretAutomaticAccess) else "disabled"
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +106,7 @@ def personal_variable_value(variable: Credential) -> str:
     return value
 
 
-def personal_variable_payload(variable: Credential) -> dict[str, object]:
+def personal_variable_payload(variable: Credential, *, include_access: bool = False) -> dict[str, object]:
     secret = variable.metadata_json.get("secret") is True
     description = variable.metadata_json.get("description")
     result: dict[str, object] = {
@@ -110,6 +117,8 @@ def personal_variable_payload(variable: Credential) -> dict[str, object]:
     }
     if not secret:
         result["value"] = personal_variable_value(variable)
+    elif include_access:
+        result["automatic_access"] = secret_automatic_access(variable)
     return result
 
 
@@ -121,6 +130,7 @@ async def create_personal_variable(
     value: str,
     secret: bool,
     description: str | None = None,
+    automatic_access: SecretAutomaticAccess | None = None,
 ) -> Credential:
     validate_personal_variable_value(value)
     description = normalize_personal_variable_description(description)
@@ -141,8 +151,17 @@ async def create_personal_variable(
         kind=PERSONAL_VARIABLE_KIND,
         label=name,
         payload={"value": value},
-        metadata={"secret": secret, **({"description": description} if description else {})},
+        metadata=_variable_metadata(secret, description, automatic_access or "disabled"),
     )
+
+
+def _variable_metadata(secret: bool, description: str | None, automatic_access: SecretAutomaticAccess) -> dict[str, object]:
+    metadata: dict[str, object] = {"secret": secret}
+    if description:
+        metadata["description"] = description
+    if secret and automatic_access != "disabled":
+        metadata["automatic_access"] = automatic_access
+    return metadata
 
 
 async def update_personal_variable(
@@ -154,6 +173,7 @@ async def update_personal_variable(
     value: str | None,
     secret: bool,
     description: str | None = None,
+    automatic_access: SecretAutomaticAccess | None = None,
 ) -> Credential:
     if value is not None:
         validate_personal_variable_value(value)
@@ -165,16 +185,23 @@ async def update_personal_variable(
     duplicate = await get_personal_variable_by_name(db, owner_id, name)
     if duplicate is not None and duplicate.id != variable.id:
         raise PersonalVariableError("personalVariable.duplicate", "name")
+    was_secret = variable.metadata_json.get("secret") is True
+    if automatic_access is None:
+        automatic_access = secret_automatic_access(variable) if was_secret else "disabled"
+    metadata = _variable_metadata(secret, description, automatic_access)
     if value is None:
         if variable.metadata_json.get("secret") is True and not secret:
             raise PersonalVariableError("personalVariable.valueRequired", "value")
-        value = personal_variable_value(variable)
+        variable.label = name
+        variable.metadata_json = metadata
+        await db.flush()
+        return variable
     return await store_credential(
         db,
         owner_id=owner_id,
         kind=PERSONAL_VARIABLE_KIND,
         label=name,
         payload={"value": value},
-        metadata={"secret": secret, **({"description": description} if description else {})},
+        metadata=metadata,
         credential=variable,
     )

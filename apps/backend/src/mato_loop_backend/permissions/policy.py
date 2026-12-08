@@ -22,6 +22,11 @@ from mato_loop_backend.execution.paths import (
 from mato_loop_backend.files.service import FileRoot, RootFileError, RootFileService
 from mato_loop_backend.integrations.youtube_transcript.client import canonicalize_youtube_video_url
 from mato_loop_backend.models import Automation, ChatSession, ExecutionAgent, PermissionGrant
+from mato_loop_backend.personal_variables import (
+    PERSONAL_VARIABLE_KIND,
+    PERSONAL_VARIABLE_LIMIT,
+    secret_automatic_access,
+)
 from mato_loop_backend.settings import (
     ToolExecutionPolicy,
     ToolSettings,
@@ -1048,6 +1053,39 @@ def personal_variables_permission(
     )
 
 
+def personal_secrets_permission(secrets: dict[UUID, str]) -> PermissionRequest:
+    names = tuple(secrets.values())
+    return PermissionRequest(
+        capability="secrets.access",
+        resource_type="personal_secret_access",
+        resource_scope=json.dumps(sorted(str(key) for key in secrets), separators=(",", ":")),
+        resource_display=names[0] if len(names) == 1 else "Ausgewählte Secrets",
+        action_kind="personal_secret_access",
+        risk_level="medium",
+        title="Secret-Zugriff erlauben?",
+        summary="Der Agent möchte auf die angezeigten Secrets zugreifen.",
+        display_items=(PermissionDisplayItem("Secrets", names, "list"),),
+        use_integration_policy=False,
+        session_grants=tuple(
+            SessionGrantScope("read_sensitive", "personal_secret", str(key), name)
+            for key, name in secrets.items()
+        ),
+    )
+
+
+def _personal_secret_ids(resource_scope: str) -> frozenset[UUID]:
+    try:
+        items = json.loads(resource_scope)
+        if not isinstance(items, list) or not 1 <= len(items) <= PERSONAL_VARIABLE_LIMIT:
+            return frozenset()
+        ids = frozenset(UUID(item) for item in items)
+        if json.dumps(sorted(str(item) for item in ids), separators=(",", ":")) == resource_scope:
+            return ids
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return frozenset()
+
+
 def _user_profile_scope(resource_scope: str) -> tuple[UUID, str] | None:
     try:
         value = json.loads(resource_scope)
@@ -1468,6 +1506,12 @@ def session_grant_matches_request(
         except (KeyError, TypeError, ValueError):
             return False
         return grant.resource_scope == scope["agentId"]
+    if resource_type == "personal_secret_access":
+        return (
+            capability == "secrets.access" and grant.access == "read_sensitive"
+            and grant.resource_type == "personal_secret"
+            and grant.resource_scope in {str(item) for item in _personal_secret_ids(resource_scope)}
+        )
     if grant.access != access:
         return False
     if grant.access == "navigate":
@@ -1631,6 +1675,34 @@ class PermissionPolicy:
                 "secrets.write",
             }:
                 return PermissionDecision.DENY
+
+        if request.resource_type == "personal_secret_access":
+            from mato_loop_backend.models import Credential
+
+            ids = _personal_secret_ids(request.resource_scope)
+            if not ids or request.capability != "secrets.access" or policy == ToolExecutionPolicy.DISABLED:
+                return PermissionDecision.DENY
+            variables = list((await db.scalars(select(Credential).where(
+                Credential.id.in_(ids), Credential.user_id == chat_session.user_id,
+                Credential.kind == PERSONAL_VARIABLE_KIND,
+            ).execution_options(populate_existing=True))).all())
+            if len(variables) != len(ids) or any(item.metadata_json.get("secret") is not True for item in variables):
+                return PermissionDecision.DENY
+            pending = {
+                str(item.id) for item in variables
+                if (mode := secret_automatic_access(item)) != "all_models"
+                and not (mode == "private_models" and trust_level == TrustLevel.PRIVATE)
+            }
+            if not pending:
+                return PermissionDecision.ALLOW
+            granted = set((await db.scalars(select(PermissionGrant.resource_scope).where(
+                PermissionGrant.session_id == grant_session_id,
+                PermissionGrant.capability == "category.read_sensitive",
+                PermissionGrant.resource_type == "personal_secret",
+                PermissionGrant.resource_scope.in_(pending),
+                *grant_binding_conditions(),
+            ))).all())
+            return PermissionDecision.ALLOW if pending <= granted else PermissionDecision.ASK
 
         if request.resource_type in {"automation_collection", "session_automation_collection", "automation"}:
             collection = request.resource_type != "automation"

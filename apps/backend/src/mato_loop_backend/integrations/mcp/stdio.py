@@ -7,7 +7,7 @@ import binascii
 import json
 import re
 from dataclasses import replace
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
 
 from cryptography.fernet import InvalidToken
@@ -43,6 +43,9 @@ from mato_loop_backend.personal_variables import (
 )
 from mato_loop_backend.security import load_credential, read_credential
 from mato_loop_backend.tools.contracts import ToolAttachment, ToolResult
+
+if TYPE_CHECKING:
+    from mato_loop_backend.tools.context import ToolContext
 
 STDIO_CREDENTIAL_KIND = "mcp.stdio.environment"
 MAX_STDIO_RESULT_BYTES = 16 * 1024 * 1024
@@ -161,12 +164,23 @@ def stdio_arguments(
     }
 
 
-async def referenced_environment(db, user_id: UUID, refs: EnvironmentVariableRefs) -> dict[str, str]:
-    values = {}
+async def referenced_environment(
+    db, user_id: UUID, refs: EnvironmentVariableRefs, *, context: ToolContext | None = None,
+) -> dict[str, str]:
+    variables = {}
     for variable_id in dict.fromkeys(refs.values()):
         variable = await get_personal_variable(db, user_id, variable_id, populate_existing=True)
         if variable is None:
             raise McpClientError("personalVariable.notFound")
+        variables[variable_id] = variable
+    if context is not None:
+        from mato_loop_backend.tools.secrets import allow_personal_variables
+
+        protected = [item for item in variables.values() if item.metadata_json.get("secret") is True]
+        if protected and not await allow_personal_variables(context, protected):
+            raise McpClientError("permission.denied")
+    values = {}
+    for variable_id, variable in variables.items():
         try:
             values[variable_id] = personal_variable_value(variable)
         except (InvalidToken, PersonalVariableError, ValueError) as exc:
@@ -177,7 +191,9 @@ async def referenced_environment(db, user_id: UUID, refs: EnvironmentVariableRef
         raise McpClientError("personalVariable.valueInvalid") from exc
 
 
-async def runtime_arguments(db, instance, session_id: UUID, *, user_id: UUID | None = None) -> dict:
+async def runtime_arguments(
+    db, instance, session_id: UUID, *, user_id: UUID | None = None, context: ToolContext | None = None,
+) -> dict:
     config = McpStdioConfig.model_validate(instance.config)
     secret_values = await credential_environment(db, instance)
     if config.environment_secret_names is not None and secret_values.keys() != set(
@@ -191,7 +207,7 @@ async def runtime_arguments(db, instance, session_id: UUID, *, user_id: UUID | N
             or config.environment_variable_refs.keys() & secret_values.keys()
         ):
             raise McpClientError("mcp.configurationInvalid")
-        secret_values.update(await referenced_environment(db, user_id, config.environment_variable_refs))
+        secret_values.update(await referenced_environment(db, user_id, config.environment_variable_refs, context=context))
     return stdio_arguments(config, secret_values, instance.id, session_id)
 
 
@@ -284,17 +300,16 @@ async def execute_stdio_tool(instance, item, arguments, context):
             or not required <= set(run.execution_operations or [])
         ):
             return ToolResult.error("tool.unavailable")
-        latest = next(
-            (
-                candidate
-                for candidate in (await context.current_integrations()).instances
-                if candidate.id == instance.id
-            ),
-            None,
+        wire = await runtime_arguments(
+            context.db, instance, context.session.id, user_id=context.session.user_id, context=context,
         )
-        if latest is None or latest.binding_data() != instance.binding_data() or not latest.enabled:
+        # A linked secret may have required an approval wait before dispatch.
+        if not any(
+            candidate.id == instance.id and candidate.enabled
+            and candidate.binding_data() == instance.binding_data()
+            for candidate in (await context.current_integrations()).instances
+        ):
             return ToolResult.error("tool.unavailable")
-        wire = await runtime_arguments(context.db, instance, context.session.id, user_id=context.session.user_id)
         wire.update(name=item.name, arguments=arguments, outputSchema=item.output_schema)
         try:
             payload, session = await runtime_json(
