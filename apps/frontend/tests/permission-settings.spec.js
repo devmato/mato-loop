@@ -221,6 +221,40 @@ it.each([true, false])('selects a tool and its action for owned profile rules (s
   }), { params: { scope: 'personal' } }))
 })
 
+it('saves one new action rule for both model audiences', async () => {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  const catalog = groups('shell.write', 'shell_run')
+  catalog.public[0].tools[0].actions[0].allowedPolicies = ['disabled', 'ask']
+  api.get.mockImplementation(async url => ({ data: url === '/agent-profiles' ? {
+    agents: [{ id: builtinId, name: 'Allgemein', scope: 'instance', protected: true }], effectiveAgents: []
+  } : { ...rights(), groupsByTrust: catalog } }))
+  api.put.mockResolvedValue({ data: {} })
+  const pinia = createPinia()
+  useAuthStore(pinia).modelTrustEnabled = true
+  const { page } = await mount(ToolPage, { admin: true }, `/tools?profileId=${builtinId}`, 'settings-tools', pinia)
+  await vi.waitUntil(() => page().saved && !page().loading)
+  const button = label => [...document.querySelectorAll('button')].find(item => item.textContent.includes(label))
+  const select = async (label, value) => {
+    const control = await vi.waitUntil(() => [...document.querySelectorAll('.q-dialog .q-field')].find(field => field.querySelector('.q-field__label')?.textContent === label)?.querySelector('[role="combobox"]'))
+    control.focus()
+    control.click()
+    const option = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find(item => item.querySelector('.q-item__label')?.textContent === value))
+    option.click()
+    await vi.waitUntil(() => !document.querySelector('[role="option"]'))
+  }
+  button('Eigene Regel hinzufügen').click()
+  await select('Tool oder Bereich', 'Shell')
+  await select('Modellbereich', 'Alle Modelle')
+  await select('Berechtigung', 'Deaktiviert')
+  button('Übernehmen').click()
+  await vi.waitUntil(() => !document.querySelector('.q-dialog'))
+  root.querySelector('button').click()
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith(`/tools/profiles/${builtinId}/permissions`, expect.objectContaining({
+    privatePermissions: expect.objectContaining({ policies: { 'shell.write': 'disabled' } }),
+    publicPermissions: expect.objectContaining({ policies: { 'shell.write': 'disabled' } })
+  }), { params: { scope: 'instance' } }))
+})
+
 it('lets administration remove built-in overrides and save inheritance', async () => {
   api.get.mockImplementation(async (url) => ({ data: url === '/agent-profiles' ? {
     agents: [{ id: builtinId, name: 'Allgemein', scope: 'instance', protected: true }], effectiveAgents: [],

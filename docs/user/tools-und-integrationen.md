@@ -48,7 +48,7 @@ Diese Profilregeln können vom Grundstandard abweichen. Plan, Build und Interact
 
 1. Wähle das Profil und öffne **Berechtigungen**.
 2. Wähle **Eigene Regel hinzufügen**, dann **Tool oder Bereich** und die Aktion. Gruppenweite Zusatzrechte findest du unter **Zusatzrechte**.
-3. Wähle gegebenenfalls den Modellbereich und **Automatisch**, **Nachfragen** oder **Deaktiviert**.
+3. Wähle gegebenenfalls den Modellbereich und **Automatisch**, **Nachfragen** oder **Deaktiviert**. Mit **Alle Modelle** legst du dieselbe Berechtigung für private und öffentliche Modelle an, sofern für die Aktion noch keine eigene Regel in einem der beiden Bereiche existiert.
 4. Wähle **Übernehmen**, anschließend **Speichern** auf der Seite.
 
 Die Liste zeigt eigene Regeln. Entfernen stellt die Vererbung wieder her, getrennt je Modellbereich. Gemeinsam verwendete Aktionen ändern dieselbe Regel bei allen betroffenen Tools. **Alle eigenen Regeln entfernen** entfernt die Aktionsregeln des Formulars, nicht die Tool-Einstellungen; erst Speichern übernimmt dies dauerhaft.

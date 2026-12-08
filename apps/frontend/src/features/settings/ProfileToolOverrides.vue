@@ -34,14 +34,14 @@
           <AppSelect v-if="selectedTool" v-model="draft.capability" outlined emit-value map-options label="Aktion" :options="actionOptions" :disable="editing || disabled" />
           <div v-if="sharedAction" class="text-caption app-muted">Diese Regel gilt auch für weitere Tools, die dieselbe Aktion verwenden.</div>
         <template v-if="draft.capability">
-          <AppSelect v-if="modelTrustEnabled" v-model="draft.trust" outlined emit-value map-options label="Modellbereich" :options="audiences.map(audience => ({ ...audience, disable: !editing && branch(audience.value).policies[draft.capability] != null }))" :disable="disabled || editing" />
+          <AppSelect v-if="modelTrustEnabled" v-model="draft.trust" outlined emit-value map-options label="Modellbereich" :options="trustOptions" :disable="disabled || editing" />
           <AppSelect v-model="draft.policy" outlined emit-value map-options label="Berechtigung" :options="policyOptions" :disable="disabled" />
         </template>
         <div class="text-caption app-muted">Mit „Übernehmen“ wird das Formular aktualisiert. Anschließend die Einstellungen auf der Seite speichern.</div>
       </q-card-section>
       <q-card-actions align="right">
         <q-btn v-close-popup flat no-caps label="Abbrechen" />
-        <q-btn unelevated no-caps color="primary" label="Übernehmen" :disable="disabled || !draft.capability" @click="apply" />
+        <q-btn unelevated no-caps color="primary" label="Übernehmen" :disable="disabled || !canApply" @click="apply" />
       </q-card-actions>
     </q-card>
   </q-dialog>
@@ -60,6 +60,7 @@ const props = defineProps({ groupsByTrust: { type: Object, required: true }, mod
 const $q = useQuasar()
 const { confirm } = useConfirm()
 const labels = { auto: 'Automatisch', ask: 'Nachfragen', disabled: 'Deaktiviert' }
+const defaultPolicies = ['disabled', 'ask', 'auto']
 const audiences = computed(() => props.modelTrustEnabled
   ? [{ value: 'private', label: 'Private Modelle' }, { value: 'public', label: 'Öffentliche Modelle' }]
   : [{ value: 'private', label: 'Alle Modelle' }])
@@ -71,15 +72,23 @@ const catalog = computed(() => Object.fromEntries(['private', 'public'].map((tru
       ...(group.actions || []),
       ...(group.tools || []).flatMap(tool => tool.actions || [])
     ]) {
-      if (action.configurable === false || actions[action.capability]) continue
-      actions[action.capability] = { ...action, label: `${group.label}: ${action.label}` }
+      if (action.configurable === false) continue
+      const allowedPolicies = action.allowedPolicies || defaultPolicies
+      const existing = actions[action.capability]
+      if (existing) {
+        existing.allowedPolicies = existing.allowedPolicies.filter(policy => allowedPolicies.includes(policy))
+      } else {
+        actions[action.capability] = { ...action, allowedPolicies, label: `${group.label}: ${action.label}` }
+      }
     }
   }
   return [trust, actions]
 })))
 const actionLabel = (capability) => catalog.value.private[capability]?.label || capability
 const overrides = computed(() => [...new Set(audiences.value.flatMap(({ value }) => Object.keys(branch(value).policies)))])
-const availableActions = computed(() => Object.values(catalog.value.private).filter(action => audiences.value.some(({ value }) => branch(value).policies[action.capability] == null)))
+const allowedPolicies = (trust, capability) => catalog.value[trust][capability]?.allowedPolicies || []
+const canAddFor = (trust, capability) => branch(trust).policies[capability] == null && allowedPolicies(trust, capability).length > 0
+const availableActions = computed(() => Object.values(catalog.value.private).filter(action => audiences.value.some(({ value }) => canAddFor(value, action.capability))))
 const dialogOpen = ref(false)
 const editing = ref(false)
 const search = ref('')
@@ -105,7 +114,20 @@ function selectTool(value) {
   draft.value.capability = actionOptions.value.length === 1 ? actionOptions.value[0].value : null
 }
 
-const policyOptions = computed(() => (catalog.value[draft.value.trust][draft.value.capability]?.allowedPolicies || ['disabled', 'ask', 'auto']).map(value => ({ label: labels[value], value })))
+const commonPolicies = computed(() => allowedPolicies('private', draft.value.capability)
+  .filter(policy => allowedPolicies('public', draft.value.capability).includes(policy)))
+const trustOptions = computed(() => {
+  const { capability } = draft.value
+  const options = audiences.value.map(audience => ({ ...audience, disable: !editing.value && !canAddFor(audience.value, capability) }))
+  if (props.modelTrustEnabled && !editing.value && options.every(option => !option.disable) && commonPolicies.value.length) {
+    options.push({ value: 'all', label: 'Alle Modelle', disable: false })
+  }
+  return options
+})
+const selectedPolicies = computed(() => draft.value.trust === 'all' ? commonPolicies.value : allowedPolicies(draft.value.trust, draft.value.capability))
+const policyOptions = computed(() => selectedPolicies.value.map(value => ({ label: labels[value], value })))
+const canApply = computed(() => Boolean(draft.value.capability) && selectedPolicies.value.includes(draft.value.policy)
+  && trustOptions.value.some(option => option.value === draft.value.trust && !option.disable))
 
 function edit(capability = null, trust = 'private', toolName = null) {
   search.value = ''
@@ -116,7 +138,11 @@ function edit(capability = null, trust = 'private', toolName = null) {
 }
 
 function apply() {
-  setPolicyOverride(branch(draft.value.trust).policies, [draft.value.capability], draft.value.policy)
+  if (props.disabled || !canApply.value) return
+  const { capability, trust, policy } = draft.value
+  for (const target of trust === 'all' ? ['private', 'public'] : [trust]) {
+    setPolicyOverride(branch(target).policies, [capability], policy)
+  }
   dialogOpen.value = false
 }
 
@@ -127,9 +153,11 @@ async function remove(capability, audience) {
 
 watch(() => [draft.value.capability, draft.value.trust], ([capability, trust]) => {
   if (!capability) return
-  if (!editing.value && branch(trust).policies[capability] != null) {
-    draft.value.trust = audiences.value.find(({ value }) => branch(value).policies[capability] == null)?.value || trust
+  if (!trustOptions.value.some(option => option.value === trust && !option.disable)) {
+    draft.value.trust = trustOptions.value.find(option => !option.disable)?.value || trust
   }
-  draft.value.policy = branch(draft.value.trust).policies[capability] || catalog.value[draft.value.trust][capability]?.policy || 'ask'
+  const target = draft.value.trust
+  const preferred = target === 'all' ? 'ask' : branch(target).policies[capability] || catalog.value[target][capability]?.policy || 'ask'
+  draft.value.policy = selectedPolicies.value.includes(preferred) ? preferred : selectedPolicies.value[0]
 })
 </script>
