@@ -405,6 +405,7 @@ async def test_runtime_persists_search_results_before_offering_discovered_tools(
     assert [name in {tool["name"] for tool in request["tools"]} for request in requests] == [False, True, True]
 
 
+@pytest.mark.usefixtures("skill_library")
 @pytest.mark.parametrize("uploaded", [False, True])
 async def test_runtime_accepts_direct_session_read_with_or_without_upload(monkeypatch, uploaded):
     from runtime_helpers import _runtime_setup, _tool_messages
