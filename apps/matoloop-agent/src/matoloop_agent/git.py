@@ -160,6 +160,29 @@ async def _checked(directory: str, *arguments: str, config: dict[str, str] | Non
     return output
 
 
+async def _prepare_worktree_git(
+    step: str, directory: str, *arguments: str, config: dict[str, str] | None = None
+) -> None:
+    try:
+        code, _, error = await _git(directory, *arguments, config=config, timeout_seconds=120)
+    except AgentError as exc:
+        if isinstance(exc.__cause__, TimeoutError):
+            exc.params = {"step": step, "reason": "timeout"}
+        raise
+    if code:
+        diagnostic = error.lower()
+        reason = "unknown"
+        if b"index.lock" in diagnostic and b"file exists" in diagnostic:
+            reason = "index_locked"
+        elif b"permission denied" in diagnostic:
+            reason = "permission_denied"
+        raise AgentError(
+            "git.worktreeFailed",
+            "The worktree could not be prepared",
+            {"step": step, "exitCode": code, "reason": reason},
+        )
+
+
 async def _disabled_filters(directory: str) -> dict[str, str]:
     code, output, _ = await _git(
         directory,
@@ -993,7 +1016,8 @@ async def _prepare_worktree(config, filesystem, arguments, state_directory) -> d
             filesystem.mkdir(path, False, inherit_ownership=False)
         filesystem.resolve_directory(path)
         filesystem.upsert(state_path, json.dumps(state))
-        code, _, _ = await _git(
+        await _prepare_worktree_git(
+            "worktree_add",
             root,
             "worktree",
             "add",
@@ -1002,20 +1026,16 @@ async def _prepare_worktree(config, filesystem, arguments, state_directory) -> d
             "--",
             path,
             base,
-            timeout_seconds=120,
         )
-        if not code:
-            code, _, _ = await _git(
-                path,
-                "read-tree",
-                "--reset",
-                "-u",
-                "HEAD",
-                config=await _disabled_filters(path),
-                timeout_seconds=120,
-            )
-        if code:
-            raise AgentError("git.worktreeFailed", "The worktree could not be prepared")
+        await _prepare_worktree_git(
+            "read_tree",
+            path,
+            "read-tree",
+            "--reset",
+            "-u",
+            "HEAD",
+            config=await _disabled_filters(path),
+        )
         state["gitDirectory"] = (
             (await _checked(path, "rev-parse", "--absolute-git-dir"))
             .decode()

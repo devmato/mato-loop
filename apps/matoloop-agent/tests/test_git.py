@@ -746,11 +746,18 @@ class GitChangesTests(unittest.IsolatedAsyncioTestCase):
 
         async def fail_checkout(directory, *arguments, **kwargs):
             if arguments[:2] == ("worktree", "add"):
-                return 1, b"", b"checkout failed"
+                return 128, b"", b"fatal: Unable to create '/private/index.lock': File exists."
             return await original(directory, *arguments, **kwargs)
 
-        with patch.object(git_module, "_git", fail_checkout), self.assertRaises(AgentError):
+        with (
+            patch.object(git_module, "_git", fail_checkout),
+            self.assertRaises(AgentError) as error,
+        ):
             await prepare_worktree(self.config, self.fs, args)
+        self.assertEqual(
+            error.exception.params,
+            {"step": "worktree_add", "exitCode": 128, "reason": "index_locked"},
+        )
         self.git("commit", "--allow-empty", "-m", "New target", cwd=source)
         self.git("remote", "add", "origin", str(source), cwd=source)
         result = await prepare_worktree(self.config, self.fs, args)

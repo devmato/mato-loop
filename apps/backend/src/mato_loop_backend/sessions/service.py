@@ -1726,7 +1726,17 @@ async def create_session(
         except SessionServiceError as exc:
             if command is not None or not create_worktree:
                 raise
-            logger.info("Starting session %s without a worktree: %s", item.id, exc.code)
+            # Keep agent diagnostics out of the public session error and log only known values.
+            cause = exc.__cause__
+            params = (cause.params or {}) if isinstance(cause, ExecutionClientError) else {}
+            step, exit_code, reason = (params.get(key) for key in ("step", "exitCode", "reason"))
+            logger.info(
+                "Starting session %s without a worktree: %s computer=%s step=%s exit=%s reason=%s",
+                item.id, exc.code, agent_id,
+                step if step in ("worktree_add", "read_tree") else "-",
+                exit_code if type(exit_code) is int else "-",
+                reason if reason in ("index_locked", "permission_denied", "timeout", "unknown") else "-",
+            )
             item.workspace_mode = "local"
             worktree_warning = {"worktreeCreated": False}
     if (item.workspace_mode == "local" and not item.coding_workspace and project and current_directory

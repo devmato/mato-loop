@@ -1129,9 +1129,9 @@ async def test_initial_worktree_persists_warning_before_run(monkeypatch):
     ("Erste Nachricht", "git.projectWorkspaceRequired", "/agent-home"),
     (None, "git.configurationRequired", "/project"),
 ])
-async def test_initial_worktree_failure_starts_locally(monkeypatch, content, code, path):
+async def test_initial_worktree_failure_starts_locally(monkeypatch, caplog, content, code, path):
     from mato_loop_backend.api.routes import sessions as sessions_route
-    from mato_loop_backend.execution import execution_agent_connections
+    from mato_loop_backend.execution import ExecutionClientError, execution_agent_connections
     from mato_loop_backend.memory.episode_indexing import EpisodeIndexService
     from mato_loop_backend.settings.session_profiles import CODING_TEMPLATE_ID
 
@@ -1153,7 +1153,10 @@ async def test_initial_worktree_failure_starts_locally(monkeypatch, content, cod
     monkeypatch.setattr(sessions_route, "SessionStorage", MagicMock)
     monkeypatch.setattr("mato_loop_backend.sessions.service.validate_execution_preferences",
                         AsyncMock(return_value=(path, "auto")))
-    select_workspace = AsyncMock(side_effect=SessionServiceError(409, code))
+    failure = SessionServiceError(409, code)
+    if code == "git.worktreeFailed":
+        failure.__cause__ = ExecutionClientError(code, {"step": "read_tree", "exitCode": 128, "reason": "index_locked"})
+    select_workspace = AsyncMock(side_effect=failure)
     monkeypatch.setattr("mato_loop_backend.sessions.coding.select_session_workspace", select_workspace)
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: None)
     monkeypatch.setattr(EpisodeIndexService, "enqueue", AsyncMock())
@@ -1187,9 +1190,12 @@ async def test_initial_worktree_failure_starts_locally(monkeypatch, content, cod
     db.add.side_effect = add
     db.add_all.side_effect = lambda items: [add(item) for item in items]
     db.scalar.side_effect = scalar
-    result = await create_session(SessionCreateRequest(content=content, project_id=project.id, model_id=model.id,
-        workspace_mode="worktree", run_id=uuid4() if content else None), user, db)
+    with caplog.at_level("INFO", logger="mato_loop_backend.sessions.service"):
+        result = await create_session(SessionCreateRequest(content=content, project_id=project.id, model_id=model.id,
+            workspace_mode="worktree", run_id=uuid4() if content else None), user, db)
 
+    if code == "git.worktreeFailed":
+        assert f"computer={agent.id} step=read_tree exit=128 reason=index_locked" in caplog.text
     assert (result["worktreeCreated"], result["session"]["workspaceMode"], result["session"]["currentDirectory"]) == (
         False, "local", path,
     )
