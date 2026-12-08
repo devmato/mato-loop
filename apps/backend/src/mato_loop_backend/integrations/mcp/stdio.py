@@ -7,7 +7,7 @@ import binascii
 import json
 import re
 from dataclasses import replace
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from cryptography.fernet import InvalidToken
@@ -36,6 +36,11 @@ from mato_loop_backend.integrations.mcp.adapter import (
 from mato_loop_backend.integrations.mcp.client import McpClientError
 from mato_loop_backend.media.attachments import AttachmentError, validate_image
 from mato_loop_backend.models import AgentRun
+from mato_loop_backend.personal_variables import (
+    PersonalVariableError,
+    get_personal_variable,
+    personal_variable_value,
+)
 from mato_loop_backend.security import load_credential, read_credential
 from mato_loop_backend.tools.contracts import ToolAttachment, ToolResult
 
@@ -76,7 +81,17 @@ class McpStdioBinding(WireModel):
         return value
 
 
+EnvironmentVariableRefs = Annotated[
+    dict[
+        Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")],
+        Annotated[UUID, Field(strict=False)],
+    ],
+    Field(max_length=128),
+]
+
+
 class McpStdioConfig(McpStdioBinding):
+    environment_variable_refs: EnvironmentVariableRefs = Field(default_factory=dict)
     tools: list[McpCatalogTool] = Field(default_factory=list)
     environment_secret_names: list[str] | None = None
 
@@ -146,13 +161,37 @@ def stdio_arguments(
     }
 
 
-async def runtime_arguments(db, instance, session_id: UUID) -> dict:
+async def referenced_environment(db, user_id: UUID, refs: EnvironmentVariableRefs) -> dict[str, str]:
+    values = {}
+    for variable_id in dict.fromkeys(refs.values()):
+        variable = await get_personal_variable(db, user_id, variable_id, populate_existing=True)
+        if variable is None:
+            raise McpClientError("personalVariable.notFound")
+        try:
+            values[variable_id] = personal_variable_value(variable)
+        except (InvalidToken, PersonalVariableError, ValueError) as exc:
+            raise McpClientError("personalVariable.valueInvalid") from exc
+    try:
+        return validate_environment({name: values[reference] for name, reference in refs.items()})
+    except ValueError as exc:
+        raise McpClientError("personalVariable.valueInvalid") from exc
+
+
+async def runtime_arguments(db, instance, session_id: UUID, *, user_id: UUID | None = None) -> dict:
     config = McpStdioConfig.model_validate(instance.config)
     secret_values = await credential_environment(db, instance)
     if config.environment_secret_names is not None and secret_values.keys() != set(
         config.environment_secret_names
     ):
         raise McpClientError("mcp.configurationInvalid")
+    if config.environment_variable_refs:
+        if (
+            user_id is None
+            or instance.owner_id not in (None, user_id)
+            or config.environment_variable_refs.keys() & secret_values.keys()
+        ):
+            raise McpClientError("mcp.configurationInvalid")
+        secret_values.update(await referenced_environment(db, user_id, config.environment_variable_refs))
     return stdio_arguments(config, secret_values, instance.id, session_id)
 
 
@@ -255,7 +294,7 @@ async def execute_stdio_tool(instance, item, arguments, context):
         )
         if latest is None or latest.binding_data() != instance.binding_data() or not latest.enabled:
             return ToolResult.error("tool.unavailable")
-        wire = await runtime_arguments(context.db, instance, context.session.id)
+        wire = await runtime_arguments(context.db, instance, context.session.id, user_id=context.session.user_id)
         wire.update(name=item.name, arguments=arguments, outputSchema=item.output_schema)
         try:
             payload, session = await runtime_json(

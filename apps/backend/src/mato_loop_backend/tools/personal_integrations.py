@@ -191,7 +191,7 @@ def _payload(item: IntegrationInstance) -> dict[str, Any]:
             "id": str(item.id), "adapterType": item.adapter_type, "name": item.name,
             "enabled": item.enabled, "executionAgentId": str(item.execution_agent_id),
             "config": binding.model_dump(include={"executable", "working_directory"}, by_alias=False),
-            "hasCredential": item.credential_id is not None,
+            "hasCredential": item.credential_id is not None or bool(binding.environment_variable_refs),
             "transport": "stdio", "toolCount": len(binding.tools),
         }
     return {
@@ -407,7 +407,10 @@ async def manage_integrations(
             if context.execution_client is None:
                 return ToolResult.error("executionAgent.unavailable")
             data = {**config, "transport": "stdio", "execution_agent_id": context.execution_client.agent_id,
-                    "name": changes.name, "enabled": changes.enabled if changes.enabled is not None else True}
+                    "name": changes.name, "enabled": changes.enabled if changes.enabled is not None else True,
+                    "environment_variable_refs": {
+                        name: ref for name, ref in changes.secret_refs.items() if isinstance(ref, UUID)
+                    }}
             try:
                 stdio = McpStdioRequest.model_validate(data)
             except ValidationError as exc:
@@ -470,7 +473,10 @@ async def manage_integrations(
     ):
         return ToolResult.error("tool.invalidArguments", field="changes.secret_refs", params={"reason": "invalid_value", "hint": "Request new credentials matching the adapter's length and character requirements."})
     if stdio is not None:
-        return await _create_personal_stdio(context, stdio, credential_values)
+        return await _create_personal_stdio(context, stdio, {
+            name: value for name, value in credential_values.items()
+            if name not in stdio.environment_variable_refs
+        })
     if "username" in credential_values:
         if adapter_type == "opencode" and (
             len(credential_values["username"]) > 255

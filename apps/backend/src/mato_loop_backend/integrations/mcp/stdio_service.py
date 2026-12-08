@@ -20,11 +20,13 @@ from mato_loop_backend.integrations.mcp.client import MAX_MCP_CATALOG_BYTES, Mcp
 from mato_loop_backend.integrations.mcp.service import McpIntegrationService, delete_connection
 from mato_loop_backend.integrations.mcp.stdio import (
     STDIO_CREDENTIAL_KIND,
+    EnvironmentVariableRefs,
     McpCloseResult,
     McpSessionsResult,
     McpStdioBinding,
     McpStdioConfig,
     credential_environment,
+    referenced_environment,
     runtime_arguments,
     runtime_json,
     stdio_arguments,
@@ -44,6 +46,7 @@ class McpStdioRequest(McpStdioBinding):
     transport: str = Field(pattern="^stdio$")
     execution_agent_id: UUID = Field(strict=False)
     enabled: bool = True
+    environment_variable_refs: EnvironmentVariableRefs | None = Field(default=None, max_length=128)
     environment_secrets: dict[str, str] = Field(default_factory=dict)
     remove_environment_secrets: list[str] = Field(default_factory=list, max_length=128)
     # Catalogs come only from validated discovery, not configuration requests.
@@ -113,30 +116,40 @@ async def save_stdio(db, payload, *, owner_id, user_id, integration_id=None):
     )
     instance.owner_id = owner_id
     old_env_values = dict(await credential_environment(db, instance)) if current else {}
+    old_config = McpStdioConfig.model_validate(instance.config) if current else None
+    old_refs = old_config.environment_variable_refs if old_config else {}
+    refs = payload.environment_variable_refs if payload.environment_variable_refs is not None else old_refs
     env_values = dict(old_env_values)
     for name in payload.remove_environment_secrets:
         env_values.pop(name, None)
     env_values.update(payload.environment_secrets)
+    if refs.keys() & payload.environment_secrets.keys():
+        raise McpClientError("mcp.configurationInvalid")
+    for name in refs:
+        env_values.pop(name, None)
+    resolved = await referenced_environment(db, user_id, refs)
     binding_fields = set(McpStdioBinding.model_fields)
     config = McpStdioBinding.model_validate(payload.model_dump(include=binding_fields))
     discovery = RequestMessage(
         id=instance.id,
         operation="integration.mcp.discover",
-        arguments=stdio_arguments(config, env_values, instance.id, instance.id),
+        arguments=stdio_arguments(config, {**env_values, **resolved}, instance.id, instance.id),
     )
     if len(discovery.model_dump_json(by_alias=True).encode("utf-8")) > MAX_REQUEST_BYTES:
         raise McpClientError("executionAgent.requestTooLarge")
     old_credential_id = instance.credential_id
     config_data = config.model_dump(mode="json", by_alias=True)
+    if refs:
+        config_data["environmentVariableRefs"] = {key: str(value) for key, value in refs.items()}
     # Keep list responses on the same snapshot even if the old credential is deleted.
     config_data["environmentSecretNames"] = sorted(env_values)
     # Retain a trusted catalog only while the executable binding is unchanged.
-    old_config = McpStdioConfig.model_validate(instance.config) if current else None
     same_binding = (
         current
         and old_config.model_dump(include=binding_fields) == config.model_dump()
         and current.execution_agent_id == payload.execution_agent_id
         and old_env_values == env_values
+        and old_refs == refs
     )
     config_data["tools"] = (
         [tool.model_dump(mode="json") for tool in old_config.tools] if same_binding else []
@@ -144,7 +157,7 @@ async def save_stdio(db, payload, *, owner_id, user_id, integration_id=None):
     instance.name, instance.enabled = payload.name, payload.enabled
     instance.execution_agent_id = payload.execution_agent_id
     instance.config = config_data
-    if payload.environment_secrets or payload.remove_environment_secrets:
+    if payload.environment_secrets or payload.remove_environment_secrets or old_env_values != env_values:
         instance.credential_id = None
         if env_values:
             credential = await store_credential(
@@ -169,7 +182,7 @@ async def save_stdio(db, payload, *, owner_id, user_id, integration_id=None):
 async def refresh_stdio(db, instance, user_id):
     await owned_agent(db, user_id, instance.execution_agent_id)
     # Dedicated management session is connection-scoped, never a user's chat process.
-    wire = await runtime_arguments(db, instance, instance.id)
+    wire = await runtime_arguments(db, instance, instance.id, user_id=user_id)
     payload, _session = await runtime_json(
         connected_client(instance.execution_agent_id),
         "integration.mcp.discover",

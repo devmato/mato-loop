@@ -7,7 +7,7 @@ export function stdioForm(server) {
     argsText: JSON.stringify(server?.args || []),
     workingDirectory: server?.workingDirectory || '',
     environmentText: JSON.stringify(server?.environment || {}, null, 2),
-    secrets: [],
+    secrets: Object.entries(server?.environmentVariableRefs || {}).map(([key, variableId]) => ({ key, variableId })),
     removeEnvironmentSecrets: []
   }
 }
@@ -20,7 +20,7 @@ export function stdioPayload(form) {
     args: JSON.parse(form.argsText),
     workingDirectory: normalizedPath(form.workingDirectory),
     environment: JSON.parse(form.environmentText),
-    environmentSecrets: Object.fromEntries(form.secrets.map(({ key, value }) => [key.trim(), value])),
+    environmentVariableRefs: Object.fromEntries(form.secrets.map(({ key, variableId }) => [key, variableId])),
     removeEnvironmentSecrets: form.removeEnvironmentSecrets
   }
 }

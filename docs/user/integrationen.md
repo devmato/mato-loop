@@ -297,9 +297,11 @@ Alternativ richtest du die Verbindung in den Einstellungen ein:
 
 1. Lege einen MCP-Server an und wähle als Verbindung **Auf Computer (stdio)** sowie deinen verbundenen Computer.
 2. Trage den absoluten Pfad zur ausführbaren Datei und ein absolutes Arbeitsverzeichnis auf diesem Computer ein. Das Programm muss dort bereits installiert sein.
-3. Gib Argumente als JSON-Liste von Zeichenketten an, etwa `["--mode", "stdio"]`; ohne Argumente verwende `[]`. Hinterlege normale Umgebungsvariablen getrennt von geheimen Werten. Geheimnisse werden verschlüsselt gespeichert; schreibe sie nicht in die Argumentliste.
+3. Gib Argumente als JSON-Liste von Zeichenketten an, etwa `["--mode", "stdio"]`; ohne Argumente verwende `[]`. Wähle **Variable oder Secret verknüpfen**, um einen vorhandenen Eintrag aus **Variablen & Secrets** einem Namen wie `API_TOKEN` zuzuordnen. Gib geheime Werte weder in die Argumentliste noch ins JSON-Feld für Umgebungsvariablen ein.
 4. Speichere die Verbindung. Das startet noch keinen Prozess. Wähle anschließend **Tools aktualisieren**, um den Katalog einzulesen. Dafür läuft ein eigener kurzlebiger Prozess, der nach Abschluss oder Fehler beendet wird. Aktualisiere den Katalog nach Änderungen an der Programmkonfiguration erneut.
 5. Wähle im Chat denselben Computer und prüfe Tool-Verfügbarkeit und Berechtigungen. Erst ein erlaubter Tool-Aufruf startet den Chat-Prozess; weitere Aufrufe derselben Verbindung im selben Chat verwenden ihn weiter. Andere Chats haben eigenen Prozesszustand.
+
+Änderst du einen verknüpften Wert, startet der nächste Tool-Aufruf den Prozess mit dem neuen Wert neu. Sichere vorher ungespeicherte Arbeit. Löschst du den Eintrag, sind Aufrufe erst wieder möglich, wenn du die Verknüpfung änderst oder entfernst.
 
 Bitte im Chat direkt um die gewünschte Aktion, etwa „Erstelle mit SolidCraft ein Modell“. Fehlt die Verbindung, soll der Agent dir die Einrichtung im Chat anbieten. Fehlt eine Berechtigung, soll er den Grund nennen, statt den Server selbst per Shell zu starten. Eine ausdrücklich angeforderte CLI-Nutzung hat eigene Berechtigungen.
 

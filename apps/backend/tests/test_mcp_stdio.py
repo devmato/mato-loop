@@ -49,13 +49,14 @@ TOOL = {"name": "lookup", "input_schema": {"type": "object"}}
 CONFIG = {"executable": "/usr/bin/server", "workingDirectory": "/work", "tools": [TOOL]}
 
 
-@pytest.mark.parametrize("failure", [None, "denied", "wrong_computer", "refresh", "executable_replaced"])
+@pytest.mark.parametrize("failure", [None, "denied", "wrong_computer", "refresh", "executable_replaced", "saved_variable"])
 async def test_chat_stdio_setup_uses_confirmed_selected_computer(monkeypatch, tmp_path, failure):
     secret_id, computer_id = uuid4(), uuid4()
+    reference = str(secret_id) if failure == "saved_variable" else f"run-secret:{secret_id}"
     call = ToolCall("setup", "customize_matoloop", {
         "action": "create", "area": "integrations", "adapter_type": "mcp_stdio",
         "changes": {"name": "Local", "executable": "/usr/bin/server", "args": ["mcp"],
-                    "working_directory": "/work", "secret_refs": {"TOKEN": f"run-secret:{secret_id}"}},
+                    "working_directory": "/work", "secret_refs": {"TOKEN": reference}},
     })
     context = _context(tmp_path, call)
     if failure != "wrong_computer":
@@ -77,6 +78,10 @@ async def test_chat_stdio_setup_uses_confirmed_selected_computer(monkeypatch, tm
     saved = instance().model_copy(update={"execution_agent_id": computer_id, "config": {**CONFIG, "tools": []}})
     save = AsyncMock(return_value=saved)
     refresh = AsyncMock(return_value=saved.model_copy(update={"config": CONFIG}))
+    if failure == "saved_variable":
+        monkeypatch.setattr(personal_integrations, "resolve_secret_refs", AsyncMock(return_value={
+            "TOKEN": "protected-test-value",
+        }))
     if failure == "refresh":
         refresh.side_effect = McpClientError("mcp.startFailed")
     monkeypatch.setattr(personal_integrations, "save_stdio", save)
@@ -107,7 +112,11 @@ async def test_chat_stdio_setup_uses_confirmed_selected_computer(monkeypatch, tm
     context.ask_handler.assert_awaited_once()
     request = save.await_args.args[1]
     assert request.execution_agent_id == computer_id
-    assert request.environment_secrets["TOKEN"] == "protected-test-value"
+    if failure == "saved_variable":
+        assert request.environment_variable_refs == {"TOKEN": secret_id}
+        assert not request.environment_secrets
+    else:
+        assert request.environment_secrets["TOKEN"] == "protected-test-value"
     assert save.await_args.kwargs["owner_id"] == context.session.user_id
     assert refresh.await_args.args[1] is saved
     payload = json.loads(result.content)
@@ -377,7 +386,7 @@ def stdio_context():
             execution_operations=["integration.mcp.call", "cache.export"],
         ))),
         run_id=uuid4(),
-        session=SimpleNamespace(id=uuid4()),
+        session=SimpleNamespace(id=uuid4(), user_id=uuid4()),
         execution_client=SimpleNamespace(agent_id=local.execution_agent_id, request=AsyncMock()),
         current_integrations=AsyncMock(return_value=IntegrationSettings(
             instances=[local.model_copy(deep=True)]
@@ -464,13 +473,18 @@ async def test_discovery_request_outlasts_sdk_deadline(monkeypatch, stdio_contex
     assert client.request.call_args.kwargs["timeout"] == 65
 
 
-async def test_save_is_lazy_and_secrets_are_encrypted_outside_configuration(monkeypatch):
+async def test_saved_variable_is_linked_and_runtime_reads_its_current_value(monkeypatch):
     settings = UserIntegrationSettings()
+    owner_id, variable_id = uuid4(), uuid4()
     monkeypatch.setattr(service, "owned_agent", AsyncMock())
     monkeypatch.setattr(service, "_load_integrations", AsyncMock(return_value=settings))
     monkeypatch.setattr(service, "_save_settings", AsyncMock())
-    store = AsyncMock(return_value=SimpleNamespace(id=uuid4()))
+    store = AsyncMock()
     monkeypatch.setattr(service, "store_credential", store)
+    lookup = AsyncMock(return_value=SimpleNamespace())
+    monkeypatch.setattr(runtime, "get_personal_variable", lookup)
+    values = Mock(side_effect=["initial-value", "updated-value"])
+    monkeypatch.setattr(runtime, "personal_variable_value", values)
     request = service.McpStdioRequest.model_validate(
         {
             "name": "Local",
@@ -478,16 +492,23 @@ async def test_save_is_lazy_and_secrets_are_encrypted_outside_configuration(monk
             "executionAgentId": str(uuid4()),
             "executable": "/usr/bin/server",
             "workingDirectory": "/work",
-            "environmentSecrets": {"TOKEN": "test-value"},
+            "environmentVariableRefs": {"TOKEN": str(variable_id)},
         }
     )
     local = await service.save_stdio(
-        SimpleNamespace(commit=AsyncMock()), request, owner_id=uuid4(), user_id=uuid4()
+        SimpleNamespace(commit=AsyncMock()), request, owner_id=owner_id, user_id=owner_id
     )
     assert local.config["tools"] == []
-    assert local.config["environmentSecretNames"] == ["TOKEN"]
-    assert "test-value" not in json.dumps(local.config)
-    assert store.call_args.kwargs["kind"] == runtime.STDIO_CREDENTIAL_KIND
+    assert local.config["environmentVariableRefs"] == {"TOKEN": str(variable_id)}
+    assert "initial-value" not in json.dumps(service.stdio_payload(local))
+    store.assert_not_awaited()
+    assert (await runtime.runtime_arguments(None, local, uuid4(), user_id=owner_id))["environment"] == {
+        "TOKEN": "updated-value"
+    }
+    lookup.assert_awaited_with(None, owner_id, variable_id, populate_existing=True)
+    lookup.return_value = None
+    with pytest.raises(McpClientError, match="personalVariable.notFound"):
+        await runtime.runtime_arguments(None, local, uuid4(), user_id=owner_id)
 
 
 @pytest.mark.parametrize(("changes", "status", "code"), [

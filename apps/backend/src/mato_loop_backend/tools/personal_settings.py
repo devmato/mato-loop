@@ -469,7 +469,8 @@ CUSTOMIZE_MATOLOOP = ToolDefinition(
     "To use a newly enabled skill, call load_skill separately. Other settings changes apply from the next run. "
     "For explicit local MCP setup, check for an existing connection with get before using create with "
     "adapter_type=mcp_stdio on the selected computer. Verify the installed executable's real path and documented arguments without "
-    "launching the server. For stdio, secret_refs keys are environment variable names. HTTP MCP supports no "
+    "launching the server. For stdio, map environment variable names to saved variable IDs in secret_refs. "
+    "Saved variables are linked, not copied. HTTP MCP supports no "
     "authentication, Bearer tokens, and OAuth. Interactive OAuth setup requires "
     "Settings > MCP servers.",
     PersonalSettingsArguments,

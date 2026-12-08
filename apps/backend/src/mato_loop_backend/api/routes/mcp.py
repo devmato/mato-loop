@@ -252,6 +252,8 @@ def _api_error(exc: Exception) -> ApiError:
             "mcp.configurationInvalid",
             "mcp.oauthConfigurationInvalid",
             "mcp.callbackUrlInvalid",
+            "personalVariable.notFound",
+            "personalVariable.valueInvalid",
         }
         else 502
     )

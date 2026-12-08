@@ -30,7 +30,10 @@ beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   pinia = createPinia()
   useMcpServerStore(pinia).selectScope('personal')
-  api.get.mockResolvedValue({ data: { items: [{ id: 'computer-1', alias: 'Mein Computer', connected: true }] } })
+  api.get.mockImplementation(async (path) => ({ data: path === '/personal-variables'
+    ? [{ id: 'variable-1', name: 'SAVED_TOKEN', secret: true }]
+    : { items: [{ id: 'computer-1', alias: 'Mein Computer', connected: true }] }
+  }))
   api.post.mockResolvedValue({ data: local })
   api.put.mockResolvedValue({ data: local })
 })
@@ -73,15 +76,19 @@ it('creates a local server without HTTP fields and rejects non-string arguments'
   await vi.waitUntil(() => document.body.textContent.includes('Gib ein JSON-Array'))
   expect(api.post).not.toHaveBeenCalled()
   await fill('Argumente (JSON-Array)', '["/opt/mcp/server.js", "with spaces"]')
-  button('Geheimnis hinzufügen oder ersetzen').click()
+  button('Variable oder Secret verknüpfen').click()
   await nextTick()
   await fill('Variablenname', 'API_TOKEN')
-  await fill('Geheimer Wert', 'test-secret')
+  const field = [...document.querySelectorAll('.q-field')].find((item) => item.querySelector('.q-field__label')?.textContent === 'Variable oder Secret')
+  field.querySelector('.q-field__control').click()
+  await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].some((item) => item.textContent.includes('SAVED_TOKEN')))
+  ;[...document.querySelectorAll('[role="option"]')].find((item) => item.textContent.includes('SAVED_TOKEN')).click()
+  await nextTick()
   button('MCP-Server hinzufügen').click()
   await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/mcp/servers', {
     name: 'Lokale Tools', enabled: true, transport: 'stdio', executionAgentId: 'computer-1',
     executable: '/usr/bin/node', args: ['/opt/mcp/server.js', 'with spaces'], workingDirectory: '/opt/mcp',
-    environment: {}, environmentSecrets: { API_TOKEN: 'test-secret' }, removeEnvironmentSecrets: []
+    environment: {}, environmentVariableRefs: { API_TOKEN: 'variable-1' }, removeEnvironmentSecrets: []
   }, { params: { scope: 'personal' } }))
 })
 
@@ -92,7 +99,7 @@ it('edits a local server without modifying stored secrets', async () => {
   await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/mcp/servers/local-1', {
     name: 'Umbenannt', enabled: true, transport: 'stdio', executionAgentId: 'computer-1',
     executable: '/usr/bin/node', args: ['/opt/mcp/server.js'], workingDirectory: '/opt/mcp',
-    environment: { LANG: 'de_DE.UTF-8' }, environmentSecrets: {}, removeEnvironmentSecrets: []
+    environment: { LANG: 'de_DE.UTF-8' }, environmentVariableRefs: {}, removeEnvironmentSecrets: []
   }, { params: { scope: 'personal' } }))
 })
 
