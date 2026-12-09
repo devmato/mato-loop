@@ -612,7 +612,8 @@ SELECT_EXECUTION_AGENT = ToolDefinition(
 
 GET_SYSTEM_INFO = ToolDefinition(
             "get_system_info",
-            "Get bounded basic information about the selected computer. This does not require a current directory.",
+            "Use the selected computer context first. Call this tool only for additional system details, "
+            "such as CPU model or free disk space. No working directory required.",
             SystemInfoArguments,
             _get_system_info,
             tool_type="computer",
