@@ -13,6 +13,7 @@ import { useControlCenterStore } from 'stores/control-center'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useInAppNotificationStore } from 'stores/in-app-notifications'
 import { useIntegrationStore } from 'stores/integrations'
+import { useOneDriveStore } from 'stores/onedrive'
 import { useProjectStore } from 'stores/projects'
 import { useQuestionStore } from 'stores/questions'
 import { useSearchStore } from 'stores/search'
@@ -47,6 +48,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   const notifications = useInAppNotificationStore()
   const appearance = useAppearanceStore()
   const integrations = useIntegrationStore()
+  const oneDrive = useOneDriveStore()
   const projects = useProjectStore()
   const providers = useProviderStore()
   const questions = useQuestionStore()
@@ -120,7 +122,11 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     scheduleChangeRefresh()
   }
 
-  watch(() => chat.draftOwnerUserId, owner => {
+  watch(() => chat.draftOwnerUserId, (owner, previous) => {
+    if (previous !== undefined && owner !== previous) {
+      oneDrive.activeFile = null
+      oneDrive.drafts = {}
+    }
     void sessionTabs.setOwner(owner).catch(() => {})
   }, { immediate: true })
   watch(() => sessionTabs.items.map(tab => tab.sessionId).filter(Boolean).join(','), () => {
@@ -364,7 +370,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   }
 
   function preventDiscardOnUnload(event) {
-    if (isPwaUpdateReload() || !workspace.hasDirtyEditors) return
+    if ((!workspace.hasDirtyEditors || isPwaUpdateReload()) && !Object.keys(oneDrive.drafts).length) return
     event.preventDefault()
     event.returnValue = ''
   }

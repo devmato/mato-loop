@@ -9,7 +9,7 @@ from urllib.parse import quote
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from mato_loop_backend.integrations.mail.client import MailError
 from mato_loop_backend.integrations.microsoft365.composition import (
@@ -26,6 +26,9 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 # Simple attachment creation echoes base64 content plus bounded Graph metadata.
 MAX_ATTACHMENT_RESPONSE_BYTES = 4 * ((SIMPLE_ATTACHMENT_BYTES + 2) // 3) + 64 * 1024
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+MAX_DRIVE_FILE_BYTES = 150 * 1024 * 1024
+DIRECT_DRIVE_UPLOAD_BYTES = 10 * 1024 * 1024
+DRIVE_UPLOAD_CHUNK_BYTES = 5 * 1024 * 1024
 logger = logging.getLogger(__name__)
 MICROSOFT365_ACCESS_FIELDS = (
     "allow_drafts",
@@ -37,7 +40,49 @@ MICROSOFT365_ACCESS_FIELDS = (
     "read_tasks",
     "write_tasks",
     "delete_tasks",
+    "read_files",
+    "write_files",
 )
+
+
+def _trusted_download_url(value: str) -> bool:
+    try:
+        url = httpx.URL(value)
+    except httpx.InvalidURL:
+        return False
+    host = url.host or ""
+    return (
+        url.scheme == "https"
+        and url.port in {None, 443}
+        and not url.userinfo
+        and not url.fragment
+        and (
+            host == "graph.microsoft.com"
+            or host.endswith(".up.1drv.com")
+            or host.endswith(".files.1drv.com")
+            or host.endswith(".microsoftpersonalcontent.com")
+            or host.endswith(".onedrive.com")
+            or host.endswith(".sharepoint.com")
+            or host.endswith(".sharepoint.us")
+        )
+    )
+
+
+def _trusted_conversion_url(value: str) -> bool:
+    try:
+        url = httpx.URL(value)
+    except httpx.InvalidURL:
+        return False
+    return (
+        url.scheme == "https"
+        and url.port in {None, 443}
+        and not url.userinfo
+        and (url.host or "").endswith("-mediap.svc.ms")
+    )
+
+
+def _trusted_upload_url(value: str) -> bool:
+    return _trusted_download_url(value) and bool(httpx.URL(value).query)
 
 
 def _hide_upload_url(record: logging.LogRecord) -> bool:
@@ -48,6 +93,11 @@ def _hide_upload_url(record: logging.LogRecord) -> bool:
             isinstance(value, httpx.URL) and (
                 (value.host == "outlook.office.com" and value.query)
                 or (value.host == "graph.microsoft.com" and "/attachmentSessions/" in value.path)
+                or (
+                    value.host != "graph.microsoft.com"
+                    and value.query
+                    and _trusted_upload_url(str(value))
+                )
             )
             for value in record.args
         )
@@ -78,16 +128,54 @@ class Microsoft365Config(BaseModel):
     read_tasks: bool = False
     write_tasks: bool = False
     delete_tasks: bool = False
+    read_files: bool = False
+    write_files: bool = False
+    file_access: Literal["all", "folders"] = "folders"
+    file_folders: list[str] = Field(default_factory=list, max_length=50)
 
     @field_validator("signature_html")
     @classmethod
     def signature_markup(cls, value: str) -> str:
         return validate_signature(value)
 
+    @field_validator("file_folders")
+    @classmethod
+    def folder_paths(cls, values: list[str]) -> list[str]:
+        result = []
+        for value in values:
+            path = value.strip().strip("/")
+            if (
+                not 1 <= len(path) <= 1024
+                or any(ord(character) < 32 or character == "\x7f" for character in path)
+                or any(part in {"", ".", ".."} for part in path.split("/"))
+            ):
+                raise ValueError("Invalid OneDrive folder path")
+            if path not in result:
+                result.append(path)
+        return result
+
+    @model_validator(mode="after")
+    def file_access_options(self):
+        if self.write_files and not self.read_files:
+            raise ValueError("Writing OneDrive files requires read access")
+        if self.read_files and self.file_access == "folders" and not self.file_folders:
+            raise ValueError("Select at least one OneDrive folder or allow all folders")
+        return self
+
     def authorization_binding(self) -> dict:
         return self.model_dump(
             mode="json", exclude={"signature_html", "user_scoped"}
         )
+
+    def consent_binding(self) -> dict:
+        # Folder scope is enforced by MatoLoop, not by Microsoft consent.
+        return self.model_dump(
+            mode="json",
+            exclude={"signature_html", "user_scoped", "file_access", "file_folders"},
+        )
+
+    def client_binding(self) -> tuple[UUID, UUID, str]:
+        return self.tenant_id, self.client_id, self.auth_flow
 
     def personalized_from(self, global_config: Microsoft365Config) -> Microsoft365Config:
         preferences = {
@@ -97,6 +185,8 @@ class Microsoft365Config(BaseModel):
         return global_config.model_copy(
             update={
                 **preferences,
+                "file_access": self.file_access,
+                "file_folders": self.file_folders,
                 "signature_html": self.signature_html,
                 "user_scoped": True,
             }
@@ -114,7 +204,11 @@ class Microsoft365Config(BaseModel):
             " https://graph.microsoft.com/Tasks.ReadWrite" if self.write_tasks or self.delete_tasks
             else " https://graph.microsoft.com/Tasks.Read" if self.read_tasks else ""
         )
-        return f"https://graph.microsoft.com/{mail}{send}{calendar}{tasks} offline_access"
+        files = (
+            " https://graph.microsoft.com/Files.ReadWrite" if self.write_files
+            else " https://graph.microsoft.com/Files.Read" if self.read_files else ""
+        )
+        return f"https://graph.microsoft.com/{mail}{send}{calendar}{tasks}{files} offline_access"
 
     @property
     def authority(self) -> str:
@@ -251,7 +345,31 @@ class Event(_Remote):
     recurrence: dict[str, Any] | None = None
 
 
+class DriveParent(_Remote):
+    path: str = Field(default="", max_length=8192)
+    driveId: str | None = Field(default=None, min_length=1, max_length=4096)
+
+
+class DriveFile(_Remote):
+    mimeType: str | None = Field(default=None, max_length=255)
+
+
+class DriveItem(_Remote):
+    id: str = Field(min_length=1, max_length=4096)
+    name: str = Field(max_length=1024)
+    size: int = Field(default=0, ge=0)
+    eTag: str | None = Field(default=None, max_length=4096)
+    lastModifiedDateTime: str | None = Field(default=None, max_length=128)
+    webUrl: str | None = Field(default=None, max_length=8192)
+    parentReference: DriveParent | None = None
+    file: DriveFile | None = None
+    folder: dict[str, Any] | None = None
+    root: dict[str, Any] | None = None
+    remoteItem: dict[str, Any] | None = None
+
+
 SUMMARY_FIELDS = "id,subject,from,toRecipients,receivedDateTime,isRead,hasAttachments,conversationId,isDraft,importance,bodyPreview"
+DRIVE_FIELDS = "id,name,size,eTag,lastModifiedDateTime,webUrl,parentReference,file,folder,root,remoteItem"
 RemoteModel = TypeVar("RemoteModel", bound=BaseModel)
 
 
@@ -268,8 +386,10 @@ class GraphClient:
         }
 
     @staticmethod
-    def check_status(status: int, expected: int = 200, *, mutation: bool = False) -> None:
-        if status == expected:
+    def check_status(
+        status: int, expected: int | tuple[int, ...] = 200, *, mutation: bool = False
+    ) -> None:
+        if status in (expected if isinstance(expected, tuple) else (expected,)):
             return
         logger.warning("Microsoft Graph request failed with HTTP %s", status)
         code = {
@@ -375,6 +495,178 @@ class GraphClient:
         except (httpx.HTTPError, TimeoutError) as exc:
             logger.warning("Microsoft 365 attachment download failed with %s", type(exc).__name__)
             raise Microsoft365Error("integration.unavailable") from exc
+
+    async def drive_item_by_path(self, path: str) -> DriveItem:
+        encoded = quote(path.strip("/"), safe="/")
+        return await self.drive_item("/me/drive/root:/" + encoded)
+
+    async def drive_item(self, path: str) -> DriveItem:
+        try:
+            return DriveItem.model_validate(
+                await self.get(path, params={"$select": DRIVE_FIELDS})
+            )
+        except ValidationError as exc:
+            raise Microsoft365Error("integration.invalidResponse") from exc
+
+    async def drive_item_by_id(self, item_id: str) -> DriveItem:
+        return await self.drive_item("/me/drive/items/" + quote(item_id, safe=""))
+
+    async def drive_children(
+        self,
+        *,
+        folder: DriveItem,
+        limit: int,
+        cursor: str | None = None,
+    ) -> tuple[list[DriveItem], str | None]:
+        drive_id = folder.parentReference.driveId if folder.parentReference else None
+        base = "/drives/" + quote(drive_id, safe="") if drive_id else "/me/drive"
+        path = base + "/items/" + quote(folder.id, safe="") + "/children"
+        return await self.page(
+            path,
+            DriveItem,
+            params={"$top": limit, "$select": DRIVE_FIELDS, "$orderby": "name"},
+            cursor=cursor,
+        )
+
+    async def download_drive_item(
+        self, item_id: str, *, max_bytes: int, convert_to_pdf: bool = False,
+    ) -> bytes:
+        path = "/me/drive/items/" + quote(item_id, safe="") + "/content"
+        if convert_to_pdf:
+            path += "?format=pdf"
+        try:
+            async with asyncio.timeout(60 if convert_to_pdf else 30), httpx.AsyncClient(
+                timeout=60 if convert_to_pdf else 30, follow_redirects=False,
+            ) as client:
+                async with client.stream("GET", GRAPH_BASE + path, headers=self.headers) as response:
+                    if response.status_code not in {301, 302, 303, 307, 308}:
+                        return await self._drive_bytes(response, max_bytes)
+                    location = response.headers.get("Location")
+                    if not location or not (
+                        _trusted_download_url(location)
+                        # Graph serves converted documents from its media transform service.
+                        or (convert_to_pdf and _trusted_conversion_url(location))
+                    ):
+                        raise Microsoft365Error("integration.unavailable")
+                async with client.stream("GET", location) as response:
+                    return await self._drive_bytes(response, max_bytes)
+        except (httpx.HTTPError, TimeoutError) as exc:
+            logger.warning("Microsoft 365 drive download failed with %s", type(exc).__name__)
+            raise Microsoft365Error("integration.unavailable") from exc
+
+    async def _drive_bytes(self, response: httpx.Response, max_bytes: int) -> bytes:
+        self.check_status(response.status_code)
+        data = bytearray()
+        async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
+            if len(data) + len(chunk) > max_bytes:
+                raise Microsoft365Error("integration.attachmentTooLarge")
+            data.extend(chunk)
+        return bytes(data)
+
+    async def upload_drive_item(
+        self,
+        data: bytes,
+        *,
+        item_id: str | None = None,
+        parent_id: str | None = None,
+        name: str | None = None,
+        etag: str | None = None,
+    ) -> DriveItem:
+        if len(data) > MAX_DRIVE_FILE_BYTES:
+            raise Microsoft365Error("integration.attachmentTooLarge")
+        update = item_id is not None
+        if update and not etag:
+            raise Microsoft365Error("integration.staleReference")
+        if (
+            update and (parent_id is not None or name is not None)
+            or not update and (parent_id is None or not name)
+        ):
+            raise Microsoft365Error("tool.invalidArguments")
+        if len(data) <= DIRECT_DRIVE_UPLOAD_BYTES:
+            path = (
+                "/me/drive/items/" + quote(item_id, safe="") + "/content"
+                if item_id is not None else
+                "/me/drive/items/" + quote(parent_id or "", safe="")
+                + ":/" + quote(name or "", safe="") + ":/content"
+            )
+            status, payload = await request_json(
+                "PUT",
+                GRAPH_BASE + path,
+                params=None if update else {"@microsoft.graph.conflictBehavior": "fail"},
+                content=data,
+                headers={
+                    **self.headers,
+                    "Content-Type": "application/octet-stream",
+                    **({"If-Match": etag} if etag else {}),
+                },
+                uncertain_effect=True,
+            )
+            if not update and status == 409:
+                raise Microsoft365Error("integration.staleReference")
+            self.check_status(status, 200 if update else 201, mutation=True)
+        else:
+            if update:
+                session_path = "/me/drive/items/" + quote(item_id, safe="") + "/createUploadSession"
+                session_payload = {"item": {"@microsoft.graph.conflictBehavior": "replace"}}
+            else:
+                session_path = (
+                    "/me/drive/items/"
+                    + quote(parent_id or "", safe="")
+                    + ":/"
+                    + quote(name or "", safe="")
+                    + ":/createUploadSession"
+                )
+                session_payload = {
+                    "item": {
+                        "name": name,
+                        "@microsoft.graph.conflictBehavior": "fail",
+                    }
+                }
+            status, session = await request_json(
+                "POST",
+                GRAPH_BASE + session_path,
+                headers={
+                    **self.headers,
+                    **({"If-Match": etag} if etag else {}),
+                },
+                json=session_payload,
+                uncertain_effect=True,
+            )
+            self.check_status(status, 200, mutation=True)
+            url = session.get("uploadUrl")
+            if not isinstance(url, str) or len(url) > 32_000 or not _trusted_upload_url(url):
+                raise Microsoft365Error("integration.outcomeUnknown")
+            payload = await self.upload_drive_chunks(url, data)
+        try:
+            return DriveItem.model_validate(payload)
+        except ValidationError as exc:
+            raise Microsoft365Error("integration.outcomeUnknown") from exc
+
+    async def upload_drive_chunks(
+        self, url: str, data: bytes,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        for start in range(0, len(data), DRIVE_UPLOAD_CHUNK_BYTES):
+            end = min(start + DRIVE_UPLOAD_CHUNK_BYTES, len(data))
+            status, payload = await request_json(
+                "PUT",
+                url,
+                content=data[start:end],
+                uncertain_effect=True,
+                headers={
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": str(end - start),
+                    "Content-Range": f"bytes {start}-{end - 1}/{len(data)}",
+                },
+            )
+            self.check_status(
+                status,
+                (200, 201) if end == len(data) else 202,
+                mutation=True,
+            )
+            if end < len(data) and payload.get("nextExpectedRanges") != [f"{end}-"]:
+                raise Microsoft365Error("integration.outcomeUnknown")
+        return payload
 
     async def reply_draft(self, message_id: str, body: str, *, message: dict | None = None) -> Message:
         draft = await self._create_draft(

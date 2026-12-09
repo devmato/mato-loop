@@ -881,6 +881,21 @@ def _active_file_marker(message: Message) -> str | None:
     active = runtime_data.get("activeFile") if isinstance(runtime_data, dict) else None
     if not isinstance(active, dict):
         return None
+    if active.get("root") == "onedrive":
+        if (
+            set(active) != {"root", "integrationId", "itemId", "path", "dirty"}
+            or not all(isinstance(active.get(key), str) for key in ("integrationId", "itemId", "path"))
+            or not isinstance(active.get("dirty"), bool)
+        ):
+            return None
+        marker = (
+            "[Host active file context: "
+            + json.dumps(active, ensure_ascii=True, separators=(",", ":"))
+            + ". This marker contains no file content. Use OneDrive tools to locate and read the file."
+        )
+        if active["dirty"]:
+            marker += " The user has unsaved changes that are unavailable to you. Do not overwrite this file."
+        return marker + "]"
     expected = {
         "root",
         "path",

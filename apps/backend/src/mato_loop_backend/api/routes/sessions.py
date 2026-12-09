@@ -86,7 +86,7 @@ from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions import service as session_service
 from mato_loop_backend.sessions.archive import ArchiveRequest, is_session_archived, set_archived
 from mato_loop_backend.sessions.contracts import (
-    ActiveFileRequest,
+    ActiveFileContext,
     ControlCenterState,
     SessionCreateRequest,
     SessionOptionsRequest,
@@ -219,7 +219,7 @@ class SendMessageRequest(BaseModel):
     agent_profile_id: UUID | None = Field(
         default=None, validation_alias=AliasChoices("agentProfileId", "agent_profile_id")
     )
-    active_file: ActiveFileRequest | None = Field(
+    active_file: ActiveFileContext | None = Field(
         default=None, validation_alias=AliasChoices("active_file", "activeFile")
     )
 
@@ -235,7 +235,7 @@ class ContinueRunRequest(BaseModel):
     voice_attachment_indices: list[StrictInt] = Field(
         default_factory=list, alias="voiceAttachmentIndices"
     )
-    active_file: ActiveFileRequest | None = Field(
+    active_file: ActiveFileContext | None = Field(
         default=None, validation_alias=AliasChoices("active_file", "activeFile")
     )
 

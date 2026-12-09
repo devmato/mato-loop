@@ -242,7 +242,7 @@ async def load_effective_integrations(
             from mato_loop_backend.integrations.microsoft365.oauth import delegated_payload
 
             payload, _credential = await delegated_payload(db, item, user_id)
-            item.config["signature_html"] = payload.config.signature_html
+            item.config = payload.config.model_dump(mode="json")
     instance.instances = [
         item
         for item in instance.instances

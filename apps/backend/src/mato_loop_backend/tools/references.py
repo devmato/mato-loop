@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.models import Message
 
 _REFERENCE = re.compile(
-    r"^(event|task|mail|attachment):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(\d{1,3})$"
+    r"^(event|task|mail|attachment|file):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(\d{1,3})$"
 )
 _SOURCES = {
     "calendar_query_events": ("event", "events", "eventToken", True),
@@ -36,6 +36,7 @@ _SOURCES = {
     "m365_todo_create": ("task", "resource", "resourceToken", False),
     "m365_todo_update": ("task", "resource", "resourceToken", False),
     "m365_todo_attach": ("task", "attachment", "resourceToken", False),
+    "m365_file_save": ("file", None, "itemToken", False),
 }
 _VARIANT_SOURCES = {
     "mail_get_message": (
@@ -50,6 +51,10 @@ _VARIANT_SOURCES = {
         ("mail", "message", "messageToken", False),
         ("mail", "messages", "messageToken", True),
         ("attachment", "attachments", "attachmentToken", True),
+    ),
+    "m365_files": (
+        ("file", "items", "itemToken", True),
+        ("file", None, "itemToken", False),
     ),
 }
 _TARGETS = {
@@ -80,7 +85,18 @@ _TARGETS = {
     "m365_todo_delete": ("task", "resource_token"),
     "m365_todo_attach": ("task", "resource_token"),
     "m365_todo_download": ("task", "resource_token"),
+    "m365_files": ("file", ("folder_token", "file_token")),
+    "m365_file_download": ("file", "file_token"),
+    "m365_file_save": ("file", ("folder_token", "file_token")),
 }
+
+
+def _target_fields(tool_name: str) -> tuple[str, tuple[str, ...]] | None:
+    target = _TARGETS.get(tool_name)
+    if target is None:
+        return None
+    kind, fields = target
+    return kind, (fields,) if isinstance(fields, str) else fields
 
 
 def _sources(tool_name: str | None) -> tuple[tuple[str, str | None, str, bool], ...]:
@@ -105,15 +121,18 @@ class InvalidToolReference(ValueError):
 
 def is_tool_reference(tool_name: str, field: str, value: Any) -> bool:
     match = _REFERENCE.fullmatch(value) if isinstance(value, str) else None
-    return match is not None and _TARGETS.get(tool_name) == (match.group(1), field)
+    target = _target_fields(tool_name)
+    return match is not None and target is not None and target[0] == match.group(1) and field in target[1]
 
 
 def model_tool_reference_arguments(
     tool_name: str, arguments: dict[str, Any], result: Message | None = None
 ) -> dict[str, Any]:
-    target = _TARGETS.get(tool_name)
+    target = _target_fields(tool_name)
     projected = dict(arguments)
-    if target and projected.get(target[1]) == "[Redacted]":
+    for field in target[1] if target else ():
+        if projected.get(field) != "[Redacted]":
+            continue
         if (
             tool_name in {"mail_get_message", "m365_get_message"} and result is not None
             and (result.provider_data or {}).get("_matoloop", {}).get("toolName") == tool_name
@@ -124,12 +143,12 @@ def model_tool_reference_arguments(
                 payload = None
             message = payload.get("message") if isinstance(payload, dict) else None
             if isinstance(message, dict) and isinstance(message.get("messageToken"), str):
-                projected[target[1]] = f"mail:{result.id}:0"
-                return projected
-        projected[target[1]] = (
+                projected[field] = f"mail:{result.id}:0"
+                continue
+        projected[field] = (
             "[Historical reference omitted. Do not copy this value. For a new call, "
             "obtain a current reference from a tool result and pass it as "
-            f"{target[1]}.]"
+            f"{field}.]"
         )
     return projected
 
@@ -185,14 +204,23 @@ async def resolve_tool_references(
     db: AsyncSession,
     session_id: UUID,
 ) -> dict[str, Any]:
-    target = _TARGETS.get(tool_name)
+    target = _target_fields(tool_name)
     if target is None:
         return arguments
-    expected_kind, field = target
-    value = arguments.get(field)
-    match = _REFERENCE.fullmatch(value) if isinstance(value, str) else None
-    if match is None:
-        return arguments
+    expected_kind, fields = target
+    resolved = arguments
+    for field in fields:
+        value = arguments.get(field)
+        match = _REFERENCE.fullmatch(value) if isinstance(value, str) else None
+        if match is not None:
+            token = await _resolve_reference(match, expected_kind, field, db, session_id)
+            resolved = {**resolved, field: token}
+    return resolved
+
+
+async def _resolve_reference(
+    match: re.Match[str], expected_kind: str, field: str, db: AsyncSession, session_id: UUID,
+) -> str:
     kind, message_id, index_text = match.groups()
     if kind != expected_kind:
         raise InvalidToolReference(field)
@@ -229,4 +257,4 @@ async def resolve_tool_references(
     token = item.get(token_key) if isinstance(item, dict) else None
     if not isinstance(token, str):
         raise InvalidToolReference(field)
-    return {**arguments, field: token}
+    return token

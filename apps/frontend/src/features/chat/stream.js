@@ -3,6 +3,7 @@ import { api } from 'src/boot/axios'
 import { useAgentIdentityStore } from 'src/stores/agent-identity'
 import { useApprovalStore } from 'src/stores/approvals'
 import { useControlCenterStore } from 'src/stores/control-center'
+import { useOneDriveStore } from 'src/stores/onedrive'
 import { useQuestionStore } from 'src/stores/questions'
 import { useSubagentStore } from 'src/stores/subagents'
 import { useWorkspaceStore } from 'src/stores/workspace'
@@ -325,6 +326,7 @@ export const streamActions = {
           payload.metadata?.sources
         )
         this.completedToolCallId = payload.toolCallId || null
+        if (payload.tool === 'm365_file_save' && !payload.metadata?.errorCode) useOneDriveStore().noteChange()
         const refresh = this.refreshMessage(sessionId, payload.messageId)
         void refresh?.then(async (session) => {
           if (!session || this.current?.id !== sessionId) return

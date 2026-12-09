@@ -13,6 +13,7 @@ const components = {
   'computer-files': defineAsyncComponent(() => import('src/features/files/components/ComputerFileExplorerPanel.vue')),
   'file-viewer': defineAsyncComponent(() => import('src/features/files/components/FileViewerApp.vue')),
   mail: defineAsyncComponent(() => import('src/features/mail/MailApp.vue')),
+  onedrive: defineAsyncComponent(() => import('src/features/onedrive/OneDriveApp.vue')),
   'tbs-desk': defineAsyncComponent(() => import('src/features/tbs-desk/TbsDeskApp.vue')),
   coding: defineAsyncComponent(() => import('src/features/coding/CodingApp.vue')),
   terminal: defineAsyncComponent(() => import('src/features/terminal/TerminalApp.vue')),

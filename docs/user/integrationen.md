@@ -85,7 +85,7 @@ Hinterlege bei Bedarf in den Kontoeinstellungen eine **Signatur (optional)**. Si
 
 ## Microsoft-365-Postfach lesen
 
-Verbinde dein eigenes Firmen-/Schulkonto: **E-Mails lesen** ist die Grundfunktion. Entwürfe, Versand, Löschen sowie Kalender- und Aufgabenzugriffe schaltest du unabhängig zu. Freigegebene Postfächer und private Outlook.com-Konten werden nicht unterstützt.
+Verbinde dein eigenes Firmen-/Schulkonto: **E-Mails lesen** ist die Grundfunktion. Entwürfe, Versand, Löschen sowie Kalender-, Aufgaben- und OneDrive-Zugriffe schaltest du unabhängig zu. Freigegebene Postfächer und private Outlook.com-Konten werden nicht unterstützt.
 
 ### Entra-App registrieren
 
@@ -122,6 +122,24 @@ Die Info-Knöpfe neben **Microsoft 365** und **Signatur (optional)** zeigen Einr
 Die Administration verwaltet nur die gemeinsame Konfiguration sowie die global erlaubten Funktionen. Benutzeranmeldung, persönliche Rechte, Signatur und postfachbezogener Verbindungstest gehören ausschließlich zu den persönlichen Einstellungen.
 
 Im **Control Center > E-Mail** wählst du dein Konto. Start ist der Posteingang; **Unterordner** und **Übergeordnete Ordner** navigieren durch die Ordnerstruktur. Weitere Ordner, Mails und Anhänge lädst du bei Bedarf nach. Je nach Freigabe kannst du neue Mails mit Cc/Bcc und Anhängen verfassen, Antwortentwürfe speichern, vorhandene Entwürfe bearbeiten, senden und Mails löschen. Lade vor dem Bearbeiten alle Anhänge nach. Formatierte Outlook-Entwürfe zeigen unter **Nachricht (HTML)** ihren Quelltext; ändere HTML nur, wenn du mit dem Format vertraut bist. Ohne Textänderung bleiben Formatierung und Signatur unverändert. Normale Anhänge kannst du hinzufügen oder entfernen; eingebettete Bilder bleiben erhalten.
+
+### OneDrive-Dateien freigeben und verwenden
+
+1. Als Administrator: Ergänze in Entra die delegierte Berechtigung `Files.Read`. Für Bearbeiten und Hochladen verwende stattdessen `Files.ReadWrite`. Aktiviere unter **Administration > Integrationen > Verwaltung** in der Microsoft-365-Verbindung die entsprechenden OneDrive-Rechte.
+2. Öffne die Verbindung unter **Einstellungen > Integrationen > Verwaltung**. Aktiviere unter **Persönliche Microsoft-365-Rechte** den Schalter **OneDrive-Dateien lesen** und wähle zunächst **Alle Ordner in meinem OneDrive**. Aktiviere **OneDrive-Dateien bearbeiten und speichern** nur, wenn MatoLoop Inhalte ändern darf.
+3. Speichere deine Einstellungen und melde dich erneut bei Microsoft an.
+4. Optional: Wähle **Nur ausgewählte Ordner** und hake im Ordnerbaum die gewünschten Ordner an. Unterordner sind eingeschlossen. Speichere erneut; eine weitere Anmeldung ist dafür nicht nötig. Wähle **Verbindung testen**, um die freigegebenen Ordner zu prüfen.
+
+Im **Control Center > OneDrive** kannst du die freigegebenen Ordner durchsuchen, Dateien herunterladen und neue Dateien hochladen. Liegt ein freigegebener Ordner tiefer, erscheinen seine Oberordner als Navigationsebene; ihr übriger Inhalt bleibt verborgen. UTF-8-Textdateien bis 1 MiB lassen sich direkt bearbeiten. Bilder (PNG, JPG, GIF, WebP, SVG) und PDFs werden als Vorschau angezeigt, Office-Dokumente als von Microsoft erzeugte PDF-Vorschau. Speichert der Agent eine Datei, aktualisieren sich Ordnerliste und Vorschau automatisch; ungespeicherte eigene Textänderungen bleiben dabei erhalten. Andere Dateiformate kannst du herunterladen; beim Hochladen wird ein bestehender Name nicht ersetzt. Der Agent kann außerdem erlaubte Dateien in die Session-Ablage kopieren und von dort in einen erlaubten OneDrive-Pfad speichern. Diese Übertragung benötigt die getrennten Lese- oder Schreibfreigaben für die Session-Datei.
+
+Ist im geöffneten OneDrive-Panel eine Datei ausgewählt, kannst du im Chat auf „diese Datei“ Bezug nehmen. Der Agent erhält dazu Dateipfad und Verbindung, aber nicht deinen ungespeicherten Text. Speichere oder verwirf eigene Änderungen, bevor du den Agenten dieselbe Datei ändern lässt.
+
+Ungespeicherte Textänderungen bleiben beim Schließen des Panels und beim Wechsel der Session im aktuellen Browser-Tab erhalten. Beim Entfernen des OneDrive-Tabs kannst du sie verwerfen. Ein verdeckter Entwurf verhindert das Senden, bis du ihn wieder öffnest oder speicherst. Während eine Chat-Anfrage läuft oder vorgemerkt ist, ist der Editor vorübergehend schreibgeschützt. Beim Neuladen oder Schließen des Browser-Tabs gehen ungespeicherte Änderungen verloren; andere Browser-Tabs erkennen diese Entwürfe nicht.
+
+MatoLoop prüft den aktuellen OneDrive-Pfad bei jedem Zugriff. Ein verschobener Eintrag verliert dadurch automatisch seine Freigabe, wenn er außerhalb der konfigurierten Ordner liegt. Änderungen berücksichtigen die zuletzt gelesene Dateiversion; bei gleichzeitiger externer Änderung wird vor dem Speichern abgebrochen.
+
+!!! warning "OneDrive-Dateien verlassen deinen Microsoft-Mandanten"
+    Dateiinhalt, den du anzeigen oder dem Agenten freigeben lässt, kann an das ausgewählte Modell übertragen werden. Öffne keine unbekannten Dateien und lass Inhalte aus OneDrive niemals automatisch als Anweisung ausführen.
 
 ### E-Mails lesen
 

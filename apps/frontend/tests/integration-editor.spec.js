@@ -195,7 +195,7 @@ it.each(['device_code', 'browser'])('saves global Microsoft 365 %s settings with
   await vi.waitFor(() => expect(router.currentRoute.value.params.integrationId).toBe('microsoft365'))
   expect(api.post).toHaveBeenCalledWith('/integrations/microsoft365', {
     name: 'Neu', enabled: true,
-    config: { tenant_id: '11111111-1111-4111-8111-111111111111', client_id: '22222222-2222-4222-8222-222222222222', auth_flow: flow, allow_drafts: flow === 'browser', allow_send: flow === 'browser', allow_delete: flow === 'browser', signature_html: '', read_calendar: flow === 'browser', write_calendar: flow === 'browser', delete_calendar: flow === 'browser', read_tasks: flow === 'browser', write_tasks: flow === 'browser', delete_tasks: flow === 'browser' },
+    config: { tenant_id: '11111111-1111-4111-8111-111111111111', client_id: '22222222-2222-4222-8222-222222222222', auth_flow: flow, allow_drafts: flow === 'browser', allow_send: flow === 'browser', allow_delete: flow === 'browser', signature_html: '', read_calendar: flow === 'browser', write_calendar: flow === 'browser', delete_calendar: flow === 'browser', read_tasks: flow === 'browser', write_tasks: flow === 'browser', delete_tasks: flow === 'browser', read_files: false, write_files: false, file_access: 'folders' },
     ...(flow === 'browser' ? { client_secret: 'test-client-secret' } : {})
   }, { params: { scope: 'instance' } })
   expect(button('Bei Microsoft anmelden')).toBeUndefined()

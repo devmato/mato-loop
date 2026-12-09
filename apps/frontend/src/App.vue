@@ -39,6 +39,7 @@ import { useChangelogStore } from 'src/features/changelog/store'
 import AppLogo from 'src/shared/ui/AppLogo.vue'
 import { useAppearanceStore } from 'src/features/settings/appearance-store'
 import { useAuthStore } from 'stores/auth'
+import { useOneDriveStore } from 'stores/onedrive'
 import { backendUnavailable, notifyError } from 'src/utils/notifications'
 import { enableToastSwipe } from 'src/app/toast-swipe'
 import {
@@ -52,6 +53,7 @@ import {
 defineOptions({ name: 'App' })
 
 const auth = useAuthStore()
+const oneDrive = useOneDriveStore()
 const appearance = useAppearanceStore()
 const changelog = useChangelogStore()
 const route = useRoute()
@@ -102,6 +104,10 @@ async function detectWaitingUpdate() {
 
 async function applyUpdate() {
   if (restarting.value) return
+  if (Object.keys(oneDrive.drafts).length) {
+    notifyError({}, 'Speichere oder verwirf deine OneDrive-Entwürfe vor dem Neuladen.')
+    return
+  }
   restarting.value = true
   try {
     if (!await requestPwaUpdate({ showChanges: showChanges.value, userId: auth.userId })) await detectWaitingUpdate()

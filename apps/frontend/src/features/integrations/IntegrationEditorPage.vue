@@ -90,6 +90,22 @@
                 <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftReadTasks" label="Microsoft To Do lesen" /></div>
                 <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftWriteTasks" label="Aufgaben, Listen und Anhänge erstellen und ändern" /></div>
                 <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftDeleteTasks" label="Aufgaben, Listen und Anhänge löschen" /></div>
+                <div class="col-12 col-sm-6">
+                  <q-toggle
+                    dense
+                    v-model="form.microsoftReadFiles"
+                    label="OneDrive-Dateien lesen"
+                    @update:model-value="value => { if (!value) form.microsoftWriteFiles = false }"
+                  />
+                </div>
+                <div class="col-12 col-sm-6">
+                  <q-toggle
+                    dense
+                    v-model="form.microsoftWriteFiles"
+                    label="OneDrive-Dateien bearbeiten und speichern"
+                    @update:model-value="value => { if (value) form.microsoftReadFiles = true }"
+                  />
+                </div>
               </div>
               <div v-if="form.microsoftWriteCalendar || form.microsoftDeleteCalendar" class="text-caption app-muted">
                 Termine mit Teilnehmern können Einladungen, Aktualisierungen oder Absagen versenden.
@@ -347,7 +363,30 @@
             <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftReadTasks" label="Microsoft To Do lesen" :disable="!globallyAllowed('read_tasks')" /></div>
             <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftWriteTasks" label="Aufgaben, Listen und Anhänge erstellen und ändern" :disable="!globallyAllowed('write_tasks')" /></div>
             <div class="col-12 col-sm-6"><q-toggle dense v-model="form.microsoftDeleteTasks" label="Aufgaben, Listen und Anhänge löschen" :disable="!globallyAllowed('delete_tasks')" /></div>
+            <div class="col-12 col-sm-6">
+              <q-toggle dense v-model="form.microsoftReadFiles" label="OneDrive-Dateien lesen" :disable="!globallyAllowed('read_files')" @update:model-value="value => { if (!value) form.microsoftWriteFiles = false }" />
+            </div>
+            <div class="col-12 col-sm-6">
+              <q-toggle dense v-model="form.microsoftWriteFiles" label="OneDrive-Dateien bearbeiten und speichern" :disable="!form.microsoftReadFiles || !globallyAllowed('write_files')" />
+            </div>
           </div>
+          <template v-if="form.microsoftReadFiles">
+            <AppSelect
+              v-model="form.microsoftFileAccess"
+              dense outlined emit-value map-options
+              label="OneDrive-Zugriff"
+              :options="microsoftFileAccessOptions"
+            />
+            <OneDriveFolderPicker
+              v-if="form.microsoftFileAccess === 'folders'"
+              v-model="form.microsoftFileFolders"
+              :account-id="integration.id"
+              :available="oneDriveTreeAvailable"
+            />
+            <div v-else class="text-caption app-muted">
+              MatoLoop kann auf alle Dateien und Ordner deines OneDrives zugreifen. Freigaben aus anderen OneDrives sind nicht enthalten.
+            </div>
+          </template>
           <div>
             <div class="text-subtitle2">Persönliche E-Mail-Signatur</div>
             <div class="text-caption app-muted">Die Signatur gehört zu deinem Microsoft-Konto und wird nicht global verwaltet.</div>
@@ -381,6 +420,7 @@
               <li>Versand: zusätzlich <code>Mail.Send</code>. Der Agent benötigt eine passende Versandfreigabe.</li>
               <li>Kalender lesen: <code>Calendars.Read</code>. Termine erstellen, ändern oder löschen: stattdessen <code>Calendars.ReadWrite</code>.</li>
               <li>Microsoft To Do lesen: <code>Tasks.Read</code>. Aufgaben, Listen, Checklisten, Links und Anhänge ändern oder löschen: stattdessen <code>Tasks.ReadWrite</code>.</li>
+              <li>OneDrive lesen: <code>Files.Read</code>. Bearbeiten und Speichern: stattdessen <code>Files.ReadWrite</code>. Wähle in deinen persönlichen Einstellungen einzelne Ordner oder das gesamte eigene OneDrive.</li>
             </ul>
           </q-card-section>
         </q-card>
@@ -402,6 +442,7 @@ import { useIntegrationStore } from 'stores/integrations'
 import BrowserSetupDialog from 'src/features/browser/BrowserSetupDialog.vue'
 import IntegrationAccessPage from './IntegrationAccessPage.vue'
 import Microsoft365Login from './Microsoft365Login.vue'
+import OneDriveFolderPicker from 'src/features/onedrive/OneDriveFolderPicker.vue'
 import MailSignatureEditor from 'src/features/mail/MailSignatureEditor.vue'
 import { agentDisplayName } from 'src/features/computers/display'
 import { providersForType, integrationTypes as allIntegrationTypes } from './configuration'
@@ -428,6 +469,10 @@ const delegatedMicrosoft = computed(() => integration.value?.integrationType ===
   && integration.value?.scope === 'instance'
   && integration.value?.userScoped === true)
 const readOnly = computed(() => scope.value === 'personal' && delegatedMicrosoft.value)
+// The tree needs a saved OneDrive grant and a token that includes the Files scope.
+const oneDriveTreeAvailable = computed(() => readOnly.value
+  && integration.value?.authStatus === 'authorized'
+  && integration.value?.config?.read_files === true)
 const section = computed({
   get: () => isEditing.value && route.query.tab === 'permissions' ? 'permissions' : 'settings',
   set: (tab) => router.replace({ query: { ...route.query, tab } })
@@ -450,6 +495,10 @@ const microsoftLoginBusy = ref(false)
 const microsoftAuthFlows = [
   { label: 'Gerätecode (ohne Client-Secret)', value: 'device_code' },
   { label: 'Browser-Anmeldung (mit Client-Secret)', value: 'browser' }
+]
+const microsoftFileAccessOptions = [
+  { label: 'Nur ausgewählte Ordner', value: 'folders' },
+  { label: 'Alle Ordner in meinem OneDrive', value: 'all' }
 ]
 const baseUrlLabel = computed(
   () => `${selectedProvider.value?.label}-Basis-URL`
@@ -529,6 +578,10 @@ function defaultForm() {
     microsoftReadTasks: false,
     microsoftWriteTasks: false,
     microsoftDeleteTasks: false,
+    microsoftReadFiles: false,
+    microsoftWriteFiles: false,
+    microsoftFileAccess: 'folders',
+    microsoftFileFolders: [],
     token_id: '',
     token_secret: '',
     token: '',
@@ -544,6 +597,7 @@ function defaultForm() {
     enabled: true
   }
 }
+
 
 async function fetchComputers() {
   try {
@@ -626,6 +680,10 @@ function urlRule(value) {
 async function save() {
   if (blocked.value || loading.value || saving.value || testing.value || microsoftLoginBusy.value || loadFailed.value) return
   if (formRef.value && !await formRef.value.validate()) return
+  if (
+    readOnly.value && form.microsoftReadFiles
+    && form.microsoftFileAccess === 'folders' && !form.microsoftFileFolders.length
+  ) return
   integrations.selectScope(scope.value)
   const previousIds = new Set(integrations.configuredIntegrations.map((item) => item.id))
   saving.value = true
@@ -654,7 +712,10 @@ async function save() {
         delete_calendar: form.microsoftDeleteCalendar,
         read_tasks: form.microsoftReadTasks,
         write_tasks: form.microsoftWriteTasks,
-        delete_tasks: form.microsoftDeleteTasks
+        delete_tasks: form.microsoftDeleteTasks,
+        read_files: form.microsoftReadFiles, write_files: form.microsoftWriteFiles,
+        file_access: form.microsoftFileAccess,
+        file_folders: form.microsoftFileFolders
       })
     } else if (form.integration_type === 'microsoft365') {
       const payload = {
@@ -665,7 +726,9 @@ async function save() {
           allow_delete: form.microsoftAllowDelete, signature_html: form.microsoftSignatureHtml,
           read_calendar: form.microsoftReadCalendar,
           write_calendar: form.microsoftWriteCalendar, delete_calendar: form.microsoftDeleteCalendar,
-          read_tasks: form.microsoftReadTasks, write_tasks: form.microsoftWriteTasks, delete_tasks: form.microsoftDeleteTasks
+          read_tasks: form.microsoftReadTasks, write_tasks: form.microsoftWriteTasks, delete_tasks: form.microsoftDeleteTasks,
+          read_files: form.microsoftReadFiles, write_files: form.microsoftWriteFiles,
+          file_access: form.microsoftReadFiles ? 'all' : 'folders'
         }
       }
       if (form.microsoftAuthFlow === 'browser' && form.microsoftClientSecret) payload.client_secret = form.microsoftClientSecret
@@ -826,6 +889,10 @@ function assignForm(value = null) {
     microsoftReadTasks: value.config?.read_tasks || false,
     microsoftWriteTasks: value.config?.write_tasks || false,
     microsoftDeleteTasks: value.config?.delete_tasks || false,
+    microsoftReadFiles: value.config?.read_files || false,
+    microsoftWriteFiles: value.config?.write_files || false,
+    microsoftFileAccess: value.config?.file_access || 'folders',
+    microsoftFileFolders: [...(value.config?.file_folders || [])],
     password: '',
     removePassword: false,
     token_id: '',

@@ -52,7 +52,7 @@ non-mutating reads. Opted-in handlers must not access the caller's database
 session, approval callbacks, files, or shared mutable runtime state; credential
 refresh may use its own transaction and locking. Registry preparation,
 authorization and post-approval checks remain serial and precede each handler.
-Only handler I/O overlaps. Microsoft 365 mail, calendar and To Do reads opt in;
+Only handler I/O overlaps. Microsoft 365 mail, calendar, To Do and OneDrive reads opt in;
 downloads, writes and other tools remain serial barriers.
 
 Results are persisted in model-call order, not completion order, preserving the

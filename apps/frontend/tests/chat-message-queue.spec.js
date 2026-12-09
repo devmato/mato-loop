@@ -24,6 +24,7 @@ vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm: vi.fn(
 import { useApprovalStore } from '../src/stores/approvals'
 import { useChatStore } from '../src/features/chat/store'
 import { useControlCenterStore } from '../src/stores/control-center'
+import { useOneDriveStore } from '../src/stores/onedrive'
 import { useQuestionStore } from '../src/stores/questions'
 import { useWorkspaceStore } from '../src/stores/workspace'
 import { useGitActionStore } from '../src/features/coding/git-actions-store'
@@ -113,6 +114,14 @@ describe('chat message queue', () => {
     } finally {
       save.mockRestore()
     }
+  })
+
+  it('does not send with a hidden OneDrive draft', async () => {
+    const chat = useChatStore()
+    activeSession(chat)
+    useOneDriveStore().drafts['session-1'] = { editorText: 'Entwurf' }
+    await chat.send('Ändere die Datei')
+    expect(api.post).not.toHaveBeenCalled()
   })
 
   it('shows a pending send as active across navigation until delivery fails', async () => {

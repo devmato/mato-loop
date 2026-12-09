@@ -42,7 +42,14 @@ class Microsoft365Service(CredentialIntegrationService):
         config = config.model_copy(
             update={
                 "user_scoped": owner_id is None,
-                **({"signature_html": ""} if owner_id is None else {}),
+                **(
+                    {
+                        "signature_html": "",
+                        "file_access": "all" if config.read_files else "folders",
+                        "file_folders": [],
+                    }
+                    if owner_id is None else {}
+                ),
             }
         )
         settings = await _load_integrations(db, owner_id, for_update=True)
@@ -180,8 +187,8 @@ class Microsoft365Service(CredentialIntegrationService):
                 preserve_user_preferences=True,
             )
             authorization_changed = (
-                stored.config.authorization_binding()
-                != config.authorization_binding()
+                stored.config.consent_binding()
+                != config.consent_binding()
             )
             payload = stored.model_copy(update={"config": config})
             if authorization_changed:
