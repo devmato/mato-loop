@@ -11,6 +11,7 @@ import shutil
 import signal
 import stat
 import sys
+import traceback
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -204,7 +205,7 @@ class BrowserRuntime:
     def worker_options(self) -> dict:
         return {"cwd": "/", "start_new_session": True}
 
-    async def spawn(self, root: Path) -> None:
+    async def spawn(self, root: Path, *, setup_probe: bool = False) -> None:
         if self.missing_python_packages():
             raise AgentError("browser.dependenciesMissing", "Required browser packages are missing")
         environment, options = self.environment()
@@ -216,7 +217,7 @@ class BrowserRuntime:
             **options,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=None if setup_probe else asyncio.subprocess.DEVNULL,
             limit=1024 * 1024,
         )
 
@@ -1038,8 +1039,10 @@ async def finish_setup() -> int:
                 raise AgentError("browser.setupFailed", "Managed browser installation failed")
             print("Chromium installation completed.", flush=True)
         print("Starting the browser runtime check.", flush=True)
-        await manager.spawn(root)
-        status = BrowserStatus.model_validate(await manager.rpc("start"))
+        await manager.spawn(root, setup_probe=True)
+        started = await manager.rpc("start")
+        started.pop("viewEndpoint", None)
+        status = BrowserStatus.model_validate(started)
         if status.state != "ready":
             raise AgentError(status.error_code or "browser.notReady", "Browser probe failed")
         print(f"Chromium: {status.browser_version}", flush=True)
@@ -1048,6 +1051,7 @@ async def finish_setup() -> int:
         return 0
     except Exception:
         print("Browser setup or startup check failed.", flush=True)
+        traceback.print_exc()
         return 1
     finally:
         await manager.close()

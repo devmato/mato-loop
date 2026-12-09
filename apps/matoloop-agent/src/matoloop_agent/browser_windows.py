@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 from .browser import BrowserManager, NativeBrowserRuntime
@@ -229,7 +230,7 @@ async def finish_setup(*, install_packages: bool = False) -> int:
             if await process.wait() != 0:
                 raise AgentError("browser.setupFailed", "Browser installation failed")
         print("Starting the sandboxed browser runtime check.", flush=True)
-        await manager.spawn(root)
+        await manager.spawn(root, setup_probe=True)
         status = await manager.rpc("start")
         if status["state"] != "ready":
             raise AgentError(status.get("errorCode") or "browser.notReady", "Browser probe failed")
@@ -237,6 +238,7 @@ async def finish_setup(*, install_packages: bool = False) -> int:
         return 0
     except Exception:
         print("Browser setup or startup check failed.", flush=True)
+        traceback.print_exc()
         return 1
     finally:
         await manager.close()

@@ -182,12 +182,6 @@ class InstallerTests(unittest.TestCase):
                 (True, "acquired", False),
             )
 
-    def test_browser_packages_are_not_core_dependencies(self) -> None:
-        project = INSTALLER_PATH.parents[1] / "apps/matoloop-agent/pyproject.toml"
-        dependencies = project.read_text().split("[project.scripts]", 1)[0]
-        self.assertNotIn("playwright", dependencies)
-        self.assertNotIn("pillow", dependencies)
-
     def test_system_dependencies_install_only_missing_packages(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             packages = Path(temporary) / "system-packages.txt"
@@ -355,17 +349,15 @@ class InstallerTests(unittest.TestCase):
                 [
                     destination / "bin/python",
                     "-c",
-                    "import importlib.util; from matoloop_agent import __version__; "
-                    "print(__version__); print(importlib.util.find_spec('playwright'))",
+                    "import matoloop_agent.browser_worker; "
+                    "from matoloop_agent import __version__; print(__version__)",
                 ],
                 check=True,
                 capture_output=True,
                 text=True,
             )
             stamp = source / "libs/python/version/src/matoloop_version/build-version.txt"
-            self.assertEqual(
-                result.stdout.strip().splitlines(), [stamp.read_text().strip(), "None"]
-            )
+            self.assertEqual(result.stdout.strip(), stamp.read_text().strip())
 
     def test_container_activation_and_failed_start_restore_the_running_release(self) -> None:
         for failure in (None, "start", "launcher"):

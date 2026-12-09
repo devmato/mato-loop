@@ -9,7 +9,7 @@ is used. Website traffic originates on the Agent, not the backend or the user's 
 
 - Configure one personal Browser integration per owned computer under **Einstellungen > Integrationen**.
   Existing adapter availability, integration selection and agent-profile restrictions apply.
-- Setup is explicit. Native setup installs the pinned Playwright/Pillow packages and matching
+- Playwright and Pillow are installed with the Agent. Browser setup is explicit and installs matching
   Chromium; missing Debian/Ubuntu host packages require interactive consent. Container images
   and managed updates share `container-browser-setup.sh`. Opening a browser never installs software.
   Windows and macOS setup are non-interactive, install into the private Agent directories, and need no elevation.

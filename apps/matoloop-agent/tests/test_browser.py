@@ -15,7 +15,12 @@ from uuid import uuid4
 from playwright.async_api import Error as PlaywrightError
 from pydantic import ValidationError
 
-from matoloop_agent.browser import BrowserManager, BrowserRuntime, NativeBrowserRuntime
+from matoloop_agent.browser import (
+    BrowserManager,
+    BrowserRuntime,
+    NativeBrowserRuntime,
+    finish_setup,
+)
 from matoloop_agent.browser_contracts import (
     BrowserCloseArguments,
     BrowserControlArguments,
@@ -594,6 +599,26 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(status["state"], "ready")
         self.assertNotIn("viewEndpoint", status)
+
+    async def test_setup_probe_accepts_ready_worker_with_internal_view_endpoint(self):
+        environment = {
+            "MATOLOOP_BROWSER_DATA_DIR": str(self.root),
+            "MATOLOOP_BROWSER_INSTALLATION": str(self.root),
+            "MATOLOOP_BROWSER_ROOT": str(self.root),
+            "MATOLOOP_AGENT_CONTAINER": "1",
+        }
+        with (
+            patch.dict(os.environ, environment),
+            patch.object(BrowserManager, "runtime_root", return_value=self.root),
+            patch.object(BrowserManager, "environment", return_value=({}, {})),
+            patch.object(BrowserManager, "spawn", AsyncMock()),
+            patch.object(
+                BrowserManager,
+                "rpc",
+                AsyncMock(return_value={"state": "ready", "viewEndpoint": {"socket": "local"}}),
+            ),
+        ):
+            self.assertEqual(await finish_setup(), 0)
 
     async def test_worker_response_failures_log_only_controlled_diagnostics(self):
         runtime = BrowserRuntime(self.manager.config, self.manager.terminal)
