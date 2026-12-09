@@ -486,10 +486,11 @@ def unread_response_clause():
     host = Message.provider_data["_matoloop"]
     silenced = _silenced_run_clause(Message, host["runId"].as_string())
     shell_update = (host["origin"].as_string() == "host") & host.has_key("shellJobResults")
+    end_turn_only = (Message.content == "") & Message.tool_calls.contains([{"name": "end_turn"}])
     return and_(
         Message.role == "assistant",
         shell_update.is_not(True),
-        or_(Message.error_code.is_not(None), ~silenced),
+        or_(Message.error_code.is_not(None), and_(~silenced, end_turn_only.is_not(True))),
     )
 
 

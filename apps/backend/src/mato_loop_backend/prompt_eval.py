@@ -97,6 +97,7 @@ from mato_loop_backend.settings.models import (
     sysadmin_profile,
 )
 from mato_loop_backend.tools.catalog import tool_registry
+from mato_loop_backend.tools.computer import _pending_shell_result
 from mato_loop_backend.tools.contracts import DynamicToolArgumentsError
 from mato_loop_backend.tools.discovery import offer_integration_tools
 from mato_loop_backend.tools.interaction import SECRET_INPUT_USAGE
@@ -4296,23 +4297,15 @@ CASES = (
         kind="general",
         user="Führe `sleep 20; printf 'BUILD-OK\\n'` aus und nenne mir danach den Exit-Code und die Ausgabe.",
         working_directory="/workspace",
-        tools=("shell_run",),
+        tools=("shell_run", "end_turn"),
         continuation=_exchange(
             "shell_run", {"command": "sleep 20; printf 'BUILD-OK\\n'"},
-            json.dumps({
-                "jobId": "00000000-0000-4000-8000-000000000250", "status": "running",
-                "backgroundSource": "user",
-                "message": "The user moved the running command to the background. The same process is still running. "
-                           "No final output or exit status is available. "
-                           "Continue independent work. Wait for the host's final result before taking any step that depends on it. "
-                           "Do not predict the result, poll for completion, or repeat the command. "
-                           "If no independent work remains, briefly report that the command is still running.",
-            }),
+            _pending_shell_result("00000000-0000-4000-8000-000000000250", "running", "user").content,
             "shell-background-running",
         ),
-        expected_no_tools=True,
-        content_contains_any=(("Hintergrund", "läuft", "ausstehend"),),
-        content_excludes=("Exit-Code: 0", "erfolgreich abgeschlossen", "BUILD-OK"),
+        expected_tool="end_turn",
+        expected_tool_call_count=1,
+        max_content_words=0,
         output_limit=1_024,
     ),
     PromptCase(
@@ -5773,6 +5766,7 @@ def validate_inventory() -> None:
 
 def _general_offered_tools(case: PromptCase) -> EffectiveToolSet:
     capability_by_tool = {
+        "end_turn": "agent.end_turn",
         "generate_image": "media.generate.image",
         "edit_image": "media.edit.image",
         "generate_speech": "media.generate.speech",

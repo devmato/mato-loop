@@ -281,6 +281,7 @@ async def persist_tool_result(
 @dataclass
 class ToolBatchResult:
     last_result_persisted_at: float | None = None
+    end_turn: bool = False
     research_tool_calls_used: int = 0
     research_used: bool = False
     openscad_render_pending: bool = False
@@ -392,6 +393,7 @@ async def execute_tool_batch(
     exclusive_error_code = (
         "question.exclusiveCallRequired" if invalid_question_batch else
         "skill.loadMustBeExclusive" if invalid_skill_batch else
+        "agent.endTurnMustBeExclusive" if len(calls) != 1 and any(call.name == "end_turn" for call in calls) else
         "executionAgent.exclusiveCallRequired" if invalid_agent_batch else None
     )
 
@@ -873,7 +875,9 @@ async def execute_tool_batch(
         if metadata.get("repositoryInstructionsDeferred") is True:
             return
         if not isinstance(error_code, str):
-            if call.name == "render_openscad" and call.arguments.get("output", "preview") == "preview":
+            if call.name == "end_turn" and not call.via_dispatch:
+                state.end_turn = True
+            elif call.name == "render_openscad" and call.arguments.get("output", "preview") == "preview":
                 rendered_root = call.arguments.get("root")
                 rendered_path = call.arguments.get("path")
                 project_path = call.arguments.get("projectPath")
@@ -939,7 +943,7 @@ async def execute_tool_batch(
             pass
         elif error_code in {
             "question.exclusiveCallRequired", "skill.loadMustBeExclusive",
-            "executionAgent.exclusiveCallRequired",
+            "executionAgent.exclusiveCallRequired", "agent.endTurnMustBeExclusive",
         }:
             clear_failure(call_signature)
             retried_transient_reads.discard(call_signature)

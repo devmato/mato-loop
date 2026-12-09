@@ -57,7 +57,11 @@ from mato_loop_backend.agent.run_timing import run_timing_payload, transition_ru
 from mato_loop_backend.agent.session_context import prepare_session_contexts
 from mato_loop_backend.agent.session_secrets import session_secrets
 from mato_loop_backend.agent.session_settings import apply_run_session_settings
-from mato_loop_backend.agent.shell_job_delivery import deliver_round, is_shell_continuation
+from mato_loop_backend.agent.shell_job_delivery import (
+    deliver_round,
+    has_pending_shell_result,
+    is_shell_continuation,
+)
 from mato_loop_backend.agent.skill_context import prepare_skill_context
 from mato_loop_backend.agent.subagents import (
     apply_delegation_ceiling,
@@ -404,6 +408,7 @@ async def execute_loop_body(
             chat_session, agent_profile_id,
         )
         # A saved run snapshot cannot authorize new shell evidence after a trust change.
+        same_trust = False
         if shell_continuation or run.execution_agent_id is not None and not delegated and not run.automation_origin:
             current_model = agent_run_support._model_for_id(ai_settings, run.model_config_id or ai_settings.default_model_id)
             current_provider = agent_run_support._provider_for_model(ai_settings, current_model) if current_model else None
@@ -545,6 +550,13 @@ async def execute_loop_body(
             render_pending=openscad_render_pending,
             previous_tool_names=previous_tool_names,
             tool_budget_exhausted=tool_budget_exhausted,
+            end_turn_available=(
+                same_trust and not tool_execution_stopped and not memory_write_pending and not openscad_render_pending
+                and openscad_source_review_pending is None and not has_children(run.id)
+                and run.execution_agent_id is not None and chat_session.session_type == "chat"
+                and chat_session.parent_session_id is None and run.parent_run_id is None and not run.automation_origin
+                and await has_pending_shell_result(db, run, records)
+            ),
             remaining_tool_calls=(None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used)),
             discovery_records=records[summary_boundary:],
             covered_records=records[:summary_boundary],
@@ -1208,6 +1220,14 @@ async def execute_loop_body(
         last_tool_result_at = batch.last_result_persisted_at
         if run.id in cls._redirected_runs and run.id in cls._user_cancelled_runs:
             raise asyncio.CancelledError
+        if batch.end_turn:
+            if await cls._await_continuations(run.id):
+                await cls._resume_continuation(db, run, visible_response)
+                continuation_context_stale = True
+                continue
+            cls._cancellable_runs.discard(run.id)
+            await agent_run_support._publish_run_phase(run.id, "finalizing")
+            return
         research_tool_calls_used = batch.research_tool_calls_used
         research_used = batch.research_used
         openscad_render_pending = batch.openscad_render_pending

@@ -29,6 +29,24 @@ def is_shell_continuation(run: AgentRun, anchor: Message | None) -> bool:
             and host.get("shellJobSessionId") == str(run.session_id))
 
 
+async def has_pending_shell_result(db: AsyncSession, run: AgentRun, records: list[Message]) -> bool:
+    call_ids = []
+    for record in records:
+        if record.role != "tool" or record.trust_level != run.trust_level or record.tool_call_id is None:
+            continue
+        host = (record.provider_data or {}).get("_matoloop", {})
+        execution = host.get("shellExecution", {})
+        if (host.get("runId") == str(run.id) and host.get("toolName") == "shell_run"
+                and execution.get("id") and execution.get("currentDirectory") == run.current_directory_snapshot):
+            call_ids.append(record.tool_call_id)
+    # A command that just finished still counts until its queued result is delivered.
+    return bool(call_ids and await db.scalar(select(select(ShellJob.id).where(
+        ShellJob.session_id == run.session_id, ShellJob.run_id == run.id,
+        ShellJob.execution_agent_id == run.execution_agent_id, ShellJob.tool_call_id.in_(call_ids),
+        ShellJob.delivered_at.is_(None), ShellJob.suppress_wakeup.is_(False),
+    ).exists())))
+
+
 @dataclass(slots=True)
 class ShellCompletion:
     entry: QueuedMessage

@@ -327,6 +327,49 @@ async def test_shell_completion_repairs_a_text_only_followup_call(monkeypatch):
     ]
 
 
+@pytest.mark.usefixtures("skill_library")
+async def test_end_turn_with_pending_shell_job_leaves_no_final_answer(monkeypatch):
+    from runtime_helpers import _runtime_setup, _tool_messages
+
+    from mato_loop_backend.agent.runtime import AgentRuntime
+    from mato_loop_backend.models import ExecutionAgent
+    from mato_loop_backend.providers.base import ToolCall
+    from mato_loop_backend.tools.catalog import tool_registry
+
+    execute = tool_registry._execute_definition
+    db, run, requests, _, events = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[ToolCall("wait", "end_turn", {})], finish_reason="tool_calls"),
+        ProviderResult(content="Still waiting.", finish_reason="stop"),
+    ], execution_agent_id=uuid4())
+    monkeypatch.setattr(tool_registry, "_execute_definition", execute)
+    session = db.get.return_value
+    session.session_type = "chat"
+    session.preferred_execution_agent_id = run.execution_agent_id
+    agent = ExecutionAgent(id=run.execution_agent_id, user_id=session.user_id, alias="Test computer")
+    db.get.side_effect = lambda model, _id, **_: agent if model is ExecutionAgent else session
+    run.current_directory_snapshot = "/work"
+    run.trust_level = "public"
+    records = await AgentRuntime._records(db, session.id)
+    shell = _message(session.id, "tool", '{"status":"running"}')
+    shell.tool_call_id = "shell"
+    shell.trust_level = run.trust_level
+    shell.provider_data = {"_matoloop": {
+        "runId": str(run.id), "toolName": "shell_run",
+        "shellExecution": {"id": str(uuid4()), "currentDirectory": "/work"},
+    }}
+    records.append(shell)
+    db.scalar.side_effect = lambda statement: True if any(
+        column in str(statement) for column in ("user_accounts.is_active", "shell_jobs.delivered_at")
+    ) else None
+
+    await AgentRuntime._execute_loop(db, run)
+
+    assert (len(requests), [json.loads(tool.content) for tool in _tool_messages(db)], run.result_message_id,
+            [event["message"]["content"] for event in events if event["type"] == "message.completed"]) == (
+        1, [{"ended": True}], None, [""],
+    )
+
+
 def _attach_image(
     message: Message,
     file_path: str = "attachments/00000000-0000-4000-8000-000000000000/image.png",

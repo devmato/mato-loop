@@ -135,6 +135,7 @@ const messages = {
   'agent.contextWindowTooSmall': () => 'Das Kontextfenster des Modells ist zu klein konfiguriert.',
   'agent.compactionFailed': () => 'Der ältere Gesprächskontext konnte nicht sicher verdichtet werden.',
   'agent.emptyResponse': () => 'Das Modell hat auch nach einem erneuten Versuch keine verwertbare Antwort geliefert.',
+  'agent.endTurnMustBeExclusive': () => 'Der Lauf muss ohne weitere Tool-Aufrufe beendet werden.',
   'agent.simulatedToolCall': () => 'Das Modell hat den Tool-Aufruf nur als Text ausgegeben. Der Aufruf wurde nicht ausgeführt.',
   'agent.modelRequestLimitReached': () => 'Der Agent hat die maximale Anzahl an Modellaufrufen erreicht.',
   'agent.requiredMemoryWriteMissing': () => 'Das Modell hat den begonnenen Memory-Schreibvorgang auch nach mehreren Versuchen nicht abgeschlossen.',

@@ -1229,7 +1229,7 @@ class AgentRuntime:
                     await cls._persist_run_duration(db, run)
                     from mato_loop_backend.automations import AutomationService
 
-                    if not shell_continuation:
+                    if not shell_continuation and run.result_message_id is not None:
                         await AutomationService.enqueue_event(db, run, "agent_response")
                     if run.result_message_id is not None:
                         result = await db.get(Message, run.result_message_id)

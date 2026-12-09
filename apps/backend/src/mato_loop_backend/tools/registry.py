@@ -648,6 +648,9 @@ class ToolRegistry:
         if "context_search" in definitions:
             definitions.pop("memory_retrieve", None)
             definitions.pop("session_search", None)
+        # This is a run-state offer, not an installed capability or an access grant.
+        if "agent.end_turn" not in tool_capabilities:
+            definitions.pop("end_turn", None)
         for name, definition in self._operation_definitions.items():
             if definition.required_operation in execution_operations:
                 definitions[name] = definition

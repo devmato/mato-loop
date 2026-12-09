@@ -336,6 +336,18 @@ SILENCE = ToolDefinition(
 )
 
 
+async def _end_turn(_arguments: ToolArguments, _context: ToolContext) -> ToolResult:
+    return ToolResult.json({"ended": True})
+
+
+END_TURN = ToolDefinition(
+    "end_turn",
+    "End this run without a final chat message. Call alone without text when only a background shell result remains. "
+    "Do not use it to skip a result, blocker, or question the user needs now.",
+    ToolArguments, _end_turn, label="Ohne Antwort beenden",
+)
+
+
 QUESTION = ToolDefinition(
             "question",
             "Ask 1-5 questions; call alone. Copy every requested type exactly. Examples are not "

@@ -346,7 +346,8 @@ def _pending_shell_result(
         "message": f"{transition} The same process is still running. No final output or exit status is available. "
                    "Continue independent work. Wait for the host's final result before taking any step that depends on it. "
                    "Do not predict the result, poll for completion, or repeat the command. "
-                   "If no independent work remains, briefly report that the command is still running.",
+                   "If only waiting remains and end_turn is available, call it without a status message. "
+                   "The host will resume you when the result arrives.",
     }, metadata=metadata)
 
 

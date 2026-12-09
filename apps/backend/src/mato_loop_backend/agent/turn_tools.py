@@ -33,6 +33,7 @@ from mato_loop_backend.tools.discovery import (
     offer_integration_tools,
     restrict_delegated_roots,
 )
+from mato_loop_backend.tools.interaction import END_TURN
 from mato_loop_backend.tools.registry import BoundTool, EffectiveToolSet
 
 # Native contracts are stable across readiness, permissions and required workflows.
@@ -126,6 +127,7 @@ def select_turn_tools(
     source_review_pending: tuple[str, str] | None,
     render_pending: bool,
     tool_budget_exhausted: bool,
+    end_turn_available: bool = False,
     remaining_tool_calls: int | None = None,
     previous_tool_names: tuple[str, ...] = (),
     discovery_records: list[Message] | None = None,
@@ -137,6 +139,8 @@ def select_turn_tools(
         video_available=video_analysis_available(ai_settings, active_model_id=model.id),
         audio_available=audio_analysis_available(ai_settings, active_model_id=model.id),
     )
+    if end_turn_available:
+        capabilities.add("agent.end_turn")
     if project is not None and project.coding_integration_id is not None:
         capabilities.add("project.coding")
     execution_client = (
@@ -245,7 +249,7 @@ def select_turn_tools(
         toolset = with_media_prompt_profiles(toolset, ai_settings, active_model_id=model.id)
     inactive_groups = tool_registry.inactive_capability_groups(
         integration_settings,
-        available_names
+        available_names | {END_TURN.name}
         | ({"load_skill", "edit_skill", "read_skill_file"} if hide_skill_catalog_tools else set()),
         webfetch_enabled=web_fetch_enabled,
         web_search_enabled=session.web_search_policy != WebSearchPolicy.DISABLED,
@@ -283,6 +287,10 @@ def select_turn_tools(
         # is a deliberate schema change, not a discovery or availability update.
         schemas = [web_schemas.get(schema["name"], schema) for schema in schemas]
         schemas.extend((tool_registry.contribution_schema(OPENSCAD_TOOL), DISPATCH_TOOL.schema()))
+        if END_TURN.name in offered_names:
+            schemas.append(toolset.tools[END_TURN.name].schema())
+        else:
+            execution_disabled_schemas.append(END_TURN.schema())
     else:
         schemas = toolset.schemas() if toolset else []
         if has_dispatch:
