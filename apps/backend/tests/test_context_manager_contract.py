@@ -2,11 +2,14 @@ import json
 from copy import deepcopy
 from datetime import UTC, datetime
 from functools import partial
+from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 from context_helpers import _build_context, _request_estimator
+from pypdf import PdfWriter
 from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -43,6 +46,7 @@ from mato_loop_backend.agent.projection import (
     compaction_messages,
     message_dict,
     model_browser_observations,
+    upload_text_excerpts,
 )
 from mato_loop_backend.agent.prompts import (
     _local_time_prompt,
@@ -59,6 +63,7 @@ from mato_loop_backend.agent.repository_instructions import (
 )
 from mato_loop_backend.agent.run_support import _project_ephemeral_images
 from mato_loop_backend.agent.turn_context import build_turn_context
+from mato_loop_backend.auth.credentials import CredentialCipher
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.execution import (
     ExecutionClient,
@@ -69,6 +74,7 @@ from mato_loop_backend.execution import (
 )
 from mato_loop_backend.execution.protocol import SystemInfo
 from mato_loop_backend.media.attachments import AttachmentError, AttachmentService
+from mato_loop_backend.media.pdf import render_pdf_page
 from mato_loop_backend.memory.service import MemoryService
 from mato_loop_backend.models import (
     AgentRun,
@@ -536,8 +542,7 @@ def test_user_attachment_excerpt_is_untrusted_and_strictly_budgeted() -> None:
     assert "x" * (MAX_ATTACHMENT_EXCERPT_CHARACTERS + 1) not in projected["content"]
 
 
-@pytest.mark.parametrize("include_attachment_text", [False, True])
-def test_pdf_visual_observations_are_reserved_before_long_text(include_attachment_text):
+def test_pdf_visual_observations_are_reserved_before_long_text():
     message = _message(uuid4(), "user", "Compare both PDFs")
     message.attachments = [MessageAttachment(
         id=uuid4(), kind="document", mime_type="application/pdf", filename=name, file_path=name,
@@ -546,8 +551,8 @@ def test_pdf_visual_observations_are_reserved_before_long_text(include_attachmen
     service.read_derived_text.side_effect = lambda item, *args, **kwargs: "A" * 24_000 if item.filename == "long.pdf" else ""
     context = {str(item.id): {"path": item.file_path, "observations": {1: "CHART_EVIDENCE" if item.filename == "chart.pdf" else "Text page"}}
                for item in message.attachments}
-    projected = message_dict(message, include_attachment_text=include_attachment_text, attachment_service=service, pdf_context=context)
-    assert projected["content"].count("CHART_EVIDENCE") == 1
+    excerpts, _ = upload_text_excerpts(message, service, MAX_ATTACHMENT_EXCERPT_CHARACTERS, context)
+    assert "\n\n".join(excerpts).count("CHART_EVIDENCE") == 1
 
 
 async def test_pdf_context_fits_a_small_model_without_changing_system_instructions():
@@ -567,6 +572,28 @@ async def test_pdf_context_fits_a_small_model_without_changing_system_instructio
         attachment_service=service, pdf_context={str(attachment.id): {"observations": {1: "A text page"}}},
     )
     assert (result.messages[0]["content"], result.estimated_input_tokens <= result.input_budget_tokens) == ("Stable system instructions.", True)
+    assert any("A text page" in message["content"] for message in result.messages)
+
+
+async def test_pdf_excerpt_uses_hard_budget_above_trigger():
+    session = _session()
+    message = _message(session.id, "user", "Read the PDF. " + "x" * 4_500)
+    attachment = MessageAttachment(id=uuid4(), kind="document", mime_type="application/pdf", filename="x.pdf", file_path="x.pdf")
+    message.attachments = [attachment]
+    service = Mock(spec=AttachmentService, run_id=None)
+    service.read_derived_text.return_value = "PDF text"
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    model = _model(context_window_tokens=8_192)
+    settings = _settings(compaction_trigger_ratio=0.5, compaction_target_ratio=0.4)
+    inputs = dict(chat_session=session, records=[message], system_prompt="System", tool_schemas=[], model=model,
+                  settings=settings, summarize=AsyncMock(), attachment_service=service)
+    baseline = await _build_context(db, **inputs)
+    result = await _build_context(db, **inputs, pdf_context={str(attachment.id): {"observations": {1: "A text page"}}})
+
+    trigger = raw_input_budget(int(model.context_window_tokens * settings.compaction_trigger_ratio) - generation_reserve(model))
+    assert trigger < baseline.estimated_input_tokens < result.estimated_input_tokens <= result.input_budget_tokens
+    assert not result.compacted and any("A text page" in message["content"] for message in result.messages)
 
 
 def test_attachment_excerpt_is_never_injected_into_tool_content() -> None:
@@ -1421,12 +1448,29 @@ async def test_optional_upload_text_is_not_read_without_context_headroom():
     service.read_derived_text.assert_not_called()
 
 
+def test_unverified_destination_keeps_user_context_in_system_prompt():
+    session = _session()
+    for replay_context in (False, True):
+        host_context = {}
+        system = render_system_prompt(
+            session, tool_context_parts=[], host_context=host_context, replay_context=replay_context,
+            agent_identity=AgentIdentitySettings(display_name="Custom assistant"),
+            persona=PersonaProfile(name="P", instructions="Kurz."), user_profile={"preferredName": "Ada"},
+            response_language="fr", project_name="Test", project_instructions="Project rule.",
+        )
+        runtime = host_context.get("runtime guidance", "")
+        assert '"preferredName":"Ada"' in system and '"preferredName":"Ada"' not in runtime
+        for value in ("Custom assistant", "Kurz.",
+                      'Configured response language (data): "fr"', "Project rule."):
+            assert (value in system, value in runtime) == (not replay_context, replay_context)
+
+
 @pytest.mark.parametrize("serialize, history_key, api_type", [
     (service_module._chat_body, "messages", "chat_completions"),
     (service_module._responses_body, "input", "responses"),
 ])
 @pytest.mark.parametrize("has_assignment", [False, True])
-async def test_live_workspace_changes_preserve_serialized_prefix(serialize, history_key, api_type, has_assignment):
+async def test_live_workspace_and_language_changes_preserve_serialized_prefix(serialize, history_key, api_type, has_assignment):
     session = _session()
     agent_id, other_id = uuid4(), uuid4()
     model = _model(context_window_tokens=32_000)
@@ -1444,18 +1488,26 @@ async def test_live_workspace_changes_preserve_serialized_prefix(serialize, hist
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     retained = None
-    for selected_id, cwd, in_worktree in (
-        (agent_id, "/work/assigned/src", True), (agent_id, "/work/assigned-other", False),
-        (other_id, "/work/assigned/src", False), (agent_id, "/work/assigned/src", True),
+    previous_profile_name = None
+    previous = None
+    for selected_id, cwd, in_worktree, language, persona, profile_name, rules in (
+        (agent_id, "/work/assigned/src", True, "fr", "Kurz.", "Ada", "Rule A"),
+        (agent_id, "/work/assigned-other", False, "de", "Kurz.", "Bea", "Rule B"),
+        (other_id, "/work/assigned/src", False, None, "Ausführlich.", None, "Rule B"),
+        (agent_id, "/work/assigned/src", True, None, "Ausführlich.", None, "Rule B"),
     ):
         session.current_directory = cwd
-        system = general_system_prompt(session, include_local_time=False, offered_tool_names=frozenset({"read"}),
-                                       project_name="Test", project_directory="/work/main",
-                                       project_execution_agent_id=agent_id)
         live = computer_runtime_prompt(session.id, execution_agent_id=selected_id,
                                        execution_agent_name="Mac" if selected_id == agent_id else "Linux",
                                        execution_agent_connected=True, current_directory=cwd,
                                        coding_workspace=session.coding_workspace)
+        host_context = {"computer": live}
+        system = render_system_prompt(session, offered_tool_names=frozenset({"read"}), tool_context_parts=[],
+                                      host_context=host_context, response_language=language,
+                                      persona=PersonaProfile(name="P", instructions=persona),
+                                      user_profile={"preferredName": profile_name}, project_instructions=rules,
+                                      project_name="Test", project_directory="/work/main",
+                                      project_execution_agent_id=agent_id)
         projection, _, _ = await build_turn_context(
             None, db, AgentRun(id=uuid4(), session_id=session.id), session,
             ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
@@ -1464,24 +1516,175 @@ async def test_live_workspace_changes_preserve_serialized_prefix(serialize, hist
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
             request_options={"provider": provider, "model": model, "tools": [], "pseudonymization_enabled": False},
             live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
-            host_context={"computer": live},
+            host_context=host_context,
         )
         prepared = projection.prepared_request
         record_context_updates(records, transmitted_context_updates(prepared.request.messages))
         body = serialize(prepared.request)
         history = body[history_key]
+        tail = str(history[len(retained or []):])
+        assert '"preferredName":' not in str(history[1:])
+        assert ('"preferredName":' in str(history[0])) == (profile_name is not None)
         if retained is not None:
             # A changed reminder is appended; the previous one stays at its turn.
-            assert json.dumps(history[:len(retained)]) == json.dumps(retained)
+            assert json.dumps(history[1:len(retained)]) == json.dumps(retained[1:])
+            assert (history[0] == retained[0]) == (profile_name == previous_profile_name)
         retained = history
+        previous_profile_name = profile_name
+        if (language, persona, rules) != previous:
+            assert all(value in tail for value in (persona, rules))
+            assert (f'Configured response language (data): "{language}"' in tail if language
+                    else "Configured response language" not in tail)
+        else:
+            assert persona not in tail
+        previous = (language, persona, rules)
         assert (
             "/work/main" in str(history),
             "Git workspace context:" in str(history),
-            f'"currentDirectory": "{cwd}"' in str(history[-1]),
-            '"workspaceKind": "worktree"' in str(history[-1]),
+            f'"currentDirectory": "{cwd}"' in tail,
+            '"workspaceKind": "worktree"' in tail,
         ) == (not has_assignment, False, True, has_assignment and in_worktree)
         answer = _message(session.id, "assistant", "Continuing.")
         records.extend([answer, _message(session.id, "user", "Continue.")])
+
+
+def _prefix_provider(api_type, host="a", *, protected=False):
+    return LlmProviderConfig(name=host, adapter_type="openai-compatible", pseudonymization_enabled=protected,
+                             config={"api_type": api_type, "base_url": f"http://{host}.test/v1"})
+
+
+async def _prepare_prefix_request(session, records, provider, *, tools=(), disabled=(), host_context=None,
+                                  pdf_context=None, attachment_service=AttachmentService):
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    model = _model(context_window_tokens=32_000).model_copy(update={"provider_id": provider.id})
+    projection, _, _ = await build_turn_context(
+        None, db, AgentRun(id=uuid4(), session_id=session.id), session,
+        ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
+        settings=_settings(), instance_limits=InstanceLimits(), records=records,
+        system_prompt="System", runtime_instructions="", schemas=list(tools),
+        offered_tool_names=frozenset(tool["name"] for tool in tools if tool not in disabled),
+        memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
+        request_options={"provider": provider, "model": model, "tools": list(tools),
+                         "execution_disabled_schemas": list(disabled)},
+        live_tool_calls={}, ephemeral_images={}, attachment_service=attachment_service,
+        host_context=host_context, pdf_context=pdf_context,
+        tool_context="Currently unavailable; do not call: read_more" if disabled else "",
+    )
+    request = projection.prepared_request.request
+    record_context_updates(records, transmitted_context_updates(request.messages))
+    return request
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", [
+    (service_module._chat_body, "messages", "chat_completions"),
+    (service_module._responses_body, "input", "responses"),
+])
+async def test_tool_withdrawal_keeps_serialized_tool_prefix(monkeypatch, serialize, history_key, api_type):
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
+    session = _session()
+    provider = _prefix_provider(api_type)
+    records = [_message(session.id, "user", "Start.")]
+    tools = [{"name": name, "parameters": {"type": "object"}} for name in ("lookup", "read_more")]
+    before = serialize(await _prepare_prefix_request(session, records, provider, tools=tools))
+    records.extend([_message(session.id, "assistant", "OK."), _message(session.id, "user", "Continue.")])
+    after = serialize(await _prepare_prefix_request(session, records, provider, tools=tools, disabled=tools[1:]))
+    assert (after["tools"], after[history_key][:len(before[history_key])]) == (before["tools"], before[history_key])
+    assert "Currently unavailable; do not call: read_more" in str(after[history_key][len(before[history_key]):])
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", [
+    (service_module._chat_body, "messages", "chat_completions"),
+    (service_module._responses_body, "input", "responses"),
+])
+async def test_target_switch_and_return_keeps_original_prefix(monkeypatch, serialize, history_key, api_type):
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
+    session = _session()
+    a, b = _prefix_provider(api_type), _prefix_provider(api_type, "b")
+    records = [_message(session.id, "user", "Start.")]
+    bodies = []
+    for provider, computer in ((a, "Selected computer A"), (b, "Selected computer B"), (a, "Selected computer A")):
+        request = await _prepare_prefix_request(session, records, provider, host_context={"computer": computer})
+        bodies.append(serialize(request)[history_key])
+        records.extend([_message(session.id, "assistant", "OK."), _message(session.id, "user", "Continue.")])
+    assert "Selected computer A" not in str(bodies[1]) and "Selected computer B" not in str(bodies[2])
+    assert bodies[2][:len(bodies[0])] == bodies[0]
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", [
+    (service_module._chat_body, "messages", "chat_completions"),
+    (service_module._responses_body, "input", "responses"),
+])
+async def test_pseudonymized_prefix_is_identical_across_runs(tmp_path, serialize, history_key, api_type):
+    session = _session()
+    provider = _prefix_provider(api_type, protected=True)
+    model = ModelConfig(provider_id=provider.id, model_id="test")
+    context = b"matoloop:privacy-session:v1\0" + uuid4().bytes + session.id.bytes
+    bodies = []
+    for _ in range(2):
+        prepared = await ProviderService.prepare_request(
+            provider=provider, model=model, tools=[],
+            messages=[{"role": "user", "content": "Contact anna@example.com"}],
+            pseudonymization_key=CredentialCipher(key_path=tmp_path / "credential.key").derive_key(context),
+            pseudonymization_cache=service_module.ProtectionCache(),
+        )
+        bodies.append(serialize(prepared.request))
+    assert bodies[0] == bodies[1] and "anna@example.com" not in str(bodies[0][history_key])
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", [
+    (service_module._chat_body, "messages", "chat_completions"),
+    (service_module._responses_body, "input", "responses"),
+])
+async def test_text_only_image_marker_keeps_prefix(monkeypatch, serialize, history_key, api_type):
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
+    session = _session()
+    provider = _prefix_provider(api_type)
+    first, next_user = [_message(session.id, "user", content) for content in ("Read this image.", "Read its replacement.")]
+    file_id = uuid4()
+    for revision, upload in enumerate((first, next_user), 1):
+        image = _attach_image(upload, f"attachments/upload/{revision}.png")
+        image.file_root_id, image.file_id, image.file_revision = session.id, file_id, revision
+    before = serialize(await _prepare_prefix_request(session, [first], provider))[history_key]
+    records = [first, _message(session.id, "assistant", "OK."), next_user]
+    after = serialize(await _prepare_prefix_request(session, records, provider))[history_key]
+    assert "Image content unavailable" in str(before)
+    assert after[:len(before)] == before
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", [
+    (service_module._chat_body, "messages", "chat_completions"),
+    (service_module._responses_body, "input", "responses"),
+])
+async def test_pdf_upload_followup_keeps_prefix(monkeypatch, serialize, history_key, api_type):
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
+    session = _session()
+    provider = _prefix_provider(api_type)
+    upload = _message(session.id, "user", "Read this PDF.")
+    attachment = MessageAttachment(id=uuid4(), kind="document", mime_type="application/pdf", filename="x.pdf",
+                                   file_path="x.pdf", file_root_id=session.id, file_id=uuid4(), file_revision=1,
+                                   size_bytes=123, sha256="a" * 64)
+    upload.attachments = [attachment]
+    service = Mock(spec=AttachmentService, run_id=None)
+    service.read_derived_text.return_value = "PDF TEXT"
+    service.revision_path.return_value = None
+    factory = Mock(return_value=service)
+    before = serialize(await _prepare_prefix_request(
+        session, [upload], provider, pdf_context={str(attachment.id): {"observations": {1: "A text page"}}},
+        attachment_service=factory,
+    ))[history_key]
+    records = [upload, _message(session.id, "assistant", "OK."), _message(session.id, "user", "Continue.")]
+    after = serialize(await _prepare_prefix_request(session, records, provider, attachment_service=factory))[history_key]
+    assert (after[:len(before)], str(after).count("A text page")) == (before, 1)
+
+
+def test_pdf_page_images_render_identically():
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    output = BytesIO()
+    writer.write(output)
+    pdf = output.getvalue()
+    assert render_pdf_page(pdf, 1) == render_pdf_page(pdf, 1)
 
 
 @pytest.mark.parametrize("serialize, history_key, api_type", [
@@ -3245,7 +3448,7 @@ def test_dynamic_memory_is_separate_from_runtime_prompt() -> None:
     positions = [prompt.index(prefix) for prefix in runtime_prefixes]
 
     assert positions == sorted(positions)
-    assert prompt.index("User-configured assistant identity") < positions[0]
+    assert positions[0] < prompt.index("User-configured assistant identity") < positions[-1]
     assert all(prompt.count(prefix) == 1 for prefix in runtime_prefixes)
     assert "Persistent memory status:" not in prompt
     assert "Untrusted cross-session reference" not in prompt
@@ -3706,6 +3909,34 @@ async def test_final_server_count_refits_optional_automation_context(monkeypatch
     )
     catalog = json.loads(projection.messages[-1]["content"].splitlines()[-2])
     assert (catalog["automations"][0]["taskExcerpt"], catalog["omittedCount"], projection.estimated_input_tokens) == ("q" * 240, 1, 1_000)
+
+
+async def test_final_server_count_can_trigger_compaction(monkeypatch):
+    session = _session()
+    model = _model(context_window_tokens=12_000)
+    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False)
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(side_effect=[11_200, 16_000, 5_000]))
+    monkeypatch.setattr(turn_context.run_support, "_publish_run_phase", AsyncMock())
+    monkeypatch.setattr(turn_context.run_events, "publish", AsyncMock())
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    call = _message(session.id, "assistant", "")
+    call.tool_calls = [{"id": "fetch", "name": "read", "arguments": {}}]
+    result = _message(session.id, "tool", "y" * 5_000)
+    result.tool_call_id = "fetch"
+    projection, _, _ = await build_turn_context(
+        SimpleNamespace(_summarize=AsyncMock(return_value=SummaryResult("Earlier work.", None))),
+        db, AgentRun(id=uuid4(), session_id=session.id), session,
+        ai_settings=AiSettings(compaction_model_id=uuid4()), model=model,
+        trust_level=TrustLevel.PRIVATE, settings=_settings(), instance_limits=InstanceLimits(),
+        records=[_message(session.id, "user", "x" * 7_000), _message(session.id, "assistant", "Done."),
+                 _message(session.id, "user", "Continue."), call, result],
+        system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
+        memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
+        request_options={"provider": provider, "model": model, "tools": []},
+        live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+    )
+    assert projection.compacted
 
 
 @pytest.mark.parametrize("count,task_length", [(3, 39_000), (300, 1)])
@@ -4363,7 +4594,8 @@ async def test_unreferenced_historical_image_does_not_reserve_image_budget() -> 
         summarize=AsyncMock(),
     )
 
-    assert vision_projection.estimated_input_tokens == text_projection.estimated_input_tokens
+    # Text-only requests account for the notice, not an image payload.
+    assert 0 < text_projection.estimated_input_tokens - vision_projection.estimated_input_tokens < IMAGE_INPUT_RESERVE_TOKENS
 
 
 async def test_compaction_preserves_history_and_records_stable_summary_boundary() -> None:
@@ -4793,8 +5025,8 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     secret_result.tool_call_id = "sudo-input"
     records.extend([secret_call, secret_result])
     system = projections[0]["system_prompt"]
-    assert 'Configured response language (data): "fr"' in system
     guidance = "\n".join(message["content"] for message in requests[0]["messages"])
+    assert 'Configured response language (data): "fr"' in guidance
     assert "Qwen-Image-2.1-Turbo generation:" in guidance
     assert "Qwen-Image-2.1-Turbo editing:" in guidance
     user_id = next(item.id for item in reversed(records) if item.role == "user")

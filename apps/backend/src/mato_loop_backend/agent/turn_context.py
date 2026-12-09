@@ -77,6 +77,7 @@ async def build_turn_context(
     discovered_tools: dict[str, str] | None = None,
     round_context: str = "",
     host_context: dict[str, str] | None = None,
+    replay_binding: dict[str, Any] | None = None,
     pdf_context: dict[str, dict] | None = None,
     session_contexts: dict[UUID, str | dict[str, str]] | None = None,
     load_skill_results: SkillResultsLoader | None = None,
@@ -225,9 +226,10 @@ async def build_turn_context(
         DISCOVERED_TOOLS_CONTEXT: (json.dumps(discovered_tools, sort_keys=True) if discovered_tools else "", tool_binding),
     }
     host_context = host_context or {}
-    replay_binding = await ProviderService.context_destination(
-        db, request_options["provider"], trust_level, pseudonymization_enabled,
-    )
+    if replay_binding is None:
+        replay_binding = await ProviderService.context_destination(
+            db, request_options["provider"], trust_level, pseudonymization_enabled,
+        )
     round_observations.update((key, (host_context.get(key, ""), replay_binding)) for key in sorted(DESTINATION_CONTEXT))
     round_observations.update((key, (text, replay_binding)) for key, text in host_context.items())
     projection_started = time.monotonic()
@@ -335,9 +337,10 @@ async def build_turn_context(
             if final_count is not None:
                 if final_count > projection.input_budget_tokens:
                     if attempt == 0:
-                        optional_headroom = final_count - await estimate_request(base_messages)
-                        if optional_headroom > 0:
-                            continue
+                        if projection.messages != base_messages:
+                            optional_headroom = max(0, final_count - await estimate_request(base_messages))
+                        # Refit with the exact base count even when there is no optional context.
+                        continue
                     raise ContextError("agent.contextWindowExceeded")
                 projection.estimated_input_tokens = final_count
                 projection.input_token_source = "server"

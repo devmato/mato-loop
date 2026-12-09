@@ -247,6 +247,7 @@ async def _provider_projection(
         projected.pop(HOST_RUNTIME_CONTEXT, None)
         projected.pop("source_message_id", None)
         projected.pop("image_reference_offset", None)
+        projected.pop("image_attachment", None)
         recorded_computer = projected.pop("recorded_computer", None)
         if projected.get("role") == "tool" and not projected.get("_host_replayed_context"):
             content = projected.get("content") or ""
@@ -271,7 +272,9 @@ async def _provider_projection(
         required_image_ids=required_image_ids,
     )
     if not supports_image_input:
-        unavailable_indices = {item.message_index for item in selected} | {
+        unavailable_indices = {index for index, message in enumerate(messages) if message.get("image_attachment")} | {
+            item.message_index for item in selected
+        } | {
             image.message_index for image in image_inputs or []
         }
         for index, message in enumerate(projected_messages):

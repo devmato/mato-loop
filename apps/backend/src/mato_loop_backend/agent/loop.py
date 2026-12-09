@@ -85,7 +85,7 @@ from mato_loop_backend.models import (
 from mato_loop_backend.privacy import shared_protection_cache
 from mato_loop_backend.providers.base import ProviderImageInput, ProviderTurnState, ToolCall
 from mato_loop_backend.providers.reasoning import reasoning_profile
-from mato_loop_backend.providers.service import UnresolvedToolPlaceholder
+from mato_loop_backend.providers.service import ProviderService, UnresolvedToolPlaceholder
 from mato_loop_backend.sessions.state import is_session_deleted
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
@@ -640,10 +640,14 @@ async def execute_loop_body(
             if metadata.get("agentProfileInstructions") != turn_profile:
                 profile_anchor.provider_data = {**data, "_matoloop": {**metadata, "agentProfileInstructions": turn_profile}}
                 await db.commit()
+        replay_binding = await ProviderService.context_destination(
+            db, provider, model_trust_level, run_pseudonymization_enabled,
+        )
         render_system_prompt = partial(
             general_system_prompt,
             chat_session,
             model_trust_level=model_trust_level,
+            replay_context=bool(replay_binding),
             delegated=delegated,
             agent_identity=agent_identity,
             persona=agent_identity.persona,
@@ -749,6 +753,7 @@ async def execute_loop_body(
                 instance_limits=instance_limits,
                 records=records,
                 system_prompt=system_prompt,
+                replay_binding=replay_binding,
                 pdf_context=pdf_context,
                 runtime_instructions=turn_profile,
                 session_contexts=session_contexts,

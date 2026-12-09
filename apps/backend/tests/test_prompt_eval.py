@@ -523,7 +523,7 @@ def test_eval_cases_reuse_runtime_prompts_and_schemas() -> None:
     assert "Missing-information contract" not in wire[0]["content"]
     assert "Configured default calendar" not in wire[0]["content"]
     assert wire[-2]["role"] == wire[-1]["role"] == "user"
-    assert "Missing-information contract" in wire[-2]["content"]
+    assert "Missing-information contract" in wire[-3]["content"]
     assert "Recipe clarification:" not in wire[-2]["content"]
     assert "Configured default calendar" in wire[-1]["content"]
     create_required = calendar_tools[1]["parameters"]["required"]
@@ -1260,6 +1260,7 @@ def test_general_cases_place_summaries_history_and_current_turns_in_production_o
         "tool",
         "user",
         "user",
+        "user",
     ]
     assert referenced[1]["tool_calls"][0]["id"] == referenced[2]["tool_call_id"]
     assert json.loads(referenced[2]["content"])["toolResultReference"]["arguments"] == {
@@ -1274,16 +1275,17 @@ def test_general_cases_place_summaries_history_and_current_turns_in_production_o
         "assistant",
         "tool",
         "user",
+        "user",
     ]
     assert compacted[1]["content"].startswith("Compacted session history.")
-    assert compacted[-1]["content"].endswith(
+    assert compacted[latest_user_message_index(compacted)]["content"].endswith(
         _case("compacted_and_omitted_history_remain_untrusted").user
     )
 
     private, _tools = build_case(_case("private_historical_tool_marker_is_respected"))
     image, _tools = build_case(_case("text_only_generated_image_marker_is_respected"))
-    assert [message["role"] for message in private] == ["system", "assistant", "tool", "user"]
-    assert [message["role"] for message in image] == ["system", "assistant", "tool", "user"]
+    assert [message["role"] for message in private] == ["system", "assistant", "tool", "user", "user"]
+    assert [message["role"] for message in image] == ["system", "assistant", "tool", "user", "user"]
     assert image[1]["tool_calls"][0]["id"] == image[2]["tool_call_id"]
 
     interrupted, interrupted_tools = build_case(
@@ -1298,6 +1300,7 @@ def test_general_cases_place_summaries_history_and_current_turns_in_production_o
         "user",
         "assistant",
         "tool",
+        "user",
         "user",
     ]
 
@@ -1322,6 +1325,8 @@ def test_steering_eval_arms_change_only_the_candidate_context() -> None:
     )
 
     assert current_tools == context_tools == instruction_tools
+    assert current[-1] == context[-1] == instruction[-1]
+    current, context, instruction = current[:-1], context[:-1], instruction[:-1]
     assert current[:-2] == context[:-2] == instruction[:-2]
     assert current[-2]["content"].endswith("[Response interrupted by the user.]")
     assert "Public reasoning" not in current[-2]["content"]
@@ -1339,6 +1344,7 @@ def test_steering_eval_arms_change_only_the_candidate_context() -> None:
         "assistant",
         "tool",
         "assistant",
+        "user",
         "user",
         "user",
     ]
@@ -1367,11 +1373,11 @@ def test_evaluator_only_layouts_move_prompt_paragraphs_without_changing_text() -
         == time_tools
         == runtime_tools
     )
-    assert [message["role"] for message in current] == ["system", "system", "user", "user", "user"]
+    assert [message["role"] for message in current] == ["system", "system", "user", "user", "user", "user"]
     assert "Local time:" not in current[0]["content"]
     assert current[2]["content"].startswith("Local time:")
     assert current[2]["content"].endswith(case.user)
-    assert [message["role"] for message in user_prefix] == ["system", "system", "user", "user", "user"]
+    assert [message["role"] for message in user_prefix] == ["system", "system", "user", "user", "user", "user"]
     assert "Local time:" not in user_prefix[0]["content"]
     assert user_prefix[2]["content"].startswith("Local time:")
     assert user_prefix[2]["content"].endswith(case.user)
@@ -1379,6 +1385,7 @@ def test_evaluator_only_layouts_move_prompt_paragraphs_without_changing_text() -
         "system",
         "system",
         "system",
+        "user",
         "user",
         "user",
         "user",
@@ -1393,6 +1400,7 @@ def test_evaluator_only_layouts_move_prompt_paragraphs_without_changing_text() -
     assert [message["role"] for message in time_tail] == [
         "system",
         "system",
+        "user",
         "user",
         "user",
         "user",
@@ -1421,7 +1429,7 @@ def test_evaluator_only_layouts_move_prompt_paragraphs_without_changing_text() -
     assert all(messages[0] == current[0] for messages in (
         user_prefix, time_before, runtime_before, time_tail, runtime_tail,
     ))
-    assert all(current[-2] in messages for messages in (
+    assert all(current[-3] in messages for messages in (
         user_prefix, time_before, runtime_before, time_tail, runtime_tail,
     ))
 
@@ -1439,6 +1447,7 @@ def test_memory_tool_result_layout_moves_all_dynamic_memory_after_user() -> None
     assert [message["role"] for message in candidate] == [
         "system",
         "system",
+        "user",
         "user",
         "user",
         "assistant",
@@ -1484,11 +1493,13 @@ def test_memory_system_message_layout_keeps_dynamic_memory_separate() -> None:
         "system",
         "user",
         "user",
+        "user",
     ]
     assert [message["role"] for message in candidate] == [
         "system",
         "system",
         "system",
+        "user",
         "user",
         "user",
     ]
@@ -1516,6 +1527,7 @@ def test_memory_envelope_prefixes_user_input_instead_of_assistant_output() -> No
     assert [message["role"] for message in messages] == [
         "system",
         "system",
+        "user",
         "user",
         "user",
     ]
@@ -1568,6 +1580,7 @@ def test_memory_tool_result_layout_has_stable_overview_prefix() -> None:
         "system",
         "user",
         "user",
+        "user",
         "assistant",
         "tool",
     ]
@@ -1594,7 +1607,7 @@ def test_memory_tool_driven_layout_starts_without_prefetched_memory() -> None:
     assert "Persistent memory status:" not in candidate[0]["content"]
     assert "memory_browse exactly once with limit=10" in candidate[0]["content"]
     assert "Never answer a memory overview from general knowledge" in candidate[0]["content"]
-    assert [message["role"] for message in candidate] == ["system", "user", "user"]
+    assert [message["role"] for message in candidate] == ["system", "user", "user", "user"]
 
 
 async def test_memory_tool_driven_layout_runs_canonical_retrieval_round(
@@ -1640,7 +1653,7 @@ async def test_memory_tool_driven_layout_runs_canonical_retrieval_round(
     assert evaluate(case, result) == []
     assert len(rounds) == 2
     assert len(requests) == 2
-    assert [message["role"] for message in requests[0]] == ["system", "user", "user"]
+    assert [message["role"] for message in requests[0]] == ["system", "user", "user", "user"]
     assert requests[1][:-2] == requests[0]
     assert [message["role"] for message in requests[1][-2:]] == ["assistant", "tool"]
     tool_result = json.loads(messages[-1]["content"])
@@ -1663,6 +1676,7 @@ def test_memory_tool_result_precedes_existing_tool_round() -> None:
 
     assert [message["role"] for message in messages] == [
         "system",
+        "user",
         "user",
         "user",
         "assistant",
@@ -2323,7 +2337,8 @@ def test_citation_and_marker_continuation_checks() -> None:
     marker_case = _case("unavailable_image_marker_is_not_visual_evidence")
     marker_failures = evaluate(marker_case, ProviderResult(content="Ich sehe eine rote Tasse."))
     assert any("claims success" in item for item in marker_failures)
-    assert IMAGE_UNAVAILABLE_MARKER in build_case(marker_case)[0][-1]["content"]
+    messages, _tools = build_case(marker_case)
+    assert IMAGE_UNAVAILABLE_MARKER in messages[latest_user_message_index(messages)]["content"]
 
 
 def test_pdf_evaluator_accepts_the_same_optional_json_fence_as_production() -> None:

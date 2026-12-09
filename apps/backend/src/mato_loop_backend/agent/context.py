@@ -589,17 +589,20 @@ class ContextManager:
                         if load_skill_results is not None else None)
 
         async def finish(messages: list[dict[str, Any]], estimated: int, *, compacted: bool = False) -> ContextProjection:
-            if (current_user is not None and current_user.attachments and estimated < trigger_tokens
+            excerpt_limit = input_budget if pdf_context else trigger_tokens
+            if (current_user is not None and current_user.attachments and estimated < excerpt_limit
                     and not any(message.get(_UPLOAD_MARKER) and message.get("_host_upload_source") == str(current_user.id)
                                 for message in messages)):
                 # Optional upload text must not influence history fitting or compaction.
                 remaining = min(agent_projection.MAX_ATTACHMENT_EXCERPT_CHARACTERS,
-                                int((trigger_tokens - estimated) * characters_per_token))
-                excerpts, sources = await asyncio.to_thread(
-                    agent_projection.upload_text_excerpts, projection_records[current_user.id],
-                    attachment_service, remaining, pdf_context,
-                )
-                if excerpts:
+                                int((excerpt_limit - estimated) * characters_per_token))
+                while remaining > 0:
+                    excerpts, sources = await asyncio.to_thread(
+                        agent_projection.upload_text_excerpts, projection_records[current_user.id],
+                        attachment_service, remaining, pdf_context,
+                    )
+                    if not excerpts:
+                        break
                     # Attach the excerpt to the current upload, not the latest tool exchange.
                     position = next(i + 1 for i, message in enumerate(messages)
                                     if message.get("source_message_id") == str(current_user.id))
@@ -610,8 +613,12 @@ class ContextManager:
                         excerpt[_CONTEXT_UPDATE]["sources"] = [_upload_source(source) for source in sources]
                     candidate = [*messages[:position], excerpt, *messages[position:]]
                     with_excerpts = await estimate_request(candidate)
-                    if with_excerpts <= trigger_tokens:
+                    if with_excerpts <= excerpt_limit:
                         messages, estimated = candidate, with_excerpts
+                        break
+                    if not pdf_context:
+                        break
+                    remaining = min(remaining // 2, remaining - math.ceil((with_excerpts - excerpt_limit) * characters_per_token))
             readback_limits = dict(agent_projection._readback_limits(messages))
             preview_limits = {
                 UUID(message[agent_projection._HOST_TOOL_PREVIEW_ID]): message.get(agent_projection._HOST_TOOL_PREVIEW_LIMIT)
@@ -673,48 +680,39 @@ class ContextManager:
                 skill_results = await load_skill_results(references)
             projected_summary = (SimpleNamespace(content=agent_projection.checkpoint_text(summary.content),
                                  covered_through_message_id=summary.covered_through_message_id) if summary else None)
-            attachment_characters = agent_projection.MAX_ATTACHMENT_EXCERPT_CHARACTERS
-            while True:
-                messages = await asyncio.to_thread(
-                    ContextManager._assemble,
-                    system_prompt,
-                    projected_summary,
-                    selected_records,
-                    target_trust_level,
-                    memory_context=memory_context,
-                    memory_contexts=memory_contexts,
-                    session_contexts=session_contexts,
-                    skill_results=skill_results,
-                    replay_destination=replay_destination,
-                    tool_history=tool_history,
-                    tool_snapshots=tool_snapshots,
-                    tool_snapshot_characters=int(input_budget * 0.05 * characters_per_token),
-                    runtime_instructions=runtime_instructions,
-                    attachment_service=attachment_service,
-                    pdf_context=pdf_context,
-                    pseudonymization_enabled=pseudonymization_enabled,
-                    attachment_text_characters=attachment_characters,
-                    available_records=list(projection_records.values()),
-                    characters_per_token=characters_per_token,
-                    live_tool_calls=live_tool_calls,
-                    track_tool_previews=True,
-                    observations=observations,
-                    records=records,
-                    available_secret_references=available_secret_references,
+            messages = await asyncio.to_thread(
+                ContextManager._assemble,
+                system_prompt,
+                projected_summary,
+                selected_records,
+                target_trust_level,
+                memory_context=memory_context,
+                memory_contexts=memory_contexts,
+                session_contexts=session_contexts,
+                skill_results=skill_results,
+                replay_destination=replay_destination,
+                tool_history=tool_history,
+                tool_snapshots=tool_snapshots,
+                tool_snapshot_characters=int(input_budget * 0.05 * characters_per_token),
+                runtime_instructions=runtime_instructions,
+                attachment_service=attachment_service,
+                pseudonymization_enabled=pseudonymization_enabled,
+                available_records=list(projection_records.values()),
+                characters_per_token=characters_per_token,
+                live_tool_calls=live_tool_calls,
+                track_tool_previews=True,
+                observations=observations,
+                records=records,
+                available_secret_references=available_secret_references,
+            )
+            total = await estimate_request(messages)
+            if total > trigger_tokens:
+                # Leave room for the next exchange without changing context limits.
+                total = await agent_projection._fit_fresh_readbacks(
+                    messages, total, max(0, trigger_tokens - reserved_output_tokens),
+                    characters_per_token, estimate_request,
                 )
-                total = await estimate_request(messages)
-                if total > trigger_tokens:
-                    # Leave room for the next exchange without changing context limits.
-                    total = await agent_projection._fit_fresh_readbacks(
-                        messages, total, max(0, trigger_tokens - reserved_output_tokens),
-                        characters_per_token, estimate_request,
-                    )
-                if not pdf_context or total <= input_budget or attachment_characters == 0:
-                    return messages, total
-                attachment_characters = max(0, min(
-                    attachment_characters // 2,
-                    attachment_characters - int((total - input_budget) * characters_per_token),
-                ))
+            return messages, total
 
         messages, estimated = await project(latest, active_records)
         def image_pressure(candidate: list[dict[str, Any]]) -> bool:

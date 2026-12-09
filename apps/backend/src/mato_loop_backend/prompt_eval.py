@@ -92,6 +92,7 @@ from mato_loop_backend.settings.models import (
     ReasoningEffort,
     SkillDefinition,
     build_profile,
+    effective_model_trust,
     plan_profile,
     sysadmin_profile,
 )
@@ -6954,6 +6955,7 @@ def _general_case(
     *,
     sent_updates: list[dict] | None = None,
     pending_updates: list[dict] | None = None,
+    destination: dict | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     tool_case = (
         replace(case, tools=SCHEMA_AB_TOOL_NAMES, calendar_fixture=True)
@@ -7119,7 +7121,8 @@ def _general_case(
         observations["computer"] = (computer_runtime_prompt(session.id, **computer_options), {})
     observations.update((key, (text, {})) for key, text in host_context.items())
     if message_layout == "current":
-        destination = {"eval": True} if pending_updates is not None else {}
+        if destination is None:
+            destination = {"eval": True} if pending_updates is not None else {}
         observations = {key: (text, destination if key in DESTINATION_CONTEXT else binding)
                         for key, (text, binding) in observations.items()}
         records = _eval_chat_records(session, [*case.history, {
@@ -7517,10 +7520,11 @@ def build_case(
     *,
     sent_updates: list[dict] | None = None,
     pending_updates: list[dict] | None = None,
+    destination: dict | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if case.kind == "general":
         return _general_case(case, schema_variant, message_layout, slimming_variant, model_id,
-                             sent_updates=sent_updates, pending_updates=pending_updates)
+                             sent_updates=sent_updates, pending_updates=pending_updates, destination=destination)
     if case.kind == "title":
         messages = [
             {"role": "system", "content": TITLE_SYSTEM_PROMPT},
@@ -8333,12 +8337,6 @@ async def _request_case(
     sent_updates: list[dict] = []
     pending_updates: list[dict] = []
 
-    def build_round():
-        pending_updates.clear()
-        return build_case(case, schema_variant, message_layout, slimming_variant, model_id=model,
-                          sent_updates=sent_updates, pending_updates=pending_updates if production_layout else None)
-
-    messages, tools = build_round()
     reasoning_effort = (
         ReasoningEffort(args.reasoning_effort) if args.reasoning_effort else None
     )
@@ -8350,6 +8348,16 @@ async def _request_case(
         provider_id=provider.id, model_id=model, supports_streaming=False,
         supports_parallel_tool_calls=False,
     )
+    destination = (await ProviderService.context_destination(None, provider, effective_model_trust(provider, model_config), False)
+                   if production_layout else None)
+
+    def build_round():
+        pending_updates.clear()
+        return build_case(case, schema_variant, message_layout, slimming_variant, model_id=model,
+                          sent_updates=sent_updates, pending_updates=pending_updates if production_layout else None,
+                          destination=destination)
+
+    messages, tools = build_round()
 
     async def complete() -> ProviderResult:
         if production_layout:

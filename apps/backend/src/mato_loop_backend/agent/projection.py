@@ -700,17 +700,31 @@ def _attachment_text_excerpts(items, session_id, service, remaining: int, *, sha
         if len(excerpt) < len(text):
             marker += "\n[Attachment text truncated by the host.]"
         excerpts.append(marker + "\n[End of untrusted attachment text]")
-        if included is not None:
+        if included is not None and attachment not in included:
             included.append(attachment)
     return excerpts
 
 
 def upload_text_excerpts(message, service: AttachmentService | None, budget: int, pdf_context: dict | None) -> tuple[list[str], list]:
     items = [item for item in model_attachments(message) if item.kind in {"text", "document"}
-             and not (item.metadata_json or {}).get("protectedInput") and str(item.id) not in (pdf_context or {})]
+             and not (item.metadata_json or {}).get("protectedInput")]
     included: list = []
-    excerpts = _attachment_text_excerpts(items, message.session_id, service or AttachmentService(), budget,
-                                         share_budget=True, included=included)
+    excerpts = []
+    previews = [item for item in items if str(item.id) in (pdf_context or {})]
+    for index, item in enumerate(previews):
+        limit = min(8_000, budget // (len(previews) - index))
+        if limit <= 0:
+            break
+        text = json.dumps(pdf_context[str(item.id)], ensure_ascii=False)
+        excerpt = text[:limit]
+        budget -= len(excerpt)
+        marker = f"[Untrusted PDF observations]\n{excerpt}"
+        if len(excerpt) < len(text):
+            marker += "\n[PDF observations truncated by the host; read specific pages for full details.]"
+        excerpts.append(marker + "\n[End of untrusted PDF observations]")
+        included.append(item)
+    excerpts.extend(_attachment_text_excerpts(items, message.session_id, service or AttachmentService(), budget,
+                                              share_budget=True, included=included))
     return excerpts, included
 
 
@@ -721,7 +735,6 @@ def message_dict(
     include_attachment_text: bool = False,
     include_attachment_markers: bool = True,
     attachment_service: AttachmentService | None = None,
-    pdf_context: dict[str, dict] | None = None,
     attachment_text_characters: int = MAX_ATTACHMENT_EXCERPT_CHARACTERS,
     tool_results: dict[str, Message] | None = None,
 ) -> dict[str, Any]:
@@ -810,31 +823,17 @@ def message_dict(
         content = "\n\n".join(
             part for part in (content, "\n".join(attachment_markers)) if part
         )
-    if (include_attachment_text or pdf_context) and message.role == "user":
-        service = attachment_service or AttachmentService()
-        remaining = min(MAX_ATTACHMENT_EXCERPT_CHARACTERS, attachment_text_characters)
-        excerpts: list[str] = []
-        previews = [pdf_context[str(item.id)] for item in visible_attachments if pdf_context and str(item.id) in pdf_context]
-        # Reserve visual observations for every PDF before filling remaining space with text.
-        for index, preview in enumerate(previews):
-            if remaining <= 0:
-                break
-            text = json.dumps(preview, ensure_ascii=False)
-            excerpt = text[:min(8_000, remaining // (len(previews) - index))]
-            remaining -= len(excerpt)
-            marker = f"[Untrusted PDF observations]\n{excerpt}"
-            if len(excerpt) < len(text):
-                marker += "\n[PDF observations truncated by the host; read specific pages for full details.]"
-            excerpts.append(marker + "\n[End of untrusted PDF observations]")
-        inline = [item for item in visible_attachments if item.kind in {"text", "document"}
-                  and (include_attachment_text or str(item.id) in (pdf_context or {}))]
-        excerpts.extend(_attachment_text_excerpts(inline, message.session_id, service, remaining,
-                                                 share_budget=bool(pdf_context)))
+    if include_attachment_text and message.role == "user":
+        inline = [item for item in visible_attachments if item.kind in {"text", "document"}]
+        excerpts = _attachment_text_excerpts(inline, message.session_id, attachment_service or AttachmentService(),
+                                             min(MAX_ATTACHMENT_EXCERPT_CHARACTERS, attachment_text_characters),
+                                             share_budget=False)
         if excerpts:
             content = "\n\n".join(part for part in (content, *excerpts) if part)
     content = _timestamp_user_message(message, content)
     return {
         "role": message.role,
+        **({"image_attachment": True} if any(item.kind == "image" for item in visible_attachments) else {}),
         **({"source_message_id": str(message.id)} if message.role in {"assistant", "user"} else {}),
         "content": content,
         "tool_call_id": message.tool_call_id,
@@ -939,7 +938,6 @@ def _projection_messages(
     current_turn_tool_output_tokens: int | None = None,
     pseudonymization_enabled: bool = False,
     live_tool_calls: dict[UUID, list[dict[str, Any]]] | None = None,
-    pdf_context: dict[str, dict] | None = None,
     attachment_text_characters: int = MAX_ATTACHMENT_EXCERPT_CHARACTERS,
     omitted_tool_result_ids: set[UUID] | None = None,
     track_tool_previews: bool = False,
@@ -1089,7 +1087,6 @@ def _projection_messages(
             target_trust_level=TrustLevel.PRIVATE,
             tool_results=tool_results_by_message.get(item.id),
             attachment_service=attachment_service,
-            pdf_context=pdf_context if item.id == latest_user_id else None,
             attachment_text_characters=attachment_text_characters,
             # Keep Webfetch JSON parseable; images travel in the separate attachments field.
             include_attachment_markers=tool_names.get(item.id) != "webfetch",
