@@ -13,6 +13,9 @@ from pydantic import BaseModel, ConfigDict, HttpUrl, model_validator
 
 LOG_CAPTURE_SECONDS = 30
 LOG_CAPTURE_BYTES = 256 * 1024
+_COMPOSE_PERMISSION_DENIED = re.compile(
+    r"\bopen [\"']?(?:[^\"'\r\n:]*/)?(\.env|(?:docker-)?compose\.ya?ml)[\"']?: permission denied\b"
+)
 
 
 class ArcaneConfig(BaseModel):
@@ -181,10 +184,17 @@ class ArcaneClient:
                         raise ArcaneError("integration.outcomeUnknown") from exc
                     if not isinstance(event, dict):
                         raise ArcaneError("integration.outcomeUnknown")
-                    if isinstance(event.get("activityId"), str):
-                        activity_id = event["activityId"][:160]
-                    if event.get("error") is not None:
-                        raise ArcaneError("integration.outcomeUnknown")
+                    if isinstance(identifier := event.get("activityId"), str) and re.fullmatch(r"[A-Za-z0-9_-]{1,160}", identifier):
+                        activity_id = identifier
+                    error = event.get("error")
+                    if error is not None:
+                        if not isinstance(error, str) or not error.strip():
+                            raise ArcaneError("integration.outcomeUnknown")
+                        params = {"activityId": activity_id} if activity_id else {}
+                        if "/projects/" in path and (match := _COMPOSE_PERMISSION_DENIED.search(error[:4096])):
+                            params["file"] = match[1]
+                            raise ArcaneError("arcane.composeFileUnreadable", params=params)
+                        raise ArcaneError("arcane.operationFailed", params=params)
                     if event.get("done") is True:
                         return {"completed": True, "activityId": activity_id}
                 raise ArcaneError("integration.outcomeUnknown")

@@ -443,6 +443,11 @@ const messages = {
     `Arcane ist erreichbar, aber die Docker-Umgebung „${params?.environmentName || params?.environmentId || 'Unbekannt'}“ ist offline.`,
   'arcane.environmentRequestFailed': ({ params }) =>
     `Die Arcane-Abfrage für die Docker-Umgebung „${params?.environmentName || params?.environmentId || 'Unbekannt'}“ ist fehlgeschlagen (HTTP 503).`,
+  'arcane.composeFileUnreadable': ({ params }) =>
+    `Arcane konnte ${params?.file ? `„${params.file}“` : 'eine Compose-Projektdatei'} nicht lesen. Prüfe die Leserechte des Arcane-Dienstkontos und den Projektzustand.`,
+  'arcane.operationFailed': ({ params }) => params?.activityId
+    ? `Arcane meldet einen Fehler. Prüfe die Aktivität „${params.activityId}“ und den aktuellen Zustand, bevor du die Aktion wiederholst.`
+    : 'Arcane meldet einen Fehler. Prüfe den aktuellen Zustand in Arcane, bevor du die Aktion wiederholst.',
   'mail.alreadyConfigured': () => 'Dieses Mail-Konto ist bereits eingerichtet.',
   'memory.disabled': () => 'Memory ist deaktiviert.',
   'memory.backendRestarted': () => 'Der Durchlauf wurde nach einem Backend-Neustart erneut eingeplant.',

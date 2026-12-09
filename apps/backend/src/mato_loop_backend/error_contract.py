@@ -374,6 +374,8 @@ _MESSAGES = {
     "integration.unavailable": "The integration is unavailable.",
     "arcane.environmentOffline": "Arcane is reachable, but the specified Docker environment is offline.",
     "arcane.environmentRequestFailed": "The request to the specified Arcane Docker environment failed (HTTP 503). Its offline status was not confirmed.",
+    "arcane.composeFileUnreadable": "Arcane could not read the Compose project file named in error.params.file. Check the Arcane runtime user's read permissions and inspect the project state before retrying.",
+    "arcane.operationFailed": "Arcane reported that the operation failed. Check the affected resources and use error.params.activityId, if present, to look it up in Arcane before retrying.",
     "tbsDesk.customerNotFound": "No matching support customer was found.",
     "tbsDesk.customerRequired": "Select a support customer before working with tickets.",
     "tbsDesk.ticketCustomerMismatch": "The ticket does not belong to the selected customer.",

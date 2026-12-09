@@ -132,6 +132,13 @@ async def test_arcane_request_limits_origin_and_requires_stream_completion():
             with pytest.raises(ArcaneError, match="integration.outcomeUnknown"):
                 await client.request("POST", "/agents/0/projects/x/deploy", params={"action": "up"}, streamed=True)
 
+    failure = b'{"activityId":"run-2"}\n{"error":"open /private/forgejo/compose.yaml: permission denied"}\n'
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=failure))) as transport:
+        async with ArcaneClient("https://arcane.example.test", "test-key", client=transport) as client:
+            with pytest.raises(ArcaneError) as caught:
+                await client.request("POST", "/agents/0/projects/x/deploy", params={"action": "up"}, streamed=True)
+    assert (caught.value.code, caught.value.params) == ("arcane.composeFileUnreadable", {"activityId": "run-2", "file": "compose.yaml"})
+
 
 def test_arcane_actions_and_permissions_are_target_bound():
     instance = IntegrationInstance(name="Host", integration_type="infrastructure", adapter_type="arcane",

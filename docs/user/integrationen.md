@@ -248,7 +248,7 @@ Verbinde den Arcane-Manager ab Version 3.0. Verwende seine Basis-URL ohne angeh�
 
 Wähle nach dem Test die erlaubten Umgebungen und Aktionen. Der Agent kann Container, Projekte, Images, Volumes und Netzwerke untersuchen und angebotene Verwaltungsaktionen ausführen. Compose- und Umgebungsinhalte können vertrauliche Daten enthalten; dafür gelten zusätzliche sensible Zugriffsrechte. Container-exec und Massenbereinigung gehören nicht dazu.
 
-Das Speichern einer Projektkonfiguration startet kein Deployment. Nach einem unklaren Änderungsergebnis prüfe Arcane vor einer Wiederholung; MatoLoop wiederholt die Mutation nicht automatisch. Die Arcane-Rechte des API-Schlüssels bleiben bindend.
+Das Speichern einer Projektkonfiguration startet kein Deployment. Meldet Arcane einen Fehler, prüfe die Ursache und den aktuellen Zustand vor einer Wiederholung. Eine angezeigte Aktivitäts-ID hilft dir, den Vorgang in Arcane zu finden. Ist der Ausgang unklar, prüfe den Zustand ebenfalls in Arcane; MatoLoop wiederholt die Änderung nicht automatisch. Die Arcane-Rechte des API-Schlüssels bleiben bindend.
 
 ## Musik mit SonoBin verwenden
 

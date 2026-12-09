@@ -202,7 +202,7 @@ Project save updates only supplied fields and supports protected value reference
 
 If listing or reading a Docker resource or project configuration returns HTTP 503, MatoLoop checks the targeted environment's status on the Arcane manager. It reports the environment as offline only if the manager confirms it; otherwise it reports the failed request with the target and HTTP status.
 
-Saving does not deploy. Deploy/pull NDJSON requires Arcane's `done` event to confirm success. Verification failure is separate from a confirmed mutation and never triggers blind redeploy. Container logs are bounded, may be truncated/incomplete and may contain private data. Unknown mutation outcomes require inspection, not automatic retry. Key/endpoint rebinding invalidates stale bindings and rules.
+Saving does not deploy. Arcane's NDJSON `done` event confirms success; an explicit `error` reports failure without implying that changes were rolled back. MatoLoop reports known Compose file permission errors without exposing raw output or file paths. A missing terminal event leaves the outcome unknown. Verification failure is separate from a confirmed mutation and never triggers blind redeploy. Container logs are bounded, may be truncated/incomplete and may contain private data. Unknown mutation outcomes require inspection, not automatic retry. Key/endpoint rebinding invalidates stale bindings and rules.
 
 ## OpenCode
 
