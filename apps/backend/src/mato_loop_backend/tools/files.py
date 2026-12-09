@@ -1240,14 +1240,13 @@ GLOB = ToolDefinition(
 
 GREP = ToolDefinition(
             "grep",
-            "Search one file or recursively by regex (literal=true for plain text, "
-            "caseSensitive=false to ignore case). Use path/include to narrow directory searches. "
-            "Returns paths, line numbers and previews around matches (2000 characters, 50 KiB total). "
-            "Limit defaults to 100 matching lines; set limit for fewer. "
-            "Explicit files bypass hidden/ignore discovery filters. "
-            "Skip .git/binary/symlinks. Directory root=computer skips hidden/ignored; "
+            "Regex search in one file or recursively; literal=true for text, caseSensitive=false "
+            "to ignore case. Narrow with path or include glob (directories only). Returns paths, "
+            "line numbers and previews (2000 characters, 50 KiB total). Limit: 100 lines by default. "
+            "Explicit files bypass hidden/ignore filters. Skip .git/binary/symlinks. "
+            "Directory root=computer skips hidden/ignored; "
             "root=files includes hidden; include overrides ignores. "
-            "truncated=true: incomplete results or clipped previews; narrow the search if needed.",
+            "truncated=true: partial results or clipped previews.",
             GrepArguments,
             _grep,
             tool_type="shared",
