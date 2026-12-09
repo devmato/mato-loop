@@ -1,6 +1,6 @@
 <template>
   <div class="session-activity__chip-frame row no-wrap items-center" :class="{ 'session-activity__chip-frame--expanded': expanded }">
-    <q-btn v-bind="$attrs" type="button" dense no-caps flat rounded class="session-activity__chip text-caption" :aria-expanded="expanded">
+    <q-btn v-bind="$attrs" type="button" dense no-caps no-wrap flat rounded class="session-activity__chip text-caption" :aria-expanded="expanded">
       <slot />
     </q-btn>
     <slot name="action" />
@@ -33,7 +33,6 @@ defineProps({ expanded: Boolean })
 
 .session-activity__chip :deep(.q-btn__content) {
   min-width: 0;
-  flex-wrap: nowrap;
   gap: 4px;
 }
 

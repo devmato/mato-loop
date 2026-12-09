@@ -33,7 +33,7 @@
           :aria-controls="job.id === selectedJob?.id ? detailsId : undefined"
           @click="toggle(job.id)"
         >
-          <span class="ellipsis">{{ job.command || 'Shell-Befehl' }}</span>
+          <span class="ellipsis">{{ shellCommandPreview(job.command) || 'Shell-Befehl' }}</span>
           <template #action>
             <q-btn
               v-if="!shellStopDisabled && shellJobHasAction(job, 'stop')"
@@ -95,6 +95,7 @@ import SessionActivityChip from 'src/features/chat/components/SessionActivityChi
 import ShellToolOutput from 'src/features/chat/components/ShellToolOutput.vue'
 import SubagentRows from 'src/features/subagents/SubagentRows.vue'
 import { shellJobHasAction, shellJobStatus } from 'src/features/chat/shell-jobs'
+import { shellCommandPreview } from 'src/features/chat/tool-display'
 
 const props = defineProps({
   sessionId: { type: String, default: null },
@@ -150,7 +151,7 @@ const completedCount = computed(() => props.todos.filter((todo) => todo.status =
 
 .session-activity__jobs :deep(.session-activity__chip-frame) {
   flex: 0 0 auto;
-  max-width: min(16rem, 42cqw);
+  max-width: min(14rem, 42cqw);
 }
 
 .session-activity__count {

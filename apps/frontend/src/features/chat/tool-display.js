@@ -177,6 +177,12 @@ export function shellCommand(tool) {
   return typeof tool?.arguments?.command === 'string' ? tool.arguments.command : ''
 }
 
+export function shellCommandPreview(command) {
+  if (typeof command !== 'string') return ''
+  const body = command.replace(/^[ \t]*set[ \t]+-eu[ \t]*(?:;|\r?\n)/, '')
+  return truncate(body) || truncate(command)
+}
+
 export function approvalPresentationKind(tool) {
   return shellCommand(tool) ? APPROVAL_PRESENTATIONS[tool?.name] || null : null
 }
@@ -379,7 +385,7 @@ export function toolSummary(tool) {
     return truncate(argumentsValue.name || argumentsValue.automation_id || '')
   }
   if (['shell_run', 'shell.run'].includes(tool?.name)) {
-    return truncate(argumentsValue.command)
+    return shellCommandPreview(argumentsValue.command)
   }
   if (['process_exec', 'process.exec'].includes(tool?.name)) {
     const program = typeof argumentsValue.program === 'string' ? argumentsValue.program : ''

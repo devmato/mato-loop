@@ -22,8 +22,8 @@ describe('tool display', () => {
     expect(toolStatus({ result }).name).toBe('denied')
   })
 
-  it('shows shell commands exactly as requested', () => {
-    const command = 'set -e\nprintf "%s\\n" "hello world"'
+  it('omits a leading set -eu from the shell preview while keeping the full command', () => {
+    const command = 'set -eu\nprintf "%s\\n" "hello world"'
 
     expect(shellCommand({ name: 'shell_run', arguments: { command } })).toBe(command)
     expect(shellCommand({ name: 'shell.run', arguments: { command } })).toBe(command)
@@ -31,7 +31,7 @@ describe('tool display', () => {
     expect(approvalPresentationKind({ name: 'shell_run', arguments: { command } })).toBe('shell')
     expect(approvalPresentationKind({ name: 'shell.run', arguments: { command } })).toBe('shell')
     expect(toolPresentation({ name: 'shell_run', arguments: { command } })).toEqual({
-      summary: 'set -e printf "%s\\n" "hello world"',
+      summary: 'printf "%s\\n" "hello world"',
       items: [{ label: 'Shell-Befehl', value: command, format: 'code' }]
     })
   })
