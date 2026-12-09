@@ -245,11 +245,13 @@ async def workspace_request(
     | type[WorkspaceReadResult]
     | type[WorkspaceStatResult]
     | type[WorkspaceWriteResult],
+    *,
+    timeout: float | None = None,
 ) -> Any:
     client = workspace_client(context)
     # End local DB work before waiting on the Agent.
     await context.db.commit()
-    return await client.request(operation, arguments, result_model)
+    return await client.request(operation, arguments, result_model, timeout=timeout)
 
 
 async def project_read_files(

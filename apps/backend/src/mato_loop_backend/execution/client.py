@@ -350,6 +350,7 @@ _REMOTE_ERROR_CODES = {
     "openscad.unsafeProject": "openscad.unsafeProject",
     "openscad.versionFailed": "openscad.testFailed",
     "operation.failed": "tool.executionFailed",
+    "operation.timedOut": "process.timedOut",
     "operation.tooLarge": "file.operationTooLarge",
     "path.exists": "file.pathAlreadyExists",
     "path.accessDenied": "file.accessDenied",

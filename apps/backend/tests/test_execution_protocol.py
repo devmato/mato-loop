@@ -16,6 +16,7 @@ from mato_loop_backend.execution.client import (
     SystemInfoResult,
     TerminalOpenResult,
     TerminalReadResult,
+    WorkspaceGrepResult,
     WorkspaceWriteResult,
 )
 from mato_loop_backend.execution.manager import (
@@ -164,7 +165,7 @@ def test_supported_operations_match_the_execution_agent() -> None:
         "git.worktree.remove",
         "filesystem.stat",
         "filesystem.glob",
-        "filesystem.grep",
+        "filesystem.grep.options",
         "filesystem.list",
         "filesystem.read",
         "filesystem.write",
@@ -468,6 +469,7 @@ async def test_dispatched_mutation_and_shell_timeouts_have_unknown_outcomes() ->
     ("filesystem.edit", "file.editTextNotUnique", "file.editTextNotUnique", WorkspaceWriteResult),
     ("terminal.open", "request.invalid", "executionAgent.protocolError", TerminalOpenResult),
     ("git.worktree", "operation.cancelled", "executionAgent.outcomeUnknown", WorkspaceWriteResult),
+    ("filesystem.grep.options", "operation.timedOut", "process.timedOut", WorkspaceGrepResult),
 ])
 async def test_execution_client_maps_remote_errors(monkeypatch, operation, code, expected, result_model) -> None:
     client = ExecutionClient(uuid4(), frozenset({operation}))

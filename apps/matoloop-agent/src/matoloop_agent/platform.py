@@ -69,7 +69,16 @@ class TerminalAdapter(Protocol):
 
 class SearchAdapter(Protocol):
     async def glob(self, path: str, pattern: str) -> dict: ...
-    async def grep(self, path: str, pattern: str, include: str | None) -> dict: ...
+    async def grep(
+        self,
+        path: str,
+        pattern: str,
+        include: str | None,
+        *,
+        literal: bool = False,
+        case_sensitive: bool = True,
+        limit: int = 100,
+    ) -> dict: ...
 
 
 class BrowserAdapter(Protocol):

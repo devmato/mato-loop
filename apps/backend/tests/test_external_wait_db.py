@@ -239,7 +239,7 @@ async def test_session_first_view_does_not_wait_for_parallel_run_preflight(one_c
     monkeypatch.setattr(runtime, "load_agent_profile", AsyncMock(return_value=profile))
     monkeypatch.setattr(runtime, "load_effective_ai", AsyncMock(return_value=AiSettings(providers=[provider], models=[model])))
     monkeypatch.setattr(runtime.execution_agent_connections, "snapshot", lambda _: frozenset({
-        "filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep",
+        "filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep.options",
     }))
 
     async def resolve(_agent_id, _operation, arguments, **_kwargs):

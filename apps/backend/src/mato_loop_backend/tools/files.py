@@ -26,6 +26,7 @@ from mato_loop_backend.execution import (
     WorkspaceStatResult,
     WorkspaceWriteResult,
 )
+from mato_loop_backend.execution.protocol import FILESYSTEM_GREP_OPERATION
 from mato_loop_backend.files.archives import MAX_EXPORT_BYTES
 from mato_loop_backend.files.search import RootFileSearch
 from mato_loop_backend.files.service import (
@@ -427,18 +428,23 @@ async def _grep(arguments: GrepArguments, context: ToolContext) -> ToolResult:
     if arguments.root == "workspace":
         result = await files_access.workspace_request(
             context,
-            "filesystem.grep",
+            FILESYSTEM_GREP_OPERATION,
             {
                 "path": files_access.execution_path(context, arguments.path),
                 "pattern": arguments.pattern,
                 **({"include": arguments.include} if arguments.include is not None else {}),
+                "literal": arguments.literal,
+                "caseSensitive": arguments.case_sensitive,
+                "limit": arguments.limit,
             },
             WorkspaceGrepResult,
+            timeout=35,
         )
         payload = result.model_dump(mode="json", by_alias=True)
     else:
         payload = await RootFileSearch(root_files).grep(
-            arguments.root, arguments.path, arguments.pattern, arguments.include
+            arguments.root, arguments.path, arguments.pattern, arguments.include,
+            literal=arguments.literal, case_sensitive=arguments.case_sensitive, limit=arguments.limit,
         )
     return ToolResult.json(
         {
@@ -1234,11 +1240,14 @@ GLOB = ToolDefinition(
 
 GREP = ToolDefinition(
             "grep",
-            "Regex in a file or recursively in a directory; include glob filters directories only. "
-            "Explicit files bypass hidden/ignore discovery filters. Max 100 lines, 2000 characters/line. "
+            "Search one file or recursively by regex (literal=true for plain text, "
+            "caseSensitive=false to ignore case). Use path/include to narrow directory searches. "
+            "Returns paths, line numbers and previews around matches (2000 characters, 50 KiB total). "
+            "Limit defaults to 100 matching lines; set limit for fewer. "
+            "Explicit files bypass hidden/ignore discovery filters. "
             "Skip .git/binary/symlinks. Directory root=computer skips hidden/ignored; "
             "root=files includes hidden; include overrides ignores. "
-            "truncated=true: more/clipped text/size limit.",
+            "truncated=true: incomplete results or clipped previews; narrow the search if needed.",
             GrepArguments,
             _grep,
             tool_type="shared",

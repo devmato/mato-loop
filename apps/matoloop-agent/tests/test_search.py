@@ -48,7 +48,7 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
                             {
                                 "type": "request",
                                 "id": REQUEST_ID,
-                                "operation": "filesystem.grep",
+                                "operation": "filesystem.grep.options",
                                 "arguments": {
                                     "path": str(target),
                                     "pattern": "needle",
@@ -70,14 +70,14 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
                     )
                     with self.assertRaises(AgentError):
                         await agent.search.grep(str(target), "[", None)
-                    for count in (100, 101):
+                    for count in (100, 101, 55_000):
                         target.write_text("needle\n" * count)
                         result = await agent.search.grep(str(target), "needle", None)
                         self.assertEqual(len(result["matches"]), 100)
-                        self.assertEqual(result["truncated"], count == 101)
-                    target.write_bytes(b"needle\n\0needle\n")
+                        self.assertEqual(result["truncated"], count > 100)
+                    target.write_bytes(b"needle\n" * 55_000 + b"\0\n")
                     self.assertEqual(
-                        await agent.search.grep(str(target), "needle", None),
+                        await agent.search.grep(str(target), "needle", None, limit=1),
                         {"matches": [], "truncated": False},
                     )
             (root / ".git").mkdir()
@@ -137,7 +137,7 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
             (root / ".git" / "secret.py").write_text("git needle\n")
             agent = MatoLoopAgent(configuration(root), "secret")
             self.assertIn("filesystem.glob", agent.operations)
-            self.assertIn("filesystem.grep", agent.operations)
+            self.assertIn("filesystem.grep.options", agent.operations)
 
             glob = await agent.dispatch(
                 Request.model_validate(
@@ -165,7 +165,7 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
                     {
                         "type": "request",
                         "id": "15cd7b96-411a-42a5-9247-768890e99118",
-                        "operation": "filesystem.grep",
+                        "operation": "filesystem.grep.options",
                         "arguments": {
                             "path": str(root),
                             "pattern": "needle",
@@ -198,6 +198,26 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
                     "reason": "invalid_format",
                     "hint": "Use a valid ripgrep regular expression and include glob.",
                 },
+            )
+
+    async def test_oversized_record_does_not_discard_other_matches(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "long.txt"
+            target.write_text(
+                "[needle]\n" + "é" * 3_000 + "[NEEDLE]\n" + "x" * 300_000 + "[needle]\n[needle]\n",
+                encoding="utf-8",
+            )
+            agent = MatoLoopAgent(configuration(root), "secret")
+            result = await agent.search.grep(
+                str(root), "[needle]", None, literal=True, case_sensitive=False, limit=3
+            )
+            self.assertEqual(
+                (
+                    [(hit["line"], hit["text"][-8:]) for hit in result["matches"]],
+                    result["truncated"],
+                ),
+                ([(1, "[needle]"), (2, "[NEEDLE]"), (4, "[needle]")], True),
             )
 
     async def test_result_limit_requires_an_extra_eligible_result(self) -> None:
@@ -273,7 +293,7 @@ class SearchCapabilityTests(unittest.TestCase):
             ):
                 agent = MatoLoopAgent(configuration(root), "secret")
             self.assertNotIn("filesystem.glob", agent.operations)
-            self.assertNotIn("filesystem.grep", agent.operations)
+            self.assertNotIn("filesystem.grep.options", agent.operations)
 
 
 if __name__ == "__main__":

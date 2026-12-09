@@ -225,7 +225,7 @@ class WindowsPlatform:
             "filesystem.import",
             "filesystem.export",
             "filesystem.glob",
-            "filesystem.grep",
+            "filesystem.grep.options",
             "cache.ensure",
             "cache.skills.prepare",
             "cache.skills.release",

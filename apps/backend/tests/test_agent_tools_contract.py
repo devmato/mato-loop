@@ -1653,6 +1653,21 @@ async def test_files_search_clips_text_without_stopping(tmp_path, length) -> Non
     }
 
 
+async def test_files_search_continues_after_an_oversized_record(tmp_path) -> None:
+    context = _context(tmp_path, ToolCall("search", "grep", {"root": "files", "pattern": "needle"}))
+    (context.root_files._files_path() / "long.txt").write_text(
+        ("x" * (300 * 1024) + "needle.\n") * 2 + "ä" * 2100 + "NeEdLe.\nneedle.\n",
+        encoding="utf-8",
+    )
+    result = await RootFileSearch(context.root_files).grep(
+        FileRoot.SESSION, "long.txt", "needle.", None, literal=True, case_sensitive=False, limit=1
+    )
+    assert result == {
+        "matches": [{"path": "long.txt", "line": 3, "text": "ä" * 1993 + "NeEdLe."}],
+        "truncated": True,
+    }
+
+
 async def test_files_search_preserves_hidden_ignored_binary_and_symlink_behavior(tmp_path) -> None:
     context = _context(tmp_path, ToolCall("search", "grep", {"root": "files", "pattern": "needle"}))
     root = context.root_files._files_path()

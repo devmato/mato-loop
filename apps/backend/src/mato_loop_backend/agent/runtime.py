@@ -54,6 +54,7 @@ from mato_loop_backend.execution import (
     ExecutionClientError,
     execution_agent_connections,
 )
+from mato_loop_backend.execution.protocol import FILESYSTEM_GREP_OPERATION
 from mato_loop_backend.files.service import RootFileError, RootFileService
 from mato_loop_backend.files.storage import SessionStorageError
 from mato_loop_backend.integrations.registry import effective_execution_integration_settings
@@ -1082,7 +1083,7 @@ class AgentRuntime:
             snapshot = execution_agent_connections.snapshot(agent_id)
             if snapshot is None:
                 raise AgentRunError("session.computerOffline")
-            required = {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep"}
+            required = {"filesystem.resolve", "filesystem.read", "filesystem.glob", FILESYSTEM_GREP_OPERATION}
             if base_profile in {BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID}:
                 required.add("filesystem.write")
             if not required.issubset(snapshot):

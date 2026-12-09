@@ -453,6 +453,9 @@ class GrepArguments(GlobArguments):
     include: str | None = Field(
         default=None, min_length=1, max_length=1_000, pattern=r"^[^\x00]+$"
     )
+    literal: bool = Field(default=False, strict=True)
+    case_sensitive: bool = Field(default=True, alias="caseSensitive", strict=True)
+    limit: int = Field(default=100, ge=1, le=100, strict=True)
 
 
 class ProvideFileArguments(SessionFileReadArguments):

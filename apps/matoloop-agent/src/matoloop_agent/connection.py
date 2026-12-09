@@ -370,6 +370,9 @@ class MatoLoopAgent:
                 arguments.path,
                 arguments.pattern,
                 arguments.include,
+                literal=arguments.literal,
+                case_sensitive=arguments.case_sensitive,
+                limit=arguments.limit,
             )
         if isinstance(arguments, WriteArguments):
             return await _run_mutation(

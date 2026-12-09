@@ -122,7 +122,7 @@ async def native_database(request, tmp_path, monkeypatch):
             await db.commit()
 
         operations = frozenset({"filesystem.resolve", "filesystem.read", "filesystem.glob",
-                                "filesystem.grep", "filesystem.write"})
+                                "filesystem.grep.options", "filesystem.write"})
         monkeypatch.setattr(execution_agent_connections, "snapshot", lambda agent_id: operations if agent_id == agent.id else None)
 
         async def resolve_directory(_client, operation, arguments, _result_model, **_kwargs):

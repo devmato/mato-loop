@@ -191,7 +191,7 @@ async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, mon
     origin.current_directory_snapshot = "/work"
     origin.trust_level = "private"
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: {
-        "filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep",
+        "filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep.options",
     })
     resolved = DirectoryResult(path=session.current_directory)
     monkeypatch.setattr(ExecutionClient, "request", AsyncMock(side_effect=[

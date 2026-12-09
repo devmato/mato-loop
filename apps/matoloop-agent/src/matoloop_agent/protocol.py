@@ -303,6 +303,9 @@ class GlobArguments(PathArguments):
 class GrepArguments(PathArguments):
     pattern: str = Field(min_length=1, max_length=4096, pattern=r"^[^\x00]+$")
     include: str | None = Field(default=None, min_length=1, max_length=1000, pattern=r"^[^\x00]+$")
+    literal: bool = False
+    case_sensitive: bool = Field(default=True, alias="caseSensitive")
+    limit: int = Field(default=100, ge=1, le=100)
 
 
 class WriteArguments(PathArguments):
@@ -734,7 +737,7 @@ ARGUMENT_MODELS: dict[str, type[StrictModel] | TypeAdapter] = {
     "filesystem.list": ListArguments,
     "filesystem.read": ReadArguments,
     "filesystem.glob": GlobArguments,
-    "filesystem.grep": GrepArguments,
+    "filesystem.grep.options": GrepArguments,
     "filesystem.write": WriteArguments,
     "filesystem.upsert": UpsertArguments,
     "filesystem.edit": EditArguments,

@@ -71,7 +71,7 @@ def _agent(user_id=None, **values):
 @pytest.mark.parametrize("profile", [plan_profile(), build_profile(), interactive_profile(), plan_profile().model_copy(update={"id": uuid4(), "base_profile_id": plan_profile().id})])
 @pytest.mark.parametrize("problem,code", [
     ("missing", "session.computerRequired"), ("offline", "session.computerOffline"),
-    ("operations", "session.computerOperationsMissing"), ("directory", "session.directoryRequired"),
+    ("old_grep", "session.computerOperationsMissing"), ("directory", "session.directoryRequired"),
     ("unreachable", "session.directoryUnavailable"), ("foreign", "executionAgent.unavailable"),
     ("revoked", "executionAgent.unavailable"),
     ("unassigned_worktree", "git.worktreeRequired"),
@@ -91,8 +91,11 @@ async def test_coding_preflight_requires_usable_owned_computer(monkeypatch, prof
     db = AsyncMock(spec=AsyncSession)
     db.get.side_effect = lambda model, _id, **kwargs: session if model is ChatSession else agent
     monkeypatch.setattr("mato_loop_backend.agent.runtime.load_agent_profile", AsyncMock(return_value=profile))
-    operations = {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep", "filesystem.write"}
-    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: None if problem == "offline" else set() if problem == "operations" else operations)
+    operations = {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep.options", "filesystem.write"}
+    if problem == "old_grep":
+        operations.remove("filesystem.grep.options")
+        operations.add("filesystem.grep")
+    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: None if problem == "offline" else operations)
     monkeypatch.setattr(ExecutionClient, "request", AsyncMock(side_effect=ExecutionClientError("file.pathNotFound")))
     with pytest.raises(AgentRunError, match=code):
         await AgentRuntime._prepare_run(db, run)
@@ -111,7 +114,7 @@ async def test_preflight_allows_general_without_computer_and_coding_with_compute
     db.get.side_effect = lambda model, _id, **kwargs: session if model is ChatSession else agent
     monkeypatch.setattr("mato_loop_backend.agent.runtime.load_agent_profile", AsyncMock(return_value=profile))
     monkeypatch.setattr("mato_loop_backend.agent.runtime.load_effective_ai", AsyncMock(return_value=AiSettings(providers=[provider], models=[model])))
-    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep", "filesystem.write"})
+    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep.options", "filesystem.write"})
     monkeypatch.setattr(ExecutionClient, "request", AsyncMock(return_value=DirectoryResult(path="/home/user")))
     await AgentRuntime._prepare_run(db, run)
 

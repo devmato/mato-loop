@@ -66,7 +66,7 @@ class PosixPlatform:
         if not terminal.available:
             operations = {op for op in operations if not op.startswith("terminal.")}
         if search.executable is None:
-            operations -= {"filesystem.glob", "filesystem.grep"}
+            operations -= {"filesystem.glob", "filesystem.grep.options"}
         return RuntimeServices(
             platform=self,
             filesystem=filesystem,
