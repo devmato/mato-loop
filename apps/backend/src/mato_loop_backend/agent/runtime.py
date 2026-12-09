@@ -2262,7 +2262,7 @@ class AgentRuntime:
             **permission_namespace,
         )
         if current_decision == PermissionDecision.ASK and "allow_session" in request.available_decisions and any(
-            grant.resource_type in {"execution_path", "session_path", "personal_secret"}
+            grant.resource_type in {"execution_path", "session_path", "personal_secret", "personal_variable"}
             for grant in request.effective_session_grants
         ):
             return PermissionDecision.DENY

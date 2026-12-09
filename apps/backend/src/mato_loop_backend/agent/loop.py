@@ -672,6 +672,7 @@ async def execute_loop_body(
                 else ()
             ),
             skill_context_enabled="load_skill" in turn_tools.available_names,
+            discoverable_skill_tools=frozenset({"edit_skill", "save_skill"} & turn_tools.discoverable_dispatch_names),
             computer_switch_available=(
                 {"list_execution_agents", "select_execution_agent"} <= turn_tools.available_names
             ),

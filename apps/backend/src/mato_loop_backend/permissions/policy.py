@@ -1073,7 +1073,27 @@ def personal_secrets_permission(secrets: dict[UUID, str]) -> PermissionRequest:
     )
 
 
-def _personal_secret_ids(resource_scope: str) -> frozenset[UUID]:
+def personal_variable_matches_permission(variables: dict[UUID, str]) -> PermissionRequest:
+    names = tuple(variables.values())
+    return PermissionRequest(
+        capability="secrets.access",
+        resource_type="personal_variable_matches",
+        resource_scope=json.dumps(sorted(str(key) for key in variables), separators=(",", ":")),
+        resource_display=names[0] if len(names) == 1 else "Ausgewählte Variablen",
+        action_kind="personal_variable_access",
+        risk_level="medium",
+        title="Variablenzugriff erlauben?",
+        summary="Der Agent möchte auf die angezeigten Variablen zugreifen.",
+        display_items=(PermissionDisplayItem("Variablen", names, "list"),),
+        use_integration_policy=False,
+        session_grants=tuple(
+            SessionGrantScope("read_sensitive", "personal_variable", str(key), name)
+            for key, name in variables.items()
+        ),
+    )
+
+
+def _personal_variable_ids(resource_scope: str) -> frozenset[UUID]:
     try:
         items = json.loads(resource_scope)
         if not isinstance(items, list) or not 1 <= len(items) <= PERSONAL_VARIABLE_LIMIT:
@@ -1506,11 +1526,12 @@ def session_grant_matches_request(
         except (KeyError, TypeError, ValueError):
             return False
         return grant.resource_scope == scope["agentId"]
-    if resource_type == "personal_secret_access":
+    if resource_type in {"personal_secret_access", "personal_variable_matches"}:
+        entry_type = "personal_secret" if resource_type == "personal_secret_access" else "personal_variable"
         return (
             capability == "secrets.access" and grant.access == "read_sensitive"
-            and grant.resource_type == "personal_secret"
-            and grant.resource_scope in {str(item) for item in _personal_secret_ids(resource_scope)}
+            and grant.resource_type == entry_type
+            and grant.resource_scope in {str(item) for item in _personal_variable_ids(resource_scope)}
         )
     if grant.access != access:
         return False
@@ -1676,29 +1697,35 @@ class PermissionPolicy:
             }:
                 return PermissionDecision.DENY
 
-        if request.resource_type == "personal_secret_access":
+        if request.resource_type in {"personal_secret_access", "personal_variable_matches"}:
             from mato_loop_backend.models import Credential
 
-            ids = _personal_secret_ids(request.resource_scope)
+            ids = _personal_variable_ids(request.resource_scope)
+            secret = request.resource_type == "personal_secret_access"
             if not ids or request.capability != "secrets.access" or policy == ToolExecutionPolicy.DISABLED:
                 return PermissionDecision.DENY
             variables = list((await db.scalars(select(Credential).where(
                 Credential.id.in_(ids), Credential.user_id == chat_session.user_id,
                 Credential.kind == PERSONAL_VARIABLE_KIND,
             ).execution_options(populate_existing=True))).all())
-            if len(variables) != len(ids) or any(item.metadata_json.get("secret") is not True for item in variables):
+            if len(variables) != len(ids) or any((item.metadata_json.get("secret") is True) != secret for item in variables):
                 return PermissionDecision.DENY
-            pending = {
-                str(item.id) for item in variables
-                if (mode := secret_automatic_access(item)) != "all_models"
-                and not (mode == "private_models" and trust_level == TrustLevel.PRIVATE)
-            }
+            if secret:
+                pending = {
+                    str(item.id) for item in variables
+                    if (mode := secret_automatic_access(item)) != "all_models"
+                    and not (mode == "private_models" and trust_level == TrustLevel.PRIVATE)
+                }
+            else:
+                if policy == ToolExecutionPolicy.AUTO:
+                    return PermissionDecision.ALLOW
+                pending = {str(item) for item in ids}
             if not pending:
                 return PermissionDecision.ALLOW
             granted = set((await db.scalars(select(PermissionGrant.resource_scope).where(
                 PermissionGrant.session_id == grant_session_id,
                 PermissionGrant.capability == "category.read_sensitive",
-                PermissionGrant.resource_type == "personal_secret",
+                PermissionGrant.resource_type == ("personal_secret" if secret else "personal_variable"),
                 PermissionGrant.resource_scope.in_(pending),
                 *grant_binding_conditions(),
             ))).all())

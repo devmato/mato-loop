@@ -8,7 +8,9 @@ import mato_loop_backend.tools.access as tools_access
 from mato_loop_backend.agent.session_secrets import session_secrets
 from mato_loop_backend.models import ChatSession, Credential, ExecutionAgent
 from mato_loop_backend.permissions.policy import (
+    PermissionDecision,
     personal_secrets_permission,
+    personal_variable_matches_permission,
     personal_variables_permission,
 )
 from mato_loop_backend.personal_variables import get_personal_variable, personal_variable_value
@@ -32,17 +34,29 @@ async def available_secret_references(
     return references
 
 
-async def allow_personal_variables(context: ToolContext, variables: list[Credential]) -> bool:
+async def allow_personal_variables(
+    context: ToolContext, variables: list[Credential], *, scope_plain_entries: bool = False,
+) -> bool:
     protected = {item.id: item.label for item in variables if item.metadata_json.get("secret") is True}
-    plain = tuple(item.label for item in variables if item.id not in protected)
-    if (plain or not protected) and not await tools_access.allow(
-        context, personal_variables_permission(context.session.user_id, names=plain),
-    ):
-        return False
+    plain = {item.id: item.label for item in variables if item.id not in protected}
+    if plain or not protected:
+        request = (
+            personal_variable_matches_permission(plain)
+            if scope_plain_entries and plain
+            else personal_variables_permission(context.session.user_id, names=tuple(plain.values()))
+        )
+        if not await tools_access.allow(context, request):
+            return False
     # A refreshed credential must not change classification while another request waited.
     if any((item.metadata_json.get("secret") is True) != (item.id in protected) for item in variables):
         return False
-    return not protected or await tools_access.allow(context, personal_secrets_permission(protected))
+    if protected and not await tools_access.allow(context, personal_secrets_permission(protected)):
+        return False
+    if scope_plain_entries and plain and protected and await context.ask_handler(
+        request, check_only=True,
+    ) != PermissionDecision.ALLOW:
+        return False
+    return all((item.metadata_json.get("secret") is True) == (item.id in protected) for item in variables)
 
 
 async def resolve_secret_refs(

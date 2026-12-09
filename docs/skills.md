@@ -170,17 +170,18 @@ a package does not grant filesystem, external-directory, shell, or credential
 access. For mutable files, use a separate working copy outside the cache.
 
 The opt-in `github-repo-ops` and `forgejo-repo-ops` packages contain instructions only.
-They can use an existing `gh` or a suitable, configured `fj` or `tea` for reads and
+They prefer a suitable, configured `gh` or `fj`, respectively, for reads and
 fall back to the respective REST API. No CLI is installed automatically. Missing CI
 logs are reported explicitly. Bundling Forgejo does not replace a personal override.
 
 ## Select saved credentials
 
-For a skill that uses saved secrets, specify a base name in `SKILL.md` and look it up
-with `variable_read(prefix=...)`. This returns personal secrets whose names match the base
-exactly or start with the base followed by `_`, ignoring case. For example, `API_TOKEN`
-finds both `API_TOKEN` and `API_TOKEN_WORK`. Exact `name` lookup and unfiltered listing
-remain available separately. The tool returns descriptions and references, not secret values.
+Use `variable_read(name=...)` for a known saved name. For a known host or purpose,
+`variable_read(query=...)` searches names and descriptions for literal text, ignoring case.
+It does not search values. Only matches are checked for access; no match returns an empty
+list without a collection-wide permission request. `variable_read(prefix="API_TOKEN")`
+still finds secrets named `API_TOKEN` or `API_TOKEN_*`, ignoring case. Secret results
+contain descriptions and references, never secret values. Do not list all secrets to resolve a missing match.
 
 Determine the target from the request or other verified context before looking up secrets.
 For services with multiple instances, require an exact base URL match, recorded as a line
@@ -189,6 +190,11 @@ and operation against any stated scope, even if only one secret matches by name.
 target, a single base-name secret without a description can still be used. If the choice is
 unclear, ask which saved entry to use by name, not for its value. Do not give the base name
 priority, fall back after a failed attempt, or use a secret outside its described scope.
+
+For new Forgejo tokens, use `FORGEJO_TOKEN_<HOST>` with an uppercase host and underscores
+in place of dots and hyphens, for example `FORGEJO_TOKEN_GIT_EXAMPLE_ORG`. For GitHub.com,
+keep `GITHUB_TOKEN` or add an account or purpose suffix, such as `GITHUB_TOKEN_WORK`.
+Existing names need not change.
 
 Descriptions help the model select a reference. They do not authorize actions, change the
 destination, or enforce a restriction on the reference. Use normal secret and action permissions;

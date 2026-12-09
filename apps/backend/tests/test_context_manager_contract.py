@@ -5217,6 +5217,56 @@ async def test_responses_tool_addition_preserves_prefix_without_replaying_withdr
 
 
 @pytest.mark.usefixtures("skill_library")
+@pytest.mark.parametrize(("serialize", "history_key"), [
+    (service_module._chat_body, "messages"), (service_module._responses_body, "input"),
+])
+async def test_build_discovers_skill_edit_without_rewriting_wire_prefix(monkeypatch, serialize, history_key):
+    from runtime_helpers import _runtime_setup
+
+    from mato_loop_backend.agent.runtime import AgentRuntime
+    from mato_loop_backend.providers.base import ToolCall
+    from mato_loop_backend.tools.catalog import tool_registry
+
+    build = ContextManager.build
+    execute = tool_registry._execute_definition
+    db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "edit_skill"})]),
+        ProviderResult(content="Edit tool found."),
+        ProviderResult(content="Ready."),
+    ], max_tool_calls=None, user_content="Edit my skill.", skills=[
+        SkillDefinition(name="test-skill", description="Test skill", instructions="Test instructions.", enabled=True),
+    ])
+    run.agent_profile_id = BUILD_PROFILE_ID
+    db.get.return_value.session_type = "chat"
+    records = await AgentRuntime._records(db, run.session_id)
+
+    def add(item):
+        if isinstance(item, Message):
+            item.id = item.id or uuid4()
+            item.created_at = item.created_at or datetime.now(UTC)
+            records.append(item)
+
+    db.add.side_effect = add
+    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
+    monkeypatch.setattr(tool_registry, "_execute_definition", execute)
+    await AgentRuntime._execute_loop(db, run)
+    for record in records:
+        record.provider_data = json.loads(json.dumps(record.provider_data, sort_keys=True))
+    records.append(_message(run.session_id, "user", "Continue."))
+    await AgentRuntime._execute_loop(db, AgentRun(id=uuid4(), session_id=run.session_id,
+                                                 status="running", agent_profile_id=BUILD_PROFILE_ID))
+
+    before, found, followup = [serialize(item["prepared_request"].request) for item in requests]
+    assert (
+        "Find save_skill with search_tools" in json.dumps(before[history_key][1:]),
+        "Find save_skill" not in json.dumps(before[history_key][0]),
+        "edit_skill(" in json.dumps(found[history_key][len(before[history_key]):]),
+        [json.dumps({**current, history_key: current[history_key][:len(previous[history_key])]})
+         for previous, current in ((before, found), (found, followup))],
+    ) == (True, True, True, [json.dumps(before), json.dumps(found)])
+
+
+@pytest.mark.usefixtures("skill_library")
 @pytest.mark.parametrize("name, arguments", [("question", {}), ("webfetch", {"url": "https://example.test/"})])
 async def test_harness_preserves_wire_prefix_when_tool_execution_is_disabled(monkeypatch, name, arguments):
     from runtime_helpers import _runtime_setup, _tool_messages

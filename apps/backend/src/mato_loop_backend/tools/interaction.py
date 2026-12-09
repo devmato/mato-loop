@@ -88,7 +88,17 @@ async def _variable_read(
                 if variable.metadata_json.get("secret") is True
                 and (variable.label.lower() == base or variable.label.lower().startswith(f"{base}_"))
             ]
-    if not await allow_personal_variables(context, variables):
+        elif arguments.query is not None:
+            query = arguments.query.casefold()
+            variables = [
+                variable for variable in variables
+                if query in variable.label.casefold()
+                or (isinstance(description := variable.metadata_json.get("description"), str)
+                    and query in description.casefold())
+            ]
+            if not variables:
+                return ToolResult.json({"variables": []})
+    if not await allow_personal_variables(context, variables, scope_plain_entries=arguments.query is not None):
         return ToolResult.error("permission.denied")
     return ToolResult.json(
         {
@@ -366,7 +376,8 @@ TODO_WRITE = ToolDefinition(
 
 VARIABLE_READ = ToolDefinition(
             "variable_read",
-            "List personal variables, read one by exact name, or find secrets by a skill's base name using prefix. "
+            "Read a personal variable by exact name, search names and descriptions with query, or find secrets by "
+            "base name with prefix. Use a filter for credential lookup; never list all secrets to resolve a missing match. "
             "Check descriptions for account, scope, and purpose even for a single match. For services with multiple "
             "instances, require an exact match to the independently verified base URL. Ask which saved entry to use "
             "if unclear; do not guess or try other secrets. Secret values are never returned; use valueRef "

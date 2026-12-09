@@ -662,9 +662,19 @@ class VariableReadArguments(ToolArguments):
         pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,119}$",
         description="Secret base name, e.g. API_TOKEN. Matches API_TOKEN and API_TOKEN_* case-insensitively. Omit name.",
     )
+    query: str | None = Field(
+        default=None, min_length=1, max_length=500,
+        description="Search names and descriptions for this literal text, ignoring case. Use a known host or purpose, never a secret value. Omit name and prefix.",
+    )
 
     @model_validator(mode="after")
-    def exclusive_name_and_prefix(self) -> VariableReadArguments:
+    def validate_lookup(self) -> VariableReadArguments:
+        if self.query is not None:
+            if self.name is not None or self.prefix is not None:
+                raise invalid_argument("Use query without name or prefix.", field="query")
+            self.query = self.query.strip()
+            if not self.query:
+                raise invalid_argument("Enter non-blank search text.", field="query")
         if self.name is not None and self.prefix is not None:
             raise invalid_argument("Use either name or prefix, not both.", field="prefix")
         return self

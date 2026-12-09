@@ -76,6 +76,8 @@ Es gelten die normalen Modell-, Kontext- und Werkzeuglimits sowie die Rechte der
 
 Bitte ausdrücklich um die Änderung eines vorhandenen Skills, zum Beispiel: „Ändere beim Songfinder nur die Einsatzbeschreibung.“ Der Agent wählt den Skill anhand seiner festen ID aus. Name, Einsatzbeschreibung, Anweisungen, zusätzliche Metadaten und unterstützende Textdateien können geändert werden; die ID bleibt erhalten. Globale Änderungen erfordern Administratorrechte und eine ausdrückliche Anfrage.
 
+Die mitgelieferten Profile **Build** und **Interactive** können Skills bearbeiten, sofern die wirksamen Tool-Berechtigungen es erlauben. **Plan** speichert keine Skill-Änderungen.
+
 MatoLoop stellt eine vollständige Arbeitskopie bereit, ohne die Anweisungen des Skills für die Bearbeitung zu aktivieren. Der Agent liest und ändert die gewünschten Dateien mit den normalen Dateiwerkzeugen und reicht anschließend das vollständige Paket zum Speichern ein. Unveränderte Dateien und Metadaten bleiben in der Arbeitskopie erhalten. Wird der gespeicherte Skill währenddessen anderweitig geändert, bricht das Speichern ab, statt die neuere Fassung zu überschreiben.
 
 ## Entwurf prüfen und freigeben

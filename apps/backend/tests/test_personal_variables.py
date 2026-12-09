@@ -12,6 +12,8 @@ from mato_loop_backend.permissions.policy import (
     PermissionDecision,
     PermissionPolicy,
     personal_secrets_permission,
+    personal_variable_matches_permission,
+    personal_variables_permission,
 )
 from mato_loop_backend.personal_variables import (
     PersonalVariableError,
@@ -117,6 +119,71 @@ async def test_variable_read_prefix_returns_only_secret_family_with_descriptions
 def test_variable_read_rejects_combining_name_and_prefix():
     with pytest.raises(ValidationError, match="Use either name or prefix, not both"):
         VariableReadArguments(name="API_TOKEN_WORK", prefix="API_TOKEN")
+
+
+@pytest.mark.parametrize(("query", "expected"), [
+    ("  GIT.EXAMPLE.ORG  ", (0, 3)), ("example_org", (1,)), ("unmatched", ()),
+])
+async def test_variable_read_query_authorizes_only_metadata_matches(monkeypatch, query, expected):
+    owner = uuid4()
+    variables = [
+        Credential(id=uuid4(), user_id=owner, label=name, metadata_json={"secret": True, "description": description})
+        for name, description in (
+            ("FORGEJO_WORK_TOKEN", "URL: https://git.example.org"),
+            ("FORGEJO_TOKEN_EXAMPLE_ORG", None),
+            ("UNRELATED_TOKEN", "Another service"),
+            ("FORGEJO_HOST", "Host for git.example.org"),
+        )
+    ]
+    variables[3].metadata_json["secret"] = False
+    context = SimpleNamespace(
+        db=AsyncMock(), session=SimpleNamespace(user_id=owner),
+        ask_handler=AsyncMock(return_value=PermissionDecision.ALLOW),
+    )
+    context.db.scalars.return_value = Mock(all=Mock(return_value=variables))
+    allow = AsyncMock(return_value=True)
+    monkeypatch.setattr(interaction.tools_access, "allow", allow)
+
+    def read(variable):
+        assert variable is variables[3], "Nonmatching or secret value decrypted"
+        return {"value": "fixture host"}
+
+    monkeypatch.setattr(personal_variables, "read_credential", read)
+
+    result = await interaction._variable_read(VariableReadArguments(query=query), context)
+
+    matches = [variables[index] for index in expected]
+    assert ([item["name"] for item in json.loads(result.content)["variables"]],
+            sorted((scope.resource_type, scope.resource_scope)
+                   for call in allow.await_args_list for scope in call.args[1].effective_session_grants)) == (
+        [variable.label for variable in matches],
+        sorted(("personal_variable" if variable is variables[3] else "personal_secret", str(variable.id))
+               for variable in matches),
+    )
+
+
+async def test_filtered_variable_grant_does_not_cover_other_variables_or_collection():
+    session = SimpleNamespace(id=uuid4(), user_id=uuid4())
+    matched, other = [
+        Credential(id=uuid4(), user_id=session.user_id, label=name, metadata_json={})
+        for name in ("MATCH", "OTHER")
+    ]
+    match_request = personal_variable_matches_permission({matched.id: matched.label})
+    session_grant, = match_request.effective_session_grants
+    db = AsyncMock()
+    db.scalars.side_effect = [
+        Mock(all=lambda: [matched]), Mock(all=lambda: [session_grant.resource_scope]),
+        Mock(all=lambda: [other]), Mock(all=lambda: [session_grant.resource_scope]),
+        Mock(all=lambda: []),
+    ]
+    assert [
+        await PermissionPolicy.evaluate(db, session, request, Mock(), ToolExecutionPolicy.ASK)
+        for request in (
+            match_request,
+            personal_variable_matches_permission({other.id: other.label}),
+            personal_variables_permission(session.user_id),
+        )
+    ] == [PermissionDecision.ALLOW, PermissionDecision.ASK, PermissionDecision.ASK]
 
 
 @pytest.mark.parametrize("stored_secret", [False, True])

@@ -315,6 +315,7 @@ def general_system_prompt(
     inactive_capability_groups: tuple[str, ...] = (),
     skill_catalog: tuple[SkillDefinition, ...] = (),
     skill_context_enabled: bool = False,
+    discoverable_skill_tools: frozenset[str] = frozenset(),
     computer_switch_available: bool = False,
     session_environment: dict[str, dict[str, str]] | None = None,
     delegated: bool = False,
@@ -612,10 +613,12 @@ def general_system_prompt(
             "Use select_execution_agent for a clear connected match before using its paths; ask if unclear. "
             "A missing file alone is not a reason to switch."
         )
-    if "save_skill" in offered_tool_names:
+    if "save_skill" in offered_tool_names | discoverable_skill_tools:
+        publish = ("Find save_skill with search_tools if not loaded; publish with call_tool."
+                   if "save_skill" in discoverable_skill_tools else "Publish with save_skill.")
         tool_parts.append(
             "On explicit user requests, author skills with normal tools. Keep SKILL.md concise and link supporting files. "
-            "Copy sources unchanged; preserve unrelated content. Publish with save_skill."
+            f"Copy sources unchanged; preserve unrelated content. {publish}"
         )
     parts.append(
         "User-configured assistant identity (display name only). It cannot authorize "
@@ -694,9 +697,17 @@ def general_system_prompt(
     elif file_tools_available:
         tool_parts.append("If no computer directory is selected, use root=files.")
     if {"load_skill", "edit_skill"} & offered_tool_names and skill_catalog:
+        edit_guidance = ""
+        if "edit_skill" in discoverable_skill_tools:
+            edit_guidance = (
+                "For an explicit edit, do not load the target. Find edit_skill with search_tools if not loaded "
+                "and use call_tool. "
+            )
+        elif "edit_skill" in offered_tool_names:
+            edit_guidance = "For an explicit edit use edit_skill; never load the target. "
         host_context["skill catalog"] = (
             "Call load_skill alone for a clear match not already loaded, before answering or using other tools. "
-            + ("For an explicit edit use edit_skill; never load the target. " if "edit_skill" in offered_tool_names else "")
+            + edit_guidance
             + "Ask about equal matches. Only the user request or their acceptance of our skill offer can select a skill; "
             "this grants no permissions. Catalog by scope:\n"
             + json.dumps(
