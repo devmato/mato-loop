@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from .errors import AgentError
@@ -81,13 +81,16 @@ def edited_text(
     return updated, digest
 
 
+PatchHunk = tuple[str | None, tuple[str, ...], tuple[str, ...], bool, tuple[tuple[int, int], ...]]
+
+
 @dataclass(frozen=True)
 class PatchOperation:
     operation: str
     path: str
     destination: str | None = None
     content: str | None = None
-    hunks: tuple[tuple[str | None, tuple[str, ...], tuple[str, ...], bool], ...] = ()
+    hunks: tuple[PatchHunk, ...] = ()
 
 
 def parse_patch(
@@ -182,7 +185,7 @@ def parse_patch(
                         reason="invalid_format",
                         line=start + body_index + 1,
                     )
-                old, new = [], []
+                old, new, context = [], [], []
                 end_of_file = False
                 while body_index < len(body) and not body[body_index].startswith("@@"):
                     line = body[body_index]
@@ -205,6 +208,8 @@ def parse_patch(
                             reason="invalid_format",
                             line=start + body_index,
                         )
+                    if line[0] == " ":
+                        context.append((len(old), len(new)))
                     if line[0] in " -":
                         old.append(line[1:])
                     if line[0] in " +":
@@ -215,8 +220,8 @@ def parse_patch(
                         field="patchText",
                         line=start + body_index,
                     )
-                hunks.append((locator, tuple(old), tuple(new), end_of_file))
-            if hunks and destination is None and all(old == new for _, old, new, _ in hunks):
+                hunks.append((locator, tuple(old), tuple(new), end_of_file, tuple(context)))
+            if hunks and destination is None and all(old == new for _, old, new, _, _ in hunks):
                 raise AgentError.invalid_arguments(
                     "Include at least one actual change in an update.",
                     field="patchText",
@@ -245,9 +250,33 @@ def parse_patch(
     return operations
 
 
-def apply_hunks(
-    content: str, hunks: tuple[tuple[str | None, tuple[str, ...], tuple[str, ...], bool], ...]
-) -> str:
+def _unique_patch_match(
+    exact: Iterable[int], fallback: Iterable[int], *, hunk: int, target: str
+) -> int:
+    matches = list(exact)
+    if not matches:
+        matches = list(fallback)
+    if len(matches) != 1:
+        raise AgentError(
+            "file.patchContextMismatch",
+            "Patch match is missing or ambiguous",
+            {"hunk": hunk, "target": target, "reason": "ambiguous" if matches else "notFound"},
+        )
+    return matches[0]
+
+
+def _trailing_space_matches(
+    lines: list[str], candidates: range, old: tuple[str, ...]
+) -> Iterable[int]:
+    trimmed = tuple(line.rstrip(" \t") for line in old)
+    yield from (
+        i
+        for i in candidates
+        if all(lines[i + offset].rstrip(" \t") == line for offset, line in enumerate(trimmed))
+    )
+
+
+def apply_hunks(content: str, hunks: tuple[PatchHunk, ...]) -> str:
     crlf = "\r\n" in content
     normalized = content.replace("\r\n", "\n")
     trailing_newline = normalized.endswith("\n")
@@ -256,26 +285,34 @@ def apply_hunks(
         lines.pop()
     cursor = 0
     replacements = []
-    for locator, old, new, end_of_file in hunks:
+    for hunk, (locator, old, new, end_of_file, context) in enumerate(hunks, 1):
         if locator is not None:
-            locations = [i for i in range(cursor, len(lines)) if lines[i] == locator]
-            if len(locations) != 1:
-                raise AgentError("file.patchContextMismatch", "Patch locator is not unique")
-            cursor = locations[0] + 1
+            trimmed_locator = locator.strip(" \t")
+            candidates = range(cursor, len(lines))
+            position = _unique_patch_match(
+                (i for i in candidates if lines[i] == locator),
+                (i for i in candidates if lines[i].strip(" \t") == trimmed_locator),
+                hunk=hunk,
+                target="locator",
+            )
+            cursor = position + 1
         if not old:
             replacements.append((len(lines), 0, new))
             trailing_newline = True
             continue
-        matches = [
-            i
-            for i in range(cursor, len(lines) - len(old) + 1)
-            if tuple(lines[i : i + len(old)]) == old
-            and (not end_of_file or i + len(old) == len(lines))
-        ]
-        if len(matches) != 1:
-            raise AgentError("file.patchContextMismatch", "Patch context is not unique")
-        position = matches[0]
-        replacements.append((position, len(old), new))
+        end = len(lines) - len(old)
+        candidates = range(max(cursor, end) if end_of_file else cursor, end + 1)
+        position = _unique_patch_match(
+            (i for i in candidates if tuple(lines[i : i + len(old)]) == old),
+            _trailing_space_matches(lines, candidates, old),
+            hunk=hunk,
+            target="context",
+        )
+        # A fuzzy match must not rewrite unchanged context whitespace.
+        replacement = list(new)
+        for old_index, new_index in context:
+            replacement[new_index] = lines[position + old_index]
+        replacements.append((position, len(old), replacement))
         cursor = position + len(old)
     # Match against the original file so appended chunks do not hide later edits.
     for position, length, new in reversed(sorted(replacements, key=lambda item: item[0])):

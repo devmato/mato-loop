@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -205,19 +206,26 @@ async def prepare_memory_context(
     embedding_enabled: Callable[[], bool],
     cache: MemoryCache,
     known_names: tuple[str, ...] = (),
+    timings: dict[str, int] | None = None,
 ) -> MemoryTurn:
+    def mark(key: str, started: float) -> None:
+        if timings is not None:
+            timings[key] = round((time.monotonic() - started) * 1000)
+
     if cache.overview_required is None:
         cache.overview_required = _memory_overview_requested(records)
     turn = MemoryTurn(candidates=[])
     if memory_state.read_enabled:
         suppressed = _automatic_context_suppressed(records)
         if not suppressed:
+            started = time.monotonic()
             turn.historical_contexts = await historical_memory_contexts(
                 db, session, records, trust_level=trust_level,
                 excluded_content_hashes=excluded_content_hashes,
                 summaries_enabled=settings.session_summaries_enabled,
                 include_current=not cache.overview_required and not cache.refresh_current,
             )
+            mark("memoryHistoryValidationMs", started)
             current = next((item for item in reversed(records) if item.role == "user" and item.error_code is None), None)
             if current is not None and current.id in turn.historical_contexts:
                 turn.historical_contexts.pop(current.id)
@@ -231,18 +239,22 @@ async def prepare_memory_context(
                 excluded_content_hashes=excluded_content_hashes,
             )
         turn.scope = cache.scope
+        started = time.monotonic()
         pinned_memories = await MemoryService.pinned_context(
             db, owner_id=session.user_id, input_trust_level=trust_level,
             excluded_content_hashes=excluded_content_hashes,
         )
+        mark("memoryPinsMs", started)
         project_sessions = None
         has_more_project_sessions = False
         if session.project_id is not None and not suppressed:
+            started = time.monotonic()
             index = await EpisodeRetrievalService.project_index(
                 db, owner_id=session.user_id, current_session_id=session.id,
                 project_id=session.project_id,
                 readable_by=trust_level,
             )
+            mark("memoryProjectIndexMs", started)
             project_sessions = index.items
             has_more_project_sessions = index.has_more
         budget = _automatic_context_character_budget(model, runtime_settings, settings)
@@ -251,6 +263,7 @@ async def prepare_memory_context(
             project_sessions=project_sessions,
             has_more_project_sessions=has_more_project_sessions,
         )
+        started = time.monotonic()
         if cache.overview_required:
             continuation = _memory_overview_continuation(records)
             should_retrieve = continuation is None or bool(continuation.get("hasMore"))
@@ -420,6 +433,7 @@ async def prepare_memory_context(
                     _cross_session_context_text(pinned_references, []),
                     len(pinned_references), 0,
                 ))
+        mark("memoryRetrievalAndAssemblyMs", started)
     if not turn.candidates:
         turn.candidates.append((None, 0, 0))
     return turn

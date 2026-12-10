@@ -208,7 +208,7 @@ _MESSAGES = {
     "file.invalidName": "The file name is invalid.",
     "file.invalidDestination": "The destination is invalid.",
     "file.operationTooLarge": "The file operation is too large.",
-    "file.patchContextMismatch": "The patch context does not match uniquely. Read the affected lines again and retry with exact, unique context.",
+    "file.patchContextMismatch": "The patch match is missing or ambiguous. Check error.params for the hunk and match type. Read the affected lines again and retry with a small patch and unique context.",
     "file.patchIncomplete": (
         "The patch did not complete. Files may have changed, including in the "
         "failed operation. Reread the affected paths before retrying."

@@ -22,9 +22,13 @@ from mato_loop_backend.agent.context import (
 )
 from mato_loop_backend.agent.media_model_helpers import media_model_handlers
 from mato_loop_backend.agent.memory_context import MemoryCache, prepare_memory_context
-from mato_loop_backend.agent.model_turn import complete_model_turn, persist_model_response
+from mato_loop_backend.agent.model_turn import (
+    ProviderContextRejected,
+    complete_model_turn,
+    persist_model_response,
+)
 from mato_loop_backend.agent.pdf_attachments import prepare_pdf_attachments
-from mato_loop_backend.agent.projection import ContextError
+from mato_loop_backend.agent.projection import ContextError, ToolPreviewCache
 from mato_loop_backend.agent.prompts import (
     RESEARCH_CITATION_HINT,
     agent_profile_runtime_instructions,
@@ -34,7 +38,10 @@ from mato_loop_backend.agent.prompts import (
     tool_budget_prompt,
     tool_guidance_prompt,
 )
-from mato_loop_backend.agent.repository_instructions import repository_instructions_prompt
+from mato_loop_backend.agent.repository_instructions import (
+    RepositoryReadCache,
+    repository_instructions_prompt,
+)
 from mato_loop_backend.agent.run_contracts import AgentRunError, _VisibleResponse
 from mato_loop_backend.agent.run_support import (
     _OPENSCAD_FENCE_PATTERN,
@@ -298,11 +305,15 @@ async def execute_loop_body(
     pseudonymization_cache = shared_protection_cache()
     session_read_cursors: dict[UUID, UUID | None] = {}
     memory_cache = MemoryCache()
+    repository_read_cache: RepositoryReadCache = {}
+    preview_cache: ToolPreviewCache = {}
     pdf_cache = {}
     continuation_context_stale = False
     previous_tool_names: tuple[str, ...] = ()
     provider_turn_state = ProviderTurnState()
     provider_turn_message_id = None
+    overflow_recovery_used = False
+    force_checkpoint = False
 
     async def discard_model_response(*, retry_hint: str | None = None) -> None:
         nonlocal model_repair_hint
@@ -316,6 +327,7 @@ async def execute_loop_body(
     while True:
         continuation_received = await cls._await_continuations(run.id)
         if continuation_received:
+            force_checkpoint = False
             preserve_user_turn = False
             if run.status == "waiting_input":
                 transition_run_status(run, "running")
@@ -352,6 +364,8 @@ async def execute_loop_body(
                 pdf_cache.clear()
             selected_execution_agent = None
             memory_cache.invalidate(continuation=True)
+            repository_read_cache.clear()
+            preview_cache.clear()
             if project is not None:
                 await db.refresh(project)
             continuation_context_stale = False
@@ -440,6 +454,8 @@ async def execute_loop_body(
         current_user = next((item for item in reversed(records) if item.role == "user"), None)
         if current_user is not None and current_user.id != provider_turn_message_id:
             provider_turn_state = ProviderTurnState()
+            repository_read_cache.clear()
+            preview_cache.clear()
             from mato_loop_backend.providers.token_counting import ChatUsageSample
 
             previous = next((item for item in reversed(records) if item.role == 'assistant'), None)
@@ -505,6 +521,7 @@ async def execute_loop_body(
             excluded_content_hashes=excluded_memory_content_hashes,
             embedding_enabled=lambda: get_runtime_config().embedding_enabled,
             cache=memory_cache,
+            timings=context_timings,
             known_names=(
                 *((project.name,) if project is not None else ()),
                 *(item.name for item in integration_settings.instances if item.enabled),
@@ -573,6 +590,7 @@ async def execute_loop_body(
                 checked_entries=repository_entries,
                 discovery_scope=(chat_session.user_id, chat_session.id),
                 before_remote_io=db.commit,
+                read_cache=repository_read_cache,
             )
         connected = selected_execution_agent is not None and execution_agent_connections.is_connected(
             selected_execution_agent.id,
@@ -792,12 +810,15 @@ async def execute_loop_body(
                 repository_entries=repository_entries,
                 repository_workspace=(str(run.execution_agent_id), run.current_directory_snapshot or ""),
                 available_secret_references=await available_secret_references(db, chat_session, one_time_secrets),
+                preview_cache=preview_cache,
+                force_checkpoint=force_checkpoint,
             )
         except ContextError as exc:
-            if exc.code != "agent.contextWindowExceeded" or not expire_discoveries(records[summary_boundary:]):
+            if force_checkpoint or exc.code != "agent.contextWindowExceeded" or not expire_discoveries(records[summary_boundary:]):
                 raise
             await db.commit()
             continue
+        force_checkpoint = False
         if turn_tools.dispatch_toolset is None and projection.compacted and projection.context_summary is not None:
             boundary = next((index + 1 for index, item in enumerate(records)
                              if item.id == projection.context_summary.covered_through_message_id), 0)
@@ -827,6 +848,14 @@ async def execute_loop_body(
                 hold_response=hold_response,
                 provider_turn_state=provider_turn_state,
             )
+        except ProviderContextRejected:
+            if overflow_recovery_used:
+                raise
+            overflow_recovery_used = force_checkpoint = True
+            provider_turn_state.chat_usage = None
+            model_requests += 1
+            await discard_model_response(retry_hint=model_repair_hint)
+            continue
         except UnresolvedToolPlaceholder as exc:
             if privacy_repair_used or tool_repair_finalization:
                 await discard_model_response()
@@ -1170,6 +1199,7 @@ async def execute_loop_body(
                 openscad_source_review_retries=openscad_source_review_retries,
                 repository_entries=repository_entries,
                 repository_authorize_block=repository_authorize_block,
+                repository_read_cache=repository_read_cache,
                 pending_tool_repairs=pending_tool_repairs,
             )
         finally:

@@ -25,6 +25,7 @@ from mato_loop_backend.agent.projection import (
     ContextError,
     ContextProjection,
     SummaryResult,
+    ToolPreviewCache,
     checkpoint_text,
     valid_compaction_summary,
 )
@@ -84,6 +85,8 @@ async def build_turn_context(
     load_skill_results: SkillResultsLoader | None = None,
     previous_chat_usage: ChatUsageSample | None = None,
     available_secret_references: set[str] | None = None,
+    preview_cache: ToolPreviewCache | None = None,
+    force_checkpoint: bool = False,
 ) -> tuple[ContextProjection, int, int]:
     prefix_attempts = 0
 
@@ -138,7 +141,7 @@ async def build_turn_context(
         try:
             chat = await ProviderService.prepare_request(messages=messages, **request_options)
             estimated = (math.ceil(chat.estimated_input_tokens * token_ratio) if counting_available
-                         else usage_estimate(chat))
+                          else chat.estimated_input_tokens)
             reserve = min(output_token_limit(model, limit) or limit, 256)
             allocate_output_tokens(model, estimated, requested=limit, reserved_output_tokens=reserve,
                                    safety_reserve_tokens=settings.safety_reserve_tokens)
@@ -165,6 +168,7 @@ async def build_turn_context(
     counting_available: bool | None = None
     prepared_request = None
     preparation = {"requestPreparationMs": 0, "requestPreparationCount": 0, "requestPreparationReuseCount": 0}
+    usage_calibration = "not-evaluated"
 
     async def prepare(messages: list[dict[str, Any]]):
         nonlocal prepared_request
@@ -194,9 +198,20 @@ async def build_turn_context(
         return counted
 
     def usage_estimate(prepared) -> int:
+        nonlocal usage_calibration
         estimate = prepared.estimated_input_tokens
-        if previous_chat_usage is not None and prepared.api_type in {"responses", "chat_completions"}:
-            return previous_chat_usage.calibrated_tokens(prepared.request, estimate, responses=prepared.api_type == "responses")
+        if prepared.api_type not in {"responses", "chat_completions"}:
+            usage_calibration = "unsupported-api"
+        elif previous_chat_usage is None:
+            usage_calibration = "no-sample"
+        elif prepared.has_media:
+            usage_calibration = "media"
+        elif (history := prepared.usage_history) is None:
+            usage_calibration = "unbound-destination"
+        else:
+            calibrated = previous_chat_usage.calibrated_tokens(history, estimate)
+            usage_calibration = "history-or-destination-changed" if calibrated is None else "applied" if calibrated > estimate else "no-uplift"
+            return estimate if calibrated is None else calibrated
         return estimate
 
     async def estimate_request(messages: list[dict[str, Any]]) -> int:
@@ -300,6 +315,8 @@ async def build_turn_context(
                     live_tool_calls=live_tool_calls,
                     available_secret_references=available_secret_references,
                     observations=observations,
+                    preview_cache=preview_cache,
+                    force_checkpoint=force_checkpoint,
                 )
                 memory_count = candidate_memory_count
                 episode_count = candidate_episode_count
@@ -317,6 +334,7 @@ async def build_turn_context(
             raise ContextError("agent.contextWindowExceeded")
         if projection.compacted:
             compacted_summary = projection.context_summary
+            force_checkpoint = False
         base_messages = projection.messages
         base_tokens, context_updates = await ContextManager.fit_observations(
             projection, records, observations, estimate_request,
@@ -350,9 +368,11 @@ async def build_turn_context(
         elif usage_estimate(prepared) > prepared.estimated_input_tokens:
             projection.input_token_source = "usage-calibrated"
         projection.prepared_request = prepared
-        projection.preparation = preparation
+        projection.preparation = {
+            **preparation, "usageCalibration": "server-count" if counting_available else usage_calibration,
+        }
         break
-    preparation["projectionMs"] = round((time.monotonic() - projection_started) * 1000)
+    projection.preparation["projectionMs"] = round((time.monotonic() - projection_started) * 1000)
     record_context_updates(records, context_updates)
     current_user = next((item for item in reversed(records) if item.role == "user"), None)
     if current_user is not None:

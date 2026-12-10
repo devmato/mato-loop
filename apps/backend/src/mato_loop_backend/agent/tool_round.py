@@ -17,7 +17,9 @@ from mato_loop_backend.agent.openscad_preview import verify_preview
 from mato_loop_backend.agent.projection import ContextProjection, _tool_result_reference
 from mato_loop_backend.agent.repository_instructions import (
     RepositoryAuthorizationBlock,
+    RepositoryReadCache,
     check_repository_instruction_targets,
+    is_repository_rule_path,
 )
 from mato_loop_backend.agent.research import _add_research_sources
 from mato_loop_backend.agent.run_contracts import AgentRunError
@@ -358,6 +360,7 @@ async def execute_tool_batch(
     repository_entries: dict[str, dict] | None = None,
     delegation_tool_names: frozenset[str] | None = None,
     repository_authorize_block: RepositoryAuthorizationBlock | None = None,
+    repository_read_cache: RepositoryReadCache | None = None,
     pending_tool_repairs: dict[str, Message] | None = None,
 ) -> ToolBatchResult:
     if pending_tool_repairs is None:
@@ -408,6 +411,7 @@ async def execute_tool_batch(
                 target_paths=context.repository_target_paths,
                 discovery_scope=(session.user_id, session.id),
                 before_remote_io=db.commit,
+                read_cache=repository_read_cache,
             )
             if targets is not None:
                 context.repository_target_paths = tuple(targets["paths"])
@@ -702,6 +706,12 @@ async def execute_tool_batch(
                         },
                     )
                 raise
+            if (repository_read_cache is not None and not tool_result.metadata.get("repositoryInstructionsDeferred")
+                    and tool_context.repository_target_paths
+                    and (call.name in {"create_directory", "copy_path", "delete_path", "move_path"}
+                         or call.name in {"apply_patch", "edit_file", "write_file", "shell_run"}
+                         and any(map(is_repository_rule_path, tool_context.repository_target_paths)))):
+                repository_read_cache.clear()
             if (repository_entries is not None and execution_client is not None
                     and tool_context.repository_target_paths
                     and not isinstance(tool_result.metadata.get("errorCode"), str)):

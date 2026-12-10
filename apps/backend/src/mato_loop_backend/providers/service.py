@@ -78,6 +78,7 @@ from mato_loop_backend.providers.output_budget import (
 from mato_loop_backend.providers.reasoning import reasoning_profile
 from mato_loop_backend.providers.token_counting import (
     ChatUsageSample,
+    UsageHistory,
     chat_token_count_payload,
     count_chat_tokens,
 )
@@ -247,6 +248,7 @@ async def _provider_projection(
         projected.pop("attachments", None)
         projected.pop(HOST_RUNTIME_CONTEXT, None)
         projected.pop("source_message_id", None)
+        projected.pop("_host_checkpoint", None)
         projected.pop("image_reference_offset", None)
         projected.pop("image_attachment", None)
         recorded_computer = projected.pop("recorded_computer", None)
@@ -541,6 +543,24 @@ class PreparedRequest:
     @property
     def source_images(self) -> list[ProviderImageInput] | None:
         return deepcopy(self._inputs[9])
+
+    @property
+    def has_media(self) -> bool:
+        return bool(self._request.media)
+
+    @property
+    def usage_history(self) -> UsageHistory | None:
+        destination = self._inputs[-1]
+        if self.has_media or not destination or self.api_type not in {"responses", "chat_completions"}:
+            return None
+        sources = []
+        for item in self._inputs[2]:
+            if boundary := item.get("_host_checkpoint"):
+                sources.append((f"checkpoint:{boundary}", hashlib.sha256(item["content"].encode()).hexdigest()))
+            elif source := item.get("source_message_id"):
+                sources.append((item["role"], source))
+        return (self.api_type, self._request.model, self._inputs[1].characters_per_token,
+                self._request.continuation_scope, destination), sources
 
     @property
     def input_token_fingerprint(self) -> str | None:
@@ -1070,10 +1090,8 @@ class ProviderService:
                 result.cache_diagnostic = diagnostic
             result.provider_data["output_budget"] = output_budget
             if turn_state is not None:
-                turn_state.chat_usage = (
-                    ChatUsageSample.record(request, prepared.estimated_input_tokens, result.usage.get("input_tokens"),
-                                           responses=api_type == "responses")
-                    if api_type in {"responses", "chat_completions"} else None
+                turn_state.chat_usage = ChatUsageSample.record(
+                    prepared.usage_history, prepared.estimated_input_tokens, result.usage.get("input_tokens"),
                 )
             if request.reasoning_configuration is not None:
                 result.provider_data["reasoning_configuration"] = request.reasoning_configuration

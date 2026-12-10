@@ -24,6 +24,7 @@ from mato_loop_backend.events import run_events
 from mato_loop_backend.memory.episode_indexing import EpisodeIndexService
 from mato_loop_backend.models import AgentRun, ChatSession, Message, WebSearchPolicy
 from mato_loop_backend.providers.base import (
+    ProviderError,
     ProviderResult,
     ProviderTurnState,
     PublicReasoning,
@@ -43,6 +44,10 @@ class ModelTurn:
     timing: dict[str, int | None]
     streamed_reasoning: dict[str, Any]
     diagnostics_active: bool
+
+
+class ProviderContextRejected(ProviderError):
+    """The provider rejected the input before any model output was observed."""
 
 
 async def complete_model_turn(
@@ -245,6 +250,9 @@ async def complete_model_turn(
                 session_id=session.id, run_id=run.id, correlation_id=correlation_id,
                 payload={"exceptionClass": type(exc).__name__},
             )
+        if (isinstance(exc, ProviderError) and exc.code == "agent.contextWindowExceeded"
+                and exc.status_code is not None and all(signal is None for signal in timing.values())):
+            raise ProviderContextRejected(str(exc), code=exc.code, status_code=exc.status_code) from exc
         raise
     finally:
         runtime._provider_active_runs.discard(run.id)

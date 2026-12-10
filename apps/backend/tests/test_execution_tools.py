@@ -900,6 +900,25 @@ async def test_repository_prefetch_revalidates_scoped_rules_before_effects(chang
         assert rule_path not in checked
 
 
+async def test_repository_turn_cache_reuses_reads_but_rechecks_permission() -> None:
+    path = "/work/AGENTS.md"
+    client = _repository_client({path: "Initial rules.", "/work/src/AGENTS.md": "Local rules."})
+    authorize = AsyncMock(return_value=PermissionDecision.ALLOW)
+    cache = {}
+    before = await repository_instructions_prompt(client, [], authorize, read_cache=cache)
+    client.requests.clear()
+    warm = await repository_instructions_prompt(client, [], authorize, read_cache=cache)
+    assert warm == before and not client.requests
+
+    async def revoke(request):
+        return PermissionDecision.DENY if json.loads(request.resource_scope)["path"] == path else PermissionDecision.ALLOW
+
+    narrowed = await repository_instructions_prompt(
+        client, [], revoke, read_cache=cache, target_paths=("/work/src/main.py",),
+    )
+    assert "Initial rules." not in narrowed and "Local rules." in narrowed
+
+
 @pytest.mark.parametrize("metadata", [
     "applyTo: [", "applyTo: true", 'applyTo: "**"\napplyTo: "other/**"',
     'applyTo: &glob "**"\nother: *glob', 'applyTo: "!private/**"',

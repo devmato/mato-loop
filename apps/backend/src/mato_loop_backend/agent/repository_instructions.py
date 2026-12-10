@@ -41,10 +41,19 @@ MAX_CACHED_TARGETS = 4096
 _TARGET_DIRECTORIES: OrderedDict[tuple[UUID, UUID, UUID, str, UUID, str], str] = OrderedDict()
 RepositoryAuthorizer = Callable[[PermissionRequest], Awaitable[PermissionDecision]]
 RepositoryAuthorizationBlock = Callable[[], Awaitable[RepositoryAuthorizer]]
+RepositoryReadCache = dict[tuple[UUID, str, str, str], WorkspaceStatResult | WorkspaceListResult | WorkspaceReadResult | None]
 INCOMPLETE_INSTRUCTIONS_NOTICE = (
     "Some repository instructions could not be loaded. "
     "Do not assume the supplied rules are complete."
 )
+
+
+def is_repository_rule_path(path: str) -> bool:
+    # Invalidate case variants too on case-insensitive workspaces.
+    parts = path.casefold().split("/")
+    return parts[-1] in {"agents.md", "claude.md", "gemini.md", ".cursorrules", "copilot-instructions.md", ".git"} or bool(
+        {".claude", ".cursor", ".github"}.intersection(parts)
+    )
 
 
 def repository_instruction_update(before: str, after: str) -> str:
@@ -110,6 +119,7 @@ async def repository_instructions_prompt(
     checked_entries: dict[str, dict] | None = None,
     discovery_scope: tuple[UUID, UUID] | None = None,
     before_remote_io: Callable[[], Awaitable[None]] | None = None,
+    read_cache: RepositoryReadCache | None = None,
 ) -> str:
     if checked_entries is not None:
         checked_entries.clear()
@@ -122,6 +132,24 @@ async def repository_instructions_prompt(
         raise TypeError("Repository discovery requires an authorizer")
     requests = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
     directory_entries: dict[str, set[str]] = {}
+
+    async def read(operation, query, result_type, *, cacheable=True):
+        # Every caller has just authorized this path. Never reuse that decision.
+        cache = read_cache if cacheable else None
+        key = (client.agent_id, cwd, operation, query["path"])
+        if cache is not None and key in cache:
+            if (result := cache[key]) is None:
+                raise ExecutionClientError("file.pathNotFound")
+            return result
+        try:
+            result = await client.request(operation, query, result_type)
+        except ExecutionClientError as exc:
+            if cache is not None and exc.code == "file.pathNotFound" and len(cache) < MAX_CACHED_TARGETS:
+                cache[key] = None
+            raise
+        if cache is not None and len(cache) < MAX_CACHED_TARGETS:
+            cache[key] = result
+        return result
 
     def known_missing(path: str) -> bool:
         return any(
@@ -140,17 +168,17 @@ async def repository_instructions_prompt(
             return "approval_required" if decision == PermissionDecision.ASK else "denied"
         return "allowed"
 
-    async def request_stat(path: str) -> tuple[WorkspaceStatResult | None, str]:
+    async def request_stat(path: str, *, cacheable: bool = True) -> tuple[WorkspaceStatResult | None, str]:
         try:
             async with requests:
-                result = await client.request("filesystem.stat", {"path": path}, WorkspaceStatResult)
+                result = await read("filesystem.stat", {"path": path}, WorkspaceStatResult, cacheable=cacheable)
             if result.path != path:
                 return None, "executionAgent.protocolError"
             return result, "found"
         except ExecutionClientError as exc:
             return None, "missing" if exc.code == "file.pathNotFound" else exc.code
 
-    async def stat(path: str) -> tuple[WorkspaceStatResult | None, str]:
+    async def stat(path: str, *, cacheable: bool = True) -> tuple[WorkspaceStatResult | None, str]:
         if known_missing(path):
             return None, "missing"
         status = await stat_permission(path)
@@ -158,12 +186,12 @@ async def repository_instructions_prompt(
             return None, status
         if before_remote_io is not None:
             await before_remote_io()
-        return await request_stat(path)
+        return await request_stat(path, cacheable=cacheable)
 
     async def list_directory(path: str) -> None:
         try:
             async with requests:
-                listing = await client.request(
+                listing = await read(
                     "filesystem.list", {"path": path, "offset": 0, "limit": MAX_RULE_DIRECTORY_ENTRIES},
                     WorkspaceListResult,
                 )
@@ -188,7 +216,7 @@ async def repository_instructions_prompt(
             return "listing_unavailable", None
         try:
             async with requests:
-                listing = await client.request(
+                listing = await read(
                     "filesystem.list", {"path": path, "offset": 0, "limit": MAX_RULE_DIRECTORY_ENTRIES},
                     WorkspaceListResult,
                 )
@@ -232,7 +260,7 @@ async def repository_instructions_prompt(
                 directory = cached_directory
                 _TARGET_DIRECTORIES.move_to_end(cache_key)
             else:
-                info, status = await stat(path)
+                info, status = await stat(path, cacheable=False)
                 # An unreadable target can still have independently authorized local rules.
                 if (info is not None and info.kind == "directory") or (info is None and status != "missing"):
                     directory = path
@@ -248,7 +276,7 @@ async def repository_instructions_prompt(
 
     ordered = sorted(directories, key=lambda path: (path.count("/"), path))
     if client.supports("filesystem.list"):
-        # A fresh complete listing proves absent names without authorizing each
+        # A complete, authorized listing proves absent names without authorizing each
         # nonexistent file. Denied, failed or truncated listings fall back to stats.
         permissions = [await stat_permission(path) for path in ordered[:MAX_DIRECTORIES]]
         if before_remote_io is not None and "allowed" in permissions:
@@ -336,7 +364,7 @@ async def repository_instructions_prompt(
                     raise ExecutionClientError("file.unsupportedType")
                 if info.size is None or info.size > min(MAX_INSTRUCTION_BYTES, MAX_CONTEXT_BYTES - used_bytes):
                     raise ExecutionClientError("file.tooLarge")
-                result = await client.request(
+                result = await read(
                     "filesystem.read", {"path": path, "offset": 1, "limit": 2000, "maxLineLength": 2000},
                     WorkspaceReadResult,
                 )
@@ -368,7 +396,7 @@ async def repository_instructions_prompt(
 
     if checked_entries is not None:
         workspace = [str(client.agent_id), cwd]
-        # A fresh listing proves absence, but does not authorize replaying an old body.
+        # A listing proves absence, but does not authorize replaying an old body.
         previous_paths = dict.fromkeys(
             path for record in reversed(records)
             if not getattr(record, "_interleaved_review", False)
@@ -455,6 +483,7 @@ async def check_repository_instruction_targets(
     authorize_block: RepositoryAuthorizationBlock | None = None,
     discovery_scope: tuple[UUID, UUID] | None = None,
     before_remote_io: Callable[[], Awaitable[None]] | None = None,
+    read_cache: RepositoryReadCache | None = None,
 ) -> tuple[dict | None, bool]:
     """Check host-resolved targets before effects, using the existing read policy."""
     if checked_entries is None:
@@ -489,7 +518,7 @@ async def check_repository_instruction_targets(
     await repository_instructions_prompt(
         client, records, authorize, target_paths=paths, checked_entries=current_entries,
         authorize_block=authorize_block,
-        discovery_scope=discovery_scope, before_remote_io=before_remote_io,
+        discovery_scope=discovery_scope, before_remote_io=before_remote_io, read_cache=read_cache,
     )
     changed = any(
         (entry["status"] != "missing" or checked_entries.get(path, {}).get("status") == "loaded")

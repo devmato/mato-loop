@@ -21,6 +21,7 @@ from mato_loop_backend.agent.projection import (
     ContextError,
     ContextProjection,
     SummaryResult,
+    ToolPreviewCache,
 )
 from mato_loop_backend.agent.repository_instructions import repository_instruction_update
 from mato_loop_backend.media.attachments import AttachmentError, AttachmentService
@@ -531,6 +532,8 @@ class ContextManager:
         pseudonymization_enabled: bool = False,
         available_secret_references: set[str] | None = None,
         observations: ContextObservations | None = None,
+        preview_cache: ToolPreviewCache | None = None,
+        force_checkpoint: bool = False,
     ) -> ContextProjection:
         """Budget original projections with raw request estimates, before slack and safety."""
         provider_estimate = estimate_request
@@ -672,7 +675,8 @@ class ContextManager:
             agent_projection._strip_projection_metadata(messages)
             return ContextProjection(
                 messages, estimated, input_budget, compacted=compacted, context_summary=pending_summary,
-                checkpoint_reason=(("image-limit" if media_checkpoint else "context-limit") if compacted else None),
+                checkpoint_reason=(("provider-overflow" if force_checkpoint else
+                                    "image-limit" if media_checkpoint else "context-limit") if compacted else None),
                 reserved_output_tokens=reserved_output_tokens,
                 tool_preview_limits=preview_limits,
                 tool_result_diagnostics=result_diagnostics,
@@ -719,6 +723,7 @@ class ContextManager:
                 characters_per_token=characters_per_token,
                 live_tool_calls=live_tool_calls,
                 track_tool_previews=True,
+                preview_cache=preview_cache,
                 observations=observations,
                 records=records,
                 available_secret_references=available_secret_references,
@@ -744,7 +749,7 @@ class ContextManager:
                     or sum(image.attachment["size_bytes"] for image in images) > MAX_PROVIDER_IMAGE_BYTES)
 
         media_checkpoint = image_pressure(messages)
-        if estimated <= max(1, trigger_tokens) and not media_checkpoint:
+        if not force_checkpoint and estimated <= max(1, trigger_tokens) and not media_checkpoint:
             return await finish(messages, estimated)
 
         def has_retained_previews() -> bool:
@@ -806,11 +811,13 @@ class ContextManager:
         extending_previews = has_retained_previews() and any(
             message.get(agent_projection._HOST_FRESH_TOOL_PREVIEW) for message in messages
         )
-        if extending_previews and estimated <= input_budget and not media_checkpoint:
+        if not force_checkpoint and extending_previews and estimated <= input_budget and not media_checkpoint:
             return await finish(messages, estimated)
         fit_goal = min(trigger_tokens, input_budget) - reserved_output_tokens
         await fit_new_previews(fit_goal, latest_only=True)
-        if not media_checkpoint and (estimated <= trigger_tokens or (extending_previews and estimated <= input_budget)):
+        if not force_checkpoint and not media_checkpoint and (
+            estimated <= trigger_tokens or (extending_previews and estimated <= input_budget)
+        ):
             return await finish(messages, estimated)
 
         canonical_active = sorted(canonical_positions[item.id] for item in active_records)
@@ -832,7 +839,11 @@ class ContextManager:
                 boundary = agent_projection._compaction_boundary(active_records, boundary - 1, within_turn=False)
             return boundary
 
-        protected_start = checkpoint_boundary(settings.protected_recent_turns, within_turn=estimated > trigger_tokens)
+        protected_start = checkpoint_boundary(settings.protected_recent_turns, within_turn=force_checkpoint or estimated > trigger_tokens)
+        if force_checkpoint and not protected_start:
+            protected_start = checkpoint_boundary(1, within_turn=True)
+            if not protected_start:
+                raise ContextError("agent.contextWindowExceeded")
         # A completed turn belongs to the old prefix. Replace it at a summary boundary,
         # rather than changing previously sent result pages in place to fit the next turn.
         compacted = False

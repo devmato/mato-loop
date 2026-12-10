@@ -27,6 +27,11 @@ class PatchTextTests(unittest.TestCase):
             ("a\nb\nc\n", "@@\n a\n@@\n-c\n+C", "a\nb\nC\n"),
             ("a\n\n", "@@\n-\n+last\n*** End of File", "a\nlast\n"),
             ("a\r\n", "@@\n-a\n+A", "A\r\n"),
+            (
+                "  header\n  keep \t\n  old \n",
+                "@@ header\n   keep\n-  old\n+  new",
+                "  header\n  keep \t\n  new\n",
+            ),
         ]
         for content, body, expected in cases:
             with self.subTest(content=content, body=body):
@@ -54,4 +59,11 @@ class PatchTextTests(unittest.TestCase):
                 "hint": "Prefix update lines with a space, + or -; "
                 "blank context lines need a space.",
             },
+        )
+
+    def test_patch_mismatch_reports_hunk_and_rejects_ambiguous_fallback(self):
+        with self.assertRaises(AgentError) as rejected:
+            self.apply("a\n  same \n  same\t\n", "@@\n-a\n+A\n@@\n-  same\n+  changed")
+        self.assertEqual(
+            rejected.exception.params, {"hunk": 2, "target": "context", "reason": "ambiguous"}
         )

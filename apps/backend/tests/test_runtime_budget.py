@@ -23,7 +23,7 @@ from mato_loop_backend.agent.subagents import integration_ceiling_ids, permissio
 from mato_loop_backend.agent.tool_round import ToolBatchResult
 from mato_loop_backend.files.service import RootFileError
 from mato_loop_backend.models import ExecutionAgent, Message, WebSearchPolicy
-from mato_loop_backend.providers.base import ProviderResult, ToolCall
+from mato_loop_backend.providers.base import ProviderError, ProviderResult, ToolCall
 from mato_loop_backend.providers.service import ProviderService, UnresolvedToolPlaceholder
 from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.settings import IntegrationInstance, IntegrationSettings, ToolSettings
@@ -36,6 +36,39 @@ from mato_loop_backend.tools.registry import ToolRegistry
 from mato_loop_backend.tools.secrets import resolve_sudo_password
 
 pytestmark = pytest.mark.usefixtures("skill_library")
+
+
+@pytest.mark.parametrize("outcome", ["recovered", "overflow-again", "partial-response", "local-limit"])
+async def test_context_rejection_only_retries_once_before_response_output(monkeypatch, outcome):
+    db, run, _, projections, _ = await _runtime_setup(
+        monkeypatch, [ProviderResult(tool_calls=[_search_call("search", "Query")]), ProviderResult(content="Done.")],
+        input_budget_tokens=100_000,
+    )
+    complete = ProviderService.complete
+    attempts = 0
+
+    async def reject(db, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2 or (attempts == 3 and outcome == "overflow-again"):
+            if outcome == "partial-response":
+                await kwargs["on_delta"]("Partial response")
+            raise ProviderError("Context overflow", status_code=None if outcome == "local-limit" else 400,
+                                code="agent.contextWindowExceeded")
+        return await complete(db, **kwargs)
+
+    monkeypatch.setattr(ProviderService, "complete", staticmethod(reject))
+    if outcome == "recovered":
+        await AgentRuntime._execute_loop(db, run)
+    else:
+        with pytest.raises(ProviderError, match="Context overflow"):
+            await AgentRuntime._execute_loop(db, run)
+    retry = outcome in {"recovered", "overflow-again"}
+    assert ([params["force_checkpoint"] for params in projections],
+            tool_registry._execute_definition.await_count,
+            [message.content for message in _assistant_messages(db)]) == (
+                [False, False, True] if retry else [False, False], 1, ["", "Done."] if outcome == "recovered" else [""],
+            )
 
 
 @pytest.mark.parametrize("repair_fails", [False, True])

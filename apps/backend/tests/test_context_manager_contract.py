@@ -14,6 +14,7 @@ from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from mato_loop_backend.agent import projection as projection_module
 from mato_loop_backend.agent import turn_context
 from mato_loop_backend.agent.context import (
     ContextManager,
@@ -4250,7 +4251,7 @@ async def test_first_turn_shortens_tool_output_before_compaction(
     (service_module._chat_body, "messages", "chat_completions"),
     (service_module._responses_body, "input", "responses"),
 ])
-async def test_new_tool_output_does_not_rebudget_a_sent_preview(legacy, serialize, history_key, api_type) -> None:
+async def test_new_tool_output_does_not_rebudget_a_sent_preview(monkeypatch, legacy, serialize, history_key, api_type) -> None:
     session = _session()
     records = [_message(session.id, "user", "Compare the two results.")]
     db = AsyncMock(spec=AsyncSession)
@@ -4262,16 +4263,31 @@ async def test_new_tool_output_does_not_rebudget_a_sent_preview(legacy, serializ
         config={"api_type": api_type},
     )
 
-    async def wire():
-        projection = await _build_context(
-            db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
-            model=model, settings=settings, summarize=AsyncMock(),
-        )
-        prepared = await ProviderService.prepare_request(
-            provider=provider, model=model, messages=projection.messages, tools=[],
-        )
+    preview_cache = {}
+    render = Mock(wraps=projection_module._render_tool_result)
+    monkeypatch.setattr(projection_module, "_render_tool_result", render)
+
+    async def wire(*, reused=None):
+        async def assemble(cache):
+            projection = await _build_context(
+                db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+                model=model, settings=settings, summarize=AsyncMock(), preview_cache=cache,
+            )
+            prepared = await ProviderService.prepare_request(
+                provider=provider, model=model, messages=projection.messages, tools=[],
+            )
+            return projection, serialize(prepared.request)
+
+        render.reset_mock()
+        projection, cached = await assemble(preview_cache)
+        if reused is not None:
+            assert reused not in {call.args[0] for call in render.call_args_list}
+        _, rebuilt = await assemble(None)
+        if reused is not None:
+            assert reused in {call.args[0] for call in render.call_args_list}
+        assert json.dumps(cached) == json.dumps(rebuilt)
         record_tool_previews(records, projection)
-        return serialize(prepared.request)[history_key]
+        return cached[history_key]
 
     if legacy:
         for i in range(16):
@@ -4286,13 +4302,15 @@ async def test_new_tool_output_does_not_rebudget_a_sent_preview(legacy, serializ
         records.extend((_message(session.id, "assistant", "Evidence collected."),
                         _message(session.id, "user", "Check one more detail.")))
     before_wire = await wire() if legacy else None
+    previous_result = None
     for call_id in ("a", "b"):
         call = _message(session.id, "assistant", "")
         call.tool_calls = [{"id": call_id, "name": "read", "arguments": {}}]
         result = _message(session.id, "tool", call_id * (400 if legacy else 6_000))
         result.tool_call_id = call_id
         records.extend((call, result))
-        after_wire = await wire()
+        after_wire = await wire(reused=previous_result)
+        previous_result = result.id
         if before_wire is not None:
             assert json.dumps(after_wire[:len(before_wire)]) == json.dumps(before_wire)
         before_wire = after_wire
@@ -4689,6 +4707,23 @@ async def test_compaction_preserves_history_and_records_stable_summary_boundary(
     assert "cd/cdef" not in source
     assert "base64" not in source
     assert projection.messages[0]["attachments"][0]["historical"] is True
+
+
+async def test_overflow_recovery_checkpoints_even_below_soft_limit():
+    session = _session()
+    records = [_message(session.id, "user", "Earlier request"),
+               _message(session.id, "assistant", "Earlier reply"),
+               _message(session.id, "user", "Current request")]
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    projection = await _build_context(
+        db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        model=_model(context_window_tokens=32_000), settings=_settings(), force_checkpoint=True,
+        summarize=AsyncMock(return_value=SummaryResult("Earlier work", None)),
+    )
+    assert (projection.checkpoint_reason, projection.context_summary.covered_through_message_id) == (
+        "provider-overflow", records[1].id,
+    )
 
 
 async def test_completed_crossed_review_compacts_and_reloads_at_canonical_boundary():

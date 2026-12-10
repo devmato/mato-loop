@@ -67,7 +67,7 @@ pytestmark = pytest.mark.usefixtures("mock_db_settings")
 
 
 @pytest.mark.parametrize("outcome", ["supported", "unsupported", "timeout", "invalid"])
-async def test_server_token_count_uses_protected_request_and_caches_failures(monkeypatch, outcome):
+async def test_server_token_count_uses_protected_request_and_caches_failures(monkeypatch, caplog, outcome):
     provider = LlmProviderConfig(
         name="Local", adapter_type="openai-compatible", config={"base_url": "http://local.test/v1"},
     )
@@ -82,12 +82,13 @@ async def test_server_token_count_uses_protected_request_and_caches_failures(mon
     def respond(request):
         requests.append(request)
         if outcome == "timeout":
-            raise httpx.ReadTimeout("Unavailable")
+            raise httpx.ReadTimeout("sensitive details")
         return httpx.Response(404 if outcome == "unsupported" else 200, json={"count": True if outcome == "invalid" else 123})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     monkeypatch.setattr(token_counting.httpx, "AsyncClient", lambda **kwargs: client)
-    first = await ProviderService.count_input_tokens(AsyncMock(spec=AsyncSession), provider=provider, prepared=prepared)
+    with caplog.at_level("INFO", logger=token_counting.__name__):
+        first = await ProviderService.count_input_tokens(AsyncMock(spec=AsyncSession), provider=provider, prepared=prepared)
     if outcome == "supported":
         assert (first, str(requests[0].url), json.loads(requests[0].content)) == (
             123, "http://local.test/tokenize",
@@ -96,27 +97,38 @@ async def test_server_token_count_uses_protected_request_and_caches_failures(mon
     else:
         second = await ProviderService.count_input_tokens(AsyncMock(spec=AsyncSession), provider=provider, prepared=prepared)
         assert (first, second, len(requests)) == (None, None, 1)
+        assert [record.getMessage() for record in caplog.records if record.name == token_counting.__name__] == [
+            "Provider token count unavailable: " + {
+                "timeout": "ReadTimeout", "unsupported": "status=404", "invalid": "invalid count (status=200)",
+            }[outcome]
+        ]
 
 
-@pytest.mark.parametrize("responses", [False, True])
-def test_chat_usage_calibration_requires_matching_serialized_prefix(responses):
-    request = ProviderRequest(model="model", messages=[{"role": "user", "content": "Original"}],
-                              max_output_tokens=256)
-    sample = token_counting.ChatUsageSample.record(request, 100, 125, responses=responses)
+@pytest.mark.parametrize("api_type", ["chat_completions", "responses"])
+async def test_usage_calibration_scales_growth_without_a_serialized_prefix(api_type):
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible", config={"api_type": api_type})
+    model = ModelConfig(provider_id=provider.id, model_id="model")
+    user = {"role": "user", "content": "Original", "source_message_id": "user-1"}
+
+    async def prepare(messages, *, destination="original"):
+        return await ProviderService.prepare_request(
+            provider=provider, model=model, tools=[], messages=messages, replay_binding={"endpoint": destination},
+        )
+
+    original = await prepare([user])
+    sample = token_counting.ChatUsageSample.record(original.usage_history, 100, 250)
     assert sample is not None
     sample = token_counting.ChatUsageSample.restore(sample.snapshot())
     assert sample is not None
-    appended = replace(request, max_output_tokens=None,
-                       messages=[*request.messages, {"role": "assistant", "content": "Reply"}])
-    assert sample.calibrated_tokens(appended, 110, responses=responses) == 135
+    extended = [{**user, "content": "Changed host framing\nOriginal"},
+                {"role": "assistant", "content": "Reply", "source_message_id": "assistant-1"}]
+    assert sample.calibrated_tokens((await prepare(extended)).usage_history, 110) == 270
     for changed in (
-        replace(appended, messages=[{"role": "user", "content": "Compacted"}]),
-        replace(appended, model="different"),
-        replace(appended, continuation_scope={"endpoint": "http://other.test/v1"}),
-        replace(appended, tools=[{"name": "read", "parameters": {"type": "object"}}]),
-        replace(appended, reasoning_effort=ReasoningEffort.HIGH),
+        await prepare(extended, destination="other"),
+        await prepare([{**user, "source_message_id": "user-2"}]),
+        await prepare([{"role": "system", "content": "Summary", "_host_checkpoint": "end"}, *extended]),
     ):
-        assert sample.calibrated_tokens(changed, 110, responses=responses) == 110
+        assert sample.calibrated_tokens(changed.usage_history, 110) is None
 
 
 async def test_stale_server_count_cannot_bypass_final_budget():

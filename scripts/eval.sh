@@ -21,6 +21,7 @@ usage() {
         "  project-context      Evaluate project-first recall and result paging" \
         "  session-summary      Compare native retrieval with source-linked session summaries" \
         "  session-cache        Evaluate cache reuse across real sessions" \
+        "  context-budget       Measure Build context budgeting against dev Radiance" \
         "  codex-tool-updates   Verify append-only Responses tools on Codex standard models" \
         "  file-tools           Accept file mutations, repair presentation, and cache reuse in a real session" \
         "  coding-comparison    Compare persisted coding-run artifacts" \
@@ -42,6 +43,7 @@ case "${1:-}" in
     prompts) shift; compose run --rm --no-deps backend uv run python -m mato_loop_backend.prompt_eval "$@" ;;
     memory-extraction) shift; compose run --rm --no-deps backend uv run python /workspace/scripts/memory-extraction-eval.py "$@" ;;
     session-cache) shift; compose exec -T backend uv run --no-sync python -m mato_loop_backend.session_cache_eval "$@" ;;
+    context-budget) shift; compose exec -T backend uv run --no-sync python /workspace/scripts/context-budget-eval.py "$@" ;;
     codex-tool-updates) shift; compose exec -T backend uv run --no-sync python /workspace/scripts/codex-tool-updates-eval.py "$@" ;;
     file-tools) shift; compose run --rm --no-deps backend uv run python /workspace/scripts/file-tools-eval.py "$@" ;;
     coding-comparison) shift; compose run --rm --no-deps backend uv run python -m mato_loop_backend.coding_eval "$@" ;;
