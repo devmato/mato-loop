@@ -147,7 +147,10 @@ vi.mock('stores/automations', async () => {
   const store = reactive({ items: [], get visibleItems() { return this.items }, pendingRemovals: new Set(), fetchAutomations: vi.fn().mockResolvedValue(), deleteAutomation: vi.fn().mockResolvedValue() })
   return { useAutomationStore: () => store }
 })
-vi.mock('stores/execution-agents', () => ({ useExecutionAgentStore: () => ({ byId: (id) => id === 'agent-1' ? { connected: true, operations: [] } : null }) }))
+vi.mock('stores/execution-agents', async (importOriginal) => ({
+  ...await importOriginal(),
+  useExecutionAgentStore: () => ({ items: [], byId: (id) => id === 'agent-1' ? { connected: true, operations: [] } : null })
+}))
 vi.mock('stores/workspace', () => ({ useWorkspaceStore: () => workspace }))
 vi.mock('stores/search', () => ({ useSearchStore: () => ({ openDialog: vi.fn() }) }))
 vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm }) }))

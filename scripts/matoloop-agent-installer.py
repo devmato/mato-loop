@@ -657,6 +657,14 @@ def service_stop(*, check: bool = True) -> None:
     if sys.platform == "darwin":
         if service_loaded():
             run("launchctl", "bootout", service_target(), check=check)
+            # bootout can return before launchd removes the service registration.
+            deadline = time.monotonic() + 10
+            while service_loaded():
+                if time.monotonic() >= deadline:
+                    if check:
+                        fail("timed out waiting for launchd to remove the macOS LaunchAgent")
+                    break
+                time.sleep(0.1)
         return
     run("sudo", "systemctl", "stop", "matoloop-agent.service", check=check)
 

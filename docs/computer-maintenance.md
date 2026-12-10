@@ -52,8 +52,18 @@ provides the current instance default so the editor can show the effective setti
 Checks run after a connection has been registered, after changing the global default
 (inheriting computers only), and after changing a computer's override or sudo secret assignment.
 The WebSocket receive loop remains active while the background check dispatches its request.
-Backend restarts need no separate scan because Agents reconnect. There is no polling
-or automatic retry timer: busy or failed Agents wait for another event or a manual update.
+Backend restarts need no separate scan because Agents reconnect. A busy Agent
+can be checked again after another event without consuming an attempt. If the
+initial request was definitely not delivered, one automatic retry is eligible
+after two minutes. Its deadline and attempt count are stored with the maintenance
+job for the target revision. Failed or unconfirmed installs do not restart on
+reconnect; a manual update or another target remains possible.
+
+The WebUI uses the app event stream and the common progress notice for automatic
+updates. Expected connection errors are muted only for the Agent being updated.
+A pending retry is shown as information rather than a failure; the final confirmed
+result or unconfirmed outcome is shown separately.
+
 Matching versions, unpaired/revoked computers and unsupported Agents are skipped.
 Dirty or unknown backend builds cannot trigger an update. The same running-job lock
 and unknown-result window protect both manual and automatic starts.
@@ -131,7 +141,9 @@ Native Apple Silicon macOS uses the same installer lifecycle below
 `~/Library/Application Support/MatoLoop Agent`, with a user LaunchAgent instead of
 systemd. The Agent runs only while that user is logged in. An independent launchd
 maintenance job survives stopping the Agent and uses the existing authenticated
-completion endpoint. CLI and WebUI maintenance need no sudo or Homebrew; macOS
+completion endpoint. Activation waits for launchd to unregister the old service
+before loading the new one; rollback still restores the previous installation.
+CLI and WebUI maintenance need no sudo or Homebrew; macOS
 does not advertise administrator execution. See the [installation and native acceptance
 checklist](../apps/matoloop-agent/README.md#native-macos-installation-apple-silicon).
 

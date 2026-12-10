@@ -994,6 +994,7 @@ class MacOSInstallerTests(unittest.TestCase):
                 "XDG_BIN_HOME": str(base / "bin"),
             }
             loaded = False
+            unloading = False
             fail_bootstrap = False
             commands = []
             browser_modes = []
@@ -1005,17 +1006,21 @@ class MacOSInstallerTests(unittest.TestCase):
                 executable.touch()
 
             def fake_run(*command, **kwargs):
-                nonlocal loaded, fail_bootstrap
+                nonlocal loaded, unloading, fail_bootstrap
                 commands.append(command)
                 if command[:2] == ("launchctl", "bootstrap"):
+                    self.assertFalse(unloading, "bootstrap raced the pending bootout")
                     if fail_bootstrap:
                         fail_bootstrap = False
                         raise subprocess.CalledProcessError(1, command)
                     loaded = True
                 elif command[:2] == ("launchctl", "bootout"):
-                    loaded = False
+                    unloading = True
                 elif command[:2] == ("launchctl", "print") and "/" in command[2]:
                     if command[2].count("/") == 2:
+                        if unloading:
+                            unloading = loaded = False
+                            return subprocess.CompletedProcess(command, 0, stdout="")
                         return subprocess.CompletedProcess(
                             command,
                             0 if loaded else 113,

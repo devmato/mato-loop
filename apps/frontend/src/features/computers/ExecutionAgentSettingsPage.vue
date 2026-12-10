@@ -353,6 +353,9 @@ async function revoke(agent) {
 }
 
 function maintenanceLabel(job) {
+  if (job.retryAt && job.autoUpdate?.revision === agents.installationTarget?.revision) {
+    return 'Update: Erneuter Versuch geplant'
+  }
   const action = job.action === 'update' ? 'Update' : 'Deinstallation'
   const result = {
     running: 'läuft', succeeded: 'abgeschlossen', failed: 'fehlgeschlagen', unknown: 'Ergebnis unbekannt'

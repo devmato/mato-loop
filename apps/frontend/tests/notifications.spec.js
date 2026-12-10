@@ -8,7 +8,37 @@ vi.mock('quasar', () => ({
   Notify: { create: mocks.create }
 }))
 
-import { backendUnavailable, notifyBackendReachable, notifyBackendUnavailable, withRemovalNotice } from '../src/utils/notifications'
+import {
+  backendUnavailable, createAutomaticAgentUpdateNotices, notifyBackendReachable,
+  notifyBackendUnavailable, notifyError, withRemovalNotice
+} from '../src/utils/notifications'
+
+it('announces automatic updates without spamming expected disconnect errors', async () => {
+  vi.useFakeTimers()
+  const notices = createAutomaticAgentUpdateNotices(60_000)
+  const agent = { id: 'mac', displayName: 'Mac' }
+  const job = { automatic: true, jobId: 'update', status: 'running', startedAt: new Date().toISOString() }
+  const unavailable = { error: { code: 'executionAgent.unavailable' } }
+  try {
+    notices.sync([agent])
+    notices.sync([{ ...agent, maintenance: job }])
+    await vi.advanceTimersByTimeAsync(500)
+    notifyError(unavailable, undefined, 'mac')
+    notifyError(unavailable, undefined, 'linux')
+    const finished = { ...agent, maintenance: { ...job, status: 'succeeded' } }
+    notices.sync([finished])
+    notices.sync([finished])
+    expect(mocks.create.mock.calls.map(([notice]) => notice)).toEqual([
+      expect.objectContaining({ spinner: true, message: expect.stringContaining('Mac: Agent-Update wird installiert') }),
+      expect.objectContaining({ type: 'negative' }),
+      expect.objectContaining({ type: 'positive', message: 'Mac: Agent-Update abgeschlossen.' })
+    ])
+  } finally {
+    notices.dispose()
+    vi.useRealTimers()
+    vi.clearAllMocks()
+  }
+})
 
 describe('backend availability notification', () => {
   afterEach(() => {

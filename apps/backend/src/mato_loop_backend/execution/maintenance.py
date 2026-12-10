@@ -26,7 +26,9 @@ from mato_loop_backend.settings import GeneralSettings, SettingsStore
 
 logger = logging.getLogger(__name__)
 MAINTENANCE_LIMIT = timedelta(minutes=65)
+AUTO_UPDATE_RETRY_DELAY = timedelta(minutes=2)
 _auto_update_tasks: set[asyncio.Task] = set()
+_auto_update_retries: dict[UUID, asyncio.Task] = {}
 
 
 class InstallationTarget(BaseModel):
@@ -82,12 +84,25 @@ async def start_maintenance(
         operation = "maintenance.update.interrupt"
     revision = (target or installation_target()).revision if action == "update" else None
     previous = agent.maintenance
+    last_auto_update = (previous or {}).get("autoUpdate")
+    attempt = 0
+    if automatic:
+        attempt = (
+            last_auto_update["attempt"] + 1
+            if last_auto_update and last_auto_update["revision"] == revision else 1
+        )
+        last_auto_update = {"revision": revision, "attempt": attempt}
+    elif revision and (not last_auto_update or last_auto_update["revision"] != revision):
+        # A manual install must not be followed by an automatic install on reconnect.
+        last_auto_update = {"revision": revision, "attempt": 0}
     job_id = str(uuid4())
     agent.maintenance = {
         "jobId": job_id,
         "action": action,
         "status": "running",
         "startedAt": datetime.now(UTC).isoformat(),
+        **({"automatic": True} if automatic else {}),
+        **({"autoUpdate": last_auto_update} if last_auto_update else {}),
     }
     await db.commit()
     try:
@@ -123,9 +138,17 @@ async def start_maintenance(
             raise ApiError(409 if code != "maintenance.failed" else 502, code)
     except (ExecutionAgentError, ApiError) as exc:
         code = exc.code
-        unknown = code in {
+        # After dispatch, a lost connection is reported as outcomeUnknown, not unavailable or replaced.
+        not_dispatched = automatic and isinstance(exc, ExecutionAgentError) and code in {
+            "executionAgent.unavailable", "executionAgent.replaced",
+        }
+        unknown = not not_dispatched and code in {
             "executionAgent.outcomeUnknown", "executionAgent.timeout", "executionAgent.replaced"
         }
+        retry = (
+            datetime.now(UTC) + AUTO_UPDATE_RETRY_DELAY
+            if attempt == 1 and not_dispatched else None
+        )
         current = await db.get(ExecutionAgent, agent_id, with_for_update=True, populate_existing=True)
         if current and current.maintenance and current.maintenance["jobId"] == job_id:
             if code == "maintenance.busy" or (
@@ -137,8 +160,13 @@ async def start_maintenance(
                     **current.maintenance,
                     "status": "unknown" if unknown else "failed",
                     "errorCode": "maintenance.failed" if code.startswith("executionAgent.") else code,
+                    **({"retryAt": retry.isoformat()} if retry else {}),
                 }
+            else:
+                retry = None
             await db.commit()
+            if retry:
+                schedule_auto_update_retry(agent_id, retry)
         if isinstance(exc, ApiError):
             raise
         raise ApiError(
@@ -173,6 +201,15 @@ async def auto_update_agents(agent_id: UUID | None = None) -> None:
                         or (agent_id is None and agent.auto_update_enabled is not None)
                     ):
                         continue
+                    state = agent.maintenance or {}
+                    attempted = state.get("autoUpdate")
+                    if attempted and attempted["revision"] == target.revision:
+                        if not state.get("retryAt") or attempted["attempt"] >= 2:
+                            continue
+                        retry_at = datetime.fromisoformat(state["retryAt"])
+                        if retry_at > datetime.now(UTC):
+                            schedule_auto_update_retry(identifier, retry_at)
+                            continue
                     await start_maintenance(db, agent, "update", target=target, automatic=True)
             except ApiError as exc:
                 logger.info("Automatic Agent update for %s was not started: %s", identifier, exc.code)
@@ -189,8 +226,26 @@ def schedule_auto_updates(agent_id: UUID | None = None) -> None:
     task.add_done_callback(_auto_update_tasks.discard)
 
 
+def schedule_auto_update_retry(agent_id: UUID, retry_at: datetime) -> None:
+    if agent_id in _auto_update_retries:
+        return
+
+    async def retry() -> None:
+        try:
+            await asyncio.sleep(max(0, (retry_at - datetime.now(UTC)).total_seconds()))
+        finally:
+            _auto_update_retries.pop(agent_id, None)
+        await auto_update_agents(agent_id)
+
+    task = asyncio.create_task(retry())
+    _auto_update_retries[agent_id] = task
+    _auto_update_tasks.add(task)
+    task.add_done_callback(_auto_update_tasks.discard)
+
+
 async def stop_auto_updates() -> None:
     tasks = list(_auto_update_tasks)
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+    _auto_update_retries.clear()

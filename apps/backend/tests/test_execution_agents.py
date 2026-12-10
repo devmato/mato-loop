@@ -746,6 +746,37 @@ async def test_auto_update_records_auth_errors_but_defers_busy_agents(monkeypatc
     assert (agent.maintenance or {}).get("errorCode") == (None if code == "maintenance.busy" else code)
 
 
+async def test_auto_update_reconnect_only_retries_an_undelivered_job_once(monkeypatch, maintenance_setup):
+    agent, _, request = maintenance_setup
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=GeneralSettings(agentAutoUpdateEnabled=True)))
+    monkeypatch.setattr(maintenance, "schedule_auto_update_retry", Mock())
+    request.side_effect = ExecutionAgentError("executionAgent.unavailable")
+    await maintenance.auto_update_agents(agent.id)
+    await maintenance.auto_update_agents(agent.id)
+    attempts_before_retry = request.await_count
+
+    agent.maintenance = {**agent.maintenance, "retryAt": datetime.now(UTC).isoformat()}
+    await maintenance.auto_update_agents(agent.id)
+    await maintenance.auto_update_agents(agent.id)
+
+    assert (attempts_before_retry, request.await_count) == (1, 2)
+
+
+async def test_failed_manual_update_does_not_trigger_auto_update_on_reconnect(monkeypatch, maintenance_setup):
+    agent, db, request = maintenance_setup
+    agent.token_hash = hash_token("agent-key")
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=GeneralSettings(agentAutoUpdateEnabled=True)))
+    await maintenance.start_maintenance(db, agent, "update", sudo_password=None)
+    await complete_execution_agent_maintenance(
+        agent.id, execution_agents_route.UUID(agent.maintenance["jobId"]),
+        MaintenanceCompletion(status="failed"), db, "Bearer agent-key"
+    )
+
+    await maintenance.auto_update_agents(agent.id)
+
+    request.assert_awaited_once()
+
+
 @pytest.mark.parametrize("override", [True, False, None])
 async def test_update_override_triggers_a_check_only_when_changed(monkeypatch, maintenance_setup, override):
     agent, db, _ = maintenance_setup
