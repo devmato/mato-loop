@@ -326,6 +326,17 @@ export const streamActions = {
           payload.metadata?.sources
         )
         this.completedToolCallId = payload.toolCallId || null
+        if (payload.tool === 'end_turn' && !payload.metadata?.errorCode && payload.messageId
+          && payload.toolCallId && payload.createdAt && this.current?.id === sessionId) {
+          const messages = this.current.messages || []
+          // Keep the notice in place if run.completed arrives before the message fetch.
+          if (!messages.some((message) => message.id === payload.messageId)) {
+            this.current.messages = mergeMessages(messages, [{
+              id: payload.messageId, role: 'tool', runId, toolCallId: payload.toolCallId,
+              content: payload.output, createdAt: payload.createdAt
+            }])
+          }
+        }
         if (payload.tool === 'm365_file_save' && !payload.metadata?.errorCode) useOneDriveStore().noteChange()
         const refresh = this.refreshMessage(sessionId, payload.messageId)
         void refresh?.then(async (session) => {

@@ -4,6 +4,7 @@
       'chat-message',
       `chat-message--${message.role}`,
       {
+        'chat-message--compact-history': compactHistory,
         'chat-message--turn-continues': message.continuesAssistantTurn,
         'chat-message--search-target': highlighted
       }
@@ -22,6 +23,7 @@
       v-else-if="content || message.workHistory || message.generationStatus === 'interrupted'"
       :hide-provided-files="!readOnly"
       :read-only="readOnly"
+      :compact-history="compactHistory"
       :history="message.workHistory"
       :subagents="subagents"
       :activity="message.currentTurn ? live.activity : null"
@@ -235,6 +237,7 @@ const agentProfiles = useAgentProfileStore()
 const $q = useQuasar()
 const live = computed(() => props.readOnly ? props.readOnlyRun || emptyRun : chat)
 const content = computed(() => chatMessageText(props.message))
+const compactHistory = computed(() => Boolean(props.message.workHistory?.silentEnd && !content.value && !props.message.preparedReply))
 const copied = ref(false)
 let copyTimer
 let disposed = false

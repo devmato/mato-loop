@@ -21,6 +21,23 @@ describe('chat transcript', () => {
     expect(messages.map(chatMessageText)).toEqual(['Start', 'Done'])
   })
 
+  it('keeps the background job notice but adds no empty reply for a silent end', () => {
+    const { messages } = buildChatTranscript([
+      { id: 'user', role: 'user', content: 'Start' },
+      { id: 'notice', role: 'assistant', runId: 'run-1', content: 'Der Befehl läuft im Hintergrund.' },
+      ...['run-1', 'run-2'].flatMap(runId => [
+        ...(runId === 'run-2' ? [
+          { id: 'read', role: 'assistant', runId, toolCalls: [{ id: 'read-call', name: 'read_file' }] },
+          { id: 'read-result', role: 'tool', runId, toolCallId: 'read-call', content: '{"text":"example"}' }
+        ] : []),
+        { id: `${runId}-end`, role: 'assistant', runId, content: '', activeDurationMs: 200,
+          toolCalls: [{ id: `${runId}-call`, name: 'end_turn' }] },
+        { id: `${runId}-result`, role: 'tool', runId, toolCallId: `${runId}-call`, content: '{"ended":true}' }
+      ])
+    ])
+    expect(messages.map(chatMessageText)).toEqual(['Start', 'Der Befehl läuft im Hintergrund.'])
+  })
+
   it('keeps both run answers visible when a later run has no new user message', () => {
     const history = [
       { id: 'user', role: 'user', content: 'Question' },

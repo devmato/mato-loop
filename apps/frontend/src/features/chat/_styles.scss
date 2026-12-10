@@ -830,6 +830,10 @@
   max-width: 100%;
 }
 
+.chat-message--compact-history {
+  display: flow-root;
+}
+
 .chat-message__label {
   margin-bottom: 5px;
   color: var(--app-muted);
@@ -1348,6 +1352,11 @@
 .work-history {
   min-width: 0;
   display: flow-root;
+}
+
+.work-history--compact {
+  // Let the history button share space with the files or message metadata.
+  display: contents;
 }
 
 .work-history__meta-section {

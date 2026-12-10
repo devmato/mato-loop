@@ -867,6 +867,8 @@ async def execute_tool_batch(
         await run_events.publish(run.id, {
             "type": "tool.completed", "tool": call.name, "toolLabel": tool_label,
             "messageId": str(tool_message.id),
+            **({"createdAt": tool_message.created_at.isoformat()}
+               if call.name == "end_turn" and tool_message.created_at is not None else {}),
             "toolDisplay": display, "toolCallId": call.id,
             "output": content[:500], "metadata": metadata,
         })

@@ -3,8 +3,9 @@
     <slot />
   </template>
   <div
-    v-else-if="$slots.default || entries.length || running || unmatchedSubagents.length"
+    v-else-if="(!compactHistory && $slots.default) || entries.length || running || unmatchedSubagents.length"
     class="work-history"
+    :class="{ 'work-history--compact': compactHistory && !historyExpanded && !displayEntries.length && !outputEntries.length }"
   >
     <div class="work-history__meta-section float-right row items-center no-wrap">
       <div v-if="historyExpanded" class="work-history__meta row items-center no-wrap q-gutter-xs">
@@ -25,7 +26,7 @@
       </q-btn>
     </div>
 
-    <div v-if="displayEntries.length || $slots.default" class="work-history__timeline">
+    <div v-if="displayEntries.length || (!compactHistory && $slots.default)" class="work-history__timeline">
       <div v-if="displayEntries.length" class="work-history__entries" role="region" aria-label="Aktivitäten der Antworterstellung">
         <AgentActivityEntry
           v-for="entry in displayEntries"
@@ -89,6 +90,7 @@ const props = defineProps({
   subagents: { type: Array, default: () => [] },
   trustedImageOrigins: { type: Array, default: () => [] },
   readOnly: Boolean,
+  compactHistory: Boolean,
   hideProvidedFiles: Boolean,
   running: Boolean,
   expanded: { type: Boolean, default: null }

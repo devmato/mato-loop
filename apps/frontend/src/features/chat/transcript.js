@@ -1,5 +1,5 @@
 import { runWarningEntries } from 'src/features/chat/agent-activity'
-import { toolFileActions, toolFileAttachment, toolOpenFileActions } from 'src/features/files/attachments'
+import { toolFileActions, toolFileAttachment, toolOpenFileActions, toolOutputAttachments } from 'src/features/files/attachments'
 import { apiErrorMessage } from 'src/utils/api-errors'
 
 // Read reactive text only in the rendered row, not during transcript projection.
@@ -264,7 +264,20 @@ export function buildChatTranscript(
     const live = assistantSection.find((message) => message.id === liveMessage?.id)
     const liveHistory = live ? liveMessage.workHistory : null
     const reversedSection = [...assistantSection].reverse()
-    const finalAnswer = finalAssistantAnswer(assistantSection)
+    const currentTurn = running && (!runId || !sectionRunId || sectionRunId === runId) && assistantSection.some((message) => (
+      message === live || message._sourceIndex > lastUserIndex || (!liveContinuation && (
+        message.contextSummaryEntry?.current || message.toolCalls.some((tool) => tool.active || tool.approval || tool.question)
+      ))
+    ))
+    const lastResponse = reversedSection.find((message) => hasMessageText(message) || message.toolCalls.length)
+    const endTurn = lastResponse?.toolCalls.length === 1 ? lastResponse.toolCalls[0] : null
+    const silentEnd = !currentTurn && endTurn?.tool.name === 'end_turn' && !endTurn.result?.error
+      && /^\{\s*"ended"\s*:\s*true\s*\}$/u.test(endTurn.result?.content ?? '')
+      && !assistantSection.some((message) => message.kind === 'runtime_error' || message.generationStatus === 'interrupted')
+    // A silent end adds no reply, but it does not retract the last persisted status message.
+    const finalAnswer = silentEnd
+      ? reversedSection.find((message) => message.content?.trim())
+      : finalAssistantAnswer(assistantSection)
     if (finalAnswer && !finalAnswer.continuationSegment) {
       const partial = assistantSection.filter((message) => message.continuationSegment && message.content)
       if (partial.length) {
@@ -273,7 +286,7 @@ export function buildChatTranscript(
     }
     const workEntries = assistantSection.flatMap((message) => [
       ...(message.contextSummaryEntry ? [message.contextSummaryEntry] : []),
-      ...(message.reasoning
+      ...(message.reasoning && !(silentEnd && message === lastResponse && !hasMessageText(message))
         ? [{ key: `reasoning-${message.id || message._sourceIndex}`, type: 'reasoning', reasoning: message.reasoning }]
         : []),
       ...runWarningEntries(message.warnings, message.id || message._sourceIndex),
@@ -292,7 +305,7 @@ export function buildChatTranscript(
             }
           }]
         : []),
-      ...message.toolCalls.map((item) => ({ ...item, type: 'tool' }))
+      ...message.toolCalls.filter((item) => !silentEnd || item !== endTurn).map((item) => ({ ...item, type: 'tool' }))
     ])
     const reasoningItems = workEntries
       .filter((entry) => entry.type === 'reasoning')
@@ -307,16 +320,12 @@ export function buildChatTranscript(
     const activeDurationMs = reversedSection.find((message) => (
       Number.isInteger(message.activeDurationMs) && message.activeDurationMs >= 0
     ))?.activeDurationMs ?? null
-    const currentTurn = running && (!runId || !sectionRunId || sectionRunId === runId) && assistantSection.some((message) => (
-      message === live || message._sourceIndex > lastUserIndex || (!liveContinuation && (
-        message.contextSummaryEntry?.current || message.toolCalls.some((tool) => tool.active || tool.approval || tool.question)
-      ))
-    ))
-    if (workEntries.length || Number.isInteger(activeDurationMs) || liveHistory) {
+    if (workEntries.length || (!silentEnd && Number.isInteger(activeDurationMs)) || liveHistory) {
       const durations = reasoningItems.map((item) => item.observedDurationMs).filter(Number.isFinite)
       carrier.workHistory = {
         id: continuedHistoryId || `work-history-${turnRenderId || historyCarrier.id}`,
         entries: workEntries,
+        ...(silentEnd ? { silentEnd: true } : {}),
         observedDurationMs: durations.length ? durations.reduce((total, value) => total + value, 0) : null,
         activeDurationMs: liveHistory?.activeDurationMs ?? activeDurationMs,
         activeDurationUpdatedAt: liveHistory?.activeDurationUpdatedAt || null,
@@ -328,6 +337,14 @@ export function buildChatTranscript(
     response.fileActions = workEntries.flatMap((entry) => (
       entry.type === 'tool' ? toolOpenFileActions(entry.tool, entry.result) : []
     ))
+    const fileChanges = response.fileActions.filter((action) => action.operation !== 'provide')
+    const providedFiles = workEntries.flatMap((entry) => entry.type === 'tool'
+      ? toolFileActions(entry.result).filter((action) => action.operation === 'provide')
+      : [])
+    const hasVisibleOutput = carrier.preparedReply || fileChanges.length || providedFiles.length
+      || workEntries.some(({ type, tool, result }) => type === 'tool' && (
+        toolOutputAttachments(tool, result?.attachments).length || toolFileAttachment(tool, result)
+      ))
     const trustLevels = assistantSection.map((message) => message.trustLevel)
     const effectiveTrust = trustLevels.includes('private')
       ? 'private'
@@ -339,7 +356,7 @@ export function buildChatTranscript(
       if (message !== finalAnswer && message.kind !== 'runtime_error') {
         message.content = ''
         delete message.liveText
-        message.attachments = []
+        if (!silentEnd) message.attachments = []
       }
       message.toolCalls = []
       message.reasoning = null
@@ -357,15 +374,13 @@ export function buildChatTranscript(
       || hasMessageText(message)
       || message.generationStatus === 'interrupted'
       || message.attachments?.length
-      || message.workHistory
+      || (message.workHistory && (!silentEnd || hasVisibleOutput))
     ))
     if (visibleMessages.length) {
       const finalMessage = visibleMessages.at(-1)
       finalMessage.renderId = `reply-${turnRenderId || finalMessage.runId || finalMessage.id}`
-      finalMessage.fileChanges = response.fileActions.filter((action) => action.operation !== 'provide')
-      finalMessage.providedFiles = workEntries.flatMap((entry) => entry.type === 'tool'
-        ? toolFileActions(entry.result).filter((action) => action.operation === 'provide')
-        : [])
+      finalMessage.fileChanges = fileChanges
+      finalMessage.providedFiles = providedFiles
       visibleMessages[0].showAgentLabel = true
       visibleMessages.forEach((message, index) => {
         message.currentTurn = currentTurn

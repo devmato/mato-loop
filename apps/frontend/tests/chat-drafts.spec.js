@@ -17,6 +17,7 @@ vi.mock('src/utils/notifications', async (importOriginal) => ({ ...await importO
 vi.mock('quasar', async (importOriginal) => ({ ...await importOriginal(), Notify: { create: vi.fn() } }))
 
 import { useChatStore } from '../src/features/chat/store'
+import { buildChatTranscript, chatMessageText } from '../src/features/chat/transcript'
 import { useUserPreferencesStore } from '../src/features/settings/user-preferences-store'
 import { buildAttachmentFormData, MAX_ATTACHMENT_DRAFT_BYTES } from '../src/features/chat/attachments'
 import { loadDrafts, normalizedNewSessionDraft, sanitizedSessionOptions, sessionCreatePayload } from '../src/features/chat/state'
@@ -2244,6 +2245,27 @@ describe('chat drafts', () => {
     })
 
     expect(refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the silent-end notice visible while its tool result is being fetched', () => {
+    global.EventSource = EventSourceMock
+    const chat = useChatStore()
+    const notice = 'Der Befehl läuft im Hintergrund.'
+    chat.current = { id: 'session-1', messages: [
+      { id: 'notice', role: 'assistant', runId: 'run-1', content: notice, createdAt: '2026-01-01T00:00:00Z' },
+      { id: 'end', role: 'assistant', runId: 'run-1', createdAt: '2026-01-01T00:00:01Z',
+        toolCalls: [{ id: 'end-call', name: 'end_turn' }] }
+    ] }
+    chat.selectedSessionId = 'session-1'
+    chat.watchRun('session-1', 'run-1', { status: 'running' })
+    const source = EventSourceMock.instances[0]
+    source.emit('tool.completed', {
+      tool: 'end_turn', toolCallId: 'end-call', messageId: 'result',
+      createdAt: '2026-01-01T00:00:02Z', output: '{"ended": true}', metadata: {}
+    })
+    source.emit('run.completed', {})
+    expect(buildChatTranscript(chat.current.messages, [], { running: chat.running }).messages.map(chatMessageText))
+      .toEqual([notice])
   })
 
   it('keeps final file actions closed until explicitly opened', async () => {
