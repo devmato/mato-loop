@@ -941,6 +941,8 @@ def agent_identity_permission(
     *,
     changes_name: bool,
     changes_instructions: bool,
+    display_name: str | None = None,
+    instructions: str | None = None,
     persona_name: str | None = None,
     set_as_default: bool | None = None,
 ) -> PermissionRequest:
@@ -967,6 +969,12 @@ def agent_identity_permission(
         title="Agent-Persona ändern?",
         summary=summary,
         resource_display="Eigene Agent-Persona",
+        display_items=tuple(item for item in (
+            PermissionDisplayItem("Agent-Name", display_name) if display_name is not None else None,
+            PermissionDisplayItem("Persona-Anweisungen", instructions or "(leer)", "code") if instructions is not None else None,
+            PermissionDisplayItem("Persönlicher Standard", "ja" if set_as_default else "aufheben")
+            if set_as_default is not None else None,
+        ) if item is not None),
     )
 
 

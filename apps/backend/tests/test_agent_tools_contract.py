@@ -2492,6 +2492,11 @@ async def test_update_agent_identity_uses_ask_policy(monkeypatch, tmp_path, chan
     assert request.capability == "settings.agent_identity.update"
     assert request.resource_type == "agent_identity"
     assert request.resource_scope == str(context.session.user_id)
+    assert {item.label: item.value for item in request.display_items} == {
+        "Agent-Name": "Ada",
+        **({"Persona-Anweisungen": changes["instructions"]} if "instructions" in changes else {}),
+        **({"Persönlicher Standard": "ja" if changes["set_as_default"] else "aufheben"} if "set_as_default" in changes else {}),
+    }
     save.assert_awaited_once()
     assert identity.display_name == "Ada"
     assert (identity.profile_personas, identity.personas[0].instructions) == (

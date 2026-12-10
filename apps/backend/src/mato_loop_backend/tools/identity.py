@@ -79,6 +79,8 @@ async def _update_agent_identity(
                 context.session.user_id,
                 changes_name=arguments.display_name is not None,
                 changes_instructions=arguments.instructions is not None,
+                display_name=arguments.display_name,
+                instructions=arguments.instructions,
                 persona_name=(
                     effective_identity.persona.name
                     if targets_persona
