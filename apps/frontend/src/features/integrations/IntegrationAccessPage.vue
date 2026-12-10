@@ -65,8 +65,9 @@
       :inert="adapterBlocked"
       @submit.prevent="save"
     >
-      <AppSelect dense :model-value="profileId" outlined emit-value map-options label="Agentenprofil" :options="profileOptions" :disable="saving || loading" @update:model-value="selectProfile" />
-      <IntegrationPermissionEditor v-model="permissions" :key="profileId || 'default'" :data="permissionsData" :profile-id="profileId" :model-trust-enabled="auth.modelTrustEnabled" :disabled="adapterBlocked || saving" />
+      <AppSelect v-if="!permissionsData.personalRules" dense :model-value="profileId" outlined emit-value map-options label="Agentenprofil" :options="profileOptions" :disable="saving || loading" @update:model-value="selectProfile" />
+      <div v-else class="text-body2 app-muted">Deine eigenen Regeln gelten nur für dein Microsoft-Konto. Von der Administration deaktivierte Aktionen und Regeln für einzelne Agentenprofile haben Vorrang.</div>
+      <IntegrationPermissionEditor v-model="permissions" :key="profileId || 'default'" :data="permissionsData" :profile-id="profileId" :personal-rules="Boolean(permissionsData.personalRules)" :model-trust-enabled="auth.modelTrustEnabled" :disabled="adapterBlocked || saving" />
       <q-banner v-if="isMcp && !permissionsData.inherited.private?.resources.length" rounded class="app-surface-tonal">Dieser Server stellt derzeit keine Tools bereit.</q-banner>
       <q-banner v-if="!permissionsData?.inherited.private?.actions.length" rounded class="app-surface-tonal">Diese Integration bietet keine konfigurierbaren Ausführungsrechte.</q-banner>
       <q-card v-if="!profileId && supportsDefaultResources" flat class="app-surface-tonal">
@@ -172,7 +173,7 @@ const integrationId = computed(() => String(route.params.integrationId || route.
 const scope = computed(() => String(route.name).startsWith('admin-') ? 'instance' : 'personal')
 const isMcp = computed(() => ['mcp_streamable_http', 'mcp_stdio'].includes(permissionsData.value?.providerType))
 const adapterBlocked = computed(() => (
-  !permissionsData.value || (!isMcp.value && !integrations.adapterAvailable(permissionsData.value.providerType, scope.value))
+  !permissionsData.value || (!isMcp.value && !permissionsData.value.personalRules && !integrations.adapterAvailable(permissionsData.value.providerType, scope.value))
 ))
 const dirty = computed(() => Boolean(
     access.value && (JSON.stringify(requestPayload()) !== savedPayload.value || JSON.stringify(permissions.value) !== savedPermissions.value)

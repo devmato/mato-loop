@@ -42,7 +42,7 @@ Ohne eigene Regel gilt das [Freigabeverhalten](tools-und-integrationen.md#global
 
 Ressourcen wie Kalender oder Bücher lassen sich ein- und ausschalten, ohne ihre Regeln zu löschen. Profilabweichungen gehen dem gleichen Verbindungswert vor; Ressourcenrechte sind spezieller als allgemeine Aktionsrechte. Zum Anpassen einer nur geerbten Ressource wähle **Eigene Regel hinzufügen**, die Ressource und **Verfügbarkeit**.
 
-Die allgemeine Auswahl **Integrationen standardmäßig verfügbar** steht im Agentenprofil unter **Weitere Einstellungen**. Ausnahmen für einzelne Verbindungen bearbeitest du ausschließlich an der Verbindung. Persönliche Verbindungen können eigene Regeln für zugängliche globale oder eigene Profile erhalten; globale Verbindungen verwalten Administratoren für globale Profile.
+Die allgemeine Auswahl **Integrationen standardmäßig verfügbar** steht im Agentenprofil unter **Weitere Einstellungen**. Ausnahmen für einzelne Verbindungen bearbeitest du ausschließlich an der Verbindung. Persönliche Verbindungen können eigene Regeln für zugängliche globale oder eigene Profile erhalten; globale Verbindungen verwalten Administratoren für globale Profile. Für Microsoft 365 legst du zusätzlich [eigene Regeln für dein Konto](#eigene-regeln-ohne-ruckfrage-festlegen) fest.
 
 ### Werkzeuge sofort oder bei Bedarf laden
 
@@ -119,7 +119,19 @@ Die Info-Knöpfe neben **Microsoft 365** und **Signatur (optional)** zeigen Einr
 2. Öffne unter **Einstellungen > Integrationen > Verwaltung** die globale Verbindung (standardmäßig **Microsoft Graph**) und wähle **Bei Microsoft anmelden > Microsoft öffnen**. Melde dich mit deinem Firmenkonto an und bestätige die angeforderten Rechte. Gib beim Gerätecode den angezeigten Code ein. Lass MatoLoop geöffnet, bis **Microsoft 365 ist verbunden.** erscheint. Bei Browser-Anmeldung muss die angezeigte Rückruf-URL exakt zur Entra-Registrierung passen. MatoLoop speichert das Microsoft-Token getrennt für jeden Benutzer; das Client-Secret bleibt global.
 3. Wähle unter den persönlichen Microsoft-365-Rechten nur die Funktionen, die du verwenden möchtest, und speichere deine persönliche Signatur. Funktionen, die die Administration global deaktiviert hat, sind ausgegraut und nicht auswählbar. Danach verbindest du dein Microsoft-Konto und wählst **Verbindung testen**. Eine Änderung der ausgewählten Funktionen erfordert eine neue Microsoft-Anmeldung.
 
-Die Administration verwaltet nur die gemeinsame Konfiguration sowie die global erlaubten Funktionen. Benutzeranmeldung, persönliche Rechte, Signatur und postfachbezogener Verbindungstest gehören ausschließlich zu den persönlichen Einstellungen.
+Die Administration verwaltet nur die gemeinsame Konfiguration sowie die global erlaubten Funktionen. Benutzeranmeldung, persönliche Rechte, Signatur, eigene Ausführungsregeln und postfachbezogener Verbindungstest gehören ausschließlich zu den persönlichen Einstellungen.
+
+### Eigene Regeln ohne Rückfrage festlegen
+
+Du kannst für dein Microsoft-Konto selbst festlegen, welche Aktionen der Agent ohne Rückfrage ausführen darf, etwa Entwürfe erstellen.
+
+1. Öffne die Verbindung unter **Einstellungen > Integrationen > Verwaltung** und wechsle zu **Berechtigungen**.
+2. Wähle **Eigene Regel hinzufügen**, die Aktion, zum Beispiel **E-Mail-Entwürfe verwalten**, und **Automatisch**. Wähle **Übernehmen** und dann **Speichern**.
+
+Deine Regeln gelten nur für dein Konto und gehen den Verbindungsregeln der Administration vor. Von der Administration deaktivierte Aktionen kannst du nicht freischalten; Regeln der Administration für einzelne Agentenprofile haben Vorrang. Funktionen, die du unter **Persönliche Microsoft-365-Rechte** nicht aktiviert hast, bleiben trotz Regel nicht verfügbar. Verknüpft die Administration die Verbindung neu oder löscht sie, werden deine Regeln entfernt.
+
+!!! warning "Versand und Löschen bewusst freigeben"
+    Mit **Automatisch** für **E-Mails senden** oder **E-Mails löschen** führt der Agent diese Aktionen ohne deine Prüfung aus. Lass sie auf **Nachfragen**, wenn du Mails vor dem Versand kontrollieren möchtest.
 
 Im **Control Center > E-Mail** wählst du dein Konto. Start ist der Posteingang; **Unterordner** und **Übergeordnete Ordner** navigieren durch die Ordnerstruktur. Weitere Ordner, Mails und Anhänge lädst du bei Bedarf nach. Je nach Freigabe kannst du neue Mails mit Cc/Bcc und Anhängen verfassen, Antwortentwürfe speichern, vorhandene Entwürfe bearbeiten, senden und Mails löschen. Lade vor dem Bearbeiten alle Anhänge nach. Formatierte Outlook-Entwürfe zeigen unter **Nachricht (HTML)** ihren Quelltext; ändere HTML nur, wenn du mit dem Format vertraut bist. Ohne Textänderung bleiben Formatierung und Signatur unverändert. Normale Anhänge kannst du hinzufügen oder entfernen; eingebettete Bilder bleiben erhalten.
 
@@ -163,7 +175,7 @@ Freigaben zeigen die angefragte Aktion und ihre verfügbaren Angaben. Bei Lesefr
 
 1. Ergänze in Entra unter **API-Berechtigungen > Microsoft Graph > Delegierte Berechtigungen** `Mail.ReadWrite` statt `Mail.Read`. `Mail.Send` und Kalenderrechte sind nicht nötig.
 2. Aktiviere in MatoLoop **E-Mail-Entwürfe in Outlook erstellen** und wähle **Speichern**. Das setzt Anmeldung und Zugriffsfreigaben zurück. Melde dich erneut an und bestätige die Rechte. Ist die Entwurfsoption bereits aktiviert, ist keine neue Anmeldung nötig.
-3. Prüfe **Berechtigungen > E-Mail-Entwürfe verwalten** und die Profilverfügbarkeit.
+3. Prüfe **Berechtigungen > E-Mail-Entwürfe verwalten** und die Profilverfügbarkeit. Ohne Rückfrage erlaubst du Entwürfe mit einer [eigenen Regel](#eigene-regeln-ohne-ruckfrage-festlegen).
 
 Bitte etwa: „Erstelle einen Entwurf an name@example.com mit Betreff Test und Text Hallo.“ Für eine Antwort nenne die ursprüngliche Mail; sie richtet sich an deren Absender beziehungsweise Antwortadresse und verwendet das Betreffpräfix **Aw:**. Unter deinem Antworttext und deiner Signatur bleibt die ursprüngliche Mail wie in Outlook als Zitat erhalten. Bei unklarem Ergebnis prüfe vor einem neuen Versuch den Entwurfsordner.
 

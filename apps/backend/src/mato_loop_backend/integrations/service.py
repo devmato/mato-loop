@@ -158,9 +158,18 @@ async def save_with_policy_cleanup(
         integration_id = str(clear_policies)
         if tools.resource_labels.pop(integration_id, None) is not None:
             await _save_settings(db, tools, owner_id)
+        if owner_id is None:
+            await _clear_personal_permission_rules(db, clear_policies)
     await _save_settings(db, settings, owner_id)
     await db.commit()
     return settings
+
+
+async def _clear_personal_permission_rules(db: AsyncSession, integration_id: UUID) -> None:
+    for user_id in await SettingsStore.list_user_scopes(db, UserIntegrationSettings):
+        personal = await SettingsStore.load(db, UserIntegrationSettings, user_id=user_id, for_update=True)
+        if personal.shared_permissions.pop(integration_id, None) is not None:
+            await _save_settings(db, personal, user_id)
 
 
 class CredentialIntegrationService:

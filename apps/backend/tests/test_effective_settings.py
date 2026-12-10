@@ -224,6 +224,31 @@ async def test_effective_integrations_ignores_legacy_personal_microsoft365(
     assert effective.instances[0].owner_id == user_id
 
 
+async def test_effective_integrations_applies_personal_rules_below_admin_disabled(
+    monkeypatch,
+) -> None:
+    shared = IntegrationInstance(
+        name="Shared Microsoft 365",
+        integration_type="microsoft365",
+        adapter_type="microsoft_graph",
+        config={"tenant_id": str(uuid4()), "client_id": str(uuid4())},
+        permissions={"private_permissions": {"policies": {"mail.send": "disabled"}}},
+    )
+    personal = UserIntegrationSettings(shared_permissions={shared.id: {
+        "private_permissions": {"policies": {"mail.drafts": "auto", "mail.send": "auto"}},
+    }})
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=IntegrationSettings(instances=[shared])))
+    monkeypatch.setattr(SettingsStore, "load_optional", AsyncMock(return_value=personal))
+    monkeypatch.setattr(
+        "mato_loop_backend.integrations.microsoft365.oauth.delegated_payload",
+        AsyncMock(return_value=(oauth.OAuthCredential(config=client.Microsoft365Config.model_validate(shared.config)), None)),
+    )
+
+    effective = await load_effective_integrations(AsyncMock(spec=AsyncSession), uuid4())
+
+    assert effective.instances[0].permissions.private_permissions.policies == {"mail.drafts": "auto", "mail.send": "disabled"}
+
+
 async def test_effective_integrations_excludes_unowned_agent_bindings(monkeypatch) -> None:
     user_id = uuid4()
     global_agent = IntegrationInstance(

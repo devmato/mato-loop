@@ -7,7 +7,7 @@
   <div class="row justify-end q-gutter-sm q-mb-md">
     <q-btn v-if="profileId" flat round dense icon="delete_outline" aria-label="Alle eigenen Regeln und Einstellungen entfernen" color="negative" :disable="disabled || !hasOverrides" @click="removeAll" />
     <q-btn v-if="profileId && permissions.available == null" flat no-caps icon="tune" color="primary" label="Verfügbarkeit anpassen" :disable="disabled || Boolean(data.nativeTool)" @click="edit('', 'availability')" />
-    <q-btn v-if="permissions.toolLoading == null" flat no-caps icon="manage_search" color="primary" label="Tool-Ladeverhalten anpassen" :disable="disabled || Boolean(data.nativeTool)" @click="edit('', 'tool_loading')" />
+    <q-btn v-if="!personalRules && permissions.toolLoading == null" flat no-caps icon="manage_search" color="primary" label="Tool-Ladeverhalten anpassen" :disable="disabled || Boolean(data.nativeTool)" @click="edit('', 'tool_loading')" />
     <q-btn v-if="groups.private[0].actions.length" flat no-caps icon="add" color="primary" label="Eigene Regel hinzufügen" :disable="disabled" @click="edit()" />
   </div>
   <q-card v-if="profileId && permissions.available != null" flat class="app-surface q-mb-md">
@@ -23,7 +23,7 @@
       <q-btn flat round dense icon="delete_outline" aria-label="Eigenes Tool-Ladeverhalten entfernen" :disable="disabled" @click="removeLoading()" />
     </q-card-section>
   </q-card>
-  <div v-else-if="!data.nativeTool" class="text-caption app-muted q-mb-md">Tool-Ladeverhalten – Vorgabe: {{ data.inheritedToolLoading === 'all' ? 'Sofort' : 'Bei Bedarf' }}.</div>
+  <div v-else-if="!data.nativeTool && !personalRules" class="text-caption app-muted q-mb-md">Tool-Ladeverhalten – Vorgabe: {{ data.inheritedToolLoading === 'all' ? 'Sofort' : 'Bei Bedarf' }}.</div>
   <q-card v-if="!hasVisibleOverrides && !data.nativeTool" flat class="app-surface q-mb-md"><q-card-section class="app-muted">Keine eigenen Regeln. Es gelten die Vorgaben.</q-card-section></q-card>
   <PermissionFields v-model="permissions" :groups-by-trust="groups" :resources="visibleResources" :model-trust-enabled="modelTrustEnabled" overrides-only resource-overrides-only>
     <template #policy="{ action, audience, resource }">
@@ -42,7 +42,7 @@
     </template>
     <template #resource-controls="{ resource }">
       <div class="row items-center no-wrap">
-        <q-toggle dense :model-value="resource.available" :aria-label="`${resource.label}: verfügbar`" :disable="disabled" @update:model-value="permissions.resourceAvailability[resource.key] = $event" />
+        <q-toggle v-if="!personalRules" dense :model-value="resource.available" :aria-label="`${resource.label}: verfügbar`" :disable="disabled" @update:model-value="permissions.resourceAvailability[resource.key] = $event" />
         <q-btn flat round dense icon="add" :aria-label="`${resource.label}: Eigene Regel hinzufügen`" :disable="disabled" @click="edit(resource.key)" />
         <q-btn v-if="Object.hasOwn(permissions.resourceAvailability, resource.key)" flat round dense icon="undo" :aria-label="`${resource.label}: Verfügbarkeit erben`" :disable="disabled" @click="removeAvailability(resource.key)" />
       </div>
@@ -86,7 +86,7 @@ import PermissionFields from 'src/features/settings/PermissionFields.vue'
 import { policyOverride, setPolicyOverride } from 'src/features/agent-profiles/policy'
 
 const permissions = defineModel({ type: Object, required: true })
-const props = defineProps({ data: { type: Object, required: true }, profileId: { type: String, default: null }, modelTrustEnabled: Boolean, disabled: Boolean })
+const props = defineProps({ data: { type: Object, required: true }, profileId: { type: String, default: null }, personalRules: Boolean, modelTrustEnabled: Boolean, disabled: Boolean })
 const $q = useQuasar()
 const { confirm } = useConfirm()
 const policyLabels = { auto: 'Automatisch', ask: 'Nachfragen', disabled: 'Deaktiviert' }
@@ -112,10 +112,10 @@ const path = (resource, capability) => resource ? [resource, capability] : [capa
 const policies = (trust, resource) => resource ? branch(trust).resourcePolicies : branch(trust).policies
 const ownPolicy = (trust, resource, capability) => policyOverride(policies(trust, resource), path(resource, capability))
 const actionOptions = computed(() => [
-  ...(draft.value.resource && permissions.value.resourceAvailability[draft.value.resource] == null ? [{ label: 'Verfügbarkeit', value: 'availability' }] : []),
+  ...(!props.personalRules && draft.value.resource && permissions.value.resourceAvailability[draft.value.resource] == null ? [{ label: 'Verfügbarkeit', value: 'availability' }] : []),
   ...groups.value.private[0].actions.filter(action => (!selectedResource.value?.applicableCapabilities || selectedResource.value.applicableCapabilities.includes(action.capability)) && (editing.value || audiences.value.some(({ value }) => ownPolicy(value, draft.value.resource, action.capability) === 'inherit'))).map(action => ({ label: action.label, value: action.capability }))
 ])
-const policyOptions = computed(() => (groups.value.private[0].actions.find(action => action.capability === draft.value.capability)?.allowedPolicies || ['disabled', 'ask', 'auto']).map(value => ({ label: policyLabels[value], value })))
+const policyOptions = computed(() => (groups.value[draft.value.trust]?.[0].actions.find(action => action.capability === draft.value.capability)?.allowedPolicies || ['disabled', 'ask', 'auto']).map(value => ({ label: policyLabels[value], value })))
 function inheritedPolicy(trust) {
   const { resource, capability } = draft.value
   const action = groups.value[trust][0].actions.find(item => item.capability === capability)

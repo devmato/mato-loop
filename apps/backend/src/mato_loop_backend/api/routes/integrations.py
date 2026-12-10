@@ -120,12 +120,15 @@ from mato_loop_backend.settings import (
 from mato_loop_backend.settings.effective import (
     apply_integration_permissions,
     integration_profile_available,
+    integration_tool_loading,
     load_effective_agent_profiles,
+    supports_personal_permission_rules,
 )
 from mato_loop_backend.settings.models import (
     AgentProfileAccessOverrides,
     AgentProfileOverrides,
     IntegrationPermissions,
+    ToolExecutionPolicy,
     TrustLevel,
 )
 from mato_loop_backend.tools.catalog import tool_registry
@@ -2006,6 +2009,106 @@ async def update_profile_integration_availability(
     return await get_profile_integration_availability(profile_id, user, db, scope)
 
 
+async def _personal_rules_instance(db, user, scope, integration_id) -> IntegrationInstance | None:
+    if scope != "personal":
+        return None
+    settings = await SettingsStore.load(db, IntegrationSettings)
+    instance = api_integration_access._integration(settings, integration_id)
+    if (
+        instance is None
+        or not supports_personal_permission_rules(instance)
+        or settings.availability_for(instance.adapter_type) == IntegrationAdapterAvailability.DISABLED
+    ):
+        return None
+    return instance
+
+
+def _locked_capabilities(instance: IntegrationInstance, trust: TrustLevel) -> set[str]:
+    branch = getattr(instance.permissions, f"{trust.value}_permissions")
+    return {key for key, value in branch.policies.items() if value == ToolExecutionPolicy.DISABLED}
+
+
+async def _personal_rules_payload(db, user, instance: IntegrationInstance) -> dict:
+    actions = tool_registry.integration_resource_actions(instance)
+    resources = await api_integration_resources._integration_resources(db, instance) if actions else ()
+    tools = await SettingsStore.load(db, ToolSettings)
+    apply_integration_permissions(tools, IntegrationSettings(instances=[instance]))
+    inherited = {}
+    for trust in TrustLevel if actions else ():
+        payload = api_integration_resources._access_payload(instance, resources, tools.model_copy(deep=True).select_trust(trust))
+        locked = _locked_capabilities(instance, trust)
+        for action in payload["actions"]:
+            if action["capability"] in locked:
+                action["allowedPolicies"] = [ToolExecutionPolicy.DISABLED.value]
+        inherited[trust.value] = payload
+    personal = await SettingsStore.load_optional(db, UserIntegrationSettings, user_id=user.id)
+    configured = personal.shared_permissions.get(instance.id) if personal is not None else None
+    return {
+        "integrationId": str(instance.id), "name": instance.name, "providerType": instance.adapter_type,
+        "nativeTool": None,
+        "personalRules": True,
+        "permissions": (configured or IntegrationPermissions()).model_dump(mode="json", by_alias=True),
+        "inherited": inherited,
+        "inheritedAvailable": True,
+        "inheritedToolLoading": integration_tool_loading(instance, None),
+        "profiles": [],
+    }
+
+
+def _validate_permission_rules(
+    instance: IntegrationInstance, payload: IntegrationPermissions, existing: IntegrationPermissions, resources: tuple,
+) -> None:
+    actions = tool_registry.integration_resource_actions(instance)
+    allowed = {action.capability: set(action.allowed_policies) for action in actions}
+    resource_by_key = {item.key: item for item in resources}
+    for key, value in payload.resource_availability.items():
+        if key not in resource_by_key and existing.resource_availability.get(key) != value:
+            raise ApiError(422, "validation.invalidChoice", field="resourceAvailability")
+    for field in ("private_permissions", "public_permissions"):
+        branch = getattr(payload, field)
+        old = getattr(existing, field)
+        for key, policies in [(None, branch.policies), *branch.resource_policies.items()]:
+            previous = old.policies if key is None else old.resource_policies.get(key, {})
+            if any((capability not in allowed or policy not in allowed[capability]) and previous.get(capability) != policy for capability, policy in policies.items()):
+                raise ApiError(422, "validation.invalidChoice", field=field)
+        for key, policies in branch.resource_policies.items():
+            resource = resource_by_key.get(key)
+            if (resource is None and old.resource_policies.get(key) != policies) or resource is not None and any(
+                resource.applicable_capabilities is not None and capability not in resource.applicable_capabilities
+                for capability in policies
+            ):
+                raise ApiError(422, "validation.invalidChoice", field=field)
+
+
+async def _update_personal_rules(db, user, scope, instance: IntegrationInstance, payload: IntegrationPermissions) -> dict:
+    if payload.available is not None or payload.tool_loading is not None or payload.resource_availability:
+        raise ApiError(422, "validation.invalidChoice", field="permissions")
+    actions = tool_registry.integration_resource_actions(instance)
+    resources = await api_integration_resources._integration_resources(db, instance) if actions else ()
+    personal = await SettingsStore.load(db, UserIntegrationSettings, user_id=user.id, for_update=True)
+    current = await _personal_rules_instance(db, user, scope, instance.id)
+    if current is None or current.model_dump(mode="json") != instance.model_dump(mode="json"):
+        raise ApiError(409, "integration.changed")
+    existing = personal.shared_permissions.get(instance.id, IntegrationPermissions())
+    _validate_permission_rules(instance, payload, existing, resources)
+    for trust in TrustLevel:
+        locked = _locked_capabilities(instance, trust)
+        branch = getattr(payload, f"{trust.value}_permissions")
+        if any(
+            capability in locked and policy != ToolExecutionPolicy.DISABLED
+            for policies in (branch.policies, *branch.resource_policies.values())
+            for capability, policy in policies.items()
+        ):
+            raise ApiError(422, "validation.invalidChoice", field=f"{trust.value}_permissions")
+    if any(branch.policies or branch.resource_policies for branch in (payload.private_permissions, payload.public_permissions)):
+        personal.shared_permissions[instance.id] = payload
+    else:
+        personal.shared_permissions.pop(instance.id, None)
+    await SettingsStore.save(db, personal, user_id=user.id)
+    await db.commit()
+    return await _personal_rules_payload(db, user, instance)
+
+
 async def _permission_instance(db, user, scope, integration_id, *, for_update=False):
     settings, owner_id = await api_integration_access._load_scoped_integrations(db, scope, user, for_update=for_update)
     instance = api_integration_access._integration(settings, integration_id)
@@ -2025,7 +2128,15 @@ async def get_integration_permissions(
     scope: SettingsApiScope = "personal",
     profile_id: UUID | None = None,
 ) -> dict:
-    _settings, owner_id, instance = await _permission_instance(db, user, scope, integration_id)
+    try:
+        _settings, owner_id, instance = await _permission_instance(db, user, scope, integration_id)
+    except ApiError as exc:
+        shared = await _personal_rules_instance(db, user, scope, integration_id) if exc.status_code == 404 else None
+        if shared is None:
+            raise
+        if profile_id is not None:
+            raise ApiError(404, "agentProfile.notFound") from exc
+        return await _personal_rules_payload(db, user, shared)
     profiles = await load_effective_agent_profiles(db, user.id, include_integrations=False, include_personal=owner_id is not None)
     if profile_id is not None and not any(item.id == profile_id for item in profiles.profiles):
         raise ApiError(404, "agentProfile.notFound")
@@ -2049,7 +2160,6 @@ async def get_integration_permissions(
     if native_tool:
         configured = IntegrationPermissions()
     inherited_available = True
-    from mato_loop_backend.settings.effective import integration_tool_loading
 
     inherited_instance = instance.model_copy(deep=True)
     if profile is not None:
@@ -2077,7 +2187,15 @@ async def update_integration_permissions(
     scope: SettingsApiScope = "personal",
     profile_id: UUID | None = None,
 ) -> dict:
-    _settings, owner_id, instance = await _permission_instance(db, user, scope, integration_id)
+    try:
+        _settings, owner_id, instance = await _permission_instance(db, user, scope, integration_id)
+    except ApiError as exc:
+        shared = await _personal_rules_instance(db, user, scope, integration_id) if exc.status_code == 404 else None
+        if shared is None:
+            raise
+        if profile_id is not None:
+            raise ApiError(404, "agentProfile.notFound") from exc
+        return await _update_personal_rules(db, user, scope, shared, payload)
     adapter = integration_adapter(instance.integration_type, instance.adapter_type)
     if adapter is not None and adapter.native_tool and (
         payload.available is not None or payload.tool_loading is not None or payload.resource_availability
@@ -2091,27 +2209,9 @@ async def update_integration_permissions(
     elif payload.available is not None:
         raise ApiError(422, "validation.invalidChoice", field="available")
     actions = tool_registry.integration_resource_actions(instance)
-    allowed = {action.capability: set(action.allowed_policies) for action in actions}
     resources = await api_integration_resources._integration_resources(db, instance) if actions else ()
-    resource_by_key = {item.key: item for item in resources}
     existing = instance.profile_permissions.get(profile_id, IntegrationPermissions()) if profile_id is not None else instance.permissions
-    for key, value in payload.resource_availability.items():
-        if key not in resource_by_key and existing.resource_availability.get(key) != value:
-            raise ApiError(422, "validation.invalidChoice", field="resourceAvailability")
-    for field in ("private_permissions", "public_permissions"):
-        branch = getattr(payload, field)
-        old = getattr(existing, field)
-        for key, policies in [(None, branch.policies), *branch.resource_policies.items()]:
-            previous = old.policies if key is None else old.resource_policies.get(key, {})
-            if any((capability not in allowed or policy not in allowed[capability]) and previous.get(capability) != policy for capability, policy in policies.items()):
-                raise ApiError(422, "validation.invalidChoice", field=field)
-        for key, policies in branch.resource_policies.items():
-            resource = resource_by_key.get(key)
-            if (resource is None and old.resource_policies.get(key) != policies) or resource is not None and any(
-                resource.applicable_capabilities is not None and capability not in resource.applicable_capabilities
-                for capability in policies
-            ):
-                raise ApiError(422, "validation.invalidChoice", field=field)
+    _validate_permission_rules(instance, payload, existing, resources)
     revision = instance.model_dump(mode="json")
     settings, current_owner, current = await _permission_instance(db, user, scope, integration_id, for_update=True)
     if current_owner != owner_id or current.model_dump(mode="json") != revision:
