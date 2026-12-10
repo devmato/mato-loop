@@ -243,8 +243,8 @@ async def build_turn_context(
     }
     host_context = host_context or {}
     if replay_binding is None:
-        replay_binding = await ProviderService.context_destination(
-            db, request_options["provider"], trust_level, pseudonymization_enabled,
+        replay_binding = ProviderService.context_destination(
+            request_options["provider"], trust_level, pseudonymization_enabled,
         )
     round_observations.update((key, (host_context.get(key, ""), replay_binding)) for key in sorted(DESTINATION_CONTEXT))
     round_observations.update((key, (text, replay_binding)) for key, text in host_context.items())

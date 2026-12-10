@@ -76,13 +76,7 @@ async def operation(
         refreshed,
         accept="text/event-stream" if request.stream else "application/json",
     )
-    replay_destination = request.continuation_scope.get("replayDestination")
     account_id = refreshed.get("account_id")
-    if (replay_destination and replay_destination.get("account") != account_id) or any(
-        (binding := message.get("_host_context_destination")) and binding.get("account") != account_id
-        for message in request.messages
-    ):
-        raise ProviderError("Codex account changed while preparing context", code="provider.configurationInvalid")
     headers["OpenAI-Beta"] = "responses=experimental"
     if request.prompt_cache_key:
         headers["session-id"] = request.prompt_cache_key

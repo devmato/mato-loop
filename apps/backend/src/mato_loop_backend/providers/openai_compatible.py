@@ -718,6 +718,8 @@ def _safe_provider_text(value: Any, *, limit: int) -> str | None:
 def _provider_error_code(error: Any) -> str | None:
     if not isinstance(error, dict):
         return None
+    if error.get("code") == "invalid_encrypted_content":
+        return "provider.invalidEncryptedContent"
     if any(
         error.get(key) in (
             "context_length_exceeded", "context_window_exceeded", "exceed_context_size_error"

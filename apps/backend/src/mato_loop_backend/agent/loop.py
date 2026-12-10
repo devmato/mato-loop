@@ -671,14 +671,13 @@ async def execute_loop_body(
             if metadata.get("agentProfileInstructions") != turn_profile:
                 profile_anchor.provider_data = {**data, "_matoloop": {**metadata, "agentProfileInstructions": turn_profile}}
                 await db.commit()
-        replay_binding = await ProviderService.context_destination(
-            db, provider, model_trust_level, run_pseudonymization_enabled,
+        replay_binding = ProviderService.context_destination(
+            provider, model_trust_level, run_pseudonymization_enabled,
         )
         render_system_prompt = partial(
             general_system_prompt,
             chat_session,
             model_trust_level=model_trust_level,
-            replay_context=bool(replay_binding),
             delegated=delegated,
             agent_identity=agent_identity,
             persona=agent_identity.persona,

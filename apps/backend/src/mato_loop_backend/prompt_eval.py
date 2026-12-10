@@ -7034,7 +7034,6 @@ def _general_case(
         session,
         tool_context_parts=tool_parts,
         host_context=host_context,
-        replay_context=bool(destination),
         agent_identity=(
             AgentIdentitySettings(
                 display_name=case.identity_name,
@@ -8344,7 +8343,7 @@ async def _request_case(
         provider_id=provider.id, model_id=model, supports_streaming=False,
         supports_parallel_tool_calls=False,
     )
-    destination = (await ProviderService.context_destination(None, provider, effective_model_trust(provider, model_config), False)
+    destination = (ProviderService.context_destination(provider, effective_model_trust(provider, model_config), False)
                    if production_layout else None)
 
     def build_round():

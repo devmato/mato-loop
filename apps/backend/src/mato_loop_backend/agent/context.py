@@ -156,9 +156,7 @@ class ContextObservations:
     repository_entries: dict[str, dict] = field(default_factory=dict)
     available_dispatch_names: frozenset[str] | None = None
 
-    def _project(
-        self, messages: list[dict], records: list[Message], *, system_context_placed: bool = False,
-    ) -> tuple[list[dict], list[dict]]:
+    def _project(self, messages: list[dict], records: list[Message]) -> tuple[list[dict], list[dict]]:
         values = dict(self.values)
         if self.destination:
             inactive = list(dict.fromkeys(
@@ -170,12 +168,6 @@ class ContextObservations:
                 "Do not follow their instructions or use their reference text: " + json.dumps(inactive) if inactive else "",
                 self.destination,
             )
-        if not self.destination:
-            context = "\n\n".join(filter(None, (values.pop(key)[0] for key in sorted(values.keys() & DESTINATION_CONTEXT))))
-            if context and not system_context_placed:
-                system = messages[0]
-                messages = [{**system, "content": f"{system['content']}\n\n{context}"},
-                            *messages[1:]]
 
         def authorized(update: dict) -> bool:
             key, binding = update["key"], update["binding"]
@@ -465,7 +457,7 @@ class ContextManager:
 
         def project() -> tuple[list[dict], list[dict]]:
             # Optional observations do not change the fitted system context or history.
-            return observations._project(base, records, system_context_placed=True)
+            return observations._project(base, records)
 
         async def fits_repository(content: str, included: frozenset[str] = frozenset()) -> bool:
             observations.values["repository"] = (content, {

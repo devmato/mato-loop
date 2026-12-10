@@ -27,7 +27,6 @@ from mato_loop_backend.media.attachments import (
     latest_image_references,
     validate_image,
 )
-from mato_loop_backend.models import Credential
 from mato_loop_backend.privacy import (
     ProtectionCache,
     PseudonymizationError,
@@ -530,11 +529,18 @@ class PreparedRequest:
     api_type: ApiType
     pseudonymizer: RequestPseudonymizer | None
     estimated_input_tokens: int
+    replay_binding: dict[str, Any]
     _inputs: tuple[Any, ...]
 
     @property
     def request(self) -> ProviderRequest:
         return deepcopy(self._request)
+
+    def request_for_transport(self) -> ProviderRequest:
+        if any((saved := message.get("_host_context_destination")) and saved != self.replay_binding
+               for message in self._request.messages):
+            raise ProviderError("Context replay scope does not match the request", code="provider.configurationInvalid")
+        return self.request
 
     @property
     def source_messages(self) -> list[dict[str, Any]]:
@@ -550,15 +556,9 @@ class PreparedRequest:
 
     @property
     def usage_history(self) -> UsageHistory | None:
-        destination = self._inputs[-1]
         if self.has_media or self.api_type not in {"responses", "chat_completions"}:
             return None
         provider, model = self._inputs[:2]
-        if not destination:
-            if self.adapter.adapter_type != "github-copilot":
-                return None
-            # The tenant is resolved at dispatch. Bind estimates, not replay, to the configured connection.
-            destination = {"provider": str(provider.id), "credential": str(provider.credential_id), "model": str(model.id)}
         sources = []
         for item in self._inputs[2]:
             if boundary := item.get("_host_checkpoint"):
@@ -566,7 +566,7 @@ class PreparedRequest:
             elif source := item.get("source_message_id"):
                 sources.append((item["role"], source))
         return (self.api_type, self._request.model, model.characters_per_token,
-                self._request.continuation_scope, destination), sources
+                self._request.continuation_scope, self._inputs[-1] or self.replay_binding), sources
 
     @property
     def input_token_fingerprint(self) -> str | None:
@@ -576,29 +576,6 @@ class PreparedRequest:
         return hashlib.sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
-def _context_destination(
-    provider: LlmProviderConfig, adapter: ProviderAdapter, credential: Credential | None,
-    trust: str, protected: bool,
-) -> dict[str, Any]:
-    # Copilot resolves its actual tenant at dispatch. Without a verified destination,
-    # never use prior delivery as authority to replay context.
-    if adapter.adapter_type == "github-copilot" or (provider.credential_id and credential is None):
-        return {}
-    destination = {
-        "provider": str(provider.id), "adapter": adapter.adapter_type,
-        "endpoint": adapter.endpoint(provider), "owner": str(provider.owner_id),
-        "credential": str(provider.credential_id), "trust": trust, "protected": protected,
-    }
-    if adapter.codex_auth:
-        account = (credential.metadata_json or {}).get("accountId") if credential is not None else None
-        if not account:
-            return {}
-        destination["account"] = account
-    elif credential is not None:
-        destination["revision"] = hashlib.sha256(credential.encrypted_payload).hexdigest()
-    return destination
-
-
 _REPLAY_FIELDS = {
     "responses": ("responses_output_items", "reasoning_encrypted_content"),
     "chat_completions": ("chat_reasoning_details", "chat_reasoning_content"),
@@ -606,23 +583,10 @@ _REPLAY_FIELDS = {
 }
 
 
-def _check_context_destination(request: ProviderRequest, destination: dict[str, Any]) -> None:
-    replay_destination = request.continuation_scope.get("replayDestination")
-    if (replay_destination and replay_destination != destination) or any(
-        (binding := message.get("_host_context_destination")) and binding != destination for message in request.messages
-    ):
-        raise ProviderError("Provider destination changed while preparing context", code="provider.configurationInvalid")
-
-
 class ProviderService:
     @staticmethod
-    async def context_destination(db: AsyncSession, provider: LlmProviderConfig, trust: TrustLevel, protected: bool) -> dict:
-        adapter = PROVIDER_ADAPTERS.get(provider.adapter_type)
-        if adapter is None:
-            return {}
-        credential = (await load_credential(db, provider.credential_id, owner_id=provider.owner_id, populate_existing=True)
-                      if provider.credential_id else None)
-        return _context_destination(provider, adapter, credential, trust.value, protected)
+    def context_destination(provider: LlmProviderConfig, trust: TrustLevel, protected: bool) -> dict:
+        return {"provider": str(provider.id), "trust": trust.value, "protected": protected}
 
     @staticmethod
     async def count_input_tokens(
@@ -640,13 +604,7 @@ class ProviderService:
             if provider.credential_id else None
         )
         payload = read_credential(credential) if credential else {}
-        request = prepared.request
-        if request.continuation_scope.get("replayDestination") or any(message.get("_host_context_destination") for message in request.messages):
-            destination = _context_destination(provider, prepared.adapter, credential,
-                                               request.continuation_scope["trustLevel"],
-                                               prepared.pseudonymizer is not None)
-            _check_context_destination(request, destination)
-        return await count_chat_tokens(provider, request, api_key=payload.get("api_key"))
+        return await count_chat_tokens(provider, prepared.request_for_transport(), api_key=payload.get("api_key"))
 
     @staticmethod
     async def discover_models(
@@ -737,6 +695,7 @@ class ProviderService:
             if pseudonymization_enabled is not None
             else effective_model_pseudonymization(provider, model)
         )
+        binding = ProviderService.context_destination(provider, model_trust_level, use_pseudonymization)
         profile = reasoning_profile(model.model_id, model.discovery_metadata)
         if api_type == "responses" and not (
             adapter.reasoning_profile_for_responses or profile and profile.supports_responses
@@ -766,7 +725,7 @@ class ProviderService:
             "pseudonymization": "enabled" if use_pseudonymization else "disabled",
         }
         if adapter.adapter_type == "github-copilot":
-            # Its account origin is resolved at dispatch, after the context is budgeted.
+            # Copilot sends conversation history, not provider-issued continuation items.
             continuation_scope.clear()
         provider_messages, media = await _provider_projection(
             messages,
@@ -880,6 +839,7 @@ class ProviderService:
                 body, model.characters_per_token,
                 reasoning_token_estimates=reasoning_token_estimates,
             ),
+            binding,
             # The protection cache is a shared service with a lock, not request data.
             deepcopy(inputs, {id(pseudonymization_cache): pseudonymization_cache}),
         )
@@ -958,7 +918,7 @@ class ProviderService:
         )
         if prepared_request is not None and prepared is not prepared_request:
             raise RuntimeError("Chat request inputs changed after context preparation")
-        request = prepared.request
+        request = prepared.request_for_transport()
         request.turn_state = turn_state
         request.usage_context = usage_context
         snapshot = None
@@ -1158,6 +1118,14 @@ class ProviderService:
         def can_retry() -> bool:
             return not stream_started or bool(codex_turn and on_retry and usage_context and usage_context.purpose == "chat")
 
+        tool_signaled = False
+
+        def signal_tool() -> None:
+            nonlocal tool_signaled
+            tool_signaled = True
+            if on_tool_signal is not None:
+                on_tool_signal()
+
         credential = (
             await load_credential(
                 db,
@@ -1185,10 +1153,6 @@ class ProviderService:
             delta_callback,
             reasoning_callback,
         )
-        if request.continuation_scope.get("replayDestination") or any(message.get("_host_context_destination") for message in request.messages):
-            destination = _context_destination(provider, adapter, credential, request.continuation_scope["trustLevel"],
-                                               pseudonymizer is not None)
-            _check_context_destination(request, destination)
         if before_transport is not None:
             await before_transport()
 
@@ -1201,9 +1165,10 @@ class ProviderService:
         attempt = 0
 
         async def accounted_operation() -> ProviderResult:
-            nonlocal stream_started, delta_restorer, attempt
+            nonlocal stream_started, tool_signaled, delta_restorer, attempt
             attempt += 1
             stream_started = False
+            tool_signaled = False
             reasoning_restorers.clear()
             if pseudonymizer is not None and on_delta is not None:
                 delta_restorer = StreamingPseudonymRestorer(
@@ -1218,7 +1183,7 @@ class ProviderService:
                     logger.warning("Could not start token usage attempt: %s", type(exc).__name__)
             diagnostic = {"attempt": attempt} if codex_turn and on_transport_event else None
             request.transport_diagnostic = diagnostic
-            request.on_tool_signal = on_tool_signal
+            request.on_tool_signal = signal_tool
             started_at = time.monotonic()
             try:
                 result = await operation()
@@ -1253,4 +1218,25 @@ class ProviderService:
                 await record_attempt(attempt_id, result.usage, status="completed")
             return result
 
-        return await finalize(await _with_retries(accounted_operation, can_retry, on_retry, codex_turn=codex_turn))
+        try:
+            result = await _with_retries(accounted_operation, can_retry, on_retry, codex_turn=codex_turn)
+        except ProviderError as exc:
+            if api_type != "responses" or exc.code != "provider.invalidEncryptedContent" or stream_started or tool_signaled:
+                raise
+            removed = False
+            for message in request.messages:
+                data = message.get("provider_data") or {}
+                items = data.get("responses_output_items") or []
+                if data.get("reasoning_encrypted_content") or any(
+                    isinstance(item, dict) and item.get("type") == "reasoning" and item.get("encrypted_content")
+                    for item in items
+                ):
+                    data.pop("reasoning_encrypted_content", None)
+                    data["responses_output_items"] = [item for item in items
+                                                      if isinstance(item, dict) and item.get("type") != "reasoning"]
+                    removed = True
+            if not removed:
+                raise
+            logger.info("Retrying Responses request after encrypted reasoning was rejected")
+            result = await accounted_operation()
+        return await finalize(result)

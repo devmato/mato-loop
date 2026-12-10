@@ -1444,7 +1444,7 @@ async def test_chat_attachments_with_runtime_context(monkeypatch, serialize, his
         records.extend([_message(session.id, "assistant", "Which file?"),
                         _message(session.id, "user", "Read the earlier upload.")])
 
-    destination = await ProviderService.context_destination(db, provider, TrustLevel.PUBLIC, False)
+    destination = ProviderService.context_destination(provider, TrustLevel.PUBLIC, False)
 
     async def request():
         projection = await _build_context(
@@ -1511,36 +1511,22 @@ async def test_optional_upload_text_is_not_read_without_context_headroom():
     service.read_derived_text.assert_not_called()
 
 
-def test_unverified_destination_keeps_user_context_in_system_prompt():
+def test_host_context_stays_out_of_the_system_prompt():
     session = _session()
-    for replay_context in (False, True):
-        host_context = {}
-        system = render_system_prompt(
-            session, tool_context_parts=[], host_context=host_context, replay_context=replay_context,
-            agent_identity=AgentIdentitySettings(display_name="Custom assistant"),
-            persona=PersonaProfile(name="P", instructions="Kurz."), user_profile={"preferredName": "Ada"},
-            response_language="fr", project_name="Test", project_instructions="Project rule.",
-            offered_tool_names=frozenset({"load_skill"}),
-            skill_catalog=(SkillDefinition(name="Test skill", description="For this test", instructions="Not in catalog"),),
-        )
-        runtime = host_context.get("runtime guidance", "")
-        assert '"preferredName":"Ada"' in system and '"preferredName":"Ada"' not in runtime
-        for value in ("Custom assistant", "Kurz.",
-                      'Configured response language (data): "fr"', "Project rule."):
-            assert (value in system, value in runtime) == (not replay_context, replay_context)
-        destination = {"endpoint": "https://example.test"} if replay_context else {}
-        host_context.update(computer=computer_runtime_prompt(session.id), calendar="Current calendar hint")
-        observations = ContextObservations({key: (text, destination) for key, text in host_context.items()}, destination)
-        messages, _ = observations._project([
-            {"role": "system", "content": system},
-            {"role": "tool", "tool_call_id": "inactive-call", "content": "Unavailable",
-             "_host_inactive_skill_result": replay_context},
-        ], [])
-        for value in (host_context["computer"], "Catalog by scope:"):
-            assert (value in messages[0]["content"], value in str(messages[1:])) == (not replay_context, replay_context)
-        assert ("no longer available for use" in str(messages[1:])) == replay_context
-        assert "Current calendar hint" not in messages[0]["content"]
-        assert "Current calendar hint" in messages[-1]["content"]
+    host_context = {}
+    system = render_system_prompt(
+        session, tool_context_parts=[], host_context=host_context,
+        agent_identity=AgentIdentitySettings(display_name="Custom assistant"),
+        persona=PersonaProfile(name="P", instructions="Kurz."), user_profile={"preferredName": "Ada"},
+        response_language="fr", project_name="Test", project_instructions="Project rule.",
+        offered_tool_names=frozenset({"load_skill"}),
+        skill_catalog=(SkillDefinition(name="Test skill", description="For this test", instructions="Not in catalog"),),
+    )
+    runtime = host_context["runtime guidance"]
+    assert '"preferredName":"Ada"' in system and '"preferredName":"Ada"' not in runtime
+    for value in ("Custom assistant", "Kurz.", 'Configured response language (data): "fr"', "Project rule."):
+        assert value not in system and value in runtime
+    assert "Catalog by scope:" not in system and "Catalog by scope:" in host_context["skill catalog"]
 
 
 @pytest.mark.parametrize("serialize, history_key, api_type", [
@@ -1632,7 +1618,7 @@ def _prefix_provider(api_type, host="a", *, protected=False):
 
 
 async def _prepare_prefix_request(session, records, provider, *, tools=(), disabled=(), host_context=None,
-                                  pdf_context=None, attachment_service=AttachmentService):
+                                  pdf_context=None, attachment_service=AttachmentService, load_skill_results=None):
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     model = _model(context_window_tokens=32_000).model_copy(update={"provider_id": provider.id})
@@ -1650,21 +1636,42 @@ async def _prepare_prefix_request(session, records, provider, *, tools=(), disab
         live_tool_calls={}, ephemeral_images={}, attachment_service=attachment_service,
         host_context=host_context, pdf_context=pdf_context,
         tool_context="Currently unavailable; do not call: read_more" if disabled else "",
+        load_skill_results=load_skill_results,
     )
     request = projection.prepared_request.request
     record_context_updates(records, transmitted_context_updates(request.messages))
     return request
 
 
-async def test_copilot_followup_appends_to_the_complete_serialized_prefix():
+@pytest.mark.parametrize("adapter", ["github-copilot", "openai-codex"])
+async def test_reloading_a_skill_appends_to_the_complete_serialized_prefix(adapter):
     session = _session()
-    provider = LlmProviderConfig(name="Copilot", adapter_type="github-copilot", pseudonymization_enabled=False)
+    provider = LlmProviderConfig(name="Test", adapter_type=adapter, pseudonymization_enabled=False)
     records = [_message(session.id, "user", "Start.")]
     context = {"computer": "Selected computer", "skill catalog": "Current skills", "runtime guidance": "Runtime rules"}
-    before = service_module._responses_body(await _prepare_prefix_request(session, records, provider, host_context=context))
+
+    def skill_load(index):
+        call = _message(session.id, "assistant", "")
+        call.tool_calls = [{"id": f"load-{index}", "name": "load_skill", "arguments": {}}]
+        result = _message(session.id, "tool", '{"loaded":true}')
+        result.tool_call_id = f"load-{index}"
+        result.provider_data = {"_matoloop": {"toolName": "load_skill", "skillLoad": {}}}
+        records.extend([call, result])
+        return result.id
+
+    async def request():
+        prepared = await _prepare_prefix_request(session, records, provider, host_context=context, load_skill_results=loads)
+        return service_module._responses_body(prepared)["input"]
+
+    original = skill_load(0)
+    instructions = '{"loaded":true,"authorizedSkill":{"instructions":"Skill instructions"}}'
+    loads = AsyncMock(return_value={original: instructions})
+    first = await request()
     records.extend([_message(session.id, "assistant", "OK."), _message(session.id, "user", "Continue.")])
-    after = service_module._responses_body(await _prepare_prefix_request(session, records, provider, host_context=context))
-    assert after["input"][:len(before["input"])] == before["input"]
+    before = await request()
+    loads.return_value = {original: '{"loaded":false}', skill_load(1): instructions}
+    after = await request()
+    assert ("Skill instructions" in str(first), before[:len(first)], after[:len(before)]) == (True, first, before)
 
 
 async def test_copilot_usage_calibrates_context_after_a_tool_result():
@@ -1684,7 +1691,7 @@ async def test_copilot_usage_calibrates_context_after_a_tool_result():
             settings=_settings(), instance_limits=InstanceLimits(), records=records,
             system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
-            request_options={"provider": provider, "model": model, "tools": [], "replay_binding": {}},
+            request_options={"provider": provider, "model": model, "tools": []},
             live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
             previous_chat_usage=previous_chat_usage,
         )
@@ -3932,13 +3939,14 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
         "loaded": True, "authorizedSkill": {"instructions": skill_text},
     })})
 
-    async def build(rows, host_context):
+    async def build(rows, host_context, *, trust_level=TrustLevel.PRIVATE):
         projection, _, _ = await build_turn_context(
             None, db, run, session, ai_settings=AiSettings(), model=model,
-            trust_level=TrustLevel.PRIVATE, settings=_settings(), instance_limits=InstanceLimits(),
+            trust_level=trust_level, settings=_settings(), instance_limits=InstanceLimits(),
             records=rows, system_prompt="System", runtime_instructions="", schemas=schemas,
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
-            memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": schemas},
+            memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": schemas,
+                                                        "target_trust_level": trust_level},
             live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
             host_context=host_context, round_context="Use available tools.", load_skill_results=load_results,
         )
@@ -3960,8 +3968,7 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
     assert "previous skill catalog context no longer applies" in tail
     assert "no longer available for use" in tail and skill_result.tool_call_id in tail
     assert "Retry once." not in json.dumps(followup)
-    provider.config = {"api_type": api_type, "base_url": "https://different.example.test"}
-    _, switched = await build(reloaded, {})
+    _, switched = await build(reloaded, {}, trust_level=TrustLevel.PUBLIC)
     assert all(text not in json.dumps(switched) for text in ("Enabled skill A.", skill_text))
 
 
@@ -5761,9 +5768,6 @@ async def test_codex_repair_finalization_only_appends_to_the_wire_prefix(monkeyp
     db.get.return_value.session_type = "chat"
     load_settings = SettingsStore.load
     credential_id = uuid4()
-    destination = {"provider": "test-codex", "account": "fixture-account"}
-    monkeypatch.setattr(ProviderService, "context_destination", AsyncMock(return_value=destination))
-
     async def settings(*args, **kwargs):
         value = await load_settings(*args, **kwargs)
         if isinstance(value, AiProviderSettings):

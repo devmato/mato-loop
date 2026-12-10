@@ -21,7 +21,7 @@ from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.media.attachments import AttachmentService, validate_image
 from mato_loop_backend.models import ChatSession, Message
-from mato_loop_backend.providers import lemonade, token_counting
+from mato_loop_backend.providers import lemonade, openai_compatible, token_counting
 from mato_loop_backend.providers import service as service_module
 from mato_loop_backend.providers.base import (
     HOST_RUNTIME_CONTEXT,
@@ -513,7 +513,7 @@ async def test_public_complete_pseudonymizes_and_restores_request_scope(
     }]
     original = deepcopy(messages)
     db = AsyncMock(spec=AsyncSession)
-    binding = await ProviderService.context_destination(db, provider, TrustLevel.PUBLIC, True)
+    binding = ProviderService.context_destination(provider, TrustLevel.PUBLIC, True)
     options = dict(provider=provider, model=model, tools=[], target_trust_level=TrustLevel.PUBLIC,
                    pseudonymization_key=b"r" * 32, replay_binding=binding)
     prepared = await ProviderService.prepare_request(
@@ -555,8 +555,35 @@ async def test_public_complete_pseudonymizes_and_restores_request_scope(
             assert reasoning == ("Private reasoning for " + prepared.request.messages[-1]["content"].split()[-1] if key == b"r" else None)
     assert messages == original
     assert result.provider_data["output_budget"]["finalEstimatedInputTokens"] == prepared.estimated_input_tokens
-    with pytest.raises(ProviderError, match="destination changed"):
-        await ProviderService.complete(db, messages=history, **(options | {"replay_binding": {**binding, "revision": "old"}}))
+
+
+async def test_responses_retries_once_without_rejected_encrypted_reasoning(monkeypatch):
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False,
+                                 config={"api_type": "responses", "base_url": "https://responses.example.test"})
+    model = ModelConfig(provider_id=provider.id, model_id="model")
+    options = dict(provider=provider, model=model, tools=[])
+    messages = [{"role": "user", "content": "Start"}]
+    first = await ProviderService.prepare_request(messages=messages, **options)
+    messages += [
+        {"role": "assistant", "content": "Answer", "provider_data": {
+            "continuation_scope": first.request.continuation_scope, "reasoning_encrypted_content": "opaque",
+        }},
+        {"role": "user", "content": "Continue"},
+    ]
+    bodies = []
+
+    async def transport(*, request, **kwargs):
+        bodies.append(_responses_body(request)["input"])
+        if len(bodies) == 1:
+            raise openai_compatible._failed_response_error({
+                "error": {"code": "invalid_encrypted_content"},
+            })
+        return ProviderResult(content="OK")
+
+    monkeypatch.setattr(service_module, "responses_api", transport)
+    await ProviderService.complete(AsyncMock(spec=AsyncSession), messages=messages, safety_reserve_tokens=512, **options)
+    first, retry = bodies
+    assert retry == [item for item in first if item.get("encrypted_content") != "opaque"] != first
 
 
 @pytest.mark.parametrize("api_type", ["chat_completions", "responses"])
