@@ -28,13 +28,15 @@ Alle Sessions mit derselben Provider-Verbindung zeigen den zuletzt gespeicherten
 
 Nutze dein bestehendes GitHub-Copilot-Abo ohne Copilot SDK, Copilot CLI oder GitHub Models. MatoLoop führt Tool-Aufrufe weiterhin selbst aus und verwaltet die Freigaben.
 
+**Vor der Einrichtung:** MatoLoop nutzt eine direkte Modell-Schnittstelle, die GitHub nicht als öffentliche, unterstützte API dokumentiert. Sie kann sich ändern oder ausfallen. GitHub rechnet die Nutzung nach deinem Copilot-Tarif ab, bei Business und Enterprise über [GitHub AI Credits](https://docs.github.com/en/copilot/concepts/billing-and-usage/organizations-and-enterprises/billing). Wenn du Copilot über eine Organisation nutzt, kläre bei deinem Org-Admin, ob deren Richtlinien diese Nutzung erlauben.
+
 1. Erstelle auf GitHub einen [Fine-grained Personal Access Token](https://github.com/settings/personal-access-tokens/new). Wähle dein persönliches Konto als Ressourceninhaber und füge unter den Kontoberechtigungen **Copilot Requests** hinzu. Der Token braucht für MatoLoop keinen Zugriff auf private Repositorys.
 2. Wähle in den Provider-Einstellungen **GitHub Copilot**, füge den Token ein und speichere. Richte dein persönliches Abo möglichst als persönlichen Provider ein, damit es nicht von anderen Personen in der Instanz genutzt wird.
 3. Synchronisiere die Modelle und aktiviere das gewünschte Modell. Welche Modelle verfügbar sind und wie viel Kontingent du hast, hängt von deinem Abo und den Richtlinien deiner Organisation ab.
 
 Für Responses-Modelle zeigt MatoLoop die von Copilot gemeldeten **Reasoning-Stufen** an. Synchronisiere bereits eingerichtete Copilot-Modelle erneut, damit die Auswahl verfügbar wird. Ohne eigene Auswahl gilt der Providerstandard.
 
-Die direkte Copilot-Schnittstelle ist keine öffentliche, stabile Modell-API. MatoLoop unterstützt hier synchronisierte Modelle mit Tool-Aufrufen über Chat Completions oder Responses; Modelle, die nur das Anthropic-Messages-Protokoll anbieten, werden nicht angezeigt. MatoLoop sendet sichtbare Nachrichten und Tool-Ergebnisse erneut, übernimmt aber keine internen Fortsetzungsdaten von GitHub Copilot in die nächste Anfrage.
+MatoLoop unterstützt synchronisierte Modelle mit Tool-Aufrufen über Chat Completions oder Responses; Modelle, die nur das Anthropic-Messages-Protokoll anbieten, werden nicht angezeigt. MatoLoop sendet sichtbare Nachrichten und Tool-Ergebnisse erneut, übernimmt aber keine internen Fortsetzungsdaten von GitHub Copilot in die nächste Anfrage.
 
 ### OpenAI-kompatibel
 
