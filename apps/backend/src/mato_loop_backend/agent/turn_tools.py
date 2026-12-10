@@ -19,7 +19,6 @@ from mato_loop_backend.settings import AiSettings, IntegrationSettings, ToolSett
 from mato_loop_backend.settings.models import (
     PLAN_PROFILE_ID,
     AgentProfile,
-    EffectiveAgentIdentity,
     ModelConfig,
 )
 from mato_loop_backend.skills import RunSkillState
@@ -113,7 +112,6 @@ def select_turn_tools(
     tool_settings: ToolSettings,
     integration_settings: IntegrationSettings,
     project: Project | None,
-    identity: EffectiveAgentIdentity,
     skill_state: RunSkillState,
     active_profile: AgentProfile | None,
     ceiling: dict | None,
@@ -134,9 +132,6 @@ def select_turn_tools(
         available_media_capabilities(ai_settings, active_model_id=model.id),
         video_available=video_analysis_available(ai_settings, active_model_id=model.id),
         audio_available=audio_analysis_available(ai_settings, active_model_id=model.id),
-        identity_update_available=(
-            identity.personal_display_name_enabled or identity.persona_editable
-        ),
     )
     if project is not None and project.coding_integration_id is not None:
         capabilities.add("project.coding")

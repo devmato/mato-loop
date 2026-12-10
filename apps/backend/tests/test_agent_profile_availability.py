@@ -75,7 +75,7 @@ def test_coding_profiles_share_slim_overridable_tool_baseline(profile):
             if name not in skill_tools} == build_profile().tool_availability
     assert all(profile.tool_availability.get(name, True) == (profile.id != plan_profile().id)
                for name in skill_tools)
-    for name in ("task", "web_search", "webfetch", "search_tools", "memory_retrieve", "update_agent_identity",
+    for name in ("task", "web_search", "webfetch", "search_tools", "memory_retrieve", "customize_matoloop",
                  "list_execution_agents", "select_execution_agent"):
         assert profile.tool_availability.get(name) is not False
     assert source_available(ToolSettings(tool_availability=profile.tool_availability), "memories")

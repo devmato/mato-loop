@@ -645,10 +645,6 @@ class ToolRegistry:
                     "Do not automatically retry HTTP 401/403, login, or CAPTCHA blocks. No audio/video/captions."
                 ),
             )
-        if "customize_matoloop" in definitions:
-            # Keep legacy direct calls and saved policies, but offer one settings tool to models.
-            definitions.pop("update_agent_identity", None)
-            definitions.pop("update_user_profile", None)
         if "context_search" in definitions:
             definitions.pop("memory_retrieve", None)
             definitions.pop("session_search", None)

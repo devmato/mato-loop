@@ -105,6 +105,67 @@ def test_mcp_name_restrictions_move_to_stable_connection_resources():
     assert tools.permissions.resource_availability[connection][resources["profile"]] is False
 
 
+async def test_identity_switch_migration_preserves_effective_denials(monkeypatch):
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from mato_loop_backend.permissions.resolution import tool_execution_policy
+    from mato_loop_backend.settings import (
+        GENERAL_PROFILE_ID,
+        AgentProfilesSettings,
+        IntegrationSettings,
+        SettingsStore,
+        ToolSettings,
+        TrustLevel,
+        UserAgentProfilesSettings,
+    )
+    from mato_loop_backend.settings.effective import load_agent_profile_tools
+
+    migration = _migration_module("4588bdbaddf6_migrate_identity_tool_switches.py")
+    owner, child, other = uuid4(), uuid4(), uuid4()
+    identity, profile = "settings.agent_identity.update", "settings.user_profile.update"
+    rows = migration.migrate_settings([
+        {"key": "tools", "user_id": None, "data": {
+            "personal_settings_enabled": True,
+            "toolAvailability": {"update_agent_identity": False, "update_user_profile": True, "read": False},
+            "privatePermissions": {"policies": {identity: "ask"}},
+        }},
+        {"key": "tools", "user_id": owner, "data": {"tool_availability": {"update_user_profile": False}}},
+        {"key": "agent-profiles", "user_id": None, "data": {
+            "builtin_access_overrides": {str(GENERAL_PROFILE_ID): {
+                "tool_availability": {"update_user_profile": False},
+                "public_permissions": {"policies": {identity: "auto", profile: "ask"}},
+            }},
+        }},
+        {"key": "agent-profiles", "user_id": owner, "data": {"profiles": [
+            {"id": str(child), "name": "Derived", "description": "", "baseProfileId": str(GENERAL_PROFILE_ID),
+             "overrides": {"toolAvailability": {"update_user_profile": True},
+                           "privatePermissions": {"policies": {identity: "auto", profile: "auto"}}}},
+            {"id": str(other), "name": "Unrestricted", "description": "", "baseProfileId": str(GENERAL_PROFILE_ID),
+             "overrides": {}},
+        ]}},
+    ])
+    tools = ToolSettings.model_validate(rows[0]["data"])
+    instance = AgentProfilesSettings.model_validate(rows[2]["data"])
+    personal = UserAgentProfilesSettings.model_validate(rows[3]["data"])
+    assert tools.tool_availability == {"read": False}
+    assert rows[1]["data"] == {"tool_availability": {}}  # User tool settings never applied these switches.
+    assert instance.builtin_access_overrides[GENERAL_PROFILE_ID].tool_availability == {}
+    assert personal.profiles[0].overrides.tool_availability == {}
+    assert profile not in tools.private_permissions.policies
+    assert personal.profiles[1].overrides.model_dump(exclude_unset=True) == {}
+    assert migration.migrate_settings(rows) == rows
+
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=tools))
+    monkeypatch.setattr(SettingsStore, "load_optional", AsyncMock(
+        side_effect=lambda _db, model, **_kw: {AgentProfilesSettings: instance, UserAgentProfilesSettings: personal}.get(model),
+    ))
+    for trust in TrustLevel:
+        for profile_id in (GENERAL_PROFILE_ID, child, other):
+            effective, _ = await load_agent_profile_tools(None, owner, profile_id, trust, integrations=IntegrationSettings())
+            assert tuple(tool_execution_policy(effective, key) for key in (identity, profile)) == ("disabled", "disabled")
+
+
 def test_migration_applies_new_defaults_and_preserves_custom_overrides() -> None:
     migration = _migration_module()
 

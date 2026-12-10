@@ -8,7 +8,6 @@ import mato_loop_backend.tools.computer as tools_computer
 import mato_loop_backend.tools.context_search as tools_context_search
 import mato_loop_backend.tools.discovery as tools_discovery
 import mato_loop_backend.tools.files as tools_files
-import mato_loop_backend.tools.identity as tools_identity
 import mato_loop_backend.tools.interaction as tools_interaction
 import mato_loop_backend.tools.media as tools_media
 import mato_loop_backend.tools.memory as tools_memory
@@ -61,7 +60,6 @@ def effective_tool_capabilities(
     *,
     video_available: bool | None = None,
     audio_available: bool | None = None,
-    identity_update_available: bool | None = None,
 ) -> set[str]:
     capabilities = {
         capability
@@ -87,15 +85,6 @@ def effective_tool_capabilities(
             and (available is True or (available is None and media_capabilities is None))
         ):
             capabilities.add(capability)
-    if (
-        identity_update_available is not False
-        and permissions_resolution.tool_execution_policy(
-            settings,
-            "settings.agent_identity.update",
-        )
-        != ToolExecutionPolicy.DISABLED
-    ):
-        capabilities.add("settings.agent_identity.update")
     return capabilities
 
 
@@ -196,8 +185,6 @@ tool_registry = ToolRegistry(
         tools_interaction.VARIABLE_READ,
         tools_interaction.VARIABLE_WRITE,
         tools_interaction.SECRET_INPUT,
-        tools_identity.UPDATE_AGENT_IDENTITY,
-        tools_identity.UPDATE_USER_PROFILE,
         tools_personal_settings.CUSTOMIZE_MATOLOOP,
     ],
     operation_definitions=[

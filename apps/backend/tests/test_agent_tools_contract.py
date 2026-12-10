@@ -122,6 +122,7 @@ from mato_loop_backend.tools.arguments import (
     PersonalSettingsArguments,
     ReadArguments,
     TaskArguments,
+    UpdateUserProfileArguments,
 )
 from mato_loop_backend.tools.catalog import ToolRegistry, tool_registry
 from mato_loop_backend.tools.context import ToolContext
@@ -2141,7 +2142,6 @@ def test_turn_tool_offer_by_session_type(session_type, has_parent, expects_hint)
         tool_settings=ToolSettings(),
         integration_settings=IntegrationSettings(),
         project=None,
-        identity=EffectiveAgentIdentity(display_name="Test", persona=PersonaProfile(name="Test")),
         skill_state=RunSkillState(catalog={skill.id: skill}),
         active_profile=None,
         ceiling=None,
@@ -2436,7 +2436,10 @@ async def test_missing_workspace_returns_structured_error_without_approval(tmp_p
     ({"set_as_default": False}, True),
 ])
 async def test_update_agent_identity_uses_ask_policy(monkeypatch, tmp_path, changes, is_default) -> None:
-    tool_settings = _tool_settings({})
+    tool_settings = _tool_settings({"policies": {
+        "settings.personal.read": "disabled", "settings.personal.update": "disabled",
+        "settings.agent_identity.update": "ask", "settings.user_profile.update": "disabled",
+    }})
     persona = PersonaProfile(name="Direkt", instructions="Alt")
     identity = UserAgentIdentitySettings(personas=[persona], default_persona_id=persona.id if is_default else None,
                                          profile_personas={} if is_default else {GENERAL_PROFILE_ID: persona.id})
@@ -2484,6 +2487,7 @@ async def test_update_agent_identity_uses_ask_policy(monkeypatch, tmp_path, chan
         "effectiveFrom": "next_run",
     }
     assert result.metadata["agentIdentity"]["displayName"] == "Ada"
+    context.ask_handler.assert_awaited_once()
     request = context.ask_handler.await_args.args[0]
     assert request.capability == "settings.agent_identity.update"
     assert request.resource_type == "agent_identity"
@@ -2515,8 +2519,8 @@ async def test_update_agent_identity_auto_skips_approval(monkeypatch, tmp_path, 
     monkeypatch.setattr(SettingsStore, "save", AsyncMock())
     call = ToolCall(
         id="identity-auto",
-        name="update_agent_identity",
-        arguments=changes,
+        name="customize_matoloop",
+        arguments={"action": "update", "area": "agent_identity", "changes": changes},
     )
     context = _context(tmp_path, call, decision=PermissionDecision.DENY)
     _set_profile_settings(context, tool_settings)
@@ -2571,8 +2575,8 @@ async def test_update_agent_identity_rejects_changed_approved_persona(
         tmp_path,
         ToolCall(
             id="identity-race",
-            name="update_agent_identity",
-            arguments=changes,
+            name="customize_matoloop",
+            arguments={"action": "update", "area": "agent_identity", "changes": changes},
         ),
     )
     _mock_value = AsyncMock(return_value=object())
@@ -2608,8 +2612,8 @@ async def test_update_agent_identity_rejects_persona_changed_since_run_start(
         tmp_path,
         ToolCall(
             id="identity-frozen",
-            name="update_agent_identity",
-            arguments={"instructions": "Neu"},
+            name="customize_matoloop",
+            arguments={"action": "update", "area": "agent_identity", "changes": {"instructions": "Neu"}},
         ),
     )
     context.agent_persona_id = prompted.id
@@ -2643,11 +2647,12 @@ async def test_update_agent_identity_rejects_persona_changed_since_run_start(
     save.assert_not_awaited()
 
 
+@pytest.mark.parametrize("personal_update", ["ask", "disabled"])
 async def test_update_user_profile_uses_ask_policy_and_preserves_other_scope(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, personal_update,
 ) -> None:
     tool_settings = _tool_settings(
-        {"policies": {"settings.user_profile.update": "ask"}}
+        {"policies": {"settings.personal.update": personal_update, "settings.user_profile.update": "ask"}}
     )
     profile = UserProfileSettings(
         full_name={"both": "Ada Lovelace"},
@@ -2666,11 +2671,10 @@ async def test_update_user_profile_uses_ask_policy_and_preserves_other_scope(
     monkeypatch.setattr(SettingsStore, "save", save)
     call = ToolCall(
         id="profile",
-        name="update_user_profile",
+        name="customize_matoloop",
         arguments={
-            "full_name": "Grace Hopper",
-            "preferred_name": "Grace",
-            "primary_residence": None,
+            "action": "update", "area": "user_profile",
+            "changes": {"full_name": "Grace Hopper", "preferred_name": "Grace", "primary_residence": None},
         },
     )
     context = _context(tmp_path, call)
@@ -2683,6 +2687,7 @@ async def test_update_user_profile_uses_ask_policy_and_preserves_other_scope(
         "modelScope": "private_models",
         "effectiveFrom": "next_run",
     }
+    context.ask_handler.assert_awaited_once()
     request = context.ask_handler.await_args.args[0]
     assert request.capability == "settings.user_profile.update"
     assert request.resource_type == "user_profile"
@@ -2718,8 +2723,9 @@ async def test_update_user_profile_both_models_auto_skips_approval(
     monkeypatch.setattr(SettingsStore, "save", save)
     call = ToolCall(
         id="profile-auto",
-        name="update_user_profile",
-        arguments={"model_scope": "both_models", "preferred_name": "Grace"},
+        name="customize_matoloop",
+        arguments={"action": "update", "area": "user_profile", "model_scope": "both_models",
+                   "changes": {"preferred_name": "Grace"}},
     )
     context = _context(tmp_path, call, decision=PermissionDecision.DENY)
     _set_profile_settings(context, tool_settings)
@@ -2734,32 +2740,37 @@ async def test_update_user_profile_both_models_auto_skips_approval(
     assert saved.preferred_name.public_only is None
 
 
-async def test_personal_settings_exposes_one_tool_and_reuses_profile_rules(monkeypatch, tmp_path) -> None:
-    names = tool_registry.effective(
-        IntegrationSettings(), tool_settings=ToolSettings()
-    ).tools
-    assert "customize_matoloop" in names
-    assert "update_user_profile" not in names
-    assert "update_agent_identity" not in names
+@pytest.mark.parametrize("area,capability,changes", [
+    ("agent_identity", "settings.agent_identity.update", {"display_name": "Ada"}),
+    ("user_profile", "settings.user_profile.update", {"preferred_name": "Ada"}),
+])
+async def test_personal_settings_offer_and_list_follow_single_update_policy(
+    monkeypatch, tmp_path, area, capability, changes,
+) -> None:
+    settings = _tool_settings({"policies": {
+        "settings.personal.read": "disabled", "settings.personal.update": "disabled",
+        "settings.agent_identity.update": "disabled", "settings.user_profile.update": "disabled",
+        capability: "ask",
+    }})
+    effective = tool_registry.effective(IntegrationSettings(), tool_settings=settings)
+    assert "customize_matoloop" in effective.tools
+    assert not {"update_agent_identity", "update_user_profile"} & effective.tools.keys()
 
-    call = ToolCall("profile", "customize_matoloop", {
-        "action": "update", "area": "user_profile",
-        "changes": {"preferred_name": "Ada"},
-    })
+    call = ToolCall("list", "customize_matoloop", {"action": "list"})
     context = _context(tmp_path, call)
-    context.tool_settings.private_permissions.policies.update({
-        "settings.personal.update": "ask", "settings.user_profile.update": "auto",
+    monkeypatch.setattr(mock_tools_access, "profile_tool_settings", AsyncMock(return_value=settings))
+    result = await effective.execute(call, context)
+    assert set(json.loads(result.content)["areas"]) == {area}
+
+    settings.permissions.policies[capability] = ToolExecutionPolicy.DISABLED
+    stale_call = ToolCall("update", "customize_matoloop", {
+        "action": "update", "area": area, "changes": changes,
     })
-    update = AsyncMock(return_value=ToolResult.json({"updatedFields": ["preferred_name"]}))
-    monkeypatch.setattr(mock_personal_settings, "_update_user_profile", update)
-    monkeypatch.setattr(mock_tools_access, "profile_tool_settings", AsyncMock(return_value=context.tool_settings))
-
-    result = await tool_registry.execute(call, context)
-
-    assert not result.is_error
-    assert update.await_args.args[0].preferred_name == "Ada"
-    context.db.commit.assert_awaited_once()
-    assert context.ask_handler.await_args.args[0].capability == "settings.personal.update"
+    context.tool_call = stale_call
+    result = await effective.execute(stale_call, context)
+    assert result.metadata == {"errorCode": "tool.unavailable"}
+    context.ask_handler.assert_not_awaited()
+    context.db.commit.assert_not_awaited()
 
 
 @pytest.mark.parametrize("area", [None, "integrations"])
@@ -2888,17 +2899,17 @@ async def test_personal_integration_accepts_protected_username(monkeypatch, tmp_
     assert create.await_args.kwargs["password"] == "private-password"
 
 
-async def test_personal_profile_update_checks_generic_policy_after_approval(monkeypatch, tmp_path) -> None:
+async def test_personal_profile_update_rechecks_policy_after_approval(monkeypatch, tmp_path) -> None:
     call = ToolCall("profile", "customize_matoloop", {
         "action": "update", "area": "user_profile",
         "changes": {"preferred_name": "Ada"},
     })
     context = _context(tmp_path, call)
     allowed = ToolSettings()
-    blocked = ToolSettings(private_permissions={"policies": {"settings.personal.update": "disabled"}})
+    blocked = _tool_settings({"policies": {"settings.user_profile.update": "disabled"}})
     monkeypatch.setattr(
         mock_tools_access, "profile_tool_settings",
-        AsyncMock(side_effect=[allowed, allowed, blocked]),
+        AsyncMock(side_effect=[allowed, blocked]),
     )
     save = AsyncMock()
     monkeypatch.setattr(SettingsStore, "save", save)
@@ -2910,21 +2921,22 @@ async def test_personal_profile_update_checks_generic_policy_after_approval(monk
     save.assert_not_awaited()
 
 
-async def test_personal_settings_cannot_bypass_disabled_profile_tool(monkeypatch, tmp_path) -> None:
+async def test_personal_settings_cannot_bypass_disabled_profile_policy(monkeypatch, tmp_path) -> None:
     call = ToolCall("profile", "customize_matoloop", {
         "action": "update", "area": "user_profile",
         "changes": {"preferred_name": "Ada"},
     })
     context = _context(tmp_path, call)
-    settings = ToolSettings(tool_availability={"update_user_profile": False})
+    settings = _tool_settings({"policies": {"settings.user_profile.update": "disabled"}})
     monkeypatch.setattr(mock_tools_access, "profile_tool_settings", AsyncMock(return_value=settings))
-    update = AsyncMock()
-    monkeypatch.setattr(mock_personal_settings, "_update_user_profile", update)
+    save = AsyncMock()
+    monkeypatch.setattr(SettingsStore, "save", save)
 
     result = await tool_registry.execute(call, context)
 
     assert result.metadata["errorCode"] == "tool.unavailable"
-    update.assert_not_awaited()
+    context.ask_handler.assert_not_awaited()
+    save.assert_not_awaited()
 
 
 async def test_personal_settings_validates_scalar_patch_and_rechecks_policy(monkeypatch, tmp_path) -> None:
@@ -3298,7 +3310,7 @@ async def test_personal_settings_permissions_bind_to_session_owner(tmp_path, are
 
 
 def test_update_user_profile_requires_a_field_and_rejects_blank_values() -> None:
-    arguments_model = tool_registry._definitions["update_user_profile"].arguments_model
+    arguments_model = UpdateUserProfileArguments
 
     with pytest.raises(ValidationError):
         arguments_model.model_validate({})
@@ -3883,63 +3895,6 @@ async def test_multiple_skills_remain_active_with_readable_resource_paths(monkey
     context.ask_handler.assert_awaited_with(ANY, check_only=True)
     assert all(call.kwargs == {"check_only": True} for call in context.ask_handler.await_args_list)
     assert all(entry.name != "skills" for entry in context.root_files.list_entries("session", ".").entries)
-
-
-@pytest.mark.usefixtures("mock_db_settings")
-async def test_disabled_agent_identity_tool_is_not_offered_or_executed(
-    monkeypatch, tmp_path
-) -> None:
-    tool_settings = _tool_settings(
-        {"policies": {"settings.agent_identity.update": "disabled"}}
-    )
-    capabilities = set()
-    assert "update_agent_identity" not in {
-        schema["name"]
-        for schema in tool_registry.schemas(
-            IntegrationSettings(), tool_capabilities=capabilities
-        )
-    }
-
-    async def load_settings(_db, settings_type, **_kwargs):
-        return {ToolSettings: tool_settings, AiProviderSettings: AiSettings()}.get(settings_type, settings_type())
-
-    monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=load_settings))
-    call = ToolCall(
-        id="identity-disabled",
-        name="update_agent_identity",
-        arguments={"display_name": "Ada"},
-    )
-    context = _context(tmp_path, call)
-    _set_profile_settings(context, tool_settings)
-    result = await tool_registry.execute(call, context)
-
-    assert result.is_error
-    assert result.metadata == {"errorCode": "tool.unavailable"}
-
-
-async def test_disabled_user_profile_tool_is_not_offered_or_executed(
-    monkeypatch, tmp_path
-) -> None:
-    tool_settings = _tool_settings(
-        {"policies": {"settings.user_profile.update": "disabled"}}
-    )
-    effective = tool_registry.effective(
-        IntegrationSettings(), tool_settings=tool_settings
-    )
-    assert "update_user_profile" not in effective.tools
-
-    monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda _db, kind, **_kw: tool_settings if kind is ToolSettings else kind()))
-    call = ToolCall(
-        id="profile-disabled",
-        name="update_user_profile",
-        arguments={"preferred_name": "Ada"},
-    )
-    context = _context(tmp_path, call)
-    _set_profile_settings(context, tool_settings)
-    result = await tool_registry.execute(call, context)
-
-    assert result.is_error
-    assert result.metadata == {"errorCode": "tool.unavailable"}
 
 
 def test_execution_disabled_schema_is_not_registered_for_dispatch():
@@ -5445,14 +5400,13 @@ async def test_workspace_media_uses_execution_client_bytes(tmp_path, path, kind)
 
 def test_model_facing_fields_preserve_search_scope_and_persona_text() -> None:
     web_search = tool_registry._definitions["web_search"].schema()
-    identity = tool_registry._definitions["update_agent_identity"].schema()
+    settings = tool_registry._definitions["customize_matoloop"].schema()
 
     query = web_search["parameters"]["properties"]["query"]["description"]
-    instructions = identity["parameters"]["properties"]["instructions"]["description"]
     assert "Preserve user-supplied dates" in query
     assert "versions, model numbers, and exact names" in query
     assert "never add a date" in query
-    assert "Copy explicit user-supplied persona instructions exactly" in instructions
+    assert "copy changes.instructions verbatim" in settings["description"]
 
 
 async def test_memory_write_requires_session_permission_before_mutation(

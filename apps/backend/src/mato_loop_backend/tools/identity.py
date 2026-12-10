@@ -4,10 +4,12 @@ import mato_loop_backend.permissions.resolution as permissions_resolution
 import mato_loop_backend.tools.access as tools_access
 from mato_loop_backend.permissions.policy import agent_identity_permission, user_profile_permission
 from mato_loop_backend.settings import (
+    PLAN_PROFILE_ID,
     AgentProfileUnavailable,
     PersonaProfile,
     SettingsStore,
     ToolExecutionPolicy,
+    ToolSettings,
     TrustLevel,
     UserAgentIdentitySettings,
     UserProfileFact,
@@ -15,32 +17,25 @@ from mato_loop_backend.settings import (
     load_agent_profile,
     load_effective_agent_identity,
 )
-from mato_loop_backend.tools.actions import _USER_PROFILE_UPDATE, ToolAction
+from mato_loop_backend.tools.actions import _AGENT_IDENTITY_UPDATE, _USER_PROFILE_UPDATE
 from mato_loop_backend.tools.arguments import (
     UpdateAgentIdentityArguments,
     UpdateUserProfileArguments,
 )
 from mato_loop_backend.tools.context import ToolContext as ToolContext
-from mato_loop_backend.tools.contracts import ToolDefinition as ToolDefinition
 from mato_loop_backend.tools.contracts import ToolResult as ToolResult
 from mato_loop_backend.user_profile import effective_profile_fact
 
 
-def _personal_settings_still_available(context: ToolContext) -> bool:
-    if context.tool_call.name != "customize_matoloop":
-        return True
-    legacy_name = (
-        "update_agent_identity"
-        if context.tool_call.arguments.get("area") == "agent_identity"
-        else "update_user_profile"
-    )
-    return (
-        context.tool_settings.tool_availability.get("customize_matoloop", True)
-        and context.tool_settings.tool_availability.get(legacy_name, True)
-        and permissions_resolution.tool_execution_policy(
-            context.tool_settings, "settings.personal.update", ToolExecutionPolicy.ASK
-        ) != ToolExecutionPolicy.DISABLED
-    )
+def _personal_settings_update_policy(settings: ToolSettings, capability: str) -> ToolExecutionPolicy:
+    profile = settings._agent_profile
+    if (
+        settings._agent_profile_unavailable
+        or (profile is not None and PLAN_PROFILE_ID in (profile.id, profile.base_profile_id))
+        or not settings.tool_availability.get("customize_matoloop", True)
+    ):
+        return ToolExecutionPolicy.DISABLED
+    return permissions_resolution.tool_execution_policy(settings, capability)
 
 
 async def _update_agent_identity(
@@ -49,10 +44,7 @@ async def _update_agent_identity(
     targets_persona = arguments.instructions is not None or arguments.set_as_default is True
     changes_persona = targets_persona or arguments.set_as_default is False
     context.tool_settings = await tools_access.profile_tool_settings(context)
-    policy = permissions_resolution.tool_execution_policy(
-        context.tool_settings,
-        "settings.agent_identity.update",
-    )
+    policy = _personal_settings_update_policy(context.tool_settings, _AGENT_IDENTITY_UPDATE.capability)
     if policy == ToolExecutionPolicy.DISABLED:
         return ToolResult.error("tool.unavailable")
     try:
@@ -100,11 +92,8 @@ async def _update_agent_identity(
         approval_received = True
 
     context.tool_settings = await tools_access.profile_tool_settings(context)
-    current_policy = permissions_resolution.tool_execution_policy(
-        context.tool_settings,
-        "settings.agent_identity.update",
-    )
-    if not _personal_settings_still_available(context) or current_policy == ToolExecutionPolicy.DISABLED or (
+    current_policy = _personal_settings_update_policy(context.tool_settings, _AGENT_IDENTITY_UPDATE.capability)
+    if current_policy == ToolExecutionPolicy.DISABLED or (
         current_policy == ToolExecutionPolicy.ASK and not approval_received
     ):
         return ToolResult.error("tool.unavailable")
@@ -223,11 +212,8 @@ def _updated_profile_fact(
 async def _update_user_profile(
     arguments: UpdateUserProfileArguments, context: ToolContext
 ) -> ToolResult:
-    capability = "settings.user_profile.update"
     context.tool_settings = await tools_access.profile_tool_settings(context)
-    policy = permissions_resolution.tool_execution_policy(
-        context.tool_settings, capability, ToolExecutionPolicy.ASK
-    )
+    policy = _personal_settings_update_policy(context.tool_settings, _USER_PROFILE_UPDATE.capability)
     if policy == ToolExecutionPolicy.DISABLED:
         return ToolResult.error("tool.unavailable")
 
@@ -252,10 +238,8 @@ async def _update_user_profile(
         approval_received = True
 
     context.tool_settings = await tools_access.profile_tool_settings(context)
-    current_policy = permissions_resolution.tool_execution_policy(
-        context.tool_settings, capability, ToolExecutionPolicy.ASK
-    )
-    if not _personal_settings_still_available(context) or current_policy == ToolExecutionPolicy.DISABLED or (
+    current_policy = _personal_settings_update_policy(context.tool_settings, _USER_PROFILE_UPDATE.capability)
+    if current_policy == ToolExecutionPolicy.DISABLED or (
         current_policy == ToolExecutionPolicy.ASK and not approval_received
     ):
         return ToolResult.error("tool.unavailable")
@@ -282,40 +266,3 @@ async def _update_user_profile(
             "effectiveFrom": "next_run",
         }
     )
-
-
-UPDATE_AGENT_IDENTITY = ToolDefinition(
-            "update_agent_identity",
-            "Update the permitted personal agent name or the active personal persona after an explicit user request. "
-            "Editing a personal persona affects all agents using it and preserves assignments. "
-            "set_as_default=true sets the active personal persona as the account default; false clears the default. "
-            "If a global persona is active, create a personal copy. Assign the copy only to the current agent unless setting it as the default. "
-            "Changes apply reliably from the next run.",
-            UpdateAgentIdentityArguments,
-            _update_agent_identity,
-            required_capability="settings.agent_identity.update",
-            group="agent",
-            label="Persona ändern",
-            icon="face",
-            actions=(
-                ToolAction(
-                    "settings.agent_identity.update",
-                    "Persona ändern",
-                    category="write",
-                    mutates=True,
-                ),
-            ),
-        )
-
-UPDATE_USER_PROFILE = ToolDefinition(
-            "update_user_profile",
-            "Persist or clear maintained user-profile fields only after an explicit latest-message request. "
-            "Use current_model unless the user explicitly names another model scope; use both_models only "
-            "when both private and public models are explicitly requested. Changes apply from the next run.",
-            UpdateUserProfileArguments,
-            _update_user_profile,
-            group="agent",
-            label="Persönliches Profil ändern",
-            icon="manage_accounts",
-            actions=(_USER_PROFILE_UPDATE,),
-        )

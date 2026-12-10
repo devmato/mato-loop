@@ -172,6 +172,10 @@ _SKILL_WRITE = ToolAction(
     "skills.write", "Skills speichern", category="write", mutates=True
 )
 
+_AGENT_IDENTITY_UPDATE = ToolAction(
+    "settings.agent_identity.update", "Persona ändern", category="write", mutates=True
+)
+
 _USER_PROFILE_UPDATE = ToolAction(
     "settings.user_profile.update",
     "Persönliches Profil ändern",

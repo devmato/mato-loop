@@ -192,7 +192,6 @@ def test_every_builtin_tool_is_expected_by_a_live_case() -> None:
     separately_evaluated = {
         "search_tools",  # Dedicated discovery-contract tests and live evaluation.
         "todo_write", "variable_read", "variable_write",
-        "update_agent_identity", "update_user_profile",  # Legacy direct calls, no longer offered.
         "memory_retrieve", "session_search",  # Historical contracts; models use context_search.
     }
     assert set(tool_registry._definitions) - set(PROJECT_CODING_TOOL_NAMES) - separately_evaluated <= covered

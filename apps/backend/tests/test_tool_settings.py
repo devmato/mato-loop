@@ -560,6 +560,11 @@ async def test_get_tool_configuration_returns_defaults(monkeypatch) -> None:
         for group in result["groups"]
         for tool in group["tools"]
     } == {"builtin"}
+    agent_tools = {tool["name"]: tool for group in result["groups"] if group["id"] == "agent" for tool in group["tools"]}
+    assert {"update_agent_identity", "update_user_profile"}.isdisjoint(agent_tools)
+    assert {"settings.agent_identity.update", "settings.user_profile.update"} <= {
+        action["capability"] for action in agent_tools["customize_matoloop"]["actions"]
+    }
     sensitive = next(
         action for group in result["groups"] for action in group["actions"]
         if action["capability"] == "sensitive_data.access"

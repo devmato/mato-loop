@@ -518,7 +518,7 @@ async def execute_loop_body(
             run, chat_session,
             model=model, ai_settings=ai_settings, tool_settings=tool_settings,
             integration_settings=integration_settings, project=project,
-            identity=agent_identity, skill_state=skill_state,
+            skill_state=skill_state,
             active_profile=_active_agent_profile, ceiling=ceiling,
             delegated=delegated, memory_read_enabled=memory_state.read_enabled,
             memory_write_enabled=memory_state.write_enabled,

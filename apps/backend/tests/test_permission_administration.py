@@ -353,8 +353,11 @@ async def test_profile_settings_survive_rule_updates_and_can_be_removed(monkeypa
     await update_profile_tool_permissions(own.id, ProfileToolPermissionsRequest(toolAvailability={"read": False}, shellPrefixes={"read": [], "write": []}), user, db, "instance")
     response = await update_profile_tool_permissions(own.id, ProfileToolPermissionsRequest(privatePermissions={"policies": {"filesystem.read": "auto"}}), user, db, "instance")
     assert (response["toolAvailability"], response["shellPrefixes"]) == ({"read": False}, {"read": [], "write": []})
-    response = await update_profile_tool_permissions(own.id, ProfileToolPermissionsRequest(toolAvailability={}, shellPrefixes=None), user, db, "instance")
-    assert (response["toolAvailability"], response["shellPrefixes"], response["privatePermissions"]["policies"]) == ({}, None, {"filesystem.read": "auto"})
+    policies = {"filesystem.read": "auto", "settings.agent_identity.update": "disabled", "settings.user_profile.update": "disabled"}
+    response = await update_profile_tool_permissions(own.id, ProfileToolPermissionsRequest(
+        toolAvailability={}, shellPrefixes=None, privatePermissions={"policies": policies},
+    ), user, db, "instance")
+    assert (response["toolAvailability"], response["shellPrefixes"], response["privatePermissions"]["policies"]) == ({}, None, policies)
     with pytest.raises(ApiError, match="validation.invalidChoice"):
         await update_profile_tool_permissions(own.id, ProfileToolPermissionsRequest(toolAvailability={"unknown": False}), user, db, "instance")
 
