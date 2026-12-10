@@ -106,10 +106,10 @@ from mato_loop_backend.providers.output_budget import (
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.settings import (
     AgentIdentitySettings,
-    EffectiveAgentIdentity,
     AgentProfile,
     AgentRuntimeSettings,
     AiSettings,
+    EffectiveAgentIdentity,
     InstanceLimits,
     PersonaProfile,
     SkillDefinition,
