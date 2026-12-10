@@ -19,6 +19,7 @@ from mato_loop_backend.api.routes.git import router as git_router
 from mato_loop_backend.api.routes.health import router as health_router
 from mato_loop_backend.api.routes.instance_limits import router as instance_limits_router
 from mato_loop_backend.api.routes.integrations import router as integrations_router
+from mato_loop_backend.api.routes.login_providers import router as login_providers_router
 from mato_loop_backend.api.routes.mail import router as mail_router
 from mato_loop_backend.api.routes.mcp import callback_router as mcp_callback_router
 from mato_loop_backend.api.routes.mcp import router as mcp_router
@@ -66,6 +67,7 @@ api_router.include_router(users_router, tags=["users"])
 api_router.include_router(execution_agents_router, tags=["execution-agents"])
 api_router.include_router(instance_limits_router, tags=["instance-limits"])
 api_router.include_router(general_settings_router, tags=["settings"])
+api_router.include_router(login_providers_router, tags=["settings"])
 api_router.include_router(appearance_router, tags=["settings"])
 api_router.include_router(agent_identity_router, tags=["agent-identity"])
 api_router.include_router(agent_profiles_router, tags=["agent-profiles"])

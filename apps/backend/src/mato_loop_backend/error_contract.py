@@ -519,6 +519,7 @@ _MESSAGES = {
     "user.cannotDeleteSelf": "The current account cannot be deleted.",
     "user.deactivateBeforeDelete": "The account must be disabled before deletion.",
     "user.lastAdmin": "At least one active administrator account is required.",
+    "user.lastLocalAdmin": "At least one active administrator with a local password is required.",
     "user.notFound": "The user account was not found.",
     "user.usernameExists": "The username is already in use.",
     "validation.invalid": "The request contains invalid data.",

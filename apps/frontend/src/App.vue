@@ -125,12 +125,12 @@ watch(() => route.matched.length > 0 && auth.authenticated && auth.userId, (user
 watch(() => route.query.authLinked || route.query.authError, async (value) => {
   if (!value || !auth.authenticated) return
   if (route.query.authLinked) {
-    Notify.create({ type: 'positive', message: 'Microsoft 365 wurde mit deinem Konto verknüpft.' })
+    Notify.create({ type: 'positive', message: 'Der Anmeldeanbieter wurde mit deinem Konto verknüpft.' })
   } else {
     const messages = {
-      'auth.externalAccountUnavailable': 'Dieses Microsoft-Konto ist keinem aktiven MatoLoop-Konto zugeordnet.',
-      'auth.externalIdentityConflict': 'Dieses Microsoft-Konto ist bereits einem anderen Konto zugeordnet.',
-      'auth.externalLoginFailed': 'Die Verknüpfung mit Microsoft 365 konnte nicht abgeschlossen werden.'
+      'auth.externalAccountUnavailable': 'Dieses externe Konto ist keinem aktiven MatoLoop-Konto zugeordnet.',
+      'auth.externalIdentityConflict': 'Dieses externe Konto ist bereits einem anderen Konto zugeordnet.',
+      'auth.externalLoginFailed': 'Die Verknüpfung mit dem Anmeldeanbieter konnte nicht abgeschlossen werden.'
     }
     notifyError({}, messages[value] || messages['auth.externalLoginFailed'])
   }

@@ -295,6 +295,17 @@ async def _ensure_another_admin(db: AsyncSession, target: UserAccount) -> None:
     )
     if not count:
         raise ApiError(409, "user.lastAdmin")
+    if target.password_hash is not None:
+        local_count = await db.scalar(
+            select(func.count(UserAccount.id)).where(
+                UserAccount.id != target.id,
+                UserAccount.is_admin.is_(True),
+                UserAccount.is_active.is_(True),
+                UserAccount.password_hash.is_not(None),
+            )
+        )
+        if not local_count:
+            raise ApiError(409, "user.lastLocalAdmin")
 
 
 async def _quiesce_user_jobs(db: AsyncSession, user_id: UUID) -> None:

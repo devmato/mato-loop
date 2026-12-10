@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
 import logging
 import secrets
@@ -12,14 +13,10 @@ from uuid import UUID
 import httpx
 import jwt
 from cryptography.fernet import Fernet, InvalidToken
-from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from mato_loop_backend.auth.credentials import CredentialCipher
-from mato_loop_backend.auth.identity import AuthenticatedIdentity
-from mato_loop_backend.config import RuntimeConfig
-from mato_loop_backend.models import AuthenticationProvider
+from mato_loop_backend.auth.identity import AuthenticatedIdentity, ExternalAuthenticationError
 
 PROVIDER_TYPE = "entra"
 PROVIDER_NAME = "Microsoft 365"
@@ -30,10 +27,14 @@ MAX_LOGIN_COOKIE_LENGTH = 3800
 logger = logging.getLogger(__name__)
 
 
-class EntraAuthError(Exception):
-    def __init__(self, code: str = "auth.externalLoginFailed") -> None:
-        super().__init__(code)
-        self.code = code
+class EntraAuthError(ExternalAuthenticationError):
+    pass
+
+
+class EntraConfiguration(BaseModel):
+    tenant_id: UUID
+    client_id: UUID
+    client_secret: SecretStr = Field(repr=False, min_length=1, max_length=4096)
 
 
 class EntraLogin(BaseModel):
@@ -43,6 +44,9 @@ class EntraLogin(BaseModel):
     verifier: str = Field(repr=False)
     redirect_uri: str
     return_to: str
+    provider_id: UUID
+    operation: Literal["login", "link", "test"] = "login"
+    configuration_tag: str
     session_hash: str | None = Field(default=None, repr=False)
     user_id: UUID | None = None
 
@@ -52,29 +56,24 @@ class EntraLoginManager:
         key = CredentialCipher().derive_key(b"mato-loop-entra-login-v1")
         return Fernet(base64.urlsafe_b64encode(key))
 
-    def configuration(self, config: RuntimeConfig) -> tuple[str, str, str]:
-        if not config.entra_configured:
-            raise EntraAuthError("auth.externalLoginFailed")
-        tenant = (config.entra_tenant_id or "").strip()
-        client_id = (config.entra_client_id or "").strip()
-        client_secret = (config.entra_client_secret or "").strip()
-        try:
-            tenant = str(UUID(tenant))
-        except ValueError as exc:
-            logger.error("Microsoft Entra tenant ID is not a UUID")
-            raise EntraAuthError("auth.externalLoginFailed") from exc
-        return tenant, client_id, client_secret
+    def configuration_tag(self, config: EntraConfiguration) -> str:
+        key = CredentialCipher().derive_key(b"mato-loop-entra-config-v1")
+        payload = json.dumps([
+            str(config.tenant_id), str(config.client_id), config.client_secret.get_secret_value()
+        ], separators=(",", ":")).encode()
+        return hmac.digest(key, payload, "sha256").hex()
 
     async def start(
         self,
-        config: RuntimeConfig,
+        config: EntraConfiguration,
         *,
+        provider_id: UUID,
+        operation: Literal["login", "link", "test"],
         redirect_uri: str,
         return_to: str,
         user_id: UUID | None,
         session_hash: str | None = None,
     ) -> tuple[str, str]:
-        tenant, client_id, _client_secret = self.configuration(config)
         verifier = secrets.token_urlsafe(64)
         attempt = EntraLogin(
             state=secrets.token_urlsafe(32),
@@ -82,6 +81,9 @@ class EntraLoginManager:
             verifier=verifier,
             redirect_uri=redirect_uri,
             return_to=return_to,
+            provider_id=provider_id,
+            operation=operation,
+            configuration_tag=self.configuration_tag(config),
             user_id=user_id,
             session_hash=session_hash,
         )
@@ -98,9 +100,9 @@ class EntraLoginManager:
             .rstrip("=")
         )
         authorization_url = httpx.URL(
-            f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize",
+            f"https://login.microsoftonline.com/{config.tenant_id}/oauth2/v2.0/authorize",
             params={
-                "client_id": client_id,
+                "client_id": str(config.client_id),
                 "response_type": "code",
                 "redirect_uri": redirect_uri,
                 "response_mode": "query",
@@ -127,18 +129,17 @@ class EntraLoginManager:
         return attempt
 
     async def exchange(
-        self, config: RuntimeConfig, attempt: EntraLogin, code: str
+        self, config: EntraConfiguration, attempt: EntraLogin, code: str
     ) -> AuthenticatedIdentity:
-        tenant, client_id, client_secret = self.configuration(config)
         try:
             async with httpx.AsyncClient(
                 timeout=30, follow_redirects=False
             ) as client:
                 response = await client.post(
-                    f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token",
+                    f"https://login.microsoftonline.com/{config.tenant_id}/oauth2/v2.0/token",
                     data={
-                        "client_id": client_id,
-                        "client_secret": client_secret,
+                        "client_id": str(config.client_id),
+                        "client_secret": config.client_secret.get_secret_value(),
                         "grant_type": "authorization_code",
                         "code": code,
                         "redirect_uri": attempt.redirect_uri,
@@ -158,9 +159,9 @@ class EntraLoginManager:
         return await asyncio.to_thread(self.identity_from_token, config, attempt, token)
 
     def identity_from_token(
-        self, config: RuntimeConfig, attempt: EntraLogin, token: str
+        self, config: EntraConfiguration, attempt: EntraLogin, token: str
     ) -> AuthenticatedIdentity:
-        tenant, client_id, _client_secret = self.configuration(config)
+        tenant = str(config.tenant_id)
         jwks_url = f"https://login.microsoftonline.com/{tenant}/discovery/v2.0/keys"
         try:
             signing_key = jwt.PyJWKClient(jwks_url).get_signing_key_from_jwt(token)
@@ -168,7 +169,7 @@ class EntraLoginManager:
                 token,
                 signing_key.key,
                 algorithms=["RS256"],
-                audience=client_id,
+                audience=str(config.client_id),
                 issuer=f"https://login.microsoftonline.com/{tenant}/v2.0",
                 options={"require": ["exp", "iat", "nbf", "aud", "iss", "tid", "oid", "nonce"]},
             )
@@ -197,31 +198,5 @@ class EntraLoginManager:
             subject=f"{claim_tenant}:{object_id}",
             username=username[:120],
         )
-
-async def ensure_provider(
-    db: AsyncSession, config: RuntimeConfig
-) -> AuthenticationProvider:
-    EntraLoginManager().configuration(config)
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended('mato-loop-entra-provider', 0))")
-    )
-    provider = await db.scalar(
-        select(AuthenticationProvider).where(
-            AuthenticationProvider.provider_type == PROVIDER_TYPE
-        )
-    )
-    if provider is None:
-        provider = AuthenticationProvider(provider_type=PROVIDER_TYPE)
-        db.add(provider)
-    provider.name = PROVIDER_NAME
-    provider.enabled = True
-    provider.auto_create_users = config.entra_auto_create_users
-    provider.configuration = {
-        "tenantId": (config.entra_tenant_id or "").strip(),
-        "clientId": (config.entra_client_id or "").strip(),
-    }
-    await db.flush()
-    return provider
-
 
 entra_logins = EntraLoginManager()

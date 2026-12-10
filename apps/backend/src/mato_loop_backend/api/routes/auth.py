@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import secrets
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Cookie, Depends, Query, Request, Response, status
@@ -24,14 +25,19 @@ from mato_loop_backend.auth.entra import (
     CALLBACK_PATH,
     LOGIN_COOKIE_NAME,
     LOGIN_TTL_SECONDS,
-    PROVIDER_NAME,
     EntraAuthError,
-    ensure_provider,
     entra_logins,
+)
+from mato_loop_backend.auth.identity import AuthenticatedIdentity, ExternalAuthenticationError
+from mato_loop_backend.auth.login_providers import (
+    LOGIN_PROVIDER_TYPES,
+    provider_configuration,
+    provider_for_id,
+    provider_option,
 )
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
-from mato_loop_backend.models import LoginSession, UserAccount
+from mato_loop_backend.models import AuthenticationProvider, LoginSession, UserAccount
 from mato_loop_backend.public_url import resolve_public_base_url
 from mato_loop_backend.security import (
     create_login_session,
@@ -118,20 +124,23 @@ async def auth_status(
 
 
 @router.get("/options")
-async def auth_options() -> dict[str, list[dict[str, str]]]:
+async def auth_options(
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, list[dict[str, str]]]:
     providers = [
         {"id": LocalAuthProvider.provider_id, "type": "local", "name": "Lokales Konto"}
     ]
-    if config.entra_configured:
-        providers.append(
-            {
-                "id": "entra",
-                "type": "oidc",
-                "name": PROVIDER_NAME,
-                "signInUrl": "/api/auth/entra/login",
-                "linkUrl": "/api/auth/entra/link",
-            }
-        )
+    records = (await db.scalars(
+        select(AuthenticationProvider).where(AuthenticationProvider.enabled.is_(True))
+    )).all()
+    for provider in records:
+        if provider.provider_type not in LOGIN_PROVIDER_TYPES:
+            continue
+        try:
+            await provider_configuration(db, provider)
+        except EntraAuthError:
+            continue
+        providers.append(provider_option(provider))
     return {"providers": providers}
 
 
@@ -162,20 +171,28 @@ async def _entra_callback_uri(db: AsyncSession, request: Request) -> str:
         raise ApiError(503, "auth.externalLoginFailed") from exc
 
 
-async def _entra_start(
+async def _external_start(
     request: Request,
     db: AsyncSession,
     *,
+    provider_id: UUID,
+    operation: Literal["login", "link", "test"],
     return_to: str | None,
     user: UserAccount | None = None,
 ) -> RedirectResponse:
     redirect_uri = await _entra_callback_uri(db, request)
     session_token = request.cookies.get(config.session_cookie_name)
-    if user is not None and not session_token:
+    if operation != "login" and (user is None or not session_token):
         raise ApiError(401, "auth.notAuthenticated")
     try:
+        provider = await provider_for_id(db, provider_id)
+        if provider is None or (operation != "test" and not provider.enabled):
+            raise EntraAuthError
+        provider_config = await provider_configuration(db, provider)
         authorization_url, login_cookie = await entra_logins.start(
-            config,
+            provider_config,
+            provider_id=provider.id,
+            operation=operation,
             redirect_uri=redirect_uri,
             return_to=_safe_return_to(return_to),
             user_id=user.id if user else None,
@@ -196,23 +213,85 @@ async def _entra_start(
     return response
 
 
-@router.get("/entra/login")
-async def entra_login(
+@router.get("/external/{provider_id}/login")
+async def external_login(
+    provider_id: UUID,
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     redirect: Annotated[str | None, Query(max_length=2048)] = None,
 ) -> RedirectResponse:
-    return await _entra_start(request, db, return_to=redirect)
+    return await _external_start(request, db, provider_id=provider_id, operation="login", return_to=redirect)
 
 
-@router.get("/entra/link")
-async def entra_link(
+@router.get("/external/{provider_id}/link")
+async def external_link(
+    provider_id: UUID,
     request: Request,
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     redirect: Annotated[str | None, Query(max_length=2048)] = None,
 ) -> RedirectResponse:
-    return await _entra_start(request, db, return_to=redirect, user=user)
+    return await _external_start(
+        request, db, provider_id=provider_id, operation="link", return_to=redirect, user=user
+    )
+
+
+@router.get("/external/{provider_id}/test")
+async def external_test(
+    provider_id: UUID,
+    request: Request,
+    user: Annotated[UserAccount, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> RedirectResponse:
+    return await _external_start(
+        request, db, provider_id=provider_id, operation="test", return_to="/", user=user
+    )
+
+
+async def _complete_external_auth(
+    db: AsyncSession,
+    provider: AuthenticationProvider,
+    identity: AuthenticatedIdentity,
+    *,
+    operation: Literal["login", "link", "test"],
+    user_id: UUID | None,
+    session_hash: str | None,
+) -> tuple[str | None, datetime | None]:
+    if operation != "login":
+        user = await db.scalar(
+            select(UserAccount).where(UserAccount.id == user_id).with_for_update()
+        )
+        if user is None or not user.is_active or (operation == "test" and not user.is_admin):
+            raise ExternalAuthenticationError
+        login = await db.scalar(
+            select(LoginSession).where(
+                LoginSession.token_hash == session_hash,
+                LoginSession.user_id == user_id,
+                LoginSession.expires_at > datetime.now(UTC),
+            ).with_for_update()
+        )
+        if login is None:
+            raise ExternalAuthenticationError
+        if operation == "link":
+            await link_external_identity(db, user, provider, identity.subject)
+    else:
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended('mato-loop-setup', 0))")
+        )
+        if not await db.scalar(select(func.count(UserAccount.id))):
+            raise ExternalAccountUnavailableError
+        user = await resolve_external_identity(db, provider, identity)
+        user = await db.scalar(
+            select(UserAccount)
+            .where(UserAccount.id == user.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    if user is None or not user.is_active:
+        raise ExternalAccountUnavailableError
+    if operation == "login":
+        return await create_login_session(db, user)
+    return None, None
 
 
 @router.get("/entra/callback")
@@ -229,50 +308,38 @@ async def entra_callback(
     expires_at: datetime | None = None
     completed = False
     linking = False
+    testing = False
     try:
         attempt = await entra_logins.validate(state, request.cookies.get(LOGIN_COOKIE_NAME))
-        linking = attempt.user_id is not None
-        return_to = attempt.return_to if attempt.user_id is None else "/"
+        linking = attempt.operation == "link"
+        testing = attempt.operation == "test"
+        return_to = attempt.return_to if attempt.operation == "login" else "/"
         if error or not code:
             raise EntraAuthError
-        identity = await entra_logins.exchange(config, attempt, code)
-        provider = await ensure_provider(db, config)
-        if attempt.user_id is not None:
-            user = await db.scalar(
-                select(UserAccount).where(UserAccount.id == attempt.user_id).with_for_update()
-            )
-            if user is None or not user.is_active:
-                raise EntraAuthError
-            login = await db.scalar(
-                select(LoginSession).where(
-                    LoginSession.token_hash == attempt.session_hash,
-                    LoginSession.user_id == attempt.user_id,
-                    LoginSession.expires_at > datetime.now(UTC),
-                ).with_for_update()
-            )
-            if login is None:
-                raise EntraAuthError
-            await link_external_identity(db, user, provider, identity.subject)
-        else:
-            await db.execute(
-                text("SELECT pg_advisory_xact_lock(hashtextextended('mato-loop-setup', 0))")
-            )
-            if not await db.scalar(select(func.count(UserAccount.id))):
-                raise ExternalAccountUnavailableError
-            user = await resolve_external_identity(db, provider, identity)
-            user = await db.scalar(
-                select(UserAccount)
-                .where(UserAccount.id == user.id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-        if user is None or not user.is_active:
-            raise ExternalAccountUnavailableError
-        if attempt.user_id is None:
-            token, expires_at = await create_login_session(db, user)
+        provider = await provider_for_id(db, attempt.provider_id)
+        if provider is None or (not testing and not provider.enabled):
+            raise EntraAuthError
+        provider_config = await provider_configuration(db, provider)
+        if not secrets.compare_digest(
+            attempt.configuration_tag, entra_logins.configuration_tag(provider_config)
+        ):
+            raise EntraAuthError
+        identity = await entra_logins.exchange(provider_config, attempt, code)
+        provider = await provider_for_id(db, attempt.provider_id, lock=True)
+        if provider is None or (not testing and not provider.enabled):
+            raise EntraAuthError
+        current_config = await provider_configuration(db, provider)
+        if not secrets.compare_digest(
+            attempt.configuration_tag, entra_logins.configuration_tag(current_config)
+        ):
+            raise EntraAuthError
+        token, expires_at = await _complete_external_auth(
+            db, provider, identity, operation=attempt.operation,
+            user_id=attempt.user_id, session_hash=attempt.session_hash,
+        )
         await db.commit()
         completed = True
-    except EntraAuthError as exc:
+    except ExternalAuthenticationError as exc:
         await db.rollback()
         error_code = exc.code
     except ExternalAccountUnavailableError:
@@ -282,8 +349,10 @@ async def entra_callback(
         await db.rollback()
         error_code = "auth.externalIdentityConflict"
 
-    if completed and linking:
-        location = f"{_safe_return_to(return_to)}?authLinked=entra"
+    if testing:
+        location = f"/admin/login-providers?providerTest={'success' if completed else 'failed'}"
+    elif completed and linking:
+        location = f"{_safe_return_to(return_to)}?authLinked=1"
     elif completed:
         location = _safe_return_to(return_to)
     elif linking:

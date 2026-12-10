@@ -56,20 +56,22 @@
               Nach der Änderung musst du dich mit dem neuen Passwort erneut anmelden.
             </q-banner>
           </template>
-          <template v-if="entraProvider">
+          <template v-if="externalProviders.length">
             <q-separator v-if="auth.hasLocalPassword" />
-            <div class="text-subtitle1 text-weight-medium">Microsoft 365</div>
+            <div class="text-subtitle1 text-weight-medium">Externe Anmeldung</div>
             <div class="text-body2 app-muted">
-              Verknüpfe dieses Konto mit deiner Microsoft-Identität, um dich künftig mit Microsoft 365 anzumelden.
+              Verknüpfe dieses Konto mit einem Anmeldeanbieter.
             </div>
             <q-btn
+              v-for="provider in externalProviders"
+              :key="provider.id"
               outline
               no-caps
               color="primary"
               icon="link"
-              label="Microsoft-Konto verknüpfen"
+              :label="`${provider.name} verknüpfen`"
               type="button"
-              :href="entraProvider.linkUrl"
+              :href="provider.linkUrl"
             />
           </template>
         </q-card-section>
@@ -112,7 +114,7 @@ const currentPassword = ref('')
 const newPassword = ref('')
 const passwordConfirmation = ref('')
 const saving = ref(false)
-const entraProvider = ref(null)
+const externalProviders = ref([])
 const requiredRule = (value) => Boolean(value) || 'Pflichtfeld'
 const passwordRule = (value) => String(value || '').length >= 10 || 'Das Passwort muss mindestens 10 Zeichen lang sein.'
 const confirmationRule = (value) => value === newPassword.value || 'Die Passwörter stimmen nicht überein.'
@@ -153,9 +155,9 @@ async function changePassword() {
 async function loadExternalProviders() {
   try {
     const providers = await auth.fetchOptions()
-    entraProvider.value = providers.find((provider) => provider.id === 'entra') || null
+    externalProviders.value = providers.filter((provider) => provider.id !== 'local')
   } catch {
-    entraProvider.value = null
+    externalProviders.value = []
   }
 }
 </script>

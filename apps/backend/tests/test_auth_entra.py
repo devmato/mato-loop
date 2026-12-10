@@ -1,7 +1,7 @@
 import time
 from datetime import UTC, datetime, timedelta
 from http.cookies import SimpleCookie
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
@@ -17,14 +17,16 @@ from mato_loop_backend.auth.credentials import CredentialCipher
 from mato_loop_backend.auth.entra import (
     LOGIN_TTL_SECONDS,
     EntraAuthError,
+    EntraConfiguration,
     EntraLogin,
     EntraLoginManager,
 )
 from mato_loop_backend.config import RuntimeConfig
-from mato_loop_backend.models import UserAccount
+from mato_loop_backend.models import AuthenticationProvider, UserAccount
 
 TENANT_ID = str(uuid4())
 CLIENT_ID = str(uuid4())
+PROVIDER_ID = uuid4()
 
 
 @pytest.fixture
@@ -33,11 +35,11 @@ def login_cipher(tmp_path, monkeypatch):
     monkeypatch.setattr("mato_loop_backend.auth.entra.CredentialCipher", lambda: cipher)
 
 
-def _config() -> RuntimeConfig:
-    return RuntimeConfig(
-        entra_tenant_id=TENANT_ID,
-        entra_client_id=CLIENT_ID,
-        entra_client_secret="secret",
+def _config() -> EntraConfiguration:
+    return EntraConfiguration(
+        tenant_id=TENANT_ID,
+        client_id=CLIENT_ID,
+        client_secret="secret",
     )
 
 
@@ -46,6 +48,8 @@ async def test_entra_start_uses_authorization_code_and_pkce(login_cipher) -> Non
 
     authorization_url, cookie = await manager.start(
         _config(),
+        provider_id=PROVIDER_ID,
+        operation="login",
         redirect_uri="https://matoloop.example.com/api/auth/entra/callback",
         return_to="/chat",
         user_id=None,
@@ -65,6 +69,8 @@ async def test_entra_state_survives_restart_and_rejects_invalid_cookie(
     manager = EntraLoginManager()
     url, cookie = await manager.start(
         _config(),
+        provider_id=PROVIDER_ID,
+        operation="login",
         redirect_uri="https://matoloop.example.com/api/auth/entra/callback",
         return_to="/",
         user_id=None,
@@ -89,6 +95,8 @@ async def test_entra_login_attempts_do_not_exhaust_shared_capacity(login_cipher)
     for _ in range(65):
         url, cookie = await manager.start(
             _config(),
+            provider_id=PROVIDER_ID,
+            operation="login",
             redirect_uri="https://matoloop.example.com/api/auth/entra/callback",
             return_to="/",
             user_id=None,
@@ -102,6 +110,8 @@ def test_entra_validates_signed_token_issuer(monkeypatch, issuer_valid: bool) ->
     manager = EntraLoginManager()
     attempt = EntraLogin(
         state="state",
+        provider_id=PROVIDER_ID,
+        configuration_tag="tag",
         nonce="nonce",
         verifier="verifier",
         redirect_uri="https://matoloop.example.com/api/auth/entra/callback",
@@ -144,6 +154,8 @@ def test_entra_token_maps_verified_claims_to_opaque_subject(monkeypatch) -> None
     manager = EntraLoginManager()
     attempt = EntraLogin(
         state="state",
+        provider_id=PROVIDER_ID,
+        configuration_tag="tag",
         nonce="expected-nonce",
         verifier="verifier",
         redirect_uri="https://matoloop.example.com/api/auth/entra/callback",
@@ -187,6 +199,8 @@ def test_entra_token_rejects_wrong_nonce(monkeypatch) -> None:
     manager = EntraLoginManager()
     attempt = EntraLogin(
         state="state",
+        provider_id=PROVIDER_ID,
+        configuration_tag="tag",
         nonce="expected-nonce",
         verifier="verifier",
         redirect_uri="https://matoloop.example.com/api/auth/entra/callback",
@@ -220,6 +234,9 @@ async def test_callback_rejects_missing_initial_admin_or_revoked_link_session(
 ) -> None:
     attempt = EntraLogin(
         state="state",
+        provider_id=PROVIDER_ID,
+        configuration_tag="tag",
+        operation="link" if linking else "login",
         nonce="nonce",
         verifier="verifier",
         redirect_uri="https://matoloop.example.com/api/auth/entra/callback",
@@ -237,7 +254,10 @@ async def test_callback_rejects_missing_initial_admin_or_revoked_link_session(
         auth.entra_logins, "exchange",
         AsyncMock(return_value=AuthenticatedIdentity(subject="subject", username="user")),
     )
-    monkeypatch.setattr(auth, "ensure_provider", AsyncMock(return_value=object()))
+    provider = AuthenticationProvider(id=PROVIDER_ID, enabled=True)
+    monkeypatch.setattr(auth, "provider_for_id", AsyncMock(return_value=provider))
+    monkeypatch.setattr(auth, "provider_configuration", AsyncMock(return_value=_config()))
+    monkeypatch.setattr(auth.entra_logins, "configuration_tag", lambda _: "tag")
     link = AsyncMock()
     resolve = AsyncMock()
     monkeypatch.setattr(auth, "link_external_identity", link)
@@ -254,14 +274,14 @@ async def test_callback_rejects_missing_initial_admin_or_revoked_link_session(
     resolve.assert_not_awaited()
 
 
-@pytest.mark.parametrize("linking", [False, True])
+@pytest.mark.parametrize("operation", ["login", "link", "test"])
 async def test_callback_completes_login_or_link(
-    login_cipher, monkeypatch, linking: bool
+    login_cipher, monkeypatch, operation: str
 ) -> None:
-    user = UserAccount(id=uuid4(), username="user", is_active=True)
+    user = UserAccount(id=uuid4(), username="user", is_active=True, is_admin=True)
     db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [user, object()] if linking else [1, user]
-    monkeypatch.setattr(auth, "config", _config())
+    db.scalar.side_effect = [1, user] if operation == "login" else [user, object()]
+    monkeypatch.setattr(auth, "config", RuntimeConfig())
     monkeypatch.setattr(
         auth, "_entra_callback_uri",
         AsyncMock(return_value="https://matoloop.example.com/api/auth/entra/callback"),
@@ -270,20 +290,28 @@ async def test_callback_completes_login_or_link(
         auth.entra_logins, "exchange",
         AsyncMock(return_value=AuthenticatedIdentity(subject="subject", username="user")),
     )
-    monkeypatch.setattr(auth, "ensure_provider", AsyncMock(return_value=object()))
+    provider = AuthenticationProvider(id=PROVIDER_ID, enabled=True)
+    monkeypatch.setattr(auth, "provider_for_id", AsyncMock(return_value=provider))
+    monkeypatch.setattr(auth, "provider_configuration", AsyncMock(return_value=_config()))
     link = AsyncMock()
     monkeypatch.setattr(auth, "link_external_identity", link)
     monkeypatch.setattr(auth, "resolve_external_identity", AsyncMock(return_value=user))
+    create_session = AsyncMock(
+        return_value=("session-token", datetime.now(UTC) + timedelta(days=1))
+    )
     monkeypatch.setattr(
         auth, "create_login_session",
-        AsyncMock(return_value=("session-token", datetime.now(UTC) + timedelta(days=1))),
+        create_session,
     )
     headers = (
         [(b"cookie", f"{auth.config.session_cookie_name}=existing-session".encode())]
-        if linking else []
+        if operation != "login" else []
     )
     request = Request({"type": "http", "method": "GET", "path": "/", "headers": headers})
-    start = await auth._entra_start(request, db, return_to="/chat", user=user if linking else None)
+    start = await auth._external_start(
+        request, db, provider_id=PROVIDER_ID, operation=operation,
+        return_to="/chat", user=user if operation != "login" else None,
+    )
     state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
     cookie = SimpleCookie()
     cookie.load(start.headers["set-cookie"])
@@ -294,12 +322,47 @@ async def test_callback_completes_login_or_link(
 
     response = await auth.entra_callback(callback, db, state=state, code="code", error=None)
 
-    assert response.headers["location"] == ("/?authLinked=entra" if linking else "/chat")
-    if linking:
+    assert response.headers["location"] == {
+        "login": "/chat",
+        "link": "/?authLinked=1",
+        "test": "/admin/login-providers?providerTest=success",
+    }[operation]
+    if operation == "link":
         link.assert_awaited_once()
-    else:
+    elif operation == "login":
         assert any(
             header.startswith(f"{auth.config.session_cookie_name}=session-token;")
             for header in response.headers.getlist("set-cookie")
         )
+    else:
+        link.assert_not_awaited()
+        create_session.assert_not_awaited()
     db.commit.assert_awaited_once()
+
+
+async def test_callback_rejects_configuration_changed_during_login(monkeypatch) -> None:
+    attempt = EntraLogin(
+        state="state", nonce="nonce", verifier="verifier", provider_id=PROVIDER_ID,
+        configuration_tag="original", redirect_uri="https://example.com/callback",
+        return_to="/",
+    )
+    db = AsyncMock(spec=AsyncSession)
+    monkeypatch.setattr(auth.entra_logins, "validate", AsyncMock(return_value=attempt))
+    monkeypatch.setattr(
+        auth.entra_logins, "exchange",
+        AsyncMock(return_value=AuthenticatedIdentity(subject="subject", username="user")),
+    )
+    provider = AuthenticationProvider(id=PROVIDER_ID, enabled=True)
+    monkeypatch.setattr(auth, "provider_for_id", AsyncMock(return_value=provider))
+    monkeypatch.setattr(auth, "provider_configuration", AsyncMock(return_value=_config()))
+    monkeypatch.setattr(
+        auth.entra_logins, "configuration_tag", Mock(side_effect=["original", "changed"])
+    )
+    create_session = AsyncMock()
+    monkeypatch.setattr(auth, "create_login_session", create_session)
+    request = Request({"type": "http", "method": "GET", "path": "/", "headers": []})
+
+    response = await auth.entra_callback(request, db, state="state", code="code", error=None)
+
+    assert response.headers["location"] == "/login?authError=auth.externalLoginFailed"
+    create_session.assert_not_awaited()

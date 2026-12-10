@@ -726,6 +726,7 @@ const messages = {
   'user.cannotDeleteSelf': () => 'Du kannst dein eigenes Benutzerkonto nicht löschen.',
   'user.deactivateBeforeDelete': () => 'Deaktiviere den Benutzer vor dem Löschen.',
   'user.lastAdmin': () => 'Mindestens ein aktiver Administrator muss erhalten bleiben.',
+  'user.lastLocalAdmin': () => 'Mindestens ein aktiver Administrator mit lokalem Passwort muss erhalten bleiben.',
   'user.notFound': () => 'Der Benutzer wurde nicht gefunden.',
   'user.usernameExists': () => 'Dieser Benutzername ist bereits vergeben.',
   'validation.invalid': ({ field }) => `${fieldLabel(field)} ist ungültig.`,

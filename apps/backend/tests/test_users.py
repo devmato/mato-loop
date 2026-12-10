@@ -287,11 +287,24 @@ async def test_update_refuses_removing_last_active_admin() -> None:
     db.commit.assert_not_awaited()
 
 
+async def test_update_refuses_removing_last_local_admin() -> None:
+    target = _user(admin=True)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.side_effect = [target, 1, 0]
+
+    with pytest.raises(ApiError) as exc_info:
+        await user_routes.update_user(
+            target.id, user_routes.UserUpdateRequest(is_admin=False), _user(admin=True), db
+        )
+
+    assert exc_info.value.code == "user.lastLocalAdmin"
+
+
 async def test_update_deactivates_user_and_revokes_sessions(monkeypatch) -> None:
     admin = _user(admin=True)
     target = _user(admin=True)
     db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [target, 1]
+    db.scalar.side_effect = [target, 1, 1]
     revoke = AsyncMock()
     quiesce = AsyncMock()
     monkeypatch.setattr(user_routes, "revoke_login_sessions", revoke)
