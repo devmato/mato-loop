@@ -15,6 +15,7 @@ import pytest
 from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend import __version__
 from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
@@ -2695,19 +2696,25 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     }
     calls = []
     provider_error = False
+    model_headers = {"X-Interaction-Id", "X-Interaction-Type", "X-Initiator", "Openai-Intent", "X-GitHub-Api-Version"}
 
     def wire(request):
         assert request.headers["Authorization"] == f"Bearer {token}"
+        assert request.headers["Copilot-Integration-Id"] == "copilot-developer-cli"
+        if request.method == "GET":
+            assert not any(name in request.headers for name in model_headers)
+            assert request.headers.get("User-Agent") != f"MatoLoop/{__version__}"
         if str(request.url) == github_copilot.ACCOUNT_URL:
-            assert "X-Interaction-Id" not in request.headers
             return httpx.Response(200, json={"endpoints": {"api": github_copilot.DEFAULT_API_URL}})
         assert request.url.host == "api.individual.githubcopilot.com"
         if request.url.path == "/models":
-            assert "X-Interaction-Id" not in request.headers
             return httpx.Response(200, json={"data": [catalog, {
                 **catalog, "id": "claude-example", "supported_endpoints": ["/v1/messages"],
             }]})
         assert request.url.path == route
+        assert request.headers["Openai-Intent"] == "conversation-edits"
+        assert request.headers["X-GitHub-Api-Version"] == "2026-08-01"
+        assert request.headers["User-Agent"] == f"MatoLoop/{__version__}"
         body = json.loads(request.content)
         assert body["model"] == "gpt-example"
         assert body["max_output_tokens" if route == "/responses" else "max_tokens"] == 4_000
@@ -2720,7 +2727,7 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
             return httpx.Response(400, json={"error": {
                 "code": "context_length_exceeded", "message": "private upstream details",
             }})
-        calls.append((request.headers["X-Initiator"], body))
+        calls.append((request.headers["X-Interaction-Type"], request.headers["X-Initiator"], body))
         if route == "/responses":
             item = {"type": "function_call", "id": "fc_1", "call_id": "call_1",
                     "name": "lookup", "arguments": '{"key":"value"}'}
@@ -2740,6 +2747,7 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     ))
     monkeypatch.setattr(service_module, "load_credential", AsyncMock(return_value=object()))
     monkeypatch.setattr(service_module, "read_credential", Mock(return_value={"api_key": token}))
+    monkeypatch.setattr(service_module, "start_attempt", AsyncMock(return_value=None))
     provider = LlmProviderConfig(name="Copilot", adapter_type="github-copilot", credential_id=uuid4(),
         pseudonymization_enabled=False,
     )
@@ -2752,9 +2760,16 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     assert (model.context_window_tokens, model.discovered_max_prompt_tokens) == (32_000, 16_000)
     messages = [{"role": "user", "content": "Look up a value"}]
     tools = [{"name": "lookup", "parameters": {"type": "object"}}]
-    result = await ProviderService.complete(
-        db, provider=provider, model=model, messages=messages, tools=tools, prompt_cache_key=session_key,
-    )
+    user_id = uuid4()
+
+    async def complete(purpose="chat", parent_session_id=None, reasoning_effort=None):
+        options = dict(provider=provider, model=model, messages=messages, tools=tools, prompt_cache_key=session_key,
+                       reasoning_effort=reasoning_effort)
+        prepared = await ProviderService.prepare_request(**options)
+        return await ProviderService.complete(db, **options, prepared_request=prepared,
+            usage_context=UsageContext(user_id, purpose, parent_session_id=parent_session_id))
+
+    result = await complete()
     assert result.provider_data["output_budget"]["allocatedOutputTokens"] == 4_000
     assert result.provider_data["output_budget"]["transmittedMaxOutputTokens"] == 4_000
     call, = result.tool_calls
@@ -2765,13 +2780,11 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
         }]},
         {"role": "tool", "tool_call_id": call.id, "content": "Found"},
     ])
-    await ProviderService.complete(
-        db, provider=provider, model=model, messages=messages, tools=tools,
-        prompt_cache_key=session_key,
-        reasoning_effort=ReasoningEffort.HIGH if route == "/responses" else None,
+    await complete(reasoning_effort=ReasoningEffort.HIGH if route == "/responses" else None)
+    (first_type, first_initiator, first_body), (second_type, second_initiator, second_body) = calls
+    assert (first_type, first_initiator, second_type, second_initiator) == (
+        "conversation-agent", "user", "conversation-agent", "agent",
     )
-    (first_initiator, first_body), (second_initiator, second_body) = calls
-    assert (first_initiator, second_initiator) == ("user", "agent")
     key = "input" if route == "/responses" else "messages"
     assert second_body[key][:len(first_body[key])] == first_body[key]
     assert "Found" in str(second_body[key][-1])
@@ -2780,6 +2793,17 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     )
     if route == "/responses":
         assert not any(item.get("type") == "reasoning" for item in second_body[key])
+
+    messages.append({"role": "user", "content": "And now?"})
+    await complete()
+    messages[:] = [{"role": "user", "content": "Continue."}]
+    await complete(parent_session_id=uuid4())
+    await complete("compaction")
+    await complete("title")
+    assert [call[:2] for call in calls[2:]] == [
+        ("conversation-agent", "agent" if route == "/chat/completions" else "user"),
+        ("conversation-subagent", "agent"), ("conversation-compaction", "agent"), ("conversation-background", "agent"),
+    ]
 
     provider_error = True
     with pytest.raises(ProviderError) as exc_info:

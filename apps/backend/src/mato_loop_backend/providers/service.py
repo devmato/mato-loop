@@ -904,6 +904,7 @@ class ProviderService:
             raise RuntimeError("Chat request inputs changed after context preparation")
         request = prepared.request
         request.turn_state = turn_state
+        request.usage_context = usage_context
         snapshot = None
         if usage_context and usage_context.purpose in {"chat", "compaction"} and usage_context.session_id:
             from mato_loop_backend.providers import cache_diagnostics

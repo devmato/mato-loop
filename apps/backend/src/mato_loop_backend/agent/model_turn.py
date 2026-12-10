@@ -226,7 +226,7 @@ async def complete_model_turn(
             # End context and credential preparation before waiting on the provider.
             # The run keeps its execution slot, not its database connection.
             before_transport=db.commit,
-            usage_context=UsageContext(session.user_id, "chat", session.id, run.id),
+            usage_context=UsageContext(session.user_id, "chat", session.id, run.id, session.parent_session_id),
             cache_model_request=model_request,
             cache_tool_results=cache_tool_results,
         )

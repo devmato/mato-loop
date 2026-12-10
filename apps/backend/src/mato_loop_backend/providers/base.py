@@ -10,6 +10,7 @@ from mato_loop_backend.settings.models import ReasoningEffort
 
 if TYPE_CHECKING:
     from mato_loop_backend.providers.token_counting import ChatUsageSample
+    from mato_loop_backend.providers.usage import UsageContext
 
 DeltaCallback = Callable[[str], Awaitable[None]]
 ReasoningDeltaCallback = Callable[[str, str], Awaitable[None]]
@@ -256,6 +257,7 @@ class ProviderRequest:
     observe_body: Callable | None = field(default=None, repr=False, compare=False)
     transport_diagnostic: dict | None = field(default=None, repr=False, compare=False)
     on_tool_signal: Callable[[], None] | None = field(default=None, repr=False, compare=False)
+    usage_context: UsageContext | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(slots=True)

@@ -49,7 +49,7 @@ async def operation(
     on_reasoning: ReasoningDeltaCallback | None,
 ) -> ProviderOperation:
     token = _copilot_token(api_key)
-    headers = account.headers(token, request)
+    headers = account.headers(token, request, chat_completions=api_type == "chat_completions")
     base_url: str | None = None
 
     async def execute() -> ProviderResult:

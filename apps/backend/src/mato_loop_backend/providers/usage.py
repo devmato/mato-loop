@@ -18,6 +18,7 @@ class UsageContext:
     purpose: str
     session_id: UUID | None = None
     run_id: UUID | None = None
+    parent_session_id: UUID | None = None
 
 
 class SessionChatUsage(BaseModel):

@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from mato_loop_backend import __version__
 from mato_loop_backend.providers.base import ProviderError, ProviderRequest
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
 from mato_loop_backend.settings.models import ReasoningEffort
@@ -13,7 +14,9 @@ ACCOUNT_URL = "https://api.github.com/copilot_internal/user"
 DEFAULT_API_URL = "https://api.individual.githubcopilot.com"
 
 
-def headers(token: str, request: ProviderRequest | None = None) -> dict[str, str]:
+def headers(
+    token: str, request: ProviderRequest | None = None, *, chat_completions: bool = False,
+) -> dict[str, str]:
     result = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/json",
@@ -22,10 +25,26 @@ def headers(token: str, request: ProviderRequest | None = None) -> dict[str, str
         "OpenAI-Organization": "github-copilot",
     }
     if request is not None:
+        usage = request.usage_context
+        if usage is not None and usage.purpose == "chat":
+            interaction = "conversation-subagent" if usage.parent_session_id is not None else "conversation-agent"
+        elif usage is not None and usage.purpose == "compaction":
+            interaction = "conversation-compaction"
+        else:
+            interaction = "conversation-background"
+        result.update({
+            "X-Interaction-Type": interaction,
+            "Openai-Intent": "conversation-edits",
+            "X-GitHub-Api-Version": "2026-08-01",
+            "User-Agent": f"MatoLoop/{__version__}",
+        })
         if request.prompt_cache_key:
             result["X-Interaction-Id"] = request.prompt_cache_key
         last_role = request.messages[-1].get("role") if request.messages else None
-        result["X-Initiator"] = "agent" if last_role in {"assistant", "tool"} else "user"
+        user_after_tool = (chat_completions and last_role == "user" and len(request.messages) >= 2
+                           and request.messages[-2].get("role") == "tool")
+        agent_initiated = interaction != "conversation-agent" or last_role in {"assistant", "tool"} or user_after_tool
+        result["X-Initiator"] = "agent" if agent_initiated else "user"
         if any(item.modality == "image" and item.data_url for item in request.media):
             result["Copilot-Vision-Request"] = "true"
         if request.stream:
