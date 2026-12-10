@@ -12,7 +12,7 @@
 
       <q-tabs v-model="section" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-md">
         <q-tab name="settings" icon="settings" label="Einstellungen" :disable="saving || testing || accessRef?.saving" />
-        <q-tab v-if="!readOnly" name="permissions" icon="security" label="Berechtigungen" :disable="!integration || loading || blocked || saving || testing || accessRef?.saving" />
+        <q-tab name="permissions" icon="security" label="Berechtigungen" :disable="!integration || loading || blocked || saving || testing || accessRef?.saving" />
       </q-tabs>
 
       <div v-if="loadFailed" class="text-body2 app-muted" role="status">
@@ -347,7 +347,7 @@
         </template>
         </q-card>
       </q-form>
-      <q-card v-if="readOnly" flat class="app-surface q-mt-md">
+      <q-card v-if="readOnly" v-show="section === 'settings'" flat class="app-surface q-mt-md">
         <q-card-section class="q-gutter-md">
           <div>
             <div class="text-subtitle2">Persönliche Microsoft-365-Rechte</div>
@@ -397,7 +397,7 @@
         </q-card-section>
       </q-card>
       <Microsoft365Login v-if="integration?.integrationType === 'microsoft365' && !adminManagedMicrosoft && !loading && !loadFailed && !blocked" v-show="section === 'settings'" :key="integration.id" :integration="integration" :disabled="dirty || saving || testing" @busy="microsoftLoginBusy = $event" @changed="load" />
-      <IntegrationAccessPage v-if="integration && accessOpened && !loading && !loadFailed && !blocked && !readOnly" v-show="section === 'permissions'" ref="accessRef" :key="integration.id" embedded />
+      <IntegrationAccessPage v-if="integration && accessOpened && !loading && !loadFailed && !blocked" v-show="section === 'permissions'" ref="accessRef" :key="integration.id" embedded />
       <q-inner-loading :showing="loading" />
       <q-dialog v-model="microsoftInfoOpen" :transition-duration="0" :maximized="$q.screen.lt.sm" aria-labelledby="microsoft-info-title">
         <q-card class="app-surface column no-wrap full-width" style="max-width: 40rem">

@@ -1489,6 +1489,9 @@ class UserIntegrationSettings(IntegrationSettingsBase):
     settings_key = "integrations"
     settings_scope = SettingsScope.USER
 
+    # Personal action rules for global connections that use per-user accounts.
+    shared_permissions: dict[UUID, IntegrationPermissions] = Field(default_factory=dict)
+
 
 class AgentRuntimeSettings(SettingsDocument):
     settings_key = "agent-runtime"

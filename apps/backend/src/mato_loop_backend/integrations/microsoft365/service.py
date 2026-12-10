@@ -155,6 +155,7 @@ class Microsoft365Service(CredentialIntegrationService):
             settings,
             owner_id=instance.owner_id,
             clear_policies=current.id,
+            clear_personal_rules=True,
         )
 
     @classmethod
@@ -226,7 +227,9 @@ class Microsoft365Service(CredentialIntegrationService):
         await cls._replace_credential(
             db, instance, payload.model_dump(mode="json"), owner_id=owner_id
         )
-        return await cls._save(db, settings, owner_id=owner_id, clear_policies=instance.id)
+        return await cls._save(
+            db, settings, owner_id=owner_id, clear_policies=instance.id, clear_personal_rules=True
+        )
 
     @classmethod
     async def delete(cls, db, integration_id: UUID, *, owner_id: UUID | None = None):
@@ -239,4 +242,6 @@ class Microsoft365Service(CredentialIntegrationService):
         settings.instances = [item for item in settings.instances if item.id != integration_id]
         if instance.credential_id is not None:
             await delete_credential(db, instance.credential_id, owner_id=owner_id)
-        return await cls._save(db, settings, owner_id=owner_id, clear_policies=integration_id)
+        return await cls._save(
+            db, settings, owner_id=owner_id, clear_policies=integration_id, clear_personal_rules=True
+        )

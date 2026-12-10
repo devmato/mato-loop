@@ -22,10 +22,12 @@ from mato_loop_backend.settings.models import (
     InstanceSkillsSettings,
     IntegrationAdapterAvailability,
     IntegrationInstance,
+    IntegrationPermissions,
     IntegrationSettings,
     ModelDefaults,
     ModelDefaultsSettings,
     PersonaProfile,
+    ToolExecutionPolicy,
     ToolSettings,
     TrustLevel,
     UserAgentIdentitySettings,
@@ -214,12 +216,53 @@ async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal
     return instance
 
 
+def supports_personal_permission_rules(instance: IntegrationInstance) -> bool:
+    """Global connections whose account belongs to each user accept per-user action rules."""
+    return (
+        instance.integration_type == "microsoft365"
+        and instance.adapter_type == "microsoft_graph"
+        and (instance.config.get("user_scoped") is True or instance.owner_id is None)
+    )
+
+
+def apply_personal_permission_rules(
+    permissions: IntegrationPermissions, rules: IntegrationPermissions | None
+) -> None:
+    """Overlay per-user action rules without lifting administrator-disabled actions."""
+    if rules is None:
+        return
+    disabled = ToolExecutionPolicy.DISABLED
+    for field in ("private_permissions", "public_permissions"):
+        target = getattr(permissions, field)
+        personal = getattr(rules, field)
+        locked = {key for key, value in target.policies.items() if value == disabled}
+        for capability, policy in personal.policies.items():
+            if capability not in locked:
+                target.policies[capability] = policy
+        for key, values in personal.resource_policies.items():
+            current = target.resource_policies.get(key, {})
+            allowed = {
+                capability: policy for capability, policy in values.items()
+                if capability not in locked and current.get(capability) != disabled
+            }
+            if allowed:
+                target.resource_policies[key] = current | allowed
+
+
 async def load_effective_integrations(
     db: AsyncSession, user_id: UUID
 ) -> IntegrationSettings:
     from mato_loop_backend.integrations.registry import integration_adapter
 
     instance = (await SettingsStore.load(db, IntegrationSettings)).model_copy(deep=True)
+    personal = await SettingsStore.load_optional(
+        db, UserIntegrationSettings, user_id=user_id
+    )
+    personal_rules = personal.shared_permissions if personal is not None else {}
+    if personal_rules and not await personal_settings_allowed(
+        db, user_id, (await SettingsStore.load(db, ToolSettings)).personal_settings_enabled
+    ):
+        personal_rules = {}
     for item in instance.instances:
         if (
             item.integration_type == "microsoft365"
@@ -243,6 +286,7 @@ async def load_effective_integrations(
 
             payload, _credential = await delegated_payload(db, item, user_id)
             item.config = payload.config.model_dump(mode="json")
+            apply_personal_permission_rules(item.permissions, personal_rules.get(item.id))
     instance.instances = [
         item
         for item in instance.instances
@@ -254,9 +298,6 @@ async def load_effective_integrations(
         )
     ]
 
-    personal = await SettingsStore.load_optional(
-        db, UserIntegrationSettings, user_id=user_id
-    )
     if personal is None:
         personal_instances = []
     else:
