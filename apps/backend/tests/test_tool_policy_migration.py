@@ -166,6 +166,32 @@ async def test_identity_switch_migration_preserves_effective_denials(monkeypatch
             assert tuple(tool_execution_policy(effective, key) for key in (identity, profile)) == ("disabled", "disabled")
 
 
+def test_identity_migration_preserves_inherited_personal_update_policies():
+    migration = _migration_module("4588bdbaddf6_migrate_identity_tool_switches.py")
+    legacy = {"settings.personal.update": "disabled"}
+    identity, profile = "settings.agent_identity.update", "settings.user_profile.update"
+    rows = migration.migrate_settings([
+        {"key": "tools", "user_id": None, "data": {
+            "privatePermissions": {"policies": legacy},
+            "public_permission_preset": "auto_all",
+            "public_permissions": {"policies": {"settings.personal.update": "ask"}},
+        }},
+        {"key": "agent-profiles", "user_id": "owner", "data": {"profiles": [{"overrides": {
+            "privatePermissions": {"policies": {identity: "auto"}},
+            "publicPermissions": {"policies": {profile: "auto"}},
+        }}]}},
+    ])
+    global_settings = rows[0]["data"]
+    overrides = rows[1]["data"]["profiles"][0]["overrides"]
+    assert (
+        global_settings["privatePermissions"]["policies"], global_settings["public_permissions"]["policies"],
+        overrides["privatePermissions"]["policies"], overrides["publicPermissions"]["policies"],
+        migration.migrate_settings(rows) == rows,
+    ) == ({**legacy, identity: "disabled", profile: "disabled"},
+          {"settings.personal.update": "ask", identity: "ask", profile: "ask"},
+          {identity: "disabled"}, {profile: "ask"}, True)
+
+
 def test_migration_applies_new_defaults_and_preserves_custom_overrides() -> None:
     migration = _migration_module()
 
