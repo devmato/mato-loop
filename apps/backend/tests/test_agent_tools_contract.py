@@ -2128,10 +2128,11 @@ def test_inactive_capability_catalog_includes_installed_tools_without_schemas() 
     ("session_type", "has_parent", "expects_hint"),
     [("chat", False, True), ("chat", True, False), ("automation", False, False)],
 )
-def test_browser_setup_hint_only_in_main_chat(session_type, has_parent, expects_hint) -> None:
+def test_turn_tool_offer_by_session_type(session_type, has_parent, expects_hint) -> None:
     session = _session()
     session.session_type = session_type
     session.parent_session_id = uuid4() if has_parent else None
+    skill = SkillDefinition(name="Review", description="Review the text.", instructions="Review.")
     tools = select_turn_tools(
         AgentRun(execution_agent_id=uuid4(), execution_operations=["integration.browser.execute"]),
         session,
@@ -2141,7 +2142,7 @@ def test_browser_setup_hint_only_in_main_chat(session_type, has_parent, expects_
         integration_settings=IntegrationSettings(),
         project=None,
         identity=EffectiveAgentIdentity(display_name="Test", persona=PersonaProfile(name="Test")),
-        skill_state=RunSkillState(),
+        skill_state=RunSkillState(catalog={skill.id: skill}),
         active_profile=None,
         ceiling=None,
         delegated=False,
@@ -2155,6 +2156,8 @@ def test_browser_setup_hint_only_in_main_chat(session_type, has_parent, expects_
     )
 
     assert any(hint.startswith("Browser:") for hint in tools.inactive_groups) == expects_hint
+    if session_type == "chat" and not has_parent:
+        assert tools.offered_names <= {schema["name"] for schema in tools.schemas}
 
 
 def test_policy_disabled_integration_tool_points_to_integration_settings(monkeypatch) -> None:

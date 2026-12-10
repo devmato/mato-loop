@@ -41,8 +41,9 @@ _MAIN_CHAT_CORE = frozenset({
     "search_tools", "question", "task", "todo_write", "read", "glob", "grep", "provide_file",
     "write_file", "edit_file", "create_directory", "delete_path", "copy_path", "move_path",
     "web_search", "webfetch", "session_read", "session_tool_result_read", "context_search",
-    "load_skill", "variable_read", "variable_write", "secret_input", "apply_patch", "get_system_info",
-    "change_directory", "shell_run", "memory_write", "memory_browse", "render_openscad", *NOTICE_TOOLS,
+    "load_skill", "read_skill_file", "variable_read", "variable_write", "secret_input", "apply_patch",
+    "get_system_info", "change_directory", "shell_run", "shell_job", "memory_write", "memory_browse",
+    "render_openscad", *NOTICE_TOOLS,
 })
 
 
