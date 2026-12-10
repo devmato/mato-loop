@@ -956,10 +956,14 @@ class ProviderSettingsService:
         load_settings: ScopedSettingsLoader,
         store_credential: CredentialStore,
     ) -> LlmProviderConfig:
+        settings, current_owner_id = await load_settings(True)
+        if current_owner_id != owner_id:
+            raise RuntimeError("Codex OAuth scope changed")
         existing = await db.scalar(
             scoped_credentials(owner_id).where(Credential.kind == "codex-oauth")
         )
         previous_account = str(existing.metadata_json.get("accountId") or "") if existing else ""
+        account_changed = previous_account != str(token.get("account_id") or "")
         credential = await store_credential(
             db,
             owner_id=owner_id,
@@ -967,11 +971,9 @@ class ProviderSettingsService:
             label="ChatGPT Codex",
             payload=token,
             metadata={"accountId": token.get("account_id"), "quotaRevision": uuid4().hex},
-            credential=existing,
+            # Provider-issued continuation items are scoped to this credential ID.
+            credential=None if account_changed else existing,
         )
-        settings, current_owner_id = await load_settings(True)
-        if current_owner_id != owner_id:
-            raise RuntimeError("Codex OAuth scope changed")
         value = next(
             (
                 item
@@ -986,11 +988,13 @@ class ProviderSettingsService:
             )
             value.owner_id = owner_id
             settings.providers.append(value)
-        if value.credential_id != credential.id or previous_account != str(token.get("account_id") or ""):
+        if value.credential_id != credential.id:
             for item in settings.models:
                 if item.provider_id == value.id:
                     item.discovered_max_output_tokens = None
         value.credential_id = credential.id
+        if existing is not None and account_changed:
+            await db.delete(existing)
         await cls.save(db, settings, owner_id)
         await db.commit()
         return value

@@ -1238,5 +1238,5 @@ class ProviderService:
             if not removed:
                 raise
             logger.info("Retrying Responses request after encrypted reasoning was rejected")
-            result = await accounted_operation()
+            result = await _with_retries(accounted_operation, can_retry, on_retry, codex_turn=codex_turn)
         return await finalize(result)

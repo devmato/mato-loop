@@ -38,7 +38,7 @@ from mato_loop_backend.api.routes.providers import (
 from mato_loop_backend.models import ChatSession
 from mato_loop_backend.providers import azure_speech
 from mato_loop_backend.providers.codex import oauth as codex_oauth
-from mato_loop_backend.providers.openai_compatible import DiscoveredModel
+from mato_loop_backend.providers.openai_compatible import DiscoveredModel, _responses_body
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.settings_service import ProviderSettingsService
 from mato_loop_backend.settings import (
@@ -1562,11 +1562,25 @@ async def test_codex_identity_change_clears_caps_but_token_rotation_preserves_th
     db = _db()
     db.scalar.return_value = credential
     before = model.model_dump()
+    messages = [{"role": "user", "content": "Start"}]
+    options = dict(provider=provider, model=model, tools=[], pseudonymization_enabled=False)
+    first = await ProviderService.prepare_request(messages=messages, **options)
+    messages.append({"role": "assistant", "content": "Answer", "provider_data": {
+        "continuation_scope": first.request.continuation_scope, "reasoning_encrypted_content": "old-reasoning",
+    }})
+
+    async def store(_db, *, credential, **_values):
+        return (credential if change != "credential" else None) or SimpleNamespace(id=uuid4())
+
     await ProviderSettingsService.connect_codex(
         db, {"account_id": "new" if change == "account" else "old"}, None,
         load_settings=AsyncMock(return_value=(settings, None)),
-        store_credential=AsyncMock(return_value=SimpleNamespace(id=uuid4()) if change == "credential" else credential),
+        store_credential=store,
     )
+    replay = await ProviderService.prepare_request(messages=messages, **options)
+    assert ("old-reasoning" in str(_responses_body(replay.request)["input"])) is (change == "none")
+    if change == "account":
+        db.delete.assert_awaited_once_with(credential)
     assert model.model_dump() == {**before, "discovered_max_output_tokens": 512 if change == "none" else None}
     model.discovered_max_output_tokens = 512
     await ProviderSettingsService.disconnect_codex(

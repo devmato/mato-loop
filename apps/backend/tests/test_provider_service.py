@@ -578,12 +578,14 @@ async def test_responses_retries_once_without_rejected_encrypted_reasoning(monke
             raise openai_compatible._failed_response_error({
                 "error": {"code": "invalid_encrypted_content"},
             })
+        if len(bodies) == 2:
+            raise ProviderError("Rate limited", status_code=429, retry_after=0)
         return ProviderResult(content="OK")
 
     monkeypatch.setattr(service_module, "responses_api", transport)
     await ProviderService.complete(AsyncMock(spec=AsyncSession), messages=messages, safety_reserve_tokens=512, **options)
-    first, retry = bodies
-    assert retry == [item for item in first if item.get("encrypted_content") != "opaque"] != first
+    first, retry, after_rate_limit = bodies
+    assert retry == after_rate_limit == [item for item in first if item.get("encrypted_content") != "opaque"] != first
 
 
 @pytest.mark.parametrize("api_type", ["chat_completions", "responses"])

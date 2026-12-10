@@ -206,10 +206,8 @@ async def build_turn_context(
             usage_calibration = "no-sample"
         elif prepared.has_media:
             usage_calibration = "media"
-        elif (history := prepared.usage_history) is None:
-            usage_calibration = "unbound-destination"
         else:
-            calibrated = previous_chat_usage.calibrated_tokens(history, estimate)
+            calibrated = previous_chat_usage.calibrated_tokens(prepared.usage_history, estimate)
             usage_calibration = "history-or-destination-changed" if calibrated is None else "applied" if calibrated > estimate else "no-uplift"
             return estimate if calibrated is None else calibrated
         return estimate
