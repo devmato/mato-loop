@@ -159,7 +159,7 @@ class ContextObservations:
         self, messages: list[dict], records: list[Message], *, system_context_placed: bool = False,
     ) -> tuple[list[dict], list[dict]]:
         values = dict(self.values)
-        if self.destination or not system_context_placed:
+        if self.destination:
             inactive = list(dict.fromkeys(
                 message["tool_call_id"] for message in messages
                 if message.get("_host_inactive_skill_result") and message.get("tool_call_id")

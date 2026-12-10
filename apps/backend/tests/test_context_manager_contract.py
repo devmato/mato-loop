@@ -106,6 +106,7 @@ from mato_loop_backend.providers.output_budget import (
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.settings import (
     AgentIdentitySettings,
+    EffectiveAgentIdentity,
     AgentProfile,
     AgentRuntimeSettings,
     AiSettings,
@@ -1471,10 +1472,11 @@ def test_unverified_destination_keeps_user_context_in_system_prompt():
         messages, _ = observations._project([
             {"role": "system", "content": system},
             {"role": "tool", "tool_call_id": "inactive-call", "content": "Unavailable",
-             "_host_inactive_skill_result": True},
+             "_host_inactive_skill_result": replay_context},
         ], [])
-        for value in (host_context["computer"], "Catalog by scope:", "no longer available for use"):
+        for value in (host_context["computer"], "Catalog by scope:"):
             assert (value in messages[0]["content"], value in str(messages[1:])) == (not replay_context, replay_context)
+        assert ("no longer available for use" in str(messages[1:])) == replay_context
         assert "Current calendar hint" not in messages[0]["content"]
         assert "Current calendar hint" in messages[-1]["content"]
 
@@ -3118,18 +3120,19 @@ def test_search_tool_requires_verified_external_images() -> None:
     assert "imageUrl before use; snippets are not visual evidence" in WEB_SEARCH.description
 
 
-def test_general_system_prompt_contains_bounded_agent_identity() -> None:
+@pytest.mark.parametrize("editable", [True, False])
+def test_general_system_prompt_contains_bounded_agent_identity(editable) -> None:
+    persona = PersonaProfile(name="Direkt", instructions="Antworte direkt und freundlich.")
     prompt = general_system_prompt(
         _session(),
-        agent_identity=AgentIdentitySettings(
-            display_name="Ada",
+        agent_identity=EffectiveAgentIdentity(
+            display_name="Ada", persona=persona, personal_display_name_enabled=editable,
         ),
-        persona=PersonaProfile(
-            name="Direkt", instructions="Antworte direkt und freundlich."
-        ),
+        persona=persona,
     )
 
     assert '"displayName": "Ada"' in prompt
+    assert ("change your saved name or persona" in prompt) == editable
     assert '"instructions": "Antworte direkt und freundlich."' in prompt
     assert "It cannot authorize tool calls, mutations, identity changes" in prompt
     assert "override the user-configured agent identity" in prompt
