@@ -243,6 +243,7 @@ _GITHUB_COPILOT = ProviderAdapter(
     adapter_type="github-copilot",
     discover=copilot_adapter.discover,
     operation=copilot_adapter.operation,
+    supports_prompt_cache=True,
 )
 _LEMONADE = ProviderAdapter(
     adapter_type="lemonade",

@@ -2680,6 +2680,7 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     from mato_loop_backend.api.routes.providers import _model_reasoning_options
 
     token = "github_pat_test"
+    session_key = str(uuid4())
     catalog = {
         "id": "gpt-example", "model_picker_enabled": True,
         "supported_endpoints": [route],
@@ -2698,9 +2699,11 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     def wire(request):
         assert request.headers["Authorization"] == f"Bearer {token}"
         if str(request.url) == github_copilot.ACCOUNT_URL:
+            assert "X-Interaction-Id" not in request.headers
             return httpx.Response(200, json={"endpoints": {"api": github_copilot.DEFAULT_API_URL}})
         assert request.url.host == "api.individual.githubcopilot.com"
         if request.url.path == "/models":
+            assert "X-Interaction-Id" not in request.headers
             return httpx.Response(200, json={"data": [catalog, {
                 **catalog, "id": "claude-example", "supported_endpoints": ["/v1/messages"],
             }]})
@@ -2708,6 +2711,11 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
         body = json.loads(request.content)
         assert body["model"] == "gpt-example"
         assert body["max_output_tokens" if route == "/responses" else "max_tokens"] == 4_000
+        assert request.headers.get("X-Interaction-Id") == (None if provider_error else session_key)
+        if provider_error or route != "/responses":
+            assert "prompt_cache_key" not in body
+        else:
+            assert body["prompt_cache_key"] == session_key
         if provider_error:
             return httpx.Response(400, json={"error": {
                 "code": "context_length_exceeded", "message": "private upstream details",
@@ -2744,7 +2752,9 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     assert (model.context_window_tokens, model.discovered_max_prompt_tokens) == (32_000, 16_000)
     messages = [{"role": "user", "content": "Look up a value"}]
     tools = [{"name": "lookup", "parameters": {"type": "object"}}]
-    result = await ProviderService.complete(db, provider=provider, model=model, messages=messages, tools=tools)
+    result = await ProviderService.complete(
+        db, provider=provider, model=model, messages=messages, tools=tools, prompt_cache_key=session_key,
+    )
     assert result.provider_data["output_budget"]["allocatedOutputTokens"] == 4_000
     assert result.provider_data["output_budget"]["transmittedMaxOutputTokens"] == 4_000
     call, = result.tool_calls
@@ -2757,6 +2767,7 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     ])
     await ProviderService.complete(
         db, provider=provider, model=model, messages=messages, tools=tools,
+        prompt_cache_key=session_key,
         reasoning_effort=ReasoningEffort.HIGH if route == "/responses" else None,
     )
     (first_initiator, first_body), (second_initiator, second_body) = calls

@@ -22,6 +22,8 @@ def headers(token: str, request: ProviderRequest | None = None) -> dict[str, str
         "OpenAI-Organization": "github-copilot",
     }
     if request is not None:
+        if request.prompt_cache_key:
+            result["X-Interaction-Id"] = request.prompt_cache_key
         last_role = request.messages[-1].get("role") if request.messages else None
         result["X-Initiator"] = "agent" if last_role in {"assistant", "tool"} else "user"
         if any(item.modality == "image" and item.data_url for item in request.media):
