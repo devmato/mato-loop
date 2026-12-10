@@ -3911,7 +3911,7 @@ async def test_discovered_catalog_appends_changes_and_rebuilds_after_compaction(
     assert (
         json.dumps({**updated, history_key: updated[history_key][:len(old[history_key])]}),
         updated == unchanged,
-        "browser_run_code(" not in tail and "browser_snapshot(tabId: string)" in tail and "No longer listed: browser_tabs" in tail,
+        "browser_run_code(" not in tail and "browser_snapshot(tabId: string)" in tail and "No longer available: browser_tabs" in tail,
         "Already loaded tools" in rebuilt and "browser_run_code(code: string, tabId: string)" in rebuilt
         and "browser_tabs" not in rebuilt,
     ) == (json.dumps(old), True, True, True)

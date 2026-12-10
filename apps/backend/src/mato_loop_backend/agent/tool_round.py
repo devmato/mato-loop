@@ -567,7 +567,7 @@ async def execute_tool_batch(
             if unoffered_direct and CALL_TOOL in offered_names and call.name in discoverable_dispatch_names:
                 repair = (
                     f'This tool was not executed. Call {CALL_TOOL} with name "{call.name}" '
-                    "and arguments matching its discovered schema."
+                    "and arguments matching its schema. Use search_tools if you need the parameters."
                     if dispatch_toolset is not None and call.name in dispatch_toolset.tools else
                     f'This tool was not executed. Use search_tools with query "{call.name}", '
                     f'then use {CALL_TOOL} with the returned name and schema.'

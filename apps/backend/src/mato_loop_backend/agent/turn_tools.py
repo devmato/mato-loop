@@ -58,6 +58,7 @@ class TurnTools:
     inactive_groups: tuple[str, ...]
     available_names: frozenset[str]
     dispatch_toolset: EffectiveToolSet | None
+    known_dispatch_toolset: EffectiveToolSet | None
     discoverable_dispatch_names: set[str]
     execution_disabled_schemas: list[dict[str, Any]]
 
@@ -65,7 +66,7 @@ class TurnTools:
         """List call signatures, without connection metadata or remote instructions."""
         catalog = {}
         remaining = 2_000
-        for name, tool in sorted(self.dispatch_toolset.tools.items() if self.dispatch_toolset else ()):
+        for name, tool in sorted(self.known_dispatch_toolset.tools.items() if self.known_dispatch_toolset else ()):
             if name in NOTICE_TOOLS:
                 continue
             schema = tool.schema()["parameters"]
@@ -126,6 +127,7 @@ def select_turn_tools(
     remaining_tool_calls: int | None = None,
     previous_tool_names: tuple[str, ...] = (),
     discovery_records: list[Message] | None = None,
+    covered_records: list[Message] | None = None,
 ) -> TurnTools:
     capabilities = effective_tool_capabilities(
         tool_settings,
@@ -210,6 +212,7 @@ def select_turn_tools(
         toolset = toolset.without(*PROJECT_CODING_TOOL_NAMES)
     available_names = frozenset(toolset.tools if toolset else ())
     dispatched: dict[str, BoundTool] = {}
+    known_dispatch: dict[str, BoundTool] = {}
     discoverable_dispatch_names: set[str] = set()
     dispatch = main_chat and "search_tools" in available_names
     if toolset is not None:
@@ -223,6 +226,8 @@ def select_turn_tools(
             required_names=required_names, defer_builtins=main_chat, run_id=run.id,
             dispatch_targets=dispatched if dispatch else None,
             discoverable_dispatch_names=discoverable_dispatch_names if dispatch else None,
+            known_dispatch_tools=known_dispatch if dispatch else None,
+            covered_records=covered_records or (),
         )
     web_schemas = {schema["name"]: schema for schema in execution_disabled_schemas if schema["name"] in {"web_search", "webfetch"}}
     if toolset is not None:
@@ -257,9 +262,13 @@ def select_turn_tools(
         toolset = toolset.without("secret_input")
     has_dispatch = dispatch and toolset is not None and "search_tools" in toolset.tools
     dispatch_toolset = None
+    known_dispatch_toolset = None
     if has_dispatch and not tool_budget_exhausted:
         dispatch_toolset = with_media_prompt_profiles(
-            EffectiveToolSet(toolset.registry, dispatched).only(*dispatched), ai_settings, active_model_id=model.id,
+            EffectiveToolSet(toolset.registry, dispatched), ai_settings, active_model_id=model.id,
+        )
+        known_dispatch_toolset = with_media_prompt_profiles(
+            EffectiveToolSet(toolset.registry, known_dispatch).only(*known_dispatch), ai_settings, active_model_id=model.id,
         )
     offered_names = set(toolset.tools if toolset else ())
     if has_dispatch:
@@ -296,6 +305,6 @@ def select_turn_tools(
     return TurnTools(
         integration_settings, execution_client, toolset, schemas,
         offered_names, effective_count,
-        schema_tokens, inactive_groups, available_names, dispatch_toolset,
+        schema_tokens, inactive_groups, available_names, dispatch_toolset, known_dispatch_toolset,
         discoverable_dispatch_names, execution_disabled_schemas,
     )

@@ -530,6 +530,7 @@ async def execute_loop_body(
             tool_budget_exhausted=tool_budget_exhausted,
             remaining_tool_calls=(None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used)),
             discovery_records=records[summary_boundary:],
+            covered_records=records[:summary_boundary],
         )
         integration_settings = turn_tools.integration_settings
         execution_client = turn_tools.execution_client
@@ -692,10 +693,10 @@ async def execute_loop_body(
             tool_context_parts=tool_context_parts,
             inactive_capability_groups=(), tool_call_limit=None)
         tool_context = tool_guidance_prompt((
-            *tool_context_parts, *(turn_tools.dispatch_toolset.prompt_fragments if turn_tools.dispatch_toolset else ()),
+            *tool_context_parts, *(turn_tools.known_dispatch_toolset.prompt_fragments if turn_tools.known_dispatch_toolset else ()),
             disabled_hint, profile_tool_context(inactive_capability_groups, None),
         ))
-        for current_toolset in (effective_toolset, turn_tools.dispatch_toolset):
+        for current_toolset in (effective_toolset, turn_tools.known_dispatch_toolset):
             if current_toolset is not None and (calendar_context := current_toolset.default_calendar_prompt()):
                 host_context["calendar"] = calendar_context
                 break
@@ -766,6 +767,8 @@ async def execute_loop_body(
                 },
                 tool_context=tool_context,
                 discovered_tools=None if tool_budget_exhausted else turn_tools.discovered_tool_catalog(),
+                available_dispatch_names=(frozenset(turn_tools.dispatch_toolset.tools)
+                                          if turn_tools.dispatch_toolset is not None else None),
                 round_context="\n\n".join(filter(None, (
                     _TOOL_REPAIR_FINALIZATION_HINT if tool_repair_finalization else tool_budget_prompt(
                         None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),
@@ -795,7 +798,7 @@ async def execute_loop_body(
                 raise
             await db.commit()
             continue
-        if projection.compacted and projection.context_summary is not None:
+        if turn_tools.dispatch_toolset is None and projection.compacted and projection.context_summary is not None:
             boundary = next((index + 1 for index, item in enumerate(records)
                              if item.id == projection.context_summary.covered_through_message_id), 0)
             if any((item.provider_data or {}).get("_matoloop", {}).get("toolDiscovery")

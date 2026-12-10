@@ -154,7 +154,7 @@ async def test_dispatch_keeps_native_offer_stable_across_connection_changes():
     instances = [pinned, deferred]
     initial_targets = {}
     initial = offer(instances, profile, dispatch_targets=initial_targets)
-    assert {str(pinned.id)} == set(dict(initial_targets["tasks_create"].integration_revisions))
+    assert {str(pinned.id), str(deferred.id)} == set(dict(initial_targets["tasks_create"].integration_revisions))
     assert "tasks_create" not in initial.tools
     context = SimpleNamespace(current_integrations=AsyncMock(return_value=IntegrationSettings(instances=instances)))
     result = await initial.tools["search_tools"].definition.handler(
@@ -405,6 +405,46 @@ async def test_runtime_persists_search_results_before_offering_discovered_tools(
     assert [name in {tool["name"] for tool in request["tools"]} for request in requests] == [False, True, True]
 
 
+async def test_chat_dispatch_still_executes_when_summary_covers_discovery(monkeypatch, skill_library):
+    from runtime_helpers import _runtime_setup
+
+    instance = IntegrationInstance(name="SonoBin", integration_type="mcp", adapter_type="mcp_streamable_http", config={
+        "endpoint": "https://mcp.example.test/", "tools": [{"name": "job_status", "input_schema": {"type": "object"}}],
+    })
+    name = mcp_model_tool_name(instance.id, "job_status", instance.name)
+    execute = tool_registry._execute_definition
+    db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "job_status"})]),
+        ProviderResult(tool_calls=[ToolCall("read", "call_tool", {"name": name, "arguments": {}})]),
+        ProviderResult(content="Done", finish_reason="stop"),
+    ], integration_settings=IntegrationSettings(instances=[instance]), integration_tool_loading="on_demand")
+    db.get.return_value.session_type = "chat"
+    records = await AgentRuntime._records(db, run.session_id)
+    summary = None
+
+    def add(item):
+        nonlocal summary
+        if isinstance(item, Message):
+            item.id, item.created_at = uuid4(), datetime.now(UTC)
+            records.append(item)
+            if item.tool_call_id == "find":
+                summary = ContextSummary(covered_through_message_id=item.id)
+
+    async def execute_call(call, context, tool):
+        if call.name == name:
+            return ToolResult.json({"status": "completed"})
+        return await execute(call, context, tool)
+
+    db.add.side_effect = add
+    db.scalar.side_effect = lambda stmt: (
+        summary if stmt.column_descriptions[0]["entity"] is ContextSummary else "delete_at" not in str(stmt)
+    )
+    monkeypatch.setattr(tool_registry, "_execute_definition", execute_call)
+    await AgentRuntime._execute_loop(db, run)
+    assert '"status": "completed"' in next(m for m in records if m.tool_call_id == "read").content
+    assert all(req["tools"] == requests[0]["tools"] for req in requests)
+
+
 @pytest.mark.usefixtures("skill_library")
 @pytest.mark.parametrize("uploaded", [False, True])
 async def test_runtime_accepts_direct_session_read_with_or_without_upload(monkeypatch, uploaded):
@@ -526,14 +566,14 @@ async def test_youtube_research_discovers_transcript_tool(monkeypatch, skill_lib
     before = {tool["name"]: tool for tool in requests[0]["tools"]}
     assert all(json.dumps(req["tools"]) == json.dumps(requests[0]["tools"]) for req in requests[1:])
     assert "call_tool" in before and "fetch_transcript" not in before
-    assert "To load fetch_transcript:" in before["search_tools"]["description"]
+    assert "Find fetch_transcript" in before["search_tools"]["description"]
     assert [
         any("Already loaded tools." in (message.get("content") or "")
             and "fetch_transcript(url: string" in message["content"] for message in request["messages"])
         for request in requests
     ] == [False, False, False, True, True]
     rejected = next(msg for msg in requests[2]["messages"] if msg.get("tool_call_id") == "stale")
-    assert 'Use search_tools with query "fetch_transcript", then use call_tool' in json.loads(rejected["content"])["repair"]
+    assert 'Call call_tool with name "fetch_transcript"' in json.loads(rejected["content"])["repair"]
     assert "Erlenpfad" in requests[-1]["messages"][-1]["content"]
     assert any(call["name"] == "fetch_transcript" for item in records for call in item.tool_calls or [])
     replay = _projection_messages("System", None, records, TrustLevel.PUBLIC)

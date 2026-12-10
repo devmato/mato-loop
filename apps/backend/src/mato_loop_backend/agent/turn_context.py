@@ -75,6 +75,7 @@ async def build_turn_context(
     repository_workspace: tuple[str, str] | None = None,
     tool_context: str = "",
     discovered_tools: dict[str, str] | None = None,
+    available_dispatch_names: frozenset[str] | None = None,
     round_context: str = "",
     host_context: dict[str, str] | None = None,
     replay_binding: dict[str, Any] | None = None,
@@ -255,7 +256,8 @@ async def build_turn_context(
     for attempt in range(2):
         projection = None
         observations = ContextObservations(dict(round_observations), replay_binding, trust_level,
-                                           repository_workspace, repository_entries if repository_entries is not None else {})
+                                           repository_workspace, repository_entries if repository_entries is not None else {},
+                                           available_dispatch_names)
 
         memory_count = 0
         episode_count = 0

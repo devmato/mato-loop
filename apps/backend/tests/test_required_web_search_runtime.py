@@ -379,7 +379,7 @@ async def test_runtime_rebinds_computer_after_exclusive_switch_without_new_run(m
 
 
 @pytest.mark.parametrize("discovered,argument,error", [
-    (False, "valid", "tool.unavailable"),
+    (False, "valid", "permission.userDenied"),
     (True, "invalid", "tool.invalidArguments"),
     (True, "valid", "permission.userDenied"),
 ])

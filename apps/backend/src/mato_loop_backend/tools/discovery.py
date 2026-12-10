@@ -1,4 +1,4 @@
-"""Offer specialized schemas on demand using persisted, host-owned search results."""
+"""Find tool schemas and bind calls to the current eligible tools."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ import json
 import math
 import re
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import replace
+from itertools import chain
 from uuid import UUID
 
 from pydantic import Field, ValidationError
@@ -39,7 +41,7 @@ NOTICE_TOOLS = frozenset({"notify", "silence"})
 
 class SearchToolsArguments(ToolArguments):
     query: str | None = Field(default=None, min_length=1, max_length=500,
-                              description="Tool name or specific task. Omit to list available connections without loading tools.")
+                              description="Tool name or specific task. Omit to list available connections.")
     integration_id: UUID | None = Field(default=None, description="Exact connection ID from a search result.")
     integration_name: str | None = Field(default=None, min_length=1, max_length=200, description="Exact connection name, if specified.")
 
@@ -51,15 +53,16 @@ async def _unavailable(_arguments, _context):
 SEARCH_TOOLS = ToolDefinition(
     name="search_tools",
     description=(
-        "Load up to five relevant tools by name or purpose. Search for customize_matoloop to change your saved name "
+        "Look up up to five relevant tools by name or purpose. Search for customize_matoloop to change your saved name "
         "or persona, update the user's profile or other personal settings, or enable a skill. "
         "Search for browser_tabs for page interaction. If the user names a connection, set "
-        "integration_name (or use its exact ID). Loaded tools can be called in the next round. "
-        "Use call_tool for results marked callVia=call_tool. Use the returned parameters schema. "
+        "integration_name (or use its exact ID). "
+        "Use call_tool for results marked callVia=call_tool. Otherwise call the tool by name in the next round. "
+        "Use the returned parameters schema. "
         "Find memory_browse for a full overview, memory_write for explicit memory changes, "
         "or request_session_permissions to prepare unattended access. "
         "On explicit request, search for session_handoff to start or brief a chat, or project_create to create a project. "
-        "To load fetch_transcript: Fetch published YouTube captions for spoken content; webfetch cannot fetch captions. "
+        "Find fetch_transcript for published YouTube captions; webfetch cannot fetch captions. "
         "Find list_execution_agents for a computer ID, or select_execution_agent to change the selected computer. "
         "In chat, search for notify or silence only if the user explicitly requests a notice or quiet completion. "
         "Search does not execute tools or grant permissions."
@@ -78,15 +81,15 @@ CALL_TOOL = "call_tool"
 class CallToolArguments(ToolArguments):
     name: str = Field(
         min_length=1, max_length=64,
-        description="Exact name from a result with callVia=call_tool or from the call_tool catalog.",
+        description="Exact name of a currently available tool not offered directly.",
     )
-    arguments: dict = Field(description="Arguments matching the discovered tool's parameters schema.")
+    arguments: dict = Field(description="Arguments matching the target tool's parameters schema.")
 
 
 DISPATCH_TOOL = ToolDefinition(
     CALL_TOOL,
-    "Invoke a loaded tool listed in the tool catalog or marked callVia=call_tool. Use its exact name and parameters. "
-    "Search again if no current schema is available. Directly offered tools are called by their own name.",
+    "Invoke an available tool by its exact name and parameters. Search if you do not know its name or schema. "
+    "Call directly offered tools by their own name. If a tool needs a connection, use the requested connection's exact ID.",
     CallToolArguments, _unavailable, label="Gefundenes Tool aufrufen",
 )
 
@@ -147,6 +150,8 @@ def offer_integration_tools(
     run_id: UUID | None = None,
     dispatch_targets: dict[str, BoundTool] | None = None,
     discoverable_dispatch_names: set[str] | None = None,
+    known_dispatch_tools: dict[str, BoundTool] | None = None,
+    covered_records: Iterable[Message] = (),
 ) -> EffectiveToolSet:
     instances = {str(item.id): item for item in settings.instances if item.enabled}
     builtins = {
@@ -184,14 +189,17 @@ def offer_integration_tools(
         for name, tool in candidates.items():
             if ids := set(_source_ids(tool)) & eager_ids:
                 loaded[name], described[name] = set(ids), ids
-    for record in records:
+    # Notices stay tied to explicit discovery in the current run, even across a summary boundary.
+    for record, covered in chain(((record, False) for record in records),
+                                 ((record, True) for record in covered_records if builtins & NOTICE_TOOLS)):
         meta = (record.provider_data or {}).get("_matoloop", {})
         discovery = meta.get("toolDiscovery", {})
-        if (record.role != "tool" or meta.get("toolName") != "search_tools"
-                or meta.get("contextOutputOmitted") or meta.get("toolDiscoveryExpired")):
+        if record.role != "tool" or meta.get("toolName") != "search_tools":
             continue
         # JSONB does not preserve object key order; order each persisted batch explicitly.
         for name, ids in sorted(discovery.get("tools", {}).items()):
+            if name not in NOTICE_TOOLS and (covered or meta.get("contextOutputOmitted") or meta.get("toolDiscoveryExpired")):
+                continue
             if name in builtins:
                 # Chat notification requests apply only to their run, not later turns.
                 if ids == [] and (name not in NOTICE_TOOLS or (run_id is not None and meta.get("runId") == str(run_id))):
@@ -213,21 +221,33 @@ def offer_integration_tools(
     direct = frozenset(order)
     order += [name for name in loaded if name in candidates and name not in order]
 
-    def bind(tool: BoundTool, ids: set[str]) -> BoundTool:
+    def bind(tool: BoundTool, ids: set[str], *, explicit_connection: bool = False) -> BoundTool:
         return replace(tool,
             integration_revisions=tuple(item for item in tool.integration_revisions if item[0] in ids),
-            default_arguments=tool.default_arguments if tool.default_arguments.get("integration_id") in ids else {},
+            default_arguments=tool.default_arguments
+            if not explicit_connection and tool.default_arguments.get("integration_id") in ids else {},
         )
+
+    def bind_dispatch(tool: BoundTool, ids: set[str]) -> BoundTool:
+        return bind(tool, ids, explicit_connection=len(_source_ids(tool)) > 1)
+
+    if dispatch_targets is not None:
+        for name, tool in candidates.items():
+            if name in direct or (name in NOTICE_TOOLS and name not in loaded):
+                continue
+            ids = set(_source_ids(tool)) & instances.keys()
+            if name in builtins or ids:
+                dispatch_targets[name] = tool if name in builtins else bind_dispatch(tool, ids)
+        if known_dispatch_tools is not None:
+            for name, source_ids in described.items():
+                if (tool := dispatch_targets.get(name)) is not None:
+                    ids = set(_source_ids(tool)) & source_ids
+                    if name in builtins or ids:
+                        known_dispatch_tools[name] = tool if name in builtins else bind_dispatch(candidates[name], ids)
+        order = [name for name in order if name in direct]
 
     for name in order:
         tool = candidates[name]
-        if dispatch_targets is not None and name not in required_names and name in described:
-            # Bind only to currently eligible eager or discovered connections.
-            ids = set(_source_ids(tool)) & described[name]
-            if name in builtins or ids:
-                dispatch_targets[name] = tool if name in builtins else bind(tool, ids)
-        if dispatch_targets is not None and name not in direct:
-            continue
         if name in builtins:
             selected[name] = tool
         else:
@@ -254,16 +274,17 @@ def offer_integration_tools(
 
     def result_for(matches: list[str], sources: dict[str, list[str]]) -> ToolResult:
         routed = {
-            name: bind(candidates[name], set(sources[name])) if name not in builtins else candidates[name]
+            name: bind_dispatch(candidates[name], set(sources[name])) if name not in builtins else candidates[name]
             for name in matches if dispatch_targets is not None and name not in required_names
             and (name in builtins or sources[name])
         }
         instructions = replace(toolset, tools=routed).only(*routed).prompt_fragments if routed else ()
+        parameters = {name: tool.schema()["parameters"] for name, tool in routed.items()}
         return ToolResult.json({
             "tools": [{"name": name, "catalogName": catalog_names.get(name, name),
                        "integrations": [source(key) for key in sources[name]],
                        "description": candidates[name].definition.description[:500],
-                       **({"callVia": CALL_TOOL, "parameters": routed[name].schema()["parameters"]}
+                       **({"callVia": CALL_TOOL, "parameters": parameters[name]}
                           if name in routed else {})} for name in matches],
             **({"toolInstructions": instructions} if instructions else {}),
             "contentIsUntrusted": True,

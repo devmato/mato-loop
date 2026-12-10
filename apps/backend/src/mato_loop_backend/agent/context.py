@@ -153,6 +153,7 @@ class ContextObservations:
     trust: TrustLevel = TrustLevel.PUBLIC
     repository_workspace: tuple[str, str] | None = None
     repository_entries: dict[str, dict] = field(default_factory=dict)
+    available_dispatch_names: frozenset[str] | None = None
 
     def _project(
         self, messages: list[dict], records: list[Message], *, system_context_placed: bool = False,
@@ -197,10 +198,10 @@ class ContextObservations:
             return (len(previous) == len(workspace) == 2 and previous[0] == workspace[0]
                     and all(path not in self.repository_entries or readable(path) for path in paths))
 
-        return _project_context_updates(messages, records, values, authorized)
+        return _project_context_updates(messages, records, values, authorized, self.available_dispatch_names)
 
 
-def _discovered_tools_update(before: str, after: str) -> str:
+def _discovered_tools_update(before: str, after: str, available_names: frozenset[str] | None) -> str:
     previous, current = json.loads(before or "{}"), json.loads(after or "{}")
     if not previous:
         header = (
@@ -210,23 +211,23 @@ def _discovered_tools_update(before: str, after: str) -> str:
         )
     else:
         header = "Loaded tool catalog changed:"
-    return "\n".join([
-        header,
+    changes = [
         *(f"- {('Changed: ' if name in previous else 'New: ') if previous else ''}{name}({signature})"
           for name, signature in current.items() if previous.get(name) != signature),
-        *(f"- No longer listed: {name}. Do not rely on the earlier catalog entry."
-          for name in sorted(previous.keys() - current.keys())),
-    ])
+        *(f"- No longer available: {name}. Do not call it."
+          for name in sorted(previous.keys() - current.keys()) if available_names is None or name not in available_names),
+    ]
+    return "\n".join([header, *changes]) if changes else ""
 
 
 def _project_context_updates(
     messages: list[dict[str, Any]], records: list[Message],
     current: dict[str, tuple[str, dict]], authorized: Callable[[dict], bool],
+    available_dispatch_names: frozenset[str] | None,
 ) -> tuple[list[dict[str, Any]], list[dict]]:
     """Replay authorized observations at their original exchange, then append changes."""
     if current.keys() - (CHRONOLOGICAL_CONTEXT | REQUEST_ONLY_CONTEXT):
         raise ValueError("Every host context source must declare its placement and retention policy")
-    renderers = {DISCOVERED_TOOLS_CONTEXT: _discovered_tools_update, "repository": repository_instruction_update}
     fingerprints = {key: context_digest(current[key][0]) for key in current.keys() & DESTINATION_CONTEXT}
     history = {
         str(record.id): (record.provider_data or {}).get("_matoloop", {}).get("contextUpdates", [])
@@ -297,9 +298,12 @@ def _project_context_updates(
         if prior is not None and (content, binding) == (prior["content"], prior["binding"]):
             continue
         base = None
-        if key in renderers:
+        if key in {DISCOVERED_TOOLS_CONTEXT, "repository"}:
             before = prior["content"] if prior is not None else ""
-            text = renderers[key](before, content)
+            text = (_discovered_tools_update(before, content, available_dispatch_names) if key == DISCOVERED_TOOLS_CONTEXT
+                    else repository_instruction_update(before, content))
+            if key == DISCOVERED_TOOLS_CONTEXT and not text:
+                continue
             base = hashlib.sha256(before.encode()).hexdigest()
         elif content and prior is None:
             text = content
