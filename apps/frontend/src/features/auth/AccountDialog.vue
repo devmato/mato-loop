@@ -24,36 +24,54 @@
         <q-separator />
 
         <q-card-section class="col scroll q-gutter-md">
-          <div class="text-subtitle1 text-weight-medium">Passwort ändern</div>
-          <q-input dense
-            v-model="currentPassword"
-            outlined
-            autofocus
-            type="password"
-            label="Aktuelles Passwort"
-            autocomplete="current-password"
-            :rules="[requiredRule]"
-          />
-          <q-input dense
-            v-model="newPassword"
-            outlined
-            type="password"
-            label="Neues Passwort"
-            autocomplete="new-password"
-            hint="Mindestens 10 Zeichen"
-            :rules="[passwordRule]"
-          />
-          <q-input dense
-            v-model="passwordConfirmation"
-            outlined
-            type="password"
-            label="Neues Passwort bestätigen"
-            autocomplete="new-password"
-            :rules="[confirmationRule]"
-          />
-          <q-banner rounded class="app-surface-tonal">
-            Nach der Änderung musst du dich mit dem neuen Passwort erneut anmelden.
-          </q-banner>
+          <template v-if="auth.hasLocalPassword">
+            <div class="text-subtitle1 text-weight-medium">Passwort ändern</div>
+            <q-input dense
+              v-model="currentPassword"
+              outlined
+              autofocus
+              type="password"
+              label="Aktuelles Passwort"
+              autocomplete="current-password"
+              :rules="[requiredRule]"
+            />
+            <q-input dense
+              v-model="newPassword"
+              outlined
+              type="password"
+              label="Neues Passwort"
+              autocomplete="new-password"
+              hint="Mindestens 10 Zeichen"
+              :rules="[passwordRule]"
+            />
+            <q-input dense
+              v-model="passwordConfirmation"
+              outlined
+              type="password"
+              label="Neues Passwort bestätigen"
+              autocomplete="new-password"
+              :rules="[confirmationRule]"
+            />
+            <q-banner rounded class="app-surface-tonal">
+              Nach der Änderung musst du dich mit dem neuen Passwort erneut anmelden.
+            </q-banner>
+          </template>
+          <template v-if="entraProvider">
+            <q-separator v-if="auth.hasLocalPassword" />
+            <div class="text-subtitle1 text-weight-medium">Microsoft 365</div>
+            <div class="text-body2 app-muted">
+              Verknüpfe dieses Konto mit deiner Microsoft-Identität, um dich künftig mit Microsoft 365 anzumelden.
+            </div>
+            <q-btn
+              outline
+              no-caps
+              color="primary"
+              icon="link"
+              label="Microsoft-Konto verknüpfen"
+              type="button"
+              :href="entraProvider.linkUrl"
+            />
+          </template>
         </q-card-section>
 
         <q-separator />
@@ -61,6 +79,7 @@
           <q-btn flat no-caps label="Abbrechen" :disable="saving" @click="close" />
           <q-space />
           <q-btn
+            v-if="auth.hasLocalPassword"
             unelevated
             no-caps
             color="primary"
@@ -93,6 +112,7 @@ const currentPassword = ref('')
 const newPassword = ref('')
 const passwordConfirmation = ref('')
 const saving = ref(false)
+const entraProvider = ref(null)
 const requiredRule = (value) => Boolean(value) || 'Pflichtfeld'
 const passwordRule = (value) => String(value || '').length >= 10 || 'Das Passwort muss mindestens 10 Zeichen lang sein.'
 const confirmationRule = (value) => value === newPassword.value || 'Die Passwörter stimmen nicht überein.'
@@ -101,6 +121,7 @@ function resetForm() {
   currentPassword.value = ''
   newPassword.value = ''
   passwordConfirmation.value = ''
+  void loadExternalProviders()
 }
 
 function close() {
@@ -126,6 +147,15 @@ async function changePassword() {
     // The central API interceptor displays the error; the dialog remains open for correction.
   } finally {
     saving.value = false
+  }
+}
+
+async function loadExternalProviders() {
+  try {
+    const providers = await auth.fetchOptions()
+    entraProvider.value = providers.find((provider) => provider.id === 'entra') || null
+  } catch {
+    entraProvider.value = null
   }
 }
 </script>

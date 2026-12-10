@@ -47,6 +47,10 @@ class RuntimeConfig(BaseSettings):
     session_cookie_name: str = "mato_loop_session"
     session_duration_days: int = 30
     secure_cookies: bool = False
+    entra_tenant_id: str | None = None
+    entra_client_id: str | None = None
+    entra_client_secret: str | None = None
+    entra_auto_create_users: bool = False
     static_dir: Path | None = None
     embedding_enabled: bool = True
     embedding_base_url: str = "http://embedding:7997"
@@ -83,6 +87,14 @@ class RuntimeConfig(BaseSettings):
             self.web_push_enabled
             and self.web_push_vapid_subject.strip()
             and self.web_push_allowed_origins.strip()
+        )
+
+    @property
+    def entra_configured(self) -> bool:
+        return bool(
+            (self.entra_tenant_id or "").strip()
+            and (self.entra_client_id or "").strip()
+            and (self.entra_client_secret or "").strip()
         )
 
 

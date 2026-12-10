@@ -34,6 +34,29 @@
               />
             </q-card-actions>
           </q-form>
+          <template v-if="!auth.setupRequired && entraProvider">
+            <q-separator class="q-mx-md" />
+            <q-card-section>
+              <q-btn
+                outline
+                no-caps
+                class="full-width"
+                color="primary"
+                :href="entraUrl"
+              >
+                <svg class="q-mr-sm" width="18" height="18" viewBox="0 0 23 23" aria-hidden="true" focusable="false">
+                  <path fill="#f25022" d="M0 0h11v11H0z" />
+                  <path fill="#7fba00" d="M12 0h11v11H12z" />
+                  <path fill="#00a4ef" d="M0 12h11v11H0z" />
+                  <path fill="#ffb900" d="M12 12h11v11H12z" />
+                </svg>
+                <span>Mit Microsoft 365 anmelden</span>
+              </q-btn>
+            </q-card-section>
+          </template>
+          <q-banner v-if="authError" rounded dense class="q-ma-md bg-negative text-white">
+            {{ authError }}
+          </q-banner>
         </q-card>
       </q-page>
     </q-page-container>
@@ -41,7 +64,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppLogo from 'src/shared/ui/AppLogo.vue'
 import { useAppearanceStore } from 'src/features/settings/appearance-store'
@@ -56,6 +79,26 @@ const router = useRouter()
 const username = ref('')
 const password = ref('')
 const loading = ref(false)
+const entraProvider = ref(null)
+const entraUrl = computed(() => {
+  if (!entraProvider.value) return ''
+  const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
+  return `${entraProvider.value.signInUrl}?redirect=${encodeURIComponent(redirect)}`
+})
+const authError = computed(() => ({
+  'auth.externalAccountUnavailable': 'Dieses Microsoft-Konto ist keinem aktiven MatoLoop-Konto zugeordnet.',
+  'auth.externalIdentityConflict': 'Dieses Microsoft-Konto ist bereits einem anderen Konto zugeordnet.',
+  'auth.externalLoginFailed': 'Die Anmeldung mit Microsoft 365 konnte nicht abgeschlossen werden.'
+}[route.query.authError] || ''))
+
+onMounted(async () => {
+  try {
+    const providers = await auth.fetchOptions()
+    entraProvider.value = providers.find((provider) => provider.id === 'entra') || null
+  } catch {
+    // The central API interceptor displays the error as a toast.
+  }
+})
 
 async function submit() {
   loading.value = true
