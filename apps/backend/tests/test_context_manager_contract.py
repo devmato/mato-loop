@@ -1457,12 +1457,26 @@ def test_unverified_destination_keeps_user_context_in_system_prompt():
             agent_identity=AgentIdentitySettings(display_name="Custom assistant"),
             persona=PersonaProfile(name="P", instructions="Kurz."), user_profile={"preferredName": "Ada"},
             response_language="fr", project_name="Test", project_instructions="Project rule.",
+            offered_tool_names=frozenset({"load_skill"}),
+            skill_catalog=(SkillDefinition(name="Test skill", description="For this test", instructions="Not in catalog"),),
         )
         runtime = host_context.get("runtime guidance", "")
         assert '"preferredName":"Ada"' in system and '"preferredName":"Ada"' not in runtime
         for value in ("Custom assistant", "Kurz.",
                       'Configured response language (data): "fr"', "Project rule."):
             assert (value in system, value in runtime) == (not replay_context, replay_context)
+        destination = {"endpoint": "https://example.test"} if replay_context else {}
+        host_context.update(computer=computer_runtime_prompt(session.id), calendar="Current calendar hint")
+        observations = ContextObservations({key: (text, destination) for key, text in host_context.items()}, destination)
+        messages, _ = observations._project([
+            {"role": "system", "content": system},
+            {"role": "tool", "tool_call_id": "inactive-call", "content": "Unavailable",
+             "_host_inactive_skill_result": True},
+        ], [])
+        for value in (host_context["computer"], "Catalog by scope:", "no longer available for use"):
+            assert (value in messages[0]["content"], value in str(messages[1:])) == (not replay_context, replay_context)
+        assert "Current calendar hint" not in messages[0]["content"]
+        assert "Current calendar hint" in messages[-1]["content"]
 
 
 @pytest.mark.parametrize("serialize, history_key, api_type", [
@@ -1558,6 +1572,8 @@ async def _prepare_prefix_request(session, records, provider, *, tools=(), disab
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     model = _model(context_window_tokens=32_000).model_copy(update={"provider_id": provider.id})
+    if provider.adapter_type == "github-copilot":
+        model.discovery_metadata["copilot_api_type"] = "responses"
     projection, _, _ = await build_turn_context(
         None, db, AgentRun(id=uuid4(), session_id=session.id), session,
         ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
@@ -1574,6 +1590,17 @@ async def _prepare_prefix_request(session, records, provider, *, tools=(), disab
     request = projection.prepared_request.request
     record_context_updates(records, transmitted_context_updates(request.messages))
     return request
+
+
+async def test_copilot_followup_appends_to_the_complete_serialized_prefix():
+    session = _session()
+    provider = LlmProviderConfig(name="Copilot", adapter_type="github-copilot", pseudonymization_enabled=False)
+    records = [_message(session.id, "user", "Start.")]
+    context = {"computer": "Selected computer", "skill catalog": "Current skills", "runtime guidance": "Runtime rules"}
+    before = service_module._responses_body(await _prepare_prefix_request(session, records, provider, host_context=context))
+    records.extend([_message(session.id, "assistant", "OK."), _message(session.id, "user", "Continue.")])
+    after = service_module._responses_body(await _prepare_prefix_request(session, records, provider, host_context=context))
+    assert after["input"][:len(before["input"])] == before["input"]
 
 
 @pytest.mark.parametrize("serialize, history_key, api_type", [

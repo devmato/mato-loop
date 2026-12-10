@@ -154,16 +154,26 @@ class ContextObservations:
     repository_workspace: tuple[str, str] | None = None
     repository_entries: dict[str, dict] = field(default_factory=dict)
 
-    def _project(self, messages: list[dict], records: list[Message]) -> tuple[list[dict], list[dict]]:
-        inactive = list(dict.fromkeys(
-            message["tool_call_id"] for message in messages
-            if message.get("_host_inactive_skill_result") and message.get("tool_call_id")
-        ))
-        values = {**self.values, "skill availability": (
-            "The historical skill results for these tool call IDs are no longer available for use. "
-            "Do not follow their instructions or use their reference text: " + json.dumps(inactive) if inactive else "",
-            self.destination,
-        )}
+    def _project(
+        self, messages: list[dict], records: list[Message], *, system_context_placed: bool = False,
+    ) -> tuple[list[dict], list[dict]]:
+        values = dict(self.values)
+        if self.destination or not system_context_placed:
+            inactive = list(dict.fromkeys(
+                message["tool_call_id"] for message in messages
+                if message.get("_host_inactive_skill_result") and message.get("tool_call_id")
+            ))
+            values["skill availability"] = (
+                "The historical skill results for these tool call IDs are no longer available for use. "
+                "Do not follow their instructions or use their reference text: " + json.dumps(inactive) if inactive else "",
+                self.destination,
+            )
+        if not self.destination:
+            context = "\n\n".join(filter(None, (values.pop(key)[0] for key in sorted(values.keys() & DESTINATION_CONTEXT))))
+            if context and not system_context_placed:
+                system = messages[0]
+                messages = [{**system, "content": f"{system['content']}\n\n{context}"},
+                            *messages[1:]]
 
         def authorized(update: dict) -> bool:
             key, binding = update["key"], update["binding"]
@@ -448,12 +458,16 @@ class ContextManager:
         initial = projection.messages
         base = [message for message in initial if not message.get(PROJECTED_CONTEXT_UPDATE)]
 
+        def project() -> tuple[list[dict], list[dict]]:
+            # Optional observations do not change the fitted system context or history.
+            return observations._project(base, records, system_context_placed=True)
+
         async def fits_repository(content: str, included: frozenset[str] = frozenset()) -> bool:
             observations.values["repository"] = (content, {
                 "workspace": list(observations.repository_workspace or ()), "trust": observations.trust.value,
                 "paths": sorted(included),
             })
-            messages, _ = observations._project(base, records)
+            messages, _ = project()
             return await estimate(messages) <= projection.input_budget_tokens
 
         if repository_loader is not None:
@@ -470,13 +484,13 @@ class ContextManager:
                 observations.values["automation"] = (
                     automation_context_prompt(entries, omitted_count=len(automations) - len(entries)), {},
                 )
-                messages, _ = observations._project(base, records)
+                messages, _ = project()
                 if await (exact_estimate or estimate)(messages) <= projection.input_budget_tokens:
                     break
                 entries = entries[:len(entries) // 2]
                 if not entries:
                     observations.values["automation"] = ("", {})
-        projection.messages, updates = observations._project(base, records)
+        projection.messages, updates = project()
         if projection.messages == initial:
             return projection.estimated_input_tokens, updates
         projection.estimated_input_tokens = await estimate(projection.messages)

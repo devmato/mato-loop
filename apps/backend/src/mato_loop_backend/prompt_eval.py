@@ -6957,6 +6957,9 @@ def _general_case(
     pending_updates: list[dict] | None = None,
     destination: dict | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    # Standalone fixtures model the verified route used by the evaluator.
+    if destination is None:
+        destination = {"eval": True}
     tool_case = (
         replace(case, tools=SCHEMA_AB_TOOL_NAMES, calendar_fixture=True)
         if schema_variant in {"narrow", "grouped"}
@@ -7037,6 +7040,7 @@ def _general_case(
         session,
         tool_context_parts=tool_parts,
         host_context=host_context,
+        replay_context=bool(destination),
         agent_identity=(
             AgentIdentitySettings(
                 display_name=case.identity_name,
@@ -7121,8 +7125,6 @@ def _general_case(
         observations["computer"] = (computer_runtime_prompt(session.id, **computer_options), {})
     observations.update((key, (text, {})) for key, text in host_context.items())
     if message_layout == "current":
-        if destination is None:
-            destination = {"eval": True} if pending_updates is not None else {}
         observations = {key: (text, destination if key in DESTINATION_CONTEXT else binding)
                         for key, (text, binding) in observations.items()}
         records = _eval_chat_records(session, [*case.history, {
@@ -7196,7 +7198,7 @@ def _general_case(
             "content": user_content,
         }
     )
-    messages, _ = ContextObservations(observations)._project(messages, [])
+    messages, _ = ContextObservations(observations, destination)._project(messages, [])
     if synthetic_memory:
         mode = "browse" if case.system_options.get("memory_overview_prefetched") else "search"
         arguments = {}
