@@ -38,6 +38,12 @@ Für Responses-Modelle zeigt MatoLoop die von Copilot gemeldeten **Reasoning-Stu
 
 MatoLoop unterstützt synchronisierte Modelle mit Tool-Aufrufen über Chat Completions oder Responses; Modelle, die nur das Anthropic-Messages-Protokoll anbieten, werden nicht angezeigt. MatoLoop sendet sichtbare Nachrichten und Tool-Ergebnisse erneut, übernimmt aber keine internen Fortsetzungsdaten von GitHub Copilot in die nächste Anfrage.
 
+### Anthropic (API-Key)
+
+Wähle unter **Provider hinzufügen** die Option **Anthropic**, hinterlege einen API-Key aus der Anthropic Console und synchronisiere die Modelle. Die Verbindung nutzt direkt die Claude Messages API, kein Claude-Abonnement.
+
+Prompt-Caching ist automatisch aktiv. Anthropic kann unveränderte Teile einer Anfrage für fünf Minuten zwischenspeichern. Das Schreiben in den Cache kostet mehr als normaler Input, ein Treffer weniger. Die Session-Statistik zeigt gelesene und geschriebene Cache-Tokens getrennt. Bei kurzen Anfragen, geänderten Tools oder abgelaufenen Cache-Einträgen kann ein Treffer ausbleiben.
+
 ### OpenAI-kompatibel
 
 Verwende Basis-URL, optionalen API-Schlüssel und entweder Chat Completions oder Responses. Modelle werden möglichst über `/models` erkannt; bei fehlender Erkennung ist eine manuelle Modell-ID möglich.

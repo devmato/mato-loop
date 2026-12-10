@@ -39,6 +39,7 @@ from mato_loop_backend.settings.models import ReasoningEffort
 TERMINAL_RUN_STATUSES = {"completed", "failed", "cancelled"}
 TERMINAL_TITLE_STATUSES = {"completed", "failed", "skipped"}
 DEFAULT_MODELS = {
+    "anthropic": "claude-haiku-5-5",
     "lemonade": "Qwen3.6-35B-A3B-MTP-GGUF",
     "openai-codex": "openai-codex/gpt-5.6-sol",
 }
@@ -583,7 +584,7 @@ def parser() -> argparse.ArgumentParser:
     value = argparse.ArgumentParser(description="Evaluate provider caching across real MatoLoop sessions.")
     value.add_argument("--api-base", default="http://backend:6020/api")
     value.add_argument(
-        "--adapter", choices=("lemonade", "openai-compatible", "openai-codex", "github-copilot"), default="lemonade"
+        "--adapter", choices=("lemonade", "openai-compatible", "openai-codex", "github-copilot", "anthropic"), default="lemonade"
     )
     value.add_argument("--model")
     value.add_argument(

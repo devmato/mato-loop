@@ -89,6 +89,7 @@ from mato_loop_backend.models import (
 )
 from mato_loop_backend.permissions.policy import PermissionDecision, execution_directory_permission
 from mato_loop_backend.providers import service as service_module
+from mato_loop_backend.providers.anthropic import messages_body
 from mato_loop_backend.providers.base import (
     ProviderError,
     ProviderImageInput,
@@ -201,11 +202,14 @@ def test_shell_job_evidence_requires_matching_trust():
 @pytest.mark.parametrize("serialize, history_key, api_type", [
     (service_module._chat_body, "messages", "chat_completions"),
     (service_module._responses_body, "input", "responses"),
+    (messages_body, "messages", "messages"),
 ])
 async def test_shell_completion_appends_to_the_serialized_provider_prefix(monkeypatch, serialize, history_key, api_type):
     session = _session()
     model = _model(context_window_tokens=32_000)
-    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible",
+    if api_type == "messages":
+        model.model_id = "claude-haiku-5-5"
+    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="anthropic" if api_type == "messages" else "openai-compatible",
                                  config={"api_type": api_type})
     tools = [SHELL_RUN.schema(), SHELL_JOB.schema()]
     run_id = uuid4()
@@ -233,6 +237,12 @@ async def test_shell_completion_appends_to_the_serialized_provider_prefix(monkey
         sent = projection.prepared_request.request.messages
         record_context_updates(records, transmitted_context_updates(sent))
         body = serialize(projection.prepared_request.request)
+        if api_type == "messages":
+            # Compare exact content blocks, including role: a same-role message may grow in place.
+            marked = [block for message in body[history_key] for block in message["content"] if "cache_control" in block]
+            assert marked == [body[history_key][-1]["content"][-1]]
+            assert marked[0].pop("cache_control") == {"type": "ephemeral"}
+            return (body["tools"], body["system"]), [(message["role"], block) for message in body[history_key] for block in message["content"]]
         return body["tools"], body[history_key]
 
     first = await request([user, answer], uuid4(), "Original profile", "Original runtime")
@@ -387,8 +397,8 @@ async def test_checkpoint_history_load_preserves_serialized_requests(request, re
                 )
                 payloads = []
                 for api, serialize in (("chat_completions", service_module._chat_body),
-                                       ("responses", service_module._responses_body)):
-                    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible",
+                                       ("responses", service_module._responses_body), ("messages", messages_body)):
+                    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="anthropic" if api == "messages" else "openai-compatible",
                                                  config={"api_type": api})
                     prepared = await ProviderService.prepare_request(
                         provider=provider, model=model, messages=projection.messages, tools=[],

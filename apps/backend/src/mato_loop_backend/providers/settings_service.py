@@ -124,7 +124,7 @@ def available_model(
         or owner is None
         or not value.enabled
         or not owner.enabled
-        or (owner.adapter_type in {"openai-codex", "github-copilot"} and owner.credential_id is None)
+        or (owner.adapter_type in {"openai-codex", "github-copilot", "anthropic"} and owner.credential_id is None)
         or value.availability == ModelAvailability.MISSING
         or (capability is not None and capability not in value.capabilities)
     ):
@@ -435,6 +435,10 @@ class ProviderSettingsService:
                 if credential_id
                 else None
             )
+            if existing is not None and adapter_type == "anthropic":
+                # A replacement may select a different Anthropic workspace.
+                await delete_credential(db, existing.id, owner_id=provider_config.owner_id)
+                existing = None
             credential = await store_credential(
                 db,
                 owner_id=provider_config.owner_id if provider_config else owner_id,
@@ -624,6 +628,9 @@ class ProviderSettingsService:
             if provider_config.adapter_type == "github-copilot":
                 prompt_cap = discovery_metadata.get("copilot_max_prompt_tokens")
                 output_cap = discovery_metadata.get("copilot_max_output_tokens")
+            elif provider_config.adapter_type == "anthropic":
+                prompt_cap = discovery_metadata.get("context_length")
+                output_cap = discovery_metadata.get("anthropic_max_output_tokens")
             if (
                 provider_config.adapter_type == "openai-compatible"
                 and "capabilities" in discovered_model.model_fields_set

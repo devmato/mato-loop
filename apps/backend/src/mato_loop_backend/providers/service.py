@@ -34,7 +34,7 @@ from mato_loop_backend.privacy import (
     RequestPseudonymizer,
     StreamingPseudonymRestorer,
 )
-from mato_loop_backend.providers import lemonade, openai_compatible
+from mato_loop_backend.providers import anthropic, lemonade, openai_compatible
 from mato_loop_backend.providers.adapters import (
     PROVIDER_ADAPTERS,
     AdapterRuntime,
@@ -573,8 +573,18 @@ def _context_destination(
     return destination
 
 
-def _check_context_destination(messages: list[dict[str, Any]], destination: dict[str, Any]) -> None:
-    if any((binding := message.get("_host_context_destination")) and binding != destination for message in messages):
+_REPLAY_FIELDS = {
+    "responses": ("responses_output_items", "reasoning_encrypted_content"),
+    "chat_completions": ("chat_reasoning_details", "chat_reasoning_content"),
+    "messages": (anthropic.REPLAY_KEY,),
+}
+
+
+def _check_context_destination(request: ProviderRequest, destination: dict[str, Any]) -> None:
+    replay_destination = request.continuation_scope.get("replayDestination")
+    if (replay_destination and replay_destination != destination) or any(
+        (binding := message.get("_host_context_destination")) and binding != destination for message in request.messages
+    ):
         raise ProviderError("Provider destination changed while preparing context", code="provider.configurationInvalid")
 
 
@@ -605,11 +615,11 @@ class ProviderService:
         )
         payload = read_credential(credential) if credential else {}
         request = prepared.request
-        if any(message.get("_host_context_destination") for message in request.messages):
+        if request.continuation_scope.get("replayDestination") or any(message.get("_host_context_destination") for message in request.messages):
             destination = _context_destination(provider, prepared.adapter, credential,
                                                request.continuation_scope["trustLevel"],
                                                prepared.pseudonymizer is not None)
-            _check_context_destination(request.messages, destination)
+            _check_context_destination(request, destination)
         return await count_chat_tokens(provider, request, api_key=payload.get("api_key"))
 
     @staticmethod
@@ -652,6 +662,7 @@ class ProviderService:
         pseudonymization_enabled: bool | None = None,
         pseudonymization_key: bytes | None = None,
         pseudonymization_cache: ProtectionCache | None = None,
+        replay_binding: dict[str, Any] | None = None,
         image_inputs: list[ProviderImageInput] | None = None,
         media_inputs: list[ProviderMediaInput] | None = None,
         prompt_cache_key: str | None = None,
@@ -664,7 +675,7 @@ class ProviderService:
         inputs = (
             provider, model, messages, tools, tool_choice, timeout, target_trust_level,
             pseudonymization_enabled, pseudonymization_key, image_inputs, media_inputs,
-            prompt_cache_key, required_image_ids, reasoning_effort, execution_disabled_schemas,
+            prompt_cache_key, required_image_ids, reasoning_effort, execution_disabled_schemas, replay_binding,
         )
         if prepared_request is not None and prepared_request._inputs == inputs:
             return prepared_request
@@ -715,6 +726,9 @@ class ProviderService:
                 "Model does not support the selected reasoning effort",
                 code="provider.modelCapabilityUnavailable",
             )
+        wire_model = model.model_id
+        if adapter.model_prefix:
+            wire_model = model.discovery_metadata.get("api_model_id") or wire_model.removeprefix(adapter.model_prefix)
         endpoint = adapter.endpoint(provider)
         continuation_scope = {
             "adapterType": provider.adapter_type,
@@ -742,19 +756,23 @@ class ProviderService:
             ) if use_pseudonymization else None
         )
         if pseudonymizer is not None:
+            if continuation_scope and pseudonymization_key is not None and replay_binding:
+                continuation_scope.update(
+                    pseudonymizationKey=pseudonymizer.replay_scope_id(),
+                    replayDestination=replay_binding,
+                    apiType=api_type,
+                    apiModelId=wire_model,
+                )
             try:
                 provider_messages = await asyncio.to_thread(
-                    pseudonymizer.protect_messages, provider_messages
+                    pseudonymizer.protect_messages, provider_messages,
+                    replay_scope=continuation_scope if "pseudonymizationKey" in continuation_scope else None,
+                    replay_fields=_REPLAY_FIELDS[api_type],
                 )
             except PseudonymizationError as exc:
                 raise _pseudonymization_provider_error(exc) from exc
         request = ProviderRequest(
-            model=(
-                model.discovery_metadata.get("api_model_id")
-                or model.model_id.removeprefix(adapter.model_prefix)
-                if adapter.model_prefix
-                else model.model_id
-            ),
+            model=wire_model,
             messages=provider_messages,
             tools=_project_provider_tools(provider, model, tools),
             tool_choice=tool_choice,
@@ -795,6 +813,12 @@ class ProviderService:
             continuation_scope=continuation_scope,
             media=media,
         )
+        if api_type == "messages":
+            request.anthropic_system_updates = model.config.get("anthropic_system_updates", anthropic.supports_system_updates(request.model)) is True
+            if model.discovery_metadata.get("anthropic_adaptive_thinking") is True:
+                request.enable_thinking = effective_reasoning_effort != ReasoningEffort.NONE
+            else:
+                request.reasoning_effort = None
         if (adapter.codex_auth and model.discovery_metadata.get("supports_reasoning_effort_updates") is True
                 and request.reasoning_effort is not None):
             from mato_loop_backend.providers.codex.configuration import reasoning_configuration
@@ -816,10 +840,12 @@ class ProviderService:
                 provider, model, execution_disabled_schemas or [],
             ))
         reasoning_token_estimates: dict[int, int] = {}
-        body = (
-            _responses_body(request, reasoning_token_estimates=reasoning_token_estimates)
-            if api_type == "responses" else _chat_body(request)
-        )
+        if api_type == "responses":
+            body = _responses_body(request, reasoning_token_estimates=reasoning_token_estimates)
+        elif api_type == "messages":
+            body = anthropic.messages_body(request)
+        else:
+            body = _chat_body(request)
         if pseudonymizer is not None:
             pseudonymizer.retain_transmitted(body)
         return PreparedRequest(
@@ -857,6 +883,7 @@ class ProviderService:
         pseudonymization_enabled: bool | None = None,
         pseudonymization_key: bytes | None = None,
         pseudonymization_cache: ProtectionCache | None = None,
+        replay_binding: dict[str, Any] | None = None,
         image_inputs: list[ProviderImageInput] | None = None,
         media_inputs: list[ProviderMediaInput] | None = None,
         prompt_cache_key: str | None = None,
@@ -894,6 +921,7 @@ class ProviderService:
             pseudonymization_enabled=pseudonymization_enabled,
             pseudonymization_key=pseudonymization_key,
             pseudonymization_cache=pseudonymization_cache,
+            replay_binding=replay_binding,
             image_inputs=image_inputs,
             media_inputs=media_inputs,
             prompt_cache_key=prompt_cache_key,
@@ -908,12 +936,18 @@ class ProviderService:
         request.turn_state = turn_state
         request.usage_context = usage_context
         snapshot = None
+        replayed_thinking_blocks = None
         if usage_context and usage_context.purpose in {"chat", "compaction"} and usage_context.session_id:
             from mato_loop_backend.providers import cache_diagnostics
 
             def observe_body(body):
-                nonlocal snapshot
-                snapshot = cache_diagnostics.fingerprint(body, cache_tool_results)
+                nonlocal snapshot, replayed_thinking_blocks
+                snapshot = cache_diagnostics.fingerprint(body, cache_tool_results, moving_tail=prepared.api_type == "messages")
+                if prepared.api_type == "messages":
+                    replayed_thinking_blocks = sum(
+                        block["type"] in {"thinking", "redacted_thinking"}
+                        for message in body["messages"] for block in message["content"]
+                    )
 
             request.observe_body = observe_body
         else:
@@ -945,8 +979,8 @@ class ProviderService:
             safety_reserve_tokens=safety_reserve_tokens,
         )
         request.max_output_tokens = (
-            allocated
-            if not adapter.omit_generation_options and limit is not None
+            min(allocated, anthropic.DEFAULT_MAX_TOKENS) if api_type == "messages" and limit is None
+            else allocated if not adapter.omit_generation_options and limit is not None
             else None
         )
         output_budget = {
@@ -1031,6 +1065,8 @@ class ProviderService:
                     request_ref={"runId": str(usage_context.run_id), "modelRequest": cache_model_request}
                     if usage_context.run_id and cache_model_request is not None else None,
                 )
+                if replayed_thinking_blocks is not None:
+                    diagnostic["replayedThinkingBlocks"] = replayed_thinking_blocks
                 result.cache_diagnostic = diagnostic
             result.provider_data["output_budget"] = output_budget
             if turn_state is not None:
@@ -1071,14 +1107,16 @@ class ProviderService:
                             on_unknown_marker=note_unknown_marker,
                         )
                     await publish_warning()
-                    for key in (
-                        "responses_output_items",
-                        "reasoning_encrypted_content",
-                        "chat_reasoning_details",
-                        "chat_reasoning_content",
-                    ):
-                        result.provider_data.pop(key, None)
-                    return result
+                    for fields in _REPLAY_FIELDS.values():
+                        for key in fields:
+                            if "pseudonymizationKey" not in request.continuation_scope or key not in _REPLAY_FIELDS[api_type]:
+                                result.provider_data.pop(key, None)
+                    if items := result.provider_data.get("responses_output_items"):
+                        # Rebuild visible messages and tool calls through the usual policy and privacy path.
+                        result.provider_data["responses_output_items"] = [
+                            {**item, "summary": []} for item in items
+                            if isinstance(item, dict) and item.get("type") == "reasoning" and item.get("encrypted_content")
+                        ]
             except PseudonymizationError as exc:
                 raise _pseudonymization_provider_error(exc) from exc
             if (
@@ -1086,6 +1124,7 @@ class ProviderService:
                 or result.provider_data.get("reasoning_encrypted_content")
                 or result.provider_data.get("chat_reasoning_details")
                 or result.provider_data.get("chat_reasoning_content")
+                or result.provider_data.get(anthropic.REPLAY_KEY)
             ):
                 result.provider_data["continuation_scope"] = request.continuation_scope
             return result
@@ -1122,10 +1161,10 @@ class ProviderService:
             delta_callback,
             reasoning_callback,
         )
-        if any(message.get("_host_context_destination") for message in request.messages):
+        if request.continuation_scope.get("replayDestination") or any(message.get("_host_context_destination") for message in request.messages):
             destination = _context_destination(provider, adapter, credential, request.continuation_scope["trustLevel"],
                                                pseudonymizer is not None)
-            _check_context_destination(request.messages, destination)
+            _check_context_destination(request, destination)
         if before_transport is not None:
             await before_transport()
 

@@ -202,7 +202,8 @@ async def complete_model_turn(
                 "estimatedInputTokens": projection.estimated_input_tokens,
                 "reservedOutputTokens": projection.reserved_output_tokens,
                 "imageCount": len(request_images or ()),
-                "messages": request_messages, "tools": schemas,
+                "messages": [{key: value for key, value in message.items() if key != "provider_data"}
+                             for message in request_messages], "tools": schemas,
             },
         )
     if await runtime._await_continuations(run.id):

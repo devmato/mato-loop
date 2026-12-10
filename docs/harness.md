@@ -384,6 +384,8 @@ Preserve the longest **unchanged, still-authorized** provider prefix, not a perm
 
 Chat Completions sends the host prompt as a leading `system` message. Responses sends it once as the first `developer` message in `input`, so it is eligible for prefix caching. Subsequent host messages stay at their source position. Moving the prompt out of top-level `instructions` changes existing Responses prefixes once.
 
+Native Anthropic Messages requests use [five-minute prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching): explicit breakpoints on the last tool, the last leading system block, and the last eligible conversation block. Host updates use a mid-conversation system message where the selected model and placement allow it; otherwise they use labeled user-role text at the same exchange, after any paired tool results. Signed thinking is replayed only for a matching destination and unchanged earlier input, compared after pseudonymization when enabled. Changes to tool definitions or reasoning settings can miss the cache; short prefixes may not meet the model's minimum. Cache reads and writes come from Anthropic's reported usage.
+
 ### Assembly order
 
 | Part | What belongs here | When it may change |

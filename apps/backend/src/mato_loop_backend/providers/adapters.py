@@ -7,7 +7,7 @@ from typing import Any, Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.providers import azure_speech
+from mato_loop_backend.providers import anthropic, azure_speech
 from mato_loop_backend.providers.base import (
     DeltaCallback,
     ProviderError,
@@ -23,7 +23,7 @@ from mato_loop_backend.providers.openai_compatible import DiscoveredModel
 from mato_loop_backend.providers.quota import QuotaFetcher
 from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig
 
-ApiType = Literal["chat_completions", "responses"]
+ApiType = Literal["chat_completions", "responses", "messages"]
 ProviderOperation = Callable[[], Awaitable[ProviderResult]]
 
 # Verified with an appended function over both transports on the Codex Responses endpoint.
@@ -97,6 +97,8 @@ class ProviderAdapter:
     def endpoint(self, provider: LlmProviderConfig) -> str:
         if self.codex_auth:
             return codex_oauth.CODEX_RESPONSES_URL
+        if self.adapter_type == "anthropic":
+            return anthropic.BASE_URL
         return str(provider.config.get("base_url") or "").rstrip("/")
 
     def supports_responses_tool_updates(self, model: ModelConfig, request: ProviderRequest, endpoint: str) -> bool:
@@ -258,10 +260,16 @@ _AZURE_SPEECH = ProviderAdapter(
     discover=_discover_azure_speech,
     operation=_media_only_operation,
 )
+_ANTHROPIC = ProviderAdapter(
+    adapter_type="anthropic",
+    discover=anthropic.discover,
+    operation=anthropic.operation,
+    forced_api_type="messages",
+)
 
 PROVIDER_ADAPTERS: Mapping[str, ProviderAdapter] = MappingProxyType(
     {
         adapter.adapter_type: adapter
-        for adapter in (_OPENAI_COMPATIBLE, _CODEX, _GITHUB_COPILOT, _LEMONADE, _AZURE_SPEECH)
+        for adapter in (_OPENAI_COMPATIBLE, _CODEX, _GITHUB_COPILOT, _LEMONADE, _AZURE_SPEECH, _ANTHROPIC)
     }
 )

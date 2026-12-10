@@ -264,6 +264,7 @@ class ProviderRequest:
     on_tool_signal: Callable[[], None] | None = field(default=None, repr=False, compare=False)
     usage_context: UsageContext | None = field(default=None, repr=False, compare=False)
     user_initiated: bool = False
+    anthropic_system_updates: bool = False
 
 
 @dataclass(slots=True)

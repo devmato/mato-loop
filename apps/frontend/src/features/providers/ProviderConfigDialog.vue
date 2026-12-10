@@ -73,7 +73,7 @@
             :rules="[requiredRule]"
           />
           <q-input dense
-            v-if="!isGitHubCopilot"
+            v-if="!isGitHubCopilot && !isAnthropic"
             v-model="form.base_url"
             outlined
             :label="isAzureSpeech ? 'Azure-Speech-Endpunkt' : 'Base URL'"
@@ -99,7 +99,7 @@
             :hint="apiKeyHint"
             :disable="form.remove_api_key"
             lazy-rules
-            :rules="(isAzureSpeech || isGitHubCopilot) && !provider?.hasCredential ? [requiredRule] : []"
+            :rules="(isAzureSpeech || isGitHubCopilot || isAnthropic) && !provider?.hasCredential ? [requiredRule] : []"
           />
           <q-checkbox dense
             v-if="provider?.hasCredential"
@@ -272,9 +272,10 @@ const isEditing = computed(() => Boolean(props.provider))
 const hasCodexProvider = computed(() => providers.providers.some((item) => item.adapterType === 'openai-codex'))
 const isAzureSpeech = computed(() => providerType.value === 'azure-speech')
 const isGitHubCopilot = computed(() => providerType.value === 'github-copilot')
+const isAnthropic = computed(() => providerType.value === 'anthropic')
 const isRealtime = computed(() => providerType.value === 'realtime')
 const isOpenAICompatible = computed(() => ['openai-compatible', 'kimi-code'].includes(providerType.value))
-const isConfiguredProvider = computed(() => isOpenAICompatible.value || isRealtime.value || isAzureSpeech.value || isGitHubCopilot.value || providerType.value === 'lemonade')
+const isConfiguredProvider = computed(() => isOpenAICompatible.value || isRealtime.value || isAzureSpeech.value || isGitHubCopilot.value || isAnthropic.value || providerType.value === 'lemonade')
 const endpointPlaceholder = computed(() => {
   if (isAzureSpeech.value) return 'https://my-speech.cognitiveservices.azure.com'
   if (isRealtime.value) return realtimeService.value === 'azure-openai-realtime'
@@ -285,7 +286,7 @@ const endpointPlaceholder = computed(() => {
 const apiKeyLabel = computed(() => {
   if (isGitHubCopilot.value) return props.provider?.hasCredential ? 'Neuer GitHub-Token (optional)' : 'GitHub-Token (PAT)'
   if (props.provider?.hasCredential) return 'Neuer API-Key (optional)'
-  return isAzureSpeech.value ? 'Azure-Speech-API-Key' : 'API-Key (optional)'
+  return isAzureSpeech.value ? 'Azure-Speech-API-Key' : isAnthropic.value ? 'Anthropic-API-Key' : 'API-Key (optional)'
 })
 const apiKeyHint = computed(() => {
   if (isGitHubCopilot.value) {
@@ -315,6 +316,12 @@ const providerOptions = computed(() => [
     value: 'kimi-code',
     icon: 'code',
     description: 'Kimi-Abonnement über Kimi-Code-API-Key'
+  },
+  {
+    label: 'Anthropic',
+    value: 'anthropic',
+    icon: 'hub',
+    description: 'Claude über die Anthropic-API mit Prompt-Caching'
   },
   {
     label: 'OpenAI-kompatibel',
@@ -354,8 +361,8 @@ function defaultForm(type = null) {
   const isLemonade = type === 'lemonade'
   const isKimi = type === 'kimi-code'
   return {
-    name: isKimi ? 'Kimi Code' : type === 'github-copilot' ? 'GitHub Copilot' : '',
-    base_url: isKimi ? 'https://api.kimi.ai/coding/v1' : '',
+    name: isKimi ? 'Kimi Code' : type === 'github-copilot' ? 'GitHub Copilot' : type === 'anthropic' ? 'Anthropic' : '',
+    base_url: isKimi ? 'https://api.kimi.ai/coding/v1' : type === 'anthropic' ? 'https://api.anthropic.com/v1' : '',
     api_type: isKimi ? 'responses' : 'chat_completions',
     api_key: '',
     remove_api_key: false,

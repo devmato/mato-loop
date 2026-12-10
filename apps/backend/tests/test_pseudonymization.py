@@ -197,7 +197,7 @@ def test_run_key_stabilizes_identity_without_sharing_restoration_authority() -> 
     second.protect_messages([{"role": "user", "content": old}])
     with pytest.raises(PseudonymizationError):
         second.restore_text(old)
-    second.retain_transmitted({"messages": [{"role": "user", "content": "No contact"}]})
+    second.retain_transmitted({"messages": [{"role": "assistant", "content": "No contact", "reasoning_content": shared}]})
     with pytest.raises(PseudonymizationError):
         second.restore_text(shared)
 

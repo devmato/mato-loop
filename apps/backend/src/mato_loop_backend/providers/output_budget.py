@@ -133,16 +133,18 @@ def estimate_request_input_tokens(
         if not isinstance(value, dict):
             return value
         kind = value.get("type")
-        if kind in ("image_url", "input_image", "input_audio", "video_url"):
+        if kind in ("image_url", "input_image", "image", "input_audio", "video_url"):
             media_reserve += (
                 IMAGE_INPUT_RESERVE_TOKENS
-                if kind in ("image_url", "input_image")
+                if kind in ("image_url", "input_image", "image")
                 else UNKNOWN_INPUT_RESERVE_TOKENS
             )
             return {"type": kind}
         opaque_keys = {"encrypted_content"}
-        if kind == "reasoning.encrypted":
+        if kind in {"reasoning.encrypted", "redacted_thinking"}:
             opaque_keys.add("data")
+        if kind == "thinking":
+            opaque_keys.add("signature")
         if any(value.get(key) for key in opaque_keys):
             media_reserve += (
                 opaque_tokens
@@ -164,7 +166,7 @@ def estimate_request_input_tokens(
                 without_payloads(item, (reasoning_token_estimates or {}).get(index))
                 for index, item in enumerate(value)
             ]
-        elif key in {"messages", "input", "instructions"}:
+        elif key in {"messages", "input", "instructions", "system"}:
             inputs[key] = without_payloads(value)
     text = json.dumps(inputs, ensure_ascii=False, separators=(",", ":"))
     return math.ceil(len(text) / characters_per_token) + media_reserve

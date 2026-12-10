@@ -81,6 +81,8 @@ def reasoning_profile(
         if efforts and values.get("copilot_api_type") == "responses":
             # The Copilot catalog advertises choices, not a default. Omit effort in automatic mode.
             return ReasoningProfile(tuple(efforts), None, supports_responses=True)
+        if efforts and values.get("anthropic_adaptive_thinking") is True:
+            return ReasoningProfile(tuple(efforts), None, supports_disable=values.get("anthropic_disable_thinking") is True)
         try:
             default = ReasoningEffort(raw_default)
         except (TypeError, ValueError):

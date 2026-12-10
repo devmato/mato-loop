@@ -73,7 +73,7 @@ Selecting a model releases already-authorized run content to that provider; ther
 
 Pseudonymization is independently configurable. It protects recognized identifiers and structured secrets, not arbitrary confidential meaning or binary media. Main requests derive stable owner/session-specific marker identities from the instance credential key; forks, children and other owners do not share restoration authority. Restoration remains request-local. A bounded process-local protection cache may retain original text until eviction or restart; it is neither persisted nor logged. Rotating the credential key changes marker identities.
 
-Reasoning replay is private transport state bound to provider, model, credential, endpoint, trust and privacy settings. It is not reconstructed from answer text and never becomes Memory or session-read evidence. Active pseudonymization drops replay state. Direct input and credential lifetime are defined in [run-continuations.md](run-continuations.md).
+Reasoning replay is private transport state bound to provider, model, credential, endpoint, trust and privacy settings. With pseudonymization enabled, supported chat adapters can replay provider-native reasoning only with the same session privacy key and verified credential destination. Replayed reasoning is not restored to original values, cannot grant placeholder restoration authority, and never becomes Memory or session-read evidence. Direct input and credential lifetime are defined in [run-continuations.md](run-continuations.md).
 
 ## Integration Boundary
 

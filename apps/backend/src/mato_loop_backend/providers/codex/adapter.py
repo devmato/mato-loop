@@ -76,15 +76,19 @@ async def operation(
         refreshed,
         accept="text/event-stream" if request.stream else "application/json",
     )
-    if any((binding := message.get("_host_context_destination"))
-           and binding.get("account") != refreshed.get("account_id") for message in request.messages):
+    replay_destination = request.continuation_scope.get("replayDestination")
+    account_id = refreshed.get("account_id")
+    if (replay_destination and replay_destination.get("account") != account_id) or any(
+        (binding := message.get("_host_context_destination")) and binding.get("account") != account_id
+        for message in request.messages
+    ):
         raise ProviderError("Codex account changed while preparing context", code="provider.configurationInvalid")
     headers["OpenAI-Beta"] = "responses=experimental"
     if request.prompt_cache_key:
         headers["session-id"] = request.prompt_cache_key
     state = request.turn_state
     binding = (*(request.continuation_scope[key] for key in sorted(request.continuation_scope)),
-               request.prompt_cache_key, request.model, request.service_tier, refreshed.get("account_id"))
+               request.prompt_cache_key, request.model, request.service_tier, account_id)
     if state is not None and state.binding != binding:
         state.binding, state.routing_token = binding, None
 

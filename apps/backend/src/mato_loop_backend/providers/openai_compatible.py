@@ -132,6 +132,9 @@ class DiscoveredModel(BaseModel):
             "copilot_api_type",
             "copilot_max_prompt_tokens",
             "copilot_max_output_tokens",
+            "anthropic_max_output_tokens",
+            "anthropic_adaptive_thinking",
+            "anthropic_disable_thinking",
             "service_tier",
             "supports_reasoning_effort_updates",
             "default_speech_voice",
@@ -461,7 +464,7 @@ def _responses_input(
                 role == "assistant"
                 and not has_tool_calls
                 and isinstance(replay_items, list)
-                and replay_items
+                and any(isinstance(item, dict) and item.get("type") != "reasoning" for item in replay_items)
             ):
                 items.extend(item for item in replay_items if isinstance(item, dict))
             else:
@@ -470,7 +473,7 @@ def _responses_input(
                     for item in replay_items or []
                     if isinstance(item, dict) and item.get("type") == "reasoning"
                 ]
-                if role == "assistant" and has_tool_calls:
+                if role == "assistant":
                     items.extend(replayed_reasoning)
                 encrypted_reasoning = (
                     provider_data.get("reasoning_encrypted_content")
@@ -724,6 +727,10 @@ def _provider_error_code(error: Any) -> str | None:
         return "agent.contextWindowExceeded"
     if error.get("code") == "rate_limit_exceeded":
         return "provider.rateLimited"
+    if error.get("type") == "rate_limit_error":
+        return "provider.rateLimited"
+    if error.get("type") == "invalid_request_error" and str(error.get("message", "")).casefold().startswith("prompt is too long"):
+        return "agent.contextWindowExceeded"
     return None
 
 
@@ -903,6 +910,8 @@ def _failed_response_error(
     status_code = raw_code if type(raw_code) is int and 400 <= raw_code <= 599 else None
     if status_code is None and "server_error" in (raw_code, details.get("type")):
         status_code = 503
+    if status_code is None and details.get("type") == "overloaded_error":
+        status_code = 529
     if not redact_errors:
         logger.warning(
             "Provider response failed (type=%r, code=%r, param=%r, message=%r)",

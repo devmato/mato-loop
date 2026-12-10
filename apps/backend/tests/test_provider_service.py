@@ -461,7 +461,7 @@ async def test_public_complete_pseudonymizes_and_restores_request_scope(
         request = kwargs["request"]
         serializer = _responses_body if api_type == "responses" else _chat_body
         assert estimate_request_input_tokens(serializer(request)) == prepared.estimated_input_tokens
-        assert request.messages != prepared.request.messages
+        assert request.messages == prepared.request.messages
         protected = request.messages[-1]["content"]
         assert "anna@example.com" not in protected
         assert "provider_data" not in request.messages[-1]
@@ -483,10 +483,11 @@ async def test_public_complete_pseudonymizes_and_restores_request_scope(
                 ),
             ],
             provider_data={
-                "responses_output_items": [{"id": "opaque"}],
+                "responses_output_items": [{"type": "reasoning", "encrypted_content": "opaque"},
+                                           {"type": "message", "content": [{"text": "not canonical"}]}],
                 "reasoning_encrypted_content": "opaque",
                 "chat_reasoning_details": [{"data": "opaque"}],
-                "chat_reasoning_content": "Private reasoning",
+                "chat_reasoning_content": "Private reasoning for " + pseudonym,
             },
             reasoning=PublicReasoning(text="Gedanke zu " + pseudonym),
         )
@@ -499,8 +500,12 @@ async def test_public_complete_pseudonymizes_and_restores_request_scope(
         "provider_data": {"responses_output_items": [{"id": "previous"}]},
     }]
     original = deepcopy(messages)
+    db = AsyncMock(spec=AsyncSession)
+    binding = await ProviderService.context_destination(db, provider, TrustLevel.PUBLIC, True)
+    options = dict(provider=provider, model=model, tools=[], target_trust_level=TrustLevel.PUBLIC,
+                   pseudonymization_key=b"r" * 32, replay_binding=binding)
     prepared = await ProviderService.prepare_request(
-        provider=provider, model=model, messages=messages, tools=[],
+        messages=messages, **options,
     )
     unprotected = await ProviderService.prepare_request(
         provider=provider, model=model, messages=messages, tools=[],
@@ -509,11 +514,9 @@ async def test_public_complete_pseudonymizes_and_restores_request_scope(
     assert prepared.estimated_input_tokens > unprotected.estimated_input_tokens
 
     result = await ProviderService.complete(
-        AsyncMock(spec=AsyncSession),
-        provider=provider,
-        model=model,
+        db,
         messages=messages,
-        tools=[],
+        **options,
         on_delta=lambda text: _append_async(streamed, text),
         on_reasoning=lambda text, kind: _append_async(reasoned, (text, kind)),
     )
@@ -527,9 +530,21 @@ async def test_public_complete_pseudonymizes_and_restores_request_scope(
     }
     assert result.reasoning is not None
     assert result.reasoning.text == "Gedanke zu anna@example.com"
-    assert set(result.provider_data) == {"output_budget"}
+    history = [*messages, {"role": "assistant", "content": result.content, "provider_data": result.provider_data}]
+    for key in (b"r", b"s"):
+        replay = await ProviderService.prepare_request(messages=history, **(options | {"pseudonymization_key": key * 32}))
+        if api_type == "responses":
+            items = _responses_body(replay.request)["input"]
+            assert [i.get("encrypted_content") for i in items if i.get("type") == "reasoning"] == (["opaque"] if key == b"r" else [])
+            assert items[-1] == {"role": "assistant", "content": [{"type": "output_text", "text": replay.request.messages[-1]["content"]}]}
+            assert "not canonical" not in str(items)
+        else:
+            reasoning = _chat_body(replay.request)["messages"][-1].get("reasoning_content")
+            assert reasoning == ("Private reasoning for " + prepared.request.messages[-1]["content"].split()[-1] if key == b"r" else None)
     assert messages == original
     assert result.provider_data["output_budget"]["finalEstimatedInputTokens"] == prepared.estimated_input_tokens
+    with pytest.raises(ProviderError, match="destination changed"):
+        await ProviderService.complete(db, messages=history, **(options | {"replay_binding": {**binding, "revision": "old"}}))
 
 
 @pytest.mark.parametrize("api_type", ["chat_completions", "responses"])
@@ -1520,7 +1535,7 @@ async def test_media_selection_precedes_pseudonymization(monkeypatch) -> None:
     captured = {}
 
     class ReplacingPseudonymizer(service_module.RequestPseudonymizer):
-        def protect_messages(self, messages):
+        def protect_messages(self, messages, **kwargs):
             assert all("attachments" not in message for message in messages)
             return [
                 {**message, "content": str(message.get("content") or "").replace("anna@example.com", "PERSON")}
@@ -2276,7 +2291,7 @@ async def test_output_budget_rechecks_pseudonym_expansion_and_required_reserve(m
     model = ModelConfig(provider_id=provider.id, model_id="arbitrary", context_window_tokens=8192)
 
     class ExpandingPseudonymizer(service_module.RequestPseudonymizer):
-        def protect_messages(self, messages):
+        def protect_messages(self, messages, **kwargs):
             return [{"role": "system", "content": "privacy " * 100},
                     {"role": "user", "content": "placeholder " * 400}]
 

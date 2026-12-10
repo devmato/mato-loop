@@ -262,15 +262,33 @@ class RequestPseudonymizer:
     def marker_prefix(self) -> str:
         return "[[MLP_"
 
+    def replay_scope_id(self) -> str:
+        return hmac.digest(self._key, b"matoloop:privacy-replay-scope:v1", "sha256")[:16].hex()
+
     def retain_transmitted(self, body: dict[str, Any]) -> None:
         """Discard restoration authority for fields omitted by the transport serializer."""
+        body = dict(body)
+        if "input" in body:
+            body["input"] = [item for item in body["input"] if item.get("type") != "reasoning"]
+        if "messages" in body:
+            body["messages"] = [
+                {
+                    key: [block for block in value if block.get("type") not in {"thinking", "redacted_thinking"}]
+                    if key == "content" and isinstance(value, list) else value
+                    for key, value in message.items() if key not in {"reasoning_details", "reasoning_content"}
+                }
+                for message in body["messages"]
+            ]
         transmitted = set(_TRANSMITTED_MARKER_PATTERN.findall(json.dumps(body, ensure_ascii=False)))
         self._originals = {
             marker: original for marker, original in self._originals.items()
             if marker in transmitted
         }
 
-    def protect_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def protect_messages(
+        self, messages: list[dict[str, Any]], *, replay_scope: dict[str, Any] | None = None,
+        replay_fields: tuple[str, ...] = (),
+    ) -> list[dict[str, Any]]:
         try:
             protected = copy.deepcopy(messages)
             for message in protected:
@@ -307,8 +325,11 @@ class RequestPseudonymizer:
                     for call in tool_calls:
                         if isinstance(call, dict) and "arguments" in call:
                             call["arguments"] = self.protect_value(call["arguments"])
-                # Opaque continuation data cannot be inspected or safely pseudonymized.
-                message.pop("provider_data", None)
+                saved = message.pop("provider_data", None)
+                # Only replay state returned for this already-protected destination may pass unchanged.
+                if message.get("role") == "assistant" and replay_scope and isinstance(saved, dict) and saved.get("continuation_scope") == replay_scope:
+                    message["provider_data"] = {key: saved[key] for key in replay_fields if key in saved}
+                    message["provider_data"]["continuation_scope"] = replay_scope
             system_message = next(
                 (
                     message

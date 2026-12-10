@@ -432,7 +432,7 @@ def _provider_for_model(
         None,
     )
     if provider is not None and (
-        provider.adapter_type not in {"openai-codex", "github-copilot"} or provider.credential_id is not None
+        provider.adapter_type not in {"openai-codex", "github-copilot", "anthropic"} or provider.credential_id is not None
     ):
         return provider
     return None

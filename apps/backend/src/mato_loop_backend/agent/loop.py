@@ -719,6 +719,7 @@ async def execute_loop_body(
             "pseudonymization_enabled": run_pseudonymization_enabled,
             "pseudonymization_key": pseudonymization_key,
             "pseudonymization_cache": pseudonymization_cache,
+            "replay_binding": replay_binding,
             "prompt_cache_key": str(chat_session.id),
             "required_image_ids": (),
             "reasoning_effort": (
@@ -911,6 +912,7 @@ async def execute_loop_body(
         ]
         performance = {
             **({'cacheComparison': result.cache_diagnostic} if get_runtime_config().cache_eval_ledger else {}),
+            **({"replayedThinkingBlocks": replayed} if (replayed := result.cache_diagnostic.get("replayedThinkingBlocks")) is not None else {}),
             "modelRequest": model_requests,
             "toolCallsUsed": tool_calls_used,
             "researchToolCallsUsed": research_tool_calls_used,

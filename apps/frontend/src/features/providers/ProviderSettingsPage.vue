@@ -389,7 +389,7 @@ function handleCodexDisconnected(requestedScope) {
 const showManagement = computed(() => !admin || section.value === 'management')
 const llmProviders = computed(() => listedProviders.value.filter((item) => (
   item.id !== removingProviderId.value
-  && ['openai-codex', 'github-copilot', 'openai-compatible', 'lemonade', 'azure-speech', 'azure-openai-realtime', 'openai-realtime'].includes(item.adapterType)
+  && ['openai-codex', 'github-copilot', 'openai-compatible', 'anthropic', 'lemonade', 'azure-speech', 'azure-openai-realtime', 'openai-realtime'].includes(item.adapterType)
 )))
 const personalBlocked = computed(() => !providers.personalProvidersEnabled && !auth.isAdmin)
 const canEdit = (provider) => provider.scope === scope.value && (admin ? auth.isAdmin : !personalBlocked.value)
@@ -499,7 +499,7 @@ function providerStatus(provider) {
   if (provider.adapterType === 'github-copilot' && !provider.hasCredential) {
     return { label: 'GitHub-Token fehlt', color: 'warning' }
   }
-  if (['azure-speech', 'azure-openai-realtime', 'openai-realtime'].includes(provider.adapterType) && !provider.hasCredential) {
+  if (['anthropic', 'azure-speech', 'azure-openai-realtime', 'openai-realtime'].includes(provider.adapterType) && !provider.hasCredential) {
     return { label: 'API-Key fehlt', color: 'warning' }
   }
   if (provider.adapterType === 'openai-codex' && !provider.hasCredential) {
@@ -515,6 +515,7 @@ function providerDescription(provider) {
   }
   if (provider.adapterType === 'openai-codex') return 'ChatGPT-Abonnement · Codex OAuth'
   if (provider.adapterType === 'github-copilot') return 'GitHub Copilot · Abonnement'
+  if (provider.adapterType === 'anthropic') return 'Anthropic · Claude Messages API'
   if (provider.scope === 'instance' && !Object.keys(provider.config || {}).length) return 'Globale Verbindung'
   if (provider.adapterType === 'lemonade') {
     return `${provider.config?.baseUrl || provider.config?.base_url || 'Keine URL'} · Lemonade`
@@ -541,7 +542,7 @@ function canTestModel(model, provider) {
 }
 
 function supportsDiscovery(provider) {
-  if (['azure-speech', 'github-copilot'].includes(provider.adapterType)) return provider.hasCredential === true
+  if (['anthropic', 'azure-speech', 'github-copilot'].includes(provider.adapterType)) return provider.hasCredential === true
   return ['openai-compatible', 'lemonade'].includes(provider.adapterType)
     || (provider.adapterType === 'openai-codex' && providers.codex.authenticated === true)
 }
@@ -553,6 +554,7 @@ function supportsManualModels(provider) {
 function discoveryHint(provider) {
   if (supportsDiscovery(provider)) return 'Modelle vom Provider aktualisieren'
   if (provider.adapterType === 'github-copilot') return 'Für die Modellerkennung fehlt der GitHub-Token.'
+  if (provider.adapterType === 'anthropic') return 'Für die Modellerkennung fehlt der Anthropic-API-Key.'
   return 'Automatische Erkennung wird nicht unterstützt'
 }
 

@@ -20,6 +20,7 @@ from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.models import Credential, UserAccount
 from mato_loop_backend.providers.adapters import PROVIDER_ADAPTERS
+from mato_loop_backend.providers.anthropic import BASE_URL as ANTHROPIC_BASE_URL
 from mato_loop_backend.providers.azure_speech import validate_endpoint
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.codex.oauth import (
@@ -251,6 +252,10 @@ class OpenAIProviderRequest(ApiRequest):
         if self.remove_api_key and self.api_key and self.api_key.strip():
             raise ValueError("api_key and remove_api_key are mutually exclusive")
         return self
+
+
+class AnthropicProviderRequest(OpenAIProviderRequest):
+    base_url: HttpUrl = HttpUrl(ANTHROPIC_BASE_URL)
 
 
 class GitHubCopilotProviderRequest(ApiRequest):
@@ -487,17 +492,25 @@ async def _save_openai_provider(
     payload: OpenAIProviderRequest,
     provider: LlmProviderConfig | None = None,
     owner_id: UUID | None = None,
+    *,
+    adapter_type: str = "openai-compatible",
 ) -> dict[str, Any]:
+    base_url = str(payload.base_url).rstrip("/")
+    if adapter_type == "anthropic":
+        if base_url != ANTHROPIC_BASE_URL:
+            raise ApiError(400, "provider.configurationInvalid", field="base_url")
+        if provider is None and not (payload.api_key or "").strip():
+            raise ApiError(400, "provider.notConnected", field="api_key")
     await _apply_settings(
         ProviderSettingsService.save_configured_provider(
             db,
             settings,
-            adapter_type="openai-compatible",
-            credential_kind="openai-compatible-api-key",
+            adapter_type=adapter_type,
+            credential_kind=f"{adapter_type}-api-key",
             name=payload.name,
             config={
-                "base_url": str(payload.base_url).rstrip("/"),
-                "api_type": payload.api_type,
+                "base_url": base_url,
+                **({"api_type": payload.api_type} if adapter_type == "openai-compatible" else {}),
             },
             api_key=payload.api_key,
             remove_api_key=payload.remove_api_key,
@@ -652,6 +665,20 @@ async def save_openai_provider(
     return result
 
 
+@router.post("/anthropic", status_code=status.HTTP_201_CREATED)
+async def save_anthropic_provider(
+    payload: AnthropicProviderRequest,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    scope: SettingsApiScope = "instance",
+    user: Annotated[UserAccount | None, Depends(require_user)] = None,
+) -> dict:
+    settings, owner_id = await _load_scoped_ai(db, scope, user, for_update=True, mutation=True)
+    result = await _save_openai_provider(db, settings, payload, owner_id=owner_id, adapter_type="anthropic")
+    result["providerId"] = str(settings.providers[-1].id)
+    await db.commit()
+    return result
+
+
 async def _save_github_copilot_provider(
     db: AsyncSession,
     settings: AiSettingsDocument,
@@ -755,11 +782,11 @@ async def update_openai_provider(
             db, settings, RealtimeProviderRequest.model_validate(payload.model_dump(exclude_unset=True)),
             provider.adapter_type, provider, owner_id,
         )
-    elif provider.adapter_type == "openai-compatible":
+    elif provider.adapter_type in {"openai-compatible", "anthropic"}:
         if not isinstance(payload, OpenAIProviderRequest):
             payload = OpenAIProviderRequest.model_validate(payload.model_dump(exclude_unset=True))
         result = await _save_openai_provider(
-            db, settings, payload, provider, owner_id=owner_id
+            db, settings, payload, provider, owner_id=owner_id, adapter_type=provider.adapter_type
         )
     elif provider.adapter_type == "lemonade":
         if type(payload) is not LemonadeProviderRequest:

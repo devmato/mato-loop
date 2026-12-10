@@ -15,8 +15,12 @@ def _digest(value):
     return hashlib.blake2b(wire, digest_size=16, key=_key).digest()
 
 
-def fingerprint(body, tool_results=None):
+def fingerprint(body, tool_results=None, *, moving_tail=False):
     history = body.get("input", body.get("messages", []))
+    if moving_tail:
+        # Anthropic matches content blocks; adjacent messages of the same role may grow in place.
+        history = [{"role": message["role"], "block": {k: v for k, v in block.items() if k != "cache_control"}}
+                   for message in history for block in message["content"]]
 
     def item_fingerprint(item):
         kind = item.get('role') or item.get('type') if isinstance(item, dict) else None
