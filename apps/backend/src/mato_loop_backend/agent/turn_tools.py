@@ -60,6 +60,7 @@ class TurnTools:
     available_names: frozenset[str]
     dispatch_toolset: EffectiveToolSet | None
     known_dispatch_toolset: EffectiveToolSet | None
+    dispatch_names: frozenset[str] | None
     discoverable_dispatch_names: set[str]
     execution_disabled_schemas: list[dict[str, Any]]
 
@@ -231,6 +232,7 @@ def select_turn_tools(
             covered_records=covered_records or (),
             delegated=delegated,
         )
+    dispatch_names = frozenset(dispatched.keys() | toolset.tools.keys()) if dispatch and toolset is not None else None
     web_schemas = {schema["name"]: schema for schema in execution_disabled_schemas if schema["name"] in {"web_search", "webfetch"}}
     if toolset is not None:
         web_schemas.update((name, tool.schema()) for name, tool in toolset.tools.items() if name in {"web_search", "webfetch"})
@@ -299,5 +301,5 @@ def select_turn_tools(
         integration_settings, execution_client, toolset, schemas,
         offered_names, effective_count,
         schema_tokens, inactive_groups, available_names, dispatch_toolset, known_dispatch_toolset,
-        discoverable_dispatch_names, execution_disabled_schemas,
+        dispatch_names, discoverable_dispatch_names, execution_disabled_schemas,
     )

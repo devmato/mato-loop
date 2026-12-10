@@ -3881,7 +3881,7 @@ async def test_discovered_catalog_appends_changes_and_rebuilds_after_compaction(
     records = [_message(session.id, "user", "Check the calendar UI.")]
     schemas = [DISPATCH_TOOL.schema()]
 
-    async def request(catalog):
+    async def request(catalog, *, available_dispatch_names=None):
         projection, _, _ = await build_turn_context(
             None, db, AgentRun(id=uuid4(), session_id=session.id), session,
             ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PUBLIC, settings=_settings(),
@@ -3890,10 +3890,13 @@ async def test_discovered_catalog_appends_changes_and_rebuilds_after_compaction(
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
             request_options={"provider": provider, "model": model, "tools": schemas},
             live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService, discovered_tools=catalog,
+            available_dispatch_names=available_dispatch_names,
         )
         return serialize(projection.prepared_request.request)
 
-    old = await request({"browser_run_code": "code: string, tabId: string", "browser_tabs": "action: string"})
+    known = {"browser_run_code": "code: string, tabId: string", "browser_tabs": "action: string"}
+    old = await request(known)
+    assert await request(None, available_dispatch_names=frozenset(known)) == old
     records.extend(_tool_segment(session.id, 0))
     current = {"browser_run_code": "code: string, tabId: string", "browser_snapshot": "tabId: string"}
     updated = await request(current)

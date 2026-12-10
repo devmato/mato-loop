@@ -191,11 +191,11 @@ async def test_delegated_dispatch_requires_current_ceiling_not_retained_discover
     run = AgentRun(id=uuid4(), session_id=session.id, parent_run_id=uuid4())
     profile = general_profile()
 
-    def select(*records):
+    def select(*records, tool_names=("search_tools", "tasks_list_accounts")):
         return select_turn_tools(
             run, session, model=ModelConfig(provider_id=uuid4(), model_id="test"), ai_settings=AiSettings(),
             tool_settings=ToolSettings(), integration_settings=settings, project=None, skill_state=SimpleNamespace(catalog={}),
-            active_profile=profile, ceiling={"toolNames": ["search_tools", "tasks_list_accounts"]}, delegated=True,
+            active_profile=profile, ceiling={"toolNames": list(tool_names)}, delegated=True,
             memory_read_enabled=False, memory_write_enabled=False, web_fetch_enabled=False, memory_write_pending=False,
             source_review_pending=None, render_pending=False, tool_budget_exhausted=False, covered_records=list(records),
         )
@@ -208,6 +208,7 @@ async def test_delegated_dispatch_requires_current_ceiling_not_retained_discover
     compacted = select(discovery(found))
     assert set(compacted.dispatch_toolset.tools) == {"tasks_list_accounts"}
     assert [schema["name"] for schema in compacted.schemas] == ["search_tools", "call_tool"]
+    assert not select(tool_names=("search_tools",)).schemas
 
 
 @pytest.mark.parametrize("available", [True, False])

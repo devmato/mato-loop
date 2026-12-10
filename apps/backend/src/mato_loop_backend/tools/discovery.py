@@ -176,7 +176,7 @@ def offer_integration_tools(
     candidates = {name: tool for name, tool in toolset.tools.items() if name in builtins or (
         tool.source_type == "integration" and tool.definition.group == "integrations" and _source_ids(tool)
     )}
-    if not candidates and dispatch_targets is None:
+    if not candidates and (dispatch_targets is None or not defer_builtins):
         return toolset.without("search_tools")
     eligible_ids = {key for tool in candidates.values() for key in _source_ids(tool)}
     catalog_names, legacy_names, current_names = {}, {}, {}

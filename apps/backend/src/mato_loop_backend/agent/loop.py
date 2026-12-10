@@ -767,8 +767,7 @@ async def execute_loop_body(
                 },
                 tool_context=tool_context,
                 discovered_tools=None if tool_budget_exhausted else turn_tools.discovered_tool_catalog(),
-                available_dispatch_names=(frozenset(turn_tools.dispatch_toolset.tools)
-                                          if turn_tools.dispatch_toolset is not None else None),
+                available_dispatch_names=turn_tools.dispatch_names,
                 round_context="\n\n".join(filter(None, (
                     _TOOL_REPAIR_FINALIZATION_HINT if tool_repair_finalization else tool_budget_prompt(
                         None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),
