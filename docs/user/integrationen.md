@@ -52,7 +52,7 @@ Die allgemeine Auswahl **Integrationen standardmäßig verfügbar** steht im Age
 - **Native sofort:** Produktintegrationen werden sofort geladen, generische MCP-Tools bei Bedarf.
 - **Alle:** Alle erlaubten Werkzeuge werden sofort geladen; große Kataloge benötigen mehr Modellkontext.
 
-Alle mitgelieferten Profile verwenden standardmäßig **Bei Bedarf**. **Tool-Ladeverhalten anpassen** an einer Verbindung überschreibt dies für die Verbindung oder ein Profil. Das Laden gewährt keine Ausführungsrechte. Nach Kontextverdichtung können Werkzeuge erneut gesucht werden müssen.
+Alle mitgelieferten Profile verwenden standardmäßig **Bei Bedarf**. **Tool-Ladeverhalten anpassen** an einer Verbindung überschreibt dies für die Verbindung oder ein Profil. Die Suche gewährt keine Ausführungsrechte. Über `call_tool` nutzbare Werkzeuge bleiben nach einer Kontextverdichtung aufrufbar, solange sie weiterhin verfügbar und erlaubt sind. Eine erneute Suche kann nötig sein, um die Parameter nachzuschlagen.
 
 Nenne bei ähnlichen Werkzeugen den gewünschten Dienst, etwa „Nutze MatoLoop Debug, nicht SonoBin“. Der Agent kann die Werkzeugsuche auf diese Verbindung begrenzen; die Treffer enthalten die Herkunft. MCP-Werkzeugnamen enthalten außerdem einen lesbaren Server- und Werkzeuganteil. Prüfe die Zielverbindung weiterhin vor einer Freigabe.
 

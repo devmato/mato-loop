@@ -52,9 +52,9 @@ def calendar(name="Calendar"):
                                config={"base_url": "https://calendar.example.test", "username": "owner"})
 
 
-def offer(instances, profile, records=(), *, defer_builtins=False, memory=False, dispatch_targets=None):
+def offer(instances, profile, records=(), *, defer_builtins=False, memory=False, dispatch_targets=None, default_task_list=None):
     settings = IntegrationSettings(instances=instances)
-    tools = ToolSettings()
+    tools = ToolSettings(default_task_list=default_task_list)
     tools._agent_profile = profile
     effective = tool_registry.effective(settings, tool_settings=tools, memory_enabled=memory, memory_write_enabled=memory)
     return offer_integration_tools(
@@ -157,8 +157,13 @@ async def test_dispatch_keeps_native_offer_stable_across_connection_changes():
     pinned.profile_permissions[profile.id] = IntegrationPermissions(tool_loading="all")
     instances = [pinned, deferred]
     initial_targets = {}
-    initial = offer(instances, profile, dispatch_targets=initial_targets)
+    initial = offer(instances, profile, dispatch_targets=initial_targets, default_task_list={
+        "integration_id": pinned.id, "task_list_key": "tasklist:" + "a" * 32,
+    })
     assert {str(pinned.id), str(deferred.id)} == set(dict(initial_targets["tasks_create"].integration_revisions))
+    assert initial_targets["tasks_create"].default_arguments == {
+        "integration_id": str(pinned.id), "task_list_key": "tasklist:" + "a" * 32,
+    }
     assert "tasks_create" not in initial.tools
     context = SimpleNamespace(current_integrations=AsyncMock(return_value=IntegrationSettings(instances=instances)))
     result = await initial.tools["search_tools"].definition.handler(

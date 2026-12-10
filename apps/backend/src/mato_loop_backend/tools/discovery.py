@@ -235,15 +235,12 @@ def offer_integration_tools(
     direct = frozenset(order)
     order += [name for name in loaded if name in candidates and name not in order]
 
-    def bind(tool: BoundTool, ids: set[str], *, explicit_connection: bool = False) -> BoundTool:
+    def bind(tool: BoundTool, ids: set[str]) -> BoundTool:
         return replace(tool,
             integration_revisions=tuple(item for item in tool.integration_revisions if item[0] in ids),
             default_arguments=tool.default_arguments
-            if not explicit_connection and tool.default_arguments.get("integration_id") in ids else {},
+            if tool.default_arguments.get("integration_id") in ids else {},
         )
-
-    def bind_dispatch(tool: BoundTool, ids: set[str]) -> BoundTool:
-        return bind(tool, ids, explicit_connection=len(_source_ids(tool)) > 1)
 
     if dispatch_targets is not None:
         for name, tool in candidates.items():
@@ -251,13 +248,13 @@ def offer_integration_tools(
                 continue
             ids = set(_source_ids(tool)) & instances.keys()
             if name in builtins or ids:
-                dispatch_targets[name] = tool if name in builtins else bind_dispatch(tool, ids)
+                dispatch_targets[name] = tool if name in builtins else bind(tool, ids)
         if known_dispatch_tools is not None:
             for name, source_ids in described.items():
                 if (tool := dispatch_targets.get(name)) is not None:
                     ids = set(_source_ids(tool)) & source_ids
                     if name in builtins or ids:
-                        known_dispatch_tools[name] = tool if name in builtins else bind_dispatch(candidates[name], ids)
+                        known_dispatch_tools[name] = tool if name in builtins else bind(tool, ids)
         order = [name for name in order if name in direct]
 
     for name in order:
@@ -288,7 +285,7 @@ def offer_integration_tools(
 
     def result_for(matches: list[str], sources: dict[str, list[str]]) -> ToolResult:
         routed = {
-            name: bind_dispatch(candidates[name], set(sources[name])) if name not in builtins else candidates[name]
+            name: bind(candidates[name], set(sources[name])) if name not in builtins else candidates[name]
             for name in matches if dispatch_targets is not None and name not in required_names
             and (name in builtins or sources[name])
         }
