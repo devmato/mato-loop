@@ -2047,6 +2047,7 @@ async def _personal_rules_payload(db, user, instance: IntegrationInstance) -> di
         "integrationId": str(instance.id), "name": instance.name, "providerType": instance.adapter_type,
         "nativeTool": None,
         "personalRules": True,
+        "personalRulesEnabled": user.is_admin or tools.personal_settings_enabled,
         "permissions": (configured or IntegrationPermissions()).model_dump(mode="json", by_alias=True),
         "inherited": inherited,
         "inheritedAvailable": True,
@@ -2083,6 +2084,8 @@ def _validate_permission_rules(
 async def _update_personal_rules(db, user, scope, instance: IntegrationInstance, payload: IntegrationPermissions) -> dict:
     if payload.available is not None or payload.tool_loading is not None or payload.resource_availability:
         raise ApiError(422, "validation.invalidChoice", field="permissions")
+    if not user.is_admin and not (await SettingsStore.load(db, ToolSettings)).personal_settings_enabled:
+        raise ApiError(409, "tools.personalDisabled")
     actions = tool_registry.integration_resource_actions(instance)
     resources = await api_integration_resources._integration_resources(db, instance) if actions else ()
     personal = await SettingsStore.load(db, UserIntegrationSettings, user_id=user.id, for_update=True)

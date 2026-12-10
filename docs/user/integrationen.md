@@ -123,12 +123,12 @@ Die Administration verwaltet nur die gemeinsame Konfiguration sowie die global e
 
 ### Eigene Regeln ohne Rückfrage festlegen
 
-Du kannst für dein Microsoft-Konto selbst festlegen, welche Aktionen der Agent ohne Rückfrage ausführen darf, etwa Entwürfe erstellen.
+Du kannst für dein Microsoft-Konto selbst festlegen, welche Aktionen der Agent ohne Rückfrage ausführen darf, etwa Entwürfe erstellen. Voraussetzung ist, dass die Administration [persönliche Tool-Anpassungen](tools-und-integrationen.md#eine-eigene-aktionsregel-speichern) freigegeben hat; Administratoren sind davon ausgenommen.
 
 1. Öffne die Verbindung unter **Einstellungen > Integrationen > Verwaltung** und wechsle zu **Berechtigungen**.
 2. Wähle **Eigene Regel hinzufügen**, die Aktion, zum Beispiel **E-Mail-Entwürfe verwalten**, und **Automatisch**. Wähle **Übernehmen** und dann **Speichern**.
 
-Deine Regeln gelten nur für dein Konto und gehen den Verbindungsregeln der Administration vor. Von der Administration deaktivierte Aktionen kannst du nicht freischalten; Regeln der Administration für einzelne Agentenprofile haben Vorrang. Funktionen, die du unter **Persönliche Microsoft-365-Rechte** nicht aktiviert hast, bleiben trotz Regel nicht verfügbar. Verknüpft die Administration die Verbindung neu oder löscht sie, werden deine Regeln entfernt.
+Deine Regeln gelten nur für dein Konto und gehen den Verbindungsregeln der Administration vor. Von der Administration deaktivierte Aktionen kannst du nicht freischalten; Regeln der Administration für einzelne Agentenprofile haben Vorrang. Wird die Freigabe persönlicher Tool-Anpassungen abgeschaltet, bleiben deine Regeln gespeichert, werden aber nicht angewendet. Funktionen, die du unter **Persönliche Microsoft-365-Rechte** nicht aktiviert hast, bleiben trotz Regel nicht verfügbar. Verknüpft die Administration die Verbindung neu oder löscht sie, werden deine Regeln entfernt.
 
 !!! warning "Versand und Löschen bewusst freigeben"
     Mit **Automatisch** für **E-Mails senden** oder **E-Mails löschen** führt der Agent diese Aktionen ohne deine Prüfung aus. Lass sie auf **Nachfragen**, wenn du Mails vor dem Versand kontrollieren möchtest.

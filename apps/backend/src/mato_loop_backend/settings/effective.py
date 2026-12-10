@@ -258,6 +258,11 @@ async def load_effective_integrations(
     personal = await SettingsStore.load_optional(
         db, UserIntegrationSettings, user_id=user_id
     )
+    personal_rules = personal.shared_permissions if personal is not None else {}
+    if personal_rules and not await personal_settings_allowed(
+        db, user_id, (await SettingsStore.load(db, ToolSettings)).personal_settings_enabled
+    ):
+        personal_rules = {}
     for item in instance.instances:
         if (
             item.integration_type == "microsoft365"
@@ -281,8 +286,7 @@ async def load_effective_integrations(
 
             payload, _credential = await delegated_payload(db, item, user_id)
             item.config = payload.config.model_dump(mode="json")
-            if personal is not None:
-                apply_personal_permission_rules(item.permissions, personal.shared_permissions.get(item.id))
+            apply_personal_permission_rules(item.permissions, personal_rules.get(item.id))
     instance.instances = [
         item
         for item in instance.instances
