@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -168,7 +168,10 @@ async def test_require_admin_rejects_non_admin() -> None:
 
 
 async def test_auth_options_exposes_only_local_provider() -> None:
-    assert await auth_routes.auth_options() == {
+    db = AsyncMock(spec=AsyncSession)
+    db.scalars.return_value = MagicMock()
+    db.scalars.return_value.all.return_value = []
+    assert await auth_routes.auth_options(db) == {
         "providers": [{"id": "local", "type": "local", "name": "Lokales Konto"}]
     }
 

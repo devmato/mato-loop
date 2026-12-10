@@ -27,6 +27,20 @@ docker compose logs --tail=100 mato-loop
 
 Für die Variante ohne Agent verwende bei allen Befehlen `docker compose -f docker-compose.no-agent.yaml`. Beim Wechsel eines bestehenden Stacks ergänzt `up -d --remove-orphans` die Entfernung des früheren Agent-Containers. Bestehende Installationen übernehmen ihre bisherigen Datenbankwerte und Hostpfade ausdrücklich; ein Umzug persistenter Daten ist eine gesonderte Migration.
 
+### Anmeldung mit Microsoft 365 einrichten
+
+Registriere MatoLoop im [Microsoft Entra Admin Center](https://entra.microsoft.com/) als **Web**-Anwendung. Trage als Umleitungs-URI exakt `<öffentlicher Ursprung>/api/auth/entra/callback` ein. Der in **Administration > Grundeinstellungen** gespeicherte öffentliche Ursprung hat Vorrang vor `MATO_LOOP_PUBLIC_BASE_URL`. Verwende die OpenID-Scopes `openid`, `profile` und `email`; MatoLoop benötigt für die Anmeldung keine Microsoft-Graph-Berechtigung. Erstelle ein Client Secret und hinterlege dessen **Wert**, nicht die Secret-ID.
+
+1. Öffne **Administration > Anmeldeanbieter** und trage Verzeichnis-ID, Anwendungs-ID und Client-Secret-Wert ein. Speichere die Einstellungen zunächst ohne Aktivierung.
+2. Wähle **Anmeldung testen** und melde dich bei Microsoft an. Der Test prüft nicht, ob dein MatoLoop-Konto verknüpft ist, und erstellt keine neue MatoLoop-Sitzung.
+3. Aktiviere den Anbieter und speichere erneut. Verknüpfe dein bestehendes Konto über **Konto > Microsoft 365 verknüpfen**. Ein übereinstimmender Benutzername verknüpft keine Konten.
+
+Mit **Neue Konten bei der ersten Anmeldung anlegen** erhalten noch nicht verknüpfte Microsoft-Identitäten automatisch ein normales MatoLoop-Konto. Das erstellt weder Administratorrechte noch ein lokales Passwort. Verwende dafür eine feste HTTPS-Adresse. Die lokale Anmeldung bleibt verfügbar; mindestens ein aktiver Administrator mit lokalem Passwort muss erhalten bleiben.
+
+Wenn du die Verzeichnis-ID wechselst, funktionieren bestehende Verknüpfungen nicht mehr. Bei aktivierter automatischer Kontoanlage können stattdessen neue Konten entstehen. Plane die erneute Zuordnung der betroffenen Konten vor dem Wechsel.
+
+Die MatoLoop-Rollen und Kontosperren bleiben unabhängig von Entra. Ein Entra-Login erstellt eine lokale MatoLoop-Sitzung; Entra-Sperren oder Abmeldungen beenden bestehende MatoLoop-Sitzungen nicht automatisch. Sperre bei Bedarf zusätzlich das Konto in **Administration > Benutzer**, um dessen Sitzungen zu widerrufen. MatoLoop speichert das Client Secret verschlüsselt; sichere den Credential-Schlüssel zusammen mit der Datenbank.
+
 ### Reverse Proxy und Monitoring
 
 Veröffentliche MatoLoop am Ursprung ohne URL-Unterpfad. Der Proxy muss WebSocket-Upgrades und lang laufende Verbindungen unterstützen sowie SSE ohne Antwortpufferung weiterleiten. Stimme Timeouts und Uploadlimits mit deinem Einsatz ab. PostgreSQL und Infinity bleiben intern; die Produktionsvorlagen veröffentlichen deren Ports nicht.

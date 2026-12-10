@@ -12,6 +12,7 @@ function identityFrom(data, authenticated = data.authenticated) {
     userId: data.userId ?? data.user_id ?? null,
     username: data.username ?? null,
     isAdmin: Boolean(data.isAdmin ?? data.is_admin),
+    hasLocalPassword: data.hasLocalPassword ?? data.has_local_password ?? true,
     modelTrustEnabled: data.modelTrustEnabled ?? data.model_trust_enabled ?? true
   }
 }
@@ -37,6 +38,7 @@ export const useAuthStore = defineStore('auth', {
     userId: null,
     username: null,
     isAdmin: false,
+    hasLocalPassword: true,
     modelTrustEnabled: true
   }),
   actions: {
@@ -89,6 +91,10 @@ export const useAuthStore = defineStore('auth', {
       const { data } = await api.get('/auth/me', config || undefined)
       await this.applyIdentity(data, true)
       return data
+    },
+    async fetchOptions() {
+      const { data } = await api.get('/auth/options')
+      return data.providers || []
     },
     async invalidateSession() {
       const clearing = this.clearIdentityState()

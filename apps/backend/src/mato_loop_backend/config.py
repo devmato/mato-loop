@@ -85,7 +85,6 @@ class RuntimeConfig(BaseSettings):
             and self.web_push_allowed_origins.strip()
         )
 
-
 @lru_cache
 def get_runtime_config() -> RuntimeConfig:
     return RuntimeConfig(_env_file=_environment_files(), _env_file_encoding="utf-8")
