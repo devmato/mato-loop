@@ -871,6 +871,7 @@ async def execute_loop_body(
         if model_turn is None:
             continuation_context_stale = True
             continue
+        overflow_recovery_used = False
         model_repair_hint = None
         sent_host_context = transmitted_context_updates(
             projection.prepared_request.request.messages,

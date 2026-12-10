@@ -38,11 +38,13 @@ from mato_loop_backend.tools.secrets import resolve_sudo_password
 pytestmark = pytest.mark.usefixtures("skill_library")
 
 
-@pytest.mark.parametrize("outcome", ["recovered", "overflow-again", "partial-response", "local-limit"])
+@pytest.mark.parametrize("outcome", ["recovered", "recovered-twice", "overflow-again", "partial-response", "local-limit"])
 async def test_context_rejection_only_retries_once_before_response_output(monkeypatch, outcome):
+    responses = [ProviderResult(tool_calls=[_search_call("search", "Query")]), ProviderResult(content="Done.")]
+    if outcome == "recovered-twice":
+        responses.insert(1, ProviderResult(tool_calls=[_search_call("followup", "Another query")]))
     db, run, _, projections, _ = await _runtime_setup(
-        monkeypatch, [ProviderResult(tool_calls=[_search_call("search", "Query")]), ProviderResult(content="Done.")],
-        input_budget_tokens=100_000,
+        monkeypatch, responses, input_budget_tokens=100_000,
     )
     complete = ProviderService.complete
     attempts = 0
@@ -50,7 +52,7 @@ async def test_context_rejection_only_retries_once_before_response_output(monkey
     async def reject(db, **kwargs):
         nonlocal attempts
         attempts += 1
-        if attempts == 2 or (attempts == 3 and outcome == "overflow-again"):
+        if attempts == 2 or (attempts, outcome) in {(3, "overflow-again"), (4, "recovered-twice")}:
             if outcome == "partial-response":
                 await kwargs["on_delta"]("Partial response")
             raise ProviderError("Context overflow", status_code=None if outcome == "local-limit" else 400,
@@ -58,16 +60,22 @@ async def test_context_rejection_only_retries_once_before_response_output(monkey
         return await complete(db, **kwargs)
 
     monkeypatch.setattr(ProviderService, "complete", staticmethod(reject))
-    if outcome == "recovered":
+    recovered = outcome in {"recovered", "recovered-twice"}
+    if recovered:
         await AgentRuntime._execute_loop(db, run)
     else:
         with pytest.raises(ProviderError, match="Context overflow"):
             await AgentRuntime._execute_loop(db, run)
-    retry = outcome in {"recovered", "overflow-again"}
+    checkpoints = [False, False]
+    if recovered or outcome == "overflow-again":
+        checkpoints.append(True)
+    if outcome == "recovered-twice":
+        checkpoints.extend([False, True])
+    tool_count = 2 if outcome == "recovered-twice" else 1
     assert ([params["force_checkpoint"] for params in projections],
             tool_registry._execute_definition.await_count,
             [message.content for message in _assistant_messages(db)]) == (
-                [False, False, True] if retry else [False, False], 1, ["", "Done."] if outcome == "recovered" else [""],
+                checkpoints, tool_count, [""] * tool_count + (["Done."] if recovered else []),
             )
 
 

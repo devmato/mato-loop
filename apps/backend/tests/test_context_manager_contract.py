@@ -106,6 +106,7 @@ from mato_loop_backend.providers.output_budget import (
     raw_input_budget,
 )
 from mato_loop_backend.providers.service import ProviderService
+from mato_loop_backend.providers.token_counting import ChatUsageSample
 from mato_loop_backend.settings import (
     AgentIdentitySettings,
     AgentProfile,
@@ -1614,6 +1615,40 @@ async def test_copilot_followup_appends_to_the_complete_serialized_prefix():
     records.extend([_message(session.id, "assistant", "OK."), _message(session.id, "user", "Continue.")])
     after = service_module._responses_body(await _prepare_prefix_request(session, records, provider, host_context=context))
     assert after["input"][:len(before["input"])] == before["input"]
+
+
+async def test_copilot_usage_calibrates_context_after_a_tool_result():
+    session = _session()
+    run = AgentRun(id=uuid4(), session_id=session.id)
+    model = _model(context_window_tokens=32_000)
+    model.discovery_metadata["copilot_api_type"] = "responses"
+    provider = LlmProviderConfig(id=model.provider_id, name="Copilot", adapter_type="github-copilot",
+                                 pseudonymization_enabled=False)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    records = [_message(session.id, "user", "Read a file.")]
+
+    async def build(previous_chat_usage=None):
+        projection, _, _ = await build_turn_context(
+            None, db, run, session, ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
+            settings=_settings(), instance_limits=InstanceLimits(), records=records,
+            system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
+            memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
+            request_options={"provider": provider, "model": model, "tools": [], "replay_binding": {}},
+            live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+            previous_chat_usage=previous_chat_usage,
+        )
+        return projection
+
+    prepared = (await build()).prepared_request
+    estimate = prepared.estimated_input_tokens
+    sample = ChatUsageSample.record(prepared.usage_history, estimate, 2 * estimate)
+    answer = _message(session.id, "assistant", "")
+    answer.tool_calls = [{"id": "read", "name": "read", "arguments": {}}]
+    result = _message(session.id, "tool", "File contents")
+    result.tool_call_id = "read"
+    records.extend([answer, result])
+    assert (await build(sample)).input_token_source == "usage-calibrated"
 
 
 @pytest.mark.parametrize("serialize, history_key, api_type", [

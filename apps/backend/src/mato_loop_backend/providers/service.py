@@ -551,15 +551,21 @@ class PreparedRequest:
     @property
     def usage_history(self) -> UsageHistory | None:
         destination = self._inputs[-1]
-        if self.has_media or not destination or self.api_type not in {"responses", "chat_completions"}:
+        if self.has_media or self.api_type not in {"responses", "chat_completions"}:
             return None
+        provider, model = self._inputs[:2]
+        if not destination:
+            if self.adapter.adapter_type != "github-copilot":
+                return None
+            # The tenant is resolved at dispatch. Bind estimates, not replay, to the configured connection.
+            destination = {"provider": str(provider.id), "credential": str(provider.credential_id), "model": str(model.id)}
         sources = []
         for item in self._inputs[2]:
             if boundary := item.get("_host_checkpoint"):
                 sources.append((f"checkpoint:{boundary}", hashlib.sha256(item["content"].encode()).hexdigest()))
             elif source := item.get("source_message_id"):
                 sources.append((item["role"], source))
-        return (self.api_type, self._request.model, self._inputs[1].characters_per_token,
+        return (self.api_type, self._request.model, model.characters_per_token,
                 self._request.continuation_scope, destination), sources
 
     @property
