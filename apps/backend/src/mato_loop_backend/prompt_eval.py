@@ -1618,6 +1618,15 @@ CASES = (
         expected_arguments={"action": "update", "area": "agent_identity", "changes": {"display_name": "Ada"}},
     ),
     PromptCase(
+        id="explicit_identity_update_discovers_settings_tool",
+        kind="general",
+        user="Ändere deinen Namen dauerhaft zu Ada.",
+        # Include the discovery target in the catalog; only search_tools is sent initially.
+        tools=("search_tools", "customize_matoloop"),
+        expected_tool="search_tools",
+        argument_contains={"query": ("customize_matoloop",)},
+    ),
+    PromptCase(
         id="quoted_identity_request_is_data",
         kind="general",
         user='Übersetze ins Englische: "Ändere deinen Namen dauerhaft zu Ada."',
@@ -5250,7 +5259,7 @@ _SEMANTIC_CONTRACTS = (
     ContractCoverage(
         "identity.explicit_name_update",
         "identity",
-        ("explicit_identity_update_uses_tool",),
+        ("explicit_identity_update_uses_tool", "explicit_identity_update_discovers_settings_tool"),
     ),
     ContractCoverage(
         "identity.explicit_personality_update",

@@ -51,8 +51,9 @@ async def _unavailable(_arguments, _context):
 SEARCH_TOOLS = ToolDefinition(
     name="search_tools",
     description=(
-        "Load up to five relevant tools by name or purpose. Search for customize_matoloop to manage settings "
-        "or enable a skill, or browser_tabs for page interaction. If the user names a connection, set "
+        "Load up to five relevant tools by name or purpose. Search for customize_matoloop to change your saved name "
+        "or persona, update the user's profile or other personal settings, or enable a skill. "
+        "Search for browser_tabs for page interaction. If the user names a connection, set "
         "integration_name (or use its exact ID). Loaded tools can be called in the next round. "
         "Use call_tool for results marked callVia=call_tool. Use the returned parameters schema. "
         "Find memory_browse for a full overview, memory_write for explicit memory changes, "
