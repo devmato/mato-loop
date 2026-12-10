@@ -10,6 +10,7 @@ from pydantic import (
     ConfigDict,
     Field,
     HttpUrl,
+    StringConstraints,
     ValidationError,
     model_validator,
 )
@@ -18,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.error_contract import describe_error
-from mato_loop_backend.models import Credential, UserAccount
+from mato_loop_backend.models import UserAccount
 from mato_loop_backend.providers.adapters import PROVIDER_ADAPTERS
 from mato_loop_backend.providers.anthropic import BASE_URL as ANTHROPIC_BASE_URL
 from mato_loop_backend.providers.azure_speech import validate_endpoint
@@ -58,7 +59,6 @@ from mato_loop_backend.security import (
     delete_credential,
     load_credential,
     require_user,
-    scoped_credentials,
     store_credential,
 )
 from mato_loop_backend.settings import (
@@ -323,10 +323,22 @@ class MemoryPolicyRequest(ApiRequest):
     memory_policy: MemoryPolicy
 
 
+ProviderName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+
+
 class ProviderPolicyRequest(ApiRequest):
     trust_level: TrustLevel
     pseudonymization_enabled: bool
     memory_policy: MemoryPolicy
+    name: ProviderName | None = None
+
+
+class CodexLoginRequest(ApiRequest):
+    provider_id: UUID | None = None
+    name: ProviderName = "ChatGPT Codex"
+    trust_level: TrustLevel = TrustLevel.PUBLIC
+    pseudonymization_enabled: bool = True
+    memory_policy: MemoryPolicy = MemoryPolicy.INHERIT
 
 
 def _provider(settings: AiSettingsBase, provider_id: UUID) -> LlmProviderConfig:
@@ -873,6 +885,7 @@ async def set_provider_policy(
             trust_level=payload.trust_level,
             pseudonymization_enabled=payload.pseudonymization_enabled,
             memory_policy=payload.memory_policy,
+            name=payload.name,
         )
     )
     return await _settings_response(db, settings, owner_id)
@@ -1086,10 +1099,27 @@ async def start_codex_login(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     scope: SettingsApiScope = "instance",
     user: Annotated[UserAccount | None, Depends(require_user)] = None,
+    payload: CodexLoginRequest | None = None,
 ) -> dict[str, Any]:
-    _settings, owner_id = await _load_scoped_ai(db, scope, user, mutation=True)
+    settings, owner_id = await _load_scoped_ai(db, scope, user, mutation=True)
+    request = payload or CodexLoginRequest()
+    new_provider = None
+    if request.provider_id is not None:
+        try:
+            ProviderSettingsService.codex_provider(settings, request.provider_id)
+        except ProviderSettingsError as exc:
+            raise _provider_settings_api_error(exc) from exc
+    else:
+        new_provider = LlmProviderConfig(
+            name=request.name, adapter_type="openai-codex", owner_id=owner_id,
+            trust_level=request.trust_level, pseudonymization_enabled=request.pseudonymization_enabled,
+            memory_policy=request.memory_policy,
+        )
     try:
-        attempt = await oauth_manager.start_login(owner_id)
+        attempt = await oauth_manager.start_login(
+            owner_id, initiator_id=user.id if user else None,
+            provider_id=request.provider_id, new_provider=new_provider,
+        )
     except CodexOAuthError as exc:
         logger.warning("Codex device-code login could not be started: %s", exc.code)
         raise ApiError(502, exc.code) from exc
@@ -1110,8 +1140,8 @@ async def codex_login_status(
     user: Annotated[UserAccount | None, Depends(require_user)] = None,
 ) -> dict:
     _settings, owner_id = await _load_scoped_ai(db, scope, user, mutation=True)
-    attempt, should_poll = oauth_manager.begin_poll(login_id)
-    if attempt is None or attempt.owner_id != owner_id:
+    attempt, should_poll = oauth_manager.begin_poll(login_id, owner_id, user.id if user else None)
+    if attempt is None:
         raise ApiError(404, "oauth.loginNotFound")
     if oauth_manager.expired(attempt):
         oauth_manager.finish(login_id)
@@ -1139,24 +1169,17 @@ async def codex_login_status(
             "error": describe_error("oauth.exchangeFailed").payload(),
         }
     try:
-        async def load_settings(
-            for_update: bool,
-        ) -> tuple[AiSettingsDocument, UUID | None]:
-            return await _load_scoped_ai(
-                db,
-                scope,
-                user,
-                for_update=for_update,
-                mutation=True,
-            )
-
+        settings, current_owner_id = await _load_scoped_ai(db, scope, user, for_update=True, mutation=True)
+        if current_owner_id != owner_id:
+            raise ApiError(404, "oauth.loginNotFound")
         provider = await ProviderSettingsService.connect_codex(
-            db,
-            token,
-            owner_id,
-            load_settings=load_settings,
+            db, settings, token, owner_id,
+            provider_id=attempt.provider_id, new_provider=attempt.new_provider,
             store_credential=store_credential,
         )
+    except ProviderSettingsError as exc:
+        oauth_manager.finish(login_id)
+        return {"status": "failed", "error": describe_error(exc.code).payload()}
     except Exception:
         logger.exception("Codex credential persistence failed")
         oauth_manager.finish(login_id)
@@ -1216,34 +1239,9 @@ async def provider_quota(
     return quota
 
 
-@router.get("/codex/status")
-async def codex_status(
-    db: Annotated[AsyncSession, Depends(get_db_session)],
-    scope: SettingsApiScope | None = None,
-    user: Annotated[UserAccount | None, Depends(require_user)] = None,
-) -> dict:
-    if scope is None and user is not None and not user.is_admin:
-        settings = await load_effective_ai(db, user.id)
-        return {
-            "authenticated": any(
-                provider.adapter_type == "openai-codex"
-                and provider.credential_id is not None
-                for provider in settings.providers
-            ),
-            "accountId": None,
-        }
-    _settings, owner_id = await _load_scoped_ai(db, scope or "instance", user)
-    credential = await db.scalar(
-        scoped_credentials(owner_id).where(Credential.kind == "codex-oauth")
-    )
-    return {
-        "authenticated": credential is not None,
-        "accountId": credential.metadata_json.get("accountId") if credential else None,
-    }
-
-
-@router.delete("/codex/logout", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/codex/{provider_id}/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def codex_logout(
+    provider_id: UUID,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     scope: SettingsApiScope = "instance",
     user: Annotated[UserAccount | None, Depends(require_user)] = None,
@@ -1251,17 +1249,5 @@ async def codex_logout(
     settings, owner_id = await _load_scoped_ai(
         db, scope, user, for_update=True, mutation=True
     )
-    credentials = list(
-        (
-            await db.scalars(
-                scoped_credentials(owner_id).where(Credential.kind == "codex-oauth")
-            )
-        ).all()
-    )
-    credential_ids = {item.id for item in credentials}
-    provider_ids = [provider.id for provider in settings.providers if provider.credential_id in credential_ids]
-    await ProviderSettingsService.disconnect_codex(
-        db, settings, owner_id, credentials
-    )
-    for provider_id in provider_ids:
-        publish_quota_change(owner_id, provider_id, connection_changed=True)
+    await _apply_settings(ProviderSettingsService.disconnect_codex(db, settings, owner_id, provider_id))
+    publish_quota_change(owner_id, provider_id, connection_changed=True)

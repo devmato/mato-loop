@@ -222,7 +222,7 @@
           @update:draft="updateComposerDraft"
         >
           <template #status>
-            <SessionFooter v-if="showComposerStatus" composer />
+            <SessionFooter v-if="showComposerStatus" :session="statusSession" composer />
           </template>
         </ChatComposer>
         <div v-if="heldSend" class="text-caption app-muted q-mt-xs" role="status">
@@ -638,8 +638,20 @@ const { maximized: controlCenterMaximized, showNavigation: showControlCenterNavi
   true
 )
 const showComposerStatus = computed(() => preferences.composerStatusEnabled && !$q.screen.lt.sm
-  && composerMatchesActive.value && !chat.loading && !composerReadOnly.value && !routeSubagentId.value
+  && !composerReadOnly.value && !routeSubagentId.value
   && !controlCenterMaximized.value && !voice.active)
+const statusSession = computed(() => routeSessionId.value ? routeSession.value
+  : composerMatchesActive.value ? chat.activeContext : null)
+const needsModelStatistics = computed(() => (showComposerStatus.value && composerMatchesActive.value) || (controlCenter.open
+  && controlCenter.activeContentId === 'session' && controlCenter.sessionSection === 'statistics'))
+watch([needsModelStatistics, () => chat.current?.id, () => chat.selectedSessionModel?.id,
+  () => chat.draftOwnerUserId, () => chat.currentHistoryRevision, () => chat.running || Boolean(chat.current?.activeRun)],
+([needed, sessionId, modelId], _previous, onCleanup) => {
+  if (!needed || !sessionId || !modelId) return
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  void chat.loadSessionStatistics(sessionId, modelId, request.signal)
+}, { immediate: true })
 watch(desktopControlCenterOpen, (open) => {
   if (!open) controlCenterMaximized.value = false
 })

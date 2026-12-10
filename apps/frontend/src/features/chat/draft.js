@@ -86,6 +86,9 @@ export const draftActions = {
       this.sessionLoadVersion += 1
       this.sessionLoadPromise = null
       this.sessionDetails = []
+      this.sessionModelContexts.clear()
+      this.sessionModelStatistics.clear()
+      this.sessionStatistics = null
       this.current = null
       this.selectedSessionId = null
       this.loading = false

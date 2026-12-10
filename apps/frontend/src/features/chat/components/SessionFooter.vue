@@ -1,10 +1,10 @@
 <template>
   <div
-    v-if="composer ? statusMetrics.length || quotaWindows.length : chat.current"
+    v-if="composer || chat.current"
     class="row items-center"
     :class="composer ? 'composer-status q-mt-sm q-pt-xs text-caption app-muted' : 'q-px-md q-py-xs'"
   >
-    <div v-if="composer && statusMetrics.length" class="row items-center no-wrap">
+    <div v-if="composer" class="row items-center no-wrap">
       <button
         v-for="metric in statusMetrics"
         :key="metric.icon"
@@ -17,7 +17,7 @@
       >
         <q-icon :name="metric.icon" size="14px" aria-hidden="true" />
         <q-linear-progress :value="metric.progress" :color="metric.color" size="4px" rounded class="composer-status__bar" aria-hidden="true" />
-        <span aria-hidden="true">{{ metric.label }}</span>
+        <span class="composer-status__percent" aria-hidden="true">{{ metric.label }}</span>
         <q-tooltip :model-value="activeHint === metric.icon" no-parent-event anchor="top middle" self="bottom middle">{{ metric.description }}</q-tooltip>
       </button>
     </div>
@@ -40,24 +40,21 @@
       <span>{{ contextLabel }}</span>
       <q-tooltip>{{ contextDescription }} · Session-Statistik öffnen</q-tooltip>
     </q-btn>
-    <div v-if="quotaWindows.length" class="composer-status__quota row items-center no-wrap text-no-wrap" role="group" :aria-label="quotaDescription">
-      <q-icon name="speed" size="16px" aria-hidden="true">
-        <q-tooltip>{{ quotaDescription }}</q-tooltip>
-      </q-icon>
-      <span class="ellipsis" :title="quotaProviderName">{{ quotaProviderName }}</span>
-      <q-icon v-if="quota?.stale" name="schedule" size="14px" aria-hidden="true" />
-      <div v-for="(window, index) in quotaWindows" :key="index" class="row items-center no-wrap" :aria-label="`${window.label} – ${window.remainingPercent} Prozent übrig`" role="group">
+    <div v-if="provider" class="composer-status__quota row items-center justify-end no-wrap text-no-wrap">
+      <q-icon v-if="quotaWindows.length" name="speed" size="16px" aria-hidden="true" />
+      <div v-for="(window, index) in quotaWindows" :key="index" class="row items-center no-wrap" :aria-label="window.description" role="group">
         <span>{{ window.shortLabel }}</span>
         <q-linear-progress
-          :value="window.remainingPercent / 100"
+          :value="(window.remainingPercent ?? 0) / 100"
           aria-hidden="true"
           color="primary"
           size="4px"
           rounded
           class="composer-status__bar composer-status__quota-bar q-mx-xs"
         />
-        <span aria-hidden="true">{{ window.remainingPercent }} %</span>
+        <span class="composer-status__percent" aria-hidden="true">{{ window.remainingPercent == null ? '–' : `${window.remainingPercent} %` }}</span>
       </div>
+      <span :key="provider.name" class="composer-status__provider ellipsis" @mouseenter="showProviderTitle">{{ provider.name }}</span>
     </div>
   </div>
 </template>
@@ -71,17 +68,21 @@ import { useControlCenterStore } from 'stores/control-center'
 import { formatMetricInteger, modelContextPercentage } from 'src/utils/resource-metrics'
 
 defineOptions({ name: 'SessionFooter' })
-const props = defineProps({ composer: Boolean })
+const props = defineProps({ composer: Boolean, session: Object })
 
 const chat = useChatStore()
-const controlCenter = useControlCenterStore()
 const providers = useProviderStore()
+const controlCenter = useControlCenterStore()
 const activeHint = ref(null)
-const sessionId = computed(() => chat.current?.id)
-const modelId = computed(() => chat.selectedSessionModel?.id)
-const providerId = computed(() => props.composer ? chat.selectedSessionQuotaProviderId : null)
+const sessionId = computed(() => props.composer ? props.session?.id : chat.current?.id)
+const model = computed(() => props.composer ? chat.modelForSession(props.session) : chat.selectedSessionModel)
+const modelId = computed(() => model.value?.id)
+const provider = computed(() => props.composer ? (providers.availableProviders || providers.providers)
+  .find(item => item.id === model.value?.providerId) : null)
+const quotaProviderId = computed(() => provider.value?.supportsAccountQuota && provider.value.enabled && provider.value.hasCredential
+  ? provider.value.id : null)
 const running = computed(() => chat.running || Boolean(chat.current?.activeRun))
-const context = computed(() => chat.selectedSessionContext)
+const context = computed(() => chat.modelContextFor(sessionId.value, modelId.value))
 const contextPercentage = computed(() => modelContextPercentage(context.value))
 const contextLabel = computed(() => contextPercentage.value === null ? '–' : `≈ ${contextPercentage.value} %`)
 const contextProgress = computed(() => Math.min((contextPercentage.value ?? 0) / 100, 1))
@@ -89,34 +90,41 @@ const contextDescription = computed(() => contextPercentage.value === null
   ? 'Keine Kontextmessung'
   : `Letzte Kontextmessung: ≈ ${formatMetricInteger(context.value.estimatedInputTokens)} / ${formatMetricInteger(context.value.inputBudgetTokens)} Tokens (${contextPercentage.value} %)`)
 const statusMetrics = computed(() => {
-  const cachePercentage = context.value?.cacheHitPercentage
+  const cachePercentage = chat.modelStatisticsFor(sessionId.value, modelId.value)?.data?.cacheHitPercentage
   return [
-    ...(contextPercentage.value === null ? [] : [{
-      icon: 'article', color: 'primary', label: contextLabel.value, progress: contextProgress.value,
+    {
+      icon: 'article', color: 'primary', label: contextPercentage.value === null ? '0 %' : contextLabel.value, progress: contextProgress.value,
       description: contextDescription.value
-    }]),
-    ...(cachePercentage == null ? [] : [{
-      icon: 'storage', color: 'teal-5', label: `${cachePercentage} %`, progress: cachePercentage / 100,
-      description: `Cache-Quote: ${cachePercentage} % der Eingabetokens des letzten Modellaufrufs wurden aus dem Cache gelesen`
-    }])
+    },
+    {
+      icon: 'storage', color: 'teal-5', label: `${cachePercentage ?? 0} %`, progress: (cachePercentage ?? 0) / 100,
+      description: cachePercentage == null ? 'Keine Cache-Messung'
+        : `Cache-Quote: ${cachePercentage} % der gemessenen Eingabetokens dieses Modells in der Session kamen aus dem Cache`
+    }
   ]
 })
-const activeQuota = useAccountQuota(providerId, sessionId)
-const quota = computed(() => activeQuota.value?.data)
-const quotaWindows = computed(() => (quota.value?.windows || []).map(window => {
-  const label = quotaWindowLabel(window.windowSeconds) || 'Limit'
-  const shortLabel = label === 'Woche' ? 'W' : label.endsWith(' h') ? label.replace(' h', 'H') : label
-  return { ...window, label, shortLabel }
-}))
-const quotaProviderName = computed(() => (providers.availableProviders || providers.providers)
-  .find(item => item.id === providerId.value)?.name || 'Provider')
-const quotaDescription = computed(() => `${quotaProviderName.value} · Kontingent${quota.value?.stale ? ' · Letzter bekannter Stand' : ''}`)
+const activeQuota = useAccountQuota(quotaProviderId, sessionId, { keepExpiredWindows: true })
+const quotaWindows = computed(() => {
+  if (!quotaProviderId.value) return []
+  const windows = activeQuota.value?.data?.windows
+  return (windows?.length ? windows : [{}]).map(window => {
+    const label = quotaWindowLabel(window.windowSeconds)
+    const shortLabel = label === 'Woche' ? 'W' : label?.endsWith(' h') ? label.replace(' h', 'H') : label
+    return { ...window, shortLabel, description: `${label || 'Kontingent'} – ${window.remainingPercent == null
+      ? 'kein Wert verfügbar' : `${window.remainingPercent} Prozent übrig`}` }
+  })
+})
+
+function showProviderTitle({ currentTarget }) {
+  currentTarget.title = currentTarget.scrollWidth > currentTarget.clientWidth ? provider.value.name : ''
+}
 
 function hideHint(icon) {
   if (activeHint.value === icon) activeHint.value = null
 }
 
-watch([sessionId, modelId, running, () => chat.current?.latestModelContext], ([id, model], _previous, onCleanup) => {
+const loadedSessionId = computed(() => sessionId.value === chat.current?.id ? sessionId.value : null)
+watch([loadedSessionId, modelId, running, () => chat.current?.latestModelContext], ([id, model], _previous, onCleanup) => {
   if (!id || !model) return
   const controller = new AbortController()
   onCleanup(() => controller.abort())
@@ -158,6 +166,20 @@ watch([sessionId, modelId, running, () => chat.current?.latestModelContext], ([i
 
 .composer-status__quota > .q-icon {
   flex: none;
+}
+
+.composer-status__provider {
+  max-inline-size: 15ch;
+  min-inline-size: 0;
+}
+
+.composer-status__percent {
+  min-inline-size: 5ch;
+  text-align: end;
+}
+
+.composer-status__metric:first-child .composer-status__percent {
+  min-inline-size: 7ch;
 }
 
 .composer-status__bar {

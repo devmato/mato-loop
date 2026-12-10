@@ -33,7 +33,7 @@
       <p v-if="statistics?.status === 'loading'" class="text-caption app-muted q-mt-md q-mb-none" role="status">Tokenstatistik wird geladen …</p>
       <div v-else-if="statistics?.status === 'error'" class="q-mt-md">
         <div role="alert">Die Tokenstatistik konnte nicht geladen werden.</div>
-        <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="retry += 1" />
+        <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="retryStatistics" />
       </div>
       <p v-else-if="missingUsage || missingCache" class="text-caption app-muted q-mt-md q-mb-none">
         <template v-if="missingUsage">Ein- und Ausgabe gemeldet: {{ count(usage.callsWithUsage) }} von {{ count(usage.modelCalls) }} Aufrufen.</template>
@@ -56,7 +56,7 @@ defineOptions({ name: 'SessionStatistics' })
 
 const chat = useChatStore()
 const providers = useProviderStore()
-const retry = ref(0)
+const retryAll = ref(0)
 const statisticsScope = ref('model')
 const scopeOptions = [
   { label: 'Aktuelles Modell', value: 'model' },
@@ -75,8 +75,9 @@ const modelFilter = computed(() => allModels.value ? null : selectedModelId.valu
 const context = computed(() => chat.selectedSessionContext)
 const contextPercentage = computed(() => modelContextPercentage(context.value))
 const statistics = computed(() => {
+  if (!allModels.value) return chat.selectedSessionModelStatistics
   const entry = chat.sessionStatistics
-  return entry && entry.sessionId === sessionId.value && entry.modelId === modelFilter.value ? entry : null
+  return entry && entry.owner === chat.draftOwnerUserId && entry.sessionId === sessionId.value ? entry : null
 })
 const usage = computed(() => statistics.value?.data)
 const missingUsage = computed(() => usage.value?.callsWithUsage < usage.value?.modelCalls)
@@ -93,11 +94,19 @@ const metrics = computed(() => [
   { label: 'Ausgabetokens', value: count(usage.value?.outputTokens) },
 ])
 
-watch([sessionId, modelFilter, () => chat.currentHistoryRevision, () => chat.running || Boolean(chat.current?.activeRun), retry], ([id, modelId], _previous, onCleanup) => {
-  if (!id || modelId === undefined) return
+function retryStatistics() {
+  if (allModels.value) retryAll.value += 1
+  else if (sessionId.value && selectedModelId.value) {
+    void chat.loadSessionStatistics(sessionId.value, selectedModelId.value)
+  }
+}
+
+watch([sessionId, allModels, () => chat.draftOwnerUserId, () => chat.currentHistoryRevision,
+  () => chat.running || Boolean(chat.current?.activeRun), retryAll], ([id, showAll], _previous, onCleanup) => {
+  if (!id || !showAll) return
   const request = new AbortController()
   onCleanup(() => request.abort())
-  void chat.loadSessionStatistics(id, modelId, request.signal)
+  void chat.loadSessionStatistics(id, null, request.signal)
 }, { immediate: true })
 </script>
 

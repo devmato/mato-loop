@@ -120,7 +120,6 @@ export const useProviderStore = defineStore('providers', {
     scope: 'instance',
     personalProvidersEnabled: false,
     personalPolicyLoaded: false,
-    codex: {},
     accountQuotas: {},
     loading: false,
     loadVersion: 0,
@@ -197,18 +196,11 @@ export const useProviderStore = defineStore('providers', {
           this.lastLoadComplete = true
           return
         }
-        const [providers, codex] = await Promise.allSettled([
-          api.get('/providers', scopeConfig(scope)),
-          api.get('/providers/codex/status', scopeConfig(scope, { suppressErrorToast: true }))
-        ])
+        const { data } = await api.get('/providers', scopeConfig(scope))
         if (this.loadVersion !== loadVersion || this.scope !== scope) return
-        if (providers.status === 'fulfilled') {
-          assignProviderPayload(this, providers.value.data)
-          if (policy) assignPersonalPolicy(this, policy)
-        }
-        if (codex.status === 'fulfilled') this.codex = codex.value.data
-        this.lastLoadComplete = providers.status === 'fulfilled' && codex.status === 'fulfilled'
-        if (providers.status === 'rejected') throw providers.reason
+        assignProviderPayload(this, data)
+        if (policy) assignPersonalPolicy(this, policy)
+        this.lastLoadComplete = true
       } finally {
         if (this.loadVersion === loadVersion && this.scope === scope) this.loading = false
       }
@@ -249,10 +241,10 @@ export const useProviderStore = defineStore('providers', {
     async setProviderEnabled(id, enabled) {
       await mutateAndRefresh(this, () => api.patch(`/providers/configuration/${id}/enabled`, { enabled }, scopeConfig(this.scope)))
     },
-    async setProviderPolicy(id, { trustLevel, pseudonymizationEnabled, memoryPolicy }) {
+    async setProviderPolicy(id, { trustLevel, pseudonymizationEnabled, memoryPolicy, name }) {
       await mutateAndRefresh(this, () => api.patch(
         `/providers/configuration/${id}/policy`,
-        { trustLevel, pseudonymizationEnabled, memoryPolicy },
+        { trustLevel, pseudonymizationEnabled, memoryPolicy, ...(name === undefined ? {} : { name }) },
         scopeConfig(this.scope)
       ))
     },
@@ -299,32 +291,30 @@ export const useProviderStore = defineStore('providers', {
     async testProvider(id) {
       const provider = this.providers.find((item) => item.id === id)
       const model = this.models.find((item) => (
-        item.providerId === id && isModelEffective(item, provider, this.codex)
+        item.providerId === id && isModelEffective(item, provider)
         && modelSupportsCapability(item, 'chat')
       ))
       if (!model) return null
       return this.testModel(model.id)
     },
-    async startCodexLogin() {
-      return (await api.post('/providers/codex/login', null, scopeConfig(this.scope))).data
+    async startCodexLogin(payload, scope = this.scope) {
+      return (await api.post('/providers/codex/login', payload, scopeConfig(scope))).data
     },
-    async fetchCodexLogin(loginId) {
-      return (await api.get(`/providers/codex/login/${loginId}`, scopeConfig(this.scope))).data
+    async fetchCodexLogin(loginId, scope = this.scope) {
+      return (await api.get(`/providers/codex/login/${loginId}`, scopeConfig(scope))).data
     },
-    async refreshAfterCodexLogin(providerId) {
+    async refreshAfterCodexLogin(providerId, scope = this.scope) {
       this.invalidateAccountQuota(providerId)
-      await this.fetchAll()
-      const id = providerId
-        || this.providers.find((provider) => provider.adapterType === 'openai-codex')?.id
-      if (id) await this.syncModels(id)
+      if (this.scope === scope) await this.fetchAll()
     },
-    async logoutCodex() {
-      const scope = this.scope
-      const ids = new Set(this.providers.filter((provider) => provider.adapterType === 'openai-codex').map((provider) => provider.id))
-      await api.delete('/providers/codex/logout', scopeConfig(scope))
-      for (const id of ids) this.invalidateAccountQuota(id)
-      if (this.scope === scope) this.codex = { authenticated: false, accountId: null }
-      const disconnect = (provider) => ids.has(provider.id) ? { ...provider, hasCredential: false } : provider
+    async logoutCodex(id, scope = this.scope) {
+      await api.delete(`/providers/codex/${id}/logout`, scopeConfig(scope))
+      this.invalidateAccountQuota(id)
+      if (this.scope === scope) {
+        this.loadVersion += 1
+        this.loading = false
+      }
+      const disconnect = (provider) => provider.id === id ? { ...provider, hasCredential: false } : provider
       this.providers = this.providers.map(disconnect)
       if (this.availableProviders) this.availableProviders = this.availableProviders.map(disconnect)
     }

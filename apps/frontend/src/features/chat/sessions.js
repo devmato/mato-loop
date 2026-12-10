@@ -133,6 +133,7 @@ export const sessionsActions = {
     },
     evictSessionTranscripts(ids, error = { response: { status: 404, data: { error: { code: 'session.notFound' } } } }) {
       if (!ids.length) return
+      this.evictSessionMetrics(ids)
       const unavailable = new Set(ids)
       if (this.sessionDetails.some(session => unavailable.has(session.id))) {
         this.sessionDetails = this.sessionDetails.filter(session => !unavailable.has(session.id))
@@ -653,6 +654,7 @@ export const sessionsActions = {
     },
     clearFailedSessionLoad(id, error) {
       this.sessionRequestController?.abort()
+      if (sessionAccessFailed(error)) this.evictSessionMetrics([id])
       if (this.runSessionId === id) this.clearRunTracking()
       this.current = null
       this.sessionDetails = this.sessionDetails.filter(session => session.id !== id)

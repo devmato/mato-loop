@@ -380,9 +380,9 @@ const removingModelId = ref(null)
 const removalPending = computed(() => removingProviderId.value !== null || removingModelId.value !== null)
 let loadVersion = 0
 const scope = computed(() => admin ? 'instance' : 'personal')
-function handleCodexDisconnected(requestedScope) {
+function handleCodexDisconnected(id, requestedScope) {
   if (scope.value !== requestedScope) return
-  listedProviders.value = listedProviders.value.map((provider) => provider.adapterType === 'openai-codex'
+  listedProviders.value = listedProviders.value.map((provider) => provider.id === id
     ? { ...provider, hasCredential: false }
     : provider)
 }
@@ -395,7 +395,6 @@ const personalBlocked = computed(() => !providers.personalProvidersEnabled && !a
 const canEdit = (provider) => provider.scope === scope.value && (admin ? auth.isAdmin : !personalBlocked.value)
 const canShowQuota = (provider) => canEdit(provider) && provider.supportsAccountQuota
   && provider.enabled && provider.hasCredential
-const codexFor = (provider) => ({ authenticated: provider.hasCredential })
 const quotaProviderId = ref(null)
 const quotaProvider = computed(() => llmProviders.value.find(provider => provider.id === quotaProviderId.value && canShowQuota(provider)))
 const activeQuota = useAccountQuota(computed(() => quotaProvider.value?.id))
@@ -481,7 +480,7 @@ function filteredModels(provider) {
 
 function activeModelCount(provider) {
   return providerModels(provider).filter((model) => (
-    isModelEffective(model, provider, codexFor(provider))
+    isModelEffective(model, provider)
   )).length
 }
 
@@ -531,20 +530,19 @@ function providerDescription(provider) {
 function canTest(provider) {
   return providerModels(provider).some((model) => (
     modelSupportsCapability(model, 'chat')
-    && isModelEffective(model, provider, codexFor(provider))
+    && isModelEffective(model, provider)
   ))
 }
 
 function canTestModel(model, provider) {
   return isModelPresent(model)
-    && isProviderEffective(provider, codexFor(provider))
+    && isProviderEffective(provider)
     && modelSupportsCapability(model, 'chat')
 }
 
 function supportsDiscovery(provider) {
-  if (['anthropic', 'azure-speech', 'github-copilot'].includes(provider.adapterType)) return provider.hasCredential === true
+  if (['anthropic', 'azure-speech', 'github-copilot', 'openai-codex'].includes(provider.adapterType)) return provider.hasCredential === true
   return ['openai-compatible', 'lemonade'].includes(provider.adapterType)
-    || (provider.adapterType === 'openai-codex' && providers.codex.authenticated === true)
 }
 
 function supportsManualModels(provider) {
@@ -598,11 +596,11 @@ async function handleProviderCreated(id) {
   await loadPage()
 }
 
-async function handleProviderUpdated(id) {
+async function handleProviderUpdated(id, synchronize = true) {
   expandedProviders[id] = true
   const found = providers.providers.find((item) => item.id === id)
   const provider = found && { ...found, scope: providers.scope }
-  if (provider && supportsDiscovery(provider)) return syncProviderModels(provider)
+  if (synchronize && provider && supportsDiscovery(provider)) return syncProviderModels(provider)
   await loadPage()
 }
 

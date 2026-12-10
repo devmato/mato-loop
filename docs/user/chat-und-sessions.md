@@ -47,7 +47,9 @@ Modellvorgaben gehören zu [Standardmodellen und Sessionvorlagen](provider-und-m
 
 Klicke unten unter **Control Center > Session** auf den Kontextbalken oder wähle **Statistik**. Der Balken zeigt das geschätzte belegte Eingabebudget der letzten verfügbaren Messung für das gewählte Modell. Die Tokenstatistik zeigt unter **Aktuelles Modell** die gemeldeten Werte für dieses Modell und seinen Anbieter. Mit **Ganze Session** siehst du die Werte über alle Modelle hinweg. Fehlende Tokenwerte erscheinen als Strich; die Anzahl erfasster Aufrufe zeigt, wie vollständig die Statistik ist.
 
-Aktiviere unter **Einstellungen > Grundeinstellungen** die Option **Statuszeile im Composer anzeigen**. Unter den Bedienelementen zeigen zwei getrennte Balken die letzte Kontextbelegung und, wenn gemeldet, den Anteil der aus dem Cache gelesenen Eingabetokens des letzten Modellaufrufs. Zeige mit der Maus auf einen Balken oder fokussiere ihn mit der Tastatur, um Details zu sehen. Bei einem verbundenen Codex-Modell stehen daneben der Providername und die [verbleibende Kontoquote](provider-und-modelle.md#chatgpt-codex): `5H` steht für das Fünf-Stunden-Limit, `W` für das Wochenlimit. Die Zeile bleibt beim Wechsel des Control-Center-Tabs sichtbar und wird auf dem Handy ausgeblendet.
+Aktiviere unter **Einstellungen > Grundeinstellungen** die Option **Statuszeile im Composer anzeigen**. Links siehst du die letzte Kontextmessung und dieselbe abgerundete Cache-Quote wie unter **Aktuelles Modell** in der Tokenstatistik. Ohne Messwerte bleiben die Balken leer und zeigen 0 %. Zeige mit der Maus auf einen Balken oder fokussiere ihn mit der Tastatur, um Details zu sehen.
+
+Ganz rechts steht der aktive Provider. Wenn er eine [Kontoquote](provider-und-modelle.md#chatgpt-codex) anbietet, steht sie links neben seinem Namen: `5H` steht für das Fünf-Stunden-Limit, `W` für das Wochenlimit. Beim Chatwechsel bleibt die Zeile sichtbar und zeigt nur Werte des neuen Chats. Auf dem Handy ist sie ausgeblendet.
 
 ## Befehle verwenden
 

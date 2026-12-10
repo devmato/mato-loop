@@ -114,12 +114,11 @@ describe('provider store', () => {
 
   it('offers native media and frame-analysis models only on supported transports', () => {
     const store = useProviderStore()
-    store.codex = { authenticated: true }
     store.providers = [
       { id: 'chat', name: 'vLLM', enabled: true, adapterType: 'openai-compatible' },
       { id: 'responses', name: 'Responses', enabled: true, adapterType: 'openai-compatible', config: { apiType: 'responses' } },
       { id: 'lemonade', name: 'Lemonade', enabled: true, adapterType: 'lemonade' },
-      { id: 'codex', name: 'GPT-5.6', enabled: true, adapterType: 'openai-codex' }
+      { id: 'codex', name: 'GPT-5.6', enabled: true, adapterType: 'openai-codex', hasCredential: true }
     ]
     store.models = store.providers.map((provider) => ({
       id: provider.id,
@@ -162,27 +161,6 @@ describe('provider store', () => {
     expect(store.models.map((item) => item.id)).toEqual(['new'])
   })
 
-  it('keeps successfully loaded providers when the Codex status fails', async () => {
-    const store = useProviderStore()
-    api.get.mockImplementation((url) => url.endsWith('/codex/status')
-      ? Promise.reject(new Error('Codex status unavailable'))
-      : Promise.resolve({
-          data: {
-            enabled: true,
-            providers: [{ id: 'p1', name: 'Lokal', enabled: true }],
-            models: [{ id: 'm1', providerId: 'p1', name: 'Alpha', enabled: true }],
-            defaultModelId: 'm1'
-          }
-        }))
-
-    await expect(store.fetchAll()).resolves.toBeUndefined()
-
-    expect(store.providers.map((provider) => provider.id)).toEqual(['p1'])
-    expect(store.models.map((model) => model.id)).toEqual(['m1'])
-    expect(store.lastLoadComplete).toBe(false)
-    expect(store.loading).toBe(false)
-  })
-
   it('does not let an older fetch overwrite a mutation payload', async () => {
     const requests = []
     api.get.mockImplementation((url) => new Promise((resolve) => {
@@ -201,9 +179,6 @@ describe('provider store', () => {
     requests.find(({ url }) => url === '/providers').resolve({
       data: { providers: [{ id: 'stale' }], models: [] }
     })
-    requests.find(({ url }) => url.endsWith('/codex/status')).resolve({
-      data: { authenticated: false }
-    })
     await loading
 
     expect(store.providers.map((provider) => provider.id)).toEqual(['latest'])
@@ -220,22 +195,16 @@ describe('provider store', () => {
 
     const firstLoad = store.fetchAll()
     const secondLoad = store.fetchAll()
-    const secondRequests = requests.slice(2)
-    secondRequests.find(({ url }) => url === '/providers').resolve({
+    requests[1].resolve({
       data: { providers: [{ id: 'latest' }], models: [], defaultModelId: null }
-    })
-    secondRequests.find(({ url }) => url.endsWith('/codex/status')).resolve({
-      data: { authenticated: true }
     })
     await secondLoad
     requests[0].resolve({
       data: { providers: [{ id: 'stale' }], models: [], defaultModelId: null }
     })
-    requests[1].resolve({ data: { authenticated: false } })
     await firstLoad
 
     expect(store.providers.map((provider) => provider.id)).toEqual(['latest'])
-    expect(store.codex.authenticated).toBe(true)
     expect(store.loading).toBe(false)
   })
 
@@ -252,9 +221,6 @@ describe('provider store', () => {
     const instanceLoad = store.fetchAll()
     requests.find((request) => request.scope === 'instance' && request.url === '/providers')
       .resolve({ data: { providers: [{ id: 'latest' }], models: [] } })
-    requests.find((request) => request.url.endsWith('/codex/status')).resolve({
-      data: { authenticated: false }
-    })
     await instanceLoad
     requests[0].resolve({
       data: { personalProvidersEnabled: false }
@@ -433,31 +399,15 @@ describe('provider store', () => {
     )
   })
 
-  it('refreshes and synchronizes models after Codex login', async () => {
+  it('only removes the disconnected Codex provider from model selection', async () => {
     const store = useProviderStore()
-    api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith('/codex/status')
-      ? { authenticated: true }
-      : {
-          providers: [{ id: 'codex', adapterType: 'openai-codex', enabled: true }],
-          models: [],
-          defaultModelId: null
-        } }))
-    api.post.mockResolvedValue({
-      data: {
-        providers: [{ id: 'codex', adapterType: 'openai-codex', enabled: true }],
-        models: [{ id: 'model', providerId: 'codex', modelId: 'openai-codex/gpt-test' }],
-        defaultModelId: null
-      }
-    })
+    store.providers = ['work', 'personal'].map(id => ({ id, adapterType: 'openai-codex', enabled: true, hasCredential: true }))
+    store.models = store.providers.map(({ id }) => ({ id, providerId: id, modelId: 'gpt-test', enabled: true }))
+    api.delete.mockResolvedValue({ status: 204 })
 
-    await store.refreshAfterCodexLogin('codex')
+    await store.logoutCodex('work')
 
-    expect(api.post).toHaveBeenCalledWith(
-      '/providers/configuration/codex/models/sync',
-      null,
-      { params: { scope: 'instance' } }
-    )
-    expect(store.models[0].modelId).toBe('openai-codex/gpt-test')
+    expect(store.modelOptions.map(model => model.value)).toEqual(['personal'])
   })
 
   it('loads personal configuration only after the safe policy check', async () => {

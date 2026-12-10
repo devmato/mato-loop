@@ -12,7 +12,7 @@ export function quotaWindowLabel(seconds) {
   return `${seconds} Sek.`
 }
 
-export function useAccountQuota(providerId, sessionId = () => null) {
+export function useAccountQuota(providerId, sessionId = () => null, { keepExpiredWindows = false } = {}) {
   const providers = useProviderStore()
   const auth = useAuthStore()
   const entry = computed(() => providers.accountQuota(providerId.value))
@@ -45,7 +45,8 @@ export function useAccountQuota(providerId, sessionId = () => null) {
     return { ...current, data: {
       ...data,
       stale: data.stale || now.value >= Date.parse(data.freshUntil),
-      windows: data.windows.filter(item => !item.resetAt || item.resetAt * 1000 > now.value)
+      windows: data.windows.flatMap(item => !item.resetAt || item.resetAt * 1000 > now.value
+        ? [item] : keepExpiredWindows ? [{ ...item, remainingPercent: null }] : [])
     } }
   })
 }

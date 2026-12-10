@@ -27,18 +27,16 @@ export function isModelPresent(model) {
   return Boolean(model) && !unavailableStates.has(model.availability)
 }
 
-export function isProviderEffective(provider, codex = {}) {
+export function isProviderEffective(provider) {
   if (!provider?.enabled) return false
   if (provider.effectiveEnabled === false) return false
-  if (['anthropic', 'github-copilot', 'azure-speech', 'azure-openai-realtime', 'openai-realtime'].includes(provider.adapterType) && provider.hasCredential !== true) return false
-  return provider.adapterType !== 'openai-codex'
+  return !['openai-codex', 'anthropic', 'github-copilot', 'azure-speech', 'azure-openai-realtime', 'openai-realtime'].includes(provider.adapterType)
     || provider.hasCredential === true
-    || codex.authenticated === true
 }
 
-export function isModelEffective(model, provider, codex = {}) {
+export function isModelEffective(model, provider) {
   if (!model?.enabled || model.effectiveEnabled === false || !isModelPresent(model)) return false
-  return isProviderEffective(provider, codex)
+  return isProviderEffective(provider)
 }
 
 function effectiveTrustLevel(model, provider) {

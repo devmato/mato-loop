@@ -15,6 +15,14 @@ import { useSessionTabsStore } from './session-tabs-store'
 import { sessionModel } from './session-model'
 import { useProviderStore } from 'src/features/providers/store'
 
+const metricKey = (sessionId, modelId) => `${sessionId}:${modelId}`
+
+function rememberMetric(entries, key, entry) {
+  entries.delete(key)
+  entries.set(key, entry)
+  if (entries.size > 20) entries.delete(entries.keys().next().value)
+}
+
 export const useChatStore = defineStore('chat', {
   state: () => ({
     sessionLists: { standalone: emptySessionList() },
@@ -25,7 +33,8 @@ export const useChatStore = defineStore('chat', {
     sessionsProjectId: null,
     current: null,
     sessionStatistics: null,
-    sessionModelContext: null,
+    sessionModelStatistics: new Map(),
+    sessionModelContexts: new Map(),
     liveTranscriptSessionId: null,
     personalChatSessionId: null,
     sessionDetails: [],
@@ -123,21 +132,22 @@ export const useChatStore = defineStore('chat', {
     activeAgentProfileId: (state) => state.current
       ? state.drafts.sessionAgentProfiles[state.current.id] || state.current.agentProfileId
       : state.drafts.newSession.options.agentProfileId,
-    selectedSessionModel() {
+    modelForSession: (state) => (session) => {
+      if (!session) return null
       const providers = useProviderStore()
-      const { modelId } = sessionModel(this.activeContext, providers, this.activeAgentProfileId)
+      const { modelId } = sessionModel(session, providers, state.drafts.sessionAgentProfiles[session?.id] || session?.agentProfileId)
       return (providers.availableModels || providers.models).find(model => model.id === modelId) || null
     },
-    selectedSessionQuotaProviderId() {
-      const providers = useProviderStore()
-      const provider = (providers.availableProviders || providers.providers)
-        .find(item => item.id === this.selectedSessionModel?.providerId)
-      return provider?.supportsAccountQuota && provider.enabled && provider.hasCredential ? provider.id : null
+    selectedSessionModel() {
+      return this.modelForSession(this.activeContext)
     },
+    modelContextFor: (state) => (sessionId, modelId) => state.sessionModelContexts.get(metricKey(sessionId, modelId))?.data ?? null,
+    modelStatisticsFor: (state) => (sessionId, modelId) => state.sessionModelStatistics.get(metricKey(sessionId, modelId)) ?? null,
     selectedSessionContext() {
-      const entry = this.sessionModelContext
-      return entry && entry.sessionId === this.current?.id && entry.modelId === this.selectedSessionModel?.id
-        ? entry.data : null
+      return this.modelContextFor(this.current?.id, this.selectedSessionModel?.id)
+    },
+    selectedSessionModelStatistics() {
+      return this.modelStatisticsFor(this.current?.id, this.selectedSessionModel?.id)
     },
     activeDraft: (state) => state.current
       ? state.drafts.sessionMessages[state.current.id] || ''
@@ -194,32 +204,53 @@ export const useChatStore = defineStore('chat', {
       }
     },
     async loadSessionModelContext(sessionId, modelId, signal) {
-      const request = { sessionId, modelId, data: this.selectedSessionContext }
-      this.sessionModelContext = request
+      const owner = this.draftOwnerUserId
+      const key = metricKey(sessionId, modelId)
+      const request = { sessionId, data: this.modelContextFor(sessionId, modelId) }
+      rememberMetric(this.sessionModelContexts, key, request)
+      const current = () => !signal.aborted && this.draftOwnerUserId === owner
+        && this.current?.id === sessionId && toRaw(this.sessionModelContexts.get(key)) === request
       try {
         const { data } = await api.get(`/sessions/${sessionId}/model-context`, {
           params: { modelId }, signal, suppressErrorToast: true
         })
-        if (!signal.aborted && toRaw(this.sessionModelContext) === request && this.current?.id === sessionId) {
-          this.sessionModelContext = { sessionId, modelId, data }
-        }
-      } catch { /* Leave the last successful measurement for this model visible. */ }
+        if (current()) this.sessionModelContexts.set(key, { sessionId, data })
+      } catch (error) {
+        const status = error.response?.status
+        if (current() && status >= 400 && status < 500) this.sessionModelContexts.delete(key)
+      }
     },
     async loadSessionStatistics(sessionId, modelId, signal) {
-      const request = { sessionId, modelId, data: null, status: 'loading' }
-      this.sessionStatistics = request
+      const owner = this.draftOwnerUserId
+      const key = metricKey(sessionId, modelId)
+      const readEntry = () => modelId ? this.sessionModelStatistics.get(key) : this.sessionStatistics
+      const writeEntry = (entry) => {
+        if (modelId) rememberMetric(this.sessionModelStatistics, key, entry)
+        else this.sessionStatistics = entry
+      }
+      const previous = readEntry()
+      const data = previous && previous.owner === owner && previous.sessionId === sessionId && previous.modelId === modelId
+        ? previous.data : null
+      const request = { owner, sessionId, modelId, data, status: 'loading' }
+      writeEntry(request)
+      const current = () => !signal?.aborted && this.draftOwnerUserId === owner
+        && this.current?.id === sessionId && toRaw(readEntry()) === request
       try {
         const { data } = await api.get(`/sessions/${sessionId}/statistics`, {
           params: modelId ? { modelId } : undefined, signal, suppressErrorToast: true
         })
-        if (!signal.aborted && this.current?.id === sessionId && toRaw(this.sessionStatistics) === request) {
-          this.sessionStatistics = { sessionId, modelId, data, status: 'loaded' }
-        }
-      } catch {
-        if (!signal.aborted && this.current?.id === sessionId && toRaw(this.sessionStatistics) === request) {
-          this.sessionStatistics = { sessionId, modelId, data: null, status: 'error' }
-        }
+        if (current()) writeEntry({ ...request, data, status: 'loaded' })
+      } catch (error) {
+        const status = error.response?.status
+        if (current()) writeEntry({ ...request, data: !status || status >= 500 ? data : null, status: 'error' })
       }
+    },
+    evictSessionMetrics(sessionIds) {
+      const unavailable = new Set(sessionIds)
+      for (const entries of [this.sessionModelContexts, this.sessionModelStatistics]) {
+        for (const [key, entry] of entries) if (unavailable.has(entry.sessionId)) entries.delete(key)
+      }
+      if (unavailable.has(this.sessionStatistics?.sessionId)) this.sessionStatistics = null
     },
     async ensurePersonalChat() {
       if (this.personalChatSessionId) return this.personalChatSessionId
@@ -288,6 +319,7 @@ export const useChatStore = defineStore('chat', {
     removeCachedSession(id, { preserveTab = false } = {}) {
       if (!preserveTab) useSessionTabsStore().close(id)
       if (this.personalChatSessionId === id) this.personalChatSessionId = null
+      this.evictSessionMetrics([id])
       this.sessionDetails = this.sessionDetails.filter((session) => session.id !== id)
       for (const list of Object.values(this.sessionLists)) {
         if (!list.items.some((session) => session.id === id)) continue

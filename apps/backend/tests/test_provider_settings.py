@@ -17,7 +17,7 @@ from mato_loop_backend.api.routes.providers import (
     OpenAIProviderRequest,
     _settings_payload,
     codex_login_status,
-    codex_status,
+    codex_logout,
     create_manual_model,
     delete_model,
     delete_provider,
@@ -761,10 +761,12 @@ async def test_codex_sync_ignores_own_oauth_token_rotation(monkeypatch) -> None:
 
 
 async def test_codex_login_creates_provider_without_static_model(monkeypatch) -> None:
-    attempt = SimpleNamespace(id="login", created_at=0, owner_id=None)
+    saved = LlmProviderConfig(name="Work", adapter_type="openai-codex", credential_id=uuid4())
+    draft = LlmProviderConfig(name="Personal", adapter_type="openai-codex")
+    attempt = SimpleNamespace(provider_id=None, new_provider=draft)
     device_token = SimpleNamespace(authorization_code="code", code_verifier="verifier")
     credential = SimpleNamespace(id=uuid4())
-    settings = AiSettings()
+    settings = AiSettings(providers=[saved])
     db = _db()
     _mock_settings(monkeypatch, settings)
     monkeypatch.setattr(provider_routes.oauth_manager, "begin_poll", Mock(return_value=(attempt, True)))
@@ -789,10 +791,15 @@ async def test_codex_login_creates_provider_without_static_model(monkeypatch) ->
     result = await codex_login_status("login", db)
 
     assert result["status"] == "authenticated"
-    assert result["providerId"] == str(settings.providers[0].id)
-    assert settings.providers[0].adapter_type == "openai-codex"
-    assert settings.providers[0].credential_id == credential.id
+    assert result["providerId"] == str(draft.id)
+    assert [(item.name, item.credential_id) for item in settings.providers] == [
+        ("Work", saved.credential_id), ("Personal", credential.id),
+    ]
     assert settings.models == []
+
+    db.scalar.return_value = credential
+    await codex_logout(draft.id, db)
+    assert [item.credential_id for item in settings.providers] == [saved.credential_id, None]
 
 
 async def test_manual_model_crud_and_toggles(monkeypatch) -> None:
@@ -1283,7 +1290,7 @@ async def test_nonadmin_cannot_read_or_test_explicit_instance_provider(
     with pytest.raises(ApiError, match="auth.adminRequired"):
         await run_model_test(uuid4(), _db(), scope="instance", user=user)
     with pytest.raises(ApiError, match="auth.adminRequired"):
-        await codex_status(_db(), scope="instance", user=user)
+        await codex_logout(uuid4(), _db(), scope="instance", user=user)
 
     load.assert_not_awaited()
     complete.assert_not_awaited()
@@ -1573,8 +1580,8 @@ async def test_codex_identity_change_clears_caps_but_token_rotation_preserves_th
         return (credential if change != "credential" else None) or SimpleNamespace(id=uuid4())
 
     await ProviderSettingsService.connect_codex(
-        db, {"account_id": "new" if change == "account" else "old"}, None,
-        load_settings=AsyncMock(return_value=(settings, None)),
+        db, settings, {"account_id": "new" if change == "account" else "old"}, None,
+        provider_id=provider.id, new_provider=None,
         store_credential=store,
     )
     replay = await ProviderService.prepare_request(messages=messages, **options)
@@ -1584,6 +1591,6 @@ async def test_codex_identity_change_clears_caps_but_token_rotation_preserves_th
     assert model.model_dump() == {**before, "discovered_max_output_tokens": 512 if change == "none" else None}
     model.discovered_max_output_tokens = 512
     await ProviderSettingsService.disconnect_codex(
-        db, settings, None, [SimpleNamespace(id=provider.credential_id)],
+        db, settings, None, provider.id,
     )
     assert model.model_dump() == {**before, "discovered_max_output_tokens": None}

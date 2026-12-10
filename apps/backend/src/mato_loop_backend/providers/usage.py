@@ -65,7 +65,7 @@ async def session_chat_usage(
         inputTokens=input_tokens, outputTokens=output_tokens,
         cachedInputTokens=cached_tokens, cacheWriteInputTokens=written_tokens,
         uncachedInputTokens=measured_input - hit_tokens if calls and calls == calls_with_cache else None,
-        cacheHitPercentage=round(100 * hit_tokens / measured_input) if measured_input else None,
+        cacheHitPercentage=100 * hit_tokens // measured_input if measured_input else None,
         modelCalls=calls, callsWithUsage=calls_with_usage, callsWithCache=calls_with_cache,
     )
 

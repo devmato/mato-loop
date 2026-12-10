@@ -521,8 +521,11 @@ class ProviderSettingsService:
         trust_level: TrustLevel,
         pseudonymization_enabled: bool,
         memory_policy: MemoryPolicy,
+        name: str | None = None,
     ) -> None:
         value = provider(settings, provider_id)
+        if name is not None:
+            value.name = name
         value.trust_level = trust_level
         value.pseudonymization_enabled = pseudonymization_enabled
         value.memory_policy = memory_policy
@@ -950,43 +953,35 @@ class ProviderSettingsService:
     async def connect_codex(
         cls,
         db: AsyncSession,
+        settings: AiSettingsDocument,
         token: dict[str, Any],
         owner_id: UUID | None,
         *,
-        load_settings: ScopedSettingsLoader,
+        provider_id: UUID | None,
+        new_provider: LlmProviderConfig | None,
         store_credential: CredentialStore,
     ) -> LlmProviderConfig:
-        settings, current_owner_id = await load_settings(True)
-        if current_owner_id != owner_id:
-            raise RuntimeError("Codex OAuth scope changed")
-        existing = await db.scalar(
-            scoped_credentials(owner_id).where(Credential.kind == "codex-oauth")
-        )
+        value = cls.codex_provider(settings, provider_id) if provider_id else new_provider
+        if value is None or value.owner_id != owner_id:
+            raise ProviderSettingsError("provider.notFound")
+        existing = None
+        if value.credential_id is not None:
+            existing = await db.scalar(scoped_credentials(owner_id).where(
+                Credential.id == value.credential_id, Credential.kind == "codex-oauth",
+            ))
         previous_account = str(existing.metadata_json.get("accountId") or "") if existing else ""
         account_changed = previous_account != str(token.get("account_id") or "")
         credential = await store_credential(
             db,
             owner_id=owner_id,
             kind="codex-oauth",
-            label="ChatGPT Codex",
+            label=value.name,
             payload=token,
             metadata={"accountId": token.get("account_id"), "quotaRevision": uuid4().hex},
             # Provider-issued continuation items are scoped to this credential ID.
             credential=None if account_changed else existing,
         )
-        value = next(
-            (
-                item
-                for item in settings.providers
-                if item.adapter_type == "openai-codex"
-            ),
-            None,
-        )
-        if value is None:
-            value = LlmProviderConfig(
-                name="ChatGPT Codex", adapter_type="openai-codex"
-            )
-            value.owner_id = owner_id
+        if provider_id is None:
             settings.providers.append(value)
         if value.credential_id != credential.id:
             for item in settings.models:
@@ -999,30 +994,35 @@ class ProviderSettingsService:
         await db.commit()
         return value
 
+    @staticmethod
+    def codex_provider(settings: AiSettingsDocument, provider_id: UUID) -> LlmProviderConfig:
+        value = provider(settings, provider_id)
+        if value.adapter_type != "openai-codex":
+            raise ProviderSettingsError("provider.notFound")
+        return value
+
     @classmethod
     async def disconnect_codex(
         cls,
         db: AsyncSession,
         settings: AiSettingsDocument,
         owner_id: UUID | None,
-        credentials: list[Credential],
+        provider_id: UUID,
     ) -> None:
-        credential_ids = {item.id for item in credentials}
-        affected_provider_ids: set[UUID] = set()
-        for value in settings.providers:
-            if value.credential_id in credential_ids:
-                affected_provider_ids.add(value.id)
-                value.credential_id = None
-                for item in settings.models:
-                    if item.provider_id == value.id:
-                        item.discovered_max_output_tokens = None
-        for credential in credentials:
+        value = cls.codex_provider(settings, provider_id)
+        if value.credential_id is None:
+            return
+        credential = await db.scalar(scoped_credentials(owner_id).where(
+            Credential.id == value.credential_id, Credential.kind == "codex-oauth",
+        ))
+        value.credential_id = None
+        if credential is not None:
             await db.delete(credential)
-        affected_model_ids = {
-            item.id
-            for item in settings.models
-            if item.provider_id in affected_provider_ids
-        }
+        affected_model_ids = set()
+        for item in settings.models:
+            if item.provider_id == provider_id:
+                item.discovered_max_output_tokens = None
+                affected_model_ids.add(item.id)
         await clear_invalid_model_defaults(
             db, settings, owner_id, affected_model_ids
         )

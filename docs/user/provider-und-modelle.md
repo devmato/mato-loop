@@ -18,9 +18,11 @@ Aktiviere pro Chatmodell **Skriptmodus erlauben (experimentell)**, wenn das Mode
 
 MatoLoop zeigt einen einmaligen Gerätecode und die ChatGPT-Anmeldeseite. Bestätige ihn mit einem geeigneten Konto. OAuth-Zugangsdaten werden verschlüsselt gespeichert; ein lokaler Callback-Port ist nicht nötig. Danach können Modelle synchronisiert werden.
 
+Wähle für ein weiteres Konto erneut **Provider hinzufügen > ChatGPT Codex**. Vergib einen eigenen Namen, damit du die Zugänge in der Modellauswahl und in der Statuszeile auseinanderhalten kannst. Du kannst einen Eintrag ohne Neuanmeldung umbenennen. **Verbindung trennen** betrifft nur den bearbeiteten Eintrag.
+
 Öffne unter **Einstellungen > Provider** im Aktionsmenü des verbundenen Providers die **Codex-Kontoquote**. Sie zeigt die verbleibende Quote und die Reset-Zeiten der gemeldeten Limitfenster. Das 5-Stunden-Fenster wird bei Pro-Tarifen nicht angezeigt. Für ein instanzweit verbundenes Konto ist die Quote nur für Administratoren sichtbar, unter **Administration > Provider > Verwaltung** oder in der Composer-Statuszeile.
 
-Alle Sessions mit derselben Provider-Verbindung zeigen den zuletzt gespeicherten Stand, auch nach einem Neustart von MatoLoop. Mit **Aktualisieren** fragst du die Quote direkt ab. Schlägt das fehl, bleibt der letzte Stand als veraltet sichtbar; abgelaufene Limitfenster werden ausgeblendet.
+Bis zum Reset zeigt die Statuszeile den zuletzt gemeldeten Kontingentwert. Fehlt ein Wert, zeigt sie einen leeren Balken und „–“. Im Quotendialog kannst du mit **Aktualisieren** neu abfragen und den Zeitpunkt des letzten bekannten Stands einsehen.
 
 **Fast** und **Ultrafast** erscheinen als eigene Modelle, zum Beispiel **GPT-6.1 Sol Fast**. Fast folgt dem Codex-Katalog; für GPT-6 Astra, GPT-6.1 Sol sowie GPT-6.2 Astra und Sol wird Ultrafast auch angeboten, wenn der Katalog diesen Modus nicht aufführt. Synchronisiere und aktiviere die gewünschten Varianten; die Reasoning-Stufe wählst du weiterhin unabhängig davon. Bestehende Modelle werden nicht umgestellt. Ob die Ausführung erlaubt ist und wie viel Kontingent oder Guthaben sie verbraucht, hängt von deinem ChatGPT-Tarif und den Workspace-Freigaben ab.
 

@@ -16,7 +16,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 from mato_loop_backend import __version__
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
-from mato_loop_backend.settings.models import ReasoningEffort
+from mato_loop_backend.settings.models import LlmProviderConfig, ReasoningEffort
 
 CODEX_AUTH_BASE_URL = "https://auth.openai.com"
 CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -139,6 +139,9 @@ class LoginAttempt:
     created_at: float
     next_poll_at: float
     owner_id: UUID | None = None
+    initiator_id: UUID | None = None
+    provider_id: UUID | None = None
+    new_provider: LlmProviderConfig | None = None
     polling: bool = False
 
 
@@ -147,7 +150,14 @@ class CodexOAuthManager:
         self.attempts: dict[str, LoginAttempt] = {}
         self._lock = threading.Lock()
 
-    async def start_login(self, owner_id: UUID | None = None) -> LoginAttempt:
+    async def start_login(
+        self,
+        owner_id: UUID | None = None,
+        *,
+        initiator_id: UUID | None = None,
+        provider_id: UUID | None = None,
+        new_provider: LlmProviderConfig | None = None,
+    ) -> LoginAttempt:
         device_code = await request_device_code()
         now = time.time()
         attempt = LoginAttempt(
@@ -159,6 +169,9 @@ class CodexOAuthManager:
             created_at=now,
             next_poll_at=now,
             owner_id=owner_id,
+            initiator_id=initiator_id,
+            provider_id=provider_id,
+            new_provider=new_provider,
         )
         with self._lock:
             self._cleanup(now)
@@ -169,10 +182,12 @@ class CodexOAuthManager:
         with self._lock:
             return self.attempts.get(login_id)
 
-    def begin_poll(self, login_id: str) -> tuple[LoginAttempt | None, bool]:
+    def begin_poll(
+        self, login_id: str, owner_id: UUID | None, initiator_id: UUID | None
+    ) -> tuple[LoginAttempt | None, bool]:
         with self._lock:
             attempt = self.attempts.get(login_id)
-            if attempt is None:
+            if attempt is None or attempt.owner_id != owner_id or attempt.initiator_id != initiator_id:
                 return None, False
             now = time.time()
             if attempt.polling or now < attempt.next_poll_at:

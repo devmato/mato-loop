@@ -141,9 +141,19 @@
             ChatGPT Codex nutzt dein ChatGPT-Abonnement ausschließlich als LLM in der MatoLoop-Harness.
           </q-banner>
 
+          <q-input dense
+            v-model="form.name"
+            outlined
+            label="Name"
+            maxlength="160"
+            :disable="Boolean(codexLogin) || codexLoading"
+            lazy-rules
+            :rules="[requiredRule]"
+          />
+
           <div class="row items-center q-gutter-sm provider-form-section">
-            <q-chip :color="providers.codex.authenticated ? 'positive' : 'grey-7'" text-color="white">
-              {{ providers.codex.authenticated ? 'Verbunden' : 'Nicht verbunden' }}
+            <q-chip :color="provider?.hasCredential ? 'positive' : 'grey-7'" text-color="white">
+              {{ provider?.hasCredential ? 'Verbunden' : 'Nicht verbunden' }}
             </q-chip>
           </div>
 
@@ -194,10 +204,11 @@
             color="primary"
             label="Einstellungen speichern"
             :loading="saving"
-            @click="saveProviderPolicy"
+            :disable="Boolean(codexLogin) || codexLoading"
+            @click="saveCodexSettings"
           />
           <q-btn
-            v-if="providers.codex.authenticated"
+            v-if="provider?.hasCredential"
             flat
             no-caps
             color="negative"
@@ -269,7 +280,6 @@ const memoryPolicyOptions = [
   { label: 'Sperren', value: 'deny' }
 ]
 const isEditing = computed(() => Boolean(props.provider))
-const hasCodexProvider = computed(() => providers.providers.some((item) => item.adapterType === 'openai-codex'))
 const isAzureSpeech = computed(() => providerType.value === 'azure-speech')
 const isGitHubCopilot = computed(() => providerType.value === 'github-copilot')
 const isAnthropic = computed(() => providerType.value === 'anthropic')
@@ -302,8 +312,7 @@ const providerOptions = computed(() => [
     label: 'ChatGPT Codex',
     value: 'openai-codex',
     icon: 'key',
-    description: 'ChatGPT-Abonnement über Gerätecode-Anmeldung',
-    disable: !isEditing.value && hasCodexProvider.value
+    description: 'ChatGPT-Abonnement über Gerätecode-Anmeldung'
   },
   {
     label: 'GitHub Copilot',
@@ -360,8 +369,11 @@ const dialogIcon = computed(() => ({
 function defaultForm(type = null) {
   const isLemonade = type === 'lemonade'
   const isKimi = type === 'kimi-code'
+  const defaultName = {
+    'kimi-code': 'Kimi Code', 'github-copilot': 'GitHub Copilot', 'openai-codex': 'ChatGPT Codex', anthropic: 'Anthropic'
+  }
   return {
-    name: isKimi ? 'Kimi Code' : type === 'github-copilot' ? 'GitHub Copilot' : type === 'anthropic' ? 'Anthropic' : '',
+    name: defaultName[type] || '',
     base_url: isKimi ? 'https://api.kimi.ai/coding/v1' : type === 'anthropic' ? 'https://api.anthropic.com/v1' : '',
     api_type: isKimi ? 'responses' : 'chat_completions',
     api_key: '',
@@ -459,13 +471,13 @@ async function saveConfiguredProvider() {
   }
 }
 
-async function saveProviderPolicy() {
-  if (!props.provider) return
+async function saveCodexSettings() {
+  if (!props.provider || !await formRef.value?.validate()) return
   saving.value = true
   try {
-    await providers.setProviderPolicy(props.provider.id, providerPolicy())
+    await providers.setProviderPolicy(props.provider.id, { ...providerPolicy(), name: form.name.trim() })
     $q.notify({ type: 'positive', message: 'Provider gespeichert' })
-    emit('provider-updated', props.provider.id)
+    emit('provider-updated', props.provider.id, false)
     close()
   } finally {
     saving.value = false
@@ -473,11 +485,17 @@ async function saveProviderPolicy() {
 }
 
 async function startCodexLogin() {
+  if (!await formRef.value?.validate()) return
+  const scope = providers.scope
+  const providerId = props.provider?.id
   codexLoading.value = true
   try {
     clearPolling()
-    const login = await providers.startCodexLogin()
-    codexLogin.value = { ...login, status: 'pending' }
+    const login = await providers.startCodexLogin({
+      providerId, name: form.name.trim(), ...providerPolicy()
+    }, scope)
+    if (!props.modelValue || providerType.value !== 'openai-codex' || props.provider?.id !== providerId || providers.scope !== scope) return
+    codexLogin.value = { ...login, scope, status: 'pending' }
     openAuthorization()
     pollTimer = window.setInterval(
       pollCodex,
@@ -505,28 +523,30 @@ async function copyUserCode() {
 }
 
 async function pollCodex() {
-  if (!codexLogin.value || pollInFlight) return
+  const login = codexLogin.value
+  if (!login || pollInFlight) return
   pollInFlight = true
   try {
-    const result = await providers.fetchCodexLogin(codexLogin.value.loginId)
-    if (!props.modelValue || !codexLogin.value) return
-    codexLogin.value.status = result.status
+    const result = await providers.fetchCodexLogin(login.loginId, login.scope)
+    if (!props.modelValue || codexLogin.value !== login || providers.scope !== login.scope) return
+    login.status = result.status
     if (result.status !== 'authenticated' && result.status !== 'failed') return
     clearPolling()
     if (result.status === 'authenticated') {
-      await providers.refreshAfterCodexLogin(result.providerId).catch(() => {})
-      if (result.providerId) {
-        await providers.setProviderPolicy(result.providerId, providerPolicy())
-      }
+      await providers.refreshAfterCodexLogin(result.providerId, login.scope).catch(() => {})
+      if (!props.modelValue || codexLogin.value !== login || providers.scope !== login.scope) return
       $q.notify({ type: 'positive', message: 'ChatGPT Codex verbunden' })
       close()
+      emit(isEditing.value ? 'provider-updated' : 'provider-created', result.providerId)
     } else {
       notifyError(result.error, 'Codex-Anmeldung fehlgeschlagen')
       codexLogin.value = null
     }
   } catch {
-    clearPolling()
-    codexLogin.value = null
+    if (codexLogin.value === login) {
+      clearPolling()
+      codexLogin.value = null
+    }
   } finally {
     pollInFlight = false
   }
@@ -534,18 +554,20 @@ async function pollCodex() {
 
 async function logoutCodex() {
   const scope = providers.scope
+  const providerId = props.provider?.id
   const confirmed = await confirm(
-    'Die gespeicherte ChatGPT-Verbindung trennen?',
+    `Die ChatGPT-Verbindung für „${props.provider?.name}“ trennen?`,
     'Verbindung trennen',
     { okLabel: 'Trennen' }
   )
-  if (!confirmed || codexLoading.value || !props.modelValue || providers.scope !== scope) return
+  if (!confirmed || !providerId || codexLoading.value || !props.modelValue || props.provider?.id !== providerId || providers.scope !== scope) return
   codexLoading.value = true
   try {
-    await withRemovalNotice(() => providers.logoutCodex(), {
+    await withRemovalNotice(() => providers.logoutCodex(providerId, scope), {
       pending: 'ChatGPT Codex wird getrennt …', success: 'ChatGPT Codex getrennt'
     })
-    emit('codex-disconnected', scope)
+    emit('codex-disconnected', providerId, scope)
+    close()
   } catch {
     // The central Axios interceptor displays the error.
   } finally {
@@ -580,7 +602,11 @@ watch(() => props.modelValue, (open) => {
   if (open) initialize()
 })
 watch(providerType, (type, previousType) => {
-  if (!props.provider && type !== previousType) Object.assign(form, defaultForm(type))
+  if (!props.provider && type !== previousType) {
+    clearPolling()
+    codexLogin.value = null
+    Object.assign(form, defaultForm(type))
+  }
 })
 onUnmounted(clearPolling)
 </script>

@@ -990,10 +990,26 @@ describe('voice attachment composer', () => {
     useUserPreferencesStore().composerStatusEnabled = true
     mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
       ? { id: 'session-1', messages: [] }
-      : url.endsWith('/model-context') ? { estimatedInputTokens: 24_000, inputBudgetTokens: 96_000 } : { items: [] } }))
+      : url.endsWith('/model-context') ? { estimatedInputTokens: 24_000, inputBudgetTokens: 96_000, cacheHitPercentage: 100 }
+        : url.endsWith('/statistics') ? { cacheHitPercentage: 97 } : { items: [] } }))
     showPage.value = true
 
     await vi.waitFor(() => expect(root.querySelector('.chat-composer__card > .composer-status button')?.textContent).toContain('≈ 25 %'))
+    await vi.waitFor(() => expect(root.querySelector('.chat-composer__card > .composer-status button + button')?.textContent).toContain('97 %'))
+
+    let resolveSession
+    const pendingSession = new Promise(resolve => { resolveSession = resolve })
+    const get = mocks.api.get.getMockImplementation()
+    mocks.api.get.mockImplementation((url, config) => url === '/sessions/session-2' ? pendingSession : get(url, config))
+    await router.push('/?session=session-2')
+    try {
+      await vi.waitFor(() => {
+        expect([...root.querySelectorAll('.composer-status button .composer-status__percent')].map(label => label.textContent.trim()))
+          .toEqual(['0 %', '0 %'])
+      })
+    } finally {
+      resolveSession({ data: { id: 'session-2', messages: [] } })
+    }
   })
 
   it('can stop an existing background shell job in an archived chat', async () => {

@@ -112,7 +112,7 @@ async def test_session_chat_usage_weights_only_reported_cache_data(request):
             provider_id, session_id, empty_session_id = uuid4(), uuid4(), uuid4()
             defaults = dict(user_id=owner.id, session_id=session_id, provider_id=provider_id,
                             provider_name="test", model_id="test", purpose="chat", status="completed",
-                            input_tokens=100, output_tokens=5, cached_input_tokens=80)
+                            input_tokens=10_000, output_tokens=5, cached_input_tokens=9_998)
             db.add_all(TokenUsage(**(defaults | row)) for row in [
                 {},
                 dict(input_tokens=20, cached_input_tokens=0, cache_write_input_tokens=20),
@@ -125,13 +125,14 @@ async def test_session_chat_usage_weights_only_reported_cache_data(request):
             model = ModelConfig(provider_id=provider_id, model_id="test")
             usage = await session_chat_usage(db, session_id, owner.id, model=model)
             assert usage.model_dump() == {
-                "inputTokens": 520, "outputTokens": 10, "cachedInputTokens": 80,
-                "uncachedInputTokens": None, "cacheWriteInputTokens": 20, "cacheHitPercentage": 67,
+                "inputTokens": 10_420, "outputTokens": 10, "cachedInputTokens": 9_998,
+                "uncachedInputTokens": None, "cacheWriteInputTokens": 20, "cacheHitPercentage": 99,
                 "modelCalls": 3, "callsWithUsage": 2, "callsWithCache": 2,
             }
-            db.add(TokenUsage(**(defaults | dict(session_id=empty_session_id))))
+            db.add(TokenUsage(**(defaults | dict(session_id=empty_session_id, cached_input_tokens=10_000))))
             await db.flush()
-            assert (await session_chat_usage(db, empty_session_id, owner.id)).uncachedInputTokens == 20
+            full_hit = await session_chat_usage(db, empty_session_id, owner.id)
+            assert (full_hit.cacheHitPercentage, full_hit.uncachedInputTokens) == (100, 0)
             assert await session_chat_usage(db, uuid4(), owner.id) == usage_service.SessionChatUsage()
     finally:
         await engine.dispose()
