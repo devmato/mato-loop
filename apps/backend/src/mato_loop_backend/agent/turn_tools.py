@@ -31,6 +31,7 @@ from mato_loop_backend.tools.discovery import (
     DISPATCH_TOOL,
     NOTICE_TOOLS,
     offer_integration_tools,
+    restrict_delegated_roots,
 )
 from mato_loop_backend.tools.registry import BoundTool, EffectiveToolSet
 
@@ -214,7 +215,7 @@ def select_turn_tools(
     dispatched: dict[str, BoundTool] = {}
     known_dispatch: dict[str, BoundTool] = {}
     discoverable_dispatch_names: set[str] = set()
-    dispatch = main_chat and "search_tools" in available_names
+    dispatch = (main_chat or delegated or run.automation_origin) and "search_tools" in available_names
     if toolset is not None:
         required_names = frozenset({"render_openscad"}) if render_pending or main_chat else frozenset()
         if run.automation_origin:
@@ -228,6 +229,7 @@ def select_turn_tools(
             discoverable_dispatch_names=discoverable_dispatch_names if dispatch else None,
             known_dispatch_tools=known_dispatch if dispatch else None,
             covered_records=covered_records or (),
+            delegated=delegated,
         )
     web_schemas = {schema["name"]: schema for schema in execution_disabled_schemas if schema["name"] in {"web_search", "webfetch"}}
     if toolset is not None:
@@ -285,16 +287,7 @@ def select_turn_tools(
             schemas.append(DISPATCH_TOOL.schema())
     if delegated:
         for schema in schemas:
-            pending = [schema["parameters"]]
-            while pending:
-                value = pending.pop()
-                if isinstance(value, dict):
-                    enum = value.get("enum")
-                    if isinstance(enum, list) and "files" in enum and "computer" in enum:
-                        value["enum"] = ["computer"]
-                    pending.extend(value.values())
-                elif isinstance(value, list):
-                    pending.extend(value)
+            restrict_delegated_roots(schema["parameters"])
     schema_tokens = estimate_tokens(schemas, model.characters_per_token) if schemas else 0
     if memory_write_pending and "memory_write" not in offered_names:
         raise AgentRunError("agent.requiredMemoryWriteMissing")

@@ -10,10 +10,12 @@ import mato_loop_backend.tools.discovery as discovery_module
 from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.projection import _projection_messages
 from mato_loop_backend.agent.runtime import AgentRuntime
+from mato_loop_backend.agent.turn_tools import select_turn_tools
 from mato_loop_backend.integrations.mcp.adapter import mcp_model_tool_name
 from mato_loop_backend.integrations.registry import effective_execution_integration_settings
 from mato_loop_backend.media.attachments import AttachmentService
 from mato_loop_backend.models import (
+    AgentRun,
     ChatSession,
     ContextSummary,
     Message,
@@ -27,9 +29,11 @@ from mato_loop_backend.settings.effective import integration_tool_loading
 from mato_loop_backend.settings.models import (
     GENERAL_PROFILE_ID,
     AgentProfile,
+    AiSettings,
     IntegrationInstance,
     IntegrationPermissions,
     IntegrationSettings,
+    ModelConfig,
     ToolSettings,
     TrustLevel,
     general_profile,
@@ -173,6 +177,32 @@ async def test_dispatch_keeps_native_offer_stable_across_connection_changes():
     removed = offer([], profile, [record], dispatch_targets=reloaded_targets)
     assert removed.schemas() == initial.schemas()
     assert "tasks_create" not in reloaded_targets
+
+
+async def test_delegated_dispatch_requires_current_ceiling_not_retained_discovery():
+    instance = calendar()
+    settings = IntegrationSettings(instances=[instance])
+    session = ChatSession(id=uuid4(), session_type="chat", parent_session_id=uuid4())
+    run = AgentRun(id=uuid4(), session_id=session.id, parent_run_id=uuid4())
+    profile = general_profile()
+
+    def select(*records):
+        return select_turn_tools(
+            run, session, model=ModelConfig(provider_id=uuid4(), model_id="test"), ai_settings=AiSettings(),
+            tool_settings=ToolSettings(), integration_settings=settings, project=None, skill_state=SimpleNamespace(catalog={}),
+            active_profile=profile, ceiling={"toolNames": ["search_tools", "tasks_list_accounts"]}, delegated=True,
+            memory_read_enabled=False, memory_write_enabled=False, web_fetch_enabled=False, memory_write_pending=False,
+            source_review_pending=None, render_pending=False, tool_budget_exhausted=False, covered_records=list(records),
+        )
+
+    initial = select()
+    search = initial.toolset.tools["search_tools"].definition.handler
+    found = await search(SearchToolsArguments(query="tasks_list_accounts"),
+                         SimpleNamespace(current_integrations=AsyncMock(return_value=settings)))
+    assert json.loads(found.content)["tools"][0]["callVia"] == "call_tool"
+    compacted = select(discovery(found))
+    assert set(compacted.dispatch_toolset.tools) == {"tasks_list_accounts"}
+    assert [schema["name"] for schema in compacted.schemas] == ["search_tools", "call_tool"]
 
 
 @pytest.mark.parametrize("available", [True, False])

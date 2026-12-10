@@ -131,6 +131,19 @@ def _words(text: str) -> set[str]:
     return set(re.findall(r"\w+", text.casefold().replace("_", " ")))
 
 
+def restrict_delegated_roots(parameters: dict) -> None:
+    pending = [parameters]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            enum = value.get("enum")
+            if isinstance(enum, list) and "files" in enum and "computer" in enum:
+                value["enum"] = ["computer"]
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+
+
 def expire_discoveries(records: list[Message]) -> bool:
     discoveries = [item for item in records if item.role == "tool"
                    and (meta := (item.provider_data or {}).get("_matoloop", {})).get("toolName") == "search_tools"
@@ -152,6 +165,7 @@ def offer_integration_tools(
     discoverable_dispatch_names: set[str] | None = None,
     known_dispatch_tools: dict[str, BoundTool] | None = None,
     covered_records: Iterable[Message] = (),
+    delegated: bool = False,
 ) -> EffectiveToolSet:
     instances = {str(item.id): item for item in settings.instances if item.enabled}
     builtins = {
@@ -280,6 +294,9 @@ def offer_integration_tools(
         }
         instructions = replace(toolset, tools=routed).only(*routed).prompt_fragments if routed else ()
         parameters = {name: tool.schema()["parameters"] for name, tool in routed.items()}
+        if delegated:
+            for schema in parameters.values():
+                restrict_delegated_roots(schema)
         return ToolResult.json({
             "tools": [{"name": name, "catalogName": catalog_names.get(name, name),
                        "integrations": [source(key) for key in sources[name]],
