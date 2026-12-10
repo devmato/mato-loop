@@ -23,7 +23,7 @@ The production container serves API, SPA and handbook. Development uses separate
 
 ## Authentication and Ownership Boundary
 
-`UserAccount` is the principal. Local cookie authentication is the implemented login method. The first local account becomes administrator; the last active administrator is protected.
+`UserAccount` is the principal. Local passwords and optional Microsoft Entra ID authentication both issue local login sessions. The first local account becomes administrator; the last active administrator is protected.
 
 Personal sessions, messages, files, memories, credentials, approvals, settings and computers are owner-bound. Services and queries enforce ownership before retrieval or trust filtering. Administrator status grants account and instance-configuration management, not impersonation or access to another user's personal content. Shared instance providers, credentials and integrations are deliberately available under instance policy.
 

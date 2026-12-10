@@ -104,6 +104,10 @@ export const adminRoutes = [
     meta: { settingsLabel: 'Benutzer', settingsIcon: 'group' }
   },
   {
+    path: 'login-providers', name: 'admin-login-providers', component: () => import('src/features/auth/LoginProvidersPage.vue'),
+    meta: { settingsLabel: 'Anmeldeanbieter', settingsIcon: 'login' }
+  },
+  {
     path: 'providers', name: 'admin-providers', component: () => import('src/features/providers/ProviderSettingsPage.vue'),
     props: { admin: true }, meta: { settingsLabel: 'Provider', settingsIcon: 'dns' }
   },

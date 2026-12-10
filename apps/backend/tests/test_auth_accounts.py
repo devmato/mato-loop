@@ -69,6 +69,22 @@ async def test_resolve_external_identity_jit_requires_enabled_auto_create() -> N
         db.add.assert_not_called()
 
 
+async def test_resolve_external_identity_rejects_disabled_linked_user() -> None:
+    provider = _provider()
+    user = _user()
+    user.is_active = False
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = UserAuthIdentity(
+        id=uuid4(), user_id=user.id, provider_id=provider.id, subject="subject"
+    )
+    db.get.return_value = user
+
+    with pytest.raises(ExternalAccountUnavailableError):
+        await resolve_external_identity(
+            db, provider, AuthenticatedIdentity(subject="subject", username="user")
+        )
+
+
 async def test_resolve_external_identity_jit_creates_without_matching_username() -> None:
     provider = _provider(auto_create=True)
     db = AsyncMock(spec=AsyncSession)

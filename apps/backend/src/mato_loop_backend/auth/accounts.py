@@ -38,7 +38,7 @@ async def resolve_external_identity(
     )
     if linked is not None:
         user = await db.get(UserAccount, linked.user_id)
-        if user is None:
+        if user is None or not user.is_active:
             raise ExternalAccountUnavailableError
         return user
 

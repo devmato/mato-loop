@@ -33,7 +33,8 @@
 
 <script setup>
 import { defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { Notify } from 'quasar'
 import AppNotice from 'src/shared/ui/AppNotice.vue'
 import { useChangelogStore } from 'src/features/changelog/store'
 import AppLogo from 'src/shared/ui/AppLogo.vue'
@@ -57,6 +58,7 @@ const oneDrive = useOneDriveStore()
 const appearance = useAppearanceStore()
 const changelog = useChangelogStore()
 const route = useRoute()
+const router = useRouter()
 const ChangelogDialog = defineAsyncComponent(() => import('src/features/changelog/ChangelogDialog.vue'))
 const noticeArea = ref(null)
 const showChanges = ref(true)
@@ -124,6 +126,24 @@ watch(() => route.matched.length > 0 && auth.authenticated && auth.userId, (user
   if (!userId) return
   const comparison = consumePwaChangelog(userId)
   if (comparison) void changelog.show(comparison)
+}, { immediate: true })
+
+watch(() => route.query.authLinked || route.query.authError, async (value) => {
+  if (!value || !auth.authenticated) return
+  if (route.query.authLinked) {
+    Notify.create({ type: 'positive', message: 'Der Anmeldeanbieter wurde mit deinem Konto verknüpft.' })
+  } else {
+    const messages = {
+      'auth.externalAccountUnavailable': 'Dieses externe Konto ist keinem aktiven MatoLoop-Konto zugeordnet.',
+      'auth.externalIdentityConflict': 'Dieses externe Konto ist bereits einem anderen Konto zugeordnet.',
+      'auth.externalLoginFailed': 'Die Verknüpfung mit dem Anmeldeanbieter konnte nicht abgeschlossen werden.'
+    }
+    notifyError({}, messages[value] || messages['auth.externalLoginFailed'])
+  }
+  const query = { ...route.query }
+  delete query.authLinked
+  delete query.authError
+  await router.replace({ query })
 }, { immediate: true })
 
 onMounted(() => {
