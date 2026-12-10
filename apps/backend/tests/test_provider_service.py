@@ -24,6 +24,7 @@ from mato_loop_backend.models import ChatSession, Message
 from mato_loop_backend.providers import lemonade, token_counting
 from mato_loop_backend.providers import service as service_module
 from mato_loop_backend.providers.base import (
+    HOST_RUNTIME_CONTEXT,
     ProviderError,
     ProviderImageInput,
     ProviderMedia,
@@ -2794,6 +2795,9 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     if route == "/responses":
         assert not any(item.get("type") == "reasoning" for item in second_body[key])
 
+    messages.append({"role": "user", "content": "Host state", HOST_RUNTIME_CONTEXT: True})
+    await complete()
+    messages.pop()
     messages.append({"role": "user", "content": "And now?"})
     await complete()
     messages[:] = [{"role": "user", "content": "Continue."}]
@@ -2801,7 +2805,7 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     await complete("compaction")
     await complete("title")
     assert [call[:2] for call in calls[2:]] == [
-        ("conversation-agent", "agent" if route == "/chat/completions" else "user"),
+        ("conversation-agent", "agent"), ("conversation-agent", "user"),
         ("conversation-subagent", "agent"), ("conversation-compaction", "agent"), ("conversation-background", "agent"),
     ]
 

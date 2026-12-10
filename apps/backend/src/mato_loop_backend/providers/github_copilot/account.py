@@ -14,9 +14,7 @@ ACCOUNT_URL = "https://api.github.com/copilot_internal/user"
 DEFAULT_API_URL = "https://api.individual.githubcopilot.com"
 
 
-def headers(
-    token: str, request: ProviderRequest | None = None, *, chat_completions: bool = False,
-) -> dict[str, str]:
+def headers(token: str, request: ProviderRequest | None = None) -> dict[str, str]:
     result = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/json",
@@ -40,10 +38,7 @@ def headers(
         })
         if request.prompt_cache_key:
             result["X-Interaction-Id"] = request.prompt_cache_key
-        last_role = request.messages[-1].get("role") if request.messages else None
-        user_after_tool = (chat_completions and last_role == "user" and len(request.messages) >= 2
-                           and request.messages[-2].get("role") == "tool")
-        agent_initiated = interaction != "conversation-agent" or last_role in {"assistant", "tool"} or user_after_tool
+        agent_initiated = interaction != "conversation-agent" or not request.user_initiated
         result["X-Initiator"] = "agent" if agent_initiated else "user"
         if any(item.modality == "image" and item.data_url for item in request.media):
             result["Copilot-Vision-Request"] = "true"

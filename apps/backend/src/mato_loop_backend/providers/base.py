@@ -101,6 +101,11 @@ def latest_user_message_index(messages: list[dict[str, Any]]) -> int:
                  if messages[index].get("role") == "user" and not messages[index].get(HOST_RUNTIME_CONTEXT)), -1)
 
 
+def ends_with_user_turn(messages: list[dict[str, Any]]) -> bool:
+    last = next((message for message in reversed(messages) if not message.get(HOST_RUNTIME_CONTEXT)), None)
+    return last is not None and last.get("role") == "user"
+
+
 def select_provider_images(
     messages: list[dict[str, Any]],
     *,
@@ -258,6 +263,7 @@ class ProviderRequest:
     transport_diagnostic: dict | None = field(default=None, repr=False, compare=False)
     on_tool_signal: Callable[[], None] | None = field(default=None, repr=False, compare=False)
     usage_context: UsageContext | None = field(default=None, repr=False, compare=False)
+    user_initiated: bool = False
 
 
 @dataclass(slots=True)

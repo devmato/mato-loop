@@ -56,6 +56,7 @@ from mato_loop_backend.providers.base import (
     ProviderResult,
     ProviderTurnState,
     ReasoningDeltaCallback,
+    ends_with_user_turn,
     select_provider_images,
 )
 from mato_loop_backend.providers.codex import oauth as codex_oauth
@@ -787,6 +788,7 @@ class ProviderService:
                 else None
             ),
             prompt_cache_key=prompt_cache_key if adapter.supports_prompt_cache else None,
+            user_initiated=ends_with_user_turn(messages),
             service_tier=(
                 model.discovery_metadata.get("service_tier") if adapter.codex_auth else None
             ),
