@@ -51,6 +51,16 @@ class OAuthCredential(BaseModel):
     authorization_required: bool = False
 
 
+def _stored_payload(record: Credential) -> OAuthCredential:
+    if record.kind != CREDENTIAL_KIND:
+        raise Microsoft365Error("microsoft365.authorizationRequired")
+    try:
+        return OAuthCredential.model_validate(read_credential(record))
+    except (InvalidToken, ValueError, UnicodeError) as exc:
+        logger.warning("Invalid Microsoft 365 credential: %s", type(exc).__name__)
+        raise Microsoft365Error("microsoft365.configurationInvalid") from exc
+
+
 def credential_payload(
     record: Credential | None,
     config: Microsoft365Config,
@@ -59,21 +69,17 @@ def credential_payload(
 ) -> OAuthCredential:
     if record is None:
         return OAuthCredential(config=config)
-    if record.kind != CREDENTIAL_KIND:
-        raise Microsoft365Error("microsoft365.authorizationRequired")
-    try:
-        payload = OAuthCredential.model_validate(read_credential(record))
-        if payload.config.authorization_binding() != config.authorization_binding():
-            raise ValueError("Credential binding mismatch")
-        effective_config = (
-            payload.config.personalized_from(config)
-            if preserve_user_preferences
-            else config
-        )
-        return payload.model_copy(update={"config": effective_config})
-    except (InvalidToken, ValueError, UnicodeError) as exc:
-        logger.warning("Invalid Microsoft 365 credential: %s", type(exc).__name__)
-        raise Microsoft365Error("microsoft365.configurationInvalid") from exc
+    payload = _stored_payload(record)
+    if preserve_user_preferences:
+        matches = payload.config.client_binding() == config.client_binding()
+        effective_config = payload.config.personalized_from(config)
+    else:
+        matches = payload.config.authorization_binding() == config.authorization_binding()
+        effective_config = config
+    if not matches:
+        logger.warning("Microsoft 365 credential binding mismatch")
+        raise Microsoft365Error("microsoft365.configurationInvalid")
+    return payload.model_copy(update={"config": effective_config})
 
 
 def user_scoped(instance: IntegrationInstance) -> bool:
@@ -150,12 +156,19 @@ async def delegated_payload(
         or template.kind != CREDENTIAL_KIND
     ):
         raise Microsoft365Error("microsoft365.configurationInvalid")
-    shared = credential_payload(template, config)
+    shared = _stored_payload(template)
+    if shared.config.client_binding() != config.client_binding():
+        raise Microsoft365Error("microsoft365.configurationInvalid")
     credential = await find_user_credential(
         db, instance, user_id, for_update=for_update
     )
+    defaults = shared.config.model_copy(
+        update={"read_files": False, "write_files": False, "file_access": "folders"}
+    )
     personal = credential_payload(
-        credential, config, preserve_user_preferences=True
+        credential,
+        shared.config if credential is not None else defaults,
+        preserve_user_preferences=True,
     )
     return personal.model_copy(update={"client_secret": shared.client_secret}), credential
 
@@ -185,11 +198,13 @@ def apply_tokens(payload: OAuthCredential, response: dict[str, Any]) -> OAuthCre
         mail_scopes = {"mail.readwrite"} if config.allow_drafts or config.allow_send or config.allow_delete else {"mail.read", "mail.readwrite"}
         calendar_scopes = {"calendars.readwrite"} if config.write_calendar or config.delete_calendar else {"calendars.read", "calendars.readwrite"}
         task_scopes = {"tasks.readwrite"} if config.write_tasks or config.delete_tasks else {"tasks.read", "tasks.readwrite"}
+        file_scopes = {"files.readwrite"} if config.write_files else {"files.read", "files.readwrite"}
         if (
             tokens.token_type.casefold() != "bearer"
             or not mail_scopes.intersection(scopes)
             or ((config.read_calendar or config.write_calendar or config.delete_calendar) and not calendar_scopes.intersection(scopes))
             or ((config.read_tasks or config.write_tasks or config.delete_tasks) and not task_scopes.intersection(scopes))
+            or (config.read_files and not file_scopes.intersection(scopes))
             or (payload.config.allow_send and "mail.send" not in scopes)
         ):
             raise ValueError("Missing delegated scope")
@@ -232,6 +247,8 @@ async def access_token(instance: IntegrationInstance) -> str:
             payload, record = await delegated_payload(
                 db, instance, instance.owner_id, for_update=True
             )
+            if payload.config.authorization_binding() != config.authorization_binding():
+                raise Microsoft365Error("integration.staleReference")
         else:
             record = await db.scalar(
                 scoped_credentials(instance.owner_id)
@@ -247,7 +264,7 @@ async def access_token(instance: IntegrationInstance) -> str:
                 {
                     "grant_type": "refresh_token",
                     "refresh_token": payload.tokens.refresh_token or "",
-                    "scope": config.scopes,
+                    "scope": payload.config.scopes,
                 },
             )
             if status != 200:

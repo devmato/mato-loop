@@ -1026,7 +1026,11 @@ def test_user_preferences_cannot_exceed_global_microsoft365_access():
     assert effective.user_scoped is True
 
 
-async def test_personal_microsoft365_access_change_requires_new_login(monkeypatch):
+@pytest.mark.parametrize(
+    ("update", "relogin"),
+    [({"allow_drafts": False}, True), ({"file_folders": ["Projekte"]}, False)],
+)
+async def test_personal_microsoft365_access_change_requires_new_login(monkeypatch, update, relogin):
     user_id = uuid4()
     instance = account()
     instance.owner_id = None
@@ -1055,7 +1059,7 @@ async def test_personal_microsoft365_access_change_requires_new_login(monkeypatc
     requested = client.Microsoft365Config.model_validate({
         **instance.config,
         "signature_html": "<p>Persönlich</p>",
-        "allow_drafts": False,
+        **update,
     })
 
     config, changed = await service.Microsoft365Service.save_user_preferences(
@@ -1066,10 +1070,10 @@ async def test_personal_microsoft365_access_change_requires_new_login(monkeypatc
     )
 
     saved = oauth.OAuthCredential.model_validate(save.call_args.kwargs["payload"])
-    assert changed is True
+    assert changed is relogin
     assert config.signature_html == "<p>Persönlich</p>"
-    assert saved.tokens is None
-    assert saved.authorization_required is True
+    assert (saved.tokens is None) is relogin
+    assert saved.authorization_required is relogin
     assert saved.client_secret is None
 
 
@@ -1231,6 +1235,7 @@ async def test_authorization_and_reconnection_use_existing_mail_policy_and_clear
         "m365_send",
         "m365_delete",
         "m365_calendar",
+        "m365_files", "m365_file_download", "m365_file_save",
         "m365_get_event", "m365_create_event", "m365_update_event", "m365_delete_event",
         "m365_todo", "m365_todo_create", "m365_todo_update", "m365_todo_delete",
         "m365_todo_attach", "m365_todo_download",
@@ -1251,6 +1256,182 @@ async def test_authorization_and_reconnection_use_existing_mail_policy_and_clear
     assert load.call_args.kwargs["expected_instance"] is instance
     assert save.call_args.kwargs["clear_policies"] == instance.id
     assert replace.call_args.kwargs["owner_id"] == instance.owner_id
+
+
+@pytest.mark.parametrize(
+    ("flag", "required"),
+    [("read_files", "Files.Read"), ("write_files", "Files.ReadWrite")],
+)
+def test_onedrive_oauth_requests_only_enabled_scopes(flag, required):
+    values = {
+        "read_files": True,
+        "file_folders": ["Documents"],
+        flag: True,
+    }
+    config = client.Microsoft365Config(
+        tenant_id=uuid4(), client_id=uuid4(), **values,
+    )
+    assert required in config.scopes
+    payload = oauth.OAuthCredential(config=config)
+    token = {
+        "access_token": "access",
+        "refresh_token": "refresh",
+        "token_type": "Bearer",
+        "expires_in": 3600,
+    }
+    with pytest.raises(client.Microsoft365Error, match="invalidResponse"):
+        oauth.apply_tokens(payload, {**token, "scope": "Mail.Read"})
+    assert oauth.apply_tokens(
+        payload, {**token, "scope": "Mail.Read " + required},
+    ).tokens is not None
+
+
+@pytest.fixture
+def onedrive_api(monkeypatch):
+    instance = account()
+    user = SimpleNamespace(id=instance.owner_id, is_admin=False)
+    instance.owner_id = None
+    instance.config.update(
+        user_scoped=True,
+        read_files=True,
+        write_files=True,
+        file_access="all",
+    )
+    personal = client.Microsoft365Config.model_validate({
+        **instance.config, "file_access": "folders", "file_folders": ["My files/Documents"],
+    })
+    shared_record = Credential(
+        id=instance.credential_id,
+        kind=oauth.CREDENTIAL_KIND,
+        encrypted_payload=CredentialCipher().encrypt(credential(instance).model_dump(mode="json")),
+    )
+    personal_record = Credential(
+        user_id=user.id,
+        kind=oauth.CREDENTIAL_KIND,
+        encrypted_payload=CredentialCipher().encrypt(
+            oauth.apply_tokens(
+                oauth.OAuthCredential(config=personal), tokens(scope="Mail.Read Files.ReadWrite"),
+            ).model_dump(mode="json"),
+        ),
+    )
+    settings = IntegrationSettings(instances=[instance])
+    db = AsyncMock()
+    db.__aenter__.return_value = db
+    db.get.return_value = shared_record
+    monkeypatch.setattr(oauth, "AsyncSessionFactory", lambda: db)
+
+    async def user_credential(_db, _instance, user_id, **_options):
+        return personal_record if user_id == user.id else None
+
+    monkeypatch.setattr(oauth, "find_user_credential", user_credential)
+    monkeypatch.setattr(
+        routes.SettingsStore,
+        "load",
+        AsyncMock(side_effect=lambda _db, model: settings if model is IntegrationSettings else InstanceLimits()),
+    )
+    app = FastAPI()
+    register_error_handlers(app)
+    app.include_router(routes.router, prefix="/api")
+    app.dependency_overrides[routes.require_user] = lambda: user
+    app.dependency_overrides[routes.get_db_session] = lambda: db
+    with TestClient(app) as browser:
+        yield instance, browser
+
+
+def test_control_center_onedrive_enforces_folder_scope_and_etag(transport, onedrive_api):
+    instance, browser = onedrive_api
+    base = f"/api/integrations/microsoft365/{instance.id}/onedrive"
+    folder = {
+        "id": "folder",
+        "name": "Documents",
+        "folder": {"childCount": 1},
+        "parentReference": {"path": "/drive/root:/My%20files", "driveId": "local-drive"},
+        "eTag": "folder-etag",
+    }
+    allowed = {
+        "id": "file",
+        "name": "notes.txt",
+        "size": 5,
+        "eTag": "etag-1",
+        "file": {"mimeType": "text/plain"},
+        "parentReference": {"path": "/drives/b!local/root:/My%20files/Documents", "driveId": "b!local"},
+    }
+    outside = {
+        **allowed,
+        "id": "secret",
+        "parentReference": {"path": "/drive/root:/Private"},
+    }
+    writes = []
+
+    def remote(request):
+        path = request.url.path.removeprefix("/v1.0")
+        if request.method == "PUT":
+            if path.endswith(":/content"):
+                assert request.url.params["@microsoft.graph.conflictBehavior"] == "fail"
+                assert request.content == b""
+                return httpx.Response(201, json={**allowed, "id": "new", "name": "empty.txt", "size": 0})
+            writes.append((request.headers["If-Match"], request.content))
+            return httpx.Response(200, json={**allowed, "eTag": "etag-2", "size": len(request.content)})
+        if path.endswith("/content"):
+            return httpx.Response(200, content=b"Hello")
+        if path == "/me/drive/root":
+            return httpx.Response(200, json={
+                "id": "root", "name": "root", "folder": {"childCount": 1}, "root": {},
+                "parentReference": {"path": "", "driveId": "local-drive"},
+            })
+        if path == "/drives/local-drive/items/root/children":
+            return httpx.Response(200, json={"value": [{
+                "id": "private", "name": "Private", "folder": {"childCount": 0},
+                "parentReference": {"path": "/drive/root:", "driveId": "local-drive"},
+            }]})
+        if path == "/me/drive/root:/My files/Documents":
+            return httpx.Response(200, json=folder)
+        if path == "/drives/local-drive/items/folder/children":
+            return httpx.Response(200, json={"value": [allowed]})
+        if path == "/me/drive/items/folder":
+            return httpx.Response(200, json=folder)
+        if path == "/me/drive/items/file":
+            return httpx.Response(200, json=allowed)
+        if path == "/me/drive/items/secret":
+            return httpx.Response(200, json=outside)
+        return httpx.Response(404)
+
+    transport(remote)
+    assert browser.get(base + "/roots").json()["items"][0]["path"] == "/My files/Documents"
+    assert browser.get(base + "/items", params={"parentId": "folder"}).json()["items"][0]["id"] == "file"
+    assert browser.get(base + "/items/secret").status_code == 409
+    assert browser.get(base + "/folders").json()["items"] == [
+        {"name": "Private", "path": "/Private", "hasChildren": False}
+    ]
+    response = browser.put(
+        base + "/items/file/content",
+        headers={"If-Match": "etag-1"},
+        files={"file": ("notes.txt", b"Saved", "text/plain")},
+    )
+    assert response.status_code == 200 and response.json()["item"]["etag"] == "etag-2"
+    assert writes == [("etag-1", b"Saved")]
+    assert browser.post(
+        base + "/items", data={"parent_id": "folder"}, files={"file": ("empty.txt", b"")},
+    ).json()["item"]["name"] == "empty.txt"
+
+
+async def test_drive_pdf_conversion_trusts_media_service_only_for_conversion(transport):
+    def remote(request):
+        if request.url.host == "graph.microsoft.com":
+            return httpx.Response(302, headers={"Location": "https://westeurope1-mediap.svc.ms/transform/pdf?t=1"})
+        return httpx.Response(200, content=b"%PDF-1.7")
+
+    transport(remote)
+    graph = client.GraphClient("token")
+    assert await graph.download_drive_item("file", max_bytes=100, convert_to_pdf=True) == b"%PDF-1.7"
+    with pytest.raises(client.Microsoft365Error, match="unavailable"):
+        await graph.download_drive_item("file", max_bytes=100)
+
+
+async def test_drive_pdf_conversion_rejects_malformed_redirect(transport):
+    transport(lambda _request: httpx.Response(302, headers={"Location": "https://[invalid"}))
+    with pytest.raises(client.Microsoft365Error, match="unavailable"):
+        await client.GraphClient("token").download_drive_item("file", max_bytes=100, convert_to_pdf=True)
 
 
 @pytest.fixture
@@ -1675,6 +1856,43 @@ def organizer_resource(kind):
         "link": {"id": "item", "displayName": "Source", "webUrl": "https://example.com/"},
         "attachment": {"@odata.type": "#microsoft.graph.taskFileAttachment", "id": "item", "name": "file.txt", "size": 4},
     }[kind]
+
+
+async def test_onedrive_write_rejects_dirty_active_file(tool_context, monkeypatch):
+    from mato_loop_backend.files import access as files_access
+
+    instance, context = tool_context
+    instance.config.update(read_files=True, write_files=True, file_access="all")
+    context.bound_options["binding_revision"] = adapter.binding_revision(instance)
+    context.root_files = SimpleNamespace(
+        normalize_relative_path=lambda path: path, MAX_OPERATION_BYTES=1024
+    )
+    context.db.scalar.return_value = SimpleNamespace(provider_data={"_matoloop": {
+        "activeFile": {"root": "onedrive", "integrationId": str(instance.id),
+                       "itemId": "file", "dirty": True}
+    }})
+    monkeypatch.setattr(files_access, "delegated_session_files", lambda *_: False)
+    monkeypatch.setattr(files_access, "read_bytes", AsyncMock(return_value=b"content"))
+    token = adapter._encode(instance, "drive", '{"item_id":"file","path":"/a.txt","name":"a.txt"}')
+    result = await adapter.write_drive(adapter.DriveWriteArguments(
+        integration_id=instance.id, file_token=token, source_path="a.txt",
+    ), context)
+    assert result.metadata["errorCode"] == "file.activeDirty"
+
+
+async def test_onedrive_session_file_permission_uses_tool_policy(organizer_context, tmp_path):
+    instance, context = organizer_context
+    context.session.id = uuid4()
+    storage = SessionStorage(tmp_path / "sessions")
+    storage.provision(context.session.id)
+    context.root_files = RootFileService(context.session.id, session_storage=storage)
+    instance.config.update(read_files=True, file_access="all")
+    context.bound_options["binding_revision"] = adapter.binding_revision(instance)
+    token = adapter._encode(instance, "drive", '{"item_id":"file","path":"/a.txt","name":"a.txt"}')
+    requests = await adapter._drive_permission(adapter.DriveDownloadArguments(
+        integration_id=instance.id, file_token=token, path="a.txt",
+    ), context)
+    assert requests[1].use_integration_policy is False
 
 
 async def test_todo_approval_shows_target_and_only_supplied_changes(transport, organizer_context):
@@ -2104,6 +2322,28 @@ async def test_missing_credentials_keep_connection_available_for_login(monkeypat
     assert (connection["id"], connection["authStatus"], connection["hasCredential"], attempt["id"]) == (
         str(instance.id), "authorization_required", False, "attempt",
     )
+
+
+async def test_personal_listing_returns_delegated_preferences(monkeypatch):
+    instance, db = account(), AsyncMock()
+    user = UserAccount(id=instance.owner_id)
+    instance.owner_id = None
+    instance.config.update(user_scoped=True, read_files=True, file_access="all")
+    personal = oauth.apply_tokens(
+        oauth.OAuthCredential(config=client.Microsoft365Config.model_validate(
+            {**instance.config, "read_files": False, "file_access": "folders"}
+        )),
+        tokens(scope="Mail.Read"),
+    )
+    monkeypatch.setattr(
+        routes.SettingsStore, "load", AsyncMock(return_value=IntegrationSettings(instances=[instance]))
+    )
+    monkeypatch.setattr(routes, "delegated_payload", AsyncMock(return_value=(personal, None)))
+    monkeypatch.setattr(routes, "load_credential", AsyncMock(return_value=None))
+
+    connection = (await routes.connections(db, user, "personal"))["accounts"][0]
+
+    assert (connection["hasCredential"], connection["config"]["read_files"]) == (True, False)
 
 
 async def test_login_completion_reloads_user_expired_by_rollback(monkeypatch):

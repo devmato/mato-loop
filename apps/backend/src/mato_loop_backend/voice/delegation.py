@@ -22,7 +22,7 @@ from mato_loop_backend.models import (
     VoiceOperation,
 )
 from mato_loop_backend.sessions import service
-from mato_loop_backend.sessions.contracts import ActiveFileRequest
+from mato_loop_backend.sessions.contracts import ActiveFileContext
 from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.sessions.state import session_work_blocked
 from mato_loop_backend.settings import apply_session_ai, effective_model_trust, load_effective_ai
@@ -58,7 +58,7 @@ TASK_TOOL = {
 class VoiceCorrection(BaseModel):
     content: str
     message_id: UUID
-    active_file: ActiveFileRequest | None = None
+    active_file: ActiveFileContext | None = None
 
 
 def task_payload(

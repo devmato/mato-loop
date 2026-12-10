@@ -2,6 +2,7 @@ import { markRaw, toRaw } from 'vue'
 import { api } from 'src/boot/axios'
 import { controlCenterRequestState, useControlCenterStore } from 'src/stores/control-center'
 import { useWorkspaceStore } from 'src/stores/workspace'
+import { useOneDriveStore } from 'src/stores/onedrive'
 import { buildAttachmentFormData, releaseAttachmentDrafts } from 'src/features/chat/attachments'
 import { newSessionQueueKey, queueKeyForEntry, sanitizedSessionOptions, sessionCreatePayload, sessionScopeKey, sortSessions } from 'src/features/chat/state'
 import { apiErrorMessage, errorDescriptor } from 'src/utils/api-errors'
@@ -38,6 +39,19 @@ export const outboxActions = {
         || this.current?.readOnly || this.historyActionPending || this.queueUndoId
       if (blocked() || this.outboxSaving || (canSubmit && !canSubmit())) return null
       const sessionId = this.current?.id
+      const oneDrive = useOneDriveStore()
+      if (oneDrive.hasDirtyDraft(sessionId)) {
+        const selected = oneDrive.activeFileSnapshot(sessionId)
+        if (!selected?.dirty || (activeFile !== undefined && (
+          activeFile?.root !== 'onedrive'
+          || activeFile.integration_id !== selected.integration_id
+          || activeFile.item_id !== selected.item_id
+        ))) {
+          notifyError({}, 'Öffne den OneDrive-Entwurf oder speichere ihn, bevor du eine Nachricht sendest.')
+          return null
+        }
+        activeFile = selected
+      }
       const ownerUserId = this.draftOwnerUserId
       const version = this.outboxLoadVersion
       const key = this.activeQueueKey
@@ -109,7 +123,7 @@ export const outboxActions = {
         ...(this.current?.workspaceMode === 'worktree' && this.current.codingWorkspace?.path
           ? { expectedWorktreePath: this.current.codingWorkspace.path } : {}),
         controlCenter: sessionId ? null : controlCenterRequestState(useControlCenterStore()),
-        activeFile: activeFile === undefined ? useWorkspaceStore().activeFileSnapshot(
+        activeFile: activeFile === undefined ? useOneDriveStore().activeFileSnapshot(sessionId) || useWorkspaceStore().activeFileSnapshot(
           this.activeContext?.preferredExecutionAgentId
         ) : activeFile,
         queuedAt: new Date(this.activeQueuedMessages.reduce(
@@ -687,7 +701,7 @@ export const outboxActions = {
       const options = sanitizedSessionOptions(requestedOptions || this.drafts.newSession.options)
       try {
         const activeFile = requestedActiveFile === undefined
-          ? useWorkspaceStore().activeFileSnapshot(
+          ? useOneDriveStore().activeFileSnapshot(this.current?.id || null) || useWorkspaceStore().activeFileSnapshot(
               this.activeContext?.preferredExecutionAgentId
             )
           : requestedActiveFile

@@ -6,6 +6,7 @@ export const controlCenterIntegrationManifest = Object.freeze([
   { id: 'automation', label: 'Automationen', icon: 'schedule' },
   { id: 'computer-files', label: 'Computer-Dateien', icon: 'folder_shared' },
   { id: 'mail', label: 'E-Mail', icon: 'mail' },
+  { id: 'onedrive', label: 'OneDrive', icon: 'cloud' },
   { id: 'tbs-desk', label: 'tbs.Desk', icon: 'confirmation_number' },
   { id: 'coding', label: 'OpenCode', icon: 'code' },
   { id: 'terminal', label: 'Terminal', icon: 'terminal' },
@@ -26,6 +27,10 @@ export const controlCenterGlobalSectionIds = new Set(controlCenterGlobalSectionM
 
 export function mailControlCenterAvailable(mail) {
   return mail.accountsLoaded && mail.accounts.length > 0
+}
+
+export function oneDriveControlCenterAvailable(oneDrive) {
+  return oneDrive.accountsLoaded && oneDrive.accounts.length > 0
 }
 
 export function tbsDeskControlCenterAvailable(integrations) {

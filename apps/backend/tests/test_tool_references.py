@@ -89,6 +89,8 @@ def test_model_tool_references_replace_registered_tokens_only() -> None:
         ("m365_todo_create", "m365_todo_attach", "resource", "resourceToken", "resource_token", "task"),
         ("m365_todo_update", "m365_todo_delete", "resource", "resourceToken", "resource_token", "task"),
         ("m365_todo_attach", "m365_todo_download", "attachment", "resourceToken", "resource_token", "task"),
+        ("m365_files", "m365_file_save", "items", "itemToken", "folder_token", "file"),
+        ("m365_files", "m365_file_save", None, "itemToken", "file_token", "file"),
     ],
 )
 async def test_resolve_tool_references_restores_canonical_token(
@@ -100,7 +102,7 @@ async def test_resolve_tool_references_restores_canonical_token(
     kind: str,
 ) -> None:
     item = {token_key: "encrypted-token"}
-    payload = [item] if container in {"created", "messages", "events", "resources", "attachments"} else item
+    payload = [item] if container in {"created", "messages", "events", "resources", "attachments", "items"} else item
     source = _message(source_tool, {container: payload} if container else item)
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = source

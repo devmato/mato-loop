@@ -314,6 +314,7 @@ import { useSearchStore } from 'stores/search'
 import { useToolSettingsStore } from 'stores/tool-settings'
 import { useInstanceLimitsStore } from 'stores/instance-limits'
 import { useWorkspaceStore } from 'stores/workspace'
+import { useOneDriveStore } from 'stores/onedrive'
 import { gitContext, gitContextKey, useGitChangesStore } from 'src/features/files/git-store'
 import { fileCommentComposerKey, readFileComment } from 'src/features/files/file-comments'
 import { useConfirm } from 'src/composables/confirm'
@@ -860,7 +861,8 @@ function send(content, options, emittedScopeKey) {
     // Keep the draft and attachments in their original scope until the normal outbox accepts them.
     const draft = readComposerDraft()
     const attachments = chat.activeAttachmentDraft.map(item => item.id)
-    const activeFile = workspace.activeFileSnapshot(chat.current.preferredExecutionAgentId)
+    const activeFile = useOneDriveStore().activeFileSnapshot(sessionId)
+      || workspace.activeFileSnapshot(chat.current.preferredExecutionAgentId)
     const draftUnchanged = () => draft === readComposerDraft() && attachments.length === chat.activeAttachmentDraft.length
       && chat.activeAttachmentDraft.every((item, index) => item.id === attachments[index])
     heldSend.value = { content, options: { ...options, activeFile }, stillHere, draftUnchanged,

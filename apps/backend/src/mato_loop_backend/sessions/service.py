@@ -1916,6 +1916,44 @@ async def active_file_payload(
 ) -> dict[str, Any] | None:
     if active_file is None:
         return None
+    if active_file.root == "onedrive":
+        from mato_loop_backend.integrations.microsoft365.client import (
+            GraphClient,
+            Microsoft365Config,
+            Microsoft365Error,
+        )
+        from mato_loop_backend.integrations.microsoft365.oauth import access_token
+        from mato_loop_backend.integrations.microsoft365.onedrive import inspect_item
+        from mato_loop_backend.integrations.microsoft365.onedrive import payload as drive_payload
+        from mato_loop_backend.settings import load_effective_integrations
+
+        integrations = await load_effective_integrations(db, session.user_id)
+        instance = next(
+            (item for item in integrations.instances
+             if item.id == active_file.integration_id and item.enabled
+             and item.integration_type == "microsoft365"
+             and item.adapter_type == "microsoft_graph"),
+            None,
+        )
+        if instance is None:
+            raise SessionServiceError(422, "validation.invalid", field="activeFile")
+        try:
+            config = Microsoft365Config.model_validate(instance.config)
+            item = await inspect_item(
+                GraphClient(await access_token(instance)), config, active_file.item_id
+            )
+            current = drive_payload(item, config)
+            if current["isFolder"] or current["path"] != active_file.path:
+                raise SessionServiceError(422, "validation.invalid", field="activeFile")
+        except Microsoft365Error as exc:
+            raise SessionServiceError(422, "validation.invalid", field="activeFile") from exc
+        return {
+            "root": "onedrive",
+            "integrationId": str(instance.id),
+            "itemId": current["id"],
+            "path": current["path"],
+            "dirty": active_file.dirty,
+        }
     if active_file.root == "session":
         try:
             identity = UUID(active_file.root_identity)

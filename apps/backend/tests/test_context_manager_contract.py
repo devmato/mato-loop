@@ -747,7 +747,8 @@ def test_projection_marks_user_edited_tool_arguments_as_authoritative() -> None:
     assert projected[0] == {"role": "system", "content": "System"}
 
 
-def test_user_active_file_context_remains_stable_between_turns() -> None:
+@pytest.mark.parametrize("onedrive", [False, True])
+def test_user_active_file_context_remains_stable_between_turns(onedrive: bool) -> None:
     session_id = uuid4()
     previous = _message(session_id, "user", "Vorher")
     latest = _message(session_id, "user", "Jetzt")
@@ -773,6 +774,12 @@ def test_user_active_file_context_remains_stable_between_turns() -> None:
             }
         }
     }
+    if onedrive:
+        for message in (previous, latest):
+            active = message.provider_data["_matoloop"]["activeFile"]
+            active.pop("rootIdentity")
+            active.pop("sha256")
+            active.update(root="onedrive", integrationId=str(uuid4()), itemId="item")
 
     first_turn = _projection_messages(
         "System", None, [previous], TrustLevel.PRIVATE

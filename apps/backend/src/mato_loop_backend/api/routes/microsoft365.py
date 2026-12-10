@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import logging
-from typing import Annotated
+import re
+from typing import Annotated, Literal
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, Form, Request, Response
+from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +17,7 @@ from mato_loop_backend.api.integration_access import SettingsApiScope, _load_sco
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.integrations.microsoft365.client import (
+    MAX_DRIVE_FILE_BYTES,
     GraphClient,
     Microsoft365Config,
     Microsoft365Error,
@@ -29,6 +32,19 @@ from mato_loop_backend.integrations.microsoft365.oauth import (
     oauth_logins,
     user_scoped,
 )
+from mato_loop_backend.integrations.microsoft365.onedrive import (
+    accessible_roots,
+    child_path,
+    folder_children,
+    inspect_item,
+    require_drive_access,
+)
+from mato_loop_backend.integrations.microsoft365.onedrive import (
+    payload as drive_payload,
+)
+from mato_loop_backend.integrations.microsoft365.onedrive import (
+    reference as drive_reference,
+)
 from mato_loop_backend.integrations.microsoft365.service import Microsoft365Service
 from mato_loop_backend.integrations.service import IntegrationSettingsError
 from mato_loop_backend.models import UserAccount
@@ -36,6 +52,7 @@ from mato_loop_backend.public_url import resolve_public_base_url
 from mato_loop_backend.security import hash_token, load_credential, require_user
 from mato_loop_backend.settings import (
     GeneralSettings,
+    InstanceLimits,
     IntegrationAdapterAvailability,
     IntegrationInstance,
     IntegrationSettings,
@@ -71,6 +88,10 @@ class UserPreferencesRequest(BaseModel):
     read_tasks: bool = False
     write_tasks: bool = False
     delete_tasks: bool = False
+    read_files: bool = False
+    write_files: bool = False
+    file_access: Literal["all", "folders"] = "folders"
+    file_folders: list[str] = Field(default_factory=list, max_length=50)
 
 
 def _api_error(exc: Microsoft365Error | IntegrationSettingsError) -> ApiError:
@@ -78,12 +99,26 @@ def _api_error(exc: Microsoft365Error | IntegrationSettingsError) -> ApiError:
     code = exc.code
     status = (
         404
-        if code in {"integration.notFound", "microsoft365.loginExpired"}
+        if code in {
+            "integration.notFound",
+            "integration.remoteNotFound",
+            "microsoft365.loginExpired",
+        }
         else 409
         if code
-        in {"integration.changed", "microsoft365.loginBusy", "microsoft365.authorizationRequired"}
+        in {
+            "integration.changed",
+            "integration.operationUnsupported",
+            "integration.permissionDenied",
+            "integration.staleReference",
+            "microsoft365.featureDisabled",
+            "microsoft365.loginBusy",
+            "microsoft365.authorizationRequired",
+        }
         else 422
-        if code == "microsoft365.configurationInvalid"
+        if code in {"microsoft365.configurationInvalid", "tool.invalidArguments"}
+        else 413
+        if code in {"integration.attachmentTooLarge", "integration.responseTooLarge"}
         else 429
         if code == "microsoft365.throttled"
         else 502
@@ -127,7 +162,7 @@ async def _callback_uri(db: AsyncSession, request: Request) -> str:
 
 
 async def _payload(
-    db, instance: IntegrationInstance, *, user_id: UUID, scope: str
+    db, instance: IntegrationInstance, *, user_id: UUID, scope: str, personal: bool = False
 ) -> dict:
     config = Microsoft365Config.model_validate(instance.config)
     if user_scoped(instance):
@@ -137,7 +172,7 @@ async def _payload(
             ),
             config.model_copy(update={"signature_html": ""}),
         )
-        if scope == "instance":
+        if not personal:
             credential = OAuthCredential(
                 config=config.model_copy(
                     update={"signature_html": "", "user_scoped": True}
@@ -213,6 +248,20 @@ async def _login_instance(
     return instance, None
 
 
+async def _effective_account(
+    db: AsyncSession, integration_id: UUID, user: UserAccount, *, scope: SettingsApiScope,
+) -> tuple[IntegrationInstance, Microsoft365Config]:
+    instance, _owner_id = await _login_instance(db, integration_id, user, scope=scope)
+    if not instance.enabled:
+        raise ApiError(404, "integration.notFound")
+    payload, _record = await delegated_payload(db, instance, user.id)
+    config = payload.config
+    return instance.model_copy(update={
+        "owner_id": user.id,
+        "config": config.model_dump(mode="json"),
+    }), config
+
+
 @router.get("")
 async def connections(db: Db, user: User, scope: SettingsApiScope = "personal"):
     availability = (await SettingsStore.load(db, IntegrationSettings)).availability_for(
@@ -234,7 +283,9 @@ async def connections(db: Db, user: User, scope: SettingsApiScope = "personal"):
         ]
     try:
         accounts = [
-            await _payload(db, item, user_id=user.id, scope=item_scope)
+            await _payload(
+                db, item, user_id=user.id, scope=item_scope, personal=scope == "personal",
+            )
             for item, item_scope in items
             if item.integration_type == "microsoft365" and item.adapter_type == "microsoft_graph"
         ]
@@ -361,18 +412,246 @@ async def disconnect(
 async def test_connection(
     integration_id: UUID, db: Db, user: User, scope: SettingsApiScope = "personal"
 ):
-    instance, _owner_id = await _login_instance(db, integration_id, user, scope=scope)
-    if user_scoped(instance):
-        instance.owner_id = user.id
-    await db.rollback()
     try:
-        await GraphClient(await access_token(instance)).get(
-            "/me/mailFolders/inbox",
-            params={"$select": "id"},
-        )
+        instance, config = await _effective_account(db, integration_id, user, scope=scope)
+        await db.rollback()
+        graph = GraphClient(await access_token(instance))
+        await graph.get("/me/mailFolders/inbox", params={"$select": "id"})
+        if config.read_files:
+            await accessible_roots(graph, config)
     except Microsoft365Error as exc:
         raise _api_error(exc) from exc
     return {"status": "ok"}
+
+
+async def _onedrive_account(
+    db: AsyncSession,
+    user: UserAccount,
+    integration_id: UUID,
+) -> tuple[IntegrationInstance, Microsoft365Config, GraphClient]:
+    try:
+        instance, config = await _effective_account(db, integration_id, user, scope="personal")
+        if not config.read_files:
+            raise ApiError(409, "microsoft365.featureDisabled")
+        return instance, config, GraphClient(await access_token(instance))
+    except Microsoft365Error as exc:
+        raise _api_error(exc) from exc
+
+
+@router.get("/{integration_id}/onedrive/roots")
+async def onedrive_roots(
+    integration_id: UUID,
+    db: Db,
+    user: User,
+):
+    _instance_value, config, graph = await _onedrive_account(
+        db, user, integration_id,
+    )
+    try:
+        items = await accessible_roots(graph, config)
+        return {"items": [drive_payload(item, config) for item in items]}
+    except Microsoft365Error as exc:
+        raise _api_error(exc) from exc
+
+
+@router.get("/{integration_id}/onedrive/folders")
+async def onedrive_folders(
+    integration_id: UUID,
+    db: Db,
+    user: User,
+    path: Annotated[str, Query(max_length=8192)] = "/",
+):
+    """Folder picker for the user's own settings; ignores the saved folder selection."""
+    _instance_value, _config, graph = await _onedrive_account(
+        db, user, integration_id,
+    )
+    try:
+        items, truncated = await folder_children(graph, path)
+        return {"items": items, "truncated": truncated}
+    except Microsoft365Error as exc:
+        raise _api_error(exc) from exc
+
+
+@router.get("/{integration_id}/onedrive/items")
+async def onedrive_items(
+    integration_id: UUID,
+    db: Db,
+    user: User,
+    parent_id: Annotated[str, Query(alias="parentId", min_length=1, max_length=4096)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=32_000)] = None,
+):
+    _instance_value, config, graph = await _onedrive_account(
+        db, user, integration_id,
+    )
+    try:
+        parent = await inspect_item(graph, config, parent_id)
+        if parent.folder is None:
+            raise Microsoft365Error("tool.invalidArguments")
+        items, next_link = await graph.drive_children(
+            folder=parent, limit=limit, cursor=cursor,
+        )
+        return {
+            "items": [
+                drive_payload(item, config)
+                for item in items
+                if item.remoteItem is None
+            ],
+            "nextCursor": next_link,
+        }
+    except Microsoft365Error as exc:
+        raise _api_error(exc) from exc
+
+
+@router.get("/{integration_id}/onedrive/items/{item_id}")
+async def onedrive_item(
+    integration_id: UUID,
+    item_id: str,
+    db: Db,
+    user: User,
+):
+    _instance_value, config, graph = await _onedrive_account(
+        db, user, integration_id,
+    )
+    try:
+        return {
+            "item": drive_payload(
+                await inspect_item(graph, config, item_id),
+                config,
+            ),
+        }
+    except Microsoft365Error as exc:
+        raise _api_error(exc) from exc
+
+
+@router.get("/{integration_id}/onedrive/items/{item_id}/content")
+async def onedrive_content(
+    integration_id: UUID,
+    item_id: str,
+    db: Db,
+    user: User,
+    output_format: Annotated[Literal["pdf"] | None, Query(alias="format")] = None,
+):
+    _instance_value, config, graph = await _onedrive_account(
+        db, user, integration_id,
+    )
+    try:
+        item = await inspect_item(graph, config, item_id)
+        if item.folder is not None or item.size > MAX_DRIVE_FILE_BYTES:
+            raise Microsoft365Error(
+                "integration.operationUnsupported"
+                if item.folder is not None
+                else "integration.attachmentTooLarge"
+            )
+        convert = output_format == "pdf"
+        data = await graph.download_drive_item(
+            item.id, max_bytes=MAX_DRIVE_FILE_BYTES, convert_to_pdf=convert,
+        )
+        name = item.name.rsplit(".", 1)[0] + ".pdf" if convert else item.name
+        filename = quote(name, safe="")
+        media_type = (
+            "application/pdf" if convert
+            else item.file.mimeType if item.file and item.file.mimeType
+            else "application/octet-stream"
+        )
+        return Response(
+            data,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "private, no-store",
+                "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+                "ETag": item.eTag or "",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    except Microsoft365Error as exc:
+        raise _api_error(exc) from exc
+
+
+async def _read_onedrive_upload(upload: UploadFile, max_bytes: int) -> bytes:
+    data = await upload.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ApiError(413, "integration.attachmentTooLarge")
+    return data
+
+
+@router.put("/{integration_id}/onedrive/items/{item_id}/content")
+async def replace_onedrive_content(
+    integration_id: UUID,
+    item_id: str,
+    file: Annotated[UploadFile, File()],
+    db: Db,
+    user: User,
+    expected_etag: Annotated[str | None, Header(alias="If-Match")] = None,
+):
+    _instance_value, config, graph = await _onedrive_account(
+        db, user, integration_id,
+    )
+    if not config.write_files:
+        raise ApiError(409, "microsoft365.featureDisabled")
+    limits = await SettingsStore.load(db, InstanceLimits)
+    try:
+        item = await inspect_item(graph, config, item_id, write=True)
+        if item.folder is not None:
+            raise Microsoft365Error("integration.operationUnsupported")
+        if not expected_etag or not item.eTag or expected_etag != item.eTag:
+            raise Microsoft365Error("integration.staleReference")
+        try:
+            data = await _read_onedrive_upload(
+                file, min(MAX_DRIVE_FILE_BYTES, limits.max_upload_bytes),
+            )
+        finally:
+            await file.close()
+        updated = await graph.upload_drive_item(
+            data, item_id=item.id, etag=item.eTag,
+        )
+        return {"item": drive_payload(updated, config)}
+    except Microsoft365Error as exc:
+        raise _api_error(exc) from exc
+
+
+@router.post("/{integration_id}/onedrive/items")
+async def create_onedrive_item(
+    integration_id: UUID,
+    file: Annotated[UploadFile, File()],
+    parent_id: Annotated[str, Form(min_length=1, max_length=4096)],
+    db: Db,
+    user: User,
+):
+    _instance_value, config, graph = await _onedrive_account(
+        db, user, integration_id,
+    )
+    if not config.write_files:
+        raise ApiError(409, "microsoft365.featureDisabled")
+    name = re.split(r"[/\\]", file.filename or "")[-1].strip()
+    if (
+        not name
+        or name in {".", ".."}
+        or len(name) > 255
+        or any(ord(character) < 32 for character in name)
+    ):
+        raise ApiError(422, "tool.invalidArguments", field="file")
+    limits = await SettingsStore.load(db, InstanceLimits)
+    try:
+        parent = await inspect_item(graph, config, parent_id, write=True)
+        if parent.folder is None:
+            raise Microsoft365Error("tool.invalidArguments")
+        parent_reference = drive_reference(parent, config)
+        require_drive_access(
+            config, child_path(parent_reference, name), write=True,
+        )
+        try:
+            data = await _read_onedrive_upload(
+                file, min(MAX_DRIVE_FILE_BYTES, limits.max_upload_bytes),
+            )
+        finally:
+            await file.close()
+        created = await graph.upload_drive_item(
+            data, parent_id=parent.id, name=name,
+        )
+        return {"item": drive_payload(created, config)}
+    except Microsoft365Error as exc:
+        raise _api_error(exc) from exc
 
 
 @router.post("/{integration_id}/login", status_code=201)

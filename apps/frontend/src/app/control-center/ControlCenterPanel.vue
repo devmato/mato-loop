@@ -229,6 +229,7 @@ import { useControlCenterStore } from 'stores/control-center'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useInAppNotificationStore } from 'stores/in-app-notifications'
 import { useMailStore } from 'stores/mail'
+import { useOneDriveStore } from 'stores/onedrive'
 import { useChatStore } from 'src/features/chat/store'
 import { useBrowserStore } from 'stores/browser'
 import { useProjectStore } from 'stores/projects'
@@ -246,6 +247,7 @@ import {
   computerFilesControlCenterAvailable,
   gitControlCenterAvailable,
   mailControlCenterAvailable,
+  oneDriveControlCenterAvailable,
   tbsDeskControlCenterAvailable,
   terminalControlCenterState
 } from 'src/app/control-center/manifest'
@@ -272,6 +274,7 @@ const browserRemovalLabel = 'Browser aus Session entfernen'
 const controlCenter = useControlCenterStore()
 const notifications = useInAppNotificationStore()
 const mail = useMailStore()
+const oneDrive = useOneDriveStore()
 const browser = useBrowserStore()
 const chat = useChatStore()
 const projects = useProjectStore()
@@ -308,12 +311,16 @@ onMounted(() => {
   if (closedIntegrations.value.some(item => item.id === 'mail') && !mail.accountsLoaded && !mail.accountsLoading) {
     void mail.fetchAccounts().catch(() => {})
   }
+  if (closedIntegrations.value.some(item => item.id === 'onedrive') && !oneDrive.accountsLoading) {
+    void oneDrive.fetchAccounts({ quiet: true }).catch(() => {})
+  }
 })
 const activeProject = computed(() => projects.items.find(
   (project) => project.id === (chat.current ? chat.current.projectId : chat.sessionsProjectId)
 ))
 const launcherIntegrations = computed(() => closedIntegrations.value.filter((item) => (
   (item.id !== 'mail' || mailControlCenterAvailable(mail))
+  && (item.id !== 'onedrive' || oneDriveControlCenterAvailable(oneDrive))
   && (item.id !== 'tbs-desk' || tbsDeskControlCenterAvailable(integrations))
   && (item.id !== 'coding' || codingControlCenterAvailable(activeProject.value))
    && (item.id !== 'computer-files' || computerFilesControlCenterAvailable(chat.activeContext, executionAgents))
@@ -363,18 +370,26 @@ async function closeTab(tab) {
     }
   } else {
     const generation = controlCenter.requestGeneration
+    const sessionId = controlCenter.sessionId
+    const draft = tab.appId === 'onedrive' ? oneDrive.drafts[sessionId] : null
+    if (draft && !await confirm(
+      'Sollen die ungespeicherten Änderungen verworfen werden?',
+      'Änderungen verwerfen?',
+      { okLabel: 'Verwerfen' }
+    )) return
     if (tab.appId === 'browser' && !await confirm(
       'Die gespeicherten Tabs und Webseiten-Anmeldungen dieses Chats werden dauerhaft gelöscht.',
       `${browserRemovalLabel}?`,
       { okLabel: 'Entfernen' }
     )) return
-    if (generation !== controlCenter.requestGeneration) return
+    if (generation !== controlCenter.requestGeneration || (draft && oneDrive.drafts[sessionId] !== draft)) return
     try {
       await controlCenter.removeIntegration(tab.appId)
     } catch {
       // The central API interceptor displays the error.
       return
     }
+    if (draft && oneDrive.drafts[sessionId] === draft) oneDrive.discardDraft(sessionId)
     if (generation !== controlCenter.requestGeneration) return
   }
   await nextTick()

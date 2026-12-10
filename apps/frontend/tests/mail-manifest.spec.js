@@ -4,7 +4,8 @@ import {
   controlCenterIntegrationIds,
   controlCenterIntegrationManifest,
   codingControlCenterAvailable,
-  mailControlCenterAvailable
+  mailControlCenterAvailable,
+  oneDriveControlCenterAvailable
 } from '../src/app/control-center/manifest'
 
 describe('mail Control Center manifest', () => {
@@ -19,6 +20,13 @@ describe('mail Control Center manifest', () => {
     expect(mailControlCenterAvailable({ accountsLoaded: false, accounts: [{ id: '1' }] })).toBe(false)
     expect(mailControlCenterAvailable({ accountsLoaded: true, accounts: [] })).toBe(false)
     expect(mailControlCenterAvailable({ accountsLoaded: true, accounts: [{ id: '1' }] })).toBe(true)
+  })
+
+  it('offers OneDrive only for an available file-enabled account', () => {
+    expect(oneDriveControlCenterAvailable({ accountsLoaded: false, accounts: [{ id: '1' }] })).toBe(false)
+    expect(oneDriveControlCenterAvailable({ accountsLoaded: true, accounts: [] })).toBe(false)
+    expect(oneDriveControlCenterAvailable({ accountsLoaded: true, accounts: [{ id: '1' }] })).toBe(true)
+    expect(controlCenterIntegrationIds.has('onedrive')).toBe(true)
   })
 
   it('offers OpenCode for every selected project', () => {

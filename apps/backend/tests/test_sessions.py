@@ -20,7 +20,6 @@ from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.agent.session_settings import apply_run_session_settings
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.api.routes.sessions import (
-    ActiveFileRequest,
     HomeSessionsRequest,
     SendMessageRequest,
     SessionCreateRequest,
@@ -64,6 +63,7 @@ from mato_loop_backend.models import (
     UserAccount,
 )
 from mato_loop_backend.security import require_user
+from mato_loop_backend.sessions.contracts import ActiveFileRequest, ActiveOneDriveFileRequest
 from mato_loop_backend.sessions.service import (
     SessionServiceError,
     _latest_model_context,
@@ -156,6 +156,35 @@ def _api_app_tab(app_id: str, *, pinned: bool = False) -> dict:
         "kind": "app",
         "appId": app_id,
         "pinned": pinned,
+    }
+
+
+async def test_onedrive_active_file_uses_verified_item(monkeypatch) -> None:
+    from mato_loop_backend import settings
+    from mato_loop_backend.integrations.microsoft365 import oauth, onedrive
+
+    account_id = uuid4()
+    instance = SimpleNamespace(
+        id=account_id, enabled=True, integration_type="microsoft365",
+        adapter_type="microsoft_graph",
+        config={"tenant_id": str(uuid4()), "client_id": str(uuid4())},
+    )
+    monkeypatch.setattr(settings, "load_effective_integrations", AsyncMock(
+        return_value=SimpleNamespace(instances=[instance])
+    ))
+    monkeypatch.setattr(oauth, "access_token", AsyncMock(return_value="token"))
+    monkeypatch.setattr(onedrive, "inspect_item", AsyncMock(return_value=object()))
+    monkeypatch.setattr(onedrive, "payload", lambda *_: {
+        "id": "item", "path": "/folder/file.txt", "isFolder": False,
+    })
+    payload = ActiveOneDriveFileRequest.model_validate({
+        "root": "onedrive", "integration_id": str(account_id), "item_id": "item",
+        "path": "/folder/file.txt", "dirty": True,
+    })
+    session = ChatSession(id=uuid4(), user_id=uuid4())
+    assert await active_file_payload(payload, session, AsyncMock(spec=AsyncSession)) == {
+        "root": "onedrive", "integrationId": str(account_id), "itemId": "item",
+        "path": "/folder/file.txt", "dirty": True,
     }
 
 

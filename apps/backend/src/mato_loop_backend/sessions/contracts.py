@@ -236,6 +236,23 @@ class ActiveFileRequest(BaseModel):
     dirty: bool
 
 
+class ActiveOneDriveFileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    root: Literal["onedrive"]
+    integration_id: UUID = Field(
+        strict=False, validation_alias=AliasChoices("integration_id", "integrationId")
+    )
+    item_id: str = Field(
+        min_length=1, max_length=4096, validation_alias=AliasChoices("item_id", "itemId")
+    )
+    path: str = Field(min_length=1, max_length=8192)
+    dirty: bool
+
+
+ActiveFileContext = ActiveFileRequest | ActiveOneDriveFileRequest
+
+
 class SessionOptionsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -263,6 +280,6 @@ class SessionCreateRequest(SessionOptionsRequest):
     workspace_mode: Literal["local", "worktree"] | None = None
     workspace_path: str | None = Field(default=None, max_length=4096)
     control_center: ControlCenterState = Field(default_factory=default_control_center_state)
-    active_file: ActiveFileRequest | None = Field(
+    active_file: ActiveFileContext | None = Field(
         default=None, validation_alias=AliasChoices("active_file", "activeFile")
     )

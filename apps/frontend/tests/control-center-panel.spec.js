@@ -33,6 +33,7 @@ import { useInAppNotificationStore } from '../src/stores/in-app-notifications'
 import { useTerminalStore } from '../src/stores/terminal'
 import { useBrowserStore } from '../src/stores/browser'
 import { useMailStore } from '../src/stores/mail'
+import { useOneDriveStore } from '../src/stores/onedrive'
 import { FakeWebSocket } from './terminal-websocket'
 import { api } from 'src/boot/axios'
 
@@ -51,6 +52,20 @@ beforeEach(() => {
   controlCenter.resetDraft()
   mailAccounts = useMailStore()
   mailAccounts.accountsLoaded = true
+  vi.spyOn(useOneDriveStore(), 'fetchAccounts').mockResolvedValue([])
+})
+
+it('only shares the selected OneDrive file with its visible session', () => {
+  const drive = useOneDriveStore()
+  const file = { root: 'onedrive', item_id: 'file', dirty: false }
+  drive.activeFile = { sessionId: 'session-one', value: file }
+  controlCenter.sessionId = 'session-one'
+  controlCenter.activeAppId = 'onedrive'
+  controlCenter.pendingReveal = { mode: Screen.lt.md ? 'mobile' : 'desktop' }
+  expect(drive.activeFileSnapshot('session-one')).toEqual(file)
+  expect(drive.activeFileSnapshot('session-two')).toBeNull()
+  controlCenter.activeAppId = 'files'
+  expect(drive.activeFileSnapshot('session-one')).toBeNull()
 })
 
 afterEach(() => {
@@ -125,6 +140,13 @@ describe('control center panel', () => {
     }
   })
 
+  it('refreshes OneDrive accounts when reopening the panel after changing permissions', async () => {
+    const oneDrive = useOneDriveStore()
+    oneDrive.accountsLoaded = true
+    await mountPanel()
+    expect(oneDrive.fetchAccounts).toHaveBeenCalledOnce()
+  })
+
   it('shows the Browser footer only while its viewer is connected', async () => {
     controlCenter.syncSession({ id: 'session-1', controlCenter: { tabs: [{ appId: 'browser' }], activeAppId: 'browser', open: true } })
     const browser = useBrowserStore()
@@ -156,6 +178,19 @@ describe('control center panel', () => {
     expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Tabs und Webseiten-Anmeldungen dieses Chats werden dauerhaft gelöscht'),
       'Browser aus Session entfernen?', { okLabel: 'Entfernen' })
     expect(remove.mock.calls).toEqual(accepted ? [['browser']] : [])
+  })
+
+  it.each([false, true])('preserves a OneDrive draft unless tab removal is confirmed (%s)', async (accepted) => {
+    controlCenter.syncSession({ id: 'session-1', controlCenter: { tabs: [{ appId: 'onedrive' }], activeAppId: 'onedrive' } })
+    const drive = useOneDriveStore()
+    drive.drafts['session-1'] = { editorText: 'Entwurf' }
+    confirm.mockResolvedValueOnce(accepted)
+    const remove = vi.spyOn(controlCenter, 'removeIntegration').mockResolvedValue()
+    await mountPanel()
+    root.querySelector('#control-center-tab-onedrive').parentElement.querySelector('.app-closable-tab__close').click()
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce())
+    await nextTick()
+    expect([remove.mock.calls.length, drive.hasDirtyDraft('session-1')]).toEqual(accepted ? [1, false] : [0, true])
   })
 
   it.each(['success', 'failure'])('never closes the current session shell after an older tab save settles (%s)', async (outcome) => {
