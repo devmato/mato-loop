@@ -151,7 +151,7 @@ Event triggers deduplicate by source run and exclude automation-originated work,
 
 ## Frontend Interaction
 
-The frontend uses compiled routes/apps only; stored IDs never load executable content. Rendered Markdown, math, SVG and diagrams are bounded and sanitized, with no raw HTML or content-controlled executable configuration. External answer images require explicit origin consent; file previews do not load external images.
+The frontend uses compiled routes/apps only. Rendered Markdown, math, SVG and diagrams are bounded and sanitized, with no raw HTML or content-controlled executable configuration. External answer images require explicit origin consent. HTML previews run in an opaque-origin sandbox with restricted subresources and no tool bridge; this is not a network sandbox. Inline chat previews are published through the on-demand `render_html` tool and load only the published session-file revision. Tool availability and the two confirmation settings for chat and file previews are independent. The host accepts only bounded height updates from the preview frame.
 
 Server state is authoritative. The selected chat subscribes to its run stream. Owner-scoped SSE batches committed changes and carries session and project status snapshots, including unread state, without reloading background transcripts. Other resources use invalidation hints; REST reconciliation recovers reconnects and slow subscribers. Streams are process-local acceleration, not a durable event bus. Editor drafts are memory-only; switching tabs preserves them, reloading may lose them. SHA-256 conflict checks prevent silent overwrite. Destructive actions require confirmation. Desktop/mobile and light/dark remain supported.
 

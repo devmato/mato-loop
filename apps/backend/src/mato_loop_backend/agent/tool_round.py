@@ -182,6 +182,7 @@ async def persist_tool_result(
                            if action.source_path is not None else {}),
                         **({"paths": list(action.paths)} if action.paths is not None else {}),
                         **({"archiveRootContents": True} if action.archive_root_contents else {}),
+                        **({"presentation": action.presentation} if action.presentation != "result" else {}),
                         **({"fileId": action.file_id, "fileRevision": action.file_revision}
                            if action.file_id is not None else {}),
                         **({

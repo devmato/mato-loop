@@ -57,6 +57,7 @@ async def test_setup_locks_before_check_and_creates_first_admin(monkeypatch) -> 
     assert user.username == "admin"
     assert user.is_admin and user.is_active
     assert result["isAdmin"] is True
+    assert (result["warnChatInteractivePreview"], result["warnFileHtmlPreview"]) == (False, True)
     assert "token" in response.headers["set-cookie"]
     db.commit.assert_awaited_once()
 

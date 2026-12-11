@@ -18,6 +18,7 @@
     <slot name="toolbar">
       <q-toolbar v-if="!usingTextEditor" class="file-viewer__toolbar q-px-md">
         <q-toolbar-title class="text-subtitle1 text-weight-bold ellipsis">{{ viewerName }}</q-toolbar-title>
+        <FilePreviewToggle v-if="canPreviewHtml && !html" :active="htmlPreviewOpen" @toggle="toggleHtmlPreview" />
         <q-btn-toggle
           v-if="preview.kind === 'openscad' && !historical"
           class="file-viewer__view-toggle"
@@ -128,6 +129,8 @@
       class="col file-viewer__editor"
       :filename="entry.name"
       :markdown="preview.kind === 'markdown'"
+      :html="canPreviewHtml"
+      :skip-preview-warning="!auth.warnFileHtmlPreview"
       :saving="saving"
       :dirty="workspace.editorDirty"
       :show-toolbar="!$slots.toolbar"
@@ -226,7 +229,8 @@
       </template>
     </TextEditorApp>
     <div v-else class="col file-viewer__content q-pa-md">
-      <div v-if="loading" class="fit flex flex-center"><q-spinner color="primary" size="36px" /></div>
+      <HtmlFilePreview v-if="html || htmlPreviewOpen" class="fit" :filename="viewerName" :html="html?.content ?? preview.content" :themed="Boolean(html)" />
+      <div v-else-if="loading" class="fit flex flex-center"><q-spinner color="primary" size="36px" /></div>
       <AppStateMessage
         v-else-if="loadError"
         class="fit q-pa-xl"
@@ -384,6 +388,11 @@ import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, ref,
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useRouter } from 'vue-router'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
+import { isHtmlFile } from 'src/features/files/attachments'
+import HtmlFilePreview from 'src/features/files/components/HtmlFilePreview.vue'
+import FilePreviewToggle from './FilePreviewToggle.vue'
+import { useHtmlPreviewPermission } from '../html-preview-permission'
+import { useAuthStore } from 'stores/auth'
 import ImageViewerPanel from 'src/features/files/components/ImageViewerPanel.vue'
 import MessageContent from 'src/features/chat/components/MessageContent.vue'
 import StlViewerPanel from 'src/features/files/components/StlViewerPanel.vue'
@@ -405,6 +414,7 @@ const props = defineProps({
   image: { type: Object, default: null },
   model: { type: Object, default: null },
   pdf: { type: Object, default: null },
+  html: { type: Object, default: null },
   diffActive: Boolean,
   fullscreen: Boolean,
   fullscreenToggle: Boolean
@@ -413,6 +423,8 @@ const emit = defineEmits(['close', 'toggle-fullscreen', 'update:diffActive'])
 const $q = useQuasar()
 const router = useRouter()
 const { confirm } = useConfirm()
+const allowHtmlPreview = useHtmlPreviewPermission()
+const auth = useAuthStore()
 const workspace = useWorkspaceStore()
 const controlCenter = useControlCenterStore()
 const git = useGitChangesStore()
@@ -443,6 +455,7 @@ const saveError = ref(null)
 const conflictLoadError = ref(null)
 const conflictOpen = ref(false)
 const conflictPreview = ref(null)
+const htmlPreviewOpen = ref(false)
 let conflictContextVersion = 0
 let conflictViewVersion = 0
 const preview = ref({ kind: 'none', reason: 'unsupported' })
@@ -463,7 +476,7 @@ let previewVersion = 0
 const directImage = computed(() => props.image?.url ? props.image : null)
 const directModel = computed(() => props.model?.url ? props.model : null)
 const directPdf = computed(() => props.pdf?.url ? props.pdf : null)
-const viewerName = computed(() => (props.entry?.name || directModel.value?.name || directPdf.value?.name || '')
+const viewerName = computed(() => (props.entry?.name || directModel.value?.name || directPdf.value?.name || props.html?.name || '')
   + (historical.value ? ` · Version ${props.entry.revision}` : ''))
 const removalPending = computed(() => workspace.entryRemovalPending(props.entry?.path))
 const draft = computed({
@@ -482,6 +495,8 @@ const editable = computed(() => (
   && workspace.operationAvailable('filesystem.write')
 ))
 const usingTextEditor = computed(() => diffActive.value || (workspace.editorActive && editable.value))
+const canPreviewHtml = computed(() => !diffActive.value && !loading.value && !loadError.value
+  && preview.value.kind === 'text' && typeof preview.value.content === 'string' && isHtmlFile(props.entry?.name))
 const commentScope = computed(() => !historical.value && !comparison.value?.deleted && editable.value
   ? fileCommentScope(chat.draftOwnerUserId, workspace.fileTarget(props.entry)) : null)
 const canAttachComment = computed(() => Boolean(commentComposer?.value?.available.value)
@@ -501,14 +516,30 @@ async function attachFileComment(quote) {
   }
 }
 watch(commentJump, (jump) => {
+  if (jump) htmlPreviewOpen.value = false
   if (jump && preview.value.kind === 'openscad' && !workspace.editorActive) void setOpenScadView('source')
 })
+watch([preview, canPreviewHtml], () => { htmlPreviewOpen.value = false })
+async function toggleHtmlPreview() {
+  if (htmlPreviewOpen.value) {
+    htmlPreviewOpen.value = false
+    return
+  }
+  const entry = props.entry
+  const content = preview.value.content
+  const version = previewVersion
+  const key = JSON.stringify([entry?.path, entry?.fileId, entry?.revision, content])
+  if (canPreviewHtml.value && await allowHtmlPreview(key, !auth.warnFileHtmlPreview)
+    && version === previewVersion && entry === props.entry && content === preview.value.content && canPreviewHtml.value) {
+    htmlPreviewOpen.value = true
+  }
+}
 const canActivateRevision = computed(() => Boolean(
   props.entry?.path
   && workspace.scope === 'session'
   && workspace.operationAvailable('filesystem.write')
 ))
-const canDownload = computed(() => Boolean(directModel.value || directPdf.value) || workspace.operationAvailable('filesystem.export'))
+const canDownload = computed(() => props.html ? Boolean(props.html.downloadUrl) : Boolean(directModel.value || directPdf.value) || workspace.operationAvailable('filesystem.export'))
 const stlUrl = computed(() => directModel.value?.url
   || contentUrl.value)
 const openScadViewOptions = computed(() => [
@@ -569,6 +600,7 @@ const unavailableMessage = computed(() => ({
 })[preview.value.reason] || 'Dieser Dateityp kann nur heruntergeladen werden.')
 
 async function loadPreview({ revalidate = false } = {}) {
+  if (!revalidate) htmlPreviewOpen.value = false
   if (diffActive.value) {
     preview.value = workspace.filePreviews[props.entry?.path] || { kind: 'none' }
     if (!workspace.editorDirty && workspace.editorDraft === null && typeof preview.value.content === 'string') workspace.editorDraft = preview.value.content
@@ -923,7 +955,7 @@ function download() {
     anchor.click()
     return
   }
-  const directFile = directPdf.value || directModel.value
+  const directFile = directPdf.value || directModel.value || props.html
   if (!directFile) {
     workspace.download(props.entry.path)
     return

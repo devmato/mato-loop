@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import logging
 import posixpath
+import re
 from uuid import UUID
 
 from anyio import CancelScope
@@ -67,6 +68,7 @@ from mato_loop_backend.tools.arguments import (
     MovePathArguments,
     ProvideFileArguments,
     ReadArguments,
+    RenderHtmlArguments,
     WriteFileArguments,
 )
 from mato_loop_backend.tools.context import ToolContext as ToolContext
@@ -552,6 +554,49 @@ async def _provide_file(
          "sizeBytes": action.size_bytes, "sessionId": str(target_session_id)},
         file_actions=(action,),
     )
+
+
+async def _render_html(arguments: RenderHtmlArguments, context: ToolContext) -> ToolResult:
+    if files_access.delegated_session_files(context, "session"):
+        return ToolResult.error("tool.unavailable")
+    title = arguments.title.strip()
+    slug = re.sub(r"[^\w-]+", "-", title.lower()).strip("-_")[:40] or "visual"
+    suffix = hashlib.sha256(title.encode()).hexdigest()[:12]
+    filename = f"{slug}-{suffix}.html"
+    path = f"visuals/{filename}"
+    root_files = context.root_files
+
+    async def authorize(target: str) -> bool:
+        return await tools_access.allow(context, files_access.filesystem_permission(
+            context, root="session", path=target, capability="session.files.write",
+            action_kind="render_html", action_label="Interaktive Ansicht erstellen",
+        ))
+
+    if await files_access.active_file_is_dirty(context, "session", path):
+        return ToolResult.error("file.activeDirty", field="title")
+    if not await authorize(path):
+        return ToolResult.error("permission.denied")
+    try:
+        await asyncio.to_thread(root_files.path_kind, "session", "visuals")
+    except RootFileError as exc:
+        if exc.code not in {"file.fileNotFound", "file.pathNotFound"}:
+            raise
+        if not await authorize("visuals"):
+            return ToolResult.error("permission.denied")
+        try:
+            await asyncio.to_thread(root_files.create_directory, "session", "visuals")
+        except RootFileError as mkdir_error:
+            if mkdir_error.code != "file.pathAlreadyExists":
+                raise
+    await asyncio.to_thread(root_files.upsert_text_file, "session", path, arguments.html)
+    revision = await asyncio.to_thread(root_files.working_revision, path)
+    return ToolResult.json({"rendered": True, "title": title, "path": path}, file_actions=(
+        ToolFileAction(
+            operation="provide", root="session", root_identity=root_files.root_identity("session"),
+            path=path, filename=filename, size_bytes=revision.size_bytes, kind="file",
+            file_id=str(revision.file_id), file_revision=revision.revision, presentation="interactive",
+        ),
+    ))
 
 
 async def _write_file(arguments: WriteFileArguments, context: ToolContext) -> ToolResult:
@@ -1272,6 +1317,18 @@ PROVIDE_FILE = ToolDefinition(
             icon="download",
             actions=(_FILE_PROVIDE,),
         )
+
+RENDER_HTML = ToolDefinition(
+    "render_html",
+    "Show an interactive HTML view in chat, such as a filterable chart, calculator or simulation. "
+    "Use fenced Mermaid for static diagrams and flows unless the user asks for HTML. "
+    "Pass self-contained HTML with no external resources or sensitive data. Use --matoloop-surface, "
+    "--matoloop-text, --matoloop-primary and --matoloop-font. Keep the page background transparent and "
+    "padding small; avoid viewport-height layouts. Make the initial view meaningful without scripts.",
+    RenderHtmlArguments, _render_html,
+    group="media", label="Interaktive Ansicht", icon="web",
+    actions=(_SESSION_FILES_WRITE,),
+)
 
 WRITE_FILE = ToolDefinition(
             "write_file",

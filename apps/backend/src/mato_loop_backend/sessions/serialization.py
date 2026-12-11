@@ -59,7 +59,7 @@ class _StoredFileAction(BaseModel):
     archive_root_contents: bool = Field(default=False, alias="archiveRootContents")
     file_id: str | None = Field(default=None, alias="fileId")
     file_revision: int | None = Field(default=None, alias="fileRevision", ge=1)
-    presentation: Literal["result", "internal"] = "result"
+    presentation: Literal["result", "internal", "interactive"] = "result"
     execution_agent_id: str | None = Field(
         default=None, alias="executionAgentId", min_length=1, max_length=36
     )
@@ -239,6 +239,11 @@ def public_file_actions(item: Message) -> list[dict[str, Any]]:
                 **action.model_dump(
                     mode="json", by_alias=True, exclude_none=True, exclude_unset=True, exclude={"presentation"}
                 ),
+                **({"presentation": "interactive"} if (
+                    action.presentation == "interactive" and action.operation == "provide"
+                    and action.root == "session" and action.kind == "file" and action.file_id
+                    and action.file_revision and action.filename.lower().endswith((".html", ".htm"))
+                ) else {}),
                 "downloadUrl": (
                     reference_url + "/download" if action.operation == "provide"
                     else "/api/workspace/files/download?" + urlencode(query)

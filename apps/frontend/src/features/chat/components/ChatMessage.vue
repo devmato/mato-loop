@@ -106,8 +106,11 @@
     <ChatFiles
       v-if="!readOnly"
       :actions="message.providedFiles"
+      :auto-open-interactive="!historyOnly && !chat.current?.archived"
+      :warn-interactive="auth.warnChatInteractivePreview"
       class="q-my-sm"
       @open-file="emit('open-file', $event)"
+      @resized="emit('resized')"
     />
     <div
       v-if="message.generationStatus === 'interrupted' && !message.redirected"
@@ -199,6 +202,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useAgentProfileStore } from 'stores/agent-profiles'
+import { useAuthStore } from 'stores/auth'
 import { useChatStore } from 'src/features/chat/store'
 import { chatMessageText, retryAvailableForMessage } from 'src/features/chat/transcript'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from 'src/utils/date-time'
@@ -233,6 +237,7 @@ const emit = defineEmits([
 const emptyItems = Object.freeze([])
 const emptyRun = Object.freeze({ running: false, warnings: emptyItems })
 const chat = useChatStore()
+const auth = useAuthStore()
 const agentProfiles = useAgentProfileStore()
 const $q = useQuasar()
 const live = computed(() => props.readOnly ? props.readOnlyRun || emptyRun : chat)

@@ -127,6 +127,7 @@ def test_full_initial_tool_contract_stays_within_conservative_budget() -> None:
     assert {"load_skill", "save_skill", "edit_skill", "request_session_permissions", "notify", "silence"} <= {
         schema["name"] for schema in schemas
     }
+    assert "render_html" not in effective.tools
     # Includes task continuation, explicit Git consent, progress updates, grounding, media, permission failures, automation scope, computer provenance, and explicit calendar context.
     # Global response-language precedence and artifact exceptions add at most 70 tokens.
     # Recipe clarification adds up to 150 tokens to the stable question contract.

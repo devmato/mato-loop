@@ -471,6 +471,11 @@ class ProvideFileArguments(SessionFileReadArguments):
         return self
 
 
+class RenderHtmlArguments(ToolArguments):
+    title: str = Field(min_length=1, max_length=100, pattern=r"[^\s]", description="Short title. Reuse it to revise the same view.")
+    html: str = Field(min_length=1, max_length=128_000, pattern=r"[^\s]", description="Self-contained HTML with inline CSS and scripts.")
+
+
 def _legacy_protected_file_text(value: Any, fields: tuple[str, ...]) -> Any:
     """Read persisted protected calls without rewriting their approval-bound arguments."""
     if not isinstance(value, dict):

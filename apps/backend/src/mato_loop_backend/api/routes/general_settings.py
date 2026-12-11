@@ -30,6 +30,8 @@ def _payload(settings: GeneralSettings, request: Request) -> dict:
         "publicUrlSource": source,
         "modelTrustEnabled": settings.model_trust_enabled,
         "agentAutoUpdateEnabled": settings.agent_auto_update_enabled,
+        "warnChatInteractivePreview": settings.warn_chat_interactive_preview,
+        "warnFileHtmlPreview": settings.warn_file_html_preview,
         "debugStorageBudgetMb": settings.debug_storage_budget_mb,
     }
 
@@ -59,6 +61,9 @@ async def update_general_settings(
         settings.model_trust_enabled = payload.model_trust_enabled
     if "agent_auto_update_enabled" in payload.model_fields_set:
         settings.agent_auto_update_enabled = payload.agent_auto_update_enabled
+    for field in ("warn_chat_interactive_preview", "warn_file_html_preview"):
+        if field in payload.model_fields_set:
+            setattr(settings, field, getattr(payload, field))
     if "debug_storage_budget_mb" in payload.model_fields_set:
         if payload.debug_storage_budget_mb < settings.debug_storage_budget_mb:
             await prune_diagnostic_events(db, payload.debug_storage_budget_bytes)

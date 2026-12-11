@@ -2,9 +2,17 @@
   <div v-if="items.length" class="chat-files">
     <div v-if="label" class="tool-call__section-label">{{ label }}</div>
     <article v-for="(attachment, index) in items" :key="attachment.kind === 'image' ? index : attachment.id" class="chat-files__item">
-      <div class="chat-files__row row no-wrap items-center text-caption">
-        <q-icon :name="attachmentIcon(attachment)" class="app-muted col-auto" size="18px" />
-        <span class="col ellipsis" :title="attachmentMetadata(attachment)">{{ attachment.filename || 'Datei' }}</span>
+      <ChatHtmlPreview
+        v-if="attachment.htmlPreviewKey"
+        :key="attachment.htmlPreviewKey"
+        :attachment="attachment"
+        :auto-open="autoOpenInteractive && !warnInteractive"
+        :warn="warnInteractive"
+        :fullscreen="selectedHtml?.key === attachment.htmlPreviewKey"
+        @fullscreen="openHtmlFullscreen(attachment, $event)"
+        @resized="emit('resized')"
+      />
+      <ChatFileRow v-else :attachment="attachment">
         <q-btn
           v-if="hasDirectPreview(attachment) || (!readOnly && attachment.fileAction?.kind === 'file')"
           flat round dense size="sm" icon="visibility"
@@ -21,16 +29,7 @@
           rel="noopener noreferrer"
           :aria-label="`${attachment.filename || 'Bild'} in neuem Tab öffnen`"
         />
-        <q-btn
-          v-if="attachment.downloadUrl"
-          flat round dense size="sm" icon="download"
-          class="chat-files__action col-auto app-muted"
-          :href="attachment.downloadUrl"
-          :download="attachment.filename || 'datei'"
-          :aria-label="`${attachment.filename || 'Datei'} herunterladen`"
-        />
-        <q-icon v-else name="link_off" class="app-muted" size="18px" aria-label="Keine sichere interne Downloadadresse verfügbar" />
-      </div>
+      </ChatFileRow>
 
       <button
         v-if="attachment.kind === 'image'"
@@ -102,10 +101,11 @@
       </template>
     </article>
 
-    <q-dialog v-model="attachmentDialog" :transition-duration="0" maximized @hide="selectedAttachmentIndex = -1">
-      <q-card v-if="selectedAttachment" class="app-file-dialog">
+    <q-dialog v-model="attachmentDialog" :transition-duration="0" maximized @hide="resetAttachmentDialog">
+      <q-card v-if="selectedAttachment || selectedHtml" class="app-file-dialog">
         <FileViewerPanel
-          :image="selectedAttachment.kind === 'image' ? {
+          :html="selectedHtml"
+          :image="selectedAttachment?.kind === 'image' ? {
             url: selectedAttachment.safeUrl,
             downloadUrl: selectedAttachment.downloadUrl,
             name: selectedAttachment.filename || 'Bild'
@@ -134,15 +134,16 @@
 import { QImg } from 'quasar'
 import { computed, reactive, ref, watchEffect } from 'vue'
 import {
-  attachmentIcon,
-  attachmentMetadata,
   audioMimeTypeSupported,
+  isInteractiveHtmlAction,
   providedFileAttachments,
   supportedAttachments,
   videoMimeTypeSupported
 } from 'src/features/files/attachments'
 import FileViewerPanel from 'src/features/files/components/FileViewerPanel.vue'
 import { useInstanceLimitsStore } from 'stores/instance-limits'
+import ChatFileRow from './ChatFileRow.vue'
+import ChatHtmlPreview from './ChatHtmlPreview.vue'
 
 defineOptions({ name: 'ChatFiles' })
 
@@ -150,9 +151,11 @@ const props = defineProps({
   attachments: { type: Array, default: () => [] },
   actions: { type: Array, default: () => [] },
   label: { type: String, default: '' },
-  readOnly: Boolean
+  readOnly: Boolean,
+  autoOpenInteractive: Boolean,
+  warnInteractive: { type: Boolean, default: true }
 })
-const emit = defineEmits(['open-file'])
+const emit = defineEmits(['open-file', 'resized'])
 const instanceLimits = useInstanceLimitsStore()
 const items = ref([])
 const loadErrors = reactive({})
@@ -162,6 +165,10 @@ watchEffect((onCleanup) => {
     ...props.attachments,
     ...providedFileAttachments(props.actions, instanceLimits)
   ]).map((attachment) => {
+    const action = attachment.fileAction
+    if (!props.readOnly && isInteractiveHtmlAction(action)) {
+      return { ...attachment, htmlPreviewKey: `${attachment.id}:${action.fileId}:${action.fileRevision}` }
+    }
     if (!(attachment.file instanceof Blob)) return attachment
     const url = URL.createObjectURL(attachment.file)
     urls.push(url)
@@ -179,6 +186,18 @@ watchEffect((onCleanup) => {
 const attachmentDialog = ref(false)
 const selectedAttachmentIndex = ref(-1)
 const selectedAttachment = computed(() => items.value[selectedAttachmentIndex.value] || null)
+const selectedHtml = ref(null)
+
+function openHtmlFullscreen(attachment, content) {
+  selectedHtml.value = { key: attachment.htmlPreviewKey, name: 'Interaktive Vorschau', content }
+  attachmentDialog.value = true
+}
+
+function resetAttachmentDialog() {
+  selectedAttachmentIndex.value = -1
+  selectedHtml.value = null
+  emit('resized')
+}
 
 function hasDirectPreview(attachment) {
   return attachment.safeUrl && !loadErrors[attachment.id]

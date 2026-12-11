@@ -141,7 +141,7 @@ it('activates a historical revision only after confirmation', async () => {
   expect(activate).toHaveBeenCalledWith('note.txt', 1, state)
 })
 
-async function mountLiveViewer({ kind = 'text', path = 'note.txt', fileAction = null, agentConnected = true, toolbar, viaApp = false, fullscreen = false, fullscreenToggle = false, previewError = null, deletedDiff = false } = {}) {
+async function mountLiveViewer({ kind = 'text', path = 'note.txt', fileAction = null, agentConnected = true, toolbar, viaApp = false, fullscreen = false, fullscreenToggle = false, previewError = null, deletedDiff = false, historical = false } = {}) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const workspace = useWorkspaceStore()
@@ -151,7 +151,7 @@ async function mountLiveViewer({ kind = 'text', path = 'note.txt', fileAction = 
     id: fileAction.executionAgentId, connected: agentConnected,
     operations: ['filesystem.read', 'filesystem.write', 'filesystem.export']
   }]
-  workspace.openEntry({ kind: 'file', path, name: path.split('/').at(-1) })
+  workspace.openEntry({ kind: 'file', path, name: path.split('/').at(-1), ...(historical ? { fileId: 'file-id', revision: 1 } : {}) })
   if (previewError) mocks.api.get.mockRejectedValue(previewError)
   else mocks.api.get.mockResolvedValue({ data: { kind, content: 'original', revision: 'a'.repeat(64) } })
   const preview = vi.spyOn(workspace, 'preview')
@@ -218,6 +218,19 @@ function button(root, label) {
   expect(element, label).toBeTruthy()
   return element
 }
+
+it('switches a historical HTML revision between source and preview', async () => {
+  mocks.confirm.mockResolvedValue(true)
+  const { root } = await mountLiveViewer({ path: 'report.html', historical: true })
+  expect(root.querySelector('pre')?.textContent).toBe('original')
+  button(root, 'Vorschau anzeigen').click()
+  await vi.waitFor(() => expect(root.querySelector('iframe')).not.toBeNull())
+  const frame = root.querySelector('iframe')
+  expect([frame.getAttribute('sandbox'), frame.getAttribute('srcdoc').endsWith('original')]).toEqual(['allow-scripts', true])
+  button(root, 'Quelltext anzeigen').click()
+  await nextTick()
+  expect([root.querySelector('iframe'), root.querySelector('pre')?.textContent]).toEqual([null, 'original'])
+})
 
 it('plays audio through the binary content endpoint', async () => {
   const { root, workspace } = await mountLiveViewer({ kind: 'audio', path: 'song.mp3' })

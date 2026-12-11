@@ -145,6 +145,8 @@ async def test_managed_zip_contents_and_names(tmp_path, monkeypatch, selection):
 @pytest.mark.parametrize("arguments", [
     {}, {"path": "a", "paths": ["b"]}, {"paths": []},
     {"path": ""}, {"paths": [""]}, {"paths": "a"}, {"paths": [42]},
+    {"path": "report.pdf", "interactive": True}, {"paths": ["report.html"], "interactive": True},
+    {"root": "computer", "path": "report.html", "interactive": True},
 ])
 def test_provide_file_rejects_invalid_choices(arguments):
     with pytest.raises(ValidationError):

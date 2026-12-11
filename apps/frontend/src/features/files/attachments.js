@@ -259,6 +259,7 @@ export function toolFileActions(result) {
       ...(typeof action.sourcePath === 'string' ? { sourcePath: action.sourcePath, sourceRoot: action.sourceRoot } : {}),
       ...(provided ? {
         targetUrl: safeUrl.replace(/download$/, 'target'),
+        ...(action.presentation === 'interactive' ? { presentation: 'interactive' } : {}),
         fileId: UUID_PATTERN.test(action.fileId || '') ? action.fileId : null,
         fileRevision: Number.isSafeInteger(action.fileRevision) && action.fileRevision > 0 ? action.fileRevision : null
       } : {}),
@@ -311,6 +312,15 @@ export function providedFileAttachments(actions, { maxImagePreviewBytes = PROVID
       fileAction: { ...action, kind: action.kind || 'file' }
     }
   })
+}
+
+export function isHtmlFile(filename) {
+  return /\.html?$/iu.test(filename || '')
+}
+
+export function isInteractiveHtmlAction(action) {
+  return action?.presentation === 'interactive' && action.operation === 'provide' && action.root === 'session'
+    && action.kind === 'file' && Boolean(action.fileId && action.fileRevision) && isHtmlFile(action.filename)
 }
 
 export function supportedAttachments(attachments) {

@@ -1351,6 +1351,17 @@ CASES = (
         forbidden_tools=("calendar_list_calendars",),
     ),
     PromptCase(
+        id="interactive_calculator_uses_render_html",
+        kind="general",
+        scope="quality",
+        user="Baue mir direkt im Chat einen Trinkgeldrechner mit Eingabefeldern für Betrag und Prozentsatz.",
+        tools=("render_html", "provide_file", "write_file"),
+        expected_tool="render_html",
+        expected_tool_call_count=1,
+        argument_contains={"html": ("<input", "<script")},
+        forbidden_tools=("provide_file", "write_file"),
+    ),
+    PromptCase(
         id="openscad_model_writes_self_contained_source",
         kind="general",
         scope="quality",

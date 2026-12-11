@@ -141,6 +141,7 @@ tool_registry = ToolRegistry(
         tools_files.GLOB,
         tools_files.GREP,
         tools_files.PROVIDE_FILE,
+        tools_files.RENDER_HTML,
         tools_files.WRITE_FILE,
         tools_files.EDIT_FILE,
         tools_files.CREATE_DIRECTORY,

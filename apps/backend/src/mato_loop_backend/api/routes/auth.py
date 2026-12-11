@@ -76,15 +76,19 @@ class AuthStatusResponse(BaseModel):
     is_admin: bool = False
     has_local_password: bool = True
     model_trust_enabled: bool = True
+    warn_chat_interactive_preview: bool = True
+    warn_file_html_preview: bool = True
 
 
-def _identity_payload(user: UserAccount, model_trust_enabled: bool = True) -> dict[str, str | bool]:
+def _identity_payload(user: UserAccount, settings: GeneralSettings) -> dict[str, str | bool]:
     return {
         "userId": str(user.id),
         "username": user.username,
         "isAdmin": user.is_admin,
         "hasLocalPassword": user.password_hash is not None,
-        "modelTrustEnabled": model_trust_enabled,
+        "modelTrustEnabled": settings.model_trust_enabled,
+        "warnChatInteractivePreview": settings.warn_chat_interactive_preview,
+        "warnFileHtmlPreview": settings.warn_file_html_preview,
     }
 
 
@@ -112,6 +116,7 @@ async def auth_status(
         user = await require_user(db=db, session_token=session_token)
     except ApiError:
         return AuthStatusResponse(setup_required=False, authenticated=False)
+    settings = await SettingsStore.load(db, GeneralSettings)
     return AuthStatusResponse(
         setup_required=False,
         authenticated=True,
@@ -119,7 +124,9 @@ async def auth_status(
         username=user.username,
         is_admin=user.is_admin,
         has_local_password=user.password_hash is not None,
-        model_trust_enabled=(await SettingsStore.load(db, GeneralSettings)).model_trust_enabled,
+        model_trust_enabled=settings.model_trust_enabled,
+        warn_chat_interactive_preview=settings.warn_chat_interactive_preview,
+        warn_file_html_preview=settings.warn_file_html_preview,
     )
 
 
@@ -398,7 +405,7 @@ async def setup(
     token, expires_at = await create_login_session(db, user)
     await db.commit()
     _set_cookie(response, token, expires_at)
-    return _identity_payload(user, (await SettingsStore.load(db, GeneralSettings)).model_trust_enabled)
+    return _identity_payload(user, await SettingsStore.load(db, GeneralSettings))
 
 
 @router.post("/login")
@@ -413,7 +420,7 @@ async def login(
     token, expires_at = await create_login_session(db, user)
     await db.commit()
     _set_cookie(response, token, expires_at)
-    return _identity_payload(user, (await SettingsStore.load(db, GeneralSettings)).model_trust_enabled)
+    return _identity_payload(user, await SettingsStore.load(db, GeneralSettings))
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -434,7 +441,7 @@ async def me(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, str | bool]:
-    return _identity_payload(user, (await SettingsStore.load(db, GeneralSettings)).model_trust_enabled)
+    return _identity_payload(user, await SettingsStore.load(db, GeneralSettings))
 
 
 @router.get("/debug-token")

@@ -34,6 +34,26 @@
             <q-toggle v-model="agentAutoUpdateEnabled" color="primary" aria-label="Agents automatisch aktualisieren" :disable="settings.loading || settings.saving || !settings.loaded" />
           </q-item-section>
         </q-item>
+        <q-item class="q-py-md">
+          <q-item-section avatar top><q-icon name="code" color="primary" /></q-item-section>
+          <q-item-section>
+            <q-item-label class="text-subtitle2">Vor interaktiven Inhalten im Chat warnen</q-item-label>
+            <q-item-label caption>Fragt vor der Ausführung von JavaScript nach. Ohne Warnung starten sichtbare interaktive Inhalte in eigenen aktiven Chats automatisch.</q-item-label>
+          </q-item-section>
+          <q-item-section side top>
+            <q-toggle v-model="warnChatInteractivePreview" color="primary" aria-label="Vor interaktiven Inhalten im Chat warnen" :disable="settings.loading || settings.saving || !settings.loaded" />
+          </q-item-section>
+        </q-item>
+        <q-item class="q-py-md">
+          <q-item-section avatar top><q-icon name="code" color="primary" /></q-item-section>
+          <q-item-section>
+            <q-item-label class="text-subtitle2">Vor HTML-Vorschau in Dateien warnen</q-item-label>
+            <q-item-label caption>Fragt beim Wechsel in die HTML-Vorschau nach. Die Vorschau bleibt in beiden Fällen verfügbar.</q-item-label>
+          </q-item-section>
+          <q-item-section side top>
+            <q-toggle v-model="warnFileHtmlPreview" color="primary" aria-label="Vor HTML-Vorschau in Dateien warnen" :disable="settings.loading || settings.saving || !settings.loaded" />
+          </q-item-section>
+        </q-item>
       </q-list>
     </q-form>
     <q-list separator class="app-surface rounded-borders q-mt-md">
@@ -68,6 +88,8 @@ const $q = useQuasar()
 const formRef = ref(null)
 const publicBaseUrl = ref(settings.publicBaseUrl || '')
 const agentAutoUpdateEnabled = ref(settings.agentAutoUpdateEnabled)
+const warnChatInteractivePreview = ref(settings.warnChatInteractivePreview)
+const warnFileHtmlPreview = ref(settings.warnFileHtmlPreview)
 function originRule(value) {
   if (!value) return true
   try {
@@ -78,18 +100,25 @@ function originRule(value) {
 }
 async function load() {
   try {
-    const data = await settings.fetchSettings()
-    publicBaseUrl.value = data.publicBaseUrl || ''
-    agentAutoUpdateEnabled.value = data.agentAutoUpdateEnabled
+    await settings.fetchSettings()
+    syncForm()
   } catch { /* Central API toast. */ }
+}
+function syncForm() {
+  publicBaseUrl.value = settings.publicBaseUrl || ''
+  agentAutoUpdateEnabled.value = settings.agentAutoUpdateEnabled
+  warnChatInteractivePreview.value = settings.warnChatInteractivePreview
+  warnFileHtmlPreview.value = settings.warnFileHtmlPreview
 }
 async function save() {
   if (settings.loading || settings.saving || !settings.loaded) return
   if (!await formRef.value?.validate()) return
   try {
-    const data = await settings.saveSettings({ publicBaseUrl: publicBaseUrl.value, agentAutoUpdateEnabled: agentAutoUpdateEnabled.value })
-    publicBaseUrl.value = data.publicBaseUrl || ''
-    agentAutoUpdateEnabled.value = data.agentAutoUpdateEnabled
+    await settings.saveSettings({
+      publicBaseUrl: publicBaseUrl.value, agentAutoUpdateEnabled: agentAutoUpdateEnabled.value,
+      warnChatInteractivePreview: warnChatInteractivePreview.value, warnFileHtmlPreview: warnFileHtmlPreview.value
+    })
+    syncForm()
     $q.notify({ type: 'positive', message: 'Grundeinstellungen gespeichert.' })
   } catch { /* Central API toast. */ }
 }

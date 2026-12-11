@@ -5483,28 +5483,44 @@ async def test_provide_file_does_not_open_after_denial(tmp_path) -> None:
     context.root_files.open_file.assert_not_called()
 
 
-async def test_provide_file_supports_session_files(tmp_path) -> None:
+@pytest.mark.parametrize("filename", ["report.pdf", "report.html"])
+async def test_provide_file_supports_session_files(tmp_path, filename) -> None:
     call = ToolCall(
         id="provide",
         name="provide_file",
-        arguments={"root": "files", "path": "report.pdf"},
+        arguments={"root": "files", "path": filename},
     )
     context = _context(tmp_path, call)
-    context.root_files.write_file("session", "report.pdf", "report")
+    context.root_files.write_file("session", filename, "report")
     context.db.scalars.return_value = Mock(all=Mock(return_value=[]))
 
     result = await tool_registry.execute(call, context)
 
     payload = json.loads(result.content)
-    assert payload["filename"] == "report.pdf"
+    assert payload["filename"] == filename
     assert payload["root"] == "files"
     assert payload["sizeBytes"] == 6
     assert not {"revision", "downloadUrl", "fileId", "runId"} & payload.keys()
-    assert payload["path"] == "report.pdf"
+    assert payload["path"] == filename
     assert not result.attachments
     assert result.file_actions[0].file_id is not None
     assert result.file_actions[0].file_revision == 1
-    assert result.file_actions[0].path == "report.pdf"
+    assert result.file_actions[0].path == filename
+    assert result.file_actions[0].presentation == "result"
+
+
+async def test_render_html_revises_the_view_without_changing_published_content(tmp_path) -> None:
+    call = ToolCall("view", "render_html", {"title": "Calculator", "html": "<p>First</p>"})
+    context = _context(tmp_path, call)
+    first, = (await tool_registry.execute(call, context)).file_actions
+    call.arguments["html"] = "<p>Second</p>"
+    second, = (await tool_registry.execute(call, context)).file_actions
+
+    assert first.presentation == second.presentation == "interactive"
+    assert first.file_id == second.file_id
+    assert (first.file_revision, second.file_revision) == (1, 2)
+    with context.root_files.open_revision(first.path, first.file_revision) as published:
+        assert published.read() == b"<p>First</p>"
 
 
 async def test_provide_file_rejects_empty_managed_file(tmp_path) -> None:

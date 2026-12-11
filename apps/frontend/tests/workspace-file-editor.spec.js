@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createApp, h, nextTick, shallowReactive } from 'vue'
-import { Quasar, ClosePopup, QBtn, QCard, QCardActions, QCardSection, QDialog, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QSeparator, QSpace, QSpinner, QToolbar, QTooltip } from 'quasar'
+import { Quasar, ClosePopup, Dialog, QBtn, QCard, QCardActions, QCardSection, QDialog, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QSeparator, QSpace, QSpinner, QToolbar, QTooltip } from 'quasar'
 import { EditorView } from '@codemirror/view'
 import { Text } from '@codemirror/state'
 import { isolateHistory, redo, undo, undoDepth } from '@codemirror/commands'
@@ -66,7 +66,7 @@ async function mountEditor(initial = {}) {
   }) })
   app.use(Quasar, {
     components: { QBtn, QCard, QCardActions, QCardSection, QDialog, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QSeparator, QSpace, QSpinner, QToolbar, QTooltip },
-    directives: { ClosePopup }, config: { dark: false }
+    directives: { ClosePopup }, plugins: { Dialog }, config: { dark: false }
   })
   app.config.globalProperties.$q.dark.set(false)
   app.component('QResizeObserver', { setup(_props, { emit }) { resizeEditor = (width) => emit('resize', { width }); return () => null } })
@@ -399,6 +399,28 @@ it('previews the unsaved Markdown draft safely without replacing the editor', as
   expect(EditorView.findFromDOM(root.querySelector('.cm-editor'))).toBe(view)
   expect(undo(view)).toBe(true)
   expect(onContent).toHaveBeenLastCalledWith('# Original')
+})
+
+it('asks before previewing unsaved HTML and keeps the editor on cancellation', async () => {
+  const { view, onSave } = await mountEditor({ html: true, filename: 'report.html', modelValue: '<p>Original</p>' })
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '<p>Entwurf</p>' }, userEvent: 'input.type' })
+  await nextTick()
+  button('Vorschau anzeigen').click()
+  await vi.waitFor(() => button('Abbrechen', document.body))
+  button('Abbrechen', document.body).click()
+  await vi.waitFor(() => expect(document.body.textContent).not.toContain('Interaktive Vorschau ausführen?'))
+  expect(root.querySelector('iframe')).toBeNull()
+  expect(EditorView.findFromDOM(root.querySelector('.cm-editor'))).toBe(view)
+  button('Vorschau anzeigen').click()
+  await vi.waitFor(() => button('Ausführen', document.body))
+  button('Ausführen', document.body).click()
+  const frame = await vi.waitFor(() => {
+    const iframe = root.querySelector('iframe')
+    expect(iframe).not.toBeNull()
+    return iframe
+  })
+  expect(frame.getAttribute('srcdoc')).toContain('<p>Entwurf</p>')
+  expect(onSave).not.toHaveBeenCalled()
 })
 
 it('uses real undo/redo icon actions independently of saving and keeps discard in the menu', async () => {

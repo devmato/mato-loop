@@ -107,6 +107,7 @@ class ToolFileAction:
     archive_root_contents: bool = False
     file_id: str | None = None
     file_revision: int | None = None
+    presentation: Literal["result", "interactive"] = "result"
 
 
 @dataclass(slots=True)

@@ -58,6 +58,17 @@ Markiere im Quelltext eine Stelle und wähle das Kommentarsymbol direkt an der A
 !!! warning "Gleichzeitige Änderungen abstimmen"
     Agentenänderungen arbeiten gegen den Dateiinhalt bei der Tool-Ausführung, nicht gegen einen beim früheren Lesen festgehaltenen Gesamtstand. Vollständiges Schreiben kann vorhandene Inhalte ersetzen. Vermeide parallele Änderungen derselben Computerdatei und prüfe anschließend den Diff; interne Schreibsperren halten externe Programme nicht auf.
 
+## Interaktive HTML-Dateien ansehen
+
+Bitte den Agenten um eine interaktive Ansicht im Chat, etwa für einen Rechner oder ein filterbares Diagramm. Der Inhalt erscheint direkt im Chat. Über **Vorschau im Vollbild öffnen** bekommst du mehr Platz. Spätere Dateiänderungen ersetzen die veröffentlichte Version nicht. Für ein statisches Ablaufdiagramm genügt Mermaid.
+
+Sichtbare interaktive Vorschauen in eigenen Chats starten standardmäßig automatisch. Unter **Administration → Grundeinstellungen** kann ein Admin **Vor interaktiven Inhalten im Chat warnen** einschalten. Dann wählst du **Starten** und bestätigst die Ausführung. Ob der Agent neue Ansichten erstellen kann, lässt sich separat unter **Administration → Tools → Verfügbarkeit** beim Tool **Interaktive Ansicht** einstellen.
+
+Öffne normale HTML-Anhänge im Control Center und wechsle wie bei Markdown über **Vorschau anzeigen** und **Quelltext anzeigen** zwischen Vorschau und Quelltext. Das gilt auch für HTML unter **Computer-Dateien**. Im Editor zeigt die Vorschau deinen aktuellen Entwurf, ohne ihn zu speichern. **Vor HTML-Vorschau in Dateien warnen** ist standardmäßig an und lässt sich unabhängig von der Chat-Warnung unter **Grundeinstellungen** ändern.
+
+!!! warning "JavaScript wird beim Öffnen ausgeführt"
+    Öffne nur HTML aus einer Quelle, der du vertraust. Die Vorschau läuft getrennt von MatoLoop und blockiert externe Ressourcen, ist aber keine vollständige Netzwerksperre. Bette keine vertraulichen Daten ein. Beim Öffnen einer heruntergeladenen HTML-Datei außerhalb von MatoLoop gilt dieser Schutz nicht.
+
 ## Versionen ansehen und wiederherstellen
 
 Nur Dateien der **Ablage** besitzen gespeicherte Vollversionen. Öffne deren Versionsansicht zum Anzeigen, Herunterladen oder Aktivieren einer älteren Version. Aktivieren ersetzt den aktuellen Inhalt, erhält aber alle gespeicherten Versionen. Umbenennen und Verschieben erhalten Dateiidentität und Verlauf; Kopieren erzeugt eine eigenständige Datei.

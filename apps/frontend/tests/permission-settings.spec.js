@@ -61,16 +61,19 @@ it.each([[builtinId, 'instance'], [ownId, 'personal']])('saves native loading th
   await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith(`/integrations/profiles/${profileId}/availability`, { integrationToolLoading: 'native' }, { params: { scope } }))
 })
 
-it('saves the public address and agent updates and links to provider and tool settings', async () => {
-  const current = { publicBaseUrl: null, effectivePublicBaseUrl: 'https://mato.test', publicUrlSource: 'automatic', modelTrustEnabled: true, agentAutoUpdateEnabled: false }
+it('saves general settings and links to provider and tool settings', async () => {
+  const current = { publicBaseUrl: null, effectivePublicBaseUrl: 'https://mato.test', publicUrlSource: 'automatic', modelTrustEnabled: true, agentAutoUpdateEnabled: false, warnChatInteractivePreview: false, warnFileHtmlPreview: true }
   api.get.mockResolvedValue({ data: current })
-  api.put.mockResolvedValue({ data: current })
-  await mount(GeneralPage, {}, '/tools', 'settings-tools')
+  api.put.mockResolvedValue({ data: { ...current, warnChatInteractivePreview: true, warnFileHtmlPreview: false } })
+  const { pinia } = await mount(GeneralPage, {}, '/tools', 'settings-tools')
   await vi.waitUntil(() => root.querySelector('button:not([disabled])'))
   expect(root.textContent).toContain('Öffentliche Adresse')
   expect([...root.querySelectorAll('a')].map(link => link.getAttribute('href'))).toEqual(['/admin/providers?tab=general', '/admin/tools?tab=general'])
+  root.querySelector('[aria-label="Vor interaktiven Inhalten im Chat warnen"]').click()
+  root.querySelector('[aria-label="Vor HTML-Vorschau in Dateien warnen"]').click()
   root.querySelector('button').click()
-  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/general-settings', { publicBaseUrl: null, agentAutoUpdateEnabled: false }))
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/general-settings', { publicBaseUrl: null, agentAutoUpdateEnabled: false, warnChatInteractivePreview: true, warnFileHtmlPreview: false }))
+  expect(useAuthStore(pinia)).toMatchObject({ warnChatInteractivePreview: true, warnFileHtmlPreview: false })
 })
 
 it('saves a personal language without changing instance settings', async () => {

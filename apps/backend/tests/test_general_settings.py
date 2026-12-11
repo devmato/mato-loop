@@ -80,13 +80,14 @@ async def test_admin_public_url_is_saved_and_used_by_next_oauth_login(monkeypatc
 
 
 async def test_model_trust_switch_preserves_stored_general_settings(monkeypatch, http_request):
-    settings = GeneralSettings(default_timezone="UTC", publicBaseUrl="https://public.example.test")
+    settings = GeneralSettings(default_timezone="UTC", publicBaseUrl="https://public.example.test", warnChatInteractivePreview=True)
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda _db, kind, **_: settings if kind is GeneralSettings else kind()))
     monkeypatch.setattr(SettingsStore, "save", AsyncMock())
     result = await general_settings.update_general_settings(
-        general_settings.GeneralSettingsUpdate(modelTrustEnabled=False), http_request, AsyncMock()
+        general_settings.GeneralSettingsUpdate(modelTrustEnabled=False, warnFileHtmlPreview=False), http_request, AsyncMock()
     )
     assert (result["modelTrustEnabled"], settings.model_trust_enabled, settings.default_timezone, settings.public_base_url) == (False, False, "UTC", "https://public.example.test")
+    assert (result["warnChatInteractivePreview"], result["warnFileHtmlPreview"]) == (True, False)
 
 
 async def test_lowering_debug_budget_prunes_before_commit(monkeypatch, http_request):

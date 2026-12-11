@@ -17,6 +17,10 @@ import {
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/u
 
+export async function fetchFileRevisionPreview(revision, params, options = {}) {
+  return (await api.get(`/workspace/files/revisions/${revision}/preview`, { params, ...options })).data
+}
+
 export const useWorkspaceStore = defineStore('workspace', {
   state: () => ({
     scope: 'session',
@@ -746,9 +750,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     },
     async revisionPreview(path, revision, fileId = null) {
       if (this.scope !== 'session' || !this.sessionId) return null
-      return (await api.get(`/workspace/files/revisions/${revision}/preview`, {
-        params: this.readRequestParams({ path, ...(fileId ? { file_id: fileId } : {}) })
-      })).data
+      return fetchFileRevisionPreview(revision, this.readRequestParams({ path, ...(fileId ? { file_id: fileId } : {}) }))
     },
     revisionDownloadUrl(path, revision, fileId = null, action = 'download') {
       if (this.scope !== 'session' || !this.sessionId) return ''

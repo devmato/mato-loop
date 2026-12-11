@@ -20,9 +20,8 @@
         <q-btn class="workspace-editor__secondary" flat round dense icon="wrap_text" :color="wrap ? 'primary' : undefined" :aria-pressed="wrap" aria-label="Zeilenumbruch" @click="toggleWrap">
           <q-tooltip>Zeilenumbruch</q-tooltip>
         </q-btn>
-        <q-btn v-if="markdown" flat round dense :disable="diffActive" :icon="mode === 'preview' ? 'code' : 'visibility'" :color="mode === 'preview' ? 'primary' : undefined" :aria-pressed="mode === 'preview'" aria-label="Markdown-Vorschau" @click="mode = mode === 'source' ? 'preview' : 'source'">
-          <q-tooltip>{{ mode === 'preview' ? 'Quelltext anzeigen' : 'Markdown-Vorschau' }}</q-tooltip>
-        </q-btn>
+        <FilePreviewToggle v-if="markdown || html" :active="mode === 'preview'" :disabled="diffActive"
+          :label="markdown ? 'Markdown-Vorschau' : ''" @toggle="togglePreview" />
         <q-btn v-if="comparison" flat round dense icon="difference" :color="diffActive ? 'primary' : undefined" :aria-pressed="diffActive" :disable="saving || (diffActive && comparison.deleted)" aria-label="Git-Diff umschalten" @click="emit('update:diffActive', !diffActive)">
           <q-tooltip>{{ comparison.deleted ? 'Datei gelöscht – nur Diff verfügbar' : diffActive ? 'Quelltext anzeigen' : 'Gespeicherten Arbeitsstand mit HEAD vergleichen' }}</q-tooltip>
         </q-btn>
@@ -60,7 +59,8 @@
     <FileEditorComments v-if="commentScope" v-show="sourceActive" ref="comments" :scope="commentScope"
       :editor="sourceView" :can-attach="canAttachComment" :saved-content="savedContent" :active="sourceActive" :jump="sourceActive ? commentJump : null"
       @count="commentCount = $event" @attach="emit('attach-comment', $event)" @jumped="emit('comment-jumped', $event)" />
-    <div v-if="!diffActive && mode === 'preview'" class="workspace-editor__preview col scroll q-pa-md">
+    <HtmlFilePreview v-if="!diffActive && mode === 'preview' && html" class="col" :filename="filename" :html="modelValue" />
+    <div v-else-if="!diffActive && mode === 'preview'" class="workspace-editor__preview col scroll q-pa-md">
       <MessageContent :content="modelValue" :allow-images="false" />
     </div>
     <template v-if="diffActive">
@@ -90,6 +90,9 @@ import { MergeView, unifiedMergeView } from '@codemirror/merge'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import { apiErrorMessage } from 'src/utils/api-errors'
 import MessageContent from 'src/features/chat/components/MessageContent.vue'
+import FilePreviewToggle from './FilePreviewToggle.vue'
+import HtmlFilePreview from './HtmlFilePreview.vue'
+import { useHtmlPreviewPermission } from '../html-preview-permission'
 import FileEditorComments from './FileEditorComments.vue'
 
 defineOptions({ name: 'WorkspaceFileEditor' })
@@ -99,6 +102,8 @@ const props = defineProps({
   session: { type: Object, default: null },
   showToolbar: { type: Boolean, default: true },
   markdown: Boolean,
+  html: Boolean,
+  skipPreviewWarning: Boolean,
   saving: Boolean,
   dirty: Boolean,
   readonly: Boolean,
@@ -122,6 +127,20 @@ const diffReason = computed(() => ({
   unchanged: 'Für diese Datei liegt kein aktueller Git-Diff vor.'
 })[props.comparison?.reason])
 const mode = ref('source')
+const allowHtmlPreview = useHtmlPreviewPermission()
+let previewContext = 0
+async function togglePreview() {
+  if (mode.value === 'preview') {
+    mode.value = 'source'
+    return
+  }
+  if (props.html) {
+    const context = previewContext
+    const key = JSON.stringify([props.filename, props.modelValue])
+    if (!await allowHtmlPreview(key, props.skipPreviewWarning) || context !== previewContext) return
+  }
+  if (!props.diffActive) mode.value = 'preview'
+}
 const sourceActive = computed(() => mode.value === 'source' && !props.diffActive)
 const comments = ref(null)
 const commentCount = ref(0)
@@ -318,6 +337,10 @@ watch(() => props.modelValue, (content) => {
   void loadLanguage()
 })
 watch(() => props.filename, loadLanguage)
+watch([() => props.filename, () => props.modelValue, () => props.html, () => props.diffActive], () => {
+  previewContext += 1
+  if (props.html) mode.value = 'source'
+}, { flush: 'sync' })
 watch(() => props.commentJump, (jump) => { if (jump) mode.value = 'source' }, { immediate: true })
 watch(() => $q.dark.isActive, (dark) => {
   for (const editor of editorViews()) editor.dispatch({ effects: theme.reconfigure(dark ? oneDark : []) })
@@ -369,6 +392,7 @@ async function renderDiff() {
 }
 watch([() => props.diffActive, () => props.comparison, splitDiff], renderDiff, { immediate: true })
 onBeforeUnmount(() => {
+  previewContext += 1
   destroyDiff()
   languageVersion += 1
   view?.destroy()

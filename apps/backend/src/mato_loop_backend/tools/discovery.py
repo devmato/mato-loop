@@ -27,7 +27,7 @@ from mato_loop_backend.tools.validation import argument_error
 DEFERRED_BUILTINS = frozenset({
     "list_execution_agents", "select_execution_agent",
     "customize_matoloop",
-    "download_file", "fetch_transcript", "generate_qr_code", "read_qr_code",
+    "download_file", "fetch_transcript", "generate_qr_code", "read_qr_code", "render_html",
     "generate_image", "edit_image", "generate_speech", "generate_audio",
     "transcribe_audio", "analyze_video", "analyze_audio", "session_browse",
     "list_automations", "get_automation", "create_automation", "edit_automation",
@@ -63,6 +63,7 @@ SEARCH_TOOLS = ToolDefinition(
         "or request_session_permissions to prepare unattended access. "
         "On explicit request, search for session_handoff to start or brief a chat, or project_create to create a project. "
         "Find fetch_transcript for published YouTube captions; webfetch cannot fetch captions. "
+        "Find render_html for interactive views; use Mermaid for static flows. "
         "Find list_execution_agents for a computer ID, or select_execution_agent to change the selected computer. "
         "In chat, search for notify or silence only if the user explicitly requests a notice or quiet completion. "
         "Search does not execute tools or grant permissions."
@@ -169,6 +170,9 @@ def offer_integration_tools(
     native_names: frozenset[str] | None = None,
 ) -> EffectiveToolSet:
     instances = {str(item.id): item for item in settings.instances if item.enabled}
+    has_search = "search_tools" in toolset.tools
+    if not defer_builtins or not has_search or delegated:
+        toolset = toolset.without("render_html")
     builtins = {
         name for name, tool in toolset.tools.items()
         if tool.source_type == "builtin" and name not in required_names

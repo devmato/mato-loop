@@ -13,7 +13,9 @@ function identityFrom(data, authenticated = data.authenticated) {
     username: data.username ?? null,
     isAdmin: Boolean(data.isAdmin ?? data.is_admin),
     hasLocalPassword: data.hasLocalPassword ?? data.has_local_password ?? true,
-    modelTrustEnabled: data.modelTrustEnabled ?? data.model_trust_enabled ?? true
+    modelTrustEnabled: data.modelTrustEnabled ?? data.model_trust_enabled ?? true,
+    warnChatInteractivePreview: !authenticated || (data.warnChatInteractivePreview ?? data.warn_chat_interactive_preview) !== false,
+    warnFileHtmlPreview: !authenticated || (data.warnFileHtmlPreview ?? data.warn_file_html_preview) !== false
   }
 }
 
@@ -39,7 +41,9 @@ export const useAuthStore = defineStore('auth', {
     username: null,
     isAdmin: false,
     hasLocalPassword: true,
-    modelTrustEnabled: true
+    modelTrustEnabled: true,
+    warnChatInteractivePreview: true,
+    warnFileHtmlPreview: true
   }),
   actions: {
     async clearIdentityState() {
