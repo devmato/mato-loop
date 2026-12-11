@@ -26,6 +26,7 @@ from mato_loop_backend.db.session import AsyncSessionFactory, engine
 from mato_loop_backend.diagnostics.logs import install_backend_log_handler
 from mato_loop_backend.diagnostics.mcp import create_debug_mcp, debug_mcp_mount
 from mato_loop_backend.diagnostics.service import diagnostic_retention_loop, stop_diagnostic_writer
+from mato_loop_backend.diagnostics.timing import monitor_event_loop_lag
 from mato_loop_backend.execution.maintenance import stop_auto_updates
 from mato_loop_backend.execution.terminals import terminal_coordinator
 from mato_loop_backend.files.storage import SessionStorage
@@ -205,6 +206,7 @@ async def _application_lifespan(_app: FastAPI):
     TelegramScheduler.start()
     TeamsScheduler.start()
     diagnostic_retention_task = asyncio.create_task(diagnostic_retention_loop())
+    event_loop_lag_task = asyncio.create_task(monitor_event_loop_lag())
     try:
         try:
             async with AsyncSessionFactory() as db, db.begin():
@@ -216,7 +218,8 @@ async def _application_lifespan(_app: FastAPI):
         debug_mcp_mount.app = None
         await stop_auto_updates()
         diagnostic_retention_task.cancel()
-        await asyncio.gather(diagnostic_retention_task, return_exceptions=True)
+        event_loop_lag_task.cancel()
+        await asyncio.gather(diagnostic_retention_task, event_loop_lag_task, return_exceptions=True)
         try:
             await debug_mcp_stack.aclose()
         except Exception:

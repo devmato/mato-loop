@@ -1357,6 +1357,15 @@ class DreamingService:
         from mato_loop_backend.memory.session_summaries import prepare_summary
 
         state = await db.scalar(select(MemoryDreamState).where(MemoryDreamState.session_id == session.id))
+        next_check = now + timedelta(minutes=memory.dreaming_interval_minutes)
+
+        def schedule_check(at: datetime) -> None:
+            nonlocal state
+            if state is None:
+                state = MemoryDreamState(session_id=session.id)
+                db.add(state)
+            state.next_scheduled_at = at
+
         messages = await DreamingService._next_messages(
             db, session.id, state.last_processed_message_id if state else None, memory.dreaming_max_batch_messages,
         ) if memory.memory_extraction_enabled else []
@@ -1370,11 +1379,15 @@ class DreamingService:
         if not messages:
             messages = summary_messages
         if not messages:
+            if trigger == MemoryDreamTrigger.SCHEDULED:
+                schedule_check(next_check)
             return None
         latest_at = messages[-1].created_at
-        if (trigger == MemoryDreamTrigger.SCHEDULED and latest_at is not None
-                and latest_at > now - timedelta(minutes=memory.dreaming_idle_minutes)):
-            return None
+        if trigger == MemoryDreamTrigger.SCHEDULED and latest_at is not None:
+            idle_at = latest_at + timedelta(minutes=memory.dreaming_idle_minutes)
+            if idle_at > now:
+                schedule_check(idle_at)
+                return None
         run = MemoryDreamRun(
             session_id=session.id,
             status=MemoryDreamStatus.QUEUED.value,
@@ -1395,6 +1408,7 @@ class DreamingService:
         )) if memory_pending else None
         if existing is not None:
             if trigger != MemoryDreamTrigger.MANUAL:
+                schedule_check(next_check)
                 return None
             existing.status = MemoryDreamStatus.QUEUED.value
             existing.trigger = trigger.value
@@ -1408,11 +1422,8 @@ class DreamingService:
                 existing.summary_status = "pending"
                 existing.summary_error = None
             return existing
-        if state is None:
-            state = MemoryDreamState(session_id=session.id)
-            db.add(state)
         db.add(run)
-        state.next_scheduled_at = now + timedelta(minutes=memory.dreaming_interval_minutes)
+        schedule_check(next_check)
         return run
 
     @staticmethod

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 from dataclasses import dataclass
@@ -15,6 +16,8 @@ EMBEDDING_SERVED_MODEL = "matoloop-memory"
 EMBEDDING_DIMENSIONS = 384
 QUERY_PREFIX = "query: "
 DOCUMENT_PREFIX = "passage: "
+# Keep the work already submitted when a search arrives small.
+INDEX_REQUEST_SIZE = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +86,9 @@ class InfinityEmbeddingClient:
         self._query_timeout = config.embedding_query_timeout_seconds
         self._index_timeout = config.embedding_index_timeout_seconds
         self._client = client
+        self._index_request = asyncio.Lock()
+        self._queries_finished = asyncio.Event()
+        self._active_queries = 0
 
     @property
     def _http(self) -> httpx.AsyncClient:
@@ -109,24 +115,38 @@ class InfinityEmbeddingClient:
         )
 
     async def embed_query(self, text: str) -> list[float]:
-        vectors = await self._embed([f"{QUERY_PREFIX}{text.strip()}"], timeout=self._query_timeout)
+        vectors = await self._embed_queries([text], timeout=self._query_timeout)
         return vectors[0]
 
     async def embed_queries(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        return await self._embed(
-            [f"{QUERY_PREFIX}{text.strip()}" for text in texts],
-            timeout=self._index_timeout,
-        )
+        return await self._embed_queries(texts, timeout=self._index_timeout)
+
+    async def _embed_queries(self, texts: list[str], *, timeout: float) -> list[list[float]]:
+        self._active_queries += 1
+        self._queries_finished.clear()
+        try:
+            return await self._embed([f"{QUERY_PREFIX}{text.strip()}" for text in texts], timeout=timeout)
+        finally:
+            self._active_queries -= 1
+            if not self._active_queries:
+                self._queries_finished.set()
 
     async def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        if not texts:
-            return []
-        return await self._embed(
-            [f"{DOCUMENT_PREFIX}{text.strip()}" for text in texts],
-            timeout=self._index_timeout,
-        )
+        vectors: list[list[float]] = []
+        try:
+            async with asyncio.timeout(self._index_timeout):
+                for start in range(0, len(texts), INDEX_REQUEST_SIZE):
+                    inputs = [f"{DOCUMENT_PREFIX}{text.strip()}" for text in texts[start:start + INDEX_REQUEST_SIZE]]
+                    async with self._index_request:
+                        # Do not block searches on the lock for an in-flight index request.
+                        while self._active_queries:
+                            await self._queries_finished.wait()
+                        vectors.extend(await self._embed(inputs, timeout=self._index_timeout))
+        except TimeoutError as exc:
+            raise EmbeddingError("memory.embeddingUnavailable", transient=True) from exc
+        return vectors
 
     async def _embed(self, inputs: list[str], *, timeout: float) -> list[list[float]]:
         try:

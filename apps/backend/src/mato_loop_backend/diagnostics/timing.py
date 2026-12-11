@@ -134,6 +134,29 @@ def serialization_timing() -> Iterator[None]:
             timing.serialization_s += perf_counter() - started
 
 
+async def monitor_event_loop_lag() -> None:
+    """Log one aggregate per minute when the process misses its wakeups."""
+    loop = asyncio.get_running_loop()
+    sample_interval = 0.1
+    report_at = loop.time() + 60
+    slow_samples = 0
+    max_lag_s = 0.0
+    while True:
+        expected = loop.time() + sample_interval
+        await asyncio.sleep(sample_interval)
+        now = loop.time()
+        lag_s = now - expected
+        if lag_s > 0.1:
+            slow_samples += 1
+            max_lag_s = max(max_lag_s, lag_s)
+        if now >= report_at:
+            if slow_samples:
+                logger.warning("Event loop lag: max_ms=%.0f samples_over_100ms=%d", max_lag_s * 1000, slow_samples)
+            report_at = now + 60
+            slow_samples = 0
+            max_lag_s = 0.0
+
+
 class TimedQueuePool(AsyncAdaptedQueuePool):
     def connect(self):
         timing = _current()

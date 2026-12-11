@@ -332,11 +332,15 @@ async def prepare_memory_context(
                 ):
                     # Preserve the loaded run state without holding a connection across the embedding call.
                     await db.commit()
+                    embedding_started = time.monotonic()
                     try:
                         query_embedding = await embedding_client.embed_query(rag_query)
                     except EmbeddingError:
                         semantic_enabled = False
+                    finally:
+                        mark("memoryEmbeddingMs", embedding_started)
                 if rag_query and not suppressed and settings.automatic_memory_snippet_limit > 0:
+                    search_started = time.monotonic()
                     cache.automatic_memories = (
                         await MemoryRetrievalService.retrieve(
                             db, owner_id=session.user_id, mode=MemoryRetrieveMode.SEARCH,
@@ -348,7 +352,9 @@ async def prepare_memory_context(
                             exact_names=names,
                         )
                     ).items
+                    mark("memorySearchMs", search_started)
                 if rag_query and episode_query_enabled and settings.automatic_session_snippet_limit > 0:
+                    search_started = time.monotonic()
                     cache.relevant_episodes = (
                         await EpisodeRetrievalService.retrieve(
                             db, owner_id=session.user_id, current_session_id=session.id,
@@ -364,10 +370,12 @@ async def prepare_memory_context(
                             include_summaries=settings.session_summaries_enabled,
                         )
                     ).references
+                    mark("memoryEpisodeSearchMs", search_started)
                 if episode_query_enabled and settings.recent_session_snippet_limit > 0 and (
                     _session_bootstrap_requested(records)
                     or _recent_episode_overview_requested(records)
                 ):
+                    recent_started = time.monotonic()
                     cache.recent_episodes = (
                         await EpisodeRetrievalService.recent(
                             db, owner_id=session.user_id, current_session_id=session.id,
@@ -378,6 +386,7 @@ async def prepare_memory_context(
                             project_id=session.project_id,
                         )
                     ).references
+                    mark("memoryRecentEpisodesMs", recent_started)
             else:
                 cache.automatic_memories = (
                     await MemoryService.automatic_context_by_ids(
@@ -405,11 +414,13 @@ async def prepare_memory_context(
             if settings.session_summaries_enabled:
                 from mato_loop_backend.memory.session_summaries import selected_summaries
 
+                summaries_started = time.monotonic()
                 cache.session_summaries = await selected_summaries(
                     db, [*(cache.relevant_episodes or []), *(cache.recent_episodes or [])],
                     owner_id=session.user_id, current_session_id=session.id,
                     project_id=session.project_id, trust=trust_level, cached=cache.session_summaries,
                 )
+                mark("memorySummariesMs", summaries_started)
             else:
                 cache.session_summaries = {}
             automatic_payload, episode_payload, bounded_project_index = _bounded_automatic_payload(

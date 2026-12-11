@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock
@@ -65,6 +66,42 @@ async def test_infinity_client_applies_e5_prefixes_and_preserves_batch_order() -
     ]
     assert query[0] == 1.0
     assert [vector[0] for vector in documents] == [1.0, 2.0]
+
+
+async def test_index_requests_yield_to_an_active_query_between_batches() -> None:
+    first_batch_started = asyncio.Event()
+    release_first_batch = asyncio.Event()
+    query_started = asyncio.Event()
+    release_query = asyncio.Event()
+    trace = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        trace.append(inputs)
+        if inputs[0] == f"{DOCUMENT_PREFIX}1":
+            first_batch_started.set()
+            await release_first_batch.wait()
+        elif inputs[0] == f"{QUERY_PREFIX}search":
+            query_started.set()
+            await release_query.wait()
+            trace.append("query finished")
+        return httpx.Response(200, json={"model": EMBEDDING_SERVED_MODEL, "data": [
+            {"index": i, "embedding": _vector()} for i in range(len(inputs))
+        ]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = InfinityEmbeddingClient(http)
+        async with asyncio.TaskGroup() as group:
+            group.create_task(client.embed_documents(["1", "2", "3"]))
+            await first_batch_started.wait()
+            group.create_task(client.embed_query("search"))
+            await query_started.wait()
+            release_first_batch.set()
+            await asyncio.sleep(0)
+            release_query.set()
+
+    assert trace == [[f"{DOCUMENT_PREFIX}1", f"{DOCUMENT_PREFIX}2"], [f"{QUERY_PREFIX}search"],
+                     "query finished", [f"{DOCUMENT_PREFIX}3"]]
 
 
 async def test_infinity_client_rejects_invalid_dimensions() -> None:

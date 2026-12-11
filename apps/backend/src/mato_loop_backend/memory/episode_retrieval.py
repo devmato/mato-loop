@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import JSON, String, and_, func, or_, select
+from sqlalchemy import JSON, String, and_, func, or_, select, true
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -163,35 +163,26 @@ class EpisodeRetrievalService:
     ) -> ProjectSessionIndex:
         if limit <= 0:
             raise ValueError("project session index limit must be positive")
-        latest_messages = (
+        latest_message = (
             select(
                 Message.id.label("message_id"),
-                Message.session_id.label("session_id"),
                 Message.created_at.label("created_at"),
-                func.row_number()
-                .over(
-                    partition_by=Message.session_id,
-                    order_by=(Message.created_at.desc(), Message.id.desc()),
-                )
-                .label("position"),
             )
-            .where(*_eligible_filters())
-            .subquery()
+            .where(Message.session_id == ChatSession.id, *_eligible_filters())
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+            .correlate(ChatSession)
+            .lateral()
         )
         rows = (
             await db.execute(
                 select(
                     ChatSession.id,
                     ChatSession.title,
-                    latest_messages.c.message_id,
+                    latest_message.c.message_id,
                 )
-                .join(
-                    latest_messages,
-                    and_(
-                        latest_messages.c.session_id == ChatSession.id,
-                        latest_messages.c.position == 1,
-                    ),
-                )
+                .select_from(ChatSession)
+                .join(latest_message, true())
                 .where(
                     ChatSession.user_id == owner_id,
                     ChatSession.id != current_session_id,
@@ -202,7 +193,7 @@ class EpisodeRetrievalService:
                     *session_visibility_filters(readable_by),
                 )
                 .order_by(
-                    latest_messages.c.created_at.desc(),
+                    latest_message.c.created_at.desc(),
                     ChatSession.id.desc(),
                 )
                 .limit(limit + 1)
