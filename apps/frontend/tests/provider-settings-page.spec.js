@@ -36,12 +36,12 @@ it('keeps global and personal lists and creation scopes separate when switching 
     if (url === '/providers' && config?.params?.scope === 'personal') return Promise.resolve({ data: {
       providers: [
         { id: 'mine', name: 'Privat', adapterType: 'openai-compatible', enabled: true, config: { baseUrl: 'https://mine.example' } },
-        { id: 'claude', name: 'Anthropic', adapterType: 'anthropic', enabled: true }
+        { id: 'claude', name: 'Anthropic', adapterType: 'anthropic', enabled: true, supportsUsageAccounting: true }
       ],
       models: []
     } })
     if (url === '/token-usage/me' && config?.params?.providerId === 'claude' && config.params.period === '30') return Promise.resolve({ data: [
-      { provider_id: 'claude', cost: { usd: '0.125', unpricedAttempts: 0 } }
+      { provider_id: 'claude', provider_usage: { amount: '0.125', unit: 'USD', source: 'estimated', missingAttempts: 0 } }
     ] })
     throw new Error(`Unexpected request: ${url}`)
   })

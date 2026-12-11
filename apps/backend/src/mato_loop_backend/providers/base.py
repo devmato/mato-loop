@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -288,6 +288,15 @@ class ProviderRequest:
     anthropic_system_updates: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class ReportedUsage:
+    nano_units: int
+    unit: str
+
+
+ReportedUsageReader = Callable[[Mapping[str, Any]], ReportedUsage | None]
+
+
 @dataclass(slots=True)
 class ProviderResult:
     content: str = ""
@@ -297,6 +306,7 @@ class ProviderResult:
     finish_reason: str | None = None
     reasoning: PublicReasoning | None = None
     cache_diagnostic: dict[str, Any] = field(default_factory=dict, repr=False)
+    reported_usage: ReportedUsage | None = None
 
 
 class ProviderError(RuntimeError):

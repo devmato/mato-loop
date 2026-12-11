@@ -296,15 +296,17 @@
             Letzter bekannter Stand: {{ formatDate(Date.parse(activeQuota.data.observedAt)) }}
           </p>
         </q-card-section>
-        <q-card-section v-if="costProviderId" class="q-pt-none" :aria-busy="usage.loading">
-          <AppSelect v-model="costPeriod" outlined emit-value map-options label="Zeitraum" :options="usagePeriods" :disable="usage.loading" />
-          <p v-if="usage.loading" class="app-muted q-mt-md q-mb-none" role="status">Kostenschätzung wird geladen …</p>
-          <p v-else-if="usage.loadFailed" class="app-muted q-mt-md q-mb-none" role="status">Die Kostenschätzung konnte nicht geladen werden.</p>
+        <q-card-section v-if="usageDataProviderId" class="q-pt-none" :aria-busy="usage.loading">
+          <AppSelect v-model="usagePeriod" outlined emit-value map-options label="Zeitraum" :options="usagePeriods" :disable="usage.loading" />
+          <p v-if="usage.loading" class="app-muted q-mt-md q-mb-none" role="status">Verbrauch wird geladen …</p>
+          <p v-else-if="usage.loadFailed" class="app-muted q-mt-md q-mb-none" role="status">Der Verbrauch konnte nicht geladen werden.</p>
           <template v-else>
-            <p v-if="costTotal.usd != null" class="text-subtitle1 q-mt-md q-mb-xs">{{ formatUsageCost(costTotal.usd) }} US‑$</p>
-            <p v-else class="app-muted q-mt-md q-mb-xs">Keine Kostenschätzung für diesen Zeitraum verfügbar.</p>
-            <p class="text-caption app-muted q-mb-none">Schätzung zu Listenpreisen für in MatoLoop erfasste Aufrufe.</p>
-            <p v-if="costTotal.unpricedAttempts" class="text-caption app-muted q-mb-none">Nicht berechenbare Aufrufe: {{ costTotal.unpricedAttempts }}</p>
+            <p v-if="!usageTotals.length" class="app-muted q-mt-md q-mb-xs">Keine Verbrauchsdaten für diesen Zeitraum verfügbar.</p>
+            <div v-for="total in usageTotals" :key="`${total.unit}:${total.source}`">
+              <p class="text-subtitle1 q-mt-md q-mb-xs">{{ formatProviderUsage(total) }}</p>
+              <p class="text-caption app-muted q-mb-none">{{ providerUsageLabel(total) }} · Nur Aufrufe in MatoLoop</p>
+              <p v-if="total.missingAttempts" class="text-caption app-muted q-mb-none">Unvollständig: {{ total.missingAttempts }} {{ total.missingAttempts === 1 ? 'Aufruf' : 'Aufrufe' }} ohne Wert</p>
+            </div>
           </template>
         </q-card-section>
         <q-card-actions align="right">
@@ -357,7 +359,7 @@ import { useProviderStore } from 'stores/providers'
 import { useAuthStore } from 'stores/auth'
 import PersonalSettingsGate from 'src/features/settings/PersonalSettingsGate.vue'
 import { useGeneralSettingsStore } from 'src/features/settings/general-settings-store'
-import { formatUsageCost, usagePeriods, useTokenUsageStore } from 'src/features/settings/token-usage-store'
+import { formatProviderUsage, providerUsageLabel, usagePeriods, useTokenUsageStore } from 'src/features/settings/token-usage-store'
 
 defineOptions({ name: 'ProviderSettingsPage' })
 
@@ -409,33 +411,36 @@ const personalBlocked = computed(() => !providers.personalProvidersEnabled && !a
 const canEdit = (provider) => provider.scope === scope.value && (admin ? auth.isAdmin : !personalBlocked.value)
 const canShowQuota = (provider) => canEdit(provider) && provider.supportsAccountQuota
   && provider.enabled && provider.hasCredential
-const canShowCosts = (provider) => canEdit(provider) && provider.adapterType === 'anthropic'
-const canShowUsage = (provider) => canShowQuota(provider) || canShowCosts(provider)
+const canShowUsageData = (provider) => canEdit(provider) && provider.supportsUsageAccounting
+const canShowUsage = (provider) => canShowQuota(provider) || canShowUsageData(provider)
 const usageProviderId = ref(null)
 const usageProvider = computed(() => llmProviders.value.find(provider => provider.id === usageProviderId.value && canShowUsage(provider)))
 const quotaProvider = computed(() => usageProvider.value && canShowQuota(usageProvider.value) ? usageProvider.value : null)
 const activeQuota = useAccountQuota(computed(() => quotaProvider.value?.id))
-const costProviderId = computed(() => usageProvider.value && canShowCosts(usageProvider.value) ? usageProvider.value.id : null)
-const costPeriod = ref('30')
-const costTotal = computed(() => {
-  let usd = null
-  let unpricedAttempts = 0
+const usageDataProviderId = computed(() => usageProvider.value && canShowUsageData(usageProvider.value) ? usageProvider.value.id : null)
+const usagePeriod = ref('30')
+const usageTotals = computed(() => {
+  const totals = new Map()
   for (const row of usage.rows) {
-    if (row.provider_id !== costProviderId.value || !row.cost) continue
-    if (row.cost.usd != null) usd = (usd ?? 0) + Number(row.cost.usd)
-    unpricedAttempts += row.cost.unpricedAttempts
+    if (row.provider_id !== usageDataProviderId.value || !row.provider_usage) continue
+    const { unit, source, amount, missingAttempts } = row.provider_usage
+    const key = `${unit}:${source}`
+    const total = totals.get(key) ?? { unit, source, amount: null, missingAttempts: 0 }
+    if (amount != null) total.amount = (total.amount ?? 0) + Number(amount)
+    total.missingAttempts += missingAttempts
+    totals.set(key, total)
   }
-  return { usd, unpricedAttempts }
+  return [...totals.values()]
 })
-async function loadCosts() {
-  if (!costProviderId.value) return
-  try { await usage.fetchUsage(admin, costPeriod.value, costProviderId.value) } catch { /* Central API notification. */ }
+async function loadUsageData() {
+  if (!usageDataProviderId.value) return
+  try { await usage.fetchUsage(admin, usagePeriod.value, usageDataProviderId.value) } catch { /* Central API notification. */ }
 }
-watch([costProviderId, costPeriod], loadCosts)
+watch([usageDataProviderId, usagePeriod], loadUsageData)
 
 function refreshUsage() {
   if (quotaProvider.value) void providers.fetchAccountQuota(quotaProvider.value.id, { refresh: true })
-  if (costProviderId.value) void loadCosts()
+  if (usageDataProviderId.value) void loadUsageData()
 }
 
 async function prepareScope(scope) {

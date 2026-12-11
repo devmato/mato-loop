@@ -9,10 +9,17 @@ export const usagePeriods = [
 ]
 
 const costNumber = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-export function formatUsageCost(usd) {
-  if (usd == null) return '–'
-  const amount = Number(usd)
-  return amount > 0 && amount < 0.01 ? '< 0,01' : costNumber.format(amount)
+const creditNumber = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 9 })
+export function formatProviderUsage({ amount, unit }) {
+  if (amount == null) return '–'
+  const value = Number(amount)
+  if (unit === 'github_ai_credit') return `${creditNumber.format(value)} AI Credits`
+  const label = unit === 'USD' ? 'US‑$' : unit
+  return `${value > 0 && value < 0.01 ? '< 0,01' : costNumber.format(value)} ${label}`
+}
+
+export function providerUsageLabel({ source }) {
+  return source === 'estimated' ? 'Geschätzte API-Kosten' : 'Gemeldeter Verbrauch'
 }
 
 export const useTokenUsageStore = defineStore('token-usage', {

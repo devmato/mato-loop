@@ -81,7 +81,11 @@ from mato_loop_backend.models import (
     WebSearchPolicy,
 )
 from mato_loop_backend.providers.settings_service import retired_model
-from mato_loop_backend.providers.usage import SessionChatUsage, session_chat_usage
+from mato_loop_backend.providers.usage import (
+    SessionChatUsage,
+    provider_usage_metric,
+    session_chat_usage,
+)
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions import service as session_service
 from mato_loop_backend.sessions.archive import ArchiveRequest, is_session_archived, set_archived
@@ -920,9 +924,9 @@ async def get_session_statistics(
     model = next((item for item in settings.models if item.id == model_id), None)
     if model is None:
         return SessionChatUsage()
-    anthropic_provider_id = next((provider.id for provider in settings.providers
-                                 if provider.id == model.provider_id and provider.adapter_type == "anthropic"), None)
-    return await session_chat_usage(db, session_id, user.id, model=model, anthropic_provider_id=anthropic_provider_id)
+    metric = next((provider_usage_metric(provider.adapter_type) for provider in settings.providers
+                   if provider.id == model.provider_id), None)
+    return await session_chat_usage(db, session_id, user.id, model=model, metric=metric)
 
 
 @router.get("/{session_id}/messages")

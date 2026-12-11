@@ -24,6 +24,7 @@ from mato_loop_backend.providers.base import (
     ProviderResult,
     PublicReasoning,
     ReasoningDeltaCallback,
+    ReportedUsageReader,
     ToolCall,
 )
 from mato_loop_backend.providers.reasoning import (
@@ -987,6 +988,7 @@ async def chat_completions(
     on_reasoning: ReasoningDeltaCallback | None = None,
     extra_headers: Mapping[str, str] | None = None,
     redact_errors: bool = False,
+    read_reported_usage: ReportedUsageReader | None = None,
 ) -> ProviderResult:
     headers = {"Content-Type": "application/json", **(extra_headers or {})}
     if api_key:
@@ -1001,7 +1003,10 @@ async def chat_completions(
         if not request.stream:
             response = await client.post(url, headers=headers, json=body)
             await _ensure_success(response, redact_errors=redact_errors)
-            result = _chat_result(_response_json(response))
+            data = _response_json(response)
+            result = _chat_result(data)
+            if read_reported_usage is not None:
+                result.reported_usage = read_reported_usage(data)
             if on_reasoning and result.reasoning:
                 await on_reasoning(result.reasoning.text, result.reasoning.kind)
             if on_delta and result.content:
@@ -1014,12 +1019,15 @@ async def chat_completions(
         splitter = TaggedReasoningStream()
         calls: dict[int, dict[str, Any]] = {}
         usage: dict[str, int] = {}
+        reported_usage = None
         finish_reason: str | None = None
         reasoning_started_at: float | None = None
         reasoning_finished_at: float | None = None
         async with client.stream("POST", url, headers=headers, json=body) as response:
             await _ensure_success(response, redact_errors=redact_errors)
             async for event in _sse_events(response, redact_errors=redact_errors):
+                if read_reported_usage is not None:
+                    reported_usage = read_reported_usage(event) or reported_usage
                 if event.get("usage"):
                     usage = _normalize_usage(event["usage"])
                 choices = event.get("choices") or []
@@ -1085,6 +1093,7 @@ async def chat_completions(
         tool_calls=tool_calls,
         provider_data=provider_data,
         usage=usage,
+        reported_usage=reported_usage,
         finish_reason=finish_reason,
         reasoning=_public_reasoning(
             reasoning_text,
@@ -1108,6 +1117,7 @@ async def responses_api(
     on_codex_rate_limits: Callable[[Mapping[str, object]], Awaitable[None]] | None = None,
     codex_websocket: bool = False,
     redact_errors: bool = False,
+    read_reported_usage: ReportedUsageReader | None = None,
 ) -> ProviderResult:
     body = _responses_body(request, extra_body)
     codex = request.continuation_scope.get("adapterType") == "openai-codex"
@@ -1122,7 +1132,10 @@ async def responses_api(
             await _ensure_success(response, redact_errors=redact_errors)
             if on_response_headers:
                 on_response_headers(response.headers)
-            result = _responses_result(_response_json(response), redact_errors=redact_errors)
+            data = _response_json(response)
+            result = _responses_result(data, redact_errors=redact_errors)
+            if read_reported_usage is not None:
+                result.reported_usage = read_reported_usage(data)
             if on_reasoning and result.reasoning:
                 await on_reasoning(result.reasoning.text, result.reasoning.kind)
             if on_delta and result.content:
@@ -1135,6 +1148,7 @@ async def responses_api(
         calls: dict[str, dict[str, Any]] = {}
         provider_data: dict[str, Any] = {}
         usage: dict[str, int] = {}
+        reported_usage = None
         finish_reason: str | None = None
         replay_items: list[dict[str, Any]] = []
         reasoning_started_at: float | None = None
@@ -1166,6 +1180,8 @@ async def responses_api(
             events = http_events()
         async with aclosing(events):
             async for event in events:
+                if read_reported_usage is not None:
+                    reported_usage = read_reported_usage(event) or reported_usage
                 event_type = event.get("type")
                 if event_type == "codex.rate_limits" and on_codex_rate_limits is not None:
                     await on_codex_rate_limits(event)
@@ -1258,6 +1274,8 @@ async def responses_api(
                             "Provider response incomplete", code="provider.invalidResponse"
                         )
                     usage = _normalize_usage(response_data.get("usage"))
+                    if read_reported_usage is not None:
+                        reported_usage = read_reported_usage(response_data) or reported_usage
                     finish_reason = _responses_finish_reason(response_data)
                     completed_replay = _responses_replay_items(response_data.get("output"))
                     if completed_replay:
@@ -1303,6 +1321,7 @@ async def responses_api(
         tool_calls=tool_calls,
         provider_data=provider_data,
         usage=usage,
+        reported_usage=reported_usage,
         finish_reason=finish_reason,
         reasoning=_public_reasoning(
             reasoning_text,

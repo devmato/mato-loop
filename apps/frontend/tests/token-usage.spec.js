@@ -10,9 +10,14 @@ vi.mock('src/boot/axios', () => ({ api: { get: vi.fn() } }))
 
 import Page from '../src/features/settings/TokenUsagePage.vue'
 import { api } from 'src/boot/axios'
+import { formatProviderUsage } from 'src/features/settings/token-usage-store'
 
 let app, root
 afterEach(() => { app?.unmount(); root?.remove(); vi.clearAllMocks() })
+
+it('displays reported credits below one cent without hiding the amount', () => {
+  expect(formatProviderUsage({ amount: '0.00123', unit: 'github_ai_credit' })).toBe('0,00123 AI Credits')
+})
 
 it('shows per-user totals and filters the model details', async () => {
   api.get.mockResolvedValue({ data: [

@@ -14,7 +14,7 @@ from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.models import ChatSession, Message, TokenUsage, UserAccount
 from mato_loop_backend.providers import service
 from mato_loop_backend.providers import usage as usage_service
-from mato_loop_backend.providers.base import ProviderError, ProviderResult
+from mato_loop_backend.providers.base import ProviderError, ProviderResult, ReportedUsage
 from mato_loop_backend.providers.usage import UsageContext, session_chat_usage
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions.service import session_model_context
@@ -52,8 +52,8 @@ async def test_usage_tracks_each_retry(monkeypatch, accounting_fails):
         assert result.content == "ok"
     else:
         assert finish.await_args_list == [
-            ((attempts[0], {}), {"status": "failed"}),
-            ((attempts[1], {"input_tokens": 10, "output_tokens": 2}), {"status": "completed"}),
+            ((attempts[0], {}), {"status": "failed", "reported_usage": None}),
+            ((attempts[1], {"input_tokens": 10, "output_tokens": 2}), {"status": "completed", "reported_usage": None}),
         ]
 
 
@@ -129,7 +129,7 @@ async def test_session_chat_usage_weights_only_reported_cache_data(request):
                 "inputTokens": 10_420, "outputTokens": 10, "cachedInputTokens": 9_998,
                 "uncachedInputTokens": None, "cacheWriteInputTokens": 20, "cacheHitPercentage": 99,
                 "modelCalls": 3, "callsWithUsage": 2, "callsWithCache": 2,
-                "providerCost": None,
+                "providerUsage": None,
             }
             db.add(TokenUsage(**(defaults | dict(session_id=empty_session_id, cached_input_tokens=10_000))))
             await db.flush()
@@ -164,11 +164,12 @@ async def test_anthropic_costs_share_rates_for_session_and_provider(request):
             ])
             await db.flush()
             model = ModelConfig(provider_id=provider_id, model_id="claude-sonnet-5-5")
-            session = await session_chat_usage(db, session_id, owner.id, model=model, anthropic_provider_id=provider_id)
-            rows = await _usage(db, owner.id, 30, provider_id=provider_id, include_cost=True)
-            assert (session.providerCost, sum(r.cost.usd for r in rows if r.cost.usd is not None),
-                    sum(r.cost.unpricedAttempts for r in rows)) == (
-                usage_service.EstimatedUsageCost(usd=Decimal("0.3520005"), unpricedAttempts=3),
+            metric = usage_service.provider_usage_metric("anthropic")
+            session = await session_chat_usage(db, session_id, owner.id, model=model, metric=metric)
+            rows = await _usage(db, owner.id, 30, provider_id=provider_id, metric=metric)
+            assert (session.providerUsage, sum(r.provider_usage.amount for r in rows if r.provider_usage.amount is not None),
+                    sum(r.provider_usage.missingAttempts for r in rows)) == (
+                usage_service.UsageTotal(amount=Decimal("0.3520005"), unit="USD", source="estimated", missingAttempts=3),
                 Decimal("0.6290005"), 3,
             )
     finally:
@@ -214,17 +215,24 @@ async def test_usage_attempt_survives_separate_transactions(request, monkeypatch
     factory = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(usage_service, "AsyncSessionFactory", factory)
     user_id = uuid4()
-    provider = LlmProviderConfig(name="test", adapter_type="openai-compatible")
+    provider = LlmProviderConfig(name="test", adapter_type="github-copilot")
     model = ModelConfig(provider_id=provider.id, model_id="test")
     try:
         async with factory() as db:
             db.add(UserAccount(id=user_id, username=f"usage-{uuid4().hex}"))
             await db.commit()
         attempt = await usage_service.start_attempt(UsageContext(user_id, "chat"), provider, model)
-        await usage_service.finish_attempt(attempt, {"input_tokens": 9, "output_tokens": 2})
+        await usage_service.finish_attempt(attempt, {"input_tokens": 9, "output_tokens": 2},
+                                           reported_usage=ReportedUsage(125_000_001, "github_ai_credit"))
+        missing = await usage_service.start_attempt(UsageContext(user_id, "chat"), provider, model)
+        await usage_service.finish_attempt(missing, {"input_tokens": 1, "output_tokens": 1})
         async with factory() as db:
-            rows = await _usage(db, user_id, None)
-            assert [(r.input_tokens, r.output_tokens, r.missing) for r in rows] == [(9, 2, 0)]
+            row, = await _usage(db, user_id, None, provider_id=provider.id,
+                               metric=usage_service.provider_usage_metric(provider.adapter_type))
+            assert (row.input_tokens, row.output_tokens, row.provider_usage) == (
+                10, 3, usage_service.UsageTotal(amount=Decimal("0.125000001"), unit="github_ai_credit",
+                                               source="reported", missingAttempts=1),
+            )
     finally:
         async with factory() as db:
             user = await db.get(UserAccount, user_id)

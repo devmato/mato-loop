@@ -56,6 +56,7 @@ from mato_loop_backend.providers.base import (
     ProviderResult,
     ProviderTurnState,
     ReasoningDeltaCallback,
+    ReportedUsage,
     ends_with_user_turn,
     select_provider_images,
 )
@@ -1157,9 +1158,11 @@ class ProviderService:
         if before_transport is not None:
             await before_transport()
 
-        async def record_attempt(attempt_id: UUID, usage: dict[str, int], *, status: str) -> None:
+        async def record_attempt(
+            attempt_id: UUID, usage: dict[str, int], *, status: str, reported_usage: ReportedUsage | None = None,
+        ) -> None:
             try:
-                await finish_attempt(attempt_id, usage, status=status)
+                await finish_attempt(attempt_id, usage, status=status, reported_usage=reported_usage)
             except Exception as exc:
                 logger.warning("Could not finish token usage attempt: %s", type(exc).__name__)
 
@@ -1216,7 +1219,7 @@ class ProviderService:
             elif diagnostic is not None and on_transport_event and "inputMode" in diagnostic:
                 on_transport_event("model.transportCompleted", diagnostic)
             if attempt_id is not None:
-                await record_attempt(attempt_id, result.usage, status="completed")
+                await record_attempt(attempt_id, result.usage, status="completed", reported_usage=result.reported_usage)
             return result
 
         try:

@@ -644,15 +644,15 @@ const statusSession = computed(() => routeSessionId.value ? routeSession.value
   : composerMatchesActive.value ? chat.activeContext : null)
 const needsModelStatistics = computed(() => (showComposerStatus.value && composerMatchesActive.value) || (controlCenter.open
   && controlCenter.activeContentId === 'session' && controlCenter.sessionSection === 'statistics'))
-const latestCostedMessageId = computed(() => {
+const latestUsageMessageId = computed(() => {
   if (!showComposerStatus.value || !composerMatchesActive.value || !chat.running) return null
   const providerId = chat.selectedSessionModel?.providerId
   if (!(providers.availableProviders || providers.providers).some(provider => provider.id === providerId
-    && provider.adapterType === 'anthropic')) return null
+    && provider.supportsUsageAccounting)) return null
   return chat.current?.messages?.findLast(message => message.role === 'assistant')?.id
 })
 watch([needsModelStatistics, () => chat.current?.id, () => chat.selectedSessionModel?.id,
-  () => chat.draftOwnerUserId, () => chat.currentHistoryRevision, () => chat.running || Boolean(chat.current?.activeRun), latestCostedMessageId],
+  () => chat.draftOwnerUserId, () => chat.currentHistoryRevision, () => chat.running || Boolean(chat.current?.activeRun), latestUsageMessageId],
 ([needed, sessionId, modelId], _previous, onCleanup) => {
   if (!needed || !sessionId || !modelId) return
   const request = new AbortController()

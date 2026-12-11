@@ -40,13 +40,15 @@ Für Responses-Modelle zeigt MatoLoop die von Copilot gemeldeten **Reasoning-Stu
 
 MatoLoop unterstützt synchronisierte Modelle mit Tool-Aufrufen über Chat Completions oder Responses; Modelle, die nur das Anthropic-Messages-Protokoll anbieten, werden nicht angezeigt. MatoLoop sendet sichtbare Nachrichten und Tool-Ergebnisse erneut. Bei Responses kann es auch verschlüsselte Reasoning-Daten wiederverwenden, solange dieselbe Provider-, Modell- und Zugangsbindung gilt. Lehnt der Endpunkt diese Daten ab, versucht MatoLoop die Anfrage ohne sie erneut.
 
+Die Composer-Statuszeile zeigt die von Copilot gemeldeten **AI Credits** der aktuellen Session. Unter **Verbrauch & Kosten** im Provider-Aktionsmenü siehst du die Summe für einen Zeitraum. Die Anzeige umfasst nur in MatoLoop erfasste Aufrufe, nicht die GitHub-Rechnung oder dein restliches Kontingent. Fehlen Credit-Angaben, etwa für ältere Aufrufe, zeigt MatoLoop nur einen Teilwert oder keinen Betrag an.
+
 ### Anthropic (API-Key)
 
 Wähle unter **Provider hinzufügen** die Option **Anthropic**, hinterlege einen API-Key aus der Anthropic Console und synchronisiere die Modelle. Die Verbindung nutzt direkt die Claude Messages API, kein Claude-Abonnement.
 
 Prompt-Caching ist automatisch aktiv. Anthropic kann unveränderte Teile einer Anfrage für fünf Minuten zwischenspeichern. Das Schreiben in den Cache kostet mehr als normaler Input, ein Treffer weniger. Die Session-Statistik zeigt gelesene und geschriebene Cache-Tokens getrennt. Bei kurzen Anfragen, geänderten Tools oder abgelaufenen Cache-Einträgen kann ein Treffer ausbleiben.
 
-Das Dollar-Symbol in der Composer-Statuszeile zeigt die geschätzten API-Kosten dieser Session in US-Dollar für den ausgewählten Anthropic-Provider, auch über Modellwechsel hinweg. Öffne im Provider-Aktionsmenü **Verbrauch & Kosten**, um die Summe für einen Zeitraum zu sehen. Bei instanzweiten Providern umfasst diese Übersicht den erfassten Verbrauch aller Nutzer und ist nur für Administratoren sichtbar.
+Die Composer-Statuszeile zeigt die geschätzten API-Kosten dieser Session in US-Dollar für den ausgewählten Anthropic-Provider, auch über Modellwechsel hinweg. Öffne im Provider-Aktionsmenü **Verbrauch & Kosten**, um die Summe für einen Zeitraum zu sehen. Bei instanzweiten Providern umfasst diese Übersicht den erfassten Verbrauch aller Nutzer und ist nur für Administratoren sichtbar.
 
 Die Schätzung verwendet [Anthropics Listenpreise](https://platform.claude.com/docs/en/about-claude/pricing) und die von MatoLoop erfassten Modellanfragen. Sie enthält keine Nutzung außerhalb von MatoLoop und berücksichtigt keine individuellen Rabatte. Aufrufe ohne berechenbare Werte fehlen in der Summe; der Dialog weist ihre Anzahl separat aus.
 

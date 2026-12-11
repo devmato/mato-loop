@@ -11,8 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.models import TokenUsage, UserAccount
-from mato_loop_backend.providers.anthropic_pricing import anthropic_cost_columns
-from mato_loop_backend.providers.usage import EstimatedUsageCost
+from mato_loop_backend.providers.usage import UsageMetric, UsageTotal, provider_usage_metric
 from mato_loop_backend.security import require_admin, require_user
 from mato_loop_backend.settings.effective import load_effective_ai
 from mato_loop_backend.settings.models import AiProviderSettings
@@ -41,12 +40,12 @@ class UsageRow(BaseModel):
     cached_input_tokens: int | None
     cache_write_input_tokens: int | None
     reasoning_tokens: int | None
-    cost: EstimatedUsageCost | None = None
+    provider_usage: UsageTotal | None = None
 
 
 async def _usage(
     db: AsyncSession, user_id: UUID | None, days: int | None,
-    *, provider_id: UUID | None = None, include_cost: bool = False,
+    *, provider_id: UUID | None = None, metric: UsageMetric | None = None,
 ) -> list[UsageRow]:
     statement = (
         select(
@@ -81,11 +80,11 @@ async def _usage(
         statement = statement.where(TokenUsage.provider_id == provider_id)
     if days is not None:
         statement = statement.where(TokenUsage.created_at >= datetime.now(UTC) - timedelta(days=days))
-    if include_cost:
-        statement = statement.add_columns(*anthropic_cost_columns())
+    if metric is not None:
+        statement = statement.add_columns(*metric.columns())
     rows = (await db.execute(statement)).all()
-    return [UsageRow.model_validate(row._mapping) if not include_cost else UsageRow.model_validate({
-        **row._mapping, "cost": {"usd": row.estimated_usd, "unpricedAttempts": row.unpriced_attempts},
+    return [UsageRow.model_validate(row._mapping) if metric is None else UsageRow.model_validate({
+        **row._mapping, "provider_usage": metric.summarize(row.usage_nanos, row.missing_attempts),
     }) for row in rows]
 
 
@@ -96,12 +95,12 @@ async def my_usage(
     period: Literal["7", "30", "365", "all"] = "30",
     provider_id: Annotated[UUID | None, Query(alias="providerId")] = None,
 ) -> list[UsageRow]:
-    include_cost = False
+    metric = None
     if provider_id is not None:
         settings = await load_effective_ai(db, user.id)
-        include_cost = any(p.id == provider_id and p.adapter_type == "anthropic" for p in settings.providers)
+        metric = next((provider_usage_metric(p.adapter_type) for p in settings.providers if p.id == provider_id), None)
     return await _usage(db, user.id, None if period == "all" else int(period),
-                        provider_id=provider_id, include_cost=include_cost)
+                        provider_id=provider_id, metric=metric)
 
 
 @router.get("/users", response_model=list[UsageRow])
@@ -111,9 +110,9 @@ async def users_usage(
     period: Literal["7", "30", "365", "all"] = "30",
     provider_id: Annotated[UUID | None, Query(alias="providerId")] = None,
 ) -> list[UsageRow]:
-    include_cost = False
+    metric = None
     if provider_id is not None:
         settings = await SettingsStore.load(db, AiProviderSettings)
-        include_cost = any(p.id == provider_id and p.adapter_type == "anthropic" for p in settings.providers)
+        metric = next((provider_usage_metric(p.adapter_type) for p in settings.providers if p.id == provider_id), None)
     return await _usage(db, None, None if period == "all" else int(period),
-                        provider_id=provider_id, include_cost=include_cost)
+                        provider_id=provider_id, metric=metric)

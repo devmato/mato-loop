@@ -54,7 +54,7 @@ from mato_loop_backend.providers.settings_service import (
     model,
     provider,
 )
-from mato_loop_backend.providers.usage import UsageContext
+from mato_loop_backend.providers.usage import UsageContext, provider_usage_metric
 from mato_loop_backend.security import (
     delete_credential,
     load_credential,
@@ -396,6 +396,7 @@ def _settings_payload(
                 "memoryPolicy": provider.memory_policy.value,
                 "hasCredential": provider.credential_id is not None,
                 "supportsAccountQuota": _quota_fetcher(provider) is not None,
+                "supportsUsageAccounting": provider_usage_metric(provider.adapter_type) is not None,
                 "config": (
                     _provider_config_payload(provider.config)
                     if include_configuration

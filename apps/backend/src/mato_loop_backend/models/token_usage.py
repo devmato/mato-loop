@@ -32,6 +32,8 @@ class TokenUsage(Base):
     cached_input_tokens: Mapped[int | None] = mapped_column(BigInteger)
     cache_write_input_tokens: Mapped[int | None] = mapped_column(BigInteger)
     reasoning_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    reported_usage_nanos: Mapped[int | None] = mapped_column(BigInteger)
+    reported_usage_unit: Mapped[str | None] = mapped_column(String(48))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

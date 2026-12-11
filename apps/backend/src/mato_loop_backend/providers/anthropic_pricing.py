@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from decimal import Decimal
-
 from sqlalchemy import Numeric, case, cast, func
 from sqlalchemy.sql import ColumnElement
 
@@ -27,18 +25,18 @@ _RATES = (
 )
 
 
-def anthropic_cost_columns() -> tuple[ColumnElement[Decimal], ColumnElement[int]]:
+def anthropic_cost_nanos() -> ColumnElement:
     usage = TokenUsage
     reads = func.coalesce(usage.cached_input_tokens, 0)
     writes = func.coalesce(usage.cache_write_input_tokens, 0)
     uncached = cast(usage.input_tokens, Numeric) - reads - writes
 
-    def price(rates: tuple[int, int, int, int]) -> ColumnElement[Decimal]:
+    def price(rates: tuple[int, int, int, int]) -> ColumnElement:
         input_rate, output_rate, write_rate, read_rate = rates
         return (uncached * input_rate + cast(usage.output_tokens, Numeric) * output_rate
                 + cast(writes, Numeric) * write_rate + cast(reads, Numeric) * read_rate)
 
-    nano_usd = case(
+    return case(
         (usage.status != "completed", None),
         (uncached < 0, None),
         (usage.model_id == "claude-haiku-5-5", case(
@@ -46,8 +44,4 @@ def anthropic_cost_columns() -> tuple[ColumnElement[Decimal], ColumnElement[int]
             else_=price((100, 500, 125, 10)),
         )),
         *((usage.model_id.in_(models), price(rates)) for models, rates in _RATES),
-    )
-    return (
-        (func.sum(nano_usd) / Decimal(1_000_000_000)).label("estimated_usd"),
-        (func.count() - func.count(nano_usd)).label("unpriced_attempts"),
     )

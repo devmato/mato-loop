@@ -54,9 +54,8 @@
         />
         <span class="composer-status__percent" aria-hidden="true">{{ window.remainingPercent == null ? '–' : `${window.remainingPercent} %` }}</span>
       </div>
-      <div v-if="provider.adapterType === 'anthropic'" class="row items-center no-wrap" role="group" :aria-label="sessionCostDescription">
-        <q-icon name="attach_money" size="16px" aria-hidden="true" />
-        <span aria-hidden="true">{{ sessionCostAmount }}</span>
+      <div v-if="sessionUsage" class="row items-center no-wrap" role="group" :aria-label="sessionUsageDescription">
+        <span aria-hidden="true">{{ sessionUsageText }}</span>
       </div>
       <span :key="provider.name" class="composer-status__provider ellipsis" @mouseenter="showProviderTitle">{{ provider.name }}</span>
     </div>
@@ -68,7 +67,7 @@ import { computed, ref, watch } from 'vue'
 import { useChatStore } from 'src/features/chat/store'
 import { quotaWindowLabel, useAccountQuota } from 'src/features/providers/account-quota'
 import { useProviderStore } from 'src/features/providers/store'
-import { formatUsageCost } from 'src/features/settings/token-usage-store'
+import { formatProviderUsage, providerUsageLabel } from 'src/features/settings/token-usage-store'
 import { useControlCenterStore } from 'stores/control-center'
 import { formatMetricInteger, modelContextPercentage } from 'src/utils/resource-metrics'
 
@@ -95,11 +94,14 @@ const contextDescription = computed(() => contextPercentage.value === null
   ? 'Keine Kontextmessung'
   : `Letzte Kontextmessung: ≈ ${formatMetricInteger(context.value.estimatedInputTokens)} / ${formatMetricInteger(context.value.inputBudgetTokens)} Tokens (${contextPercentage.value} %)`)
 const modelStatistics = computed(() => chat.modelStatisticsFor(sessionId.value, modelId.value)?.data)
-const sessionCost = computed(() => modelStatistics.value?.providerCost)
-const sessionCostAmount = computed(() => formatUsageCost(sessionCost.value?.usd))
-const sessionCostDescription = computed(() => sessionCost.value?.usd == null
-  ? 'Keine Kostenschätzung für diese Session verfügbar'
-  : `Geschätzte API-Kosten dieser Session: ${sessionCostAmount.value} US-Dollar${sessionCost.value.unpricedAttempts ? ', unvollständig' : ''}`)
+const sessionUsage = computed(() => modelStatistics.value?.providerUsage)
+const sessionUsageText = computed(() => {
+  const total = sessionUsage.value
+  if (!total || total.amount == null) return '–'
+  return `${total.source === 'estimated' ? '≈ ' : ''}${formatProviderUsage(total)}${total.missingAttempts ? ' (Teilwert)' : ''}`
+})
+const sessionUsageDescription = computed(() => sessionUsage.value &&
+  `${providerUsageLabel(sessionUsage.value)} dieser Session: ${sessionUsage.value.amount == null ? 'nicht verfügbar' : sessionUsageText.value}`)
 const statusMetrics = computed(() => {
   const cachePercentage = modelStatistics.value?.cacheHitPercentage
   return [

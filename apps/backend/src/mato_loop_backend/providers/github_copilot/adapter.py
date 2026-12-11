@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,6 +11,7 @@ from mato_loop_backend.providers.base import (
     ProviderRequest,
     ProviderResult,
     ReasoningDeltaCallback,
+    ReportedUsage,
 )
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
 from mato_loop_backend.settings.models import LlmProviderConfig
@@ -18,6 +20,14 @@ if TYPE_CHECKING:
     from mato_loop_backend.providers.adapters import AdapterRuntime, ApiType, ProviderOperation
 
 from mato_loop_backend.providers.github_copilot import account
+
+
+def _reported_usage(frame: Mapping[str, Any]) -> ReportedUsage | None:
+    billing = frame.get("copilot_usage")
+    nanos = billing.get("total_nano_aiu") if isinstance(billing, dict) else None
+    if type(nanos) is int and 0 <= nanos <= 2**63 - 1:
+        return ReportedUsage(nanos, "github_ai_credit")
+    return None
 
 
 def _copilot_token(api_key: str | None) -> str:
@@ -56,7 +66,7 @@ async def operation(
         nonlocal base_url
         if base_url is None:
             base_url = await account.account_api_url(token, request.timeout)
-        callbacks = {"on_delta": on_delta, "on_reasoning": on_reasoning}
+        callbacks = {"on_delta": on_delta, "on_reasoning": on_reasoning, "read_reported_usage": _reported_usage}
         if api_type == "responses":
             return await runtime.responses_api(
                 url=f"{base_url}/responses", headers=headers, request=request, redact_errors=True, **callbacks,

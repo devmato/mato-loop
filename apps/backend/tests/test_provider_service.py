@@ -2806,17 +2806,19 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
             }})
         assert body["prompt_cache_key"] == session_key
         calls.append((request.headers["X-Interaction-Type"], request.headers["X-Initiator"], body))
+        billing = {"copilot_usage": {"total_nano_aiu": 125_000_001 if route == "/responses" else 0}}
         if route == "/responses":
             item = {"type": "function_call", "id": "fc_1", "call_id": "call_1",
                     "name": "lookup", "arguments": '{"key":"value"}'}
             reasoning = {"type": "reasoning", "id": "rs_1", "encrypted_content": "opaque", "summary": []}
             events = [{"type": "response.output_item.done", "item": item}, {
                 "type": "response.completed", "response": {"status": "completed", "output": [reasoning, item]},
+                **billing,
             }]
         else:
             events = [{"choices": [{"delta": {"tool_calls": [{
                 "index": 0, "id": "call_1", "function": {"name": "lookup", "arguments": '{"key":"value"}'},
-            }]}, "finish_reason": "tool_calls"}]}]
+            }]}, "finish_reason": "tool_calls"}]}, billing]
         return httpx.Response(200, text="".join(f"data: {json.dumps(event)}\n\n" for event in events))
 
     client = httpx.AsyncClient
@@ -2848,6 +2850,9 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
             usage_context=UsageContext(user_id, purpose, parent_session_id=parent_session_id))
 
     result = await complete()
+    assert (result.reported_usage.unit, result.reported_usage.nano_units) == (
+        "github_ai_credit", 125_000_001 if route == "/responses" else 0,
+    )
     assert result.provider_data["output_budget"]["allocatedOutputTokens"] == 4_000
     assert result.provider_data["output_budget"]["transmittedMaxOutputTokens"] == 4_000
     call, = result.tool_calls
