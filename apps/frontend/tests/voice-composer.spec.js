@@ -1026,6 +1026,25 @@ describe('voice attachment composer', () => {
     })
   })
 
+  it('moves the partial cost explanation into a focusable status hint', async () => {
+    useUserPreferencesStore().composerStatusEnabled = true
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
+      ? { id: 'session-1', messages: [] }
+      : url.endsWith('/statistics') ? { providerUsage: { amount: '26.82', unit: 'USD', source: 'estimated', missingAttempts: 1 } }
+        : { items: [] } }))
+    showPage.value = true
+    const usage = await vi.waitFor(() => {
+      const button = root.querySelector('.composer-status button[aria-label^="Geschätzte API-Kosten"]')
+      if (!button) throw new Error('Partial cost hint not available yet')
+      return button
+    })
+    usage.focus()
+    await nextTick()
+    expect([usage.querySelector('span')?.textContent, Boolean(usage.querySelector('[name="info_outline"]')),
+      usage.querySelector('[model-value="true"]')?.textContent])
+      .toEqual(['≈ 26,82 US‑$', true, 'Für einige Aufrufe fehlen Kostendaten. Der Betrag enthält nur die erfassten Aufrufe.'])
+  })
+
   it('can stop an existing background shell job in an archived chat', async () => {
     chat.outboxLoaded = true
     const job = { id: 'job', command: 'sleep 10', status: 'running', background: true, actions: ['stop'] }
