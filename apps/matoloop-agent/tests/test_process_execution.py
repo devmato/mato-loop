@@ -291,9 +291,14 @@ class ProcessExecutionTests(unittest.IsolatedAsyncioTestCase):
                         else:
                             result, _ = await task
                             self.assertTrue(result["timedOut"])
+                        stat_path = Path(f"/proc/{pid}/stat")
                         async with asyncio.timeout(3):
-                            while Path(f"/proc/{pid}/stat").exists():
-                                if Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z":
+                            while True:
+                                try:
+                                    stat = stat_path.read_text()
+                                except (FileNotFoundError, ProcessLookupError):
+                                    break
+                                if stat.split()[2] == "Z":
                                     break
                                 await asyncio.sleep(0.01)
                     finally:
