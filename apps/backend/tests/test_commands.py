@@ -347,6 +347,7 @@ async def test_local_workflow_completes_prior_stages_before_any_publication(name
     assert prompt.index(IMPLEMENT_PLAN) < prompt.index(LOCAL_COMPLETION)
     assert prompt.index(REVIEW_INSTRUCTIONS) < prompt.index(COMMIT_INSTRUCTIONS) < prompt.index("fast-forward-only merge")
     if name == "git-publish":
+        assert prompt.index(REUSE_CHECKS) < prompt.index(IMPLEMENT_PLAN)
         assert (
             prompt.index(LOCAL_COMPLETION)
             < prompt.index("Rebase all those commits onto the verified remote tip, including other integrated work.")

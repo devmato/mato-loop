@@ -305,7 +305,14 @@ async def prepare_git_command(db, session, command: Command, content: str | None
         prompt = "Implementation: " + IMPLEMENT_PLAN + "\n\n" + prompt
         if publishes:
             prompt = "Before implementing, verify the remote, target and permitted publication route.\n\n" + prompt
-    if completes_locally or worktree_required or name in {"git-review", "git-check", "git-implement"}:
+    if name == "git-publish":
+        prompt = (
+            "First, compare the live Git state with the agreed task and the evidence already in this conversation. "
+            "Run only implementation, review, checks, commit and integration steps that remain necessary. "
+            + REUSE_CHECKS + " If local completion is already verified, proceed directly to the live publication checks.\n\n"
+            + prompt
+        )
+    elif completes_locally or worktree_required or name in {"git-review", "git-check", "git-implement"}:
         prompt += "\n\n" + REUSE_CHECKS
     prompt += "\n\n" + OUTPUT_RULES + OUTPUT_FORMATS[name]
     if completes_locally or worktree_required or name in {"git-commit", "git-push", "git-sync"}:

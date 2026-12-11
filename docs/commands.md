@@ -284,8 +284,9 @@ integration or an existing PR. These decisions are agent instructions, not backe
 `/git-push` leaves pending working changes
 untouched and never commits, fetches, merges, rebases, discards work or force-pushes.
 
-`/git-publish` runs the same local completion as `/git-complete`, then publishes the
-entire configured target branch, including other integrated commits. It verifies the
+`/git-publish` first checks which local completion steps are still needed and skips
+steps already verified for the current state. It then publishes the entire configured
+target branch, including other integrated commits. It verifies the
 exact branch at the push destination and fetches its tip if needed, even if optional
 fetching for local integration is off. When the local target needs to move, its checkout
 must be clean and on the target branch. The agent fast-forwards if only the remote is
