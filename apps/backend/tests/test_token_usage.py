@@ -1,3 +1,4 @@
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -128,12 +129,48 @@ async def test_session_chat_usage_weights_only_reported_cache_data(request):
                 "inputTokens": 10_420, "outputTokens": 10, "cachedInputTokens": 9_998,
                 "uncachedInputTokens": None, "cacheWriteInputTokens": 20, "cacheHitPercentage": 99,
                 "modelCalls": 3, "callsWithUsage": 2, "callsWithCache": 2,
+                "providerCost": None,
             }
             db.add(TokenUsage(**(defaults | dict(session_id=empty_session_id, cached_input_tokens=10_000))))
             await db.flush()
             full_hit = await session_chat_usage(db, empty_session_id, owner.id)
             assert (full_hit.cacheHitPercentage, full_hit.uncachedInputTokens) == (100, 0)
             assert await session_chat_usage(db, uuid4(), owner.id) == usage_service.SessionChatUsage()
+    finally:
+        await engine.dispose()
+
+
+async def test_anthropic_costs_share_rates_for_session_and_provider(request):
+    if not request.config.getoption("--subagent-db"):
+        pytest.skip("requires the development PostgreSQL database")
+    engine = create_async_engine(get_runtime_config().database_url)
+    factory = async_sessionmaker(engine)
+    try:
+        async with factory() as db:
+            owner, other = (UserAccount(id=uuid4(), username=f"cost-{uuid4().hex}") for _ in range(2))
+            db.add_all([owner, other])
+            await db.flush()
+            provider_id, session_id = uuid4(), uuid4()
+            defaults = dict(user_id=owner.id, session_id=session_id, provider_id=provider_id,
+                            provider_name="test", model_id="claude-sonnet-5-5", purpose="chat", status="completed",
+                            input_tokens=100_000, output_tokens=10_000,
+                            cached_input_tokens=20_000, cache_write_input_tokens=30_000)
+            db.add_all(TokenUsage(**(defaults | row)) for row in [
+                {},  # 0.1 input + 0.1 output + 0.002 reads + 0.075 writes
+                dict(model_id="claude-haiku-5-5", input_tokens=100_001,
+                     cached_input_tokens=0, cache_write_input_tokens=0),  # 0.0750005
+                dict(model_id="unknown"), dict(output_tokens=None), dict(status="interrupted"),
+                dict(session_id=uuid4()), dict(user_id=other.id), dict(provider_id=uuid4()),
+            ])
+            await db.flush()
+            model = ModelConfig(provider_id=provider_id, model_id="claude-sonnet-5-5")
+            session = await session_chat_usage(db, session_id, owner.id, model=model, anthropic_provider_id=provider_id)
+            rows = await _usage(db, owner.id, 30, provider_id=provider_id, include_cost=True)
+            assert (session.providerCost, sum(r.cost.usd for r in rows if r.cost.usd is not None),
+                    sum(r.cost.unpricedAttempts for r in rows)) == (
+                usage_service.EstimatedUsageCost(usd=Decimal("0.3520005"), unpricedAttempts=3),
+                Decimal("0.6290005"), 3,
+            )
     finally:
         await engine.dispose()
 

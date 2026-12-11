@@ -103,9 +103,9 @@
                   <q-btn flat round dense icon="more_vert" :aria-label="`Aktionen für ${provider.name}`">
                     <AppMenu>
                       <q-list dense style="min-width: 190px">
-                        <q-item v-if="canShowQuota(provider)" v-close-popup clickable @click="quotaProviderId = provider.id">
-                          <q-item-section avatar><q-icon name="speed" /></q-item-section>
-                          <q-item-section>Codex-Kontoquote</q-item-section>
+                        <q-item v-if="canShowUsage(provider)" v-close-popup clickable @click="usageProviderId = provider.id">
+                          <q-item-section avatar><q-icon :name="provider.supportsAccountQuota ? 'speed' : 'attach_money'" /></q-item-section>
+                          <q-item-section>Verbrauch &amp; Kosten</q-item-section>
                         </q-item>
                         <q-item v-close-popup clickable :disable="!canEdit(provider) || !canTest(provider)" @click="testProvider(provider.id)">
                           <q-item-section avatar><q-icon name="network_check" /></q-item-section>
@@ -274,13 +274,13 @@
     </div>
 
     <q-inner-loading :showing="pageLoading && !llmProviders.length" />
-    <q-dialog v-if="quotaProvider" :model-value="true" aria-labelledby="codex-quota-title" @update:model-value="!$event && (quotaProviderId = null)">
+    <q-dialog v-if="usageProvider" :model-value="true" aria-labelledby="provider-usage-title" @update:model-value="!$event && (usageProviderId = null)">
       <q-card class="full-width">
         <q-card-section>
-          <h3 id="codex-quota-title" class="text-h6 q-my-none">Codex-Kontoquote</h3>
-          <div class="text-caption app-muted">{{ quotaProvider.name }}</div>
+          <h3 id="provider-usage-title" class="text-h6 q-my-none">Verbrauch &amp; Kosten</h3>
+          <div class="text-caption app-muted">{{ usageProvider.name }}</div>
         </q-card-section>
-        <q-card-section class="q-pt-none" :aria-busy="Boolean(activeQuota?.loading)">
+        <q-card-section v-if="quotaProvider" class="q-pt-none" :aria-busy="Boolean(activeQuota?.loading)">
           <dl v-if="activeQuota?.data?.windows?.length" class="q-my-none">
             <div v-for="(window, index) in activeQuota.data.windows" :key="index" class="q-mb-sm">
               <dt class="text-weight-medium">{{ quotaWindowLabel(window.windowSeconds) || 'Limitfenster' }}</dt>
@@ -296,8 +296,19 @@
             Letzter bekannter Stand: {{ formatDate(Date.parse(activeQuota.data.observedAt)) }}
           </p>
         </q-card-section>
+        <q-card-section v-if="costProviderId" class="q-pt-none" :aria-busy="usage.loading">
+          <AppSelect v-model="costPeriod" outlined emit-value map-options label="Zeitraum" :options="usagePeriods" :disable="usage.loading" />
+          <p v-if="usage.loading" class="app-muted q-mt-md q-mb-none" role="status">Kostenschätzung wird geladen …</p>
+          <p v-else-if="usage.loadFailed" class="app-muted q-mt-md q-mb-none" role="status">Die Kostenschätzung konnte nicht geladen werden.</p>
+          <template v-else>
+            <p v-if="costTotal.usd != null" class="text-subtitle1 q-mt-md q-mb-xs">{{ formatUsageCost(costTotal.usd) }} US‑$</p>
+            <p v-else class="app-muted q-mt-md q-mb-xs">Keine Kostenschätzung für diesen Zeitraum verfügbar.</p>
+            <p class="text-caption app-muted q-mb-none">Schätzung zu Listenpreisen für in MatoLoop erfasste Aufrufe.</p>
+            <p v-if="costTotal.unpricedAttempts" class="text-caption app-muted q-mb-none">Nicht berechenbare Aufrufe: {{ costTotal.unpricedAttempts }}</p>
+          </template>
+        </q-card-section>
         <q-card-actions align="right">
-          <q-btn flat no-caps label="Aktualisieren" :loading="Boolean(activeQuota?.loading)" @click="providers.fetchAccountQuota(quotaProvider.id, { refresh: true })" />
+          <q-btn flat no-caps label="Aktualisieren" :loading="quotaProvider ? Boolean(activeQuota?.loading) : usage.loading" @click="refreshUsage" />
           <q-btn flat no-caps label="Schließen" v-close-popup />
         </q-card-actions>
       </q-card>
@@ -326,6 +337,7 @@ import { useQuasar } from 'quasar'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from 'src/boot/axios'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
+import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { quotaWindowLabel, useAccountQuota } from './account-quota'
 import ModelConfigDialog from 'src/features/providers/ModelConfigDialog.vue'
 import ProviderConfigDialog from 'src/features/providers/ProviderConfigDialog.vue'
@@ -345,6 +357,7 @@ import { useProviderStore } from 'stores/providers'
 import { useAuthStore } from 'stores/auth'
 import PersonalSettingsGate from 'src/features/settings/PersonalSettingsGate.vue'
 import { useGeneralSettingsStore } from 'src/features/settings/general-settings-store'
+import { formatUsageCost, usagePeriods, useTokenUsageStore } from 'src/features/settings/token-usage-store'
 
 defineOptions({ name: 'ProviderSettingsPage' })
 
@@ -356,6 +369,7 @@ const { confirm } = useConfirm()
 const providers = useProviderStore()
 const auth = useAuthStore()
 const generalSettings = useGeneralSettingsStore()
+const usage = useTokenUsageStore()
 const dialogOpen = ref(false)
 const modelDialogOpen = ref(false)
 const selectedProvider = ref(null)
@@ -395,9 +409,34 @@ const personalBlocked = computed(() => !providers.personalProvidersEnabled && !a
 const canEdit = (provider) => provider.scope === scope.value && (admin ? auth.isAdmin : !personalBlocked.value)
 const canShowQuota = (provider) => canEdit(provider) && provider.supportsAccountQuota
   && provider.enabled && provider.hasCredential
-const quotaProviderId = ref(null)
-const quotaProvider = computed(() => llmProviders.value.find(provider => provider.id === quotaProviderId.value && canShowQuota(provider)))
+const canShowCosts = (provider) => canEdit(provider) && provider.adapterType === 'anthropic'
+const canShowUsage = (provider) => canShowQuota(provider) || canShowCosts(provider)
+const usageProviderId = ref(null)
+const usageProvider = computed(() => llmProviders.value.find(provider => provider.id === usageProviderId.value && canShowUsage(provider)))
+const quotaProvider = computed(() => usageProvider.value && canShowQuota(usageProvider.value) ? usageProvider.value : null)
 const activeQuota = useAccountQuota(computed(() => quotaProvider.value?.id))
+const costProviderId = computed(() => usageProvider.value && canShowCosts(usageProvider.value) ? usageProvider.value.id : null)
+const costPeriod = ref('30')
+const costTotal = computed(() => {
+  let usd = null
+  let unpricedAttempts = 0
+  for (const row of usage.rows) {
+    if (row.provider_id !== costProviderId.value || !row.cost) continue
+    if (row.cost.usd != null) usd = (usd ?? 0) + Number(row.cost.usd)
+    unpricedAttempts += row.cost.unpricedAttempts
+  }
+  return { usd, unpricedAttempts }
+})
+async function loadCosts() {
+  if (!costProviderId.value) return
+  try { await usage.fetchUsage(admin, costPeriod.value, costProviderId.value) } catch { /* Central API notification. */ }
+}
+watch([costProviderId, costPeriod], loadCosts)
+
+function refreshUsage() {
+  if (quotaProvider.value) void providers.fetchAccountQuota(quotaProvider.value.id, { refresh: true })
+  if (costProviderId.value) void loadCosts()
+}
 
 async function prepareScope(scope) {
   providers.selectScope(scope)
@@ -705,7 +744,7 @@ async function removeProvider(provider) {
 
 watch(scope, () => {
   section.value = route.query.tab === 'management' ? 'management' : 'general'
-  quotaProviderId.value = null
+  usageProviderId.value = null
   dialogOpen.value = false
   modelDialogOpen.value = false
   providerListLoaded.value = false

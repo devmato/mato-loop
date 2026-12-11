@@ -20,7 +20,7 @@ MatoLoop zeigt einen einmaligen Gerätecode und die ChatGPT-Anmeldeseite. Bestä
 
 Wähle für ein weiteres Konto erneut **Provider hinzufügen > ChatGPT Codex**. Vergib einen eigenen Namen, damit du die Zugänge in der Modellauswahl und in der Statuszeile auseinanderhalten kannst. Du kannst einen Eintrag ohne Neuanmeldung umbenennen. **Verbindung trennen** betrifft nur den bearbeiteten Eintrag.
 
-Öffne unter **Einstellungen > Provider** im Aktionsmenü des verbundenen Providers die **Codex-Kontoquote**. Sie zeigt die verbleibende Quote und die Reset-Zeiten der gemeldeten Limitfenster. Das 5-Stunden-Fenster wird bei Pro-Tarifen nicht angezeigt. Für ein instanzweit verbundenes Konto ist die Quote nur für Administratoren sichtbar, unter **Administration > Provider > Verwaltung** oder in der Composer-Statuszeile.
+Öffne unter **Einstellungen > Provider** im Aktionsmenü des verbundenen Providers **Verbrauch & Kosten**. Der Dialog zeigt die verbleibende Codex-Kontoquote und die Reset-Zeiten der gemeldeten Limitfenster. Das 5-Stunden-Fenster wird bei Pro-Tarifen nicht angezeigt. Für ein instanzweit verbundenes Konto ist die Quote nur für Administratoren sichtbar, unter **Administration > Provider > Verwaltung** oder in der Composer-Statuszeile.
 
 Bis zum Reset zeigt die Statuszeile den zuletzt gemeldeten Kontingentwert. Fehlt ein Wert, zeigt sie einen leeren Balken und „–“. Im Quotendialog kannst du mit **Aktualisieren** neu abfragen und den Zeitpunkt des letzten bekannten Stands einsehen.
 
@@ -45,6 +45,10 @@ MatoLoop unterstützt synchronisierte Modelle mit Tool-Aufrufen über Chat Compl
 Wähle unter **Provider hinzufügen** die Option **Anthropic**, hinterlege einen API-Key aus der Anthropic Console und synchronisiere die Modelle. Die Verbindung nutzt direkt die Claude Messages API, kein Claude-Abonnement.
 
 Prompt-Caching ist automatisch aktiv. Anthropic kann unveränderte Teile einer Anfrage für fünf Minuten zwischenspeichern. Das Schreiben in den Cache kostet mehr als normaler Input, ein Treffer weniger. Die Session-Statistik zeigt gelesene und geschriebene Cache-Tokens getrennt. Bei kurzen Anfragen, geänderten Tools oder abgelaufenen Cache-Einträgen kann ein Treffer ausbleiben.
+
+Das Dollar-Symbol in der Composer-Statuszeile zeigt die geschätzten API-Kosten dieser Session in US-Dollar für den ausgewählten Anthropic-Provider, auch über Modellwechsel hinweg. Öffne im Provider-Aktionsmenü **Verbrauch & Kosten**, um die Summe für einen Zeitraum zu sehen. Bei instanzweiten Providern umfasst diese Übersicht den erfassten Verbrauch aller Nutzer und ist nur für Administratoren sichtbar.
+
+Die Schätzung verwendet [Anthropics Listenpreise](https://platform.claude.com/docs/en/about-claude/pricing) und die von MatoLoop erfassten Modellanfragen. Sie enthält keine Nutzung außerhalb von MatoLoop und berücksichtigt keine individuellen Rabatte. Aufrufe ohne berechenbare Werte fehlen in der Summe; der Dialog weist ihre Anzahl separat aus.
 
 ### OpenAI-kompatibel
 

@@ -920,7 +920,9 @@ async def get_session_statistics(
     model = next((item for item in settings.models if item.id == model_id), None)
     if model is None:
         return SessionChatUsage()
-    return await session_chat_usage(db, session_id, user.id, model=model)
+    anthropic_provider_id = next((provider.id for provider in settings.providers
+                                 if provider.id == model.provider_id and provider.adapter_type == "anthropic"), None)
+    return await session_chat_usage(db, session_id, user.id, model=model, anthropic_provider_id=anthropic_provider_id)
 
 
 @router.get("/{session_id}/messages")

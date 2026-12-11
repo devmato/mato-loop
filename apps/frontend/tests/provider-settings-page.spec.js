@@ -34,9 +34,15 @@ it('keeps global and personal lists and creation scopes separate when switching 
       models: []
     } })
     if (url === '/providers' && config?.params?.scope === 'personal') return Promise.resolve({ data: {
-      providers: [{ id: 'mine', name: 'Privat', adapterType: 'openai-compatible', enabled: true, config: { baseUrl: 'https://mine.example' } }],
+      providers: [
+        { id: 'mine', name: 'Privat', adapterType: 'openai-compatible', enabled: true, config: { baseUrl: 'https://mine.example' } },
+        { id: 'claude', name: 'Anthropic', adapterType: 'anthropic', enabled: true }
+      ],
       models: []
     } })
+    if (url === '/token-usage/me' && config?.params?.providerId === 'claude' && config.params.period === '30') return Promise.resolve({ data: [
+      { provider_id: 'claude', cost: { usd: '0.125', unpricedAttempts: 0 } }
+    ] })
     throw new Error(`Unexpected request: ${url}`)
   })
   const router = createRouter({ history: createMemoryHistory(), routes: [
@@ -106,4 +112,10 @@ it('keeps global and personal lists and creation scopes separate when switching 
   await vi.waitFor(() => expect(Notify.create).toHaveBeenCalledTimes(2))
   expect(Notify.create).toHaveBeenLastCalledWith({ type: 'positive', message: 'Provider-Modelle synchronisiert.' })
   expect(dismiss).toHaveBeenCalledOnce()
+
+  root.querySelector('[aria-label="Aktionen für Anthropic"]').click()
+  const usageAction = await vi.waitUntil(() => [...document.querySelectorAll('.q-menu .q-item')]
+    .find(item => item.textContent.includes('Verbrauch & Kosten')))
+  usageAction.click()
+  await vi.waitFor(() => expect(document.querySelector('[aria-labelledby="provider-usage-title"]').textContent).toContain('0,13 US‑$'))
 })

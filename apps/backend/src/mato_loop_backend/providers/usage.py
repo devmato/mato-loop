@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models.token_usage import TokenUsage
+from mato_loop_backend.providers.anthropic_pricing import anthropic_cost_columns
 from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig
 
 
@@ -21,6 +23,11 @@ class UsageContext:
     parent_session_id: UUID | None = None
 
 
+class EstimatedUsageCost(BaseModel):
+    usd: Decimal | None
+    unpricedAttempts: int
+
+
 class SessionChatUsage(BaseModel):
     inputTokens: int | None = None
     outputTokens: int | None = None
@@ -31,10 +38,12 @@ class SessionChatUsage(BaseModel):
     modelCalls: int = 0
     callsWithUsage: int = 0
     callsWithCache: int = 0
+    providerCost: EstimatedUsageCost | None = None
 
 
 async def session_chat_usage(
     db: AsyncSession, session_id: UUID, user_id: UUID, *, model: ModelConfig | None = None,
+    anthropic_provider_id: UUID | None = None,
 ) -> SessionChatUsage:
     # Compute both sides of the rate from the same calls, including explicit misses.
     cache_reported = (
@@ -61,12 +70,21 @@ async def session_chat_usage(
         statement = statement.where(TokenUsage.provider_id == model.provider_id, TokenUsage.model_id == model.model_id)
     (input_tokens, output_tokens, cached_tokens, written_tokens, hit_tokens, measured_input,
      calls, calls_with_usage, calls_with_cache) = (await db.execute(statement)).one()
+    provider_cost = None
+    if anthropic_provider_id is not None:
+        usd, unpriced = (await db.execute(select(*anthropic_cost_columns()).where(
+            TokenUsage.session_id == session_id,
+            TokenUsage.user_id == user_id,
+            TokenUsage.provider_id == anthropic_provider_id,
+        ))).one()
+        provider_cost = EstimatedUsageCost(usd=usd, unpricedAttempts=unpriced)
     return SessionChatUsage(
         inputTokens=input_tokens, outputTokens=output_tokens,
         cachedInputTokens=cached_tokens, cacheWriteInputTokens=written_tokens,
         uncachedInputTokens=measured_input - hit_tokens if calls and calls == calls_with_cache else None,
         cacheHitPercentage=100 * hit_tokens // measured_input if measured_input else None,
         modelCalls=calls, callsWithUsage=calls_with_usage, callsWithCache=calls_with_cache,
+        providerCost=provider_cost,
     )
 
 

@@ -71,7 +71,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
-import { useTokenUsageStore } from './token-usage-store'
+import { usagePeriods as periods, useTokenUsageStore } from './token-usage-store'
 
 const props = defineProps({ admin: { type: Boolean, default: false } })
 const usage = useTokenUsageStore()
@@ -82,12 +82,6 @@ const model = ref(null)
 const purpose = ref(null)
 const summaryPagination = ref({ sortBy: 'username', descending: false, page: 1, rowsPerPage: 25 })
 const detailPagination = ref({ sortBy: 'provider', descending: false, page: 1, rowsPerPage: 25 })
-const periods = [
-  { label: 'Letzte 7 Tage', value: '7' },
-  { label: 'Letzte 30 Tage', value: '30' },
-  { label: 'Letzte 365 Tage', value: '365' },
-  { label: 'Gesamter Zeitraum', value: 'all' }
-]
 const labels = {
   chat: 'Chat', title: 'Titel', memory: 'Memory', session_summary: 'Session-Zusammenfassung',
   compaction: 'Kontextzusammenfassung', media_analysis: 'Medienanalyse', model_test: 'Modelltest'
