@@ -87,8 +87,9 @@ async def _parallel_todo_runtime(monkeypatch, count):
     instance = account()
     instance.config["read_tasks"] = True
     response = ProviderResult(tool_calls=[
-        ToolCall(str(index), "m365_todo", {
-            "integration_id": str(instance.id), "operation": "list_lists", "limit": index,
+        ToolCall(str(index), "call_tool", {
+            "name": "m365_todo",
+            "arguments": {"integration_id": str(instance.id), "operation": "list_lists", "limit": index},
         })
         for index in range(1, count + 1)
     ])

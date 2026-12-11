@@ -28,6 +28,7 @@ import mato_loop_backend.agent.titles as mock_agent_titles
 import mato_loop_backend.agent.video_analysis as video_analysis
 import mato_loop_backend.memory as memory
 import mato_loop_backend.permissions.requests as mock_permissions_requests
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.research import _linked_research_source_ids
 from mato_loop_backend.agent.run_contracts import (
     AgentRunError,
@@ -61,6 +62,7 @@ from mato_loop_backend.permissions.policy import (
     PermissionRequest,
 )
 from mato_loop_backend.providers.base import ProviderResult, ToolCall
+from mato_loop_backend.providers.openai_compatible import _chat_body
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.settings import (
     BUILD_PROFILE_ID,
@@ -464,10 +466,14 @@ async def test_child_reuses_context_and_only_inherited_computer_files(
 
     execution_agent_id = uuid4() if computer else None
     db, run, requests, projections, _events = await _runtime_setup(
-        monkeypatch, [ProviderResult(content="Translated text", finish_reason="stop")],
+        monkeypatch, [
+            ProviderResult(tool_calls=[ToolCall("read", "read", {"root": "computer", "path": "source.txt"})]),
+            ProviderResult(content="Translated text", finish_reason="stop"),
+        ],
         search_policy=WebSearchPolicy.AVAILABLE, reasoning_effort="high",
         execution_agent_id=execution_agent_id,
         execution_operations=("filesystem.read", "filesystem.write") if computer else (),
+        tool_result=ToolResult.json({"text": "Source text"}),
     )
     run.current_directory_snapshot = "/work"
     session = db.get.return_value
@@ -497,9 +503,13 @@ async def test_child_reuses_context_and_only_inherited_computer_files(
     monkeypatch.setattr(mock_memory_context.MemoryService, "pinned_context", retrieve)
     await AgentRuntime._execute_loop(db, run)
     tools = {tool["name"] for tool in requests[0]["tools"]}
-    assert tools == {"question", "web_search"} | (
-        {"read", "write_file"} if computer else set()
-    )
+    assert tools == {"question", "web_search", "read", "write_file"}
+    [read_result] = _tool_messages(db)
+    outcome = json.loads(read_result.content)
+    if computer:
+        assert outcome == {"text": "Source text"}
+    else:
+        assert outcome["error"]["code"] == "tool.unavailable"
     for tool in requests[0]["tools"]:
         root = tool["parameters"].get("properties", {}).get("root")
         if root is not None:
@@ -561,6 +571,7 @@ async def test_runtime_replays_exact_tool_calls_without_persisting_them(monkeypa
 
 @pytest.mark.parametrize("integration_tool_loading", ["all", "on_demand"])
 async def test_generated_openscad_source_requires_a_successful_render(monkeypatch, integration_tool_loading) -> None:
+    build = ContextManager.build
     agent_id = uuid4()
     integration = IntegrationInstance(
         name="OpenSCAD",
@@ -569,7 +580,7 @@ async def test_generated_openscad_source_requires_a_successful_render(monkeypatc
         execution_agent_id=agent_id,
         config={"binary_path": "/usr/bin/openscad"},
     )
-    db, run, requests, projections, _events = await _runtime_setup(
+    db, run, requests, _projections, _events = await _runtime_setup(
         monkeypatch,
         [
             ProviderResult(content="```scad\ncube(1);\n```", finish_reason="stop"),
@@ -649,17 +660,23 @@ async def test_generated_openscad_source_requires_a_successful_render(monkeypatc
         execution_operations=("integration.openscad.render", "cache.export"),
     )
 
+    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
+    records = await AgentRuntime._records(db, run.session_id)
+
+    def add(item):
+        if isinstance(item, Message):
+            item.id = item.id or uuid4()
+            item.created_at = item.created_at or datetime.now(UTC)
+            records.append(item)
+
+    db.add.side_effect = add
     await AgentRuntime._execute_loop(db, run)
 
-    assert [request["tool_choice"] for request in requests] == [
-        "auto",
-        "required",
-        "required",
-        "required",
-        "required",
-        "required",
-        "auto",
-    ]
+    assert [request["tool_choice"] for request in requests] == ["auto"] * 7
+    first, source_review = (_chat_body(requests[index]["prepared_request"].request) for index in (0, 4))
+    assert all(request["tools"] == requests[0]["tools"] for request in requests)
+    assert source_review["messages"][:len(first["messages"])] == first["messages"]
     assert any("has not been rendered successfully" in (message.get("content") or "") for message in requests[1]["messages"])
     assert any("must be reviewed before finalizing" in (message.get("content") or "") for message in requests[4]["messages"])
     assert not any(
@@ -1411,7 +1428,7 @@ async def test_openscad_stl_and_failed_preview_do_not_run_verifier(monkeypatch) 
         "local-model",
         "local-model",
     ]
-    assert all(request["tool_choice"] != "none" for request in requests)
+    assert all(request["tool_choice"] == "auto" for request in requests)
 
 
 async def test_provider_retry_publishes_waiting_model_phase(monkeypatch) -> None:
@@ -1573,7 +1590,7 @@ async def test_skill_authoring_uses_normal_file_tools_and_preserves_source_bytes
         ToolCall("directory", "create_directory", {"root": "files", "path": "api-skill/references"}),
         ToolCall("instructions", "write_file", {"root": "files", "path": "api-skill/SKILL.md", "content": skill_md("api-skill", "Use for application API requests.", "Read references/openapi.json before calling the API.").decode()}),
         ToolCall("reference", "copy_path", {"source_root": "files", "source_path": "openapi.json", "destination_root": "files", "destination_path": "api-skill/references/openapi.json"}),
-        ToolCall("publish", "save_skill", {"path": "api-skill"}),
+        ToolCall("publish", "call_tool", {"name": "save_skill", "arguments": {"path": "api-skill"}}),
     ]
     original_execute = ToolRegistry._execute_definition
     db, run, requests, _projections, _events = await _runtime_setup(
@@ -2264,19 +2281,19 @@ async def test_empty_response_repair_is_locally_bounded(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("model_id", "expected_efforts"),
+    ("model_id", "empty_answers", "expected_efforts"),
     [
-        ("Qwen3.8-27B-GGUF-UD-Q4_K_XL", ["low", "none"]),
-        ("local-model", ["low", "low"]),
+        ("Qwen3.8-27B-GGUF-UD-Q4_K_XL", 2, ["low", "low", "none"]),
+        ("local-model", 1, ["low", "low"]),
     ],
 )
-async def test_empty_response_repair_disables_supported_reasoning(
-    monkeypatch, model_id, expected_efforts
+async def test_empty_response_repair_retries_before_disabling_supported_reasoning(
+    monkeypatch, model_id, empty_answers, expected_efforts
 ) -> None:
     db, run, requests, _projections, _events = await _runtime_setup(
         monkeypatch,
         [
-            ProviderResult(content="", finish_reason="stop"),
+            *[ProviderResult(content="", finish_reason="stop") for _ in range(empty_answers)],
             ProviderResult(content="Reparierte Antwort", finish_reason="stop"),
         ],
         search_policy=WebSearchPolicy.AVAILABLE,
@@ -2990,8 +3007,8 @@ async def test_native_media_uses_loaded_runtime_safety(monkeypatch, kind) -> Non
         monkeypatch,
         [
             ProviderResult(tool_calls=[ToolCall(
-                id="media", name=f"analyze_{kind}",
-                arguments={"root": "session", "path": "video.mp4"},
+                id="media", name="call_tool",
+                arguments={"name": f"analyze_{kind}", "arguments": {"root": "session", "path": "video.mp4"}},
             )]),
             ProviderResult(content="Video description" if kind == "video" else
                            '{"segments":[{"startMs":0,"endMs":10,"text":"Quiet audio"}]}'),
@@ -3000,7 +3017,7 @@ async def test_native_media_uses_loaded_runtime_safety(monkeypatch, kind) -> Non
         search_policy=WebSearchPolicy.AVAILABLE, safety_reserve_tokens=128,
     )
     ai = await SettingsStore.load(db, AiProviderSettings)
-    ai.models[0].input_modalities = [ModelInputModality.TEXT, ModelInputModality(kind)]
+    ai.models[0].input_modalities = {ModelInputModality.TEXT, ModelInputModality(kind)}
 
     async def execute(_call, context, _tool):
         if kind == "audio":
@@ -3043,8 +3060,8 @@ async def test_video_frames_are_analyzed_in_provider_sized_batches(monkeypatch) 
                 tool_calls=[
                     ToolCall(
                         id="analyze-video",
-                        name="analyze_video",
-                        arguments={"root": "session", "path": "attachments/video.mp4"},
+                        name="call_tool",
+                        arguments={"name": "analyze_video", "arguments": {"root": "session", "path": "attachments/video.mp4"}},
                     )
                 ],
                 finish_reason="tool_calls",

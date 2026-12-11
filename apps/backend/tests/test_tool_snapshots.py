@@ -13,7 +13,8 @@ from mato_loop_backend.agent.tool_round import persist_tool_result
 from mato_loop_backend.integrations.registry import integration_adapters
 from mato_loop_backend.models import AgentRun, ChatSession, ContextSummary, Message
 from mato_loop_backend.permissions.policy import PermissionDecision
-from mato_loop_backend.providers.base import ToolCall
+from mato_loop_backend.providers.base import ProviderRequest, ToolCall
+from mato_loop_backend.providers.openai_compatible import _chat_body
 from mato_loop_backend.settings import (
     AgentRuntimeSettings,
     InstanceLimits,
@@ -29,6 +30,7 @@ from mato_loop_backend.tools.context import ToolContext
 from mato_loop_backend.tools.snapshots import (
     MAX_SNAPSHOT_CHARACTERS,
     SNAPSHOT_BEGIN,
+    SNAPSHOT_END,
     SNAPSHOT_MARKER,
     ToolSnapshotState,
     collect_tool_snapshots,
@@ -137,6 +139,42 @@ async def test_authorized_result_is_persisted_and_reused_after_compaction(monkey
     assert denied.is_error and "toolSnapshot" not in denied.metadata
 
 
+def test_refresh_preserves_serialized_checkpoint_snapshot_prefix():
+    settings = ToolSettings()
+    _, toolset = _tools(settings)
+    name = "arcane_environments"
+    tool = toolset.tools[name]
+    session_id = uuid4()
+    covered = _record(session_id, tool, settings)
+    summary = ContextSummary(covered_through_message_id=covered.id, content="Earlier discovery.")
+    user = Message(id=uuid4(), session_id=session_id, role="user", content="Refresh environments.")
+    refreshed = _record(session_id, tool, settings, items=[{"id": "1", "name": "Staging"}])
+    call = Message(
+        id=uuid4(), session_id=session_id, role="assistant", content="",
+        tool_calls=[{"id": refreshed.tool_call_id, "name": name, "arguments": {"integration_id": "one"}}],
+    )
+
+    def wire(retained):
+        records = [covered, *retained]
+        snapshots = collect_tool_snapshots(records, toolset.tools, settings, session_id, now=NOW)
+        messages = _projection_messages(
+            "Host rules.", summary, retained, TrustLevel.PRIVATE, available_records=records, tool_snapshots=snapshots,
+        )
+        return _chat_body(ProviderRequest(model="test", messages=messages))["messages"]
+
+    before = wire([user])
+    after = wire([user, call, refreshed])
+    assert (after[:len(before)] == before
+            and "Production" in json.dumps(before)
+            and "Staging" in json.dumps(after[len(before):]))
+
+
+def _checkpoint_entries(records, toolset, settings, session_id, *, now):
+    snapshots = collect_tool_snapshots(records, toolset.tools, settings, session_id, now=now)
+    message = snapshot_context(snapshots, current_message_ids=set(), max_characters=8_000)
+    return json.loads(message["content"].removeprefix(SNAPSHOT_BEGIN).removesuffix(SNAPSHOT_END)) if message else []
+
+
 def test_snapshots_keep_latest_per_scope_and_expire_without_refreshing_time():
     settings = ToolSettings()
     _, toolset = _tools(settings)
@@ -150,12 +188,12 @@ def test_snapshots_keep_latest_per_scope_and_expire_without_refreshing_time():
         provider_data={"_matoloop": {"toolName": tool.definition.name, "errorCode": "integration.unavailable"}},
     )
     records = [first, latest, other, failure]
-    snapshots = collect_tool_snapshots(records, toolset.tools, settings, session_id, now=NOW + timedelta(minutes=29))
+    snapshots = _checkpoint_entries(records, toolset, settings, session_id, now=NOW + timedelta(minutes=29))
     assert {item["messageId"] for item in snapshots} == {str(latest.id), str(other.id)}
     assert all(item["data"] == [{"id": "0", "name": "Production"}] for item in snapshots)
     assert all(item["observedAt"] == NOW.isoformat() for item in snapshots)
     assert all(item["expiresAt"] == (NOW + timedelta(minutes=30)).isoformat() for item in snapshots)
-    assert collect_tool_snapshots(records, toolset.tools, settings, session_id, now=NOW + timedelta(minutes=30)) == []
+    assert _checkpoint_entries(records, toolset, settings, session_id, now=NOW + timedelta(minutes=30)) == []
 
 
 @pytest.mark.parametrize("change", ["binding", "policy", "profile_policy", "unavailable", "session", "trust"])
@@ -177,7 +215,7 @@ def test_changed_binding_or_access_does_not_reinject_snapshot(change):
         session_id = uuid4()
     else:
         settings.select_trust(TrustLevel.PUBLIC)
-    assert collect_tool_snapshots([record], toolset.tools, settings, session_id, now=NOW) == []
+    assert _checkpoint_entries([record], toolset, settings, session_id, now=NOW) == []
 
 
 def test_oversized_latest_result_is_not_truncated_or_replaced_with_older_result():
@@ -187,7 +225,7 @@ def test_oversized_latest_result_is_not_truncated_or_replaced_with_older_result(
     session_id = uuid4()
     old = _record(session_id, tool, settings)
     large = _record(session_id, tool, settings, items=[{"id": "0", "name": "x" * MAX_SNAPSHOT_CHARACTERS}])
-    assert collect_tool_snapshots([old, large], toolset.tools, settings, session_id, now=NOW) == []
+    assert _checkpoint_entries([old, large], toolset, settings, session_id, now=NOW) == []
 
 
 def test_current_result_is_not_duplicated_and_pin_budget_preserves_whole_entries():
@@ -213,5 +251,5 @@ def test_current_result_is_not_duplicated_and_pin_budget_preserves_whole_entries
     assert single is not None
     budget = len(single["content"])
     assert snapshot_context(snapshots, current_message_ids=set(), max_characters=budget - 1) is None
-    extra = {**snapshots[0], "messageId": str(uuid4())}
+    extra = {**snapshots[0], "messageId": str(uuid4()), "arguments": {"integration_id": "two"}}
     assert snapshot_context([*snapshots, extra], current_message_ids=set(), max_characters=budget) == single

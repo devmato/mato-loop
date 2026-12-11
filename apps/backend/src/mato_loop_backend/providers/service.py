@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass
@@ -103,6 +104,7 @@ _UNKNOWN_MARKER_REPLACEMENT = "[...]"
 
 _IMAGE_MIME_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 _RETRY_DELAYS = (2.0, 5.0)
+_rejected_responses_reasoning: OrderedDict[tuple, None] = OrderedDict()
 _MODEL_IMAGE_MAX_EDGE = 2048
 _MODEL_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 _AUDIO_FORMATS = {
@@ -653,13 +655,12 @@ class ProviderService:
         required_image_ids: tuple[str, ...] = (),
         reasoning_effort: ReasoningEffort | str | None = None,
         prepared_request: PreparedRequest | None = None,
-        execution_disabled_schemas: list[dict[str, Any]] | None = None,
     ) -> PreparedRequest:
         """Prepare original candidate messages locally, without settings, auth, or transport."""
         inputs = (
             provider, model, messages, tools, tool_choice, timeout, target_trust_level,
             pseudonymization_enabled, pseudonymization_key, image_inputs, media_inputs,
-            prompt_cache_key, required_image_ids, reasoning_effort, execution_disabled_schemas, replay_binding,
+            prompt_cache_key, required_image_ids, reasoning_effort, replay_binding,
         )
         if prepared_request is not None and prepared_request._inputs == inputs:
             return prepared_request
@@ -724,9 +725,6 @@ class ProviderService:
             "trustLevel": model_trust_level.value,
             "pseudonymization": "enabled" if use_pseudonymization else "disabled",
         }
-        if adapter.adapter_type == "github-copilot":
-            # Copilot sends conversation history, not provider-issued continuation items.
-            continuation_scope.clear()
         provider_messages, media = await _provider_projection(
             messages,
             supports_image_input=model.supports_image_input,
@@ -740,14 +738,24 @@ class ProviderService:
                 key=pseudonymization_key, protection_cache=pseudonymization_cache
             ) if use_pseudonymization else None
         )
+        if pseudonymizer is not None and pseudonymization_key is not None and replay_binding:
+            continuation_scope.update(
+                pseudonymizationKey=pseudonymizer.replay_scope_id(),
+                replayDestination=replay_binding,
+                apiType=api_type,
+                apiModelId=wire_model,
+            )
+        responses_reasoning_rejected = api_type == "responses" and (
+            (json.dumps(continuation_scope, sort_keys=True), wire_model, prompt_cache_key)
+            in _rejected_responses_reasoning
+            or any(
+                data.get("continuation_scope") == continuation_scope
+                and data.get("responses_reasoning_rejected_for") == wire_model
+                for message in provider_messages
+                if message["role"] == "assistant" and (data := message.get("provider_data"))
+            )
+        )
         if pseudonymizer is not None:
-            if continuation_scope and pseudonymization_key is not None and replay_binding:
-                continuation_scope.update(
-                    pseudonymizationKey=pseudonymizer.replay_scope_id(),
-                    replayDestination=replay_binding,
-                    apiType=api_type,
-                    apiModelId=wire_model,
-                )
             try:
                 provider_messages = await asyncio.to_thread(
                     pseudonymizer.protect_messages, provider_messages,
@@ -796,6 +804,7 @@ class ProviderService:
                 model.discovery_metadata.get("service_tier") if adapter.codex_auth else None
             ),
             continuation_scope=continuation_scope,
+            responses_reasoning_rejected=responses_reasoning_rejected,
             media=media,
         )
         if api_type == "messages":
@@ -817,13 +826,6 @@ class ProviderService:
                     index + len(provider_messages) - len(messages): effort
                     for index, effort in request.configuration_updates.items()
                 }
-        if (api_type == "responses" and continuation_scope
-                and adapter.supports_responses_tool_updates(model, request, endpoint)):
-            from mato_loop_backend.providers.responses_tools import project_tool_updates
-
-            project_tool_updates(request, messages, _project_provider_tools(
-                provider, model, execution_disabled_schemas or [],
-            ))
         reasoning_token_estimates: dict[int, int] = {}
         if api_type == "responses":
             body = _responses_body(request, reasoning_token_estimates=reasoning_token_estimates)
@@ -879,7 +881,6 @@ class ProviderService:
         turn_state: ProviderTurnState | None = None,
         before_transport: Callable[[], Awaitable[None]] | None = None,
         usage_context: UsageContext | None = None,
-        execution_disabled_schemas: list[dict[str, Any]] | None = None,
         cache_model_request: int | None = None,
         cache_tool_results: dict[str, dict[str, Any]] | None = None,
         eval_api_key: str | None = None,
@@ -914,7 +915,6 @@ class ProviderService:
             required_image_ids=required_image_ids,
             reasoning_effort=reasoning_effort,
             prepared_request=prepared_request,
-            execution_disabled_schemas=execution_disabled_schemas,
         )
         if prepared_request is not None and prepared is not prepared_request:
             raise RuntimeError("Chat request inputs changed after context preparation")
@@ -1061,8 +1061,6 @@ class ProviderService:
                 )
             if request.reasoning_configuration is not None:
                 result.provider_data["reasoning_configuration"] = request.reasoning_configuration
-            if request.tool_configuration is not None:
-                result.provider_data["responses_tool_configuration"] = request.tool_configuration
             try:
                 if delta_restorer is not None and on_delta is not None:
                     if remaining := delta_restorer.flush():
@@ -1103,8 +1101,11 @@ class ProviderService:
                         ]
             except PseudonymizationError as exc:
                 raise _pseudonymization_provider_error(exc) from exc
+            if request.responses_reasoning_rejected:
+                result.provider_data["responses_reasoning_rejected_for"] = request.model
             if (
-                result.provider_data.get("responses_output_items")
+                request.responses_reasoning_rejected
+                or result.provider_data.get("responses_output_items")
                 or result.provider_data.get("reasoning_encrypted_content")
                 or result.provider_data.get("chat_reasoning_details")
                 or result.provider_data.get("chat_reasoning_content")
@@ -1223,20 +1224,22 @@ class ProviderService:
         except ProviderError as exc:
             if api_type != "responses" or exc.code != "provider.invalidEncryptedContent" or stream_started or tool_signaled:
                 raise
-            removed = False
-            for message in request.messages:
-                data = message.get("provider_data") or {}
-                items = data.get("responses_output_items") or []
-                if data.get("reasoning_encrypted_content") or any(
+            if request.responses_reasoning_rejected or not any(
+                data.get("continuation_scope") == request.continuation_scope
+                and (data.get("reasoning_encrypted_content") or any(
                     isinstance(item, dict) and item.get("type") == "reasoning" and item.get("encrypted_content")
-                    for item in items
-                ):
-                    data.pop("reasoning_encrypted_content", None)
-                    data["responses_output_items"] = [item for item in items
-                                                      if isinstance(item, dict) and item.get("type") != "reasoning"]
-                    removed = True
-            if not removed:
+                    for item in data.get("responses_output_items") or []
+                ))
+                for message in request.messages if message["role"] == "assistant"
+                and (data := message.get("provider_data"))
+            ):
                 raise
+            request.responses_reasoning_rejected = True
             logger.info("Retrying Responses request after encrypted reasoning was rejected")
             result = await _with_retries(accounted_operation, can_retry, on_retry, codex_turn=codex_turn)
+            key = (json.dumps(request.continuation_scope, sort_keys=True), request.model, prompt_cache_key)
+            _rejected_responses_reasoning[key] = None
+            _rejected_responses_reasoning.move_to_end(key)
+            if len(_rejected_responses_reasoning) > 256:
+                _rejected_responses_reasoning.popitem(last=False)
         return await finalize(result)

@@ -292,10 +292,12 @@ class ToolRegistry:
         self._allow_handler = allow_handler
         self.actions_by_capability = {action.capability: action for action in self.policy_actions()}
 
-    def native_schemas(self, names: frozenset[str]) -> list[dict[str, Any]]:
-        return [definition.schema()
-                for definition in (*self._definitions.values(), *self._operation_definitions.values())
-                if definition.name in names]
+    def native_schemas(
+        self, names: frozenset[str], *, search_provider: str = "", fetch_provider: str = "",
+    ) -> list[dict[str, Any]]:
+        definitions = {**self._definitions, **self._operation_definitions}
+        self._configure_web_definitions(definitions, search_provider, fetch_provider)
+        return [definition.schema() for name, definition in definitions.items() if name in names]
 
     def contribution_schema(self, contribution: ToolContribution) -> dict[str, Any]:
         return self._contributed_definition(contribution).schema()
@@ -589,7 +591,6 @@ class ToolRegistry:
         tool_settings: ToolSettings | None = None,
         execution_operations: set[str] | frozenset[str] = frozenset(),
         coding_integration_id: UUID | None = None,
-        execution_disabled_schemas: list[dict[str, Any]] | None = None,
     ) -> EffectiveToolSet:
         from mato_loop_backend.agent.subagents import integration_ceiling_ids
 
@@ -610,41 +611,9 @@ class ToolRegistry:
         definitions, sources, prompt_fragments = self._combined_definitions(
             integration_settings
         )
-        if "web_search" in definitions and tool_settings is not None and tool_settings.web_search.primary_provider.startswith("webiq_search:"):
-            from mato_loop_backend.tools.arguments import WebIqSearchArguments
-
-            definitions["web_search"] = replace(
-                definitions["web_search"], arguments_model=WebIqSearchArguments,
-            )
-        if "webfetch" in definitions and webfetch_provider_key(integration_settings).startswith("webiq:"):
-            from mato_loop_backend.tools.arguments import WebIqWebFetchArguments
-
-            definitions["webfetch"] = replace(
-                definitions["webfetch"], arguments_model=WebIqWebFetchArguments,
-                description=(
-                    "Read query-relevant plain-text passages from one public page through Microsoft Web IQ. "
-                    "Provide query to describe the information needed. Returns at most 3000 characters, "
-                    "not the full page, original structured data, or image attachments. "
-                    "Use download_file for original files. pdf_pages uses direct PDF rendering; query is optional. "
-                    "A crawl-pending error means content is not available yet; do not loop or silently switch providers. "
-                    "Do not automatically retry HTTP 401/403, login, or CAPTCHA blocks. No audio/video/captions."
-                ),
-            )
-        elif "webfetch" in definitions and webfetch_provider_key(integration_settings).startswith("jina:"):
-            from mato_loop_backend.tools.arguments import JinaWebFetchArguments
-
-            definitions["webfetch"] = replace(
-                definitions["webfetch"], arguments_model=JinaWebFetchArguments,
-                description=(
-                    "Read pages and documents through Jina Reader as extracted text/Markdown or sanitized HTML, "
-                    "not guaranteed verbatim structured data or validated image attachments. "
-                    "Use download_file for original files. pdf_pages uses direct PDF rendering; omit Reader options. "
-                    "Default to auto unless the user requests a mode. If JavaScript content is incomplete, "
-                    "retry at most once with engine=browser and no_cache=true. "
-                    "Use selectors only for known expected elements. "
-                    "Do not automatically retry HTTP 401/403, login, or CAPTCHA blocks. No audio/video/captions."
-                ),
-            )
+        search_provider = tool_settings.web_search.primary_provider if tool_settings is not None else None
+        fetch_provider = webfetch_provider_key(integration_settings)
+        self._configure_web_definitions(definitions, search_provider or "", fetch_provider)
         if "context_search" in definitions:
             definitions.pop("memory_retrieve", None)
             definitions.pop("session_search", None)
@@ -655,15 +624,12 @@ class ToolRegistry:
             if definition.required_operation in execution_operations:
                 definitions[name] = definition
                 sources[name] = ("builtin", None, None, ())
-        # A disabled Webfetch action can still have a current schema. This flag
-        # only widens the pool of definitions considered for historical replay.
-        webfetch_replay = execution_disabled_schemas is not None and webfetch_provider_available(integration_settings)
         available_names = {
             item.name
             for item in definitions.values()
             if self._is_available(
                 item,
-                webfetch_enabled=webfetch_enabled or webfetch_replay,
+                webfetch_enabled=webfetch_enabled,
                 web_search_enabled=web_search_enabled,
                 memory_enabled=memory_enabled,
                 memory_write_enabled=memory_write_enabled,
@@ -675,33 +641,17 @@ class ToolRegistry:
                 item.name != "web_search" or tool_settings is None
                 or agent_profile_search_available(integration_settings, tool_settings)
             )
-            and (
-                item.name != "webfetch" or webfetch_provider_available(integration_settings)
-            )
+            and (item.name != "webfetch" or webfetch_provider_available(integration_settings))
+            and (tool_settings is None or self._actions_enabled(item, tool_settings, sources[item.name][1]))
         }
-        disabled = {name for name in available_names if definitions[name].requires_webfetch and not webfetch_enabled}
-        if tool_settings is not None:
-            disabled.update(
-                name for name in available_names
-                if not self._actions_enabled(definitions[name], tool_settings, sources[name][1])
-            )
-        available_names -= disabled
         if "customize_matoloop" in available_names and (tool_settings is None or tool_settings._agent_profile is None):
             available_names.discard("variable_write")
-            disabled.discard("variable_write")
-        if ("context_search" in available_names
-                or execution_disabled_schemas is not None and "context_search" in disabled) and tool_settings is not None:
+        if "context_search" in available_names and tool_settings is not None:
             from mato_loop_backend.tools.context_search import source_available
 
             if not any(source_available(tool_settings, source, memory_enabled=memory_enabled)
                        for source in ("memories", "sessions")):
                 available_names.discard("context_search")
-                disabled.discard("context_search")
-        search_provider = (
-            tool_settings.web_search.primary_provider
-            if tool_settings is not None
-            else None
-        )
 
         def default_arguments(name: str) -> dict[str, str]:
             integration_revisions = sources[name][3]
@@ -733,18 +683,14 @@ class ToolRegistry:
                     }
                     if name == "web_search" and search_provider is not None
                     else {
-                        "provider": webfetch_provider_key(integration_settings),
-                        "provider_revision": _provider_revision(webfetch_provider_key(integration_settings), integration_settings),
+                        "provider": fetch_provider,
+                        "provider_revision": _provider_revision(fetch_provider, integration_settings),
                     } if name == "webfetch" else {}
                 ),
                 default_arguments=default_arguments(name),
             )
-            for name, definition in definitions.items()
-            if name in available_names or (execution_disabled_schemas is not None and name in disabled)
+            for name, definition in definitions.items() if name in available_names
         }
-        if execution_disabled_schemas is not None:
-            # These definitions are still present but never enter the executable toolset.
-            execution_disabled_schemas.extend(tools.pop(name).schema() for name in tuple(tools) if name in disabled)
         default_calendar = tool_settings.default_calendar if tool_settings else None
         if default_calendar is not None:
             integration_id = str(default_calendar.integration_id)
@@ -773,6 +719,43 @@ class ToolRegistry:
             (*prompt_fragments, *_tool_prompt_fragments(tools)),
         )
 
+    @staticmethod
+    def _configure_web_definitions(definitions: dict[str, ToolDefinition], search_provider: str, fetch_provider: str) -> None:
+        if "web_search" in definitions and search_provider.startswith("webiq_search:"):
+            from mato_loop_backend.tools.arguments import WebIqSearchArguments
+
+            definitions["web_search"] = replace(
+                definitions["web_search"], arguments_model=WebIqSearchArguments,
+            )
+        if "webfetch" in definitions and fetch_provider.startswith("webiq:"):
+            from mato_loop_backend.tools.arguments import WebIqWebFetchArguments
+
+            definitions["webfetch"] = replace(
+                definitions["webfetch"], arguments_model=WebIqWebFetchArguments,
+                description=(
+                    "Read query-relevant plain-text passages from one public page through Microsoft Web IQ. "
+                    "Provide query to describe the information needed. Returns at most 3000 characters, "
+                    "not the full page, original structured data, or image attachments. "
+                    "Use download_file for original files. pdf_pages uses direct PDF rendering; query is optional. "
+                    "A crawl-pending error means content is not available yet; do not loop or silently switch providers. "
+                    "Do not automatically retry HTTP 401/403, login, or CAPTCHA blocks. No audio/video/captions."
+                ),
+            )
+        elif "webfetch" in definitions and fetch_provider.startswith("jina:"):
+            from mato_loop_backend.tools.arguments import JinaWebFetchArguments
+
+            definitions["webfetch"] = replace(
+                definitions["webfetch"], arguments_model=JinaWebFetchArguments,
+                description=(
+                    "Read pages and documents through Jina Reader as extracted text/Markdown or sanitized HTML, "
+                    "not guaranteed verbatim structured data or validated image attachments. "
+                    "Use download_file for original files. pdf_pages uses direct PDF rendering; omit Reader options. "
+                    "Default to auto unless the user requests a mode. If JavaScript content is incomplete, "
+                    "retry at most once with engine=browser and no_cache=true. "
+                    "Use selectors only for known expected elements. "
+                    "Do not automatically retry HTTP 401/403, login, or CAPTCHA blocks. No audio/video/captions."
+                ),
+            )
     def catalog(
         self, tool_settings: ToolSettings, integration_settings: IntegrationSettings
     ) -> list[dict[str, Any]]:

@@ -20,12 +20,9 @@ from mato_loop_backend.models import AgentRun, ContextSummary, Message, WebSearc
 from mato_loop_backend.permissions.policy import PermissionDecision
 from mato_loop_backend.providers import openai_compatible as provider_module
 from mato_loop_backend.providers.base import ProviderResult, ToolCall
-from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.settings.models import (
     AgentRuntimeSettings,
     InstanceLimits,
-    LlmProviderConfig,
-    ModelConfig,
     SkillDefinition,
     TrustLevel,
 )
@@ -143,14 +140,10 @@ async def test_followup_reuses_only_current_authorized_skill_context(monkeypatch
         run.id = uuid4()
         run.input_message_id = next_user.id
         await AgentRuntime._execute_loop(db, run)
-        provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible")
-        model = ModelConfig(provider_id=provider.id, model_id="test")
-        prepared = [await ProviderService.prepare_request(
-            provider=provider, model=model, tools=request["tools"], messages=request["messages"],
-            pseudonymization_enabled=False,
-        ) for request in requests]
+        model = requests[0]["model"]
+        prepared = [request["prepared_request"].request_for_transport() for request in requests]
         for encode, key in ((provider_module._chat_body, "messages"), (provider_module._responses_body, "input")):
-            first, second = (encode(item.request) for item in prepared)
+            first, second = (encode(item) for item in prepared)
             # The request-local tool-budget reminder is not retained history.
             retained = first[key][:-1] if "Host runtime state" in str(first[key][-1]) else first[key]
             assert second[key][:len(retained)] == retained

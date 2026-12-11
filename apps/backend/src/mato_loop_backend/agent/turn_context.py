@@ -60,6 +60,7 @@ async def build_turn_context(
     instance_limits: InstanceLimits,
     records: list[Message],
     system_prompt: str,
+    user_profile: dict[str, Any] | None = None,
     runtime_instructions: str,
     schemas: list[dict[str, Any]],
     offered_tool_names: frozenset[str],
@@ -79,6 +80,7 @@ async def build_turn_context(
     available_dispatch_names: frozenset[str] | None = None,
     round_context: str = "",
     host_context: dict[str, str] | None = None,
+    computer_scope: tuple[str | None, frozenset[str]] | None = None,
     replay_binding: dict[str, Any] | None = None,
     pdf_context: dict[str, dict] | None = None,
     session_contexts: dict[UUID, str | dict[str, str]] | None = None,
@@ -124,8 +126,8 @@ async def build_turn_context(
         nonlocal prefix_attempts
         if ai_settings.compaction_model_id not in (None, model.id):
             reason = "helper-model"
-        elif not prefix or prefix_attempts >= settings.max_compaction_requests:
-            reason = "unavailable"
+        elif prefix_attempts >= settings.max_compaction_requests:
+            reason = "request-budget"
         elif any(message.get("attachments") for message in prefix):
             reason = "attachments"
         else:
@@ -270,7 +272,7 @@ async def build_turn_context(
         projection = None
         observations = ContextObservations(dict(round_observations), replay_binding, trust_level,
                                            repository_workspace, repository_entries if repository_entries is not None else {},
-                                           available_dispatch_names)
+                                           available_dispatch_names, computer_scope)
 
         memory_count = 0
         episode_count = 0
@@ -292,6 +294,7 @@ async def build_turn_context(
                     chat_session=session,
                     records=records,
                     system_prompt=system_prompt,
+                    user_profile=user_profile,
                     runtime_instructions=runtime_instructions,
                     memory_context=memory_context,
                     memory_contexts=memory_turn.historical_contexts,

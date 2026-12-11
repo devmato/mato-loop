@@ -6,8 +6,11 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent import session_context as context
+from mato_loop_backend.agent.projection import _projection_messages
 from mato_loop_backend.models import ChatSession, Message
 from mato_loop_backend.permissions.policy import PermissionDecision, session_permission
+from mato_loop_backend.providers.base import ProviderRequest
+from mato_loop_backend.providers.openai_compatible import _chat_body
 from mato_loop_backend.sessions.context_access import context_session_permission
 from mato_loop_backend.settings import TrustLevel, general_profile, plan_profile
 from mato_loop_backend.settings.session_profiles import SessionProfileSnapshot, SessionTemplate
@@ -61,6 +64,43 @@ async def test_snapshot_is_turn_local_and_revalidates_permission(monkeypatch):
     assert await context.prepare_session_contexts(db, session, [current], run_id=run_id, profile=plan_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize) == {}
 
 
+async def test_on_demand_preserves_serialized_assistant_context_prefix(monkeypatch):
+    assistant = source()
+    session = ChatSession(id=uuid4(), user_id=assistant.user_id)
+    db = AsyncMock(spec=AsyncSession)
+    monkeypatch.setattr(context, "assistant_session_id", AsyncMock(return_value=assistant.id))
+
+    async def target(_db, _session, target_id, _trust):
+        return (assistant if target_id == assistant.id else session), session_permission(target_id)
+
+    monkeypatch.setattr(context, "context_session_permission", target)
+    authorize = AsyncMock(return_value=PermissionDecision.ALLOW)
+    first = Message(id=uuid4(), session_id=session.id, role="user", content="Start a task.")
+    followup = Message(id=uuid4(), session_id=session.id, role="user", content="Plan the next step.")
+
+    async def wire(records, profile):
+        contexts = await context.prepare_session_contexts(
+            db, session, records, run_id=uuid4(), profile=profile, trust_level=TrustLevel.PRIVATE, authorize=authorize,
+        )
+        messages = _projection_messages("Host rules.", None, records, TrustLevel.PRIVATE, session_contexts=contexts)
+        return _chat_body(ProviderRequest(model="test", messages=messages))["messages"]
+
+    before = await wire([first], general_profile())
+    records = [first, followup]
+    on_demand = plan_profile()
+    after = await wire(records, on_demand)
+    disabled = await wire(records, on_demand.model_copy(update={"assistant_context": "disabled"}))
+    authorize.return_value = PermissionDecision.DENY
+    denied = await wire(records, on_demand)
+
+    new_user = {"role": "user", "content": followup.content}
+    assert (
+        "private evidence" in before[-1]["content"]
+        and after == [*before, new_user]
+        and disabled == denied == [before[0], {"role": "user", "content": first.content}, new_user]
+    )
+
+
 async def test_automatic_assistant_context_never_requests_approval(monkeypatch):
     session, assistant = source(), source()
     db = AsyncMock(spec=AsyncSession)
@@ -75,8 +115,6 @@ async def test_automatic_assistant_context_never_requests_approval(monkeypatch):
 @pytest.mark.parametrize("tool_name", ["session_state", "message_metadata"])
 @pytest.mark.parametrize("live,source_trust,visible", [(True, "private", True), (False, "private", True), (False, "public", True)])
 def test_context_results_use_host_trust_and_live_call_provenance(tool_name, live, source_trust, visible):
-    from mato_loop_backend.agent.projection import _projection_messages
-
     session_id = uuid4()
     call = {"id": "read", "name": tool_name, "arguments": {}}
     assistant = Message(id=uuid4(), session_id=session_id, role="assistant", content="", tool_calls=[call], provider_data={})

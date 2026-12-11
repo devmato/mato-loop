@@ -35,10 +35,11 @@ from mato_loop_backend.tools.discovery import (
 )
 from mato_loop_backend.tools.interaction import END_TURN
 from mato_loop_backend.tools.registry import BoundTool, EffectiveToolSet
+from mato_loop_backend.web.providers import provider_key as webfetch_provider_key
 
 # Native contracts are stable across readiness, permissions and required workflows.
 # Optional built-ins and integrations are exposed through the live dispatch catalog.
-_MAIN_CHAT_CORE = frozenset({
+_CHAT_CORE = frozenset({
     "search_tools", "question", "task", "todo_write", "read", "glob", "grep", "provide_file",
     "write_file", "edit_file", "create_directory", "delete_path", "copy_path", "move_path",
     "web_search", "webfetch", "session_read", "session_tool_result_read", "context_search",
@@ -63,7 +64,6 @@ class TurnTools:
     known_dispatch_toolset: EffectiveToolSet | None
     dispatch_names: frozenset[str] | None
     discoverable_dispatch_names: set[str]
-    execution_disabled_schemas: list[dict[str, Any]]
 
     def discovered_tool_catalog(self) -> dict[str, str]:
         """List call signatures, without connection metadata or remote instructions."""
@@ -129,7 +129,7 @@ def select_turn_tools(
     tool_budget_exhausted: bool,
     end_turn_available: bool = False,
     remaining_tool_calls: int | None = None,
-    previous_tool_names: tuple[str, ...] = (),
+    configured_webfetch_provider: str | None = None,
     discovery_records: list[Message] | None = None,
     covered_records: list[Message] | None = None,
 ) -> TurnTools:
@@ -155,10 +155,10 @@ def select_turn_tools(
         run_support._effective_execution_operations(run)
         if run.execution_agent_id is not None else frozenset()
     )
+    fetch_provider = configured_webfetch_provider or webfetch_provider_key(integration_settings)
     integration_settings = effective_execution_integration_settings(
         integration_settings, run.execution_agent_id, execution_operations,
     )
-    execution_disabled_schemas: list[dict[str, Any]] = []
     toolset = (
         tool_registry.effective(
             integration_settings,
@@ -170,10 +170,6 @@ def select_turn_tools(
             tool_settings=tool_settings,
             execution_operations=execution_operations,
             coding_integration_id=project.coding_integration_id if project is not None else None,
-            execution_disabled_schemas=(
-                execution_disabled_schemas if not delegated and ceiling is None
-                and session.parent_session_id is None and run.parent_run_id is None else None
-            ),
         )
         if model.supports_tools else None
     )
@@ -185,6 +181,13 @@ def select_turn_tools(
         and session.parent_session_id is None
         and run.parent_run_id is None
     )
+    native_names = _CHAT_CORE | ({END_TURN.name} if main_chat and not run.automation_origin else set())
+    if not main_chat or run.automation_origin or delegated:
+        native_names -= {"shell_job"}
+    if delegated:
+        native_names -= {"provide_file", "memory_write", "memory_browse", END_TURN.name}
+    if ceiling is not None:
+        native_names = (native_names & set(ceiling["toolNames"])) - {"task"}
     if toolset is not None:
         if not main_chat:
             toolset = toolset.without("select_execution_agent", *(name for name in toolset.tools if name.startswith("browser_")))
@@ -220,9 +223,8 @@ def select_turn_tools(
     dispatched: dict[str, BoundTool] = {}
     known_dispatch: dict[str, BoundTool] = {}
     discoverable_dispatch_names: set[str] = set()
-    dispatch = (main_chat or delegated or run.automation_origin) and "search_tools" in available_names
-    if toolset is not None:
-        required_names = frozenset({"render_openscad"}) if render_pending or main_chat else frozenset()
+    if toolset is not None and "search_tools" in available_names:
+        required_names = frozenset({"render_openscad"})
         if run.automation_origin:
             required_names |= NOTICE_TOOLS
         if memory_write_pending:
@@ -230,16 +232,17 @@ def select_turn_tools(
         toolset = offer_integration_tools(
             toolset, integration_settings, active_profile, discovery_records or [],
             required_names=required_names, defer_builtins=main_chat, run_id=run.id,
-            dispatch_targets=dispatched if dispatch else None,
-            discoverable_dispatch_names=discoverable_dispatch_names if dispatch else None,
-            known_dispatch_tools=known_dispatch if dispatch else None,
+            dispatch_targets=dispatched,
+            discoverable_dispatch_names=discoverable_dispatch_names,
+            known_dispatch_tools=known_dispatch,
             covered_records=covered_records or (),
             delegated=delegated,
+            native_names=native_names,
         )
-    dispatch_names = frozenset(dispatched.keys() | toolset.tools.keys()) if dispatch and toolset is not None else None
-    web_schemas = {schema["name"]: schema for schema in execution_disabled_schemas if schema["name"] in {"web_search", "webfetch"}}
     if toolset is not None:
-        web_schemas.update((name, tool.schema()) for name, tool in toolset.tools.items() if name in {"web_search", "webfetch"})
+        toolset = toolset.only(*native_names)
+    dispatch_names = (frozenset(dispatched.keys() | toolset.tools.keys())
+                      if toolset is not None and "search_tools" in toolset.tools else None)
     if memory_write_pending and toolset is not None:
         toolset = toolset.only("context_search", "memory_browse", "memory_write")
     elif source_review_pending is not None and toolset is not None:
@@ -263,15 +266,12 @@ def select_turn_tools(
             and (ceiling is None or "browser_tabs" in ceiling["toolNames"])
         ),
     )
-    fixed = main_chat and not delegated and ceiling is None and model.supports_tools
-    if not fixed and tool_budget_exhausted and toolset is not None:
-        toolset = toolset.only(*previous_tool_names)
-    elif remaining_tool_calls == 1 and toolset is not None:
+    if remaining_tool_calls == 1 and toolset is not None:
         toolset = toolset.without("secret_input")
-    has_dispatch = dispatch and toolset is not None and "search_tools" in toolset.tools
+    has_dispatch = not tool_budget_exhausted and toolset is not None and "search_tools" in toolset.tools
     dispatch_toolset = None
     known_dispatch_toolset = None
-    if has_dispatch and not tool_budget_exhausted:
+    if has_dispatch:
         dispatch_toolset = with_media_prompt_profiles(
             EffectiveToolSet(toolset.registry, dispatched), ai_settings, active_model_id=model.id,
         )
@@ -281,19 +281,17 @@ def select_turn_tools(
     offered_names = set(toolset.tools if toolset else ())
     if has_dispatch:
         offered_names.add(DISPATCH_TOOL.name)
-    if fixed:
-        schemas = tool_registry.native_schemas(_MAIN_CHAT_CORE)
-        # Web providers use different argument contracts. A configured provider change
-        # is a deliberate schema change, not a discovery or availability update.
-        schemas = [web_schemas.get(schema["name"], schema) for schema in schemas]
-        schemas.extend((tool_registry.contribution_schema(OPENSCAD_TOOL), DISPATCH_TOOL.schema()))
-        if END_TURN.name in offered_names:
-            schemas.append(toolset.tools[END_TURN.name].schema())
-        else:
-            execution_disabled_schemas.append(END_TURN.schema())
-    else:
-        schemas = toolset.schemas() if toolset else []
-        if has_dispatch:
+    schemas = []
+    if model.supports_tools:
+        # A configured web provider can define a different argument contract;
+        # readiness, profile availability and runtime workflows cannot.
+        schemas = tool_registry.native_schemas(
+            native_names, search_provider=tool_settings.web_search.primary_provider,
+            fetch_provider=fetch_provider,
+        )
+        if OPENSCAD_TOOL.name in native_names:
+            schemas.append(tool_registry.contribution_schema(OPENSCAD_TOOL))
+        if "search_tools" in native_names:
             schemas.append(DISPATCH_TOOL.schema())
     if delegated:
         for schema in schemas:
@@ -309,5 +307,5 @@ def select_turn_tools(
         integration_settings, execution_client, toolset, schemas,
         offered_names, effective_count,
         schema_tokens, inactive_groups, available_names, dispatch_toolset, known_dispatch_toolset,
-        dispatch_names, discoverable_dispatch_names, execution_disabled_schemas,
+        dispatch_names, discoverable_dispatch_names,
     )

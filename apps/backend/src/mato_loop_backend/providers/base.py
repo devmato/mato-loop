@@ -146,20 +146,30 @@ def select_provider_images(
     required_order = {
         attachment_id: order for order, attachment_id in enumerate(required_image_ids)
     }
+    # Context fitting widens both limits to measure pressure before batching.
+    batch_uploads = max_images <= MAX_PROVIDER_IMAGES or max_bytes <= MAX_PROVIDER_IMAGE_BYTES
+    uploads_by_turn: dict[int, list[int]] = {}
     candidates: list[tuple[int, int, int, int, dict[str, Any]]] = []
     for message_index, attachment_index, attachment in references:
-        source_role = str(attachment.get("source_role") or messages[message_index].get("role") or "")
-        historical = bool(attachment.get("historical")) or message_index < latest_user_index
+        size_bytes = attachment.get("size_bytes")
+        if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or not 0 < size_bytes <= max_bytes:
+            continue
+        message_role = messages[message_index].get("role")
+        source_role = str(attachment.get("source_role") or message_role or "")
+        compacted = bool(attachment.get("historical"))
+        historical = compacted or message_index < latest_user_index
         source_order = attachment.get("source_order")
         if not isinstance(source_order, int) or isinstance(source_order, bool):
             source_order = message_index
         attachment_id = attachment.get("id")
-        # A retained user upload stays at its source turn. Compacted references and
-        # tool-generated media still need the existing explicit reread policy.
-        retained_upload = (message_index < latest_user_index and messages[message_index].get("role") == "user"
-                           and source_role == "user" and attachment.get("category") == "user_upload"
-                           and not attachment.get("historical") and type(attachment.get("file_revision")) is int
-                           and attachment["file_revision"] > 0)
+        persisted_upload = (
+            source_role == "user" and attachment.get("category") == "user_upload"
+            and type(attachment.get("file_revision")) is int and attachment["file_revision"] > 0
+        )
+        placed_upload = persisted_upload and message_role == "user" and not compacted
+        # Compacted metadata anchors the batch boundary but does not permit replay.
+        if batch_uploads and persisted_upload and (compacted or (placed_upload and message_index <= latest_user_index)):
+            uploads_by_turn.setdefault(source_order, []).append(size_bytes)
         if isinstance(attachment_id, str) and attachment_id in required_order:
             candidates.append(
                 (-1, required_order[attachment_id], message_index, source_order, attachment)
@@ -171,8 +181,9 @@ def select_provider_images(
         if not historical and source_role == "tool" and message_index > latest_user_index:
             candidates.append((1, -source_order, message_index, source_order, attachment))
             continue
-        if retained_upload:
-            candidates.append((3, -source_order, message_index, source_order, attachment))
+        if placed_upload and message_index < latest_user_index:
+            priority = source_order if batch_uploads else -source_order
+            candidates.append((3, priority, message_index, source_order, attachment))
             continue
 
         file_path = attachment.get("file_path")
@@ -199,19 +210,31 @@ def select_provider_images(
         if reference_index is not None:
             candidates.append((2, -source_order, reference_index, source_order, attachment))
 
+    # Roll before the whole upload turn so a text follow-up keeps its images.
+    batch_start = None
+    batch_count = batch_bytes = 0
+    for source_order, sizes in sorted(uploads_by_turn.items()):
+        turn_count = turn_bytes = 0
+        for size in sizes:
+            if turn_count < max_images and turn_bytes + size <= max_bytes:
+                turn_count += 1
+                turn_bytes += size
+        if batch_count + turn_count > max_images or batch_bytes + turn_bytes > max_bytes:
+            batch_start = source_order
+            batch_count = batch_bytes = 0
+        batch_count += turn_count
+        batch_bytes += turn_bytes
+
     candidates.sort(key=lambda item: (item[0], item[1]))
     selected: list[tuple[int, int, int, ProviderImageSelection]] = []
     selected_bytes = 0
     for group, _priority, message_index, source_order, attachment in candidates:
         if len(selected) >= max_images:
             break
-        size_bytes = attachment.get("size_bytes")
-        if (
-            not isinstance(size_bytes, int)
-            or isinstance(size_bytes, bool)
-            or size_bytes <= 0
-            or selected_bytes + size_bytes > max_bytes
-        ):
+        if group == 3 and batch_start is not None and source_order < batch_start:
+            continue
+        size_bytes = attachment["size_bytes"]
+        if selected_bytes + size_bytes > max_bytes:
             continue
         selected_bytes += size_bytes
         selected.append(
@@ -255,9 +278,7 @@ class ProviderRequest:
     media: list[ProviderMedia] = field(default_factory=list)
     configuration_updates: dict[int, str] = field(default_factory=dict)
     reasoning_configuration: dict[str, Any] | None = None
-    tool_updates: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
-    tool_availability_updates: dict[int, str] = field(default_factory=dict)
-    tool_configuration: dict[str, Any] | None = None
+    responses_reasoning_rejected: bool = False
     turn_state: ProviderTurnState | None = field(default=None, repr=False, compare=False)
     observe_body: Callable | None = field(default=None, repr=False, compare=False)
     transport_diagnostic: dict | None = field(default=None, repr=False, compare=False)

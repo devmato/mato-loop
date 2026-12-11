@@ -125,6 +125,7 @@ from mato_loop_backend.tools.secrets import available_secret_references
 from mato_loop_backend.tools.snapshots import collect_tool_snapshots
 from mato_loop_backend.user_profile import user_profile_content_hashes, user_profile_runtime_payload
 from mato_loop_backend.web.access import webfetch_available
+from mato_loop_backend.web.providers import provider_key as webfetch_provider_key
 
 _EMPTY_RESPONSE_REPAIR_HINT = (
     "The previous model turn returned neither assistant text nor a tool call. Continue the "
@@ -175,26 +176,9 @@ async def execute_loop_body(
     ai_settings = await load_effective_ai(db, chat_session.user_id)
     runtime_settings = await SettingsStore.load(db, AgentRuntimeSettings)
     instance_limits = await SettingsStore.load(db, InstanceLimits)
-    integration_settings = await load_effective_integrations(
-        db, chat_session.user_id
-    )
-    user_profile = await SettingsStore.load(
-        db, UserProfileSettings, user_id=chat_session.user_id
-    )
     response_language = await preferred_language(db, chat_session.user_id) if not delegated else None
     skills = await SkillService.list(db, chat_session.user_id)
     skill_state = RunSkillState.from_skills(skills)
-    selected_execution_agent = (
-        await db.get(ExecutionAgent, run.execution_agent_id)
-        if run.execution_agent_id is not None
-        else None
-    )
-    if (
-        not isinstance(selected_execution_agent, ExecutionAgent)
-        or selected_execution_agent.user_id != chat_session.user_id
-        or selected_execution_agent.revoked_at is not None
-    ):
-        selected_execution_agent = None
     agent_profile_id = run.agent_profile_id or chat_session.agent_profile_id
     from mato_loop_backend.settings.effective import session_agent_allowed
 
@@ -216,9 +200,6 @@ async def execute_loop_body(
     provider = agent_run_support._provider_for_model(ai_settings, model)
     if provider is None:
         raise AgentRunError("provider.notFound")
-    profile_instructions = agent_profile_runtime_instructions(
-        prompt_agent_profile, model_id=model.model_id, delegated=delegated,
-    )
     model_reasoning_profile = reasoning_profile(
         model.model_id, model.discovery_metadata
     )
@@ -250,13 +231,6 @@ async def execute_loop_body(
         agent_run_support._snapshot_tool_call_limit(input_message, run.id, tool_call_limit)
         run.input_message_id = input_message.id
         await db.commit()
-    integration_settings = filter_agent_profile_integrations(
-        integration_settings, prompt_agent_profile, allowed_ids=integration_ceiling_ids(ceiling)
-    )
-    user_profile_payload = user_profile_runtime_payload(
-        user_profile, model_trust_level
-    )
-    excluded_memory_content_hashes = user_profile_content_hashes(user_profile)
     run_pseudonymization_enabled = (
         run.pseudonymization_enabled
         if run.pseudonymization_enabled is not None
@@ -313,7 +287,6 @@ async def execute_loop_body(
     preview_cache: ToolPreviewCache = {}
     pdf_cache = {}
     continuation_context_stale = False
-    previous_tool_names: tuple[str, ...] = ()
     provider_turn_state = ProviderTurnState()
     provider_turn_message_id = None
     overflow_recovery_used = False
@@ -352,13 +325,9 @@ async def execute_loop_body(
                     live_tool_calls.clear()
                 model_trust_level = TrustLevel(run.trust_level)
                 run_pseudonymization_enabled = run.pseudonymization_enabled
-                profile_instructions = agent_profile_runtime_instructions(
-                    prompt_agent_profile, model_id=model.model_id, delegated=delegated,
-                )
                 model_reasoning_profile = reasoning_profile(model.model_id, model.discovery_metadata)
                 can_disable_reasoning = model_reasoning_profile is not None and ReasoningEffort.NONE in model_reasoning_profile.options
                 agent_identity = await load_effective_agent_identity(db, chat_session.user_id, prompt_agent_profile)
-                user_profile_payload = user_profile_runtime_payload(user_profile, model_trust_level)
                 pseudonymization_key = CredentialCipher().derive_key(
                     b"matoloop:privacy-session:v1\0" + chat_session.user_id.bytes + chat_session.id.bytes
                 ) if run_pseudonymization_enabled else secrets.token_bytes(32)
@@ -366,7 +335,6 @@ async def execute_loop_body(
                 budget_finalization = tool_call_limit is not None and tool_calls_used >= tool_call_limit
                 provider_turn_state = ProviderTurnState()
                 pdf_cache.clear()
-            selected_execution_agent = None
             memory_cache.invalidate(continuation=True)
             repository_read_cache.clear()
             preview_cache.clear()
@@ -391,18 +359,15 @@ async def execute_loop_body(
         )
         await db.refresh(chat_session)
         apply_run_session_settings(chat_session, run)
-        if run.execution_agent_id != (
-            selected_execution_agent.id if selected_execution_agent is not None else None
+        selected_execution_agent = (
+            await db.get(ExecutionAgent, run.execution_agent_id, populate_existing=True)
+            if run.execution_agent_id is not None else None
+        )
+        if not isinstance(selected_execution_agent, ExecutionAgent) or (
+            selected_execution_agent.user_id != chat_session.user_id
+            or selected_execution_agent.revoked_at is not None
         ):
-            selected_execution_agent = (
-                await db.get(ExecutionAgent, run.execution_agent_id)
-                if run.execution_agent_id is not None else None
-            )
-            if not isinstance(selected_execution_agent, ExecutionAgent) or (
-                selected_execution_agent.user_id != chat_session.user_id
-                or selected_execution_agent.revoked_at is not None
-            ):
-                selected_execution_agent = None
+            selected_execution_agent = None
         ai_settings = apply_session_ai(
             await load_effective_ai(db, chat_session.user_id),
             chat_session, agent_profile_id,
@@ -439,6 +404,10 @@ async def execute_loop_body(
         except AgentProfileUnavailable as exc:
             raise AgentRunError("agentProfile.selectedUnavailable") from exc
         tool_settings = apply_delegation_ceiling(tool_settings, ceiling)
+        user_profile = await SettingsStore.load(db, UserProfileSettings, user_id=chat_session.user_id)
+        user_profile_payload = user_profile_runtime_payload(user_profile, model_trust_level)
+        excluded_memory_content_hashes = user_profile_content_hashes(user_profile)
+        configured_webfetch_provider = webfetch_provider_key(integration_settings)
         integration_settings = filter_agent_profile_integrations(
             integration_settings, _active_agent_profile, allowed_ids=integration_ceiling_ids(ceiling)
         )
@@ -548,7 +517,7 @@ async def execute_loop_body(
             memory_write_pending=memory_write_pending,
             source_review_pending=openscad_source_review_pending,
             render_pending=openscad_render_pending,
-            previous_tool_names=previous_tool_names,
+            configured_webfetch_provider=configured_webfetch_provider,
             tool_budget_exhausted=tool_budget_exhausted,
             end_turn_available=(
                 same_trust and not tool_execution_stopped and not memory_write_pending and not openscad_render_pending
@@ -565,7 +534,6 @@ async def execute_loop_body(
         execution_client = turn_tools.execution_client
         effective_toolset = turn_tools.toolset
         schemas = turn_tools.schemas
-        previous_tool_names = tuple(effective_toolset.tools) if effective_toolset else ()
         offered_tool_names = turn_tools.offered_names
         effective_tool_count = turn_tools.effective_count
         tool_schema_tokens = turn_tools.schema_tokens
@@ -611,12 +579,31 @@ async def execute_loop_body(
                               and chat_session.session_type == "chat" and chat_session.parent_session_id is None)
         current_workspace = ((current_user.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}).get("binding")
                              if current_user is not None else None)
-        separate_selection = (main_chat and connected
+        separate_selection = (main_chat and selected_execution_agent is not None
             and current_workspace == {"executionAgentId": str(run.execution_agent_id),
-                                      "currentDirectory": run.current_directory_snapshot})
-        if separate_selection:
-            # A selection belongs to its user turn. Replay a label only while its owner binding is still valid.
-            known = {selected_execution_agent.id: selected_execution_agent}
+                                      "currentDirectory": run.current_directory_snapshot}
+            and ((current_user.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}).get("label")
+                 == selected_execution_agent.display_name))
+        # Check saved guidance even if the source is no longer the selected computer.
+        known = {selected_execution_agent.id: selected_execution_agent} if selected_execution_agent else {}
+
+        async def replay_agent(agent_id, known=known):
+            if agent_id not in known:
+                agent = await db.get(ExecutionAgent, agent_id, populate_existing=True)
+                known[agent_id] = (agent if isinstance(agent, ExecutionAgent)
+                                   and agent.user_id == chat_session.user_id and agent.revoked_at is None else None)
+            return known[agent_id]
+
+        for record in records:
+            for update in (record.provider_data or {}).get("_matoloop", {}).get("contextUpdates", ()):
+                if update.get("key") == "computer" and (source := update.get("computerSource")):
+                    try:
+                        source_id = UUID(source)
+                    except (ValueError, TypeError, AttributeError):
+                        continue
+                    await replay_agent(source_id)
+        if main_chat:
+            # A selection belongs to its user turn, even when the computer is renamed or offline.
             for record in records:
                 if record.role != "user":
                     continue
@@ -630,11 +617,7 @@ async def execute_loop_body(
                     continue
                 if (label := snapshot.get("label")) is None:
                     continue
-                if agent_id not in known:
-                    known[agent_id] = await db.get(ExecutionAgent, agent_id, populate_existing=True)
-                agent = known[agent_id]
-                if (not isinstance(agent, ExecutionAgent) or agent.revoked_at is not None
-                        or agent.user_id != chat_session.user_id or label != agent.display_name):
+                if (agent := await replay_agent(agent_id)) is None:
                     continue
                 selection = json.dumps({"executionAgentId": str(agent.id), "currentDirectory": workspace.get("currentDirectory"),
                                         "name": label}, ensure_ascii=False, sort_keys=True)
@@ -660,7 +643,10 @@ async def execute_loop_body(
         disabled_hint = ("Currently unavailable; do not call: " + ", ".join(sorted(inactive_workflow_tools))
                          if inactive_workflow_tools else "")
         # Snapshot only host policy descriptions; never persist live references, paths or computer data here.
-        turn_profile = profile_instructions
+        turn_profile = agent_profile_runtime_instructions(
+            _active_agent_profile, model_id=model.model_id, delegated=delegated,
+        )
+        profile_update = ""
         profile_anchor = input_message if preserve_user_turn else current_user
         if profile_anchor is not None:
             turn_profile = "\n\n".join(filter(None, (turn_profile,
@@ -668,9 +654,14 @@ async def execute_loop_body(
                 "Profile permits temporary file writes: " + ("yes" if tool_settings._temporary_files_enabled else "no"))))
             data = profile_anchor.provider_data or {}
             metadata = data.get("_matoloop", {})
-            if metadata.get("agentProfileInstructions") != turn_profile:
+            if "agentProfileInstructions" not in metadata:
                 profile_anchor.provider_data = {**data, "_matoloop": {**metadata, "agentProfileInstructions": turn_profile}}
                 await db.commit()
+            elif metadata["agentProfileInstructions"] != turn_profile:
+                profile_update = (
+                    "Current agent profile instructions replace the saved turn reminder while this update applies. "
+                    "Host rules and permission limits remain binding:\n" + turn_profile
+                )
         replay_binding = ProviderService.context_destination(
             provider, model_trust_level, run_pseudonymization_enabled,
         )
@@ -682,7 +673,6 @@ async def execute_loop_body(
             agent_identity=agent_identity,
             persona=agent_identity.persona,
             agent_profile=prompt_agent_profile,
-            user_profile=user_profile_payload,
             response_language=response_language,
             project_name=project_name,
             project_instructions=project_instructions,
@@ -721,6 +711,10 @@ async def execute_loop_body(
         system_prompt = render_system_prompt(host_context=host_context,
             tool_context_parts=tool_context_parts,
             inactive_capability_groups=(), tool_call_limit=None)
+        if profile_update:
+            host_context["runtime guidance"] = "\n\n".join(filter(None, (
+                host_context.get("runtime guidance"), profile_update,
+            )))
         tool_context = tool_guidance_prompt((
             *tool_context_parts, *(turn_tools.known_dispatch_toolset.prompt_fragments if turn_tools.known_dispatch_toolset else ()),
             disabled_hint, profile_tool_context(inactive_capability_groups, None),
@@ -733,16 +727,7 @@ async def execute_loop_body(
             "provider": provider,
             "model": model,
             "tools": schemas,
-            **({"execution_disabled_schemas": turn_tools.execution_disabled_schemas}
-               if turn_tools.execution_disabled_schemas else {}),
-            "tool_choice": (
-                "required" if not tool_budget_exhausted and (
-                    memory_write_pending
-                    or openscad_render_pending
-                    or openscad_source_review_pending is not None
-                )
-                else "auto"
-            ),
+            "tool_choice": "auto",
             "timeout": runtime_settings.request_timeout_seconds,
             "target_trust_level": model_trust_level,
             "pseudonymization_enabled": run_pseudonymization_enabled,
@@ -753,7 +738,7 @@ async def execute_loop_body(
             "required_image_ids": (),
             "reasoning_effort": (
                 ReasoningEffort.NONE
-                if empty_response_retries > 0 and can_disable_reasoning
+                if empty_response_retries > EMPTY_RESPONSE_RETRIES and can_disable_reasoning
                 else ai_settings.reasoning_effort
             ),
         }
@@ -784,7 +769,10 @@ async def execute_loop_body(
                 instance_limits=instance_limits,
                 records=records,
                 system_prompt=system_prompt,
+                user_profile=user_profile_payload,
                 replay_binding=replay_binding,
+                computer_scope=(str(selected_execution_agent.id) if selected_execution_agent else None,
+                                frozenset(str(key) for key, agent in known.items() if agent is not None)),
                 pdf_context=pdf_context,
                 runtime_instructions=turn_profile,
                 session_contexts=session_contexts,
@@ -1099,7 +1087,8 @@ async def execute_loop_body(
                 raise AgentRunError("agent.requiredOpenScadRenderMissing")
             continue
         if not normalized_calls and not assistant_content.strip():
-            if tool_execution_stopped or empty_response_retries >= EMPTY_RESPONSE_RETRIES:
+            fallback = can_disable_reasoning and ai_settings.reasoning_effort != ReasoningEffort.NONE
+            if tool_execution_stopped or empty_response_retries >= EMPTY_RESPONSE_RETRIES + int(fallback):
                 raise AgentRunError("agent.emptyResponse")
             empty_response_retries += 1
             await discard_model_response(retry_hint=_EMPTY_RESPONSE_REPAIR_HINT)

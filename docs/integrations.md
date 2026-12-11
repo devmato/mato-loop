@@ -38,7 +38,7 @@ Permission writes validate ownership, current resource catalog and binding revis
 
 ## Effective Tool Set
 
-One immutable effective set belongs to one model request. Schema export, validation and execution share its bindings, allowed instance IDs and host options. Execution reloads live connection state/revision before effects and after approvals, including nested file requests and aggregate resource handlers. A stale call cannot silently change provider or revive disabled access.
+The ordered schema list is a declaration, not an authorization. For each model request, an immutable executable set defines bindings, allowed instance IDs and host options. Dispatch validates calls against that set and reloads live connection state and revision before effects and after approvals, including nested file requests and aggregate resource handlers. A stale call cannot silently change provider or revive disabled access.
 
 `integrationsEnabledByDefault` supplies profile selection; a connection's profile availability overrides it, with the base profile's connection value inherited where needed. Adapters marked `native_tool` provide an existing built-in tool rather than independent integration tools: Jina supplies `webfetch`, SearXNG supplies `web_search`, and Web IQ has separate search and fetch adapters. Their availability and permissions come from that tool, not integration profile selection or loading overrides. Delegation ceilings, connection enablement and administrator adapter restrictions still apply. Their integration editor links to tool settings, and permission writes reject separate integration overrides. Agent-operation readiness and remote ACLs remain independent hard bounds.
 

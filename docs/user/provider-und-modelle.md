@@ -38,7 +38,7 @@ Nutze dein bestehendes GitHub-Copilot-Abo ohne Copilot SDK, Copilot CLI oder Git
 
 Für Responses-Modelle zeigt MatoLoop die von Copilot gemeldeten **Reasoning-Stufen** an. Synchronisiere bereits eingerichtete Copilot-Modelle erneut, damit die Auswahl verfügbar wird. Ohne eigene Auswahl gilt der Providerstandard.
 
-MatoLoop unterstützt synchronisierte Modelle mit Tool-Aufrufen über Chat Completions oder Responses; Modelle, die nur das Anthropic-Messages-Protokoll anbieten, werden nicht angezeigt. MatoLoop sendet sichtbare Nachrichten und Tool-Ergebnisse erneut, übernimmt aber keine internen Fortsetzungsdaten von GitHub Copilot in die nächste Anfrage.
+MatoLoop unterstützt synchronisierte Modelle mit Tool-Aufrufen über Chat Completions oder Responses; Modelle, die nur das Anthropic-Messages-Protokoll anbieten, werden nicht angezeigt. MatoLoop sendet sichtbare Nachrichten und Tool-Ergebnisse erneut. Bei Responses kann es auch verschlüsselte Reasoning-Daten wiederverwenden, solange dieselbe Provider-, Modell- und Zugangsbindung gilt. Lehnt der Endpunkt diese Daten ab, versucht MatoLoop die Anfrage ohne sie erneut.
 
 ### Anthropic (API-Key)
 

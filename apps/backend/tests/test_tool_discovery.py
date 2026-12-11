@@ -208,7 +208,9 @@ async def test_delegated_dispatch_requires_current_ceiling_not_retained_discover
     compacted = select(discovery(found))
     assert set(compacted.dispatch_toolset.tools) == {"tasks_list_accounts"}
     assert [schema["name"] for schema in compacted.schemas] == ["search_tools", "call_tool"]
-    assert not select(tool_names=("search_tools",)).schemas
+    restricted = select(discovery(found), tool_names=("search_tools",))
+    assert restricted.schemas == compacted.schemas
+    assert restricted.dispatch_toolset is None and "call_tool" not in restricted.offered_names
 
 
 @pytest.mark.parametrize("available", [True, False])
@@ -417,7 +419,7 @@ async def test_runtime_persists_search_results_before_offering_discovered_tools(
     execute = tool_registry._execute_definition
     db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
         ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "get_ticket"})]),
-        ProviderResult(tool_calls=[ToolCall("read", name, {"ticket_id": 4711})]),
+        ProviderResult(tool_calls=[ToolCall("read", "call_tool", {"name": name, "arguments": {"ticket_id": 4711}})]),
         ProviderResult(content="Done", finish_reason="stop"),
     ], integration_settings=IntegrationSettings(instances=[instance]), integration_tool_loading="on_demand", search_policy=WebSearchPolicy.AVAILABLE)
     records = await AgentRuntime._records(db, run.session_id)
@@ -428,7 +430,12 @@ async def test_runtime_persists_search_results_before_offering_discovered_tools(
             records.append(item)
 
     async def execute_call(call, context, tool):
-        return await execute(call, context, tool) if call.name == "search_tools" else ToolResult.json({"ticket": 4711})
+        if call.name == "search_tools":
+            return await execute(call, context, tool)
+        assert call.name == name and call.arguments == {"ticket_id": 4711}
+        assert any(name in item.provider_data.get("_matoloop", {}).get("toolDiscovery", {}).get("tools", {})
+                   for item in records if item.role == "tool" and item.provider_data)
+        return ToolResult.json({"ticket": 4711})
 
     db.add.side_effect = add
     db.scalar.side_effect = lambda statement: (
@@ -438,7 +445,10 @@ async def test_runtime_persists_search_results_before_offering_discovered_tools(
     )
     monkeypatch.setattr(tool_registry, "_execute_definition", execute_call)
     await AgentRuntime._execute_loop(db, run)
-    assert [name in {tool["name"] for tool in request["tools"]} for request in requests] == [False, True, True]
+    assert all(request["tools"] == requests[0]["tools"] for request in requests)
+    assert name not in {tool["name"] for tool in requests[0]["tools"]}
+    assert any(item.role == "tool" and item.tool_call_id == "read" and json.loads(item.content) == {"ticket": 4711}
+               for item in records)
 
 
 async def test_chat_dispatch_still_executes_when_summary_covers_discovery(monkeypatch, skill_library):

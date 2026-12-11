@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.agent import loop as agent_loop
 from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.memory_context import (
     historical_memory_contexts,
@@ -26,6 +27,7 @@ from mato_loop_backend.agent.runtime_memory import (
     _recent_episode_overview_requested,
 )
 from mato_loop_backend.agent.session_settings import RunSessionSettings
+from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.events import run_events
 from mato_loop_backend.memory.embeddings import EmbeddingError, embedding_client
 from mato_loop_backend.memory.episode_retrieval import (
@@ -427,11 +429,13 @@ async def _runtime_setup(
 
     async def build_context(*_args, **kwargs):
         projections.append(kwargs)
-        messages = [{"role": "system", "content": kwargs["system_prompt"]}]
-        if kwargs.get("memory_context") is not None:
-            messages.append({"role": "assistant", "content": kwargs["memory_context"]})
-        messages.append({"role": "user", "content": records[-1].content})
-        messages, _ = kwargs["observations"]._project(messages, records)
+        messages = ContextManager.project_fixture(
+            kwargs["system_prompt"],
+            kwargs["records"],
+            memory_context=kwargs["memory_context"],
+            memory_contexts=kwargs["memory_contexts"],
+            observations=kwargs["observations"],
+        )
         return ContextProjection(
             messages=messages,
             estimated_input_tokens=await kwargs["estimate_request"](messages),
@@ -516,6 +520,7 @@ async def _runtime_setup(
         "project_index",
         AsyncMock(return_value=ProjectSessionIndex(items=[], has_more=False)),
     )
+    monkeypatch.setattr(get_runtime_config(), "embedding_enabled", True)
     monkeypatch.setattr(embedding_client, "embed_query", AsyncMock(return_value=[0.0]))
     monkeypatch.setattr(
         embedding_client,
@@ -556,11 +561,12 @@ async def test_session_memory_mode_controls_automatic_context(
 async def test_automatic_retrieval_falls_back_to_one_lexical_query(monkeypatch) -> None:
     session_id = uuid4()
     previous = Message(
+        id=uuid4(),
         session_id=session_id,
         role="user",
         content="PostgreSQL Migration Entscheidung",
     )
-    current = Message(session_id=session_id, role="user", content="Und jetzt?")
+    current = Message(id=uuid4(), session_id=session_id, role="user", content="Und jetzt?")
     query = f"{previous.content}\n{current.content}"
     db, run, _requests, _projections, retrieve, _execute = await _runtime_setup(
         monkeypatch,
@@ -622,11 +628,12 @@ async def test_ordinary_turn_automatically_injects_unpinned_memories(
     assert '"source": "retrieved"' in projections[0]["memory_context"]
     assert relevant.content in projections[0]["memory_context"]
     assert "15 total, 2 pinned" in projections[0]["memory_context"]
-    assert relevant.content not in projections[0]["system_prompt"]
-    assert [message["role"] for message in requests[0]["messages"][:2]] == [
-        "system",
-        "assistant",
-    ]
+    system, checkpoint, user_turn = requests[0]["messages"][:3]
+    assert system["role"] == "system" and relevant.content not in system["content"]
+    assert checkpoint["content"] == "[Host context initialization; no user request.]"
+    assert user_turn["role"] == "user"
+    assert relevant.content in user_turn["content"]
+    assert f"[Host memory context ends]\n\n{user.content}" in user_turn["content"]
     assert requests[0]["tool_choice"] == "auto"
     embedding_client.embed_query.assert_awaited_once_with(user.content)
     embedding_client.embed_queries.assert_not_awaited()
@@ -936,7 +943,7 @@ async def test_ordinary_follow_up_reuses_one_query_for_durable_and_episode_conte
         role="user",
         content="du hast dohc meine daten?",
     )
-    db, run, _requests, projections, retrieve, _execute = await _runtime_setup(
+    db, run, requests, _projections, retrieve, _execute = await _runtime_setup(
         monkeypatch,
         [ProviderResult(content="Ja, deine Daten sind gespeichert.", finish_reason="stop")],
         records=[previous, current],
@@ -951,11 +958,10 @@ async def test_ordinary_follow_up_reuses_one_query_for_durable_and_episode_conte
     EpisodeRetrievalService.recent.assert_not_awaited()
     EpisodeRetrievalService.retrieve.assert_awaited_once()
     assert EpisodeRetrievalService.retrieve.await_args.kwargs["query_embedding"] == [0.0]
-    messages, _ = projections[0]["observations"]._project(
-        [{"role": "system", "content": projections[0]["system_prompt"]}], [],
+    assert any(
+        "do not claim nothing is stored when visible entries are reported" in message["content"]
+        for message in requests[0]["messages"][1:]
     )
-    assert any("do not claim nothing is stored when visible entries are reported" in message["content"]
-               for message in messages)
 
 
 async def test_context_overflow_drops_session_bootstrap_before_failing(
@@ -1102,6 +1108,15 @@ async def test_memory_write_workflow_discards_drafts_until_write_resolves(
             metadata={"memoryWriteOutcome": "duplicate"},
         ),
     ]
+    offered_names = []
+    select_turn_tools = agent_loop.select_turn_tools
+
+    def capture_tool_offer(*args, **kwargs):
+        selection = select_turn_tools(*args, **kwargs)
+        offered_names.append(selection.offered_names)
+        return selection
+
+    monkeypatch.setattr(agent_loop, "select_turn_tools", capture_tool_offer)
 
     await AgentRuntime._execute_loop(db, run)
 
@@ -1111,18 +1126,9 @@ async def test_memory_write_workflow_discards_drafts_until_write_resolves(
     assert EpisodeRetrievalService.recent.await_count == 2
     assert MemoryService.pinned_context.await_count == 2
     assert MemoryService.scope.await_count == 2
-    assert [request["tool_choice"] for request in requests] == [
-        "auto",
-        "required",
-        "required",
-        "required",
-        "auto",
-    ]
-    assert all(
-        {tool["name"] for tool in request["tools"]}
-        == {"context_search", "memory_browse", "memory_write"}
-        for request in requests[1:4]
-    )
+    assert [request["tool_choice"] for request in requests] == ["auto"] * 5
+    assert all(request["tools"] == requests[0]["tools"] for request in requests)
+    assert offered_names[1:4] == [{"context_search", "memory_browse", "memory_write"}] * 3
     pending = "\n".join(message.get("content") or "" for message in requests[1]["messages"])
     final = "\n".join(message.get("content") or "" for message in requests[-1]["messages"])
     assert "Required memory mutation" in pending

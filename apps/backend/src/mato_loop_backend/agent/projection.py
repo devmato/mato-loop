@@ -1077,15 +1077,18 @@ def _projection_messages(
             0,
         )
     projected_attachment_ids: set[str] = set()
-    snapshot_message = snapshot_context(
-        tool_snapshots or [],
-        current_message_ids={str(item.id) for item in records},
-        max_characters=tool_snapshot_characters,
-    )
     if todo_message is not None:
         messages.append(todo_message)
-    if snapshot_message is not None:
-        messages.append(snapshot_message)
+    if summary_boundary and tool_snapshots:
+        # ContextManager selects the canonical suffix even if tool batches are
+        # reordered for replay. Newer results stay in their original exchanges.
+        snapshot_message = snapshot_context(
+            tool_snapshots,
+            current_message_ids={str(item.id) for item in records},
+            max_characters=tool_snapshot_characters,
+        )
+        if snapshot_message is not None:
+            messages.append(snapshot_message)
     if summary_boundary and skill_results:
         # Compaction may remove the originating exchange. Carry only reauthorized
         # instructions and resource names, not file contents or Agent leases.
@@ -1380,7 +1383,8 @@ def _projection_messages(
             runtime_data.get("agentProfileInstructions", "")
             if (item.role == "user" or shell_completion) and isinstance(runtime_data, dict) else ""
         )
-        if item.id == runtime_turn_id and runtime_instructions:
+        if (item.id == runtime_turn_id and runtime_instructions
+                and (not isinstance(runtime_data, dict) or "agentProfileInstructions" not in runtime_data)):
             profile_instructions = runtime_instructions
         repeat_profile = profile_instructions == previous_profile_instructions
         if item.role == "user" or shell_completion and profile_instructions:

@@ -3902,11 +3902,14 @@ async def test_multiple_skills_remain_active_with_readable_resource_paths(monkey
     assert all(entry.name != "skills" for entry in context.root_files.list_entries("session", ".").entries)
 
 
-def test_execution_disabled_schema_is_not_registered_for_dispatch():
+async def test_native_schema_does_not_grant_execution():
     settings = ToolSettings(tool_availability={"question": False})
-    disabled = []
-    effective = tool_registry.effective(IntegrationSettings(), tool_settings=settings, execution_disabled_schemas=disabled)
-    assert ("question" in effective.tools, any(schema["name"] == "question" for schema in disabled)) == (False, True)
+    effective = tool_registry.effective(IntegrationSettings(), tool_settings=settings)
+    schemas = tool_registry.native_schemas(frozenset({"question"}))
+    result = await effective.execute(ToolCall("disabled", "question", {}), Mock())
+    assert ([schema["name"] for schema in schemas], result.metadata) == (
+        ["question"], {"errorCode": "tool.unavailable"},
+    )
 
 
 @pytest.mark.parametrize(

@@ -34,6 +34,7 @@ from mato_loop_backend.providers.base import (
     ProviderTurnState,
     PublicReasoning,
     ToolCall,
+    select_provider_images,
 )
 from mato_loop_backend.providers.github_copilot import account as github_copilot
 from mato_loop_backend.providers.openai_compatible import (
@@ -558,10 +559,11 @@ async def test_public_complete_pseudonymizes_and_restores_request_scope(
 
 
 async def test_responses_retries_once_without_rejected_encrypted_reasoning(monkeypatch):
-    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False,
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible", pseudonymization_enabled=True,
                                  config={"api_type": "responses", "base_url": "https://responses.example.test"})
     model = ModelConfig(provider_id=provider.id, model_id="model")
-    options = dict(provider=provider, model=model, tools=[])
+    options = dict(provider=provider, model=model, tools=[], pseudonymization_key=b"r" * 32,
+                   replay_binding={"sessionId": "test"})
     messages = [{"role": "user", "content": "Start"}]
     first = await ProviderService.prepare_request(messages=messages, **options)
     messages += [
@@ -583,9 +585,15 @@ async def test_responses_retries_once_without_rejected_encrypted_reasoning(monke
         return ProviderResult(content="OK")
 
     monkeypatch.setattr(service_module, "responses_api", transport)
-    await ProviderService.complete(AsyncMock(spec=AsyncSession), messages=messages, safety_reserve_tokens=512, **options)
+    result = await ProviderService.complete(
+        AsyncMock(spec=AsyncSession), messages=messages, safety_reserve_tokens=512, **options,
+    )
     first, retry, after_rate_limit = bodies
     assert retry == after_rate_limit == [item for item in first if item.get("encrypted_content") != "opaque"] != first
+    service_module._rejected_responses_reasoning.clear()
+    messages += [{"role": "assistant", "content": result.content, "provider_data": result.provider_data}]
+    prepared = await ProviderService.prepare_request(messages=json.loads(json.dumps(messages)), **options)
+    assert not any(item.get("encrypted_content") for item in _responses_body(prepared.request)["input"])
 
 
 @pytest.mark.parametrize("api_type", ["chat_completions", "responses"])
@@ -1388,6 +1396,21 @@ async def test_historical_image_limit_prefers_newest_references(monkeypatch) -> 
     assert [item.data_url.rsplit(",", 1)[1] for item in media] == [
         reference["id"] for reference in references[1:]
     ]
+
+
+def test_upload_byte_overflow_keeps_the_new_batch_after_compaction():
+    turns = [{"role": "user", "attachments": [
+        {"id": f"{turn}-{index}", "kind": "image", "category": "user_upload", "source_role": "user",
+         "source_order": turn, "file_revision": 1, "size_bytes": size}
+        for index, size in enumerate(sizes)
+    ]} for turn, sizes in enumerate(((6,), (2,), (1, 3)))]
+    compacted = {"role": "system", "attachments": [{**turns[0]["attachments"][0], "historical": True}]}
+    followup = [compacted, *turns[1:], {"role": "user", "content": "continue"}]
+
+    assert [
+        [item.attachment["id"] for item in select_provider_images(history, target_trust_level="public", max_bytes=10)]
+        for history in (turns, followup)
+    ] == [["2-0", "2-1"], ["2-0", "2-1"]]
 
 
 async def test_required_contact_sheet_leaves_room_for_seven_current_references(
@@ -2776,14 +2799,12 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
         assert body["model"] == "gpt-example"
         assert body["max_output_tokens" if route == "/responses" else "max_tokens"] == 4_000
         assert request.headers.get("X-Interaction-Id") == (None if provider_error else session_key)
-        if provider_error or route != "/responses":
-            assert "prompt_cache_key" not in body
-        else:
-            assert body["prompt_cache_key"] == session_key
         if provider_error:
+            assert "prompt_cache_key" not in body
             return httpx.Response(400, json={"error": {
                 "code": "context_length_exceeded", "message": "private upstream details",
             }})
+        assert body["prompt_cache_key"] == session_key
         calls.append((request.headers["X-Interaction-Type"], request.headers["X-Initiator"], body))
         if route == "/responses":
             item = {"type": "function_call", "id": "fc_1", "call_id": "call_1",
@@ -2849,7 +2870,7 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
         (["medium", "high"], None, {"effort": "high"}) if route == "/responses" else ([], None, None)
     )
     if route == "/responses":
-        assert not any(item.get("type") == "reasoning" for item in second_body[key])
+        assert [item["encrypted_content"] for item in second_body[key] if item.get("type") == "reasoning"] == ["opaque"]
 
     messages.append({"role": "user", "content": "Host state", HOST_RUNTIME_CONTEXT: True})
     await complete()

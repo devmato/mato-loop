@@ -1,4 +1,5 @@
 import json
+import re
 from copy import deepcopy
 from datetime import UTC, datetime
 from functools import partial
@@ -201,11 +202,14 @@ def test_shell_job_evidence_requires_matching_trust():
             visible(uuid4(), TrustLevel.PRIVATE)] == [("user", True), ("assistant", False), ("user", True)]
 
 
-@pytest.mark.parametrize("serialize, history_key, api_type", [
+_WIRE_SERIALIZERS = [
     (service_module._chat_body, "messages", "chat_completions"),
     (service_module._responses_body, "input", "responses"),
     (messages_body, "messages", "messages"),
-])
+]
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", _WIRE_SERIALIZERS)
 async def test_shell_completion_appends_to_the_serialized_provider_prefix(monkeypatch, serialize, history_key, api_type):
     session = _session()
     model = _model(context_window_tokens=32_000)
@@ -279,11 +283,12 @@ async def test_shell_completion_fits_with_exit_code_and_readback():
             '"status":"failed"' in content, 'shell_job with action="status"' in content) == (False, True, True, True, True)
 
 
-async def test_compaction_excludes_shell_job_tool_output_from_both_inputs():
+@pytest.mark.parametrize("use_prefix", [True, False])
+async def test_compaction_includes_shell_job_tool_output_in_both_inputs(use_prefix):
     session = _session()
     records = [_message(session.id, role, content) for role, content in [
         ("user", "Inspect the job."), ("assistant", ""), ("tool", '{"output":{"stdout":"private job bytes"}}'),
-        ("assistant", "Earlier context. " * 220), ("user", "Continue."),
+        ("assistant", "Done."), ("user", "Continue."),
     ]]
     records[1].tool_calls = [{"id": "call", "name": "shell_job", "arguments": {"action": "list"}}]
     records[2].tool_call_id = "call"
@@ -291,14 +296,14 @@ async def test_compaction_excludes_shell_job_tool_output_from_both_inputs():
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     summarize = AsyncMock(return_value=SummaryResult("Summary", None))
-    summarize_prefix = AsyncMock(return_value=None)
+    summarize_prefix = AsyncMock(return_value=SummaryResult("Summary", None, used_prefix=True) if use_prefix else None)
     await _build_context(
         db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
-        model=_model(context_window_tokens=4_000), settings=_settings(compaction_trigger_ratio=0.6),
+        model=_model(context_window_tokens=12_000), settings=_settings(), force_checkpoint=True,
         summarize=summarize, summarize_prefix=summarize_prefix, target_trust_level=TrustLevel.PRIVATE,
     )
-    assert (summarize.await_count, "private job bytes" in str(summarize.await_args),
-            "private job bytes" in str(summarize_prefix.await_args)) == (1, False, False)
+    assert (summarize_prefix.await_count, "private job bytes" in str(summarize_prefix.await_args.args[2]),
+            summarize.await_count, "private job bytes" in str(summarize.await_args)) == (1, True, int(not use_prefix), not use_prefix)
 
 
 @pytest.mark.usefixtures("skill_library")
@@ -328,46 +333,55 @@ async def test_shell_completion_repairs_a_text_only_followup_call(monkeypatch):
 
 
 @pytest.mark.usefixtures("skill_library")
-async def test_end_turn_with_pending_shell_job_leaves_no_final_answer(monkeypatch):
+@pytest.mark.parametrize("serialize, history_key, api_type", _WIRE_SERIALIZERS)
+async def test_end_turn_readiness_preserves_wire_prefix_and_leaves_no_final_answer(
+    monkeypatch, serialize, history_key, api_type,
+):
     from runtime_helpers import _runtime_setup, _tool_messages
 
     from mato_loop_backend.agent.runtime import AgentRuntime
     from mato_loop_backend.models import ExecutionAgent
     from mato_loop_backend.providers.base import ToolCall
     from mato_loop_backend.tools.catalog import tool_registry
+    from mato_loop_backend.tools.contracts import ToolResult
 
+    build = ContextManager.build
     execute = tool_registry._execute_definition
     db, run, requests, _, events = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[ToolCall("shell", "shell_run", {"command": "pwd", "background": True})],
+                       finish_reason="tool_calls"),
         ProviderResult(tool_calls=[ToolCall("wait", "end_turn", {})], finish_reason="tool_calls"),
         ProviderResult(content="Still waiting.", finish_reason="stop"),
-    ], execution_agent_id=uuid4())
-    monkeypatch.setattr(tool_registry, "_execute_definition", execute)
+    ], execution_agent_id=uuid4(), execution_operations=("shell.run",))
+    await _enable_runtime_wire_context(monkeypatch, db, run, build, api_type)
     session = db.get.return_value
-    session.session_type = "chat"
     session.preferred_execution_agent_id = run.execution_agent_id
     agent = ExecutionAgent(id=run.execution_agent_id, user_id=session.user_id, alias="Test computer")
-    db.get.side_effect = lambda model, _id, **_: agent if model is ExecutionAgent else session
     run.current_directory_snapshot = "/work"
     run.trust_level = "public"
-    records = await AgentRuntime._records(db, session.id)
-    shell = _message(session.id, "tool", '{"status":"running"}')
-    shell.tool_call_id = "shell"
-    shell.trust_level = run.trust_level
-    shell.provider_data = {"_matoloop": {
-        "runId": str(run.id), "toolName": "shell_run",
-        "shellExecution": {"id": str(uuid4()), "currentDirectory": "/work"},
-    }}
-    records.append(shell)
+    db.get.side_effect = lambda model, _id, **_: agent if model is ExecutionAgent else session
     db.scalar.side_effect = lambda statement: True if any(
         column in str(statement) for column in ("user_accounts.is_active", "shell_jobs.delivered_at")
     ) else None
 
+    async def execute_with_pending_job(call, context, bound):
+        if call.name == "shell_run":
+            return ToolResult.json({"status": "running"}, metadata={
+                "shellExecution": {"id": str(uuid4()), "currentDirectory": "/work"},
+            })
+        return await execute(call, context, bound)
+
+    tool_registry._execute_definition.side_effect = execute_with_pending_job
     await AgentRuntime._execute_loop(db, run)
 
-    assert (len(requests), [json.loads(tool.content) for tool in _tool_messages(db)], run.result_message_id,
-            [event["message"]["content"] for event in events if event["type"] == "message.completed"]) == (
-        1, [{"ended": True}], None, [""],
-    )
+    before, ready = [item["prepared_request"].request for item in requests]
+    assert any(schema["name"] == "end_turn" for schema in before.tools)
+    retained, appended = _assert_wire_append(serialize(before), serialize(ready), history_key)
+    assert "end_turn" in _unavailable_tools(retained)
+    assert "end_turn" not in _unavailable_tools(appended)
+    assert [json.loads(tool.content) for tool in _tool_messages(db)] == [{"status": "running"}, {"ended": True}]
+    assert run.result_message_id is None
+    assert [event["message"]["content"] for event in events if event["type"] == "message.completed"] == ["", ""]
 
 
 def _attach_image(
@@ -1565,14 +1579,15 @@ async def test_live_workspace_and_language_changes_preserve_serialized_prefix(se
         system = render_system_prompt(session, offered_tool_names=frozenset({"read"}), tool_context_parts=[],
                                       host_context=host_context, response_language=language,
                                       persona=PersonaProfile(name="P", instructions=persona),
-                                      user_profile={"preferredName": profile_name}, project_instructions=rules,
+                                      project_instructions=rules,
                                       project_name="Test", project_directory="/work/main",
                                       project_execution_agent_id=agent_id)
         projection, _, _ = await build_turn_context(
             None, db, AgentRun(id=uuid4(), session_id=session.id), session,
             ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
             settings=_settings(), instance_limits=InstanceLimits(), records=records,
-            system_prompt=system, runtime_instructions="", schemas=[], offered_tool_names=frozenset({"read"}),
+            system_prompt=system, user_profile={"preferredName": profile_name},
+            runtime_instructions="", schemas=[], offered_tool_names=frozenset({"read"}),
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
             request_options={"provider": provider, "model": model, "tools": [], "pseudonymization_enabled": False},
             live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
@@ -1583,12 +1598,11 @@ async def test_live_workspace_and_language_changes_preserve_serialized_prefix(se
         body = serialize(prepared.request)
         history = body[history_key]
         tail = str(history[len(retained or []):])
-        assert '"preferredName":' not in str(history[1:])
-        assert ('"preferredName":' in str(history[0])) == (profile_name is not None)
+        assert '"preferredName":"Ada"' in str(history[0])
         if retained is not None:
-            # A changed reminder is appended; the previous one stays at its turn.
-            assert json.dumps(history[1:len(retained)]) == json.dumps(retained[1:])
-            assert (history[0] == retained[0]) == (profile_name == previous_profile_name)
+            assert history[:len(retained)] == retained
+            if profile_name != previous_profile_name:
+                assert '"preferredName":' + json.dumps(profile_name) in tail
         retained = history
         previous_profile_name = profile_name
         if (language, persona, rules) != previous:
@@ -1613,8 +1627,9 @@ def _prefix_provider(api_type, host="a", *, protected=False):
                              config={"api_type": api_type, "base_url": f"http://{host}.test/v1"})
 
 
-async def _prepare_prefix_request(session, records, provider, *, tools=(), disabled=(), host_context=None,
-                                  pdf_context=None, attachment_service=AttachmentService, load_skill_results=None):
+async def _prepare_prefix_request(session, records, provider, *, host_context=None,
+                                  pdf_context=None, attachment_service=AttachmentService, load_skill_results=None,
+                                  computer_scope=None):
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     model = _model(context_window_tokens=32_000).model_copy(update={"provider_id": provider.id})
@@ -1624,15 +1639,12 @@ async def _prepare_prefix_request(session, records, provider, *, tools=(), disab
         None, db, AgentRun(id=uuid4(), session_id=session.id), session,
         ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
         settings=_settings(), instance_limits=InstanceLimits(), records=records,
-        system_prompt="System", runtime_instructions="", schemas=list(tools),
-        offered_tool_names=frozenset(tool["name"] for tool in tools if tool not in disabled),
+        system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
-        request_options={"provider": provider, "model": model, "tools": list(tools),
-                         "execution_disabled_schemas": list(disabled)},
+        request_options={"provider": provider, "model": model, "tools": []},
         live_tool_calls={}, ephemeral_images={}, attachment_service=attachment_service,
         host_context=host_context, pdf_context=pdf_context,
-        tool_context="Currently unavailable; do not call: read_more" if disabled else "",
-        load_skill_results=load_skill_results,
+        load_skill_results=load_skill_results, computer_scope=computer_scope,
     )
     request = projection.prepared_request.request
     record_context_updates(records, transmitted_context_updates(request.messages))
@@ -1668,6 +1680,44 @@ async def test_reloading_a_skill_appends_to_the_complete_serialized_prefix(adapt
     loads.return_value = {original: '{"loaded":false}', skill_load(1): instructions}
     after = await request()
     assert ("Skill instructions" in str(first), before[:len(first)], after[:len(before)]) == (True, first, before)
+
+
+async def test_compaction_fallback_uses_reauthorized_skill_text_instead_of_saved_markers():
+    session = _session()
+    provider = _prefix_provider("chat_completions", protected=True)
+    model = _model(context_window_tokens=12_000).model_copy(update={"provider_id": provider.id})
+    destination = ProviderService.context_destination(provider, TrustLevel.PRIVATE, True)
+    call = _message(session.id, "assistant", "")
+    call.tool_calls = [{"id": "load", "name": "load_skill", "arguments": {}}]
+    result = _message(session.id, "tool", '{"loaded":true}')
+    result.tool_call_id = "load"
+    result.provider_data = {"_matoloop": {"toolName": "load_skill", "skillLoad": {}}}
+    records = [_message(session.id, "user", "Load the skill."), call, result]
+    contact = "202-555-0142"
+
+    async def load_results(ids):
+        return {result.id: json.dumps({"authorizedSkill": {"instructions": f"Phone: {contact}"}})} if result.id in ids else {}
+
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    summarize = AsyncMock(return_value=SummaryResult("Summary", None))
+    build = partial(
+        _build_context, db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        model=model, settings=_settings(), summarize=summarize, replay_destination=destination,
+        target_trust_level=TrustLevel.PRIVATE, pseudonymization_enabled=True, load_skill_results=load_results,
+    )
+    projection = await build()
+    prepared = await ProviderService.prepare_request(
+        provider=provider, model=model, messages=projection.messages, tools=[], target_trust_level=TrustLevel.PRIVATE,
+    )
+    updates = transmitted_context_updates(prepared.request.messages)
+    record_context_updates(records, updates)
+    saved, = [update["wire"] for update in updates if update["key"] == "skill result"]
+
+    records.extend([_message(session.id, "assistant", "Done."), _message(session.id, "user", "Continue.")])
+    await build(force_checkpoint=True)
+    source = summarize.await_args.args[0]
+    assert contact not in saved and contact in source and saved not in source
 
 
 async def test_copilot_usage_calibrates_context_after_a_tool_result():
@@ -1708,23 +1758,6 @@ async def test_copilot_usage_calibrates_context_after_a_tool_result():
     (service_module._chat_body, "messages", "chat_completions"),
     (service_module._responses_body, "input", "responses"),
 ])
-async def test_tool_withdrawal_keeps_serialized_tool_prefix(monkeypatch, serialize, history_key, api_type):
-    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
-    session = _session()
-    provider = _prefix_provider(api_type)
-    records = [_message(session.id, "user", "Start.")]
-    tools = [{"name": name, "parameters": {"type": "object"}} for name in ("lookup", "read_more")]
-    before = serialize(await _prepare_prefix_request(session, records, provider, tools=tools))
-    records.extend([_message(session.id, "assistant", "OK."), _message(session.id, "user", "Continue.")])
-    after = serialize(await _prepare_prefix_request(session, records, provider, tools=tools, disabled=tools[1:]))
-    assert (after["tools"], after[history_key][:len(before[history_key])]) == (before["tools"], before[history_key])
-    assert "Currently unavailable; do not call: read_more" in str(after[history_key][len(before[history_key]):])
-
-
-@pytest.mark.parametrize("serialize, history_key, api_type", [
-    (service_module._chat_body, "messages", "chat_completions"),
-    (service_module._responses_body, "input", "responses"),
-])
 async def test_target_switch_and_return_keeps_original_prefix(monkeypatch, serialize, history_key, api_type):
     monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
     session = _session()
@@ -1737,6 +1770,31 @@ async def test_target_switch_and_return_keeps_original_prefix(monkeypatch, seria
         records.extend([_message(session.id, "assistant", "OK."), _message(session.id, "user", "Continue.")])
     assert "Selected computer A" not in str(bodies[1]) and "Selected computer B" not in str(bodies[2])
     assert bodies[2][:len(bodies[0])] == bodies[0]
+
+
+async def test_live_computer_changes_preserve_wire_history_until_revoked():
+    session = _session()
+    agent_id = str(uuid4())
+    provider = _prefix_provider("responses")
+    records = [_message(session.id, "user", "Read a file.")]
+
+    async def wire(text, *, owned=True):
+        request = await _prepare_prefix_request(
+            session, records, provider, host_context={"computer": text},
+            computer_scope=(agent_id if owned else None, frozenset({agent_id} if owned else ())),
+        )
+        return service_module._responses_body(request)["input"]
+
+    connected = await wire("Online: original computer name")
+    offline = await wire("Offline: original computer name")
+    records.extend([_message(session.id, "assistant", "Continuing."), _message(session.id, "user", "Try again.")])
+    renamed = await wire("Online: renamed computer")
+    revoked = await wire("No computer selected", owned=False)
+    assert (offline[:len(connected)], renamed[:len(offline)], "computer name" in str(revoked),
+            "Offline: original computer name" in str(offline[len(connected):]),
+            "Online: renamed computer" in str(renamed[len(offline):]), "Online: renamed computer" in str(revoked)) == (
+        connected, offline, False, True, True, False,
+    )
 
 
 @pytest.mark.parametrize("serialize, history_key, api_type", [
@@ -3485,14 +3543,17 @@ def test_general_system_prompt_contains_local_datetime(
     assert "prior knowledge remains stale" in prompt
 
 
-def test_ninth_upload_evicts_oldest_and_text_followup_keeps_the_same_eight():
+def test_ninth_upload_starts_a_new_replay_batch():
     turns = [{"role": "user", "content": "screenshot", "attachments": [{
         "id": str(i), "kind": "image", "trust_level": "public", "category": "user_upload",
         "source_role": "user", "file_revision": 1, "size_bytes": 100,
-    }]} for i in range(9)]
-    for history in (turns, [*turns, {"role": "user", "content": "continue"}]):
-        selected = select_provider_images(history, target_trust_level="public")
-        assert sorted((item.message_index, item.attachment["id"]) for item in selected) == [(i, str(i)) for i in range(1, 9)]
+    }]} for i in range(10)]
+    followup = [*turns[:9], {"role": "user", "content": "continue"}]
+    assert [
+        sorted((item.message_index, item.attachment["id"])
+               for item in select_provider_images(history, target_trust_level="public"))
+        for history in (turns[:8], turns[:9], followup, [*followup, turns[9]])
+    ] == [[(i, str(i)) for i in range(8)], [(8, "8")], [(8, "8")], [(8, "8"), (10, "9")]]
 
 
 async def test_image_limit_creates_checkpoint_before_replacing_retained_uploads():
@@ -3699,28 +3760,32 @@ async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, 
     monkeypatch.setattr(turn_context.run_support, "_publish_run_phase", AsyncMock())
     monkeypatch.setattr(turn_context.run_events, "publish", AsyncMock())
 
-    async def build():
+    async def build(history):
         projection, _, _ = await build_turn_context(
             None, db, run, session, ai_settings=AiSettings(providers=[provider], models=[model]), model=model,
             trust_level=TrustLevel.PUBLIC, settings=_settings(protected_recent_turns=1, compaction_trigger_ratio=0.67), instance_limits=InstanceLimits(),
-            records=records, system_prompt="System", runtime_instructions="", schemas=tools,
+            records=history, system_prompt="System", runtime_instructions="", schemas=tools,
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)],
                 historical_contexts={records[0].id: "Earlier authorized Memory"}),
+            user_profile={"preferredName": "Test User"},
             memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": tools,
                                                         "tool_choice": "auto", **privacy_options},
             live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
-            host_context={"skill catalog": "Authorized skill catalog"},
+            host_context={"skill catalog": "Authorized skill catalog", "runtime guidance": "Use test identity",
+                          "computer": "Authorized computer guidance"},
             session_contexts={records[0].id: {"session": "", "selection": "Selected computer"}},
         )
         return projection
 
-    first = await build()
+    initial = await build(records[:1])
+    record_context_updates(records, transmitted_context_updates(initial.prepared_request.request.messages))
+    first = await build(records)
     assert not first.compacted
     complete.assert_not_awaited()
     records.append(_message(session.id, "assistant", "b" * 7_200))
-    checkpoint = (await build()).context_summary
+    checkpoint = (await build(records)).context_summary
     assert checkpoint is not None
-    assert checkpoint_header(checkpoint.content)["cachedInputTokens"] == 4900
+    assert checkpoint_header(checkpoint.content) == {"acceptedPrefix": True, "cachedInputTokens": 4900}
     complete.assert_awaited_once()
     kwargs = complete.await_args.kwargs
     assert kwargs["usage_context"].purpose == "compaction"
@@ -3730,10 +3795,11 @@ async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, 
         key: kwargs[key] for key in ("provider", "model", "tools", "tool_choice", "messages")
     })
     before = serialize(first.prepared_request.request)[history_key]
-    after = serialize(summary_request.request)[history_key]
+    after = serialize(summary_request.request_for_transport())[history_key]
     payload = json.dumps(after)
     assert json.dumps(after[:-1]) == json.dumps(before[:len(after) - 1])
-    assert all(text in payload for text in ("a" * 4_900, "Selected computer", "Earlier authorized Memory", "Historical profile reminder"))
+    assert all(text in payload for text in ("a" * 4_900, "Selected computer", "Earlier authorized Memory",
+                                           "Historical profile reminder", "Use test identity", "Authorized computer guidance"))
     if pseudonymization_enabled:
         assert "person@example.org" not in payload
 
@@ -3931,13 +3997,16 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
     skill_result = original[2]
     skill_result.provider_data = {"_matoloop": {"toolName": "load_skill", "skillLoad": {}}}
     skill_text = "Historical instructions for skill A."
-    load_results = AsyncMock(return_value={skill_result.id: json.dumps({
+    authorized_results = {skill_result.id: json.dumps({
         "loaded": True, "authorizedSkill": {"instructions": skill_text},
-    })})
+    })}
+    load_results = AsyncMock(return_value=authorized_results)
+    summarize = AsyncMock(return_value=SummaryResult("Earlier work.", None))
 
-    async def build(rows, host_context, *, trust_level=TrustLevel.PRIVATE):
+    async def build(rows, host_context, *, trust_level=TrustLevel.PRIVATE, force_checkpoint=False):
         projection, _, _ = await build_turn_context(
-            None, db, run, session, ai_settings=AiSettings(), model=model,
+            SimpleNamespace(_summarize=summarize), db, run, session,
+            ai_settings=AiSettings(compaction_model_id=uuid4() if force_checkpoint else None), model=model,
             trust_level=trust_level, settings=_settings(), instance_limits=InstanceLimits(),
             records=rows, system_prompt="System", runtime_instructions="", schemas=schemas,
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
@@ -3945,6 +4014,7 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
                                                         "target_trust_level": trust_level},
             live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
             host_context=host_context, round_context="Use available tools.", load_skill_results=load_results,
+            force_checkpoint=force_checkpoint,
         )
         return projection, serialize(projection.prepared_request.request)
 
@@ -3966,6 +4036,12 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
     assert "Retry once." not in json.dumps(followup)
     _, switched = await build(reloaded, {}, trust_level=TrustLevel.PUBLIC)
     assert all(text not in json.dumps(switched) for text in ("Enabled skill A.", skill_text))
+
+    monkeypatch.setattr(turn_context.run_support, "_publish_run_phase", AsyncMock())
+    for results in (authorized_results, {}):
+        load_results.return_value = results
+        await build(reloaded, {}, force_checkpoint=True)
+    assert [skill_text in call.args[0](20_000) for call in summarize.await_args_list] == [True, False]
 
 
 @pytest.mark.parametrize(("serialize", "history_key"), [
@@ -5112,44 +5188,16 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
         search_policy=WebSearchPolicy.AVAILABLE,
     )
     from mato_loop_backend.settings import SettingsStore
-    from mato_loop_backend.settings.models import AiProviderSettings, UserPreferences
+    from mato_loop_backend.settings.models import UserPreferences
 
     load_settings = SettingsStore.load
-    load_optional = SettingsStore.load_optional
 
     async def load_with_language(db, settings_type, **kwargs):
         if settings_type is UserPreferences:
             return UserPreferences(preferred_language="fr")
-        value = await load_settings(db, settings_type, **kwargs)
-        if settings_type is AiProviderSettings:
-            from mato_loop_backend.settings.models import ModelCapability
-
-            if len(value.models) == 1:
-                value.models.append(ModelConfig(
-                    provider_id=value.providers[0].id, model_id="Qwen-Image-2.1-Turbo",
-                    capabilities={ModelCapability.IMAGE_GENERATION, ModelCapability.IMAGE_EDITING},
-                ))
-        return value
-
-    async def load_with_image_default(db, settings_type, **kwargs):
-        from mato_loop_backend.settings.models import (
-            AgentProfileAccessOverrides,
-            AgentProfilesSettings,
-            ModelDefaultsSettings,
-        )
-
-        value = await load_optional(db, settings_type, **kwargs)
-        if settings_type is AgentProfilesSettings:
-            value.builtin_access_overrides[BUILD_PROFILE_ID] = AgentProfileAccessOverrides(
-                tool_availability={"generate_image": True, "edit_image": True},
-            )
-        if settings_type is ModelDefaultsSettings:
-            ai = await load_with_language(db, AiProviderSettings)
-            value.image_generation_model_id = ai.models[-1].id
-        return value
+        return await load_settings(db, settings_type, **kwargs)
 
     monkeypatch.setattr(SettingsStore, "load", load_with_language)
-    monkeypatch.setattr(SettingsStore, "load_optional", load_with_image_default)
     run.agent_profile_id = BUILD_PROFILE_ID
     run.current_directory_snapshot = "/current"
     records = await AgentRuntime._records(db, run.session_id)
@@ -5193,8 +5241,6 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     system = projections[0]["system_prompt"]
     guidance = "\n".join(message["content"] for message in requests[0]["messages"])
     assert 'Configured response language (data): "fr"' in guidance
-    assert "Qwen-Image-2.1-Turbo generation:" in guidance
-    assert "Qwen-Image-2.1-Turbo editing:" in guidance
     user_id = next(item.id for item in reversed(records) if item.role == "user")
     saved_session_context = {user_id: "[Untrusted saved session context] Original durable note"}
     first = _projection_messages(system, None, records, TrustLevel.PRIVATE,
@@ -5568,52 +5614,6 @@ def test_compaction_never_covers_pending_parallel_batch_or_later_history() -> No
     assert any("tool.executionInterrupted" in item["content"] for item in projected if item["role"] == "tool")
 
 
-async def test_responses_tool_addition_preserves_prefix_without_replaying_withdrawn_schema():
-    endpoint = "https://local.test/v1"
-    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible",
-                                 config={"base_url": endpoint, "api_type": "responses"})
-    model = ModelConfig(provider_id=provider.id, model_id="test", config={"responses_tool_updates_endpoint": endpoint})
-    first, added = ({"name": name, "parameters": {"type": "object"}}
-                    for name in ("lookup", "read_more"))
-    messages = [{"role": "user", "content": "Start"}]
-
-    async def prepare(tools, *, disabled=None):
-        prepared = await ProviderService.prepare_request(
-            provider=provider, model=model, messages=messages, tools=tools, execution_disabled_schemas=disabled,
-        )
-        return prepared.request, service_module._responses_body(prepared.request)
-
-    def remember(request):
-        messages.extend([
-            {"role": "assistant", "content": "OK", "source_message_id": str(uuid4()),
-             "provider_data": {"responses_tool_configuration": request.tool_configuration}},
-            {"role": "user", "content": "Continue"},
-        ])
-
-    initial, base = await prepare([first])
-    remember(initial)
-    addition, extended = await prepare([first, added])
-    remember(addition)
-    _, continued = await prepare([added, first])
-    _, withdrawn = await prepare([first])
-    assert (extended["tools"], continued["input"][:len(extended["input"])],
-            extended["input"][-1], [item for item in withdrawn["input"] if item.get("type") == "additional_tools"]) == (
-        base["tools"], extended["input"],
-        {"type": "additional_tools", "role": "developer", "tools": [{"type": "function", **added, "strict": False}]}, [],
-    )
-
-    disabled, blocked = await prepare([first], disabled=[added])
-    remember(disabled)
-    _, still_blocked = await prepare([first], disabled=[added])
-    _, restored = await prepare([first, added])
-    assert (blocked["tools"], blocked["input"][:-1], blocked["input"][-1],
-            still_blocked["input"].count(blocked["input"][-1]), restored["input"][-1]) == (
-        base["tools"], continued["input"],
-        {"role": "developer", "content": "These tools are no longer available. Do not call them: read_more."},
-        1, {"role": "developer", "content": "These tools are available again: read_more."},
-    )
-
-
 @pytest.mark.usefixtures("skill_library")
 @pytest.mark.parametrize(("serialize", "history_key"), [
     (service_module._chat_body, "messages"), (service_module._responses_body, "input"),
@@ -5664,20 +5664,16 @@ async def test_build_discovers_skill_edit_without_rewriting_wire_prefix(monkeypa
     ) == (True, True, True, [json.dumps(before), json.dumps(found)])
 
 
-@pytest.mark.usefixtures("skill_library")
-@pytest.mark.parametrize("name, arguments", [("question", {}), ("webfetch", {"url": "https://example.test/"})])
-async def test_harness_preserves_wire_prefix_when_tool_execution_is_disabled(monkeypatch, name, arguments):
-    from runtime_helpers import _runtime_setup, _tool_messages
-
-    from mato_loop_backend.agent import loop
+async def _enable_runtime_wire_context(monkeypatch, db, run, build, api_type):
     from mato_loop_backend.agent.runtime import AgentRuntime
-    from mato_loop_backend.providers.base import ToolCall
-    from mato_loop_backend.tools.catalog import tool_registry
+    from mato_loop_backend.settings import SettingsStore
+    from mato_loop_backend.settings.models import AiProviderSettings
 
-    build = ContextManager.build
-    db, run, requests, _, _ = await _runtime_setup(monkeypatch, [], max_tool_calls=None)
     monkeypatch.setattr(ContextManager, "build", staticmethod(build))
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
+    db.get.return_value.session_type = "chat"
     records = await AgentRuntime._records(db, run.session_id)
+
     def add(item):
         if isinstance(item, Message):
             item.id = item.id or uuid4()
@@ -5685,51 +5681,104 @@ async def test_harness_preserves_wire_prefix_when_tool_execution_is_disabled(mon
             records.append(item)
 
     db.add.side_effect = add
-    session = db.get.return_value
-    session.session_type = "chat"
-    load_tools = loop.load_agent_profile_tools
-
-    async def load(*args, **kwargs):
-        settings, profile = await load_tools(*args, **kwargs)
-        if requests:
-            settings.tool_availability[name] = False
-        return settings, profile
-
-    async def complete(_db, **kwargs):
-        request = kwargs["prepared_request"].request
-        requests.append(service_module._responses_body(request))
-        return ProviderResult(
-            content="Done" if len(requests) == 3 else "",
-            tool_calls=([ToolCall(str(len(requests)), name, arguments)] if len(requests) < 3 else []),
-            provider_data={"responses_tool_configuration": request.tool_configuration},
-        )
-
-    from mato_loop_backend.settings import SettingsStore
-    from mato_loop_backend.settings.models import AiProviderSettings
-
     load_settings = SettingsStore.load
+    credential_id = uuid4()
 
     async def settings(*args, **kwargs):
         value = await load_settings(*args, **kwargs)
         if isinstance(value, AiProviderSettings):
-            provider, model = value.providers[0], value.models[0]
-            provider.config["api_type"] = "responses"
-            model.config["responses_tool_updates_endpoint"] = provider.config["base_url"]
+            provider = value.providers[0]
+            provider.config["api_type"] = api_type
+            provider.pseudonymization_enabled = False
+            if api_type == "messages":
+                provider.adapter_type = "anthropic"
+                provider.credential_id = credential_id
+                value.models[0].model_id = "claude-haiku-5-5"
         return value
 
     monkeypatch.setattr(SettingsStore, "load", settings)
-    monkeypatch.setattr(loop, "load_agent_profile_tools", load)
-    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete))
+
+
+def _assert_wire_append(before, after, history_key):
+    def history(body):
+        if "system" not in body:
+            return body[history_key]
+        # Anthropic can grow a same-role message and moves its conversation cache breakpoint.
+        return [(message["role"], {key: value for key, value in block.items() if key != "cache_control"})
+                for message in body[history_key] for block in message["content"]]
+
+    retained, current = history(before), history(after)
+    assert len(current) > len(retained)
+    assert json.dumps({**after, history_key: current[:len(retained)]}) == json.dumps({**before, history_key: retained})
+    return retained, current[len(retained):]
+
+
+def _unavailable_tools(history):
+    notices = re.findall(r"Currently unavailable; do not call: ([a-z0-9_, ]+)", json.dumps(history))
+    assert notices
+    return set(notices[-1].strip().split(", "))
+
+
+@pytest.mark.usefixtures("skill_library")
+@pytest.mark.parametrize("serialize, history_key, api_type", _WIRE_SERIALIZERS)
+async def test_webiq_policy_withdrawal_preserves_wire_prefix_and_refuses_execution(
+    monkeypatch, serialize, history_key, api_type,
+):
+    from runtime_helpers import _runtime_setup, _tool_messages
+
+    from mato_loop_backend.agent.runtime import AgentRuntime
+    from mato_loop_backend.integrations.webiq import client, service
+    from mato_loop_backend.providers.base import ToolCall
+    from mato_loop_backend.settings import (
+        IntegrationInstance,
+        IntegrationSettings,
+        SettingsStore,
+        ToolExecutionPolicy,
+        ToolSettings,
+    )
+    from mato_loop_backend.tools.catalog import tool_registry
+    from mato_loop_backend.web.fetch import WebFetchResult
+
+    build = ContextManager.build
+    execute = tool_registry._execute_definition
+    reader = IntegrationInstance(name="Web IQ", integration_type="webfetch", adapter_type="webiq", credential_id=uuid4())
+    url = "https://example.test/"
+    db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[ToolCall("allowed", "webfetch", {"url": url, "query": "First passage"})]),
+        ProviderResult(tool_calls=[ToolCall("blocked", "webfetch", {"url": url, "query": "Another passage"})]),
+        ProviderResult(content="Done."),
+    ], integration_settings=IntegrationSettings(instances=[reader], webfetch_integration_id=reader.id))
+    await _enable_runtime_wire_context(monkeypatch, db, run, build, api_type)
+    monkeypatch.setattr(tool_registry, "_execute_definition", execute)
+    fetch = AsyncMock(return_value=WebFetchResult(url, "text/plain", "First passage", 200, "text"))
+    monkeypatch.setattr(client, "fetch", fetch)
+    monkeypatch.setattr(service, "credentials", AsyncMock(return_value=SimpleNamespace(api_key="unused-by-test")))
+    monkeypatch.setattr("mato_loop_backend.tools.web.fetch_web", AsyncMock(side_effect=AssertionError("Unexpected reader fallback")))
+    load_settings = SettingsStore.load
+
+    async def settings(*args, **kwargs):
+        value = await load_settings(*args, **kwargs)
+        if isinstance(value, ToolSettings):
+            value.public_permissions.policies["network.fetch"] = (
+                ToolExecutionPolicy.DISABLED if fetch.await_count else ToolExecutionPolicy.AUTO
+            )
+        return value
+
+    monkeypatch.setattr(SettingsStore, "load", settings)
     await AgentRuntime._execute_loop(db, run)
 
-    first, blocked, replayed = requests
-    assert any(tool["name"] == name for tool in first["tools"])
-    for previous, current in ((first, blocked), (blocked, replayed)):
-        assert {**current, "input": current["input"][:len(previous["input"])]} == previous
-    assert any("Currently unavailable; do not call:" in str(item.get("content", ""))
-               and name in str(item.get("content", "")) for item in blocked["input"])
-    assert json.loads(_tool_messages(db)[-1].content)["error"]["code"] == "tool.unavailable"
-    assert tool_registry._execute_definition.await_count == 1
+    initial, blocked, replayed = [item["prepared_request"].request for item in requests]
+    webfetch = next(schema for schema in initial.tools if schema["name"] == "webfetch")
+    assert "query" in webfetch["parameters"]["properties"]
+    retained, appended = _assert_wire_append(serialize(initial), serialize(blocked), history_key)
+    assert "webfetch" not in _unavailable_tools(retained)
+    assert "webfetch" in _unavailable_tools(appended)
+    _assert_wire_append(serialize(blocked), serialize(replayed), history_key)
+    allowed_result, blocked_result = _tool_messages(db)
+    assert json.loads(allowed_result.content)["content"] == "First passage"
+    assert blocked_result.tool_call_id == "blocked"
+    assert json.loads(blocked_result.content)["error"]["code"] == "tool.unavailable"
+    fetch.assert_awaited_once()
 
 
 @pytest.mark.usefixtures("skill_library")

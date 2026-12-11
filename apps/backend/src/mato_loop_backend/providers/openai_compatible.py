@@ -364,6 +364,8 @@ def _chat_body(
     }
     if request.stream and request.include_usage:
         body["stream_options"] = {"include_usage": True}
+    if request.prompt_cache_key:
+        body["prompt_cache_key"] = request.prompt_cache_key
     if request.max_output_tokens is not None:
         body["max_tokens"] = request.max_output_tokens
     if request.temperature is not None:
@@ -392,8 +394,7 @@ def _responses_input(
     *,
     reasoning_token_estimates: dict[int, int] | None = None,
     configuration_updates: dict[int, str] | None = None,
-    tool_updates: dict[int, list[dict[str, Any]]] | None = None,
-    tool_availability_updates: dict[int, str] | None = None,
+    omit_reasoning: bool = False,
 ) -> list[dict[str, Any]]:
     if any(item.modality != "image" for item in media or []):
         raise ProviderError(
@@ -417,16 +418,9 @@ def _responses_input(
                 content.append({"type": "input_text", "text": _media_marker(item)})
         items.append({"role": "user", "content": content})
 
-    def append_tool_update(index: int) -> None:
-        if tools := (tool_updates or {}).get(index):
-            items.append({"type": "additional_tools", "role": "developer", "tools": _responses_tools(tools)})
-        if notice := (tool_availability_updates or {}).get(index):
-            items.append({"role": "developer", "content": notice})
-
     for index, message in enumerate(messages):
         if index in (configuration_updates or {}):
             items.append({"type": "configuration_update", "reasoning": {"effort": configuration_updates[index]}})
-        append_tool_update(index)
         first_item = len(items)
         role = message["role"]
         content = message.get("content") or ""
@@ -459,6 +453,7 @@ def _responses_input(
                     if isinstance(item, dict) and item.get("type") == "reasoning"
                     else item
                     for item in replay_items
+                    if not (omit_reasoning and isinstance(item, dict) and item.get("type") == "reasoning")
                 ]
             if (
                 role == "assistant"
@@ -477,7 +472,7 @@ def _responses_input(
                     items.extend(replayed_reasoning)
                 encrypted_reasoning = (
                     provider_data.get("reasoning_encrypted_content")
-                    if scope_matches and not replayed_reasoning
+                    if scope_matches and not replayed_reasoning and not omit_reasoning
                     else None
                 )
                 if role == "assistant" and encrypted_reasoning:
@@ -545,7 +540,6 @@ def _responses_input(
             append_media(message_media, source_role=role)
     if len(messages) in (configuration_updates or {}):
         items.append({"type": "configuration_update", "reasoning": {"effort": configuration_updates[len(messages)]}})
-    append_tool_update(len(messages))
     return items
 
 
@@ -602,8 +596,7 @@ def _responses_body(
         request.messages, request.continuation_scope, request.media,
         reasoning_token_estimates=reasoning_token_estimates,
         configuration_updates=request.configuration_updates,
-        tool_updates=request.tool_updates,
-        tool_availability_updates=request.tool_availability_updates,
+        omit_reasoning=request.responses_reasoning_rejected,
     )
     body: dict[str, Any] = {
         "model": request.model,

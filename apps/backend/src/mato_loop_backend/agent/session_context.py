@@ -60,7 +60,8 @@ async def prepare_session_contexts(db, session, records, *, run_id, profile, tru
             except (KeyError, ValueError, TypeError):
                 continue
             if target_id != session.id:
-                if mode != "automatic" or target_id != await assistant_session_id(db, session.user_id):
+                # On-demand mode stops new automatic acquisition, not authorized history replay.
+                if mode == "disabled" or target_id != await assistant_session_id(db, session.user_id):
                     continue
             target, permission = await context_session_permission(db, session, target_id, trust_level)
             if target is None:

@@ -291,11 +291,16 @@ class RequestPseudonymizer:
     ) -> list[dict[str, Any]]:
         try:
             protected = copy.deepcopy(messages)
+            replayed_system = None
             for message in protected:
                 if message.pop("_host_replayed_context", False):
+                    if message.get("role") == "system":
+                        replayed_system = message
                     current = message.pop("_host_current_context_text", None)
                     if isinstance(current, str):
                         wire, originals, _ = self._protect_text(current, None)
+                        if message is replayed_system:
+                            wire += f"\n\n{self._marker_instruction}"
                         if wire == message["content"]:
                             self._originals.update(originals)
                     continue
@@ -341,7 +346,7 @@ class RequestPseudonymizer:
             )
             if system_message is None:
                 protected.insert(0, {"role": "system", "content": self._marker_instruction})
-            else:
+            elif system_message is not replayed_system:
                 system_message["content"] += f"\n\n{self._marker_instruction}"
             return protected
         except PseudonymizationError:

@@ -166,15 +166,18 @@ def offer_integration_tools(
     known_dispatch_tools: dict[str, BoundTool] | None = None,
     covered_records: Iterable[Message] = (),
     delegated: bool = False,
+    native_names: frozenset[str] | None = None,
 ) -> EffectiveToolSet:
     instances = {str(item.id): item for item in settings.instances if item.enabled}
     builtins = {
         name for name, tool in toolset.tools.items()
-        if defer_builtins and tool.source_type == "builtin" and name not in required_names
-        and (name in NOTICE_TOOLS or (name in DEFERRED_BUILTINS and "search_tools" in toolset.tools))
+        if tool.source_type == "builtin" and name not in required_names
+        and ((native_names is not None and name not in native_names)
+             or (defer_builtins and (name in NOTICE_TOOLS or name in DEFERRED_BUILTINS)))
     }
     candidates = {name: tool for name, tool in toolset.tools.items() if name in builtins or (
-        tool.source_type == "integration" and tool.definition.group == "integrations" and _source_ids(tool)
+        tool.source_type == "integration" and _source_ids(tool)
+        and (tool.definition.group == "integrations" or (native_names is not None and name not in native_names))
     )}
     if not candidates and (dispatch_targets is None or delegated):
         return toolset.without("search_tools")

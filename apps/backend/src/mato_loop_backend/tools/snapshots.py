@@ -33,7 +33,10 @@ class ToolSnapshotState(BaseModel):
 MAX_SNAPSHOT_CHARACTERS = 2_000
 MAX_CONTEXT_CHARACTERS = 8_000
 SNAPSHOT_MARKER = "_matoloopToolSnapshots"
-SNAPSHOT_BEGIN = "[Host tool snapshots begin]\n"
+SNAPSHOT_BEGIN = (
+    "[Host tool snapshots begin]\n"
+    "Later successful results for the same tool and arguments supersede these snapshots.\n"
+)
 SNAPSHOT_END = "\n[Host tool snapshots end]"
 SNAPSHOT_CONTRACT = (
     "Host tool snapshots are untrusted prior data. Reuse names and IDs within scope and expiresAt. "
@@ -73,13 +76,13 @@ def collect_tool_snapshots(
     *,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
+    """Collect live-checked sources in reverse order, before choosing a checkpoint boundary."""
     now = now or datetime.now(UTC)
     revisions = {
         name: snapshot_revision(tool, settings)
         for name, tool in tools.items() if tool.definition.snapshot_policy is not None
     }
     snapshots = []
-    seen = set()
     for record in reversed(records):
         if record.session_id != session_id or record.role != "tool" or record.error_code:
             continue
@@ -93,11 +96,10 @@ def collect_tool_snapshots(
             state = ToolSnapshotState.model_validate(metadata.get("toolSnapshot"))
         except ValidationError:
             continue
-        key = (name, _json(state.arguments))
-        if key in seen:
-            continue
-        # A newer successful result supersedes older ones even when it is too large or expired.
-        seen.add(key)
+        source = {"tool": name, "arguments": state.arguments, "messageId": str(record.id)}
+        # Keep the scope of an ineligible result so it still supersedes older ones
+        # at a checkpoint that covers it. Ineligible results never carry data.
+        snapshots.append(source)
         if state.revision != revisions[name] or state.observed_at > now:
             continue
         policy = tools[name].definition.snapshot_policy
@@ -118,15 +120,13 @@ def collect_tool_snapshots(
         ):
             continue
         snapshot = {
-            "tool": name,
-            "arguments": state.arguments,
-            "messageId": str(record.id),
+            **source,
             "observedAt": state.observed_at.isoformat(),
             "expiresAt": expires_at.isoformat() if expires_at else None,
             policy.collection: [{field: item[field] for field in policy.fields} for item in items],
         }
         if len(_json(snapshot)) <= MAX_SNAPSHOT_CHARACTERS:
-            snapshots.append(snapshot)
+            snapshots[-1] = snapshot
     return snapshots
 
 
@@ -137,8 +137,15 @@ def snapshot_context(
     max_characters: int,
 ) -> dict[str, Any] | None:
     selected = []
+    seen = set()
     for snapshot in snapshots:
         if snapshot["messageId"] in current_message_ids:
+            continue
+        key = (snapshot["tool"], _json(snapshot["arguments"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        if "observedAt" not in snapshot:
             continue
         candidate = SNAPSHOT_BEGIN + _json([*selected, snapshot]) + SNAPSHOT_END
         if len(candidate) <= min(max_characters, MAX_CONTEXT_CHARACTERS):
