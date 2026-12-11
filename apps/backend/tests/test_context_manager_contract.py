@@ -922,11 +922,9 @@ def test_message_projection_never_restores_persisted_edit_file_text(fields) -> N
         }
     ]
 
-    arguments = message_dict(message)["tool_calls"][0]["arguments"]
-
-    old, new = ("oldString", "newString") if fields[0].startswith("protected_") else fields
-    assert arguments[old].startswith("[Persisted edit text omitted: 11")
-    assert arguments[new].startswith("[Persisted edit text omitted: 12")
+    assert message_dict(message)["tool_calls"][0]["arguments"] == {
+        "root": "files", "path": "note.txt",
+    }
 
 
 @pytest.mark.parametrize("field", ["patch", "patchText"])
@@ -981,9 +979,7 @@ def test_projection_keeps_redacted_tool_arguments_with_live_calls() -> None:
         live_tool_calls={assistant.id: live_calls},
     )
 
-    assert projected[1]["tool_calls"][0]["arguments"]["oldText"] == (
-        "[Persisted edit text omitted: 3 characters. Read the file again before retrying.]"
-    )
+    assert projected[1]["tool_calls"][0]["arguments"] == {"root": "files", "path": "note.txt"}
 
 
 def test_message_projection_translates_historical_file_roots_for_models() -> None:

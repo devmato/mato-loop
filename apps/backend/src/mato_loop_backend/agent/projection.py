@@ -582,16 +582,12 @@ def _model_tool_calls(
             for key in ("oldText", "newText", "oldString", "newString"):
                 edit_text = projected_arguments.get(key)
                 if isinstance(edit_text, dict) and edit_text.get("redacted") is True:
-                    characters = edit_text.get("characters")
-                    count = characters if isinstance(characters, int) else "unknown"
-                    projected_arguments[key] = (
-                        f"[Persisted edit text omitted: {count} characters. Read the file again before retrying.]"
-                    )
+                    # Keep the call paired with its result, without a replayable placeholder.
+                    del projected_arguments[key]
             if item.get("name") == "apply_patch":
                 for key in ("patch", "patchText"):
                     patch = projected_arguments.get(key)
                     if isinstance(patch, dict) and patch.get("redacted") is True:
-                        # Keep the call paired with its result, without a replayable placeholder.
                         del projected_arguments[key]
             instructions = projected_arguments.get("instructions")
             if isinstance(instructions, dict) and isinstance(
