@@ -34,6 +34,12 @@ Gesendete Aufnahmen besitzen einen Audioplayer und einen Download der Originalda
 
 Verhindert eine Anhangsgrenze das Hinzufügen, bleibt die Aufnahme für einen weiteren Versuch, einen Download oder das ausdrückliche Verwerfen verfügbar. Beim Wechsel der Session bleiben fertige Aufnahmen im ursprünglichen Entwurf erhalten. Ungesendete Aufnahmen sind Entwürfe im Browserspeicher und keine serverseitigen Sessiondateien; eingereihte Nachrichten verwenden den dauerhaften Browser-Postausgang.
 
+## Audio und Video analysieren
+
+Hänge die Datei wie gewohnt an und frag im Chat nach den relevanten Stellen. GPT‑6.3 Astra kann Musik und Hintergrundgeräusche direkt analysieren. Dazu sendet MatoLoop Audioausschnitte an ChatGPT Codex. Für reine Transkription und für Sprachnachrichten bleibt das konfigurierte Transkriptionsmodell zuständig.
+
+Für Videos sendet MatoLoop Einzelbilder statt der Videodatei an Codex. Hat das Video eine Tonspur, brauchst du zusätzlich ein Modell unter **Standardmodelle > Transkription**.
+
 ## Echtzeit-Sprachgespräche
 
 Richte zuerst einen [Realtime-Provider mit Modell und Transkriptionsmodell](provider-und-modelle.md#azure-openai-realtime-und-openai-realtime) ein. Dein Browser benötigt Mikrofonzugriff über HTTPS oder `localhost` und eine WebRTC-Verbindung zum Provider.

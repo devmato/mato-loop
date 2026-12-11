@@ -25,6 +25,7 @@ from mato_loop_backend.media.video_processing import (
     extract_video_frames,
     probe_video,
 )
+from mato_loop_backend.providers.adapters import supports_native_media
 from mato_loop_backend.settings.models import (
     AiSettings,
     ModelInputModality,
@@ -79,11 +80,7 @@ def resolve_native_video_target(
         if target is None:
             continue
         provider, model = target.provider, target.model
-        if (
-            ModelInputModality.VIDEO in model.input_modalities
-            and provider.adapter_type == "openai-compatible"
-            and provider.config.get("api_type", "chat_completions") == "chat_completions"
-        ):
+        if supports_native_media(provider, model, ModelInputModality.VIDEO):
             return target
     return None
 

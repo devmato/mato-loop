@@ -94,7 +94,7 @@ async def test_codex_model_discovery_filters_and_normalizes_models(
         assert request.method == "GET"
         assert request.url.path == "/backend-api/codex/models"
         client_version = request.url.params["client_version"]
-        supports_gpt_62 = tuple(map(int, client_version.split("."))) >= (0, 166, 0)
+        version = tuple(map(int, client_version.split(".")))
         assert request.headers["Authorization"] == "Bearer access"
         assert request.headers["ChatGPT-Account-ID"] == "account"
         assert request.headers["originator"] == "mato-loop"
@@ -128,7 +128,14 @@ async def test_codex_model_discovery_filters_and_normalizes_models(
                     *([
                         {"slug": "gpt-6.2-astra", "visibility": "list"},
                         {"slug": "gpt-6.2-sol", "visibility": "list"},
-                    ] if supports_gpt_62 else []),
+                    ] if version >= (0, 166, 0) else []),
+                    *([
+                        {
+                            "slug": "gpt-6.3-astra", "visibility": "list",
+                            "input_modalities": ["text", "image", "audio", "video"],
+                            "service_tiers": [{"id": "priority"}],
+                        },
+                    ] if version >= (0, 177, 0) else []),
                     {"slug": "hidden", "visibility": "hide"},
                 ]
             },
@@ -152,8 +159,11 @@ async def test_codex_model_discovery_filters_and_normalizes_models(
         "openai-codex/gpt-6.2-astra-ultrafast",
         "openai-codex/gpt-6.2-sol",
         "openai-codex/gpt-6.2-sol-ultrafast",
+        "openai-codex/gpt-6.3-astra",
+        "openai-codex/gpt-6.3-astra-fast",
         "openai-codex/gpt-image-2",
     ]
+    assert models[-3].metadata["input_modalities"] == ["audio", "image", "text"]
     assert models[0].metadata == {
         "name": "GPT-6-Astra",
         **expected_limits,

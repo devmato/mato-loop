@@ -382,15 +382,15 @@ async def test_complete_validates_and_transports_direct_audio_and_video(monkeypa
 
 
 @pytest.mark.parametrize(
-    ("adapter_type", "api_type"),
+    ("adapter_type", "api_type", "modality", "mime_type"),
     [
-        ("openai-compatible", "responses"),
-        ("openai-codex", "chat_completions"),
-        ("lemonade", "chat_completions"),
+        ("openai-compatible", "responses", "audio", "audio/wav"),
+        ("openai-codex", "responses", "video", "video/mp4"),
+        ("lemonade", "chat_completions", "audio", "audio/wav"),
     ],
 )
-async def test_complete_rejects_native_media_outside_openai_chat_completions(
-    adapter_type: str, api_type: str
+async def test_complete_rejects_native_media_on_unsupported_transport(
+    adapter_type: str, api_type: str, modality: str, mime_type: str,
 ) -> None:
     provider = LlmProviderConfig(
         name="Unsupported",
@@ -399,8 +399,8 @@ async def test_complete_rejects_native_media_outside_openai_chat_completions(
     )
     model = ModelConfig(
         provider_id=provider.id,
-        model_id="audio",
-        input_modalities={"text", "audio"},
+        model_id="multimodal",
+        input_modalities={"text", modality},
     )
 
     with pytest.raises(ProviderError) as exc_info:
@@ -411,7 +411,7 @@ async def test_complete_rejects_native_media_outside_openai_chat_completions(
             messages=[{"role": "user", "content": "Test"}],
             tools=[],
             media_inputs=[
-                ProviderMediaInput(0, b"audio", "audio/wav", "public", "audio")
+                ProviderMediaInput(0, b"media", mime_type, "public", modality)
             ],
         )
 
@@ -434,7 +434,7 @@ async def test_complete_rejects_unconfigured_or_oversized_native_media(
     )
     media = ProviderMediaInput(0, b"audio", "audio/wav", "public", "audio")
 
-    with pytest.raises(ProviderError, match="does not support"):
+    with pytest.raises(ProviderError) as unsupported:
         await ProviderService.complete(
             AsyncMock(spec=AsyncSession),
             provider=provider,
@@ -443,6 +443,7 @@ async def test_complete_rejects_unconfigured_or_oversized_native_media(
             tools=[],
             media_inputs=[media],
         )
+    assert unsupported.value.public_code == "provider.modelCapabilityUnavailable"
     monkeypatch.setattr(service_module, "MAX_PROVIDER_AUDIO_BYTES", 4)
     with pytest.raises(ProviderError) as exc_info:
         await ProviderService.complete(

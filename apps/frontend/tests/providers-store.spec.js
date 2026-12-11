@@ -126,12 +126,13 @@ describe('provider store', () => {
       name: provider.name,
       enabled: true,
       capabilities: ['chat'],
-      inputModalities: ['text', 'video', 'audio']
+      inputModalities: ['text', 'video', 'audio'],
+      supportsNativeAudioAnalysis: ['chat', 'codex'].includes(provider.id)
     }))
-    store.models.find((model) => model.id === 'codex').inputModalities = ['text', 'image']
+    store.models.find((model) => model.id === 'codex').inputModalities = ['text', 'image', 'audio']
 
     expect(store.videoModelOptions.map((option) => option.value)).toEqual(['chat', 'codex'])
-    expect(store.audioAnalysisModelOptions.map((option) => option.value)).toEqual(['chat'])
+    expect(store.audioAnalysisModelOptions.map((option) => option.value)).toEqual(['chat', 'codex'])
   })
 
   it('keeps existing models visible while sync is pending and reloads afterward', async () => {

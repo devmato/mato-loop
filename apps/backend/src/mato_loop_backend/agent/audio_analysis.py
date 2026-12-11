@@ -20,6 +20,7 @@ from mato_loop_backend.media.processing import (
     process_attachment,
 )
 from mato_loop_backend.media.video_processing import VideoAnalysisMode
+from mato_loop_backend.providers.adapters import supports_native_media
 from mato_loop_backend.providers.base import MAX_PROVIDER_AUDIO_BYTES
 from mato_loop_backend.providers.media import resolve_media_target
 from mato_loop_backend.settings.models import (
@@ -64,10 +65,8 @@ def resolve_audio_target(
         return ResolvedAnalysisModel(*target) if target else None
     for model_id in dict.fromkeys((active_model_id, settings.audio_analysis_model_id)):
         target = resolve_chat_target(settings, model_id)
-        if target is not None and (
-            ModelInputModality.AUDIO in target.model.input_modalities
-            and target.provider.adapter_type == "openai-compatible"
-            and target.provider.config.get("api_type", "chat_completions") == "chat_completions"
+        if target is not None and supports_native_media(
+            target.provider, target.model, ModelInputModality.AUDIO,
         ):
             return target
     return None
@@ -85,6 +84,7 @@ async def analyze_audio(
     language: str | None, analysis_mode: VideoAnalysisMode, focus: str | None,
     native_handler: NativeAudioHandler | None,
     transcription_handler: TranscriptionHandler | None,
+    prefer_original_mp3: bool = True,
 ) -> dict[str, Any]:
     speech = analysis_mode == "speech"
     if (speech and transcription_handler is None) or (not speech and native_handler is None):
@@ -117,7 +117,7 @@ async def analyze_audio(
         return result
 
     assert native_handler is not None
-    if processed.format == "mp3" and len(data) <= MAX_PROVIDER_AUDIO_BYTES:
+    if prefer_original_mp3 and processed.format == "mp3" and len(data) <= MAX_PROVIDER_AUDIO_BYTES:
         chunks = [AudioSegment(0, processed.duration_ms, data)]
         native_mime = "audio/mpeg"
     else:

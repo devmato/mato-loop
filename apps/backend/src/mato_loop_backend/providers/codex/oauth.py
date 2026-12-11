@@ -32,8 +32,8 @@ CODEX_IMAGES_GENERATIONS_URL = (
 )
 CODEX_IMAGES_EDITS_URL = "https://chatgpt.com/backend-api/codex/images/edits"
 CODEX_IMAGE_MODEL_ID = "openai-codex/gpt-image-2"
-# GPT-6.2 discovery requires at least Codex 0.166.0.
-CODEX_COMPATIBILITY_VERSION = "0.169.0"
+# GPT-6.3 Astra discovery requires at least Codex 0.177.0.
+CODEX_COMPATIBILITY_VERSION = "0.177.1"
 LOGIN_TTL_SECONDS = 15 * 60
 
 
@@ -378,6 +378,9 @@ async def discover_models(
                 max_context_window=model.max_context_window,
                 supports_parallel_tool_calls=model.supports_parallel_tool_calls,
                 supports_image_input="image" in model.input_modalities,
+                input_modalities={"text", *(
+                    modality for modality in model.input_modalities if modality in {"image", "audio"}
+                )} if "audio" in model.input_modalities else None,
                 default_reasoning_effort=default_effort,
                 reasoning_efforts=efforts or None,
                 supports_reasoning_effort_updates=model.supports_reasoning_effort_updates,

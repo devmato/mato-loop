@@ -2,6 +2,7 @@ import json
 import wave
 from io import BytesIO
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 
@@ -41,16 +42,21 @@ async def analyze(data, **kwargs):
     )
 
 
-@pytest.mark.parametrize("api_type", ["chat_completions", "responses"])
-def test_audio_model_requires_native_transport_and_uses_default(api_type):
+@pytest.mark.parametrize(("adapter_type", "api_type", "supported"), [
+    ("openai-compatible", "chat_completions", True),
+    ("openai-compatible", "responses", False),
+    ("openai-codex", "responses", True),
+])
+def test_audio_model_requires_native_transport_and_uses_default(adapter_type, api_type, supported):
     provider = LlmProviderConfig(
-        name="Audio", adapter_type="openai-compatible", config={"api_type": api_type},
+        name="Audio", adapter_type=adapter_type, config={"api_type": api_type},
+        credential_id=uuid4() if adapter_type == "openai-codex" else None,
     )
     active = ModelConfig(provider_id=provider.id, model_id="text")
     audio = ModelConfig(provider_id=provider.id, model_id="audio", input_modalities={"audio"})
     settings = AiSettings(providers=[provider], models=[active, audio], audio_analysis_model_id=audio.id)
     target = resolve_audio_target(settings, active_model_id=active.id)
-    assert (target.model.id if target else None) == (audio.id if api_type == "chat_completions" else None)
+    assert (target.model.id if target else None) == (audio.id if supported else None)
     assert model_reference_available(settings, "audio_analysis_model_id", audio.id) == (target is not None)
 
 

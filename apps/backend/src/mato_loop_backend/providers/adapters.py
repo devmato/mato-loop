@@ -21,7 +21,7 @@ from mato_loop_backend.providers.codex.quota import fetch_quota as fetch_codex_q
 from mato_loop_backend.providers.github_copilot import adapter as copilot_adapter
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
 from mato_loop_backend.providers.quota import QuotaFetcher
-from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig
+from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig, ModelInputModality
 
 ApiType = Literal["chat_completions", "responses", "messages"]
 ProviderOperation = Callable[[], Awaitable[ProviderResult]]
@@ -64,7 +64,6 @@ class ProviderAdapter:
     discover: Discovery
     operation: OperationFactory
     forced_api_type: ApiType | None = None
-    native_media_api_types: frozenset[ApiType] = frozenset()
     codex_auth: bool = False
     model_prefix: str = ""
     omit_generation_options: bool = False
@@ -93,6 +92,21 @@ class ProviderAdapter:
         if self.adapter_type == "anthropic":
             return anthropic.BASE_URL
         return str(provider.config.get("base_url") or "").rstrip("/")
+
+
+def supports_native_media(
+    provider: LlmProviderConfig, model: ModelConfig, modality: str,
+) -> bool:
+    if modality not in model.input_modalities:
+        return False
+    if provider.adapter_type == "openai-codex":
+        return modality == ModelInputModality.AUDIO
+    return (
+        modality in {ModelInputModality.AUDIO, ModelInputModality.VIDEO}
+        and provider.adapter_type == "openai-compatible"
+        and (provider.config.get("api_type") or "chat_completions") == "chat_completions"
+    )
+
 
 def _base_url(provider: LlmProviderConfig) -> str:
     base_url = str(provider.config.get("base_url") or "").rstrip("/")
@@ -208,7 +222,6 @@ _OPENAI_COMPATIBLE = ProviderAdapter(
     adapter_type="openai-compatible",
     discover=_discover_openai,
     operation=_openai_operation,
-    native_media_api_types=frozenset({"chat_completions"}),
     include_stream_usage=True,
 )
 _CODEX = ProviderAdapter(

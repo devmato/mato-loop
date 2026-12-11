@@ -86,9 +86,7 @@ function effectiveAudioAnalysisModelOptions(state) {
     const provider = providers.find((item) => item.id === model.providerId)
     return isModelEffective(model, provider, state.codex)
       && modelSupportsCapability(model, 'chat')
-      && model.inputModalities?.includes('audio')
-      && provider?.adapterType === 'openai-compatible'
-      && (provider.config?.apiType || provider.config?.api_type || 'chat_completions') === 'chat_completions'
+      && model.supportsNativeAudioAnalysis === true
       ? [modelOption(model, provider)]
       : []
   })

@@ -219,6 +219,13 @@ def test_chat_messages_serialize_vllm_audio_and_video_parts() -> None:
     with pytest.raises(ProviderError, match="Responses API"):
         _responses_body(request)
 
+    request.media = [request.media[1]]
+    request.continuation_scope = {"adapterType": "openai-codex"}
+    assert _responses_body(request)["input"][-1]["content"][-1] == {
+        "type": "input_audio",
+        "audio_url": "data:audio/wav;base64,YXVkaW8=",
+    }
+
 
 def test_responses_input_replays_reasoning_before_assistant_output() -> None:
     scope = {

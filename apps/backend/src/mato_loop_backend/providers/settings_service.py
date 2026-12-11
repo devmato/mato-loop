@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.models import Automation, ChatSession, Credential, UserAccount
+from mato_loop_backend.providers.adapters import supports_native_media
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.media import media_model_available
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
@@ -139,11 +140,7 @@ def video_analysis_model_available(settings: AiSettingsBase, model_id: UUID) -> 
     if value.supports_image_input:
         return True
     owner = provider(settings, value.provider_id)
-    return (
-        ModelInputModality.VIDEO in value.input_modalities
-        and owner.adapter_type == "openai-compatible"
-        and owner.config.get("api_type", "chat_completions") == "chat_completions"
-    )
+    return supports_native_media(owner, value, ModelInputModality.VIDEO)
 
 
 def model_reference_available(
@@ -167,12 +164,8 @@ def model_reference_available(
         )
         and not (
             field == "audio_analysis_model_id"
-            and not (
-                ModelInputModality.AUDIO in value.input_modalities
-                and provider(settings, value.provider_id).adapter_type == "openai-compatible"
-                and provider(settings, value.provider_id).config.get(
-                    "api_type", "chat_completions"
-                ) == "chat_completions"
+            and not supports_native_media(
+                provider(settings, value.provider_id), value, ModelInputModality.AUDIO,
             )
         )
         and not (

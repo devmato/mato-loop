@@ -249,6 +249,10 @@ def media_model_handlers(
                 data, mime_type=mime_type, filename=filename, source_trust=source_trust,
                 language=language, analysis_mode=analysis_mode, focus=focus,
                 native_handler=analyze_native_audio if native_audio_target else None,
+                # Bound decoded audio on Codex using the existing PCM segmentation.
+                prefer_original_mp3=(
+                    native_audio_target is None or native_audio_target.provider.adapter_type != "openai-codex"
+                ),
                 transcription_handler=partial(
                     transcribe_media_audio, timeout=tool_settings.analyze_audio.timeout_seconds,
                 ) if speech_target else None,

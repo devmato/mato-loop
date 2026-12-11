@@ -40,6 +40,7 @@ from mato_loop_backend.providers.adapters import (
     AdapterRuntime,
     ApiType,
     ProviderAdapter,
+    supports_native_media,
 )
 from mato_loop_backend.providers.base import (
     HOST_RUNTIME_CONTEXT,
@@ -682,9 +683,9 @@ class ProviderService:
             )
         model_trust_level = target_trust_level or effective_model_trust(provider, model)
         api_type = adapter.api_type(provider, model)
-        if media_inputs and api_type not in adapter.native_media_api_types:
+        if any(not supports_native_media(provider, model, item.modality) for item in media_inputs or []):
             raise ProviderError(
-                "Native audio and video require OpenAI-compatible Chat Completions",
+                "Model and transport do not support the native media input",
                 code="provider.modelCapabilityUnavailable",
             )
         direct_media = _direct_provider_media(

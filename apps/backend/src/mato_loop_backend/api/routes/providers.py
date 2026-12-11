@@ -20,7 +20,7 @@ from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.models import UserAccount
-from mato_loop_backend.providers.adapters import PROVIDER_ADAPTERS
+from mato_loop_backend.providers.adapters import PROVIDER_ADAPTERS, supports_native_media
 from mato_loop_backend.providers.anthropic import BASE_URL as ANTHROPIC_BASE_URL
 from mato_loop_backend.providers.azure_speech import validate_endpoint
 from mato_loop_backend.providers.base import ProviderError
@@ -462,6 +462,9 @@ def _settings_payload(
                 "supportsParallelToolCalls": model.supports_parallel_tool_calls,
                 "supportsStreaming": model.supports_streaming,
                 "inputModalities": sorted(item.value for item in model.input_modalities),
+                "supportsNativeAudioAnalysis": supports_native_media(
+                    providers_by_id[model.provider_id], model, ModelInputModality.AUDIO,
+                ),
                 "supportsImageInput": model.supports_image_input,
                 "reasoningSummary": model.reasoning_summary,
                 "reasoningEffort": _model_reasoning_default(

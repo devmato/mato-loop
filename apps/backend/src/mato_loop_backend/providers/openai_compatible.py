@@ -410,9 +410,12 @@ def _responses_input(
     configuration_updates: dict[int, str] | None = None,
     omit_reasoning: bool = False,
 ) -> list[dict[str, Any]]:
-    if any(item.modality != "image" for item in media or []):
+    allowed_media = {"image"}
+    if (continuation_scope or {}).get("adapterType") == "openai-codex":
+        allowed_media.add("audio")
+    if any(item.modality not in allowed_media for item in media or []):
         raise ProviderError(
-            "Responses API does not support native audio or video input",
+            "Responses API transport does not support the native media input",
             code="provider.modelCapabilityUnavailable",
         )
     items: list[dict[str, Any]] = []
@@ -426,7 +429,12 @@ def _responses_input(
             {"type": "input_text", "text": _media_context_marker(source_role)}
         ]
         for item in values:
-            if item.data_url:
+            if item.modality == "audio" and item.data_base64:
+                content.append({
+                    "type": "input_audio",
+                    "audio_url": f"data:{item.mime_type};base64,{item.data_base64}",
+                })
+            elif item.data_url:
                 content.append({"type": "input_image", "image_url": item.data_url})
             else:
                 content.append({"type": "input_text", "text": _media_marker(item)})
