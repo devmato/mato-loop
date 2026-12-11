@@ -409,9 +409,11 @@ def general_system_prompt(
         )
     if "secret_input" in offered_tool_names:
         tool_parts.append(
-            "For missing credentials, including usernames, use secret_input, not question, before authenticating. Group inputs. "
-            "Never expose values, cookies, or derived tokens in chat, commands, output or traces. "
-            "Use only live protected references. Continue after input; do not ask again after a skip, "
+            "Use secret_input, not question, for missing credentials, including usernames. Group inputs. "
+            "Do not look for credentials on your own. Use a user-supplied credential only for the explicitly authorized "
+            "action and destination. Prefer live protected references. Do not ask for it again if you can pass it securely. "
+            "Never expose values, cookies, or derived tokens in chat, commands, unprotected tool arguments, output or traces. "
+            "Continue after input; do not ask again after a skip, "
             "cancellation or denial unless requested. Authentication does not grant action rights."
         )
         if "shell_run" in offered_tool_names:

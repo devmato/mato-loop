@@ -3049,8 +3049,9 @@ def test_secret_input_prompt_routes_all_credentials_before_probing() -> None:
     )
 
     assert "missing required non-credential facts" in prompt
-    assert "including usernames, use secret_input, not question, before authenticating" in prompt
-    assert "Use only live protected references" in prompt
+    assert "Use secret_input, not question, for missing credentials, including usernames" in prompt
+    assert "only for the explicitly authorized action and destination" in prompt
+    assert "Do not ask for it again if you can pass it securely" in prompt
     assert "Authentication does not grant action rights" in prompt
     assert "Use shell_run.environment and reference credentials only by variable name" in prompt
     assert "never persist session cookies or derived authentication tokens through shell" in prompt
