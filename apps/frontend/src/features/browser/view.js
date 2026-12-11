@@ -231,7 +231,10 @@ export class BrowserView extends EventTarget {
       return
     }
     if (!this.hovering) { this.hovering = true; this.updateCursor() }
-    if (event.type === 'pointerdown') { this.focus(); this.canvas.setPointerCapture(event.pointerId) }
+    if (event.type === 'pointerdown') {
+      if (event.pointerType !== 'touch') this.focus()
+      this.canvas.setPointerCapture(event.pointerId)
+    }
     const modifiers = (event.altKey ? 1 : 0) | (event.ctrlKey || event.metaKey ? 2 : 0) | (event.shiftKey ? 8 : 0)
     if (event.pointerType === 'touch') {
       if (event.type === 'pointerdown') this.touch = { x, y, moved: false }
@@ -243,6 +246,8 @@ export class BrowserView extends EventTarget {
         }
       } else if (this.touch && event.type === 'pointerup') {
         if (!this.touch.moved) {
+          // Focus within the completed tap so mobile Safari can open the keyboard.
+          this.focus()
           this.send({ kind: 'mouse', event: 'down', x, y, modifiers })
           this.send({ kind: 'mouse', event: 'up', x, y, modifiers })
         }

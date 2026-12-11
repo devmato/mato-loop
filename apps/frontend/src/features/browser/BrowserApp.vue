@@ -375,7 +375,7 @@ function focusedViewer() {
   return measurable() && browser.manual && browser.viewParent === host.value && host.value.contains(document.activeElement)
 }
 function focusViewer(event) {
-  if (event.target.tagName !== 'CANVAS' || !browser.manual || !measurable()) return
+  if (event.pointerType === 'touch' || event.target.tagName !== 'CANVAS' || !browser.manual || !measurable()) return
   resetAddress()
   addressInput.value?.blur()
   browser.viewer?.focus()

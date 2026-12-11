@@ -152,6 +152,21 @@ it('inserts Windows AltGr characters as text despite the synthetic Control modif
     .toMatchObject([{ kind: 'text', text: '@' }])
 })
 
+it('focuses the keyboard input only when the touch tap is completed', () => {
+  view.receive(packet(frame).buffer)
+  images[0].onload()
+  vi.spyOn(view.canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 1000, height: 700 })
+  view.canvas.setPointerCapture = vi.fn()
+  const host = view.canvas.parentElement
+  document.body.append(host)
+  const focused = ['pointerdown', 'pointerup'].map(type => {
+    view.canvas.dispatchEvent(Object.assign(new MouseEvent(type, { clientX: 10, clientY: 10 }), { pointerType: 'touch' }))
+    return document.activeElement === view.input
+  })
+  host.remove()
+  expect(focused).toEqual([false, true])
+})
+
 it('forwards click modifiers held before the viewer receives keyboard focus', () => {
   view.receive(packet(frame).buffer)
   images[0].onload()
