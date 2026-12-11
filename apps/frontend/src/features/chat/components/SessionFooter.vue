@@ -42,7 +42,14 @@
     </q-btn>
     <div v-if="provider" class="composer-status__quota row items-center justify-end no-wrap text-no-wrap">
       <q-icon v-if="quotaWindows.length" name="speed" size="16px" aria-hidden="true" />
-      <div v-for="(window, index) in quotaWindows" :key="index" class="row items-center no-wrap" :aria-label="window.description" role="group">
+      <div
+        v-for="window in quotaWindows" :key="window.hint"
+        class="row items-center no-wrap" role="group" :aria-label="window.description"
+        :tabindex="window.resetLabel ? 0 : undefined"
+        @mouseenter="window.resetLabel && (activeHint = window.hint)" @mouseleave="hideHint(window.hint)"
+        @focus="activeHint = window.hint" @blur="hideHint(window.hint)"
+        @click="window.resetLabel && (activeHint = window.hint)" @keydown.esc="hideHint(window.hint)"
+      >
         <span>{{ window.shortLabel }}</span>
         <q-linear-progress
           :value="(window.remainingPercent ?? 0) / 100"
@@ -53,9 +60,17 @@
           class="composer-status__bar composer-status__quota-bar q-mx-xs"
         />
         <span class="composer-status__percent" aria-hidden="true">{{ window.remainingPercent == null ? '–' : `${window.remainingPercent} %` }}</span>
+        <q-tooltip v-if="window.resetLabel" :model-value="activeHint === window.hint" no-parent-event anchor="top middle" self="bottom middle">{{ window.resetLabel }}</q-tooltip>
       </div>
-      <div v-if="sessionUsage" class="row items-center no-wrap" role="group" :aria-label="sessionUsageDescription">
+      <div
+        v-if="sessionUsage" class="row items-center no-wrap" role="group" :aria-label="sessionUsageDescription"
+        :tabindex="creditHint ? 0 : undefined"
+        @mouseenter="creditHint && (activeHint = 'credits')" @mouseleave="hideHint('credits')"
+        @focus="activeHint = 'credits'" @blur="hideHint('credits')"
+        @click="creditHint && (activeHint = 'credits')" @keydown.esc="hideHint('credits')"
+      >
         <span aria-hidden="true">{{ sessionUsageText }}</span>
+        <q-tooltip v-if="creditHint" :model-value="activeHint === 'credits'" no-parent-event anchor="top middle" self="bottom middle">{{ creditHint }}</q-tooltip>
       </div>
       <span :key="provider.name" class="composer-status__provider ellipsis" @mouseenter="showProviderTitle">{{ provider.name }}</span>
     </div>
@@ -78,6 +93,7 @@ const chat = useChatStore()
 const providers = useProviderStore()
 const controlCenter = useControlCenterStore()
 const activeHint = ref(null)
+const resetDateTime = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeStyle: 'short' })
 const sessionId = computed(() => props.composer ? props.session?.id : chat.current?.id)
 const model = computed(() => props.composer ? chat.modelForSession(props.session) : chat.selectedSessionModel)
 const modelId = computed(() => model.value?.id)
@@ -95,13 +111,16 @@ const contextDescription = computed(() => contextPercentage.value === null
   : `Letzte Kontextmessung: ≈ ${formatMetricInteger(context.value.estimatedInputTokens)} / ${formatMetricInteger(context.value.inputBudgetTokens)} Tokens (${contextPercentage.value} %)`)
 const modelStatistics = computed(() => chat.modelStatisticsFor(sessionId.value, modelId.value)?.data)
 const sessionUsage = computed(() => modelStatistics.value?.providerUsage)
+const creditHint = computed(() => sessionUsage.value?.unit === 'github_ai_credit' && sessionUsage.value.amount != null
+  ? `${formatProviderUsage(sessionUsage.value)} · Verbrauchswert, kein Rechnungsbetrag` : null)
 const sessionUsageText = computed(() => {
   const total = sessionUsage.value
   if (!total || total.amount == null) return '–'
-  return `${total.source === 'estimated' ? '≈ ' : ''}${formatProviderUsage(total)}${total.missingAttempts ? ' (Teilwert)' : ''}`
+  const display = creditHint.value ? { amount: Number(total.amount) / 100, unit: 'USD' } : total
+  return `${total.source === 'estimated' ? '≈ ' : ''}${formatProviderUsage(display)}${total.missingAttempts ? ' (Teilwert)' : ''}`
 })
 const sessionUsageDescription = computed(() => sessionUsage.value &&
-  `${providerUsageLabel(sessionUsage.value)} dieser Session: ${sessionUsage.value.amount == null ? 'nicht verfügbar' : sessionUsageText.value}`)
+  `${providerUsageLabel(sessionUsage.value)} dieser Session: ${sessionUsage.value.amount == null ? 'nicht verfügbar' : sessionUsageText.value}${creditHint.value ? ` · ${creditHint.value}` : ''}`)
 const statusMetrics = computed(() => {
   const cachePercentage = modelStatistics.value?.cacheHitPercentage
   return [
@@ -120,11 +139,14 @@ const activeQuota = useAccountQuota(quotaProviderId, sessionId, { keepExpiredWin
 const quotaWindows = computed(() => {
   if (!quotaProviderId.value) return []
   const windows = activeQuota.value?.data?.windows
-  return (windows?.length ? windows : [{}]).map(window => {
+  return (windows?.length ? windows : [{}]).map((window, index) => {
     const label = quotaWindowLabel(window.windowSeconds)
     const shortLabel = label === 'Woche' ? 'W' : label?.endsWith(' h') ? label.replace(' h', 'H') : label
-    return { ...window, shortLabel, description: `${label || 'Kontingent'} – ${window.remainingPercent == null
-      ? 'kein Wert verfügbar' : `${window.remainingPercent} Prozent übrig`}` }
+    const reset = window.resetAt * 1000
+    const resetLabel = reset > Date.now() ? `Nächster Reset: ${resetDateTime.format(reset)}` : null
+    const remaining = window.remainingPercent == null ? 'kein Wert verfügbar' : `${window.remainingPercent} Prozent übrig`
+    return { ...window, shortLabel, hint: `quota-${index}`, resetLabel,
+      description: `${label || 'Kontingent'} – ${remaining}${resetLabel ? ` · ${resetLabel}` : ''}` }
   })
 })
 

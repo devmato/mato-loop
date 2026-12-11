@@ -1012,6 +1012,20 @@ describe('voice attachment composer', () => {
     }
   })
 
+  it('shows the Copilot dollar value in the status bar and the reported credits in its tooltip', async () => {
+    useUserPreferencesStore().composerStatusEnabled = true
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
+      ? { id: 'session-1', messages: [] }
+      : url.endsWith('/statistics') ? { providerUsage: { amount: '29.70904', unit: 'github_ai_credit', source: 'reported' } }
+        : { items: [] } }))
+    showPage.value = true
+    await vi.waitFor(() => {
+      const usage = root.querySelector('.composer-status [aria-label^="Gemeldeter Verbrauch"]')
+      expect([usage?.querySelector('span')?.textContent, usage?.querySelector('div')?.textContent])
+        .toEqual(['0,30 US‑$', '29,70904 AI Credits · Verbrauchswert, kein Rechnungsbetrag'])
+    })
+  })
+
   it('can stop an existing background shell job in an archived chat', async () => {
     chat.outboxLoaded = true
     const job = { id: 'job', command: 'sleep 10', status: 'running', background: true, actions: ['stop'] }

@@ -22,7 +22,7 @@ Wähle für ein weiteres Konto erneut **Provider hinzufügen > ChatGPT Codex**. 
 
 Öffne unter **Einstellungen > Provider** im Aktionsmenü des verbundenen Providers **Verbrauch & Kosten**. Der Dialog zeigt die verbleibende Codex-Kontoquote und die Reset-Zeiten der gemeldeten Limitfenster. Das 5-Stunden-Fenster wird bei Pro-Tarifen nicht angezeigt. Für ein instanzweit verbundenes Konto ist die Quote nur für Administratoren sichtbar, unter **Administration > Provider > Verwaltung** oder in der Composer-Statuszeile.
 
-Bis zum Reset zeigt die Statuszeile den zuletzt gemeldeten Kontingentwert. Fehlt ein Wert, zeigt sie einen leeren Balken und „–“. Im Quotendialog kannst du mit **Aktualisieren** neu abfragen und den Zeitpunkt des letzten bekannten Stands einsehen.
+Bis zum Reset zeigt die Statuszeile den zuletzt gemeldeten Kontingentwert. Der Tooltip des jeweiligen Limits zeigt den nächsten Reset in deiner lokalen Zeit, sofern er bekannt ist. Fehlt ein Kontingentwert, zeigt die Statuszeile einen leeren Balken und „–“. Im Quotendialog kannst du mit **Aktualisieren** neu abfragen und den Zeitpunkt des letzten bekannten Stands einsehen.
 
 **Fast** und **Ultrafast** erscheinen als eigene Modelle, zum Beispiel **GPT-6.1 Sol Fast**. Fast folgt dem Codex-Katalog; für GPT-6 Astra, GPT-6.1 Sol sowie GPT-6.2 Astra und Sol wird Ultrafast auch angeboten, wenn der Katalog diesen Modus nicht aufführt. Synchronisiere und aktiviere die gewünschten Varianten; die Reasoning-Stufe wählst du weiterhin unabhängig davon. Bestehende Modelle werden nicht umgestellt. Ob die Ausführung erlaubt ist und wie viel Kontingent oder Guthaben sie verbraucht, hängt von deinem ChatGPT-Tarif und den Workspace-Freigaben ab.
 
@@ -40,7 +40,7 @@ Für Responses-Modelle zeigt MatoLoop die von Copilot gemeldeten **Reasoning-Stu
 
 MatoLoop unterstützt synchronisierte Modelle mit Tool-Aufrufen über Chat Completions oder Responses; Modelle, die nur das Anthropic-Messages-Protokoll anbieten, werden nicht angezeigt. MatoLoop sendet sichtbare Nachrichten und Tool-Ergebnisse erneut. Bei Responses kann es auch verschlüsselte Reasoning-Daten wiederverwenden, solange dieselbe Provider-, Modell- und Zugangsbindung gilt. Lehnt der Endpunkt diese Daten ab, versucht MatoLoop die Anfrage ohne sie erneut.
 
-Die Composer-Statuszeile zeigt die von Copilot gemeldeten **AI Credits** der aktuellen Session. Unter **Verbrauch & Kosten** im Provider-Aktionsmenü siehst du die Summe für einen Zeitraum. Die Anzeige umfasst nur in MatoLoop erfasste Aufrufe, nicht die GitHub-Rechnung oder dein restliches Kontingent. Fehlen Credit-Angaben, etwa für ältere Aufrufe, zeigt MatoLoop nur einen Teilwert oder keinen Betrag an.
+Die Composer-Statuszeile zeigt den Verbrauchswert der aktuellen Session in US-Dollar. Im Tooltip siehst du die von Copilot gemeldeten **AI Credits**; ein Credit entspricht einem US-Cent. Unter **Verbrauch & Kosten** im Provider-Aktionsmenü siehst du die Summe für einen Zeitraum. Die Anzeige umfasst nur in MatoLoop erfasste Aufrufe, nicht die GitHub-Rechnung oder dein restliches Kontingent. Fehlen Credit-Angaben, etwa für ältere Aufrufe, zeigt MatoLoop nur einen Teilwert oder keinen Betrag an.
 
 ### Anthropic (API-Key)
 
