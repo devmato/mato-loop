@@ -349,6 +349,12 @@ def delegated_runtime(monkeypatch):
     return session, parent, objects, databases, delegate
 
 
+async def finish_delegated_children(session, parent, db):
+    await asyncio.gather(*(child.task for child in subagents._children[parent.id].values()))
+    await subagents.deliver_updates(db, parent, session)
+    return db.add.call_args.args[0].provider_data["_matoloop"]["subagentResults"]["tasks"]
+
+
 @pytest.mark.parametrize("partial_failure", [False, True])
 async def test_delegated_children_parallel_normal_lifecycle(monkeypatch, delegated_runtime, partial_failure):
     session, parent, objects, databases, delegate = delegated_runtime
@@ -368,14 +374,16 @@ async def test_delegated_children_parallel_normal_lifecycle(monkeypatch, delegat
         run.result_message_id = message.id
 
     monkeypatch.setattr(AgentRuntime, "_execute_loop", execute)
-    result = json.loads((await delegate()).content)["tasks"]
-    await asyncio.sleep(0)  # Let scheduled task-registry cleanup callbacks run.
+    receipt = json.loads((await delegate()).content)["tasks"]
+    assert [(item["status"], "result" in item) for item in receipt] == [("queued", False)] * 2
+    result = await finish_delegated_children(session, parent, databases[0])
     assert result[0]["status"] == "completed"
     assert result[0]["truncated"] is True and len(result[0]["result"]) == 12_000
     assert result[1]["status"] == ("failed" if partial_failure else "completed")
     assert result[1]["errorCode"] == ("agent.emptyResponse" if partial_failure else None)
     assert len(loop_databases) == 2 and loop_databases[0] is not loop_databases[1]
     assert parent.status == "running"
+    assert not subagents.has_children(parent.id)
     children = [obj for (model, key), obj in objects.items() if model is AgentRun and key != parent.id]
     for child in children:
         child_session = objects[ChatSession, child.session_id]
@@ -395,7 +403,6 @@ async def test_delegated_children_parallel_normal_lifecycle(monkeypatch, delegat
         assert metadata["maxToolCallsByRun"] == {str(child.id): None}
         assert metadata["delegationCeiling"]["integrationIds"] == []
         assert metadata["delegationCeiling"]["toolNames"] == ["question", "web_search", "write_file"]
-        assert child.id not in AgentRuntime._tasks
 
 
 async def test_parallel_children_use_exact_parent_temp_inputs_without_approval(monkeypatch, delegated_runtime):
@@ -450,7 +457,9 @@ async def test_parallel_children_use_exact_parent_temp_inputs_without_approval(m
     result = await delegate(tool_names={"task", "read", "write_file"}, tool_settings=settings,
                             tasks=[{"description": f"OCR {i}", "prompt": "Check OCR", "input_files": paths} for i in range(3)])
     assert not result.metadata.get("errorCode"), result.content
-    assert [item["status"] for item in json.loads(result.content)["tasks"]] == ["completed"] * 3
+    await asyncio.gather(*(child.task for child in subagents._children[parent.id].values()))
+    completed = await subagents.task_results(list(subagents._children[parent.id].values()))
+    assert [item["status"] for item in json.loads(completed.content)["tasks"]] == ["completed"] * 3
     assert stat.await_count == 3
     approval.assert_not_awaited()
 
@@ -462,6 +471,7 @@ async def test_reused_child_rejects_input_files_if_its_ceiling_excludes_read(mon
     monkeypatch.setattr(subagents, "validate_input_files", AsyncMock(return_value=None))
     initial = await delegate(tasks=[{"description": "Child", "prompt": "Complete the initial task."}])
     [child] = json.loads(initial.content)["tasks"]
+    await subagents._children[_parent.id][UUID(child["runId"])].task
     result = await delegate(tool_names={"task", "read"}, tasks=[{
         "description": "Child", "prompt": "Read the input.", "session_id": child["sessionId"],
         "input_files": ["/tmp/input.json"],
@@ -566,7 +576,9 @@ async def test_delegation_intersects_live_spawn_scope_and_both_permission_ceilin
     monkeypatch.setattr(AgentRuntime, "_execute_loop", execute)
     result = await delegate(tool_settings=offered_tools, integration_settings=offered_integrations,
                             tool_names={"task", "question", "write_file", "webfetch", "calendar_query_events"})
-    assert all(task["status"] == "completed" for task in json.loads(result.content)["tasks"])
+    await asyncio.gather(*(child.task for child in subagents._children[_parent.id].values()))
+    completed = await subagents.task_results(list(subagents._children[_parent.id].values()))
+    assert all(task["status"] == "completed" for task in json.loads(completed.content)["tasks"])
     subagents.load_agent_profile_tools.assert_awaited_once()
     subagents.load_effective_integrations.assert_awaited_once()
     child_id = json.loads(result.content)["tasks"][0]["sessionId"]
@@ -574,6 +586,7 @@ async def test_delegation_intersects_live_spawn_scope_and_both_permission_ceilin
                               tool_names={"task", "question", "write_file", "webfetch", "calendar_query_events"},
                               tasks=[{"session_id": child_id, "description": "Follow-up", "prompt": "Check again."}])
     assert json.loads(followup.content)["tasks"][0]["sessionId"] == child_id
+    await asyncio.gather(*(child.task for child in subagents._children[_parent.id].values()))
 
 
 @pytest.mark.parametrize("foreign_owner", [False, True])
@@ -612,7 +625,10 @@ async def test_child_failed_or_limited_handoff_keeps_bounded_tool_references(mon
         run.result_message_id = message.id
 
     monkeypatch.setattr(AgentRuntime, "_execute_loop", execute)
-    results = json.loads((await delegate(max_tool_calls=7)).content)["tasks"]
+    await delegate(max_tool_calls=7)
+    children = list(subagents._children[_parent.id].values())
+    await asyncio.gather(*(child.task for child in children))
+    results = json.loads((await subagents.task_results(children)).content)["tasks"]
     for result in results:
         assert result["status"] == ("completed" if limited else "failed")
         assert result["cause"]["code"] == ("agent.toolCallLimitReached" if limited else "agent.outputLimitReached")
@@ -648,12 +664,17 @@ async def test_delegated_parent_cancellation_joins_children(monkeypatch, delegat
 
         monkeypatch.setattr(subagents, "AsyncSessionFactory", delayed_factory)
     monkeypatch.setattr(AgentRuntime, "_execute_loop", execute)
-    task = asyncio.create_task(delegate())
-    await asyncio.wait_for(entered.wait(), timeout=1)
-    task.cancel()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=1)
+    if during_startup:
+        task = asyncio.create_task(delegate())
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1)
+    else:
+        await asyncio.wait_for(delegate(), timeout=1)
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        await asyncio.wait_for(subagents.cancel_children(AgentRuntime, parent.id), timeout=1)
     children = [obj for (model, key), obj in objects.items() if model is AgentRun and key != parent.id]
     assert len(children) == 2
     assert all(child.status == "cancelled" and child.id not in AgentRuntime._tasks for child in children)
@@ -787,14 +808,11 @@ async def test_active_parent_receives_child_questions_and_resumes_same_run(monke
         assert await AgentRuntime._await_continuations(run.id)
 
     monkeypatch.setattr(AgentRuntime, "_execute_loop", execute)
-    joined = asyncio.create_task(delegate())
     # The fixture delegates directly instead of scheduling the main run.
     monkeypatch.setitem(AgentRuntime._tasks, parent.id, asyncio.current_task())
     try:
-        first, sibling = json.loads((await asyncio.wait_for(joined, timeout=1)).content)["tasks"]
-        assert (first["status"], first["awaitingInstruction"], "pendingQuestions" in first) == (
-            "waiting_input", True, False,
-        )
+        first, sibling = json.loads((await asyncio.wait_for(delegate(), timeout=1)).content)["tasks"]
+        await asyncio.wait_for(subagents.wait_for_children(AgentRuntime, parent.id), timeout=1)
         db = databases[0]
         await subagents.deliver_updates(db, parent, session)
 
@@ -878,7 +896,7 @@ async def test_delegated_waits_expire_and_pause_for_parent_instructions(monkeypa
     monkeypatch.setattr("mato_loop_backend.notifications.NotificationService.create_for_question", AsyncMock(return_value=None))
     monkeypatch.setattr(run_events, "publish", publish)
     monkeypatch.setattr(AgentRuntime, "_execute_loop", execute)
-    task = asyncio.create_task(delegate())
+    starts = json.loads((await asyncio.wait_for(delegate(), timeout=1)).content)["tasks"]
     await asyncio.wait_for(entered.wait(), timeout=1)
     assert parent.status == "running"
     for event in created:
@@ -889,8 +907,9 @@ async def test_delegated_waits_expire_and_pause_for_parent_instructions(monkeypa
     if action != "cancel":
         try:
             AgentRuntime.finish_continuation(parent.id, asyncio.Event(), accepted=True)
-            results = json.loads((await asyncio.wait_for(task, timeout=1)).content)["tasks"]
             await asyncio.wait_for(expired.wait(), timeout=1)
+            tracked = [subagents._children[parent.id][UUID(item["runId"])] for item in starts]
+            results = json.loads((await subagents.task_results(tracked, parent_update=True)).content)["tasks"]
             assert all(result.get("awaitingInstruction") for result in results)
             followup = await delegate(tasks=[{
                 "session_id": result["sessionId"], "description": "Updated task",
@@ -905,9 +924,7 @@ async def test_delegated_waits_expire_and_pause_for_parent_instructions(monkeypa
             AgentRuntime._pending_continuations.discard(parent.id)
             AgentRuntime._continuation_wakeups.pop(parent.id, None)
     else:
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=1)
+        await asyncio.wait_for(subagents.cancel_children(AgentRuntime, parent.id), timeout=1)
     request_type = ApprovalRequest if kind == "approval" else QuestionRequest
     requests = [obj for (model, _key), obj in objects.items() if model is request_type]
     assert len(requests) == 2 and all(request.status == "expired" for request in requests)

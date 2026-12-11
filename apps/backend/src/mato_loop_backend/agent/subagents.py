@@ -100,12 +100,8 @@ def _unreported_instruction(runtime: type[AgentRuntime], child: ChildTask) -> as
     return instruction if instruction is not child.reported_instruction_wait else None
 
 
-async def wait_for_children(
-    runtime: type[AgentRuntime], run_id: UUID, children: list[ChildTask] | None = None,
-) -> None:
+async def wait_for_children(runtime: type[AgentRuntime], run_id: UUID) -> None:
     tracked = _children.get(run_id, {})
-    idle = children is None
-    joined = list(tracked.values()) if idle else children
     wakeup = runtime._continuation_wakeups.setdefault(run_id, asyncio.Event())
     while True:
         # Both producers record state before signaling. Recheck it without yielding
@@ -115,8 +111,8 @@ async def wait_for_children(
             _unreported_instruction(runtime, child) is not None for child in tracked.values()
         ):
             return
-        pending = [child.task for child in joined if not child.task.done()]
-        if not pending or (idle and len(pending) < len(joined)):
+        pending = [child.task for child in tracked.values() if not child.task.done()]
+        if not pending or len(pending) < len(tracked):
             return
         signal = asyncio.create_task(wakeup.wait())
         try:
@@ -613,17 +609,22 @@ async def run_tasks(
             return error
         if stopping:
             await asyncio.shield(asyncio.gather(*(child.task for child in children if child.run_id in stopping), return_exceptions=True))
-        if not corrections:
-            await wait_for_children(runtime, parent.id, children)
-        result = await task_results(children)
-        payload = json.loads(result.content)
-        if corrections:
-            for item in payload["tasks"]:
-                if UUID(item["runId"]) in corrections:
-                    item["messageDelivered"] = True
-        completed = {UUID(item["runId"]) for item in payload["tasks"] if item["status"] in {"completed", "failed", "cancelled"}}
-        forget_children(parent.id, [child for child in children if child.run_id in completed])
-        return ToolResult.json(payload, metadata=result.metadata)
+        existing = [child for child in children if child.run_id in corrections or child.run_id in stopping]
+        result = await task_results(existing) if existing else None
+        results = {UUID(item["runId"]): item for item in json.loads(result.content)["tasks"]} if result else {}
+        for run_id in corrections:
+            results[run_id]["messageDelivered"] = True
+        completed = {run_id for run_id, item in results.items() if item["status"] in {"completed", "failed", "cancelled"}}
+        forget_children(parent.id, [child for child in existing if child.run_id in completed])
+        # A start receipt never delivers the result, even if a child has already finished.
+        # The parent consumes those results once through deliver_updates().
+        return ToolResult.json({"tasks": [
+            results[child.run_id] if child.run_id in results else {
+                "sessionId": str(child.session_id), "runId": str(child.run_id),
+                "description": child.title, "status": "queued",
+            }
+            for child in children
+        ]}, metadata=result.metadata if result else None)
     except AgentProfileUnavailable:
         return ToolResult.error("agentProfile.selectedUnavailable")
     except BaseException:

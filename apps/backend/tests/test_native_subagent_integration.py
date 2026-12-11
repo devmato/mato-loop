@@ -445,14 +445,21 @@ async def test_parent_can_answer_correct_and_reuse_a_waiting_child(native_databa
         calls[session_id] += 1
         turn = calls[session_id]
         if session_id == parent_id:
-            if turn in {1, 3, 6}:
+            messages = str(kwargs["messages"])
+            if turn in {1, 4, 7}:
                 task = {"description": "Inspect", "prompt": "Read your session."}
                 if turn != 1:
-                    task.update(session_id=str(child_id), prompt="Skip reading; report corrected result." if turn == 3 else "Check again with your previous result.")
+                    task.update(session_id=str(child_id), prompt="Skip reading; report corrected result." if turn == 4 else "Check again with your previous result.")
                 return ProviderResult(tool_calls=[ToolCall(f"delegate-{turn}", "task", {"tasks": [task]})], finish_reason="tool_calls")
-            text = {2: "Still working.", 4: "Correction delivered.", 5: "Done.", 7: "Follow-up done."}[turn]
-            if turn == 5:
-                assert "Corrected result" in str(kwargs["messages"])
+            if turn == 8 and "Follow-up result" not in messages:
+                return ProviderResult(content="Waiting for follow-up.", finish_reason="stop")
+            if turn == 2:
+                return ProviderResult(content="Started the child.", finish_reason="stop")
+            text = {3: "Still working.", 5: "Correction delivered.", 6: "Done.", 8: "Follow-up done.", 9: "Follow-up done."}[turn]
+            if turn == 6:
+                assert "Corrected result" in messages
+            if turn >= 8:
+                assert "Follow-up result" in messages
             await answers.put(text)
             return ProviderResult(content=text, finish_reason="stop")
         child_id = session_id
@@ -489,6 +496,7 @@ async def test_parent_can_answer_correct_and_reuse_a_waiting_child(native_databa
         })
         assert response.status_code == 202, response.text
 
+    await _events(parent_run_id, "message.completed", content="Started the child.")
     await send("Answer my status question now; leave the child working.")
     assert await asyncio.wait_for(answers.get(), 20) == "Still working."
     async with fixture.factory() as db:
@@ -515,7 +523,10 @@ async def test_parent_can_answer_correct_and_reuse_a_waiting_child(native_databa
         assert len(children) == 1 and children[0].spawned_by_run_id == parent_run_id
         assert len(child_runs) == 2 and all(run.status == "completed" for run in child_runs)
         records = list((await db.scalars(select(Message).where(Message.session_id == parent_id))).all())
-        assert sum("subagentResults" in (item.provider_data or {}).get("_matoloop", {}) for item in records) == 1
+        results = [task["result"] for item in records
+                   for task in (item.provider_data or {}).get("_matoloop", {}).get("subagentResults", {}).get("tasks", [])
+                   if task["status"] == "completed"]
+        assert sorted(results) == ["Corrected result", "Follow-up result"]
 
 
 async def test_four_active_children_reject_an_entire_batch_and_release_slots(native_database, monkeypatch):
@@ -524,6 +535,7 @@ async def test_four_active_children_reject_an_entire_batch_and_release_slots(nat
     fixture.owned_runs.add(parent_run_id)
     started = asyncio.Queue()
     release = asyncio.Event()
+    ready = asyncio.Event()
     rejected = asyncio.Event()
     calls = Counter()
     first_child = None
@@ -542,20 +554,21 @@ async def test_four_active_children_reject_an_entire_batch_and_release_slots(nat
         turn = calls[session_id]
         if turn == 1:
             tasks = [{"description": f"Task {index}", "prompt": "Wait and report."} for index in range(4)]
+        elif release.is_set():
+            return ProviderResult(content="All done.", finish_reason="stop")
         elif turn == 2:
-            if release.is_set():
-                return ProviderResult(content="All done.", finish_reason="stop")
+            ready.set()
+            return ProviderResult(content="All slots occupied.", finish_reason="stop")
+        elif turn == 3:
             tasks = [
                 {"description": "Fifth", "prompt": "Do not start."},
                 {"description": "Correction", "prompt": "Do not deliver.", "session_id": str(first_child)},
             ]
-        elif turn == 3:
+        elif turn == 4:
             result = json.loads([item for item in kwargs["messages"] if item["role"] == "tool"][-1]["content"])
             assert result["error"]["params"] == {"available": 0, "maximum": 4}
             rejected.set()
             return ProviderResult(content="No free slots.", finish_reason="stop")
-        elif turn == 4:
-            tasks = [{"description": "Reused call ID", "prompt": "Report after a slot is released."}]
         else:
             return ProviderResult(content="All done.", finish_reason="stop")
         return ProviderResult(tool_calls=[ToolCall("delegate", "task", {"tasks": tasks})], finish_reason="tool_calls")
@@ -572,6 +585,7 @@ async def test_four_active_children_reject_an_entire_batch_and_release_slots(nat
         await AgentRuntime.start(db, parent, "Start four children.", run_id=parent_run_id)
     for _ in range(4):
         await asyncio.wait_for(started.get(), 20)
+    await asyncio.wait_for(ready.wait(), 20)
     response = await fixture.client.post(f"/api/sessions/{parent_id}/runs/{parent_run_id}/messages", json={
         "message_id": str(uuid4()), "content": "Try one more task and a correction.",
     })
@@ -591,7 +605,13 @@ async def test_four_active_children_reject_an_entire_batch_and_release_slots(nat
         next_run = await AgentRuntime.start(db, parent, "Start four more children.")
         fixture.owned_runs.add(next_run.id)
     await _events(next_run.id, "run.completed")
-    assert len(calls) == 10
+    async with fixture.factory() as db:
+        statuses = list(await db.scalars(select(AgentRun.status).join(
+            ChatSession, ChatSession.id == AgentRun.session_id,
+        ).where(
+            ChatSession.spawned_by_run_id == next_run.id,
+        )))
+    assert statuses == ["completed"] * 4
 
 
 @pytest.mark.parametrize("profile_id", [PLAN_PROFILE_ID, BUILD_PROFILE_ID], ids=["plan", "build"])
@@ -603,7 +623,6 @@ async def test_native_delegation_pipeline(native_database, monkeypatch, profile_
     barrier = asyncio.Barrier(2)
     calls = Counter()
     provider_databases = {}
-    joined_results = []
 
     async def complete(db, **kwargs):
         session_id = UUID(kwargs["prompt_cache_key"])
@@ -621,14 +640,10 @@ async def test_native_delegation_pipeline(native_database, monkeypatch, profile_
                     {"description": "First task", "prompt": "Read this child session and report first result."},
                     {"description": "Second task", "prompt": "Report second result independently."},
                 ]})], finish_reason="tool_calls")
-            if cancel:
-                return ProviderResult(content="The children are still working.", finish_reason="stop")
-            tools = [item for item in kwargs["messages"] if item["role"] == "tool"]
-            result = json.loads(tools[-1]["content"])
-            joined_results.extend(result["tasks"])
-            assert [item["status"] for item in joined_results] == ["completed", "completed"]
-            assert [item["result"] for item in joined_results] == ["first result", "second result"]
-            return ProviderResult(content="Both delegated tasks completed.", finish_reason="stop")
+            messages = str(kwargs["messages"])
+            text = ("Both delegated tasks completed." if '"result": "first result"' in messages
+                    and '"result": "second result"' in messages else "The children are still working.")
+            return ProviderResult(content=text, finish_reason="stop")
 
         assert session.parent_session_id == parent_id
         assert session.memory_mode == "disabled"
@@ -664,7 +679,7 @@ async def test_native_delegation_pipeline(native_database, monkeypatch, profile_
     forwarded = await _events(parent_run_id, "approval.created", count=2 if cancel else 1)
     assert len(provider_databases) == 2
     assert len({id(db) for db in provider_databases.values()}) == 2
-    assert calls[parent_id] == 1
+    await _events(parent_run_id, "message.completed", content="The children are still working.")
     response = await fixture.client.get(f"/api/sessions/{parent_id}/children")
     assert response.status_code == 200, response.text
     children = sorted(response.json(), key=lambda item: item["spawnIndex"])
@@ -701,11 +716,6 @@ async def test_native_delegation_pipeline(native_database, monkeypatch, profile_
     await _events(parent_run_id, "subagent.updated")
 
     if cancel:
-        response = await fixture.client.post(f"/api/sessions/{parent_id}/runs/{parent_run_id}/messages", json={
-            "message_id": str(uuid4()), "content": "Answer my status question while the children work.",
-        })
-        assert response.status_code == 202, response.text
-        await _events(parent_run_id, "message.completed", content="The children are still working.")
         assert await AgentRuntime.cancel_and_wait(parent_run_id)
         await _events(parent_run_id, "run.cancelled")
         async with fixture.factory() as db:
@@ -713,18 +723,16 @@ async def test_native_delegation_pipeline(native_database, monkeypatch, profile_
                 ApprovalRequest.run_id.in_(child_run_ids)
             ))) == ["expired", "expired"]
         assert all(calls[child_id] == 1 for child_id in child_ids)
-        assert calls[parent_id] == 2
     else:
         await _events(child_run_ids[1], "run.completed")
-        assert calls[child_ids[1]] == 1 and calls[child_ids[0]] == 1 and calls[parent_id] == 1
+        assert calls[child_ids[1]] == 1 and calls[child_ids[0]] == 1
         async with fixture.factory() as db:
             approval = await db.get(ApprovalRequest, UUID(forwarded[0]["approval"]["id"]))
             result = await decide_agent_action(db, approval, "allow_once")
             assert result == {"status": "approved", "decision": "allow_once"}
         await _events(parent_run_id, "run.completed")
         # The independent child is not restarted when its sibling's permission resolves.
-        assert calls[child_ids[0]] == 2 and calls[child_ids[1]] == 1 and calls[parent_id] == 2
-        assert {item["sessionId"] for item in joined_results} == {str(child_id) for child_id in child_ids}
+        assert calls[child_ids[0]] == 2 and calls[child_ids[1]] == 1
 
     async with fixture.factory() as db:
         expected = "cancelled" if cancel else "completed"
@@ -736,7 +744,11 @@ async def test_native_delegation_pipeline(native_database, monkeypatch, profile_
         approvals = list((await db.scalars(select(ApprovalRequest))).all())
         assert all(item.status == ("expired" if cancel else "approved") for item in approvals)
         if not cancel:
-            for item in joined_results:
+            messages = (await db.scalars(select(Message).where(Message.session_id == parent_id))).all()
+            results = [task for message in messages
+                       for task in (message.provider_data or {}).get("_matoloop", {}).get("subagentResults", {}).get("tasks", [])]
+            assert sorted(item["result"] for item in results) == ["first result", "second result"]
+            for item in results:
                 run = await db.get(AgentRun, UUID(item["runId"]))
                 assert run.session_id == UUID(item["sessionId"])
                 assert str(run.result_message_id) == item["resultMessageId"]
