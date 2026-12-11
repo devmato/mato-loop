@@ -1,16 +1,49 @@
 import asyncio
 from collections import deque
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
+import httpx
 import pytest
+from runtime_helpers import _runtime_setup
 from sqlalchemy import delete, select
 
 import mato_loop_backend.diagnostics.service as diagnostics_service
+from mato_loop_backend.agent import model_turn
+from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.db.session import AsyncSessionFactory, engine
 from mato_loop_backend.models import DiagnosticEvent, UserAccount
+from mato_loop_backend.providers.base import ProviderError
+from mato_loop_backend.providers.openai_compatible import _ensure_success
+from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.settings import GeneralSettings, SettingsStore
+
+
+@pytest.mark.usefixtures("skill_library")
+@pytest.mark.parametrize(("debug", "status", "error_type", "fields"), [
+    (True, 400, "invalid_request_error", {"errorCode": "provider.requestFailed", "providerErrorType": "invalid_request_error"}),
+    (True, 401, "authentication_error", {"errorCode": "provider.authenticationFailed", "providerErrorType": "authentication_error"}),
+    (True, 429, "private-fixture", {"errorCode": "provider.rateLimited"}),
+    (False, 400, "invalid_request_error", None),
+])
+async def test_model_failure_records_only_safe_details_when_debugging(monkeypatch, debug, status, error_type, fields):
+    db, run, *_ = await _runtime_setup(monkeypatch, [])
+    record = Mock()
+    monkeypatch.setattr(model_turn, "diagnostic_access_active", AsyncMock(return_value=debug))
+    monkeypatch.setattr(model_turn, "schedule_diagnostic_event", record)
+
+    async def fail(*_args, **_kwargs):
+        response = httpx.Response(status, json={"error": {"type": error_type, "message": "private provider message"}})
+        await _ensure_success(response, redact_errors=True)
+
+    monkeypatch.setattr(ProviderService, "complete", staticmethod(fail))
+    with pytest.raises(ProviderError):
+        await AgentRuntime._execute_loop(db, run)
+
+    assert [call.kwargs["payload"] for call in record.call_args_list if call.args[1] == "model.failed"] == (
+        [{"exceptionClass": "ProviderError", "statusCode": status, **fields}] if fields is not None else []
+    )
 
 
 async def test_global_budget_rotates_across_admins_without_evicting_for_oversized_events(request):

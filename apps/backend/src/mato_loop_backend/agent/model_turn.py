@@ -245,10 +245,17 @@ async def complete_model_turn(
         return None
     except Exception as exc:
         if diagnostics_active:
+            payload: dict[str, Any] = {"exceptionClass": type(exc).__name__}
+            if isinstance(exc, ProviderError):
+                payload["errorCode"] = exc.public_code
+                if exc.status_code is not None:
+                    payload["statusCode"] = exc.status_code
+                if exc.provider_error_type is not None:
+                    payload["providerErrorType"] = exc.provider_error_type
             schedule_diagnostic_event(
                 session.user_id, "model.failed", component="provider",
                 session_id=session.id, run_id=run.id, correlation_id=correlation_id,
-                payload={"exceptionClass": type(exc).__name__},
+                payload=payload,
             )
         if (isinstance(exc, ProviderError) and exc.code == "agent.contextWindowExceeded"
                 and exc.status_code is not None and all(signal is None for signal in timing.values())):

@@ -45,6 +45,19 @@ _PROVIDER_REQUEST_ID_HEADERS = (
     "x-correlation-id",
     "trace-id",
 )
+# Only fixed categories may reach run diagnostics; a compatible endpoint can return arbitrary text.
+_DIAGNOSTIC_ERROR_TYPES = frozenset({
+    "api_error",
+    "authentication_error",
+    "billing_error",
+    "insufficient_quota",
+    "invalid_request_error",
+    "not_found_error",
+    "overloaded_error",
+    "permission_error",
+    "rate_limit_error",
+    "request_too_large",
+})
 _DATA_URL = re.compile(r"data:[^\s,;]+(?:;[^\s,]+)*,[^\s]+", re.IGNORECASE)
 _BEARER_TOKEN = re.compile(r"\bBearer\s+\S+", re.IGNORECASE)
 _SENSITIVE_PROVIDER_TEXT = re.compile(
@@ -768,11 +781,15 @@ async def _ensure_success(response: httpx.Response, *, redact_errors: bool = Fal
             request_id,
             _safe_provider_text(details.get("message", non_json_message), limit=500),
         )
+    error_type = error.get("type") if error else None
     raise ProviderError(
         f"Provider request failed with HTTP {response.status_code}",
         status_code=response.status_code,
         code=_provider_error_code(error),
         retry_after=_retry_after(response),
+        provider_error_type=(
+            error_type if isinstance(error_type, str) and error_type in _DIAGNOSTIC_ERROR_TYPES else None
+        ),
     )
 
 

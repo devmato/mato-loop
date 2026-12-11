@@ -318,12 +318,14 @@ class ProviderError(RuntimeError):
         code: str | None = None,
         retry_after: float | None = None,
         params: dict[str, Any] | None = None,
+        provider_error_type: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.retry_after = retry_after
         self.params = params
+        self.provider_error_type = provider_error_type
 
     @property
     def public_code(self) -> str:
