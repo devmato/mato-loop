@@ -489,6 +489,8 @@ def _legacy_protected_file_text(value: Any, fields: tuple[str, ...]) -> Any:
 
 
 def _require_file_text(text: str | None, protected: ProtectedText | None, field: str) -> None:
+    if text is not None and "\0" in text:
+        raise invalid_argument("Use text without NUL characters.", field=field)
     if (text is None) == (protected is None):
         raise invalid_argument(
             f"Set exactly one of {field} (text string) and protected_{field} (protected text object). Omit the other.",

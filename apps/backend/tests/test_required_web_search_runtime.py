@@ -64,6 +64,7 @@ from mato_loop_backend.permissions.policy import (
 from mato_loop_backend.providers.base import ProviderResult, ToolCall
 from mato_loop_backend.providers.openai_compatible import _chat_body
 from mato_loop_backend.providers.service import ProviderService
+from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.settings import (
     BUILD_PROFILE_ID,
     GENERAL_PROFILE_ID,
@@ -524,18 +525,21 @@ async def test_child_reuses_context_and_only_inherited_computer_files(
     provision.assert_not_called()
 
 
-async def test_runtime_replays_exact_tool_calls_without_persisting_them(monkeypatch) -> None:
-    arguments = {
-        "root": "files",
-        "path": "note.txt",
-        "oldString": "private old text",
-        "newString": "private new text",
-    }
-    db, run, _requests, projections, events = await _runtime_setup(
+@pytest.mark.parametrize("tool, location, text", [
+    ("edit_file", {"root": "files", "path": "note.txt"}, {
+        "oldString": "before\n", "newString": "", "protected_oldString": None, "protected_newString": None,
+    }),
+    ("write_file", {"root": "files", "path": "note.txt"}, {"content": "full file text\n" * 200, "protected_content": None}),
+    ("apply_patch", {}, {"patchText": "*** Begin Patch\n*** Add File: note.txt\n+hello\n*** End Patch\n"}),
+])
+async def test_runtime_replays_stored_file_text(monkeypatch, tool, location, text) -> None:
+    build = ContextManager.build
+    arguments = {**location, **text}
+    db, run, requests, _projections, events = await _runtime_setup(
         monkeypatch,
         [
             ProviderResult(
-                tool_calls=[ToolCall("edit", "edit_file", arguments)],
+                tool_calls=[ToolCall("file-call", tool, arguments)],
                 finish_reason="tool_calls",
             ),
             ProviderResult(content="Fertig.", finish_reason="stop"),
@@ -543,30 +547,34 @@ async def test_runtime_replays_exact_tool_calls_without_persisting_them(monkeypa
         search_policy=WebSearchPolicy.AVAILABLE,
     )
 
+    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
+    records = await AgentRuntime._records(db, run.session_id)
+
+    def add(item):
+        if isinstance(item, Message):
+            item.id = item.id or uuid4()
+            item.created_at = item.created_at or datetime.now(UTC)
+            records.append(item)
+
+    db.add.side_effect = add
     await AgentRuntime._execute_loop(db, run)
 
-    assert len(projections) == 2
-    assert list(projections[1]["live_tool_calls"].values()) == [
-        [{"id": "edit", "name": "edit_file", "arguments": arguments}]
-    ]
-    persisted_arguments = _assistant_messages(db)[0].tool_calls[0]["arguments"]
-    assert persisted_arguments == {
-        "root": "files",
-        "path": "note.txt",
-        "oldString": {"characters": 16, "redacted": True},
-        "newString": {"characters": 16, "redacted": True},
-    }
-    display = _assistant_messages(db)[0].tool_calls[0]["toolDisplay"]
-    assert display == {
-        "group": "filesystem", "groupLabel": "Dateisystem", "icon": "folder",
-        "emoji": "📁", "label": "Datei bearbeiten", "summary": "note.txt",
-    }
+    assistant = _assistant_messages(db)[0]
+    call = assistant.tool_calls[0]
+    request = _chat_body(requests[1]["prepared_request"].request)
+    wire_call = next(call for message in request["messages"] for call in message.get("tool_calls", []))
+    assert call["arguments"] == json.loads(wire_call["function"]["arguments"]) == arguments
+
+    display = call["toolDisplay"]
     assert next(event for event in events if event.get("phase") == "processing_tool")["toolDisplay"] == display
     assert next(event for event in events if event.get("type") == "tool.completed")["toolDisplay"] == display
-    assert next(
+    streamed_call = next(
         event for event in events
         if event.get("type") == "message.completed" and event["message"].get("toolCalls")
-    )["message"]["toolCalls"][0]["toolDisplay"] == display
+    )["message"]["toolCalls"][0]
+    assert streamed_call == message_payload(assistant, compact=True)["toolCalls"][0]
+    assert message_payload(assistant)["toolCalls"][0] == call
 
 
 @pytest.mark.parametrize("integration_tool_loading", ["all", "on_demand"])

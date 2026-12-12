@@ -830,6 +830,7 @@ async def test_dynamic_tool_unresolved_local_ref_is_unavailable(
     ("write_file", {"path": "file.json", "content": {"private": "secret"}}, "content", {"reason": "invalid_type", "expectedType": "string"}),
     ("write_file", {"path": "file.json", "content": {"parts": [{"value_ref": "not-a-reference"}]}}, "content.parts.0.value_ref", {"reason": "invalid_uuid"}),
     ("write_file", {"path": "file.json", "content": "x" * 1_000_001}, "content", {"reason": "too_long", "maxLength": 1_000_000}),
+    ("write_file", {"path": "file.txt", "content": "a\0b"}, "content", {"reason": "invalid_value", "hint": "Use text without NUL characters."}),
     ("read", {"root": "files", "path": "file.txt", "limit": 1001}, "limit", {"reason": "above_maximum", "maximum": 1000}),
     ("customize_matoloop", {"action": "update", "area": "memory", "changes": {f"field{i}": i for i in range(21)}}, "changes", {"reason": "too_long", "maxProperties": 20}),
     ("edit_file", {"path": "file.txt", "oldString": "private", "newString": "private"}, "newString", {"reason": "invalid_value", "hint": "newString must differ from oldString."}),

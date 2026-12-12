@@ -169,6 +169,10 @@ describe('tool display', () => {
     expect(toolSummary({
       name: 'edit_file', arguments: { root: 'workspace', path: 'docs/plan.md' }
     })).toBe('workspace:docs/plan.md')
+    expect(toolPresentation({ name: 'edit_file', arguments: { oldString: 'before\n', newString: '' } }).items).toEqual([
+      { label: 'Vorher', value: 'before\n', format: 'code' },
+      { label: 'Nachher', value: '(leer)', format: 'code' }
+    ])
     expect(toolSummary({
       name: 'copy_path',
       arguments: {

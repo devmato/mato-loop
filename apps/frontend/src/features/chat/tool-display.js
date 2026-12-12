@@ -342,6 +342,7 @@ export function toolPresentation(tool, displayItems = []) {
       ['title', 'Titel'], ['name', 'Name'], ['prompt', 'Auftrag'], ['text', 'Text'], ['brief', 'Auftrag'],
       ['to', 'An'], ['cc', 'Cc'], ['bcc', 'Bcc'], ['subject', 'Betreff'], ['body', 'Nachricht'],
       ['markdown', 'Inhalt'], ['content', 'Inhalt'], ['patchText', 'Patch'],
+      ['oldString', 'Vorher'], ['newString', 'Nachher'],
       ['display_name', 'Agent-Name'], ['instructions', 'Persona-Anweisungen'],
       ['code', 'Python-Code'], ['function', 'JavaScript'], ['element', 'Element']
     ].flatMap(([key, label]) => {
@@ -354,7 +355,7 @@ export function toolPresentation(tool, displayItems = []) {
       if (!value) value = '(leer)'
       if (args[key]?.characters > value.length) value += '\n[Vorschau gekürzt]'
       return [{ label, value: key === 'url' ? cleanUrlForDisplay(value) : value,
-        format: ['code', 'function', 'instructions', 'body', 'markdown', 'content', 'patchText'].includes(key) ? 'code' : 'text' }]
+        format: ['code', 'function', 'instructions', 'body', 'markdown', 'content', 'patchText', 'oldString', 'newString'].includes(key) ? 'code' : 'text' }]
     })
   }
 }

@@ -465,29 +465,30 @@ def _safe_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[str,
         ):
             safe[key] = "[Redacted]"
     content = safe.get("content")
-    if isinstance(content, str) and tool_name != "memory_write":
+    if isinstance(content, str) and tool_name not in {"memory_write", "write_file"}:
         safe["content"] = (
             {"characters": len(content), "redacted": True}
-            if tool_name in {"write_file", "generate_qr_code"}
+            if tool_name == "generate_qr_code"
             else {"characters": len(content), "preview": content[:200]}
         )
-    elif isinstance(content, dict) and tool_name in {"write_file", "generate_qr_code"}:
+    elif isinstance(content, dict) and tool_name == "generate_qr_code":
         safe["content"] = {"redacted": True}
-    if tool_name == "write_file" and "protected_content" in safe:
-        safe["protected_content"] = {"redacted": True}
+    # Keep protected text objects, including legacy shapes, out of tool-call history.
+    for field in {
+        "write_file": ("content", "protected_content"),
+        "edit_file": ("oldText", "newText", "oldString", "newString", "protected_oldString", "protected_newString"),
+        "apply_patch": ("patch", "patchText"),
+    }.get(tool_name, ()):
+        value = safe.get(field)
+        if value is None:
+            continue
+        if field.startswith("protected_") or isinstance(value, (dict, list)):
+            safe[field] = {"redacted": True}
+        elif isinstance(value, str) and "\0" in value:
+            # JSONB cannot store NUL. The executor validates the original arguments.
+            del safe[field]
     if tool_name == "generate_qr_code" and isinstance(safe.get("wifi"), dict):
         safe["wifi"] = {"redacted": True}
-    if tool_name == "edit_file":
-        for key in ("oldText", "newText", "oldString", "newString", "protected_oldString", "protected_newString"):
-            text = safe.get(key)
-            if isinstance(text, str):
-                safe[key] = {"characters": len(text), "redacted": True}
-            elif isinstance(text, dict):
-                safe[key] = {"redacted": True}
-    if tool_name == "apply_patch":
-        for key in ("patch", "patchText"):
-            if isinstance(safe.get(key), str):
-                safe[key] = {"characters": len(safe[key]), "redacted": True}
     if tool_name in {"webfetch", "fetch_transcript"} and isinstance(
         safe.get("url"), str
     ):

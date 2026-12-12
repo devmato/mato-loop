@@ -1744,47 +1744,6 @@ def test_redacted_webfetch_query_is_marked_unusable_in_model_history() -> None:
     )
 
 
-def test_write_file_content_is_fully_redacted_before_persistence() -> None:
-    secret = "vertraulicher Dateiinhalt"
-
-    arguments = _safe_tool_arguments(
-        "write_file",
-        {"root": "session", "path": "files/note.txt", "content": secret},
-    )
-
-    assert arguments["content"] == {"characters": len(secret), "redacted": True}
-    assert secret not in str(arguments)
-
-
-@pytest.mark.parametrize("old,new", [("oldText", "newText"), ("oldString", "newString")])
-def test_edit_file_text_is_fully_redacted_before_persistence(old, new) -> None:
-    arguments = _safe_tool_arguments(
-        "edit_file",
-        {
-            "root": "session",
-            "path": "note.txt",
-            old: "private old text",
-            new: "private new text",
-        },
-    )
-
-    assert arguments[old] == {"characters": 16, "redacted": True}
-    assert arguments[new] == {"characters": 16, "redacted": True}
-    assert "private" not in str(arguments)
-
-
-@pytest.mark.parametrize("field", ["patch", "patchText"])
-def test_apply_patch_content_is_fully_redacted_before_persistence(field) -> None:
-    patch = "*** Begin Patch\n*** Add File: secret.txt\n+secret\n*** End Patch\n"
-
-    arguments = _safe_tool_arguments(
-        "apply_patch", {field: patch}
-    )
-
-    assert arguments[field] == {"characters": len(patch), "redacted": True}
-    assert "secret" not in str(arguments)
-
-
 def test_qr_code_content_is_fully_redacted_before_persistence() -> None:
     secret = "WIFI:T:WPA;S:Guest;P:not-for-tool-history;;"
 
@@ -1799,6 +1758,12 @@ def test_qr_code_content_is_fully_redacted_before_persistence() -> None:
     assert wifi["wifi"] == {"redacted": True}
     assert "private value" not in str(wifi)
 
+
+def test_file_text_with_nul_is_not_persisted() -> None:
+    assert _safe_tool_arguments("edit_file", {"oldString": r"\0", "newString": "a\0b"}) == {"oldString": r"\0"}
+
+
+def test_file_tool_protected_text_is_redacted_before_persistence() -> None:
     for tool, field in (
         ("write_file", "content"), ("write_file", "protected_content"),
         ("edit_file", "newText"), ("edit_file", "protected_oldString"),
@@ -1869,15 +1834,18 @@ def test_memory_write_content_is_preserved_for_user_review() -> None:
     assert arguments["content"] == content
 
 
-def test_responses_replay_write_file_content_is_fully_redacted() -> None:
-    secret = "nicht persistieren"
+@pytest.mark.parametrize("field, value, expected", [
+    ("content", "ordinary file text", "ordinary file text"),
+    ("protected_content", {"parts": ["sensitive literal"]}, {"redacted": True}),
+])
+def test_responses_replay_preserves_only_plain_write_file_text(field, value, expected) -> None:
     call = ToolCall(
         id="write-1",
         name="write_file",
         arguments={
             "root": "session",
             "path": "files/note.txt",
-            "content": secret,
+            field: value,
         },
     )
 
@@ -1888,10 +1856,7 @@ def test_responses_replay_write_file_content_is_fully_redacted() -> None:
                     "type": "function_call",
                     "call_id": "write-1",
                     "name": "write_file",
-                    "arguments": (
-                        '{"root":"session","path":"files/note.txt",'
-                        f'"content":"{secret}"}}'
-                    ),
+                    "arguments": json.dumps(call.arguments),
                 }
             ]
         },
@@ -1899,8 +1864,7 @@ def test_responses_replay_write_file_content_is_fully_redacted() -> None:
     )
 
     persisted = result["responses_output_items"][0]["arguments"]
-    assert secret not in persisted
-    assert '"redacted": true' in persisted
+    assert json.loads(persisted) == {**call.arguments, field: expected}
 
 
 def test_responses_replay_webfetch_arguments_preserve_query_values() -> None:

@@ -32,6 +32,7 @@ from mato_loop_backend.providers.base import (
 )
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.usage import UsageContext
+from mato_loop_backend.sessions.serialization import tool_calls_payload
 from mato_loop_backend.settings import AgentRuntimeSettings
 from mato_loop_backend.settings.models import ModelConfig, TrustLevel
 
@@ -428,7 +429,7 @@ async def persist_model_response(
             "createdAt": assistant.created_at.isoformat(),
             "modelName": assistant.model_name, "truncated": False,
             "generationStatus": assistant.generation_status,
-            "toolCalls": serialized_calls, "reasoning": public_reasoning,
+            **tool_calls_payload(assistant, compact=True), "reasoning": public_reasoning,
             "research": public_research, "warnings": message_warnings,
             "runId": str(run.id),
             "agentProfileId": str(run.agent_profile_id) if run.agent_profile_id else None,

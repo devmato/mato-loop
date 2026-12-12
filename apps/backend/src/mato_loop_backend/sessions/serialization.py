@@ -438,6 +438,24 @@ def _tool_result_summary(content: str) -> dict[str, Any]:
     return {"error": error, **({"summary": title[:140]} if isinstance(title, str) else {})}
 
 
+def tool_calls_payload(item: Message, *, compact: bool) -> dict[str, Any]:
+    tool_calls = enrich_tool_calls(item.tool_calls)
+    payload = {"toolCalls": tool_calls}
+    if compact and isinstance(tool_calls, list):
+        encoder = json.JSONEncoder(ensure_ascii=False)
+        for call in tool_calls:
+            if not isinstance(call, dict):
+                continue
+            size = 0
+            for chunk in encoder.iterencode(call.get("arguments")):
+                size += len(chunk.encode("utf-8"))
+                if size > _TOOL_PREVIEW_BYTES:
+                    call.update(arguments={}, argumentsTruncated=True, sessionId=str(item.session_id))
+                    payload.update(argumentsTruncated=True, sessionId=str(item.session_id))
+                    break
+    return payload
+
+
 def message_payload(
     item: Message,
     *,
@@ -501,19 +519,6 @@ def message_payload(
         else item.content
     )
     compact_fields = {}
-    tool_calls = enrich_tool_calls(item.tool_calls)
-    if compact and isinstance(tool_calls, list):
-        encoder = json.JSONEncoder(ensure_ascii=False)
-        for call in tool_calls:
-            if not isinstance(call, dict):
-                continue
-            size = 0
-            for chunk in encoder.iterencode(call.get("arguments")):
-                size += len(chunk.encode("utf-8"))
-                if size > _TOOL_PREVIEW_BYTES:
-                    call.update(arguments={}, argumentsTruncated=True, sessionId=str(item.session_id))
-                    compact_fields.update(argumentsTruncated=True, sessionId=str(item.session_id))
-                    break
     if compact and item.role == "tool":
         preview = content[:_TOOL_PREVIEW_BYTES].encode("utf-8")[:_TOOL_PREVIEW_BYTES].decode("utf-8", errors="ignore")
         if len(preview) < len(content):
@@ -552,7 +557,7 @@ def message_payload(
         "toolCallId": item.tool_call_id,
         **({"argumentsRejected": True} if item.role == "tool" and runtime_data.get("argumentsRejected") is True else {}),
         **({"toolRepair": runtime_data["toolRepair"]} if item.role == "tool" and runtime_data.get("toolRepair") in {"pending", "recovered", "superseded"} else {}),
-        "toolCalls": tool_calls,
+        **tool_calls_payload(item, compact=compact),
         "reasoning": item.public_reasoning,
         "activeDurationMs": _public_active_duration_ms(item),
         "warnings": _public_warnings(item),
