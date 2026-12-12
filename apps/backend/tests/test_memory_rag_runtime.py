@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.agent import loop as agent_loop
 from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.memory_context import prepare_memory_context
-from mato_loop_backend.agent.projection import ContextError, ContextProjection
+from mato_loop_backend.agent.projection import CHECKPOINT_HEADER, ContextError, ContextProjection
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.agent.runtime_memory import (
     MEMORY_OVERVIEW_MAX_CHARACTERS,
@@ -44,6 +44,7 @@ from mato_loop_backend.memory.service import MemoryScope, MemoryService
 from mato_loop_backend.models import (
     AgentRun,
     ChatSession,
+    ContextSummary,
     MemoryRecord,
     Message,
     Project,
@@ -84,7 +85,9 @@ async def test_saved_memory_context_respects_checkpoint_without_reading_sources(
         }},
     })
     db = AsyncMock(spec=AsyncSession)
-    db.scalar.return_value = user.id if compacted else None
+    db.scalar.return_value = ContextSummary(
+        covered_through_message_id=user.id, content=CHECKPOINT_HEADER + "{}\nSummary",
+    ) if compacted else None
     options = dict(model=ModelConfig(provider_id=uuid4(), model_id="test"), trust_level=TrustLevel.PUBLIC,
                    memory_state=EffectiveMemory(False, False, False), settings=MemorySettings(),
                    runtime_settings=AgentRuntimeSettings(), excluded_content_hashes=frozenset(),

@@ -24,7 +24,8 @@ from mato_loop_backend.agent.context import (
     record_tool_previews,
     transmitted_context_updates,
 )
-from mato_loop_backend.agent.memory_context import MemoryTurn
+from mato_loop_backend.agent.loop import _last_chat_usage_sample
+from mato_loop_backend.agent.memory_context import MemoryTurn, _historical_memory_contexts
 from mato_loop_backend.agent.projection import (
     _HOST_RETAINED_TOOL_RESULT,
     _HOST_TOOL_PREVIEW_REFERENCE,
@@ -1752,6 +1753,41 @@ async def test_copilot_usage_calibrates_context_after_a_tool_result():
     result.tool_call_id = "read"
     records.extend([answer, result])
     assert (await build(sample)).input_token_source == "usage-calibrated"
+
+
+async def test_copilot_followup_dispatches_with_saved_usage_below_the_raw_budget(monkeypatch):
+    session = _session()
+    model = _model(context_window_tokens=2_048)
+    model.discovery_metadata["copilot_api_type"] = "responses"
+    provider = LlmProviderConfig(id=model.provider_id, name="Copilot", adapter_type="github-copilot",
+                                 pseudonymization_enabled=False)
+    options = dict(provider=provider, model=model, tools=[])
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    user = _message(session.id, "user", "Earlier request " * 180)
+    original = await ProviderService.prepare_request(messages=[message_dict(user)], **options)
+    sample = ChatUsageSample.record(original.usage_history, original.estimated_input_tokens, 800)
+    reply = _message(session.id, "assistant", "Earlier reply")
+    reply.provider_data = {"_matoloop": {"chatUsageSample": sample.snapshot()}}
+    records = [user, reply, _message(session.id, "assistant", "Run interrupted"),
+               _message(session.id, "user", "Continue.")]
+    projection, _, _ = await build_turn_context(
+        None, db, AgentRun(id=uuid4(), session_id=session.id), session,
+        ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
+        settings=_settings(), instance_limits=InstanceLimits(), records=records,
+        system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
+        memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
+        request_options=options, live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+        previous_chat_usage=_last_chat_usage_sample(records),
+    )
+    transport = AsyncMock(return_value=ProviderResult(content="OK"))
+    monkeypatch.setattr(type(original.adapter), "operation", AsyncMock(return_value=transport))
+    result = await ProviderService.complete(
+        db, **options, messages=projection.messages, image_inputs=[], prepared_request=projection.prepared_request,
+        estimated_input_tokens=projection.estimated_input_tokens, counted_input_fingerprint=projection.counted_input_fingerprint,
+        reserved_output_tokens=projection.reserved_output_tokens, safety_reserve_tokens=0,
+    )
+    assert (projection.compacted, projection.input_token_source, result.content) == (False, "usage-calibrated", "OK")
 
 
 @pytest.mark.parametrize("serialize, history_key, api_type", [
@@ -4913,6 +4949,47 @@ async def test_completed_crossed_review_compacts_and_reloads_at_canonical_bounda
     assert "tool.executionInterrupted" not in str(reload.messages) and "current request" in str(reload.messages)
 
 
+@pytest.mark.parametrize("serialize, history_key, api_type", [
+    (service_module._chat_body, "messages", "chat_completions"),
+    (service_module._responses_body, "input", "responses"),
+])
+async def test_mid_turn_checkpoint_replays_the_serialized_prefix_on_followup(serialize, history_key, api_type):
+    session = _session()
+    records = [_message(session.id, "user", "Read three files.")]
+    saved_memory = "Prior work used three text files."
+    records[0].provider_data = {"_matoloop": {"memoryContext": {"content": saved_memory}}}
+    for i in range(3):
+        call = _message(session.id, "assistant", "")
+        call.tool_calls = [{"id": str(i), "name": "read", "arguments": {"path": f"file-{i}"}}]
+        result = _message(session.id, "tool", "Contents")
+        result.tool_call_id = str(i)
+        records.extend([call, result])
+    provider = _prefix_provider(api_type)
+    model = _model(context_window_tokens=32_000).model_copy(update={"provider_id": provider.id})
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+
+    async def body(*, force_checkpoint=False):
+        projection = await _build_context(
+            db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+            model=model, settings=_settings(), force_checkpoint=force_checkpoint,
+            memory_context=saved_memory if force_checkpoint else None,
+            memory_contexts=None if force_checkpoint else await _historical_memory_contexts(
+                db, session, records, len(records) - 1,
+            ),
+            summarize=AsyncMock(return_value=SummaryResult("The first file was read.", None)),
+        )
+        prepared = await ProviderService.prepare_request(provider=provider, model=model, messages=projection.messages, tools=[])
+        return serialize(prepared.request)
+
+    after_checkpoint = await body(force_checkpoint=True)
+    db.scalar.return_value = db.add.call_args.args[0]
+    records.extend([_message(session.id, "assistant", "Done."), _message(session.id, "user", "What next?")])
+    followup = await body()
+    followup[history_key] = followup[history_key][:len(after_checkpoint[history_key])]
+    assert json.dumps(followup) == json.dumps(after_checkpoint)
+
+
 async def test_large_old_tool_output_moves_behind_checkpoint_without_mutating_history() -> None:
     session = _session()
     original_content = "x" * 4_000
@@ -5500,7 +5577,9 @@ async def test_long_single_turn_compacts_reloads_and_keeps_honest_coverage() -> 
     next_request = _message(session.id, "user", "Fasse jetzt die Ergebnisse zusammen.")
     records.append(next_request)
     next_turn = await build()
-    assert [item["content"] for item in next_turn.messages if item["role"] == "user"] == [next_request.content]
+    assert [item["content"] for item in next_turn.messages if item["role"] == "user"] == [
+        request.content, next_request.content,
+    ]
     _assert_whole_tool_pairs(next_turn.messages)
 
 

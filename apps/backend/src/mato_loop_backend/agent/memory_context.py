@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent.context import _model_order
-from mato_loop_backend.agent.projection import CHECKPOINT_HEADER
+from mato_loop_backend.agent.projection import CHECKPOINT_HEADER, checkpoint_header
 from mato_loop_backend.agent.run_support import (
     AUTOMATIC_EPISODE_EXCERPT_MAX_CHARACTERS,
     AUTOMATIC_EPISODE_MAX_DISTANCE,
@@ -69,15 +69,18 @@ async def _historical_memory_contexts(
 ) -> dict[UUID, str]:
     if not any(item.role == "user" for item in records[:current_index]):
         return {}
-    covered_id = await db.scalar(
-        select(ContextSummary.covered_through_message_id)
+    checkpoint = await db.scalar(
+        select(ContextSummary)
         .where(ContextSummary.session_id == session.id, ContextSummary.content.startswith(CHECKPOINT_HEADER))
         .order_by(ContextSummary.created_at.desc(), ContextSummary.id.desc()).limit(1)
     )
+    covered_id = checkpoint.covered_through_message_id if checkpoint is not None else None
     boundary = next((index + 1 for index, item in enumerate(records) if item.id == covered_id), 0)
+    anchor_id = checkpoint_header(checkpoint.content).get("anchorMessageId") if boundary else None
     return {
-        item.id: snapshot.content for item in records[boundary:current_index]
-        if item.role == "user" and (snapshot := _saved_memory_context(item)) is not None and snapshot.content is not None
+        item.id: snapshot.content for index, item in enumerate(records[:current_index])
+        if item.role == "user" and (index >= boundary or (anchor_id and str(item.id) == anchor_id))
+        and (snapshot := _saved_memory_context(item)) is not None and snapshot.content is not None
     }
 
 

@@ -97,6 +97,7 @@ from mato_loop_backend.privacy import shared_protection_cache
 from mato_loop_backend.providers.base import ProviderImageInput, ProviderTurnState, ToolCall
 from mato_loop_backend.providers.reasoning import reasoning_profile
 from mato_loop_backend.providers.service import ProviderService, UnresolvedToolPlaceholder
+from mato_loop_backend.providers.token_counting import ChatUsageSample
 from mato_loop_backend.sessions.state import is_session_deleted
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
@@ -146,6 +147,16 @@ _TOOL_REPAIR_FINALIZATION_HINT = (
     "Tool execution stopped after repeated calls. Do not call tools. Report confirmed results "
     "and state what was not completed. Return a user-facing answer, not simulated tool calls."
 )
+
+
+def _last_chat_usage_sample(records: list[Message]) -> ChatUsageSample | None:
+    # Assistant messages without reported usage (for example an interrupted run) do not erase earlier samples.
+    for item in reversed(records):
+        if item.role == "assistant":
+            sample = ChatUsageSample.restore((item.provider_data or {}).get("_matoloop", {}).get("chatUsageSample"))
+            if sample is not None:
+                return sample
+    return None
 
 
 async def execute_loop_body(
@@ -428,12 +439,7 @@ async def execute_loop_body(
             provider_turn_state = ProviderTurnState()
             repository_read_cache.clear()
             preview_cache.clear()
-            from mato_loop_backend.providers.token_counting import ChatUsageSample
-
-            previous = next((item for item in reversed(records) if item.role == 'assistant'), None)
-            if previous is not None:
-                provider_turn_state.chat_usage = ChatUsageSample.restore(
-                    (previous.provider_data or {}).get('_matoloop', {}).get('chatUsageSample'))
+            provider_turn_state.chat_usage = _last_chat_usage_sample(records)
             provider_turn_message_id = current_user.id
         if current_user is not None and not preserve_user_turn:
             data = current_user.provider_data or {}

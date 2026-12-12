@@ -709,8 +709,16 @@ class ContextManager:
             summary: ContextSummary | None, selected: list[Message]
         ) -> tuple[list[dict[str, Any]], int]:
             nonlocal skill_results
-            # Coverage stays contiguous. The current request is a projection-only anchor, never
-            # added back to active_records or summarized a second time after reload.
+            # Keep the checkpoint's user anchor at the same wire position on follow-ups.
+            # These messages are projection-only: they do not extend the active coverage.
+            if summary is not None:
+                anchor_id = agent_projection.checkpoint_header(summary.content).get("anchorMessageId")
+                if anchor_id:
+                    covered = canonical_positions[summary.covered_through_message_id]
+                    anchor = next((item for item in records if item.role == "user" and str(item.id) == anchor_id
+                                   and canonical_positions[item.id] <= covered), None)
+                    if anchor is not None and all(item.id != anchor.id for item in selected):
+                        selected = [anchor, *selected]
             if current_user is not None and all(item.id != current_user.id for item in selected):
                 selected = [current_user, *selected]
             selected_records = [projection_records[item.id] for item in selected]
@@ -989,11 +997,14 @@ class ContextManager:
             else:
                 assert latest is not None
                 covered_through_message_id = latest.covered_through_message_id
+            anchor_id = (str(current_user.id) if current_user is not None and
+                         canonical_positions[current_user.id] <= canonical_positions[covered_through_message_id] else None)
             content = "<summary>\n" + content.split(_SUMMARY_EVIDENCE_MARKER, 1)[0].strip() + "\n</summary>"
             content += agent_projection._summary_evidence(transcript, earlier=records[0])
             content = agent_projection.CHECKPOINT_HEADER + json.dumps({
                 "acceptedPrefix": result.used_prefix,
                 "cachedInputTokens": result.cached_input_tokens,
+                **({"anchorMessageId": anchor_id} if anchor_id else {}),
                 **({"prefixSkipReason": prefix_skip_reason} if summarize_prefix and prefix_skip_reason else {}),
             }) + "\n" + content
             pending_summary = ContextSummary(

@@ -70,7 +70,7 @@ class ChatUsageSample:
             return None
         growth = max(0, estimate - self.estimate)
         scaled_growth = (growth * min(2 * self.estimate, max(self.estimate, self.actual)) + self.estimate - 1) // self.estimate
-        return max(estimate, self.actual + scaled_growth)
+        return self.actual + scaled_growth
 
 
 async def count_chat_tokens(

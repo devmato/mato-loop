@@ -596,9 +596,11 @@ class PreparedRequest:
 
     @property
     def input_token_fingerprint(self) -> str | None:
-        if self.adapter.adapter_type != "openai-compatible" or self.api_type != "chat_completions" or self._request.media:
+        if self.has_media or self.api_type not in {"responses", "chat_completions"}:
             return None
-        payload = [self._request.continuation_scope, chat_token_count_payload(self._request)]
+        body = (_responses_body(self._request) if self.api_type == "responses"
+                else chat_token_count_payload(self._request))
+        payload = [self.api_type, self._request.continuation_scope, body]
         return hashlib.sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -916,7 +918,7 @@ class ProviderService:
         estimated_input_tokens is an optional raw projection estimate, without
         proportional slack or fixed safety. Diagnostics are returned separately
         from provider usage in provider_data["output_budget"].
-        A matching counted_input_fingerprint uses the server count instead of the heuristic.
+        A matching counted_input_fingerprint uses the server or usage-calibrated count instead of the heuristic.
         An omitted safety reserve uses the stored global runtime setting; an
         explicit value preserves the caller's snapshot without another lookup.
         before_transport runs once, after credential preparation and before any completion attempt.

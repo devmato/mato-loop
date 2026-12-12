@@ -188,15 +188,17 @@ async def build_turn_context(
 
     async def count_request(prepared) -> int | None:
         nonlocal token_ratio
-        fingerprint = prepared.input_token_fingerprint
+        fingerprint = prepared.input_token_fingerprint if counting_available else None
         if fingerprint in server_counts:
             return server_counts[fingerprint]
         counted = await ProviderService.count_input_tokens(
             db, provider=request_options["provider"], prepared=prepared,
         )
-        if counted is not None and fingerprint is not None:
-            server_counts[fingerprint] = counted
-            token_ratio = counted / max(1, prepared.estimated_input_tokens)
+        if counted is not None:
+            fingerprint = fingerprint or prepared.input_token_fingerprint
+            if fingerprint is not None:
+                server_counts[fingerprint] = counted
+                token_ratio = counted / max(1, prepared.estimated_input_tokens)
         return counted
 
     def usage_estimate(prepared) -> int:
@@ -210,7 +212,7 @@ async def build_turn_context(
             usage_calibration = "media"
         else:
             calibrated = previous_chat_usage.calibrated_tokens(prepared.usage_history, estimate)
-            usage_calibration = "history-or-destination-changed" if calibrated is None else "applied" if calibrated > estimate else "no-uplift"
+            usage_calibration = "history-or-destination-changed" if calibrated is None else "applied"
             return estimate if calibrated is None else calibrated
         return estimate
 
@@ -366,8 +368,12 @@ async def build_turn_context(
                 projection.estimated_input_tokens = final_count
                 projection.input_token_source = "server"
                 projection.counted_input_fingerprint = prepared.input_token_fingerprint
-        elif usage_estimate(prepared) > prepared.estimated_input_tokens:
-            projection.input_token_source = "usage-calibrated"
+        else:
+            calibrated = usage_estimate(prepared)
+            if calibrated != prepared.estimated_input_tokens:
+                projection.estimated_input_tokens = calibrated
+                projection.input_token_source = "usage-calibrated"
+                projection.counted_input_fingerprint = prepared.input_token_fingerprint
         projection.prepared_request = prepared
         projection.preparation = {
             **preparation, "usageCalibration": "server-count" if counting_available else usage_calibration,
