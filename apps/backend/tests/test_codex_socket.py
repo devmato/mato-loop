@@ -14,17 +14,19 @@ from mato_loop_backend.providers.openai_compatible import _responses_replay_item
 
 
 @pytest.mark.usefixtures("skill_library")
+@pytest.mark.parametrize("adapter_type", ["openai-codex", "github-copilot"])
 @pytest.mark.parametrize(("pseudonymization", "outcome"), [
     (False, "disconnect"), (True, "disconnect"), (False, "incomplete"), (True, "incomplete"),
     (False, "unclassified"), (False, "unclassified_repeated"), (False, "unclassified_after_tool"),
 ])
 async def test_interrupted_tool_round_resumes_without_replaying_tools(
-    monkeypatch, unused_tcp_port, outcome, pseudonymization,
+    monkeypatch, unused_tcp_port, adapter_type, outcome, pseudonymization,
 ):
     from mato_loop_backend.agent.runtime import AgentRuntime
     from mato_loop_backend.models import Message
     from mato_loop_backend.providers import service
     from mato_loop_backend.providers.codex import oauth
+    from mato_loop_backend.providers.github_copilot import account
     from mato_loop_backend.settings import AiProviderSettings, SettingsStore
     from mato_loop_backend.tools.catalog import tool_registry
 
@@ -32,10 +34,12 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     timeline = Mock()
     monkeypatch.setattr("mato_loop_backend.agent.model_turn.diagnostic_access_active", AsyncMock(return_value=True))
     monkeypatch.setattr("mato_loop_backend.agent.model_turn.schedule_diagnostic_event", timeline)
-    db, run, _, _, events = await _runtime_setup(monkeypatch, [], model_id="openai-codex/gpt-6.1-terra", input_budget_tokens=100_000)
+    codex = adapter_type == "openai-codex"
+    model_id = "openai-codex/gpt-6.1-terra" if codex else "gpt-example"
+    db, run, _, _, events = await _runtime_setup(monkeypatch, [], model_id=model_id, input_budget_tokens=100_000)
     settings = await SettingsStore.load(db, AiProviderSettings)
     provider = settings.providers[0]
-    provider.adapter_type, provider.credential_id = "openai-codex", uuid4()
+    provider.adapter_type, provider.credential_id = adapter_type, uuid4()
     provider.pseudonymization_enabled = pseudonymization
     monkeypatch.setattr(service.ProviderService, "complete", staticmethod(complete))
     credential = SimpleNamespace(metadata_json={"accountId": "fixture"})
@@ -44,13 +48,20 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     monkeypatch.setattr(service, "start_attempt", AsyncMock(return_value=None))
     db.add.side_effect = lambda record: AgentRuntime._records.return_value.append(record) if isinstance(record, Message) else None
     url = f"http://127.0.0.1:{unused_tcp_port}/responses"
-    monkeypatch.setattr(oauth, "CODEX_RESPONSES_URL", url)
+    if codex:
+        monkeypatch.setattr(oauth, "CODEX_RESPONSES_URL", url)
+    else:
+        settings.models[0].discovery_metadata = {"copilot_api_type": "responses", "copilot_websocket": True}
+        monkeypatch.setattr(service, "read_credential", Mock(return_value={"api_key": "fixture"}))
+        monkeypatch.setattr(account, "account_api_url", AsyncMock(return_value=url.removesuffix("/responses")))
     requests, connections = [], []
     answer = f"Antwort {SOURCE_CITATION}"
     completed_call = {"type": "function_call", "id": "completed", "call_id": "completed",
                       "name": "web_search", "arguments": json.dumps({"query": "test"})}
-    commentary = {"type": "message", "role": "assistant", "phase": "commentary",
+    commentary = {"type": "message", "role": "assistant",
                   "content": [{"type": "output_text", "text": "Checking sources."}]}
+    if codex:
+        commentary["phase"] = "commentary"
 
     async def serve(request):
         socket = web.WebSocketResponse()
@@ -61,7 +72,8 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
             if len(requests) <= 2:
                 call = completed_call if len(requests) == 1 else {**completed_call, "id": "abandoned", "call_id": "abandoned"}
                 if len(requests) == 1:
-                    await socket.send_json({"type": "response.metadata", "headers": {"X-Codex-Turn-State": "fixture-turn-state"}})
+                    if codex:
+                        await socket.send_json({"type": "response.metadata", "headers": {"X-Codex-Turn-State": "fixture-turn-state"}})
                     await socket.send_json({"type": "response.output_text.delta", "delta": "Checking sources."})
                     await socket.send_json({"type": "response.output_item.done", "item": commentary})
                 if len(requests) == 1 or outcome in {"disconnect", "incomplete", "unclassified_after_tool"}:
@@ -105,7 +117,8 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
         return
     assert len(requests) == 3 and connections[0] is connections[1] and connections[1] is not connections[2]
     assert requests[1]["previous_response_id"] == "response-1" and "previous_response_id" not in requests[2]
-    assert [body.get("client_metadata") for body in requests] == [None, {"x-codex-turn-state": "fixture-turn-state"}, {"x-codex-turn-state": "fixture-turn-state"}]
+    routing = {"x-codex-turn-state": "fixture-turn-state"} if codex else None
+    assert [body.get("client_metadata") for body in requests] == [None, routing, routing]
     assert requests[2]["input"] == requests[0]["input"] + _responses_replay_items([commentary, completed_call]) + requests[1]["input"]
     assert any(event.get("providerAttempt") == 2 and event.get("modelRequest") == 2 for event in events)
     assert [msg.content for msg in _assistant_messages(db) if msg.content] == ["Checking sources.", answer]
@@ -305,12 +318,13 @@ async def test_idle_socket_close_does_not_consume_a_model_attempt(unused_tcp_por
         await runner.cleanup()
 
 
+@pytest.mark.parametrize("adapter_type", ["openai-codex", "github-copilot"])
 @pytest.mark.parametrize("outcome", [
     "handshake_rejected", "previous_response_not_found", "lost_after_send", "malformed", "rate_limit_exceeded",
     "context_length_exceeded", "unclassified_delta_rejected", "unclassified_full_rejected", "malformed_error_code",
     "server_is_overloaded", "policy_capacity_unavailable", "slow_down",
 ])
-async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcome):
+async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, adapter_type, outcome):
     async def serve(request):
         if outcome == "handshake_rejected":
             return web.Response(status=426)
@@ -340,17 +354,21 @@ async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcom
     try:
         await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
         options = dict(url=f"http://localhost:{unused_tcp_port}/responses", headers={},
-                       scope={"adapterType": "openai-codex"}, body={"input": []}, timeout=5,
+                       scope={"adapterType": adapter_type}, body={"input": []}, timeout=5,
                        replay=_responses_replay_items)
         if outcome == "unclassified_delta_rejected":
             async for _ in codex_socket.events(**options):
                 pass
         stream = codex_socket.events(**options)
-        if outcome in {"lost_after_send", "malformed", "unclassified_full_rejected", "malformed_error_code"}:
+        if outcome in {"lost_after_send", "malformed", "unclassified_full_rejected", "malformed_error_code"} or (
+            outcome == "unclassified_delta_rejected" and adapter_type == "github-copilot"
+        ):
             with pytest.raises(ProviderError) as error:
                 await anext(stream)
             assert error.value.public_code == {
-                "lost_after_send": "provider.connectionInterrupted", "unclassified_full_rejected": "provider.requestFailed",
+                "lost_after_send": "provider.connectionInterrupted",
+                "unclassified_full_rejected": "provider.requestFailed",
+                "unclassified_delta_rejected": "provider.requestFailed",
             }.get(outcome, "provider.invalidResponse")
         elif outcome in {"rate_limit_exceeded", "context_length_exceeded", "server_is_overloaded", "policy_capacity_unavailable", "slow_down"}:
             with pytest.raises(ProviderError) as error:

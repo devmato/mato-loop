@@ -22,7 +22,7 @@ _CONTINUATION_FIELDS = (
     "model", "tools", "tool_choice", "parallel_tool_calls", "reasoning", "store",
     "stream", "include", "service_tier", "prompt_cache_key", "prompt_cache_options", "text",
 )
-_CODEX_TRANSIENT_SOCKET_STATUS = {
+_TRANSIENT_SOCKET_STATUS = {
     "policy_capacity_unavailable": 503,
     "server_is_overloaded": 503,
     "slow_down": 429,
@@ -80,7 +80,7 @@ class RetryOverHttp(ProviderError):
 
 
 class RetrySocketOnce(ProviderError):
-    """An unclassified Codex failure interrupted an active model response."""
+    """An unclassified failure interrupted an active Responses WebSocket stream."""
 
 
 class HandshakeRejected(ProviderError):
@@ -276,8 +276,8 @@ async def events(
                     status = event.get("status")
                     if type(status) is not int or not 400 <= status <= 599:
                         status = code if type(code) is int and 400 <= code <= 599 else None
-                    if codex and status is None:
-                        status = _CODEX_TRANSIENT_SOCKET_STATUS.get(code)
+                    if status is None:
+                        status = _TRANSIENT_SOCKET_STATUS.get(code)
                     retry_after = None
                     for headers in (error.get("headers"), event.get("headers")):
                         if isinstance(headers, dict):
@@ -299,11 +299,11 @@ async def events(
                             provider_error=error,
                         )
                     labels = (code, error.get("type"))
-                    if (codex and started and failure.code is None and failure.status_code is None
+                    if (started and failure.code is None and failure.status_code is None
                             and error.get("param") is None
                             and any(isinstance(label, str) and label and label != "error" for label in labels)
                             and not any(label in _FINAL_SOCKET_ERRORS for label in labels)):
-                        raise RetrySocketOnce("Codex response failed", retry_after=retry_after, provider_error=error)
+                        raise RetrySocketOnce("Provider response failed", retry_after=retry_after, provider_error=error)
                     raise failure
                 if kind == "codex.rate_limits":
                     if on_rate_limits is None:

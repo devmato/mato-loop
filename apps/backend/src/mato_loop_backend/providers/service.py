@@ -477,11 +477,12 @@ async def _with_retries(
     can_retry: Callable[[], bool] | None = None,
     on_retry: Callable[[int, int, int | None, str, float], Awaitable[None]] | None = None,
     *, codex_turn: bool = False,
+    used_responses_websocket: Callable[[], bool] | None = None,
     on_decision: Callable[[str, str], None] | None = None,
     can_retry_unclassified_socket: Callable[[], bool] | None = None,
 ) -> ProviderResult:
-    delays = (*_RETRY_DELAYS, 10.0) if codex_turn and _RETRY_DELAYS else _RETRY_DELAYS
-    total_attempts = len(delays) + 1
+    extended_delays = (*_RETRY_DELAYS, 10.0) if _RETRY_DELAYS else _RETRY_DELAYS
+    delays = extended_delays if codex_turn else _RETRY_DELAYS
 
     def retry_blocked(attempt: int) -> str | None:
         if attempt == len(delays):
@@ -490,26 +491,30 @@ async def _with_retries(
             return "responseAlreadyStarted"
         return None
 
-    for attempt in range(total_attempts):
+    for attempt in range(len(extended_delays) + 1):
         fallback = False
         retry_reason = "transientError"
         try:
             return await operation()
         except ProviderError as exc:
+            socket_attempt = used_responses_websocket is not None and used_responses_websocket()
+            if socket_attempt:
+                # HTTP fallback consumes the same attempt budget as the socket.
+                delays = extended_delays
             status_code = exc.status_code
             error_code = exc.public_code
             fallback = isinstance(exc, RetryOverHttp)
             transient = fallback or exc.status_code == 429 or (
                 exc.status_code is not None and exc.status_code >= 500
-            ) or (codex_turn and error_code in {"provider.connectionInterrupted", "provider.timeout"})
+            ) or ((socket_attempt or codex_turn) and error_code in {"provider.connectionInterrupted", "provider.timeout"})
             blocked = (
                 "nonRetryableError" if not transient or error_code in {"agent.contextWindowExceeded", "provider.invalidResponse"}
                 else retry_blocked(attempt)
             )
-            if isinstance(exc, RetrySocketOnce) and codex_turn and can_retry_unclassified_socket:
-                if can_retry_unclassified_socket():
-                    blocked = retry_blocked(attempt)
-                    retry_reason = "unclassifiedSocketError"
+            if (isinstance(exc, RetrySocketOnce) and socket_attempt
+                    and can_retry_unclassified_socket and can_retry_unclassified_socket()):
+                blocked = retry_blocked(attempt)
+                retry_reason = "unclassifiedSocketError"
             if blocked:
                 if on_decision:
                     on_decision("abort", blocked)
@@ -517,7 +522,7 @@ async def _with_retries(
             delay = (
                 exc.retry_after
                 if exc.retry_after is not None
-                else 0.0 if fallback and not codex_turn else delays[attempt]
+                else 0.0 if fallback and not (socket_attempt or codex_turn) else delays[attempt]
             )
         except httpx.RequestError as exc:
             status_code = None
@@ -536,6 +541,7 @@ async def _with_retries(
                 ) from exc
             delay = delays[attempt]
         next_attempt = attempt + 2
+        total_attempts = len(delays) + 1
         delay = min(delay, 30.0)
         if on_decision:
             if fallback:
@@ -1154,8 +1160,12 @@ class ProviderService:
             return result
 
         codex_turn = bool(adapter.codex_auth and turn_state is not None and request.stream and request.prompt_cache_key)
+
         def can_retry() -> bool:
-            return not stream_started or bool(codex_turn and on_retry and usage_context and usage_context.purpose == "chat")
+            return not stream_started or bool(
+                (request.responses_websocket_attempt or codex_turn)
+                and on_retry and usage_context and usage_context.purpose == "chat"
+            )
 
         tool_signaled = False
 
@@ -1230,6 +1240,7 @@ class ProviderService:
             attempt += 1
             abort_reason = "nonRetryableError"
             stream_started = False
+            request.responses_websocket_attempt = False
             tool_signaled = False
             reasoning_restorers.clear()
             if pseudonymizer is not None and on_delta is not None:
@@ -1291,6 +1302,7 @@ class ProviderService:
         async def run_attempts() -> ProviderResult:
             return await _with_retries(
                 accounted_operation, can_retry, on_retry, codex_turn=codex_turn,
+                used_responses_websocket=lambda: request.responses_websocket_attempt,
                 on_decision=record_retry_decision if on_transport_event else None,
                 can_retry_unclassified_socket=lambda: attempt == 1 and not tool_signaled,
             )

@@ -1191,6 +1191,7 @@ async def responses_api(
         if responses_websocket:
             from mato_loop_backend.providers import responses_socket
 
+            request.responses_websocket_attempt = True
             scope = request.continuation_scope
             if not codex and request.usage_context is not None:
                 scope = {**scope, "sessionId": str(request.usage_context.session_id),

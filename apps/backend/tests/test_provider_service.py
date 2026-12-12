@@ -1713,12 +1713,13 @@ async def test_non_transient_error_is_not_retried() -> None:
 
 
 @pytest.mark.parametrize("cancel", [False, True])
-async def test_codex_disconnect_stops_after_backoff_or_cancellation(monkeypatch, cancel):
+@pytest.mark.parametrize("websocket", [False, True])
+async def test_responses_disconnect_stops_after_backoff_or_cancellation(monkeypatch, cancel, websocket):
     operation = AsyncMock(side_effect=ProviderError("interrupted", code="provider.connectionInterrupted"))
     sleep = AsyncMock(side_effect=asyncio.CancelledError if cancel else None)
     monkeypatch.setattr(service_module.asyncio, "sleep", sleep)
     with pytest.raises(asyncio.CancelledError if cancel else ProviderError):
-        await _with_retries(operation, codex_turn=True)
+        await _with_retries(operation, codex_turn=not websocket, used_responses_websocket=lambda: websocket)
     assert ([c.args[0] for c in sleep.await_args_list], operation.await_count) == (([2], 1) if cancel else ([2, 5, 10], 4))
 
 
