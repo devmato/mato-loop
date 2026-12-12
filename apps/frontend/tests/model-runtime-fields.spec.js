@@ -25,11 +25,11 @@ it('keeps pseudonymization active with private models when the trust selector is
 })
 
 it.each([
-  [2048, 4096, ['Empfohlen', 'Maximal', 'Eigener Wert']],
+  [2048, 4096, ['Standard', 'Maximal', 'Eigener Wert']],
   [null, 4096, ['Maximal', 'Eigener Wert']],
-  [2048, null, ['Empfohlen', 'Eigener Wert']],
+  [2048, null, ['Standard', 'Eigener Wert']],
   [null, null, ['Eigener Wert']],
-  [4096, 4096, ['Maximal', 'Eigener Wert']]
+  [4096, 4096, ['Standard', 'Eigener Wert']]
 ])('offers only distinct provider windows (%s, %s)', async (recommended, maximum, expected) => {
   const form = reactive(modelRuntimeForm({
     recommendedContextWindowTokens: recommended,
@@ -72,7 +72,7 @@ it('toggles Auto, validates manual ceilings independently and never edits them o
   form.maxOutputTokens = 64000
   root.querySelector('.model-runtime-context-field .q-select input').click()
   const option = () => [...document.querySelectorAll('[role="option"] .q-item__label')]
-    .find((item) => item.textContent === 'Empfohlen')
+    .find((item) => item.textContent === 'Standard')
   await vi.waitUntil(option)
   option().click()
   await nextTick()

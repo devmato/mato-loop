@@ -205,9 +205,12 @@ const contextWindowOptions = computed(() => {
   const { recommendedContextWindowTokens: recommended, discoveredContextWindowTokens: maximum } = form.value
   const options = []
   if (recommended != null && (maximum == null || recommended < maximum)) {
-    options.push({ label: 'Empfohlen', value: 'recommended' })
+    options.push({ label: 'Standard', value: 'recommended' })
   }
-  if (maximum != null) options.push({ label: 'Maximal', value: 'maximum' })
+  if (maximum != null) {
+    // The backend uses maximum mode when both provider values are equal.
+    options.push({ label: recommended === maximum ? 'Standard' : 'Maximal', value: 'maximum' })
+  }
   options.push({ label: 'Eigener Wert', value: 'custom' })
   return options
 })
