@@ -36,7 +36,7 @@ async def test_native_coding_replays_patch_repairs_checks_and_diff(tmp_path, mon
         "filesystem.stat", "filesystem.read", "filesystem.patch", "shell.inspect", "shell.run",
     )
     execute_definition = tool_registry._execute_definition
-    db, run, _, projections, events = await _runtime_setup(
+    db, run, _, _, events = await _runtime_setup(
         monkeypatch, [],
         search_policy=WebSearchPolicy.AVAILABLE,
         execution_agent_id=agent_id,
@@ -199,8 +199,5 @@ async def test_native_coding_replays_patch_repairs_checks_and_diff(tmp_path, mon
         "filesystem.patch", "filesystem.patch", "shell.inspect", "shell.run",
         "shell.inspect", "shell.run",
     ]
-    assert any(
-        call["id"] == "patch" and call["arguments"] == calls[3].arguments
-        for batch in projections[-1]["live_tool_calls"].values()
-        for call in batch
-    )
+    stored = next(call for row in _assistant_messages(db) for call in row.tool_calls or [] if call["id"] == "patch")
+    assert stored["arguments"]["patchText"] == patch

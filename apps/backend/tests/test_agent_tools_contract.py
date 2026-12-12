@@ -38,7 +38,6 @@ import mato_loop_backend.tools.web as tools_web
 from mato_loop_backend.agent.projection import (
     _projection_messages,
     _sanitize_tool_result_reference_fields,
-    _target_tool_result,
     _tool_result_reference,
     message_dict,
 )
@@ -4546,29 +4545,13 @@ async def test_session_read_replays_verified_tool_result_and_nested_page(tmp_pat
     records = [source_call, source, reader_call, page]
     _session_read_records(context, records)
     history = await tool_registry.execute(call, context)
-    for name, result in ((read_page.name, page_result), (call.name, history)):
-        stamp = result.metadata["liveHistoryProjection"]
-        live = _target_tool_result(
-            name, result.content, TrustLevel.PUBLIC, source_trust_level="public", live_history_stamp=stamp,
-        )
-        assert live == result.content and "public tool evidence" in live
-        for content, audience in ((result.content + " ", TrustLevel.PUBLIC), (result.content, TrustLevel.PRIVATE)):
-            assert json.loads(_target_tool_result(
-                name, content, audience, source_trust_level=audience.value, live_history_stamp=stamp,
-            )) == {"redactedPrivateContext": True}
+    assert "public tool evidence" in history.content and "public tool evidence" in page_result.content
 
     history_call = Message(id=uuid4(), session_id=context.session.id, role="assistant", content="", tool_calls=[
         {"id": call.id, "name": call.name, "arguments": call.arguments},
     ])
     snapshot = Message(id=uuid4(), session_id=context.session.id, role="tool", tool_call_id=call.id,
-                       trust_level="public", content=history.content,
-                       provider_data={"_matoloop": {"liveHistoryProjection": history.metadata["liveHistoryProjection"]}})
-
-    live = _projection_messages(
-        "System", None, [history_call, snapshot], TrustLevel.PUBLIC,
-        live_tool_calls={history_call.id: history_call.tool_calls},
-    )
-    assert "public tool evidence" in live[-1]["content"]
+                       trust_level="public", content=history.content)
 
     def replay(sources):
         projected = _projection_messages("System", None, [*sources, history_call, snapshot], TrustLevel.PUBLIC)
@@ -4590,7 +4573,10 @@ async def test_session_read_replays_verified_tool_result_and_nested_page(tmp_pat
     assert "public tool evidence" in evidence[str(source.id)]
     assert json.loads(evidence[str(page.id)]) == json.loads(page_result.content)
     page.content = json.dumps({**json.loads(page_result.content), "messageId": str(uuid4()), "toolName": "read"})
-    assert json.loads(replay(records)[str(page.id)])["redactedNestedToolResult"] is True
+    # A mismatch blocks the changed page, not an earlier, independent capture.
+    assert json.loads(replay(records)[str(page.id)]) == json.loads(page_result.content)
+    changed = _projection_messages("System", None, records, TrustLevel.PUBLIC)
+    assert json.loads(changed[-1]["content"])["redactedNestedToolResult"] is True
     page.content = page_result.content
     source.trust_level = "private"
     assert "public tool evidence" in str(replay(records))
@@ -5700,9 +5686,9 @@ async def test_read_exposes_managed_session_images(tmp_path) -> None:
         FileRoot.SESSION, f"attachments/{attachment_id}"
     )
     file_path = f"attachments/{attachment_id}/diagram.png"
-    context.root_files.create_file(
-        FileRoot.SESSION, file_path, BytesIO(b"\x89PNG\r\n\x1a\n"), max_bytes=100
-    )
+    image = BytesIO()
+    Image.new("RGB", (2, 2)).save(image, format="PNG")
+    context.root_files.create_file(FileRoot.SESSION, file_path, BytesIO(image.getvalue()), max_bytes=1000)
     revision = context.root_files.list_revisions(file_path)[0]
     attachment = MessageAttachment(
         id=attachment_id,
@@ -5713,19 +5699,23 @@ async def test_read_exposes_managed_session_images(tmp_path) -> None:
         category="user_upload",
         processing_status="ready",
         mime_type="image/png",
-        size_bytes=8,
-        sha256="a" * 64,
+        size_bytes=revision.size_bytes,
+        sha256=revision.sha256,
+        metadata_json={"mediaEvicted": True},
         file_root_id=context.session.id,
         file_id=revision.file_id,
         file_revision=revision.revision,
         file_path=file_path,
     )
     context.db.scalar.return_value = attachment
-    context.root_files.read_file = Mock(side_effect=AssertionError("must not decode image"))
+    context.root_files.read_file = Mock(side_effect=AssertionError("must not decode image as text"))
 
     result = await tool_registry.execute(call, context)
 
-    assert result.metadata == {}
+    assert not result.is_error
+    assert [(item.ephemeral, item.presentation, item.data) for item in result.attachments] == [
+        (True, "internal", image.getvalue()),
+    ]
     context.root_files.read_file.assert_not_called()
     context.db.scalar.assert_awaited_once()
     statement = str(context.db.scalar.await_args.args[0])

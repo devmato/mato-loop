@@ -17,6 +17,7 @@ from mato_loop_backend.agent.context import (
     load_context_bodies,
     load_missing_attachments,
     record_context_updates,
+    record_media_evictions,
     record_tool_previews,
     transmitted_context_updates,
 )
@@ -285,7 +286,6 @@ async def execute_loop_body(
     budget_finalization = False
     tool_repair_finalization = False
     truncated_tool_batches = 0
-    live_tool_calls: dict[UUID, list[dict[str, Any]]] = {}
     pseudonymization_key = (
         CredentialCipher().derive_key(
             b"matoloop:privacy-session:v1\0" + chat_session.user_id.bytes + chat_session.id.bytes
@@ -295,7 +295,8 @@ async def execute_loop_body(
     session_read_cursors: dict[UUID, UUID | None] = {}
     repository_read_cache: RepositoryReadCache = {}
     preview_cache: ToolPreviewCache = {}
-    pdf_cache = {}
+    pdf_context: dict[str, dict] = {}
+    pdf_prepared = False
     continuation_context_stale = False
     provider_turn_state = ProviderTurnState()
     provider_turn_message_id = None
@@ -331,8 +332,6 @@ async def execute_loop_body(
                 ai_settings = apply_session_ai(await load_effective_ai(db, chat_session.user_id), chat_session, agent_profile_id)
                 model = agent_run_support._model_for_id(ai_settings, run.model_config_id)
                 provider = agent_run_support._provider_for_model(ai_settings, model)
-                if model_trust_level != TrustLevel(run.trust_level):
-                    live_tool_calls.clear()
                 model_trust_level = TrustLevel(run.trust_level)
                 run_pseudonymization_enabled = run.pseudonymization_enabled
                 model_reasoning_profile = reasoning_profile(model.model_id, model.discovery_metadata)
@@ -344,7 +343,6 @@ async def execute_loop_body(
                 tool_call_limit = prompt_agent_profile.max_tool_calls
                 budget_finalization = tool_call_limit is not None and tool_calls_used >= tool_call_limit
                 provider_turn_state = ProviderTurnState()
-                pdf_cache.clear()
             repository_read_cache.clear()
             preview_cache.clear()
             if project is not None:
@@ -440,6 +438,8 @@ async def execute_loop_body(
             repository_read_cache.clear()
             preview_cache.clear()
             provider_turn_state.chat_usage = _last_chat_usage_sample(records)
+            pdf_context = {}
+            pdf_prepared = False
             provider_turn_message_id = current_user.id
         if current_user is not None and not preserve_user_turn:
             data = current_user.provider_data or {}
@@ -587,26 +587,8 @@ async def execute_loop_body(
                                       "currentDirectory": run.current_directory_snapshot}
             and ((current_user.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}).get("label")
                  == selected_execution_agent.display_name))
-        # Check saved guidance even if the source is no longer the selected computer.
-        known = {selected_execution_agent.id: selected_execution_agent} if selected_execution_agent else {}
-
-        async def replay_agent(agent_id, known=known):
-            if agent_id not in known:
-                agent = await db.get(ExecutionAgent, agent_id, populate_existing=True)
-                known[agent_id] = (agent if isinstance(agent, ExecutionAgent)
-                                   and agent.user_id == chat_session.user_id and agent.revoked_at is None else None)
-            return known[agent_id]
-
-        for record in records:
-            for update in (record.provider_data or {}).get("_matoloop", {}).get("contextUpdates", ()):
-                if update.get("key") == "computer" and (source := update.get("computerSource")):
-                    try:
-                        source_id = UUID(source)
-                    except (ValueError, TypeError, AttributeError):
-                        continue
-                    await replay_agent(source_id)
         if main_chat:
-            # A selection belongs to its user turn, even when the computer is renamed or offline.
+            # The saved selection describes a turn, not a live computer binding.
             for record in records:
                 if record.role != "user":
                     continue
@@ -620,9 +602,7 @@ async def execute_loop_body(
                     continue
                 if (label := snapshot.get("label")) is None:
                     continue
-                if (agent := await replay_agent(agent_id)) is None:
-                    continue
-                selection = json.dumps({"executionAgentId": str(agent.id), "currentDirectory": workspace.get("currentDirectory"),
+                selection = json.dumps({"executionAgentId": str(agent_id), "currentDirectory": workspace.get("currentDirectory"),
                                         "name": label}, ensure_ascii=False, sort_keys=True)
                 saved = session_contexts.get(record.id, "")
                 session_contexts[record.id] = {
@@ -748,7 +728,6 @@ async def execute_loop_body(
             "pseudonymization_cache": pseudonymization_cache,
             "replay_binding": replay_binding,
             "prompt_cache_key": str(chat_session.id),
-            "required_image_ids": (),
             "reasoning_effort": (
                 ReasoningEffort.NONE
                 if empty_response_retries > EMPTY_RESPONSE_RETRIES and can_disable_reasoning
@@ -765,12 +744,23 @@ async def execute_loop_body(
         )
         pdf_started = time.monotonic()
         await load_missing_attachments(db, records)
-        pdf_context = await prepare_pdf_attachments(
-            records, AttachmentService(settings=instance_limits, run_id=run.id),
-            images=ephemeral_images, cache=pdf_cache,
-            supports_images=model.supports_image_input,
-            trust=model_trust_level, handler=pdf_handler,
-        )
+        # A shell wakeup or another run's latest user message is not a new upload.
+        pdf_user = current_user if (
+            current_user is not None and not preserve_user_turn and (
+                current_user.id == run.input_message_id
+                or (current_user.provider_data or {}).get("_matoloop", {}).get("continuationRunId") == str(run.id)
+            )
+        ) else None
+        if pdf_user is not None and not pdf_prepared:
+            pdf_context, reload_pdf_attachments = await prepare_pdf_attachments(
+                pdf_user, AttachmentService(settings=instance_limits),
+                ephemeral_images=ephemeral_images,
+                supports_images=model.supports_image_input,
+                trust=model_trust_level, handler=pdf_handler,
+            )
+            pdf_prepared = True
+            if reload_pdf_attachments:
+                await db.refresh(pdf_user, attribute_names=["attachments"])
         context_timings["pdfMs"] = round((time.monotonic() - pdf_started) * 1000)
         try:
             projection, injected_memory_count, injected_episode_count = await build_turn_context(
@@ -784,8 +774,7 @@ async def execute_loop_body(
                 system_prompt=system_prompt,
                 user_profile=user_profile_payload,
                 replay_binding=replay_binding,
-                computer_scope=(str(selected_execution_agent.id) if selected_execution_agent else None,
-                                frozenset(str(key) for key, agent in known.items() if agent is not None)),
+                computer_id=str(selected_execution_agent.id) if selected_execution_agent else None,
                 pdf_context=pdf_context,
                 runtime_instructions=turn_profile,
                 session_contexts=session_contexts,
@@ -813,14 +802,11 @@ async def execute_loop_body(
                 memory_turn=memory_turn,
                 memory_read_enabled=memory_state.read_enabled,
                 request_options=request_options,
-                live_tool_calls=live_tool_calls,
                 previous_chat_usage=provider_turn_state.chat_usage,
                 ephemeral_images=ephemeral_images,
                 attachment_service=AttachmentService,
                 session_automations=await AutomationService.session_definitions(db, chat_session) if not delegated else None,
                 repository_context_loader=repository_context_loader,
-                repository_entries=repository_entries,
-                repository_workspace=(str(run.execution_agent_id), run.current_directory_snapshot or ""),
                 available_secret_references=await available_secret_references(db, chat_session, one_time_secrets),
                 preview_cache=preview_cache,
                 force_checkpoint=force_checkpoint,
@@ -889,7 +875,11 @@ async def execute_loop_body(
             projection.prepared_request.request.messages,
         ) if projection.prepared_request is not None else []
         record_context_updates(records, sent_host_context)
-        if record_tool_previews(records, projection) or sent_host_context:
+        for key in projection.media_evictions:
+            if not isinstance(key, str):
+                ephemeral_images.pop(key).data = b""
+        media_changed = record_media_evictions(records, {key for key in projection.media_evictions if isinstance(key, str)})
+        if record_tool_previews(records, projection) or sent_host_context or media_changed:
             await db.commit()
         result = model_turn.result
         provider_duration_ms = model_turn.duration_ms
@@ -1143,7 +1133,6 @@ async def execute_loop_body(
             research_used=research_used,
             research_sources=research_sources,
             research_source_titles=research_source_titles,
-            live_tool_calls=live_tool_calls,
             hold_response=hold_response,
         )
         if continued:
@@ -1201,7 +1190,7 @@ async def execute_loop_body(
                 session_read_cursors=session_read_cursors,
                 one_time_secrets=one_time_secrets,
                 run_secret_refs=run_secret_refs,
-                ephemeral_images=ephemeral_images, live_tool_calls=live_tool_calls,
+                ephemeral_images=ephemeral_images,
                 model_request=model_request, diagnostics_active=diagnostics_active,
                 next_helper_request=next_helper_request,
                 count_helper_request=count_helper_request,

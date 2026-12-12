@@ -7124,7 +7124,7 @@ def _general_case(
         system_options.get("agent_profile"), model_id=model_id,
         delegated=bool(system_options.get("delegated")),
     )
-    observations = {"tool guidance": (tool_guidance, {"trust": "public"})}
+    observations = {"tool guidance": (tool_guidance, {})}
     if computer_options:
         observations["computer"] = (computer_runtime_prompt(session.id, **computer_options), {})
     observations.update((key, (text, {})) for key, text in host_context.items())

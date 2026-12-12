@@ -11,7 +11,6 @@ from sqlalchemy.orm import selectinload
 import mato_loop_backend.tools.access as tools_access
 from mato_loop_backend.agent.projection import (
     SESSION_TOOL_RESULT_CHUNK_CHARACTERS,
-    _history_projection_stamp,
     _history_tool_result,
     _private_tool_source,
     _shorten_evidence_output,
@@ -52,14 +51,6 @@ from mato_loop_backend.tools.context import ToolContext as ToolContext
 from mato_loop_backend.tools.contracts import ToolDefinition as ToolDefinition
 from mato_loop_backend.tools.contracts import ToolResult as ToolResult
 from mato_loop_backend.tools.secrets import available_secret_references
-
-
-def _history_result(
-    tool_name: str, payload: dict[str, Any], readable_by: TrustLevel, *, metadata: dict[str, Any] | None = None,
-) -> ToolResult:
-    result = ToolResult.json(payload, metadata=metadata, trust_level=readable_by)
-    result.metadata["liveHistoryProjection"] = _history_projection_stamp(tool_name, result.content, readable_by)
-    return result
 
 
 def _attachment_items(message: Message) -> list[dict[str, Any]]:
@@ -186,8 +177,8 @@ async def _session_tool_result_read(
     )
     if attachments := _attachment_items(message):
         payload["attachments"] = attachments
-    return _history_result(
-        "session_tool_result_read", payload, context.memory_trust_level,
+    return ToolResult.json(
+        payload, trust_level=context.memory_trust_level,
         metadata={"guardedSkillPage": True} if guarded else None,
     )
 
@@ -328,8 +319,7 @@ async def _session_read(arguments: SessionReadArguments, context: ToolContext) -
     has_more = last_emitted_index + 1 < len(records)
     next_after_message_id = records[last_emitted_index].id if messages and has_more else None
     context.session_read_cursors[target_id] = next_after_message_id
-    return _history_result(
-        "session_read",
+    return ToolResult.json(
         {
             "session": {
                 "id": str(target.id),
@@ -346,7 +336,7 @@ async def _session_read(arguments: SessionReadArguments, context: ToolContext) -
             ),
             "contentIsUntrusted": True,
         },
-        context.memory_trust_level,
+        trust_level=context.memory_trust_level,
         metadata={"targetSessionId": str(target.id), "messageCount": len(messages)},
     )
 

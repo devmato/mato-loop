@@ -158,9 +158,6 @@ async def persist_tool_result(
                    if call.name == "search_tools" and not metadata.get("errorCode")
                    and isinstance(metadata.get("toolDiscovery"), dict) else {}),
                 **({"computerRead": metadata["computerRead"]} if isinstance(metadata.get("computerRead"), dict) else {}),
-                **({"liveHistoryProjection": metadata["liveHistoryProjection"]}
-                   if call.name in {"session_read", "session_tool_result_read"}
-                   and isinstance(metadata.get("liveHistoryProjection"), dict) else {}),
                 **({"repositoryInstructionTargets": metadata["repositoryInstructionTargets"]}
                    if isinstance(metadata.get("repositoryInstructionTargets"), dict) else {}),
                 **({"preparedReply": metadata["preparedReply"]} if isinstance(metadata.get("preparedReply"), dict) else {}),
@@ -347,7 +344,6 @@ async def execute_tool_batch(
     one_time_secrets: dict[UUID, str],
     run_secret_refs: dict[str, str],
     ephemeral_images: dict[tuple[UUID, int, str, int], ProviderImageInput],
-    live_tool_calls: dict[UUID, list[dict[str, Any]]],
     model_request: int,
     diagnostics_active: bool,
     next_helper_request,
@@ -644,7 +640,7 @@ async def execute_tool_batch(
                 ),
                 arguments_edited_handler=partial(
                     run_support._persist_edited_tool_arguments,
-                    db, run.id, assistant, serialized_calls, live_tool_calls[assistant.id],
+                    db, run.id, assistant, serialized_calls,
                     index, call, bound_tool.definition if bound_tool else None,
                 ),
             )
@@ -775,20 +771,17 @@ async def execute_tool_batch(
                     continue
                 if attachment.kind != "image" or not model.supports_image_input:
                     content += "\n\n[Ephemeral image not sent to this model and not saved.]"
-                elif not 0 < len(attachment.data) <= MAX_PROVIDER_IMAGE_BYTES:
-                    content += "\n\n[Ephemeral image exceeds the retention budget or is empty; not retained or saved.]"
                 else:
-                    # ponytail: bounded newest selection, at most eight / 20 MiB per run.
                     image_key = (assistant.id, model_request, call.id, position)
-                    previous = ephemeral_images.pop(image_key, None)
-                    if previous is not None:
-                        previous.data = b""
-                    while ephemeral_images and (
-                        len(ephemeral_images) >= MAX_PROVIDER_IMAGES
-                        or sum(len(item.data) for item in ephemeral_images.values())
-                        + len(attachment.data) > MAX_PROVIDER_IMAGE_BYTES
-                    ):
-                        ephemeral_images.pop(next(iter(ephemeral_images))).data = b""
+                    # Bound new bytes independently of the already selected window.
+                    # The next context assembly admits or retires whole exchanges.
+                    pending = [item for key, item in ephemeral_images.items()
+                               if key[:2] == image_key[:2] and key != image_key]
+                    if (not attachment.data or len(pending) >= MAX_PROVIDER_IMAGES
+                            or sum(len(item.data) for item in pending) + len(attachment.data) > MAX_PROVIDER_IMAGE_BYTES):
+                        content += "\n\n[Ephemeral image exceeds the exchange limit or is empty; not retained or saved.]"
+                        attachment.data = b""
+                        continue
                     ephemeral_images[image_key] = ProviderImageInput(
                         message_index=0, data=attachment.data,
                         mime_type=attachment.mime_type, trust_level=tool_trust.value,

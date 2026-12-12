@@ -68,20 +68,17 @@ async def build_turn_context(
     memory_turn: MemoryTurn,
     memory_read_enabled: bool,
     request_options: dict[str, Any],
-    live_tool_calls: dict[UUID, list[dict[str, Any]]],
     ephemeral_images: dict[tuple[UUID, int, str, int], ProviderImageInput],
     attachment_service: type[AttachmentService],
     tool_snapshots: list[dict[str, Any]] | None = None,
     session_automations: list[dict[str, Any]] | None = None,
     repository_context_loader: Callable[..., Awaitable[str]] | None = None,
-    repository_entries: dict[str, dict] | None = None,
-    repository_workspace: tuple[str, str] | None = None,
     tool_context: str = "",
     discovered_tools: dict[str, str] | None = None,
     available_dispatch_names: frozenset[str] | None = None,
     round_context: str = "",
     host_context: dict[str, str] | None = None,
-    computer_scope: tuple[str | None, frozenset[str]] | None = None,
+    computer_id: str | None = None,
     replay_binding: dict[str, Any] | None = None,
     pdf_context: dict[str, dict] | None = None,
     session_contexts: dict[UUID, str | dict[str, str]] | None = None,
@@ -177,6 +174,8 @@ async def build_turn_context(
     server_counts: dict[str, int] = {}
     counting_available: bool | None = None
     prepared_request = None
+    media_evictions: set[str | tuple[UUID, int, str, int]] = set()
+    message_order = {str(record.id): index for index, record in enumerate(records)}
     preparation = {"requestPreparationMs": 0, "requestPreparationCount": 0, "requestPreparationReuseCount": 0}
     usage_calibration = "not-evaluated"
 
@@ -184,11 +183,14 @@ async def build_turn_context(
         nonlocal prepared_request
         started = time.monotonic()
         previous = prepared_request
-        messages, images = ContextManager.provider_inputs(
-            messages, ephemeral_images, model=model, target_trust_level=trust_level,
+        media_evictions.clear()
+        messages, images, selected_images = ContextManager.provider_inputs(
+            messages, ephemeral_images, model=model, target_trust_level=trust_level, evicted=media_evictions,
+            message_order=message_order,
         )
         prepared_request = await ProviderService.prepare_request(
-            messages=messages, image_inputs=images, prepared_request=prepared_request, **request_options
+            messages=messages, image_inputs=images, selected_images=selected_images,
+            prepared_request=prepared_request, **request_options,
         )
         preparation["requestPreparationMs"] += round((time.monotonic() - started) * 1000)
         preparation["requestPreparationReuseCount" if prepared_request is previous else "requestPreparationCount"] += 1
@@ -245,11 +247,10 @@ async def build_turn_context(
     )
     compacted_summary = None
     selected_memory_snapshot = None
-    tool_binding = {"trust": trust_level.value}
     round_observations = {
-        "tool guidance": (tool_context, tool_binding),
+        "tool guidance": (tool_context, {}),
         "round guidance": (round_context, {}),
-        DISCOVERED_TOOLS_CONTEXT: (json.dumps(discovered_tools, sort_keys=True) if discovered_tools else "", tool_binding),
+        DISCOVERED_TOOLS_CONTEXT: (json.dumps(discovered_tools, sort_keys=True) if discovered_tools else "", {}),
     }
     host_context = host_context or {}
     if replay_binding is None:
@@ -280,9 +281,7 @@ async def build_turn_context(
 
     for attempt in range(2):
         projection = None
-        observations = ContextObservations(dict(round_observations), replay_binding, trust_level,
-                                           repository_workspace, repository_entries if repository_entries is not None else {},
-                                           available_dispatch_names, computer_scope)
+        observations = ContextObservations(dict(round_observations), replay_binding, available_dispatch_names, computer_id)
 
         memory_count = 0
         episode_count = 0
@@ -323,7 +322,6 @@ async def build_turn_context(
                     summarize_fitted=summarize,
                     summarize_prefix=prefix_summary,
                     estimate_request=estimate_base,
-                    live_tool_calls=live_tool_calls,
                     available_secret_references=available_secret_references,
                     observations=observations,
                     preview_cache=preview_cache,
@@ -384,6 +382,7 @@ async def build_turn_context(
                 projection.input_token_source = "usage-calibrated"
                 projection.counted_input_fingerprint = prepared.input_token_fingerprint
         projection.prepared_request = prepared
+        projection.media_evictions = set(media_evictions)
         projection.preparation = {
             **preparation, "usageCalibration": "server-count" if counting_available else usage_calibration,
         }

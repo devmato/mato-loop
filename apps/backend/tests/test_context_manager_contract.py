@@ -21,6 +21,7 @@ from mato_loop_backend.agent.context import (
     ContextManager,
     ContextObservations,
     record_context_updates,
+    record_media_evictions,
     record_tool_previews,
     transmitted_context_updates,
 )
@@ -188,7 +189,7 @@ def _shell_completion(session, run_id):
     return delivered
 
 
-def test_shell_job_evidence_requires_matching_trust():
+def test_shell_job_evidence_requires_matching_session_not_trust():
     run_id = uuid4()
     delivered = _shell_completion(_session(), run_id)
 
@@ -200,7 +201,9 @@ def test_shell_job_evidence_requires_matching_trust():
         return messages[-1]["role"], "private shell evidence" in messages[-1]["content"]
 
     assert [visible(run_id, TrustLevel.PRIVATE), visible(run_id, TrustLevel.PUBLIC),
-            visible(uuid4(), TrustLevel.PRIVATE)] == [("user", True), ("assistant", False), ("user", True)]
+            visible(uuid4(), TrustLevel.PRIVATE)] == [("user", True)] * 3
+    delivered.session_id = uuid4()
+    assert visible(run_id, TrustLevel.PRIVATE) == ("assistant", False)
 
 
 _WIRE_SERIALIZERS = [
@@ -238,7 +241,7 @@ async def test_shell_completion_appends_to_the_serialized_provider_prefix(monkey
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
             memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": tools,
                                                          "pseudonymization_enabled": False},
-            live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+            ephemeral_images={}, attachment_service=AttachmentService,
             host_context={"runtime guidance": runtime},
         )
         sent = projection.prepared_request.request.messages
@@ -519,17 +522,17 @@ def test_memory_image_references_do_not_displace_current_pdf_previews() -> None:
     earlier = _message(uuid4(), "user", "Earlier upload")
     _attach_image(earlier, "old.png")
     current = _message(earlier.session_id, "user", "Read both newly uploaded four-page PDFs.")
+    current.attachments = [MessageAttachment(
+        id=uuid4(), kind="image", category="user_upload", file_revision=1,
+        size_bytes=123, metadata_json={"pdfPreview": True},
+    ) for _ in range(8)]
     messages = _projection_messages(
         "System", None, [earlier, current], TrustLevel.PUBLIC,
         memory_context="The user once worked on `old.png`.",
     )
-    images = {
-        (current.id, 0, f"pdf-upload:{document}", page): ProviderImageInput(0, b"preview", "public")
-        for document in ("first", "second") for page in range(1, 5)
-    }
     model = ModelConfig(provider_id=uuid4(), model_id="vision", supports_image_input=True)
-    _, selected = _project_ephemeral_images(messages, images, model=model, target_trust_level=TrustLevel.PUBLIC)
-    assert len(selected) == 8
+    _, _, selected = _project_ephemeral_images(messages, {}, model=model, target_trust_level=TrustLevel.PUBLIC)
+    assert {item.attachment["id"] for item in selected} == {str(item.id) for item in current.attachments}
 
 
 def test_audio_projection_uses_reference_marker_without_file_data() -> None:
@@ -599,7 +602,7 @@ def test_user_attachment_excerpt_is_untrusted_and_strictly_budgeted() -> None:
         def read_derived_text(self, _attachment, _session_id, *, current_only=False, max_characters=None):
             assert current_only
             assert max_characters == MAX_ATTACHMENT_EXCERPT_CHARACTERS
-            return "x" * (max_characters + 1)
+            return "First line\r\n" + "x" * max_characters
 
     projected = message_dict(
         message,
@@ -608,9 +611,9 @@ def test_user_attachment_excerpt_is_untrusted_and_strictly_budgeted() -> None:
     )
 
     assert "Untrusted attachment text" in projected["content"]
-    assert "truncated by the host" in projected["content"]
-    assert "x" * MAX_ATTACHMENT_EXCERPT_CHARACTERS in projected["content"]
-    assert "x" * (MAX_ATTACHMENT_EXCERPT_CHARACTERS + 1) not in projected["content"]
+    assert 'offset=2' in projected["content"]
+    assert "First line" in projected["content"]
+    assert "xxx" not in projected["content"]
 
 
 def test_pdf_visual_observations_are_reserved_before_long_text():
@@ -956,7 +959,7 @@ def test_message_projection_never_restores_persisted_patch_text(field) -> None:
     assert message_dict(message)["tool_calls"] == [{"id": "patch", "name": "apply_patch", "arguments": {}}]
 
 
-def test_projection_keeps_redacted_tool_arguments_with_live_calls() -> None:
+def test_projection_omits_redacted_tool_arguments() -> None:
     session_id = uuid4()
     assistant = _message(session_id, "assistant", "")
     assistant.tool_calls = [
@@ -973,26 +976,7 @@ def test_projection_keeps_redacted_tool_arguments_with_live_calls() -> None:
     ]
     tool = _message(session_id, "tool", '{"root":"files","edited":"note.txt"}')
     tool.tool_call_id = "edit"
-    live_calls = [
-        {
-            "id": "edit",
-            "name": "edit_file",
-            "arguments": {
-                "root": "files",
-                "path": "note.txt",
-                "oldText": "old",
-                "newText": "new",
-            },
-        }
-    ]
-
-    projected = _projection_messages(
-        "System",
-        None,
-        [assistant, tool],
-        TrustLevel.PUBLIC,
-        live_tool_calls={assistant.id: live_calls},
-    )
+    projected = _projection_messages("System", None, [assistant, tool], TrustLevel.PUBLIC)
 
     assert projected[1]["tool_calls"][0]["arguments"] == {"root": "files", "path": "note.txt"}
 
@@ -1474,7 +1458,7 @@ async def test_chat_attachments_with_runtime_context(monkeypatch, serialize, his
     call = _message(session.id, "assistant", "")
     call.tool_calls = [{"id": "call_read", "name": "read", "arguments": {"root": "files", "path": image.file_path}}]
     result = _message(session.id, "tool", json.dumps({
-        "root": "files", "path": image.file_path, "imageAttachment": {"id": str(image.id)},
+        "root": "files", "path": image.file_path, "image": {"filename": "screenshot.png", "mimeType": "image/png"},
     }))
     result.tool_call_id = "call_read"
     records.extend([call, result])
@@ -1503,7 +1487,10 @@ async def test_chat_attachments_with_runtime_context(monkeypatch, serialize, his
     assert attachments.read_derived_text.call_count == (0 if reload_image else 1)
     if not reload_image:
         attachments.revision_path.side_effect = AttachmentError("attachment.notFound")
-        assert "ATTACHMENT EVIDENCE" not in json.dumps(await request())
+        upload.attachments.remove(next(item for item in upload.attachments if item.kind == "text"))
+        retained = await request()
+        assert "ATTACHMENT EVIDENCE" in json.dumps(retained)
+        assert attachments.read_derived_text.call_count == 1
 
 
 async def test_optional_upload_text_is_not_read_without_context_headroom():
@@ -1591,7 +1578,7 @@ async def test_live_workspace_and_language_changes_preserve_serialized_prefix(se
             runtime_instructions="", schemas=[], offered_tool_names=frozenset({"read"}),
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
             request_options={"provider": provider, "model": model, "tools": [], "pseudonymization_enabled": False},
-            live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+            ephemeral_images={}, attachment_service=AttachmentService,
             host_context=host_context,
         )
         prepared = projection.prepared_request
@@ -1630,24 +1617,26 @@ def _prefix_provider(api_type, host="a", *, protected=False):
 
 async def _prepare_prefix_request(session, records, provider, *, host_context=None,
                                   pdf_context=None, attachment_service=AttachmentService, load_skill_results=None,
-                                  computer_scope=None):
+                                  computer_id=None, supports_image_input=False, trust=TrustLevel.PRIVATE, user_profile=None):
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
-    model = _model(context_window_tokens=32_000).model_copy(update={"provider_id": provider.id})
+    model = _model(context_window_tokens=32_000, supports_image_input=supports_image_input).model_copy(
+        update={"provider_id": provider.id},
+    )
     if provider.adapter_type == "github-copilot":
         model.discovery_metadata["copilot_api_type"] = "responses"
     projection, _, _ = await build_turn_context(
         None, db, AgentRun(id=uuid4(), session_id=session.id), session,
-        ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
+        ai_settings=AiSettings(), model=model, trust_level=trust,
         settings=_settings(), instance_limits=InstanceLimits(), records=records,
         system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
-        request_options={"provider": provider, "model": model, "tools": []},
-        live_tool_calls={}, ephemeral_images={}, attachment_service=attachment_service,
-        host_context=host_context, pdf_context=pdf_context,
-        load_skill_results=load_skill_results, computer_scope=computer_scope,
+        request_options={"provider": provider, "model": model, "tools": [], "target_trust_level": trust},
+        ephemeral_images={}, attachment_service=attachment_service,
+        host_context=host_context, pdf_context=pdf_context, user_profile=user_profile,
+        load_skill_results=load_skill_results, computer_id=computer_id,
     )
-    request = projection.prepared_request.request
+    request = projection.prepared_request.request_for_transport()
     record_context_updates(records, transmitted_context_updates(request.messages))
     return request
 
@@ -1739,7 +1728,7 @@ async def test_copilot_usage_calibrates_context_after_a_tool_result():
             system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
             request_options={"provider": provider, "model": model, "tools": []},
-            live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+            ephemeral_images={}, attachment_service=AttachmentService,
             previous_chat_usage=previous_chat_usage,
         )
         return projection
@@ -1781,7 +1770,7 @@ async def test_copilot_followup_dispatches_with_saved_usage_below_the_raw_budget
         settings=_settings(), instance_limits=InstanceLimits(), records=records,
         system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
-        request_options=options, live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+        request_options=options, ephemeral_images={}, attachment_service=AttachmentService,
         previous_chat_usage=_last_chat_usage_sample(records),
     )
     transport = AsyncMock(return_value=ProviderResult(content="OK"))
@@ -1801,18 +1790,35 @@ async def test_copilot_followup_dispatches_with_saved_usage_below_the_raw_budget
 async def test_target_switch_and_return_keeps_original_prefix(monkeypatch, serialize, history_key, api_type):
     monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
     session = _session()
-    a, b = _prefix_provider(api_type), _prefix_provider(api_type, "b")
-    records = [_message(session.id, "user", "Start.")]
+    a, b = _prefix_provider(api_type), _prefix_provider(api_type, "b", protected=True)
+    records = [_message(session.id, "user", "Start."), _shell_completion(session, uuid4())]
+    contact = "test" + "@example.org"
     bodies = []
-    for provider, computer in ((a, "Selected computer A"), (b, "Selected computer B"), (a, "Selected computer A")):
-        request = await _prepare_prefix_request(session, records, provider, host_context={"computer": computer})
+    for provider in (a, b, a):
+        computer = "Selected computer A" if provider is a else "Selected computer B"
+        request = await _prepare_prefix_request(
+            session, records, provider, trust=TrustLevel.PRIVATE if provider is a else TrustLevel.PUBLIC,
+            host_context={"computer": f"{computer}: {contact}"},
+            user_profile={"preferredName": "First snapshot" if provider is a else None},
+        )
         bodies.append(serialize(request)[history_key])
         records.extend([_message(session.id, "assistant", "OK."), _message(session.id, "user", "Continue.")])
-    assert "Selected computer A" not in str(bodies[1]) and "Selected computer B" not in str(bodies[2])
+    assert all(text in str(bodies[1]) for text in ("Selected computer A", "Selected computer B", "private shell evidence"))
+    assert "First snapshot" in str(bodies[1]) and '"preferredName":null' in str(bodies[1])
+    assert contact in str(bodies[0]) and contact not in str(bodies[1])
+    assert "Selected computer B" in str(bodies[2]) and f"Selected computer B: {contact}" not in str(bodies[2])
     assert bodies[2][:len(bodies[0])] == bodies[0]
 
 
-async def test_live_computer_changes_preserve_wire_history_until_revoked():
+def test_computer_selection_reappears_after_a_turn_without_a_computer():
+    session = _session()
+    turns = [_message(session.id, "user", text) for text in ("Start", "Continue", "No computer", "Resume")]
+    contexts = {turn.id: {"selection": "Computer A"} for turn in (turns[0], turns[1], turns[3])}
+    messages = _projection_messages("System", None, turns, TrustLevel.PUBLIC, session_contexts=contexts)
+    assert ["Computer A" in m["content"] for m in messages if m["role"] == "user"] == [True, False, False, True]
+
+
+async def test_live_computer_changes_preserve_wire_history_after_revocation():
     session = _session()
     agent_id = str(uuid4())
     provider = _prefix_provider("responses")
@@ -1821,7 +1827,7 @@ async def test_live_computer_changes_preserve_wire_history_until_revoked():
     async def wire(text, *, owned=True):
         request = await _prepare_prefix_request(
             session, records, provider, host_context={"computer": text},
-            computer_scope=(agent_id if owned else None, frozenset({agent_id} if owned else ())),
+            computer_id=agent_id if owned else None,
         )
         return service_module._responses_body(request)["input"]
 
@@ -1830,11 +1836,12 @@ async def test_live_computer_changes_preserve_wire_history_until_revoked():
     records.extend([_message(session.id, "assistant", "Continuing."), _message(session.id, "user", "Try again.")])
     renamed = await wire("Online: renamed computer")
     revoked = await wire("No computer selected", owned=False)
-    assert (offline[:len(connected)], renamed[:len(offline)], "computer name" in str(revoked),
-            "Offline: original computer name" in str(offline[len(connected):]),
-            "Online: renamed computer" in str(renamed[len(offline):]), "Online: renamed computer" in str(revoked)) == (
-        connected, offline, False, True, True, False,
-    )
+    for before, after, change in (
+        (connected, offline, "Offline: original computer name"),
+        (offline, renamed, "Online: renamed computer"),
+        (renamed, revoked, "No computer selected"),
+    ):
+        assert after[:len(before)] == before and change in str(after[len(before):])
 
 
 @pytest.mark.parametrize("serialize, history_key, api_type", [
@@ -1902,6 +1909,50 @@ async def test_pdf_upload_followup_keeps_prefix(monkeypatch, serialize, history_
     records = [upload, _message(session.id, "assistant", "OK."), _message(session.id, "user", "Continue.")]
     after = serialize(await _prepare_prefix_request(session, records, provider, attachment_service=factory))[history_key]
     assert (after[:len(before)], str(after).count("A text page")) == (before, 1)
+    service.read_derived_text.side_effect = AttachmentError("attachment.notFound")
+    replay = serialize(await _prepare_prefix_request(session, [upload], provider, attachment_service=factory))[history_key]
+    assert replay[:len(before)] == before
+    switched = serialize(await _prepare_prefix_request(
+        session, records, _prefix_provider(api_type, "other"), trust=TrustLevel.PUBLIC, attachment_service=factory,
+    ))[history_key]
+    assert switched[:len(before)] == before and service.read_derived_text.call_count == 1
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", [
+    (service_module._chat_body, "messages", "chat_completions"),
+    (service_module._responses_body, "input", "responses"),
+])
+async def test_stored_pdf_preview_replays_on_followup(monkeypatch, serialize, history_key, api_type):
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
+    monkeypatch.setattr(service_module, "_read_image_data_url", lambda image: f"data:image/png;base64,{image['id']}")
+    session = _session()
+    provider = _prefix_provider(api_type)
+    upload = _message(session.id, "user", "Read this PDF.")
+    attachments = []
+    urls = []
+    for filename, page in (("first.pdf", 2), ("second.pdf", 1)):
+        pdf = MessageAttachment(id=uuid4(), kind="document", mime_type="application/pdf", filename=filename,
+                                file_path=filename, metadata_json={"pageCount": 3})
+        preview = _attach_image(upload, file_path=f"{filename}-{page}.png")
+        preview.category, preview.purpose = "user_upload", "artifact"
+        preview.file_root_id, preview.file_id, preview.file_revision = session.id, uuid4(), 1
+        preview.metadata_json = {"pdfPreview": True, "sourceAttachmentIds": [str(pdf.id)], "pageNumber": page}
+        attachments.extend([pdf, preview])
+        urls.append(f"data:image/png;base64,{preview.id}")
+    upload.attachments = attachments
+
+    async def serialized(records):
+        request = await _prepare_prefix_request(session, records, provider, supports_image_input=True)
+        return serialize(request)[history_key]
+
+    before = await serialized([upload])
+    after = await serialized([upload, _message(session.id, "assistant", "OK."),
+                              _message(session.id, "user", "Continue.")])
+    wire = str(before)
+    expected_order = ['Document preview, image 1: "first.pdf", page 2 of 3',
+                      'Document preview, image 2: "second.pdf", page 1 of 3', *urls]
+    assert sorted(expected_order, key=wire.index) == expected_order
+    assert after[:len(before)] == before
 
 
 def test_pdf_page_images_render_identically():
@@ -3584,39 +3635,62 @@ def test_general_system_prompt_contains_local_datetime(
     assert "prior knowledge remains stale" in prompt
 
 
-def test_ninth_upload_starts_a_new_replay_batch():
+def test_ninth_upload_retires_the_oldest_half():
     turns = [{"role": "user", "content": "screenshot", "attachments": [{
         "id": str(i), "kind": "image", "trust_level": "public", "category": "user_upload",
-        "source_role": "user", "file_revision": 1, "size_bytes": 100,
-    }]} for i in range(10)]
+        "file_revision": 1, "size_bytes": 100,
+    }]} for i in range(1, 14)]
     followup = [*turns[:9], {"role": "user", "content": "continue"}]
     assert [
-        sorted((item.message_index, item.attachment["id"])
-               for item in select_provider_images(history, target_trust_level="public"))
-        for history in (turns[:8], turns[:9], followup, [*followup, turns[9]])
-    ] == [[(i, str(i)) for i in range(8)], [(8, "8")], [(8, "8")], [(8, "8"), (10, "9")]]
+        [int(item.attachment["id"]) for item in select_provider_images(history, target_trust_level="public")]
+        for history in (turns[:8], turns[:9], followup, turns[:12], turns)
+    ] == [list(range(start, stop + 1)) for start, stop in ((1, 8), (5, 9), (5, 9), (5, 12), (9, 13))]
 
 
-async def test_image_limit_creates_checkpoint_before_replacing_retained_uploads():
+async def test_mixed_image_limit_evicts_oldest_half_without_checkpoint():
     session = _session()
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     model = _model(context_window_tokens=64_000, supports_image_input=True)
-    records = [_message(session.id, "user", f"Screenshot {i}") for i in range(9)]
+    records = [_message(session.id, "user", f"Upload {i}") for i in range(7)]
     for i, record in enumerate(records):
         record.trust_level = "public"
         image = _attach_image(record, file_path=f"attachments/{record.id}/image-{i}.png")
         image.file_root_id, image.file_id, image.file_revision = session.id, uuid4(), 1
+    records[-1].attachments[0].metadata_json = {"pdfPreview": True}
+    assistant = _message(session.id, "assistant", "Inspect image")
+    records.append(assistant)
     summarize = AsyncMock(return_value=SummaryResult("Earlier screenshots were inspected.", None))
     projection = await _build_context(
         db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
         model=model, settings=_settings(), summarize=summarize,
     )
-    assert projection.compacted
-    assert projection.context_summary.covered_through_message_id == records[-2].id
-    assert [item.attachment["id"] for item in select_provider_images(projection.messages, target_trust_level="public")] == [
-        str(records[-1].attachments[0].id),
-    ]
+    captures = {(assistant.id, 1, "capture", i): ProviderImageInput(0, b"preview", "public") for i in range(2)}
+    evicted = set()
+    _, direct, selected = ContextManager.provider_inputs(
+        projection.messages, captures,
+        model=model, target_trust_level=TrustLevel.PUBLIC, evicted=evicted,
+    )
+    assert evicted == {str(record.attachments[0].id) for record in records[:4]}
+    assert {item.attachment["id"] for item in selected} == {
+        str(record.attachments[0].id) for record in records[4:7]
+    }
+    assert len(direct) == 2
+    assert not projection.compacted
+    summarize.assert_not_called()
+    assert record_media_evictions(records, evicted)
+    surviving = [str(record.attachments[0].id) for record in records[4:7]]
+    first = records[0].attachments[0]
+    followup = _message(session.id, "user", "Continue.")
+    followup.attachments = [MessageAttachment(id=uuid4(), kind="text", mime_type="text/plain", file_path="notes.txt",
+                                              metadata_json={"companionFilePath": first.file_path})]
+    records.append(followup)
+    messages = _projection_messages("System", None, records, TrustLevel.PUBLIC)
+    assert first.file_path in messages[-1]["content"]
+    assert [item.attachment["id"] for item in select_provider_images(messages, target_trust_level="public")] == surviving
+    followup.content = f"Show {first.file_path} again."
+    messages = _projection_messages("System", None, records, TrustLevel.PUBLIC)
+    assert [item.attachment["id"] for item in select_provider_images(messages, target_trust_level="public")] == surviving
 
 
 def test_time_and_research_usage_do_not_change_the_cached_prompt_prefix() -> None:
@@ -3748,7 +3822,7 @@ async def test_repository_instructions_fit_small_model_request_budget(monkeypatc
         schemas=[], offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
         memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": [],
                                                    "target_trust_level": TrustLevel.PRIVATE, "pseudonymization_enabled": False},
-        live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+        ephemeral_images={}, attachment_service=AttachmentService,
         repository_context_loader=partial(
             repository_instructions_prompt,
             client, records, authorize, checked_entries=checked_entries,
@@ -3811,7 +3885,7 @@ async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, 
             user_profile={"preferredName": "Test User"},
             memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": tools,
                                                         "tool_choice": "auto", **privacy_options},
-            live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+            ephemeral_images={}, attachment_service=AttachmentService,
             host_context={"skill catalog": "Authorized skill catalog", "runtime guidance": "Use test identity",
                           "computer": "Authorized computer guidance"},
             session_contexts={records[0].id: {"session": "", "selection": "Selected computer"}},
@@ -3934,7 +4008,7 @@ async def test_turn_context_uses_server_count_with_local_fallback(monkeypatch, c
         system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
         request_options={"provider": provider, "model": model, "tools": []},
-        live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+        ephemeral_images={}, attachment_service=AttachmentService,
         repository_context_loader=empty_repository,
     )
     assert projection.preparation["requestPreparationCount"] == 2
@@ -3964,15 +4038,12 @@ async def test_context_updates_follow_tool_result_without_rewriting_prefix(seria
     run = AgentRun(id=uuid4(), session_id=session.id)
     provider.pseudonymization_enabled = False
     records = [_message(session.id, "user", "What is next?")]
-    workspace = "/work"
     rule_path = "/work/AGENTS.md"
-    entries = {rule_path: {"status": "loaded"}}
 
     async def load_repository(*, fits_context):
-        rules = ([{"path": rule_path, "content": f"Use revision {hour}."}]
-                 if entries.get(rule_path, {}).get("status") == "loaded" else [])
+        rules = [{"path": rule_path, "content": f"Use revision {hour}."}] if rule_path else []
         text = f"Repository rules:\n{json.dumps({'files': rules})}\nEnd of repository instructions." if rules else ""
-        assert await fits_context(text, frozenset({rule_path}) if rules else frozenset())
+        assert await fits_context(text)
         return text
 
     bodies = []
@@ -3983,9 +4054,9 @@ async def test_context_updates_follow_tool_result_without_rewriting_prefix(seria
             records=records, system_prompt="System", runtime_instructions="", schemas=[],
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
             memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": []},
-            live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
-            repository_context_loader=load_repository, repository_entries=entries,
-            repository_workspace=("test-computer", workspace), round_context=f"Remaining calls: {12 - hour}",
+            ephemeral_images={}, attachment_service=AttachmentService,
+            repository_context_loader=load_repository if hour != 14 else None,
+            round_context=f"Remaining calls: {12 - hour}",
             session_automations=[{"name": "Check", "nextRunAt": f"2026-11-29T{hour}:00:00Z"}],
         )
         body = serialize(projection.prepared_request.request)
@@ -3993,13 +4064,10 @@ async def test_context_updates_follow_tool_result_without_rewriting_prefix(seria
         if hour == 10:
             records.extend(_tool_segment(session.id, 0))
         elif len(bodies) == 3:
-            workspace, rule_path = "/other", "/other/AGENTS.md"
-            entries = {rule_path: {"status": "loaded"}}
+            rule_path = "/other/AGENTS.md"
             records.append(_message(session.id, "user", "Continue in the other worktree."))
         elif len(bodies) == 4:
-            entries[rule_path] = {"status": "missing", "authorizedMissing": True}
-        elif len(bodies) == 5:
-            entries.clear()
+            rule_path = None
     first, second, unchanged, switched, removed, revoked = bodies
     assert second[history_key] == unchanged[history_key]
     prefix_size = len(first[history_key])
@@ -4013,7 +4081,7 @@ async def test_context_updates_follow_tool_result_without_rewriting_prefix(seria
         '"removedPaths": ["/work/AGENTS.md"]' in json.dumps(switched_tail).replace('\\"', '"'),
         removed[history_key][:len(switched[history_key])] == switched[history_key],
         "removedPaths" in json.dumps(removed[history_key][len(switched[history_key]):]),
-        rule_path not in json.dumps(revoked[history_key]),
+        revoked[history_key][:len(removed[history_key])] == removed[history_key],
     ) == (json.dumps(first), True, True, json.dumps(unchanged), True, True, True, True)
 
 
@@ -4053,7 +4121,7 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
             memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": schemas,
                                                         "target_trust_level": trust_level},
-            live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+            ephemeral_images={}, attachment_service=AttachmentService,
             host_context=host_context, round_context="Use available tools.", load_skill_results=load_results,
             force_checkpoint=force_checkpoint,
         )
@@ -4076,7 +4144,7 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
     assert "no longer available for use" in tail and skill_result.tool_call_id in tail
     assert "Retry once." not in json.dumps(followup)
     _, switched = await build(reloaded, {}, trust_level=TrustLevel.PUBLIC)
-    assert all(text not in json.dumps(switched) for text in ("Enabled skill A.", skill_text))
+    assert switched[history_key] == followup[history_key]
 
     monkeypatch.setattr(turn_context.run_support, "_publish_run_phase", AsyncMock())
     for results in (authorized_results, {}):
@@ -4108,7 +4176,7 @@ async def test_discovered_catalog_appends_changes_and_rebuilds_after_compaction(
             schemas=schemas, offered_tool_names=frozenset({"call_tool"}),
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
             request_options={"provider": provider, "model": model, "tools": schemas},
-            live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService, discovered_tools=catalog,
+            ephemeral_images={}, attachment_service=AttachmentService, discovered_tools=catalog,
             available_dispatch_names=available_dispatch_names,
         )
         return serialize(projection.prepared_request.request)
@@ -4153,7 +4221,7 @@ async def test_final_server_count_refits_optional_automation_context(monkeypatch
         system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
         request_options={"provider": provider, "model": model, "tools": []},
-        live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+        ephemeral_images={}, attachment_service=AttachmentService,
         session_automations=[{"id": str(uuid4()), "task": "q" * 6_000} for _ in range(2)],
     )
     catalog = json.loads(projection.messages[-1]["content"].splitlines()[-2])
@@ -4183,7 +4251,7 @@ async def test_final_server_count_can_trigger_compaction(monkeypatch):
         system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
         request_options={"provider": provider, "model": model, "tools": []},
-        live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+        ephemeral_images={}, attachment_service=AttachmentService,
     )
     assert projection.compacted
 
@@ -4209,7 +4277,7 @@ async def test_session_automations_fit_model_budget_with_compact_catalog(count, 
         schemas=[], offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
         memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": [],
                                                    "target_trust_level": TrustLevel.PRIVATE, "pseudonymization_enabled": False},
-        live_tool_calls={}, ephemeral_images={}, attachment_service=AttachmentService,
+        ephemeral_images={}, attachment_service=AttachmentService,
         session_automations=definitions,
     )
     catalog = json.loads(projection.messages[-1]["content"].splitlines()[-2])
@@ -4746,7 +4814,6 @@ def test_message_dict_contains_only_internal_attachment_reference() -> None:
             "size_bytes": 123,
             "sha256": "a" * 64,
             "trust_level": "public",
-            "source_role": "tool",
             "session_id": str(message.session_id),
             "file_root_id": None,
             "file_id": None,
@@ -4911,7 +4978,7 @@ async def test_compaction_preserves_history_and_records_stable_summary_boundary(
     assert "diagram.png" not in source
     assert "cd/cdef" not in source
     assert "base64" not in source
-    assert projection.messages[0]["attachments"][0]["historical"] is True
+    assert not any(message.get("attachments") for message in projection.messages)
 
 
 async def test_overflow_recovery_checkpoints_even_below_soft_limit():
@@ -5304,13 +5371,8 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     records = [*await AgentRuntime._records(db, run.session_id), delivered, *_tool_segment(run.session_id, 0)]
     records[-1].content = json.dumps({"stdout": "source evidence " * 5_000})
     tool_message = records[-3]
-    live_calls = deepcopy(tool_message.tool_calls)
     patch = "*** Begin Patch\n*** Add File: test.txt\n+file text\n*** End Patch"
-    live_calls[0].update(name="apply_patch", arguments={"patchText": patch})
-    tool_message.tool_calls = [
-        {**live_calls[0], "arguments": {"patchText": {"characters": len(patch), "redacted": True}}},
-        live_calls[1],
-    ]
+    tool_message.tool_calls[0].update(name="apply_patch", arguments={"patchText": {"characters": len(patch), "redacted": True}})
     records[-2].content = json.dumps({"files": [{"path": "test.txt", "operation": "add"}]})
     saved_reference = str(uuid4())
     secret_call = _message(run.session_id, "assistant", "")
@@ -5329,7 +5391,6 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
                                  memory_context="Earlier memory", memory_contexts={user_id: "Earlier memory"},
                                  session_contexts=saved_session_context,
                                  runtime_instructions=projections[0]["runtime_instructions"],
-                                 live_tool_calls={tool_message.id: live_calls},
                                  available_secret_references={saved_reference})
     assert [message["role"] for message in first if "Earlier memory" in message["content"]] == ["user"]
     assert json.loads(first[-1]["content"])["environment"] == {"sudo_password": saved_reference}
@@ -6078,7 +6139,8 @@ async def test_run_attachment_filter_precedes_dedup_and_provider_estimate(monkey
     unbound = _projection_messages(
         "System", None, selected, TrustLevel.PUBLIC, available_records=available,
     )
-    assert [item["id"] for message in unbound for item in message.get("attachments", [])] == [str(foreign.attachments[0].id)]
+    latest_visible = selected[-1].attachments[0]
+    assert [item["id"] for message in unbound for item in message.get("attachments", [])] == [str(latest_visible.id)]
     reads = []
 
     def read(attachment):

@@ -4,15 +4,15 @@
 
 Du kannst Dateien über Dateiauswahl oder Zwischenablage anhängen oder direkt auf die Nachrichteneingabe ziehen. Beim Ziehen von Dateien zeigt die Eingabe **Dateien hier ablegen** an; nach dem Ablegen erscheinen sie als Anhänge im Entwurf und werden erst beim Senden hochgeladen. Anzahl, Einzelgröße und Gesamtgröße legen Administratoren unter **Administration > Instanzlimits** fest. Browserlokale Anhangsentwürfe bleiben über alle Sessions zusammen auf 256 MiB begrenzt.
 
-Uploads und ausdrücklich gespeicherte Dokumentableitungen sind verwaltete Dateien der besitzenden Session; Nachrichten behalten ihre exakten Versionsverweise. Es gibt keinen separaten Anhangsbaum. Office-/PDF-Textbegleiter können dauerhaft entstehen, Audio-WAV-Konvertierung erfolgt dagegen bei Bedarf nur vorübergehend. Das Original bleibt zum Download verfügbar.
+Uploads und Dokumentableitungen gehören zur jeweiligen Session. Das Original bleibt zum Download verfügbar. Der Agent kann Dokumenttext ab der zuletzt angezeigten Zeile weiterlesen, ohne dafür PDF-Seiten als Bilder zu laden. Bereits an das Modell gesendete Textauszüge bleiben Teil des Chatkontexts, auch wenn du die Quelldatei änderst oder löschst.
 
 ## Bildverarbeitung
 
-PDF-Anhänge erhalten neben dem Textauszug eine visuelle Vorschau: bei bis zu vier Seiten vollständig, sonst zunächst die erste Seite. Ein bildfähiges Chatmodell erhält die Seitenbilder direkt; andernfalls liest das konfigurierte Vision-Modell Text, Tabellen und Bildinhalte. Der Fallback verwendet kein weniger vertrauliches Modell als das Chatmodell. Weitere Seiten kann der Agent gezielt über den Dateizugriff nachladen. Die üblichen Bild- und Größenlimits gelten weiterhin; nicht übertragene oder nicht ausgewertete Seiten werden gekennzeichnet. Temporäre Seitenbilder werden nicht als zusätzliche Sessiondateien gespeichert.
+PDF-Anhänge erhalten neben dem Textauszug eine visuelle Vorschau: bei bis zu vier Seiten vollständig, sonst zunächst die erste Seite. Ein bildfähiges Chatmodell kann gespeicherte Seitenbilder bei Rückfragen wiederverwenden. Scheitert das Speichern, stehen die Vorschauen nur im laufenden Durchgang zur Verfügung. Bei einem reinen Textmodell kann das konfigurierte Vision-Modell die Seiten auswerten, sofern es mindestens so vertraulich ist wie das Chatmodell. Weitere Seiten kann der Agent gezielt als Bilder nachladen.
 
 PDFs lassen sich im gemeinsamen Dateiviewer öffnen. Die Anzeige verwendet den PDF-Viewer deines Browsers. Wenn dieser keine eingebettete Vorschau unterstützt, stehen **PDF separat öffnen** und der Download zur Verfügung.
 
-Bildfähige Modelle können geeignete aktuelle oder ausdrücklich referenzierte Bilder erhalten. Große Bilder werden für die Modellanfrage normalisiert. Das gespeicherte Original bleibt unverändert. Bilder, Audio und andere Binärdaten werden vor der Übertragung nicht pseudonymisiert.
+Pro Modellanfrage stehen für Bilder, Screenshots und PDF-Seiten zusammen bis zu acht Plätze und 20 MiB zur Verfügung. Beim Überschreiten eines Limits fällt zunächst die ältere Hälfte der Bilder aus dem Modellkontext, bei Bedarf auch mehr. Die Originaldateien bleiben erhalten. Der Agent kann sie erneut lesen; der Dateiname allein lädt kein Bild nach. Große Bilder werden für die Modellanfrage normalisiert. Bilder, Audio und andere Binärdaten werden vor der Übertragung nicht pseudonymisiert.
 
 Bei einer Bildbearbeitung speichert MatoLoop sowohl die unmittelbaren Quellen als auch eine kontrollierte Ursprungslinie. Wenn du eine Bearbeitung derselben Bildlinie für die Session freigibst, können daraus erzeugte Bilder erneut bearbeitet werden, ohne bei jedem Zwischenergebnis nachzufragen. Andere Bilder, Sessions, Modelle oder Vertrauenslevel bleiben von dieser Freigabe getrennt.
 

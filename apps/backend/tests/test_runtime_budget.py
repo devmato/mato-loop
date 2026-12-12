@@ -169,7 +169,7 @@ async def test_runtime_passes_projection_reserve_and_records_provider_allocation
         key: requests[0][key] for key in (
             "provider", "model", "messages", "tools", "tool_choice", "timeout",
             "target_trust_level", "pseudonymization_enabled", "prompt_cache_key",
-            "required_image_ids", "reasoning_effort",
+            "reasoning_effort",
         )
     })
     assert requests[0]["estimated_input_tokens"] == prepared.estimated_input_tokens

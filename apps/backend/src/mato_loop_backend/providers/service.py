@@ -7,7 +7,7 @@ import json
 import logging
 import math
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass
@@ -51,6 +51,7 @@ from mato_loop_backend.providers.base import (
     MAX_PROVIDER_VIDEO_BYTES,
     ProviderError,
     ProviderImageInput,
+    ProviderImageSelection,
     ProviderMedia,
     ProviderMediaInput,
     ProviderRequest,
@@ -240,7 +241,7 @@ async def _provider_projection(
     supports_image_input: bool,
     target_trust_level: TrustLevel,
     image_inputs: list[ProviderImageInput] | None = None,
-    required_image_ids: tuple[str, ...] = (),
+    selected_images: list[ProviderImageSelection] | None = None,
 ) -> tuple[list[dict[str, Any]], list[ProviderMedia]]:
     projected_messages: list[dict[str, Any]] = []
     for message in messages:
@@ -253,7 +254,6 @@ async def _provider_projection(
         projected.pop(HOST_RUNTIME_CONTEXT, None)
         projected.pop("source_message_id", None)
         projected.pop("_host_checkpoint", None)
-        projected.pop("image_reference_offset", None)
         projected.pop("image_attachment", None)
         recorded_computer = projected.pop("recorded_computer", None)
         if projected.get("role") == "tool" and not projected.get("_host_replayed_context"):
@@ -273,10 +273,9 @@ async def _provider_projection(
                 projected["content"] = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         projected_messages.append(projected)
 
-    selected = select_provider_images(
+    selected = selected_images if selected_images is not None else select_provider_images(
         latest_image_references(messages),
         target_trust_level=target_trust_level.value,
-        required_image_ids=required_image_ids,
     )
     if not supports_image_input:
         unavailable_indices = {index for index, message in enumerate(messages) if message.get("image_attachment")} | {
@@ -345,8 +344,16 @@ async def _provider_projection(
         media[position].data_url = data_url
         media[position].status = "ready"
 
+    image_numbers: Counter[int] = Counter()
     for position, item in enumerate(selected):
         await materialize(position, item.attachment)
+        index = item.message_index
+        image_numbers[index] += 1
+        message = projected_messages[index]
+        if (label := item.attachment.get("pdf_preview_label")) and message["role"] == "user":
+            message["content"] = (message.get("content") or "") + (
+                f"\n\n[Document preview, image {image_numbers[index]}: {label}]"
+            )
     unavailable_count = sum(item.status != "ready" for item in media)
     if unavailable_count:
         logger.warning(
@@ -589,6 +596,10 @@ class PreparedRequest:
         return deepcopy(self._inputs[9])
 
     @property
+    def selected_images(self) -> list[ProviderImageSelection] | None:
+        return deepcopy(self._inputs[-2])
+
+    @property
     def has_media(self) -> bool:
         return bool(self._request.media)
 
@@ -695,15 +706,15 @@ class ProviderService:
         image_inputs: list[ProviderImageInput] | None = None,
         media_inputs: list[ProviderMediaInput] | None = None,
         prompt_cache_key: str | None = None,
-        required_image_ids: tuple[str, ...] = (),
         reasoning_effort: ReasoningEffort | str | None = None,
         prepared_request: PreparedRequest | None = None,
+        selected_images: list[ProviderImageSelection] | None = None,
     ) -> PreparedRequest:
         """Prepare original candidate messages locally, without settings, auth, or transport."""
         inputs = (
             provider, model, messages, tools, tool_choice, timeout, target_trust_level,
             pseudonymization_enabled, pseudonymization_key, image_inputs, media_inputs,
-            prompt_cache_key, required_image_ids, reasoning_effort, replay_binding,
+            prompt_cache_key, reasoning_effort, selected_images, replay_binding,
         )
         if prepared_request is not None and prepared_request._inputs == inputs:
             return prepared_request
@@ -773,7 +784,7 @@ class ProviderService:
             supports_image_input=model.supports_image_input,
             target_trust_level=model_trust_level,
             image_inputs=image_inputs,
-            required_image_ids=required_image_ids,
+            selected_images=selected_images,
         )
         media.extend(direct_media)
         pseudonymizer = (
@@ -920,7 +931,6 @@ class ProviderService:
         image_inputs: list[ProviderImageInput] | None = None,
         media_inputs: list[ProviderMediaInput] | None = None,
         prompt_cache_key: str | None = None,
-        required_image_ids: tuple[str, ...] = (),
         reasoning_effort: ReasoningEffort | str | None = None,
         prepared_request: PreparedRequest | None = None,
         turn_state: ProviderTurnState | None = None,
@@ -942,6 +952,11 @@ class ProviderService:
         """
         if usage_context is not None and usage_context.purpose == "chat" and prepared_request is None:
             raise RuntimeError("Chat requests must be prepared before dispatch")
+        selected_images = (
+            prepared_request.selected_images
+            if prepared_request is not None and prepared_request.source_messages == messages
+            and prepared_request.source_images == image_inputs else None
+        )
         prepared = await ProviderService.prepare_request(
             provider=provider,
             model=model,
@@ -955,9 +970,9 @@ class ProviderService:
             pseudonymization_cache=pseudonymization_cache,
             replay_binding=replay_binding,
             image_inputs=image_inputs,
+            selected_images=selected_images,
             media_inputs=media_inputs,
             prompt_cache_key=prompt_cache_key,
-            required_image_ids=required_image_ids,
             reasoning_effort=reasoning_effort,
             prepared_request=prepared_request,
         )

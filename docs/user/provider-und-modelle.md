@@ -112,7 +112,7 @@ Neu erkannte Modelle beginnen normalerweise deaktiviert; bestimmte hostseitig er
 
 Bei OpenAI-kompatiblen Providern erkennt MatoLoop explizite Fähigkeitslisten und Fähigkeitsobjekte. `chat_completion` und `function_calling` werden als **Chat** und `image_to_image` als **Bildbearbeitung** übernommen; `vision` allein bedeutet nicht Bildbearbeitung. Unbekannte Fähigkeiten werden ignoriert. Fehlende oder unvollständige Angaben kannst du am Modell unter **Modellfähigkeiten** korrigieren, auch bei automatisch entdeckten Modellen. Verbindliche Providerangaben, etwa von Azure Speech oder Lemonade, bleiben schreibgeschützt. Automatisch übernommene Fähigkeiten folgen späteren Providerangaben, solange du sie nicht geändert hast. Eigene Änderungen bleiben bei der Synchronisierung erhalten. Ältere Modelle ohne gespeicherten Vergleichswert behalten ihre vorhandenen Fähigkeiten; ergänze fehlende Fähigkeiten dort bei Bedarf einmal selbst. Erkannte Fähigkeiten ersetzen keine Tool-Berechtigungen und erteilen keine Aktionsrechte.
 
-Wird ein Modell gelöscht, deaktiviert oder bei der Synchronisierung entfernt, verschwindet es aus der Modellauswahl. Betroffene Zuordnungen fallen auf die jeweils geerbte Vorgabe zurück. Deaktivierte Modelle bleiben in der Provider-Verwaltung sichtbar, damit du sie wieder aktivieren kannst. Alte Zuordnungen werden dabei nicht wiederhergestellt.
+Wird ein Modell gelöscht, deaktiviert oder bei der Synchronisierung entfernt, verschwindet es aus der Modellauswahl. Betroffene Zuordnungen fallen auf die jeweils geerbte Vorgabe zurück. Für private Verläufe wird dabei kein öffentliches Chatmodell automatisch ausgewählt. Deaktivierte Modelle bleiben in der Provider-Verwaltung sichtbar, damit du sie wieder aktivieren kannst. Alte Zuordnungen werden dabei nicht wiederhergestellt.
 
 ## Laufzeiteinstellungen
 
@@ -122,14 +122,9 @@ Unter **Kontextlimit** siehst du das verwendete Fenster und, falls bekannt, das 
 
 Reasoning-Stufen erscheinen nur für unterstützte Modelle. Verfügbare Stufen und Standards hängen vom Provider und dessen erkanntem Modellprofil ab; synchronisiere nach Provideränderungen.
 
-Das gewählte Chatmodell sieht den bisherigen Sitzungsverlauf – auch Nachrichten, Bilder, Tool-Ergebnisse und Zusammenfassungen von privaten Modellen. Das gilt auch beim Wechsel auf ein Agentenprofil mit eigenem Modell. Für einen privaten Verlauf übernimmt MatoLoop kein öffentliches Standardmodell automatisch. Die Auswahl bleibt leer, bis du ein Modell auswählst; bis dahin startet kein Lauf mit dem öffentlichen Standard. Andere Sitzungen, private Erinnerungen und private Profilfelder werden dadurch nicht neu zugänglich. Die Pseudonymisierung bleibt unverändert. Siehe [Datenfreigabe](freigaben-und-datenfreigabe.md).
+**Vor einem Modell- oder Profilwechsel:** Das gewählte Chatmodell kann auch private Inhalte aus dem bisherigen Verlauf dieser Session erhalten. Die **Modelltrennung** verhindert das nicht. Prüfe deshalb, [was du mit der Modellwahl freigibst](freigaben-und-datenfreigabe.md#was-du-mit-der-modellwahl-freigibst). Bleibt die Auswahl bei einem privaten Verlauf leer, wähle das Chatmodell selbst, bevor du fortfährst.
 
-Ohne eigenes Modell für die Kontextkomprimierung fasst das Sitzungsmodell den Verlauf zusammen. Konfigurierst du ein anderes Modell dafür, kann es den Verlauf ebenfalls erhalten – auch wenn es öffentlich ist.
-
-- **Administration > Provider > Einstellungen > Modelltrennung:** Pro Provider legst du fest, ob seine Modelle als privat oder öffentlich gelten. Bei aktiver Modelltrennung gelten dafür getrennte Tool-Rechte, Erinnerungen und persönliche Profilangaben. Änderungen am Schalter werden sofort gespeichert.
-- **Ohne Trennung:** Für alle Modelle gelten dieselben Datenfreigaben. Gespeicherte Einstufungen bleiben erhalten.
-- **Kennungen und Secrets pseudonymisieren:** bleibt unabhängig einstellbar. Modelle können den Providerwert übernehmen oder überschreiben.
-- **Grundeinstellungen:** enthält weiterhin einen direkten Link zu diesem Bereich. Dort steht die öffentliche Adresse an erster Stelle.
+Unter **Administration > Provider > Einstellungen > Modelltrennung** legst du die Vertrauenslevel fest. **Grundeinstellungen** enthält weiterhin einen direkten Link zu diesem Bereich. Dort steht die öffentliche Adresse an erster Stelle. **Kennungen und Secrets pseudonymisieren** bleibt unabhängig einstellbar. Modelle können den Providerwert übernehmen oder überschreiben.
 
 ## Standardmodelle und Sessionvorlagen
 
@@ -140,6 +135,8 @@ Gemeinsame Zuordnungen stehen unter **Administration > Standardmodelle > Verwalt
 - Memory / Dreaming mit eigener Reasoning-Vorgabe.
 - Bild-, Video- und Audioanalyse.
 - Bild-, Sprach- und Audiogenerierung sowie Transkription.
+
+Ohne eigenes Modell für die Kontextkomprimierung fasst das Chatmodell den Verlauf zusammen. Wählst du dafür ein öffentliches Hilfsmodell, kann es auch privaten Verlauf erhalten.
 
 Das Dropdown **Agentenprofil** zeigt unter **Standard** alle bisherigen Modellvorgaben. Wähle ein Profil, um nur dessen **Agentmodell** und **Reasoning-Stufe** anzupassen. Alle Modell- und Reasoning-Dropdowns bieten **Automatische Auswahl** als erste Option. Sie übernimmt die geerbte Vorgabe und ist ohne eigenen Wert vorausgewählt. Wähle diese Option erneut, um einen eigenen Wert zurückzusetzen. Der Hinweis **Effektiv** zeigt die bekannte Vorgabe; **Auswahl zur Laufzeit** bedeutet, dass der bestehende Fallback erst bei der Verwendung entscheidet. Änderungen werden mit **Speichern** übernommen. Hilfs- und Medienmodelle bleiben von Profilvorgaben unberührt. Die weiteren Einstellungen eines Agentenprofils verlinken direkt auf dessen Modellauswahl.
 

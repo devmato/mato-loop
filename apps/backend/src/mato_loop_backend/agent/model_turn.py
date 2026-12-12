@@ -5,7 +5,6 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -314,7 +313,6 @@ async def persist_model_response(
     research_used: bool,
     research_sources: dict[str, str],
     research_source_titles: dict[str, str],
-    live_tool_calls: dict[UUID, list[dict[str, Any]]],
     hold_response: bool,
     chat_usage_sample: dict | None = None,
 ) -> tuple[Message, bool]:
@@ -382,12 +380,7 @@ async def persist_model_response(
     )
     db.add(assistant)
     await db.flush()
-    if calls:
-        live_tool_calls[assistant.id] = [
-            {"id": call.id, "name": call.name, "arguments": call.arguments}
-            for call in calls
-        ]
-    elif not has_children(run.id):
+    if not calls and not has_children(run.id):
         run.result_message_id = assistant.id
         await runtime._finalize_run_files(db, run, tolerate_conflict=rejected_final_response)
     await EpisodeIndexService.enqueue(db, assistant)

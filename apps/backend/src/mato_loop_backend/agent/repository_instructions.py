@@ -114,7 +114,7 @@ async def repository_instructions_prompt(
     authorize: RepositoryAuthorizer | None = None,
     *,
     authorize_block: RepositoryAuthorizationBlock | None = None,
-    fits_context: Callable[[str, frozenset[str]], Awaitable[bool]] | None = None,
+    fits_context: Callable[[str], Awaitable[bool]] | None = None,
     target_paths: tuple[str, ...] = (),
     checked_entries: dict[str, dict] | None = None,
     discovery_scope: tuple[UUID, UUID] | None = None,
@@ -394,29 +394,6 @@ async def repository_instructions_prompt(
                 entry["status"] = exc.code
         entries.append(entry)
 
-    if checked_entries is not None:
-        workspace = [str(client.agent_id), cwd]
-        # A listing proves absence, but does not authorize replaying an old body.
-        previous_paths = dict.fromkeys(
-            path for record in reversed(records)
-            if not getattr(record, "_interleaved_review", False)
-            for update in (record.provider_data or {}).get("_matoloop", {}).get("contextUpdates", [])
-            if update["key"] == "repository" and update["binding"].get("workspace") == workspace
-            for path in update["binding"].get("paths", [])
-        )
-        current = {entry["path"]: entry for entry in entries}
-        for path in list(previous_paths)[:MAX_INSTRUCTION_FILES]:
-            entry = current.get(path)
-            if entry is None and not known_missing(path):
-                continue
-            if entry is not None and entry["status"] != "missing":
-                continue
-            if await stat_permission(path) == "allowed":
-                if entry is None:
-                    entry = {"path": path, "status": "missing"}
-                    entries.append(entry)
-                entry["authorizedMissing"] = True
-
     def render() -> str:
         loaded = [
             {key: entry[key] for key in ("path", "directory", "content", "patterns") if key in entry}
@@ -458,17 +435,15 @@ async def repository_instructions_prompt(
             if "content" not in entry and entry["status"] != "available":
                 continue
             context = render()
-            included = frozenset(item["path"] for item in entries
-                                 if "content" in item or item["status"] == "available")
-            if await fits_context(context, included):
+            if await fits_context(context):
                 return context
             entry.pop("content", None)
             entry["status"] = "context_budget_exceeded"
         context = render()
-        if await fits_context(context, frozenset()):
+        if await fits_context(context):
             return context
         notice = INCOMPLETE_INSTRUCTIONS_NOTICE
-        return notice if await fits_context(notice, frozenset()) else ""
+        return notice if await fits_context(notice) else ""
     return render()
 
 

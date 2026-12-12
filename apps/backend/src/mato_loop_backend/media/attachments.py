@@ -453,6 +453,31 @@ def attachment_presentation(
     return "result"
 
 
+def is_pdf_preview(attachment: MessageAttachment) -> bool:
+    return (
+        attachment.kind == "image"
+        and attachment.category == "user_upload"
+        and attachment.purpose == "artifact"
+        and (attachment.metadata_json or {}).get("pdfPreview") is True
+    )
+
+
+def is_pdf_upload(message: Message, attachment: MessageAttachment) -> bool:
+    return (
+        message.role == "user"
+        and attachment.message_id == message.id
+        and attachment.file_root_id == message.session_id
+        and attachment.category == "user_upload"
+        and attachment.purpose == "attachment"
+        and attachment.kind == "document"
+        and attachment.mime_type == "application/pdf"
+        and attachment.processing_status == "ready"
+        and not (attachment.metadata_json or {}).get("protectedInput")
+        and type(attachment.file_revision) is int
+        and attachment.file_revision > 0
+    )
+
+
 def model_attachments(message: Message, *, include_pending: bool = True) -> list:
     if message.role == "tool" and (message.provider_data or {}).get("_matoloop", {}).get("fileOutputsHidden"):
         return []
@@ -660,6 +685,37 @@ class AttachmentService:
     async def create_image(self, db: AsyncSession, message: Message, data: bytes, mime_type: str, **kwargs) -> MessageAttachment | SimpleNamespace:
         return await self.create_attachment(db, message, data, mime_type, kind="image", **kwargs)
 
+    async def create_pdf_preview(
+        self, db: AsyncSession, message: Message, source: MessageAttachment, number: int, data: bytes,
+    ) -> MessageAttachment:
+        from mato_loop_backend.media.pdf import initial_pdf_pages
+
+        page_count = (source.metadata_json or {}).get("pageCount", 1)
+        if (
+            self.run_id is not None
+            or not is_pdf_upload(message, source)
+            or type(number) is not int
+            or type(page_count) is not int
+            or number not in initial_pdf_pages(page_count)
+            or not re.fullmatch(r"[0-9a-f]{64}", source.sha256)
+        ):
+            raise AttachmentError("attachment.notFound")
+        filename = f"{(source.filename or 'PDF')[:48]} - page {number}.jpg"
+        preview = await self.create_image(
+            db, message, data, "image/jpeg", filename=filename, purpose="artifact", category="user_upload",
+            _pdf_preview_source=source,
+        )
+        # Set provenance from host-validated source fields, never caller-supplied upload metadata.
+        preview.metadata_json = {
+            "pdfPreview": True,
+            "toolOutputPresentation": "internal",
+            "pageNumber": number,
+            "sourceAttachmentIds": [str(source.id)],
+            "sourceSha256": source.sha256,
+            "sourceFileRevision": source.file_revision,
+        }
+        return preview
+
     async def create_audio(self, db: AsyncSession, message: Message, data: bytes, mime_type: str, **kwargs) -> MessageAttachment | SimpleNamespace:
         return await self.create_attachment(db, message, data, mime_type, kind="audio", **kwargs)
 
@@ -783,6 +839,7 @@ class AttachmentService:
         processing_status: str | None = "ready",
         source_file_root_id: UUID | None = None,
         file_id: UUID | None = None,
+        _pdf_preview_source: MessageAttachment | None = None,
     ) -> MessageAttachment | SimpleNamespace:
         if not isinstance(data, bytes) and (kind != "file" or purpose != "attachment" or file_id is not None or source_file_root_id is not None):
             raise AttachmentError("attachment.unsupportedType")
@@ -945,6 +1002,11 @@ class AttachmentService:
                     created_directories.extend(directories)
                     if source.file_id != companion.file_id:
                         root_files.register_derived_file(source.file_id, companion.file_id)
+                if _pdf_preview_source is not None:
+                    root_files.register_derived_file(
+                        _pdf_preview_source.file_id, source.file_id,
+                        source_revision=_pdf_preview_source.file_revision, derived_revision=source.revision,
+                    )
                 return _ManagedWrite(source, companion, tuple(created_directories), source_created)
             except BaseException:
                 if source is not None:
@@ -1107,6 +1169,7 @@ class AttachmentService:
 
     def read_source(
         self, attachment, session_id: UUID, *, current_only: bool = False, prefix_bytes: int | None = None,
+        require_current_revision: bool = False,
     ) -> bytes:
         if not 0 <= attachment.size_bytes <= ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES:
             raise AttachmentError("attachment.notFound")
@@ -1130,6 +1193,7 @@ class AttachmentService:
                     expected_size=attachment.size_bytes,
                     expected_sha256=attachment.sha256,
                     current_only=current_only,
+                    require_current_revision=require_current_revision,
                 )
                 source = path.open("rb")
             with source:
@@ -1400,13 +1464,17 @@ class AttachmentService:
         expected_size: int | None = None,
         expected_sha256: str | None = None,
         current_only: bool = False,
+        require_current_revision: bool = False,
     ) -> Path:
         try:
             root_files = self._root_files(session_id, file_root_id)
             revision = root_files.file_revision(file_id, file_revision)
-            if current_only:
+            if current_only or require_current_revision:
                 current = root_files.working_revision(revision.path)
-                if current.file_id != file_id or current.sha256 != revision.sha256:
+                if (
+                    current.file_id != file_id or current.sha256 != revision.sha256
+                    or (require_current_revision and current.revision != file_revision)
+                ):
                     raise AttachmentError("attachment.notFound")
             if (
                 expected_path is not None

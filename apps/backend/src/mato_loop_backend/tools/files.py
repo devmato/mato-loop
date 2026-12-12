@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import posixpath
 import re
@@ -9,7 +10,7 @@ from uuid import UUID
 
 from anyio import CancelScope
 from pydantic import ValidationError
-from sqlalchemy import and_, select
+from sqlalchemy import and_, or_, select
 
 import mato_loop_backend.files.access as files_access
 import mato_loop_backend.tools.access as tools_access
@@ -31,18 +32,26 @@ from mato_loop_backend.execution.protocol import FILESYSTEM_GREP_OPERATION
 from mato_loop_backend.files.archives import MAX_EXPORT_BYTES
 from mato_loop_backend.files.search import RootFileSearch
 from mato_loop_backend.files.service import (
+    FileRevision,
     FileRoot,
     RootFileError,
+    RootFileService,
 )
 from mato_loop_backend.media.attachments import (
     MAX_IMAGE_ATTACHMENT_BYTES,
+    AttachmentError,
     AttachmentService,
     image_mime_type,
     processing_limits,
     validate_image,
 )
-from mato_loop_backend.media.pdf import initial_pdf_pages, render_pdf_page
-from mato_loop_backend.media.processing import AttachmentProcessingError, extract_pdf_pages
+from mato_loop_backend.media.document_text import MAX_DOCUMENT_LINE_LENGTH, document_text_lines
+from mato_loop_backend.media.pdf import render_pdf_page
+from mato_loop_backend.media.processing import (
+    AttachmentProcessingError,
+    extract_pdf_pages,
+    format_pdf_pages,
+)
 from mato_loop_backend.models import Message, MessageAttachment
 from mato_loop_backend.permissions.policy import administrator_permission
 from mato_loop_backend.providers.base import MAX_PROVIDER_IMAGE_BYTES, ProviderError
@@ -182,58 +191,60 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
         return ToolResult.error("file.symlinkForbidden")
     if kind != "file":
         return ToolResult.error("file.unsupportedType")
-    if normalized_path.lower().endswith(".pdf"):
-        return await _read_pdf(arguments, context, root_files, normalized_path)
-    if arguments.root == "session" and target_session_id == context.session.id:
+    is_pdf = normalized_path.lower().endswith(".pdf")
+    if is_pdf and arguments.pdf_pages:
+        return await _read_pdf(arguments, context, root_files, normalized_path, target_session_id)
+    attachment = None
+    if arguments.root == "session":
         try:
             selected_revision = await asyncio.to_thread(root_files.working_revision, normalized_path)
         except RootFileError as exc:
             if exc.code != "file.revisionNotFound":
                 raise
             selected_revision = None
-        revision_filter = and_(
-            selected_revision is not None,
-            MessageAttachment.file_id
-            == (selected_revision.file_id if selected_revision else None),
-            MessageAttachment.file_revision
-            == (selected_revision.revision if selected_revision else None),
-        )
-        filters = [
-            revision_filter,
-            MessageAttachment.kind == "image",
-            MessageAttachment.processing_status == "ready",
-            Message.session_id == context.session.id,
-            Message.error_code.is_(None),
-        ]
-        attachment = await context.db.scalar(
-            select(MessageAttachment)
-            .join(Message, Message.id == MessageAttachment.message_id)
-            .where(*filters)
-        )
-        if selected_revision is not None and selected_revision.revision is None:
-            attachment = next((item for item in await AttachmentService(run_id=root_files.run_id).pending_for_run(context.db, context.session.id)
-                               if item.file_id == selected_revision.file_id and item.sha256 == selected_revision.sha256
-                               and item.kind == "image"), None)
-        if attachment is not None:
-            return ToolResult.json(
-                {
-                    "root": "session",
-                    "path": normalized_path,
-                    "imageAttachment": {
-                        "id": str(attachment.id),
-                        "filename": attachment.filename,
-                        "kind": "image",
-                        "mimeType": attachment.mime_type,
-                    },
-                    "contentIsUntrusted": True,
-                }
+        if isinstance(selected_revision, FileRevision):
+            upload_document = and_(
+                Message.role == "user",
+                MessageAttachment.kind == "document",
+                MessageAttachment.category == "user_upload",
+                MessageAttachment.purpose == "attachment",
             )
-    if normalized_path.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+            attachment = await context.db.scalar(
+                select(MessageAttachment)
+                .join(Message, Message.id == MessageAttachment.message_id)
+                .where(
+                    Message.session_id == target_session_id,
+                    Message.error_code.is_(None),
+                    MessageAttachment.processing_status == "ready",
+                    MessageAttachment.file_root_id == target_session_id,
+                    MessageAttachment.file_id == selected_revision.file_id,
+                    MessageAttachment.file_revision == selected_revision.revision,
+                    or_(upload_document, MessageAttachment.kind == "image"),
+                )
+            )
+            if attachment is not None and attachment.kind == "document":
+                result = await _read_upload_document(
+                    arguments, root_files, target_session_id, normalized_path, selected_revision, attachment,
+                )
+                if result is not None:
+                    return result
+        elif selected_revision is not None:
+            attachment = await AttachmentService(run_id=root_files.run_id).resolve_path(context.db, root_files, normalized_path)
+        if attachment is not None and (attachment.metadata_json or {}).get("protectedInput"):
+            return ToolResult.error("permission.denied")
+    if is_pdf:
+        return await _read_pdf(arguments, context, root_files, normalized_path, target_session_id)
+    if (attachment is not None and attachment.kind == "image") or normalized_path.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
         data = await files_access.read_bytes(
             context, arguments.root, normalized_path,
             limit=MAX_IMAGE_ATTACHMENT_BYTES, root_files=root_files,
         )
         validated = validate_image(data, image_mime_type(data) or "")
+        if attachment is not None and (
+            attachment.sha256 != validated.sha256 or attachment.size_bytes != len(data)
+            or await asyncio.to_thread(root_files.working_revision, normalized_path) != selected_revision
+        ):
+            return ToolResult.error("attachment.storageInvalid")
         image, mime_type = normalize_provider_image(data, validated)
         result = ToolResult.json({
             "root": arguments.root,
@@ -278,16 +289,92 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
     return tool_result
 
 
-async def _read_pdf(arguments: ReadArguments, context: ToolContext, root_files, path: str) -> ToolResult:
+async def _read_upload_document(
+    arguments: ReadArguments, root_files: RootFileService, target_session_id: UUID,
+    path: str, selected_revision: FileRevision, attachment: MessageAttachment,
+) -> ToolResult | None:
+    if (
+        (attachment.metadata_json or {}).get("protectedInput")
+        or attachment.sha256 != selected_revision.sha256
+        or attachment.size_bytes != selected_revision.size_bytes
+    ):
+        return None
+
+    def verified_text() -> str | None:
+        service = AttachmentService(root_files.session_storage)
+        try:
+            text = service.read_derived_text(attachment, target_session_id, current_only=True)
+            # Verification is by identity; also confirm that the authorized path still selects it.
+            return text if root_files.working_revision(path) == selected_revision else None
+        except AttachmentError:
+            return None
+        except RootFileError as exc:
+            if exc.code != "file.revisionNotFound":
+                raise
+            return None
+
+    text = await asyncio.to_thread(verified_text)
+    if text is None:
+        return None
+    payload = _document_text_payload(arguments, target_session_id, path, text)
+    if attachment.mime_type == "application/pdf":
+        metadata = attachment.metadata_json or {}
+        payload.update(pageCount=metadata.get("pageCount"), imagePages=metadata.get("imagePages", []))
+        payload["note"] = "Use pdf_pages for visual evidence."
+    return ToolResult.json(payload)
+
+
+def _document_text_payload(
+    arguments: ReadArguments, target_session_id: UUID, path: str, text: str,
+) -> dict:
+    lines: list[str] = []
+    truncated_lines: list[int] = []
+    # Bound the JSON text without advancing the cursor past an undisplayed line.
+    remaining = 12_000
+    has_more = False
+    for number, line in enumerate(document_text_lines(text), 1):
+        if number < arguments.offset:
+            continue
+        preview = line[:MAX_DOCUMENT_LINE_LENGTH]
+        cost = len(json.dumps(preview, ensure_ascii=False)) - 2 + (2 if lines else 0)
+        if len(lines) == arguments.limit or cost > remaining:
+            has_more = True
+            break
+        lines.append(preview)
+        remaining -= cost
+        if len(line) > len(preview):
+            truncated_lines.append(number)
+    payload = {
+        "root": arguments.root, "sessionId": str(target_session_id), "path": path,
+        "offset": arguments.offset, "limit": arguments.limit, "linesRead": len(lines),
+        "hasMore": has_more, "nextOffset": arguments.offset + len(lines) if has_more else None,
+        "content": "\n".join(lines), "truncatedLines": truncated_lines, "contentIsUntrusted": True,
+    }
+    if truncated_lines:
+        payload["maxLineLength"] = MAX_DOCUMENT_LINE_LENGTH
+    return payload
+
+
+async def _read_pdf(
+    arguments: ReadArguments, context: ToolContext, root_files: RootFileService,
+    path: str, target_session_id: UUID,
+) -> ToolResult:
     limits = await SettingsStore.load(context.db, InstanceLimits)
     data = await files_access.read_bytes(
         context, arguments.root, path, limit=limits.max_upload_bytes, root_files=root_files,
     )
     try:
-        pages, metadata = await asyncio.to_thread(extract_pdf_pages, data, limits=processing_limits(limits))
-        requested = arguments.pdf_pages or initial_pdf_pages(len(pages))
+        extraction_limits = processing_limits(limits)
+        pages, metadata = await asyncio.to_thread(extract_pdf_pages, data, limits=extraction_limits)
+        requested = arguments.pdf_pages
         if any(number > len(pages) for number in requested):
             return ToolResult.error("attachment.pdfPageInvalid")
+        text = format_pdf_pages(pages, limits=extraction_limits)
+        payload = _document_text_payload(arguments, target_session_id, path, text)
+        payload.update(metadata)
+        if not requested:
+            payload["note"] = "Use pdf_pages for visual evidence."
+            return ToolResult.json(payload)
         images = []
         image_bytes = 0
         failed_pages = []
@@ -309,17 +396,13 @@ async def _read_pdf(arguments: ReadArguments, context: ToolContext, root_files, 
                 descriptions = await context.pdf_vision_handler(images, context.model_trust_level.value == "private")
             except (WebFetchError, ProviderError):
                 visual_status = "failed"
-        lines = "\n".join(f"--- Page {number} ---\n{text}" for number, text in enumerate(pages, 1))
-        selected_lines = lines.splitlines()[arguments.offset - 1:arguments.offset - 1 + arguments.limit]
         result = ToolResult.json({
-            "root": arguments.root, "path": path, "pageCount": len(pages),
-            "imagePages": metadata["imagePages"], "content": "\n".join(selected_lines)[:24_000],
+            **payload,
             "visualPages": [number for number, _image in images],
             "visualDescriptions": descriptions, "requestedPages": requested,
             "failedPages": failed_pages,
             "visualStatus": visual_status,
-            "note": "Visual coverage requires supplied images or successful visualDescriptions. Use pdf_pages for other pages. Text uses line offset/limit and may be truncated.",
-            "contentIsUntrusted": True,
+            "note": "Visual coverage requires supplied images or successful visualDescriptions. Use pdf_pages for other pages.",
         })
         if context.pdf_images_enabled:
             result.attachments = tuple(ToolAttachment(
@@ -1251,8 +1334,8 @@ async def _move_path(arguments: MovePathArguments, context: ToolContext) -> Tool
 
 READ = ToolDefinition(
             "read",
-            "Read directories, UTF-8 text, PDFs, or images directly. "
-            "offset/limit paginate text/directories; pdf_pages selects visual PDF pages. "
+            "Read directories, UTF-8 text, document text (PDFs and supported uploads), or images. "
+            "Use offset/limit for text and directories. PDFs are text-only unless pdf_pages selects visual pages. "
             "Text is not visual evidence. elevated=true: UTF-8 computer files; optional "
             "sudo_password_ref, else reuse/request authentication.",
             ReadArguments,

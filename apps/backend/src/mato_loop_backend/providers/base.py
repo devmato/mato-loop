@@ -102,23 +102,6 @@ class ProviderMediaInput:
 class ProviderImageSelection:
     message_index: int
     attachment: dict[str, Any]
-    allow_raw: bool
-
-
-def _references_value(
-    text: str, value: str, *, boundary_characters: str | None = None
-) -> bool:
-    if not value:
-        return False
-    if boundary_characters is None:
-        return value in text
-    return (
-        re.search(
-            rf"(?<![{boundary_characters}]){re.escape(value)}(?![{boundary_characters}])",
-            text,
-        )
-        is not None
-    )
 
 
 def latest_user_message_index(messages: list[dict[str, Any]]) -> int:
@@ -135,144 +118,67 @@ def select_provider_images(
     messages: list[dict[str, Any]],
     *,
     target_trust_level: str,
-    required_image_ids: tuple[str, ...] = (),
     allowed_categories: frozenset[str] | None = None,
     max_images: int = MAX_PROVIDER_IMAGES,
     max_bytes: int = MAX_PROVIDER_IMAGE_BYTES,
+    transient: list[tuple[int, dict[str, Any]]] | None = None,
+    evicted: set | None = None,
+    message_order: Mapping[str, int] | None = None,
 ) -> list[ProviderImageSelection]:
-    references: list[tuple[int, int, dict[str, Any]]] = []
-    for message_index, message in enumerate(messages):
-        for attachment_index, attachment in enumerate(message.get("attachments") or []):
-            if (
-                isinstance(attachment, dict)
-                and attachment.get("kind") == "image"
-                and (
-                    allowed_categories is None
-                    or attachment.get("category") in allowed_categories
-                )
+    """Admit each upload or tool exchange as a batch, independent of message text."""
+    latest_user = latest_user_message_index(messages)
+    batches: dict[int, list[ProviderImageSelection]] = {}
+    exchange = None
+    for index, message in enumerate(messages):
+        order = (message_order or {}).get(message.get("source_message_id"), index)
+        role = message.get("role")
+        if role in {"user", "assistant"}:
+            exchange = order if message.get("tool_calls") else None
+        if role != "user" and not (role == "tool" and index > latest_user):
+            continue
+        batch = exchange if role == "tool" and exchange is not None else order
+        for image in message.get("attachments") or ():
+            if not isinstance(image, dict) or image.get("kind") != "image" or image.get("media_evicted"):
+                continue
+            if allowed_categories is not None and image.get("category") not in allowed_categories:
+                continue
+            if index < latest_user and not (
+                image.get("category") == "user_upload" and type(image.get("file_revision")) is int
+                and image["file_revision"] > 0
             ):
-                references.append((message_index, attachment_index, attachment))
-    if not references:
-        return []
+                continue
+            batches.setdefault(batch, []).append(ProviderImageSelection(index, image))
+    for index, image in transient or ():
+        batches.setdefault(image["source_order"], []).append(ProviderImageSelection(index, image))
 
-    latest_user_index = latest_user_message_index(messages)
-    reference_texts = [
-        (index, str(message.get("content") or "")[message.get("image_reference_offset", 0):])
-        for index, message in enumerate(messages)
-        if index == latest_user_index
-        or (index > latest_user_index and message.get("role") == "tool")
-    ]
-    filename_counts: dict[str, int] = {}
-    for _message_index, _attachment_index, attachment in references:
-        filename = attachment.get("filename")
-        if isinstance(filename, str) and filename:
-            filename_counts[filename] = filename_counts.get(filename, 0) + 1
+    active: list[ProviderImageSelection] = []
 
-    required_order = {
-        attachment_id: order for order, attachment_id in enumerate(required_image_ids)
-    }
-    # Context fitting widens both limits to measure pressure before batching.
-    batch_uploads = max_images <= MAX_PROVIDER_IMAGES or max_bytes <= MAX_PROVIDER_IMAGE_BYTES
-    uploads_by_turn: dict[int, list[int]] = {}
-    candidates: list[tuple[int, int, int, int, dict[str, Any]]] = []
-    for message_index, attachment_index, attachment in references:
-        size_bytes = attachment.get("size_bytes")
-        if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or not 0 < size_bytes <= max_bytes:
-            continue
-        message_role = messages[message_index].get("role")
-        source_role = str(attachment.get("source_role") or message_role or "")
-        compacted = bool(attachment.get("historical"))
-        historical = compacted or message_index < latest_user_index
-        source_order = attachment.get("source_order")
-        if not isinstance(source_order, int) or isinstance(source_order, bool):
-            source_order = message_index
-        attachment_id = attachment.get("id")
-        persisted_upload = (
-            source_role == "user" and attachment.get("category") == "user_upload"
-            and type(attachment.get("file_revision")) is int and attachment["file_revision"] > 0
-        )
-        placed_upload = persisted_upload and message_role == "user" and not compacted
-        # Compacted metadata anchors the batch boundary but does not permit replay.
-        if batch_uploads and persisted_upload and (compacted or (placed_upload and message_index <= latest_user_index)):
-            uploads_by_turn.setdefault(source_order, []).append(size_bytes)
-        if isinstance(attachment_id, str) and attachment_id in required_order:
-            candidates.append(
-                (-1, required_order[attachment_id], message_index, source_order, attachment)
-            )
-            continue
-        if not historical and source_role == "user" and message_index == latest_user_index:
-            candidates.append((0, attachment_index, message_index, source_order, attachment))
-            continue
-        if not historical and source_role == "tool" and message_index > latest_user_index:
-            candidates.append((1, -source_order, message_index, source_order, attachment))
-            continue
-        if placed_upload and message_index < latest_user_index:
-            priority = source_order if batch_uploads else -source_order
-            candidates.append((3, priority, message_index, source_order, attachment))
-            continue
+    def fits(items) -> bool:
+        return len(items) <= max_images and sum(item.attachment["size_bytes"] for item in items) <= max_bytes
 
-        file_path = attachment.get("file_path")
-        filename = attachment.get("filename")
-        # Keep the first surviving reference in this turn. A later tool result
-        # mentioning the same file must not move media in the retained prefix.
-        reference_index = next((
-            index
-            for index, text in reference_texts
-            if (
-                isinstance(attachment_id, str)
-                and _references_value(text, attachment_id, boundary_characters=r"\w-")
-            )
-            or (
-                isinstance(file_path, str)
-                and _references_value(text, file_path, boundary_characters=r"\w./-")
-            )
-            or (
-                isinstance(filename, str)
-                and filename_counts.get(filename) == 1
-                and _references_value(text, filename, boundary_characters=r"\w.-")
-            )
-        ), None)
-        if reference_index is not None:
-            candidates.append((2, -source_order, reference_index, source_order, attachment))
+    def retire(items) -> None:
+        if evicted is not None:
+            evicted.update(item.attachment["id"] for item in items)
 
-    # Roll before the whole upload turn so a text follow-up keeps its images.
-    batch_start = None
-    batch_count = batch_bytes = 0
-    for source_order, sizes in sorted(uploads_by_turn.items()):
-        turn_count = turn_bytes = 0
-        for size in sizes:
-            if turn_count < max_images and turn_bytes + size <= max_bytes:
-                turn_count += 1
-                turn_bytes += size
-        if batch_count + turn_count > max_images or batch_bytes + turn_bytes > max_bytes:
-            batch_start = source_order
-            batch_count = batch_bytes = 0
-        batch_count += turn_count
-        batch_bytes += turn_bytes
+    for _, batch in sorted(batches.items()):
+        admitted = []
+        for item in batch:
+            size = item.attachment.get("size_bytes")
+            if type(size) is not int or not 0 < size <= max_bytes:
+                continue
+            if fits([*admitted, item]):
+                admitted.append(item)
+            else:
+                retire([item])
+        if admitted and not fits([*active, *admitted]):
+            drop = (len(active) + 1) // 2
+            while not fits([*active[drop:], *admitted]):
+                drop += 1
+            retire(active[:drop])
+            del active[:drop]
+        active.extend(admitted)
 
-    candidates.sort(key=lambda item: (item[0], item[1]))
-    selected: list[tuple[int, int, int, ProviderImageSelection]] = []
-    selected_bytes = 0
-    for group, _priority, message_index, source_order, attachment in candidates:
-        if len(selected) >= max_images:
-            break
-        if group == 3 and batch_start is not None and source_order < batch_start:
-            continue
-        size_bytes = attachment["size_bytes"]
-        if selected_bytes + size_bytes > max_bytes:
-            continue
-        selected_bytes += size_bytes
-        selected.append(
-            (
-                group,
-                message_index,
-                source_order,
-                ProviderImageSelection(message_index, attachment, True),
-            )
-        )
-
-    selected.sort(key=lambda item: (item[0], item[1], item[2]))
-    return [item[3] for item in selected]
+    return sorted(active, key=lambda item: item.message_index)
 
 
 @dataclass(slots=True, repr=False)

@@ -19,7 +19,7 @@ from mato_loop_backend.agent.run_timing import run_timing_payload
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.execution.paths import is_absolute_path
 from mato_loop_backend.files.service import RootFileError, RootFileService
-from mato_loop_backend.media.attachments import attachment_presentation
+from mato_loop_backend.media.attachments import attachment_presentation, is_pdf_preview
 from mato_loop_backend.media.processing import claimed_audio_format
 from mato_loop_backend.message_content import canonical_assistant_content
 from mato_loop_backend.models import (
@@ -619,7 +619,7 @@ def message_payload(
                 "durationMs": attachment.duration_ms,
                 "metadata": {
                     key: value for key, value in (attachment.metadata_json or {}).items()
-                    if key != "toolOutputPresentation"
+                    if key not in {"toolOutputPresentation", "mediaEvicted"}
                 },
                 "fileRootId": str(attachment.file_root_id) if attachment.file_root_id else None,
                 "fileId": str(attachment.file_id) if attachment.file_id else None,
@@ -644,7 +644,7 @@ def message_payload(
                 ),
             }
             for attachment in item.attachments
-            if not outputs_hidden
+            if not outputs_hidden and not is_pdf_preview(attachment)
         ],
         "createdAt": item.created_at.isoformat() if item.created_at else None,
     }

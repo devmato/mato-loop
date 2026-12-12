@@ -915,7 +915,7 @@ async def test_openscad_contact_sheet_is_required_for_active_vision_model(monkey
             },
         ],
     }
-    assert requests[3]["required_image_ids"] == ()
+    assert "required_image_ids" not in requests[3]
     assert "required_image_ids" not in projections[2]
     render_message = next(
         call.args[0]
@@ -1249,7 +1249,7 @@ async def test_failed_active_openscad_verifier_does_not_fallback_and_counts_budg
         "local-model",
     ]
     assert requests[1]["tool_choice"] == "none"
-    assert requests[2]["required_image_ids"] == ()
+    assert "required_image_ids" not in requests[2]
     assert [
         event["modelRequest"]
         for event in events

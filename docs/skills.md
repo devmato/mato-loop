@@ -126,16 +126,18 @@ that entry changes in the current run's catalog. This intentionally changes the
 catalog prefix; `load_skill` still checks its own permission before loading.
 
 `load_skill` loads a named or clearly relevant catalog entry before its first use.
-The model sees its instructions on the original tool result, not in the system
-prompt. In a main chat, the latest load of each skill can carry over if the owner,
-revision, model trust and permission still match. Reference reads
-stay at their original results; unchanged, authorized text can be reused as data.
-Large instructions that exceed the context budget can be paged with
-`session_tool_result_read`. Session browsing returns a reference instead of
-copying guarded results; the result reader rechecks access and revision.
-After compaction, a bounded checkpoint can retain eligible instructions but not
-file contents. If context is missing, load or read it on demand. Older loads
-without receipts qualify after the next load.
+Delivered instructions, reference reads and result pages remain at their original
+exchanges as [session history](harness.md#model-selection-and-session-history),
+even after revocation. Replay does not recheck access. An appended notice marks
+inactive results; their text no longer instructs the model.
+
+Active reuse of the latest load in a main chat and inclusion in a bounded skill
+checkpoint require current eligibility, including owner, revision, model trust
+and permission checks. Checkpoints retain instructions, not file contents.
+Older loads without receipts qualify after the next load. Session browsing returns
+a reference instead of copying guarded results. Each `session_tool_result_read`
+request for guarded skill content checks current access to the exact skill and
+revision, even in the originating session.
 
 Apply reused instructions only to matching requests. Earlier skill use or offers
 alone do not select a skill for an unrelated task. Direct acceptance can identify
@@ -165,7 +167,7 @@ Use normal file transfers for task inputs and normal file tools to return result
 Use the existing shell tool to run scripts on the selected computer, with its
 installed programs and current permissions. Backend paths must never be passed
 as computer paths. After switching computers, load with `on_computer=true` again;
-the old computer base path is no longer offered in the active prompt. Preparing
+an old path in history is not a live path or lease. Preparing
 a package does not grant filesystem, external-directory, shell, or credential
 access. For mutable files, use a separate working copy outside the cache.
 

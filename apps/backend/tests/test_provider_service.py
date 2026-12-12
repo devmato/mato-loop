@@ -1305,170 +1305,46 @@ async def test_projection_accepts_and_downsizes_mpo_images_for_provider() -> Non
 
 
 @pytest.mark.parametrize("supports_image_input", [True, False])
-async def test_session_image_read_reactivates_historical_image(monkeypatch, supports_image_input) -> None:
-    attachment_id = uuid4()
-    reference = _attachment_reference(
-        uuid4(),
-        f"attachments/{attachment_id}/scan.png",
-        _png_bytes(),
-        attachment_id=attachment_id,
-        filename="scan.png",
-    )
-    reference["historical"] = True
-    reference["source_order"] = 0
-    monkeypatch.setattr(
-        service_module,
-        "_read_image_data_url",
-        lambda attachment: f"data:image/png;base64,{attachment['id']}",
-    )
-
-    projected, media = await service_module._provider_projection(
+async def test_evicted_image_is_not_reactivated_by_text_or_legacy_tool_output(monkeypatch, supports_image_input):
+    reference = _attachment_reference(uuid4(), "attachments/scan.png", _png_bytes(), filename="scan.png")
+    reference["media_evicted"] = True
+    read = Mock(side_effect=AssertionError("Unexpected image access"))
+    monkeypatch.setattr(service_module, "_read_image_data_url", read)
+    _, media = await service_module._provider_projection(
         [
-            {"role": "system", "content": "System", "attachments": [reference]},
-            {"role": "user", "content": "Lies den alten Verlauf"},
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": "read",
-                        "name": "read",
-                        "arguments": {
-                            "root": "session",
-                            "path": reference["file_path"],
-                        },
-                    }
-                ],
-            },
-            {
-                "role": "tool",
-                "tool_call_id": "read",
-                "content": json.dumps(
-                    {
-                        "root": "session",
-                        "path": reference["file_path"],
-                        "imageAttachment": {
-                            "id": str(attachment_id),
-                            "filename": "scan.png",
-                            "kind": "image",
-                            "mimeType": "image/png",
-                        },
-                        "contentIsUntrusted": True,
-                    }
-                ),
-            },
+            {"role": "user", "content": "Upload", "attachments": [reference]},
+            {"role": "user", "content": f"scan.png {reference['file_path']} {reference['id']}"},
+            {"role": "assistant", "tool_calls": [{"id": "r", "name": "read", "arguments": {}}]},
+            {"role": "tool", "tool_call_id": "r", "content": json.dumps({"imageAttachment": {"id": reference["id"]}})},
         ],
         supports_image_input=supports_image_input,
         target_trust_level=TrustLevel.PUBLIC,
     )
-
-    marker = "[Image content unavailable to this model. Only image metadata is available.]"
-    if supports_image_input:
-        assert len(media) == 1
-        assert media[0].message_index == 3
-        assert media[0].status == "ready"
-        assert marker not in projected[3]["content"]
-    else:
-        assert media == []
-        assert projected[3]["content"].endswith(marker)
-        assert all(marker not in message["content"] for message in projected[:3])
+    assert not media
+    read.assert_not_called()
 
 
-async def test_historical_image_limit_prefers_newest_references(monkeypatch) -> None:
-    references = []
-    for order in range(9):
-        attachment_id = uuid4()
-        reference = _attachment_reference(
-            uuid4(),
-            f"attachments/{attachment_id}/image-{order}.png",
-            _png_bytes(),
-            attachment_id=attachment_id,
-            filename=f"image-{order}.png",
-        )
-        reference.update({"historical": True, "source_order": order})
-        references.append(reference)
-    monkeypatch.setattr(
-        service_module,
-        "_read_image_data_url",
-        lambda attachment: f"data:image/png;base64,{attachment['id']}",
-    )
-
-    _projected, media = await service_module._provider_projection(
-        [
-            {"role": "system", "content": "System", "attachments": references},
-            {
-                "role": "user",
-                "content": " ".join(reference["id"] for reference in references),
-            },
-        ],
-        supports_image_input=True,
-        target_trust_level=TrustLevel.PUBLIC,
-    )
-
-    assert len(media) == 8
-    assert [item.data_url.rsplit(",", 1)[1] for item in media] == [
-        reference["id"] for reference in references[1:]
-    ]
-
-
-def test_upload_byte_overflow_keeps_the_new_batch_after_compaction():
+def test_upload_byte_overflow_keeps_the_new_batch_and_images_that_fit():
     turns = [{"role": "user", "attachments": [
-        {"id": f"{turn}-{index}", "kind": "image", "category": "user_upload", "source_role": "user",
+        {"id": f"{turn}-{index}", "kind": "image", "category": "user_upload",
          "source_order": turn, "file_revision": 1, "size_bytes": size}
         for index, size in enumerate(sizes)
     ]} for turn, sizes in enumerate(((6,), (2,), (1, 3)))]
-    compacted = {"role": "system", "attachments": [{**turns[0]["attachments"][0], "historical": True}]}
-    followup = [compacted, *turns[1:], {"role": "user", "content": "continue"}]
+    followup = [*turns[1:], {"role": "user", "content": "continue"}]
 
     assert [
         [item.attachment["id"] for item in select_provider_images(history, target_trust_level="public", max_bytes=10)]
         for history in (turns, followup)
-    ] == [["2-0", "2-1"], ["2-0", "2-1"]]
+    ] == [["1-0", "2-0", "2-1"], ["1-0", "2-0", "2-1"]]
 
 
-async def test_required_contact_sheet_leaves_room_for_seven_current_references(
-    monkeypatch,
-) -> None:
-    contact_sheet_session_id = uuid4()
-    contact_sheet = _attachment_reference(
-        contact_sheet_session_id,
-        None,
-        _png_bytes(),
-        category="generated",
-        file_root_id=contact_sheet_session_id,
-        file_id=uuid4(),
-        file_revision=1,
-        file_path="model-views.png",
+def test_openscad_reference_budget_reserves_one_place_for_the_contact_sheet():
+    references = [_attachment_reference(uuid4(), f"attachments/{i}.png", _png_bytes()) for i in range(8)]
+    selected = select_provider_images(
+        [{"role": "user", "attachments": references}], target_trust_level="public", max_images=7,
+        allowed_categories=frozenset({"user_upload", "downloaded"}),
     )
-    references = [
-        _attachment_reference(uuid4(), f"attachments/reference-{index}.png", _png_bytes())
-        for index in range(8)
-    ]
-    monkeypatch.setattr(
-        service_module,
-        "_read_image_data_url",
-        lambda attachment: f"data:image/png;base64,{attachment['id']}",
-    )
-
-    _projected, media = await service_module._provider_projection(
-        [
-            {"role": "user", "content": "Use these references", "attachments": references},
-            {
-                "role": "tool",
-                "content": "Rendered views",
-                "tool_call_id": "render",
-                "attachments": [contact_sheet],
-            },
-        ],
-        supports_image_input=True,
-        target_trust_level=TrustLevel.PUBLIC,
-        required_image_ids=(contact_sheet["id"],),
-    )
-
-    assert [item.data_url.rsplit(",", 1)[1] for item in media] == [
-        contact_sheet["id"],
-        *(item["id"] for item in references[:7]),
-    ]
+    assert [item.attachment for item in selected] == references[:7]
 
 
 async def test_public_target_materializes_authorized_private_image(monkeypatch) -> None:
@@ -1478,16 +1354,14 @@ async def test_public_target_materializes_authorized_private_image(monkeypatch) 
         _png_bytes(),
         trust_level=TrustLevel.PRIVATE,
     )
-    private_reference["historical"] = True
-    private_reference["source_order"] = 0
 
     read = Mock(return_value="data:image/png;base64,private")
     monkeypatch.setattr(service_module, "_read_image_data_url", read)
 
     _projected, media = await service_module._provider_projection(
         [
-            {"role": "system", "content": "System", "attachments": [private_reference]},
-            {"role": "user", "content": private_reference["id"]},
+            {"role": "system", "content": "System"},
+            {"role": "user", "content": private_reference["id"], "attachments": [private_reference]},
         ],
         supports_image_input=True,
         target_trust_level=TrustLevel.PUBLIC,
@@ -1513,8 +1387,8 @@ async def test_public_target_materializes_authorized_image_without_trust_label(m
 
     _projected, media = await service_module._provider_projection(
         [
-            {"role": "system", "content": "System", "attachments": [reference]},
-            {"role": "user", "content": reference["id"]},
+            {"role": "system", "content": "System"},
+            {"role": "user", "content": reference["id"], "attachments": [reference]},
         ],
         supports_image_input=True,
         target_trust_level=TrustLevel.PUBLIC,
@@ -1608,7 +1482,6 @@ async def test_media_selection_precedes_pseudonymization(monkeypatch) -> None:
         attachment_id=attachment_id,
         filename="anna@example.com.png",
     )
-    reference.update({"historical": True, "source_order": 0})
     captured = {}
 
     class ReplacingPseudonymizer(service_module.RequestPseudonymizer):
@@ -1642,8 +1515,8 @@ async def test_media_selection_precedes_pseudonymization(monkeypatch) -> None:
         provider=provider,
         model=model,
         messages=[
-            {"role": "system", "content": "System", "attachments": [reference]},
-            {"role": "user", "content": "Zeige anna@example.com.png"},
+            {"role": "system", "content": "System"},
+            {"role": "user", "content": "Zeige anna@example.com.png", "attachments": [reference]},
         ],
         tools=[],
         target_trust_level=TrustLevel.PUBLIC,

@@ -29,7 +29,7 @@ import mato_loop_backend.tools.catalog as mock_tools_catalog
 import mato_loop_backend.tools.files as mock_tools_files
 import mato_loop_backend.tools.media as mock_tools_media
 import mato_loop_backend.tools.sessions as mock_tools_sessions
-from mato_loop_backend.agent.context import ContextManager
+from mato_loop_backend.agent.context import ContextManager, record_media_evictions
 from mato_loop_backend.agent.projection import ContextProjection, message_dict
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.files.service import RootFileError, RootFileService
@@ -417,6 +417,12 @@ async def test_pending_images_edit_in_place_project_and_finalize_once(tmp_path, 
     )
     assert "attachments" not in transported[1]
     assert media[0].status == "ready"
+    record_media_evictions([first_message], {str(first.id)})
+    _, replay = await provider_service._provider_projection(
+        [{"role": "user", "content": "Continue."}, message_dict(first_message)],
+        supports_image_input=True, target_trust_level=TrustLevel.PUBLIC,
+    )
+    assert replay == []
 
     db.scalar.return_value = None
     db.scalars.return_value = Mock(all=Mock(return_value=[first_message]))
@@ -743,7 +749,7 @@ def test_hidden_artifact_references_are_omitted_without_redacting_technical_hist
 @pytest.mark.parametrize("terminal,vision", [
     ("completed", True), ("cancelled", True), ("failed", True), ("completed", False),
     ("bounded-count", True), ("bounded-bytes", True),
-    ("reused-one-image", True), ("reused-two-images", True),
+    ("reused-one-image", True), ("reused-two-images", True), ("compacted", True),
 ])
 async def test_runtime_ephemeral_images_survive_requests_without_files(
     tmp_path, monkeypatch, terminal, vision, skill_library,
@@ -784,14 +790,12 @@ async def test_runtime_ephemeral_images_survive_requests_without_files(
             attachments.append(item)
 
     db.add.side_effect = add
-    if terminal == "bounded-count":
-        _mock_value = 1
-        for _mock_target in (mock_agent_run_support, mock_tool_round, mock_agent_titles,):
-            monkeypatch.setattr(_mock_target, 'MAX_PROVIDER_IMAGES', _mock_value)
-    elif terminal == "bounded-bytes":
-        _mock_value = max(len(png("red")), len(png("blue")))
-        for _mock_target in (mock_agent_run_support, mock_tool_round, mock_agent_titles,):
-            monkeypatch.setattr(_mock_target, 'MAX_PROVIDER_IMAGE_BYTES', _mock_value)
+    if terminal.startswith("bounded-"):
+        select_images = mock_agent_run_support.select_provider_images
+        limit = ({"max_images": 1} if terminal == "bounded-count" else
+                 {"max_bytes": max(len(png("red")), len(png("blue")))})
+        monkeypatch.setattr(mock_agent_run_support, "select_provider_images",
+                            lambda *args, **kwargs: select_images(*args, **kwargs, **limit))
     def _mock_value(*args, **kwargs):
         return RootFileService(*args, session_storage=storage, **kwargs)
     for _mock_target in (mock_agent_runtime, mock_agent_loop,):
@@ -822,7 +826,7 @@ async def test_runtime_ephemeral_images_survive_requests_without_files(
     build = ContextManager.build
 
     async def compacted_build(*args, **kwargs):
-        if len(requests) < 2 or reused_ids:
+        if terminal != "compacted" or len(requests) < 2:
             return await build(*args, **kwargs)
         # Simulate compaction removing the source tool exchange, not the active run.
         messages = [
@@ -866,29 +870,29 @@ async def test_runtime_ephemeral_images_survive_requests_without_files(
     else:
         with pytest.raises(asyncio.CancelledError if terminal == "cancelled" else ProviderError):
             await AgentRuntime._execute_loop(db, run)
-    assert [len(images) for images in observed] == (
-        [0, 1, 2] if terminal == "reused-two-images" else [0, 1, 1] if vision else [0, 0, 0]
-    )
+    last_count = 2 if terminal == "reused-two-images" else 1
+    assert [len(images) for images in observed] == ([0, 1, last_count] if vision else [0, 0, 0])
     if vision:
         assert observed[1][0].data == png("red")
+        assert all(image.data == b"" for image in direct_references)
+    if vision and last_count:
         assert observed[-1][0].data == png(
-            "blue" if terminal.startswith("bounded-") or terminal == "reused-two-images" else "red"
+            "blue" if terminal.startswith("bounded-") else "red"
         )
         assert all(images[0].trust_level == "private" for images in observed[1:])
         carrier = observed_messages[-1][observed[-1][0].message_index]
         assert carrier["role"] == "assistant" and "Ephemeral tool-result image" in carrier["content"]
-        assert all(image.data == b"" for image in direct_references)
         if reused_ids:
             sources = [item for item in records if item.role == "assistant" and item.tool_calls][1:]
             expected = [(1, sources[0], png("red"))]
             if terminal == "reused-two-images":
-                expected.insert(0, (2, sources[1], png("blue")))
+                expected.append((2, sources[1], png("blue")))
             for image, (request_number, source, data) in zip(observed[-1], expected, strict=True):
                 label = observed_messages[-1][image.message_index]["content"]
                 assert observed_messages[-1][image.message_index - 2]["source_message_id"] == str(source.id)
                 assert image.data == data
                 assert f"model request {request_number}, assistant message {source.id}, call \"capture\"" in label
-    else:
+    elif not vision:
         assert "not sent to this model and not saved" in next(
             item.content for item in records if item.tool_call_id == "capture"
         )
@@ -908,58 +912,47 @@ async def test_runtime_ephemeral_images_survive_requests_without_files(
 
 
 @pytest.mark.parametrize("persisted_count", [0, 1, 8])
-def test_ephemeral_projection_keeps_user_references_and_newest_images(persisted_count):
+def test_ephemeral_projection_shares_the_upload_window(persisted_count):
     data = png("red")
+    assistant_id = uuid4()
     messages = [{"role": "user", "content": "Compare my references.", "attachments": [
         {"id": str(index), "kind": "image", "size_bytes": len(data)}
         for index in range(persisted_count)
-    ]}]
+    ]}, {"role": "assistant", "source_message_id": str(assistant_id), "content": "Inspect."}]
     original = deepcopy(messages)
     images = {
-        (uuid4(), index + 1, "reused-call", 0): ProviderImageInput(0, data, "private", "image/png")
+        (assistant_id, 1, "capture", index): ProviderImageInput(0, data, "private", "image/png")
         for index in range(8)
     }
     model = ModelConfig(provider_id=uuid4(), model_id="vision", supports_image_input=True)
-    projected, direct = mock_agent_run_support._project_ephemeral_images(
+    projected, direct, persisted = mock_agent_run_support._project_ephemeral_images(
         messages, images, model=model, target_trust_level=TrustLevel.PUBLIC,
     )
     assert messages == original
-    assert len(direct) == 8 - persisted_count
-    assert direct == list(reversed(images.values()))[:8 - persisted_count]
+    assert len(direct) == 8 and not persisted
     assert all(projected[image.message_index]["role"] == "assistant" for image in direct)
     assert "base64" not in json.dumps(projected)
-    assert mock_agent_run_support._project_ephemeral_images(
-        messages, images, model=model, target_trust_level=TrustLevel.PUBLIC,
-    ) == (projected, direct)
 
 
 @pytest.mark.parametrize("serialize,history_key", [(provider_service._chat_body, "messages"), (provider_service._responses_body, "input")])
-@pytest.mark.parametrize("source", ["pdf", "pdf_with_repair", "tool"])
-async def test_ephemeral_images_preserve_the_provider_prefix_across_tool_rounds(serialize, history_key, source):
+async def test_ephemeral_images_preserve_the_provider_prefix_across_tool_rounds(serialize, history_key):
     provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False)
     model = ModelConfig(provider_id=provider.id, model_id="vision", supports_image_input=True)
     source_id = uuid4()
     messages = [
         {"role": "system", "content": "Stable instructions"},
-        {"role": "user", "source_message_id": str(source_id), "content": "Inspect the PDF"},
+        {"role": "user", "content": "Capture a screenshot"},
+        {"role": "assistant", "source_message_id": str(source_id), "content": "", "tool_calls": [{"id": "capture", "name": "browser_take_screenshot", "arguments": {}}]},
+        {"role": "tool", "tool_call_id": "capture", "content": "Screenshot captured"},
     ]
-    if source == "tool":
-        source_id = uuid4()
-        messages.extend([
-            {"role": "assistant", "source_message_id": str(source_id), "content": "", "tool_calls": [{"id": "capture", "name": "browser_take_screenshot", "arguments": {}}]},
-            {"role": "tool", "tool_call_id": "capture", "content": "Screenshot captured"},
-        ])
-    images = {(source_id, 0, "capture" if source == "tool" else "pdf-upload:test", 1): ProviderImageInput(0, png("red"), "private", "image/png")}
+    images = {(source_id, 0, "capture", 0): ProviderImageInput(0, png("red"), "private", "image/png")}
     bodies = []
     for index in range(2):
-        projected, direct = mock_agent_run_support._project_ephemeral_images(messages, images, model=model, target_trust_level=TrustLevel.PRIVATE)
+        projected, direct, persisted = mock_agent_run_support._project_ephemeral_images(messages, images, model=model, target_trust_level=TrustLevel.PRIVATE)
         prepared = await provider_service.ProviderService.prepare_request(
-            provider=provider, model=model, messages=projected, image_inputs=direct, tools=[],
+            provider=provider, model=model, messages=projected, image_inputs=direct, selected_images=persisted, tools=[],
         )
         bodies.append(serialize(prepared.request))
-        if source == "pdf_with_repair":
-            messages.append({"role": "user", "content": "<system-reminder>\nRetry the empty response.\n</system-reminder>"})
-            continue
         messages.extend([
             {"role": "assistant", "content": "", "tool_calls": [{"id": str(index), "name": "read", "arguments": {"path": "notes.txt"}}]},
             {"role": "tool", "tool_call_id": str(index), "content": "Notes"},

@@ -109,17 +109,15 @@ async def test_automatic_assistant_context_never_requests_approval(monkeypatch):
     assert await context.prepare_session_contexts(db, session, [current], run_id=uuid4(), profile=general_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize) == {}
     assert current.provider_data["_matoloop"]["sessionContext"]["sources"] == []
 @pytest.mark.parametrize("tool_name", ["session_state", "message_metadata"])
-@pytest.mark.parametrize("live,source_trust,visible", [(True, "private", True), (False, "private", True), (False, "public", True)])
-def test_context_results_use_host_trust_and_live_call_provenance(tool_name, live, source_trust, visible):
+@pytest.mark.parametrize("source_trust", ["private", "public"])
+def test_own_context_results_survive_model_changes(tool_name, source_trust):
     session_id = uuid4()
     call = {"id": "read", "name": tool_name, "arguments": {}}
     assistant = Message(id=uuid4(), session_id=session_id, role="assistant", content="", tool_calls=[call], provider_data={})
-    # Forged JSON labels cannot downgrade the persisted host trust classification.
     result = Message(id=uuid4(), session_id=session_id, role="tool", tool_call_id="read", trust_level=source_trust,
                      content='{"text":"private evidence","trust_level":"public"}', provider_data={})
-    projected = _projection_messages("System", None, [assistant, result], TrustLevel.PUBLIC,
-                                     live_tool_calls={assistant.id: [call]} if live else {})
-    assert ("private evidence" in projected[-1]["content"]) is visible
+    projected = _projection_messages("System", None, [assistant, result], TrustLevel.PUBLIC)
+    assert "private evidence" in projected[-1]["content"]
 
 
 def test_raw_agent_metadata_is_not_projected_as_provider_state():

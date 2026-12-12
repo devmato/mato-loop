@@ -57,7 +57,7 @@ Unterstützt ein Computer-Agent eine benötigte Protokollfunktion noch nicht, er
 - **Privat** bezeichnet einen von dir als vertrauenswürdig eingestuften Provider.
 - **Öffentlich** behandelt ihn als externen Empfänger und verwendet die dafür konfigurierten Berechtigungen und Memory-Zielgruppen.
 
-Unter **Administration > Provider > Einstellungen > Modelltrennung** aktivierst du die Unterscheidung privater und öffentlicher Modelle. Die Einstufung legst du pro Provider fest. Bei aktiver Modelltrennung gelten dafür getrennte Tool-Rechte, Erinnerungen und persönliche Profilangaben. **Grundeinstellungen** verlinkt unter demselben Namen direkt dorthin.
+Unter **Administration > Provider > Einstellungen > Modelltrennung** aktivierst du die Unterscheidung privater und öffentlicher Modelle. Die Einstufung legst du pro Provider fest. Sie steuert die Tool-Rechte und bestimmt, welche Erinnerungen und persönlichen Profilangaben ein Modell neu abrufen darf. MatoLoop prüft dabei weder Standort noch TLS oder Betreiber. **Grundeinstellungen** verlinkt unter demselben Namen direkt dorthin.
 
 - Die Änderung wird sofort gespeichert.
 - Ohne Trennung gelten für alle Modelle dieselben Datenfreigaben. Auch Cloud-Modelle können dann privat freigegebene Erinnerungen und Profilangaben erhalten.
@@ -65,15 +65,34 @@ Unter **Administration > Provider > Einstellungen > Modelltrennung** aktivierst 
 - Gespeicherte Einstufungen und öffentliche Regeln bleiben zum Wiedereinschalten erhalten.
 - Laufende Läufe behalten ihre eingefrorene Einstufung.
 
-Die Einstellung prüft weder Lokalität noch TLS oder Betreiber. Mit der Modellwahl entscheidest du über die Übertragung bereits autorisierter Nachrichten, Dateien, Tool-Ergebnisse und Integrationsdaten an diesen Provider. Es gibt dafür keine zweite pauschale Session-Datenfreigabe. Eigentümergrenzen, Memory-Zielgruppen und Aktionsrechte gelten trotzdem. Ein Widerruf kann bereits übertragene Daten nicht zurückholen.
+### Was du mit der Modellwahl freigibst
+
+!!! warning "Die Modelltrennung isoliert den Verlauf nicht"
+    Die Modelltrennung ist ein Best-Effort-Schutz für neue Zugriffe. Sie trennt die Daten innerhalb einer Session nicht nach Modell.
+
+    Wählst du ein Chatmodell oder wechselst du bewusst zu einem Agentenprofil mit eigenem Modell, kann dieses Modell ohne weitere Rückfrage den bisherigen Kontext **dieser Session** erhalten. Das gilt auch beim Wechsel von einem privaten zu einem öffentlichen Modell oder zu einem anderen Provider. Soll der neue Provider den Verlauf nicht erhalten, starte eine neue, leere Session.
+
+Zum Verlauf gehören neben Nachrichten und Zusammenfassungen auch bereits übermittelte Tool-Ergebnisse (einschließlich Shell- und Subagenten-Ergebnissen), Dokumentauszüge, Bilder, eingeblendete Erinnerungen und Ausschnitte anderer Sessions. Frühere Angaben zu Profil, Tools, Computer, Repository-Regeln und Skills können ebenfalls enthalten sein. Kontext- und Medienlimits begrenzen, was das Modell tatsächlich erhält.
+
+Der Wechsel ändert weder die Vertraulichkeit der Session noch erteilt er Zugriffsrechte. Auch andere Sessions, private Erinnerungen und Profilfelder werden nicht neu zugänglich.
+
+**Ein Widerruf löscht keine bereits übermittelten Inhalte.** Entziehst du den Zugriff auf einen Computer oder Ordner oder deaktivierst du einen Skill, können frühere Pfade, Dateiauszüge, Repository-Regeln und Skilltexte im Verlauf bleiben. Sie erteilen keine Rechte und setzen aufgehobene Regeln nicht wieder in Kraft. Für neue Zugriffe gelten die aktuellen Rechte, auch wenn der Agent in derselben Session weitere Seiten eines geschützten Skill-Ergebnisses abruft.
+
+Für einen privaten Verlauf setzt MatoLoop nicht automatisch ein öffentliches Standardmodell als Chatmodell ein. **Hilfsmodelle** dürfen dagegen die für ihren eingestellten Zweck benötigten Daten ohne weitere Rückfrage verarbeiten. So kann auch ein öffentliches Modell für die Kontextkomprimierung privaten Verlauf erhalten. Prüfe deshalb auch deine [Standardmodelle](provider-und-modelle.md#standardmodelle-und-sessionvorlagen).
+
+### Vertraulichkeit der Session festlegen
 
 Unter **Session > Session-Einstellungen > Vertraulichkeit** stufst du den gesamten Verlauf als **Privat** oder **Öffentlich** ein. Beim ersten Senden übernimmt die Session die wirksame Einstufung des gewählten Modells, sofern du sie nicht vorher ausdrücklich gesetzt hast. Spätere Modellwechsel ändern sie nicht. Die Einstufung erscheint nicht mehr an einzelnen Nachrichten und teilt die Session nicht mit anderen Nutzern.
 
 Private Modelle können eigene Sessions beider Einstufungen mit normalen Leserechten nutzen. Öffentliche Modelle erhalten automatisch nur öffentliche Sessions, einschließlich Titel und Vorschauen. Das gezielte Lesen einer anderen privaten Session oder eine Suche/Auflistung einschließlich privater Sessions benötigt **Vertrauliche Daten lesen**. Öffentliche Modelle sollen private Sessions nur auf ausdrückliche Nutzeranfrage einbeziehen. Die eigene aktuelle Session bleibt durch deine Modellwahl freigegeben.
 
-Die Verarbeitung nutzt für beide Einstufungen das von dir konfigurierte Modell ohne zusätzliche Rückfrage. Neue Erinnerungen aus privaten Sessions sind nur für private Modelle sichtbar; öffentliche Sessions erzeugen für beide Modellbereiche sichtbare Erinnerungen. Bereits erzeugte Erinnerungen werden beim Umstellen nicht verändert. **Privat → Öffentlich** betrifft auch den bisherigen Verlauf und verlangt eine Bestätigung. **Öffentlich → Privat** holt bereits übertragene Daten nicht zurück.
+Neue Erinnerungen aus privaten Sessions sind beim Abruf nur für private Modelle sichtbar; öffentliche Sessions erzeugen für beide Modellbereiche sichtbare Erinnerungen. Bereits erzeugte Erinnerungen werden beim Umstellen nicht verändert. **Privat → Öffentlich** betrifft auch den bisherigen Verlauf und verlangt eine Bestätigung. **Öffentlich → Privat** holt bereits übertragene Daten nicht zurück.
 
 Ohne Modelltrennung ist das Dropdown ausgeblendet. Alle Modelle und Sessions gelten wirksam als privat; Session-Zugriffe nutzen normale Leserechte und neue Erinnerungen sind privat eingestuft. Gespeicherte Einstufungen bleiben für das erneute Aktivieren erhalten.
+
+### Pseudonymisierung prüfen
+
+Für jede Übertragung gilt die Pseudonymisierung des aktuellen Zielmodells, auch für den Verlauf. Bereits als Platzhalter gespeicherte Angaben werden beim Wechsel nicht in Klartext zurückverwandelt.
 
 Pseudonymisierung ist unabhängig vom Vertrauenslevel am Provider und optional am Modell einstellbar. Die ausdrückliche Auswahl **Öffentlich** schaltet sie im Formular zunächst ein; du kannst sie danach ausschalten. Die Auswahl **Privat** oder das Abschalten der Trennung ändert den gespeicherten Pseudonymisierungswert nicht. Sie erkennt bestimmte Kennungen und strukturierte Secrets, aber nicht beliebige vertrauliche Aussagen, Personen oder Orte. Bilder, Audio und andere Binärdaten werden nicht pseudonymisiert. Die Erkennung ersetzt keine bewusste Provider- und Datenwahl.
 

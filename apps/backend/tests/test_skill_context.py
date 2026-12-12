@@ -10,7 +10,11 @@ from runtime_helpers import _runtime_setup
 from tool_helpers import _context
 
 import mato_loop_backend.agent.loop as agent_loop
-from mato_loop_backend.agent.context import ContextManager
+from mato_loop_backend.agent.context import (
+    ContextManager,
+    ContextObservations,
+    transmitted_context_updates,
+)
 from mato_loop_backend.agent.projection import CHECKPOINT_HEADER, _projection_messages
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.agent.tool_round import persist_tool_result
@@ -219,8 +223,17 @@ async def test_large_skill_fits_or_uses_authorized_result_paging(monkeypatch, tm
     )
     recorded.id = uuid4()
     assert json.loads(recorded.content)["content"] == ""
-    replay = _projection_messages("System", None, [*records, reader, recorded], TrustLevel.PUBLIC, skill_results=results)
+    exchange = [*records, reader, recorded]
+    replay = _projection_messages("System", None, exchange, TrustLevel.PRIVATE, skill_results=results,
+                                  replay_destination={"trust": "private"})
     assert json.loads(replay[-1]["content"]) == json.loads(page.content)
+    destination = {"trust": "public"}
+    revoked = ContextManager.project_fixture(
+        "System", exchange, sent_updates=transmitted_context_updates(replay),
+        observations=ContextObservations(destination=destination), replay_destination=destination, skill_results={},
+    )
+    saved = next(message for message in revoked if message.get("tool_call_id") == call.id)
+    assert saved["content"] == replay[-1]["content"] and '"page"' in revoked[-1]["content"]
     # Paging the stored reader result must not reconstruct its guarded contents.
     call.arguments = {"message_id": str(recorded.id)}
     ctx.db.scalar.return_value = recorded

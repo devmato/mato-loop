@@ -5,15 +5,17 @@ import stat
 import subprocess
 import wave
 import zipfile
+from contextlib import nullcontext
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 from document_helpers import document_bytes, pdf_bytes
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import mato_loop_backend.agent.pdf_attachments as pdf_attachments
 import mato_loop_backend.media.attachments as media_attachments
 import mato_loop_backend.media.processing as media_processing
 from mato_loop_backend.agent.pdf_attachments import prepare_pdf_attachments
@@ -25,7 +27,7 @@ from mato_loop_backend.media.attachments import (
     classify_attachment,
 )
 from mato_loop_backend.models import ChatSession, Message
-from mato_loop_backend.providers.base import ProviderImageInput
+from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.settings import InstanceLimits, TrustLevel
 
 
@@ -121,8 +123,13 @@ def test_modern_documents_are_classified_and_extracted(document_format: str) -> 
         assert b"MatoLoop" in result.derived_files["content.txt"]
 
 
-@pytest.mark.parametrize("supports_images,page_count", [(True, 2), (False, 2), (True, 9)])
-async def test_pdf_upload_preview_uses_images_or_vision_and_rejects_stale_cache(tmp_path, supports_images, page_count):
+@pytest.mark.parametrize(
+    "supports_images,page_count,quota_failure",
+    [(True, 2, False), (False, 2, False), (True, 9, False), (True, 2, True)],
+)
+async def test_pdf_upload_preview_persists_images_or_uses_vision(
+    tmp_path, monkeypatch, supports_images, page_count, quota_failure,
+):
     session = ChatSession(id=uuid4(), user_id=uuid4())
     storage = SessionStorage(tmp_path / "sessions")
     storage.provision(session.id)
@@ -130,22 +137,65 @@ async def test_pdf_upload_preview_uses_images_or_vision_and_rejects_stale_cache(
     message = Message(id=uuid4(), session_id=session.id, role="user", content="Erkläre das Diagramm")
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = session
+    original_pdf = pdf_bytes(pages=page_count)
     attachment = await service.create_attachment(
-        db, message, pdf_bytes(pages=page_count), "application/pdf", kind="document",
-        filename="diagram.pdf", position=0,
+        db, message, original_pdf, "application/pdf", kind="document",
+        filename="diagram.pdf", position=0, metadata={"pdfPreview": True, "sourceFileRevision": 100},
     )
     message.attachments = [attachment]
     expected = list(range(1, page_count + 1)) if page_count <= 4 else [1]
     vision = AsyncMock(return_value={number: "A diagram" for number in expected})
-    images = {(uuid4(), 0, "pdf-upload:old", number): ProviderImageInput(0, b"old", "private") for number in range(8)}
-    cache = {}
-    options = dict(images=images, cache=cache, supports_images=supports_images, trust=TrustLevel.PRIVATE, handler=vision)
-    context = await prepare_pdf_attachments([message], service, **options)
-    preview = (len(images), vision.await_count, context[str(attachment.id)]["previewPages"] == expected)
+    db.scalar.side_effect = [session.id, *[value for i in range(len(expected)) for value in (session, i)]]
+    db.scalars.return_value = Mock(all=lambda: [attachment])
+    monkeypatch.setattr(pdf_attachments, "AsyncSessionFactory", lambda: nullcontext(db))
+    ephemeral = {}
+    options = dict(supports_images=supports_images, trust=TrustLevel.PRIVATE, handler=vision, ephemeral_images=ephemeral)
+    if quota_failure:
+        write_page = service.create_pdf_preview
+
+        async def write_with_quota(db, message, source, number, image):
+            if number == 2:
+                raise AttachmentError("attachment.userQuotaExceeded")
+            return await write_page(db, message, source, number, image)
+
+        monkeypatch.setattr(service, "create_pdf_preview", write_with_quota)
+
+    context, stored = await prepare_pdf_attachments(message, service, **options)
+    if quota_failure:
+        assert (context, stored) == ({}, False)
+        assert [item.filename for item in ephemeral.values() if item.data] == [f"diagram.pdf, page {n}" for n in expected]
+        db.commit.assert_not_awaited()
+        preview = db.add.call_args.args[0]
+        with pytest.raises(AttachmentError, match="attachment.notFound"):
+            await service.read_image(preview, session.id, current_only=True)
+        return
+    assert not ephemeral
     files = RootFileService(session.id, session_storage=storage)
     files.append_output_revision(attachment.file_id, pdf_bytes(pages=3))
-    await prepare_pdf_attachments([message], service, **options)
-    assert (preview, len(images), bool(cache)) == ((len(expected) if supports_images else 0, 0 if supports_images else 1, True), 0, False)
+    if not supports_images:
+        assert not stored and db.add.call_count == 1 and vision.await_count == 1
+        assert context[str(attachment.id)]["previewPages"] == expected
+        files.append_output_revision(attachment.file_id, original_pdf)
+        assert await prepare_pdf_attachments(message, service, **options) == ({}, False)
+        return
+
+    assert stored and not context and vision.await_count == 0
+    previews = [call.args[0] for call in db.add.call_args_list[1:]]
+    message.attachments.extend(previews)
+    assert "pdfPreview" not in attachment.metadata_json and "sourceFileRevision" not in attachment.metadata_json
+    assert [preview.metadata_json["pageNumber"] for preview in previews] == expected
+    assert [item["id"] for item in message_payload(message)["attachments"]] == [str(attachment.id)]
+
+    read = Mock(wraps=service.read_source)
+    monkeypatch.setattr(service, "read_source", read)
+    assert await prepare_pdf_attachments(message, service, **options) == ({}, False)
+    read.assert_not_called()
+    for preview in previews:
+        assert await service.read_image(preview, session.id, current_only=True)
+    files.delete_path("session", attachment.file_path, recursive=False)
+    for preview in previews:
+        with pytest.raises(AttachmentError, match="attachment.notFound"):
+            await service.read_image(preview, session.id, current_only=True)
 
 
 def test_claimed_corrupt_readable_formats_are_not_downgraded_to_generic_files() -> None:

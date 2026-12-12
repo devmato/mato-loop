@@ -2003,11 +2003,6 @@ async def test_persisted_edited_tool_call_keeps_final_arguments_and_provenance(
         provider_data={"finish_reason": "tool_calls"},
     )
     serialized_calls = list(assistant.tool_calls)
-    live_calls = [{
-        "id": "call-1",
-        "name": "calendar_create_event",
-        "arguments": {"summary": "Meeting"},
-    }]
     call = ToolCall(
         "call-1",
         "calendar_create_event",
@@ -2022,7 +2017,6 @@ async def test_persisted_edited_tool_call_keeps_final_arguments_and_provenance(
         run_id,
         assistant,
         serialized_calls,
-        live_calls,
         0,
         call,
         None,
@@ -2030,7 +2024,6 @@ async def test_persisted_edited_tool_call_keeps_final_arguments_and_provenance(
     )
 
     assert assistant.tool_calls[0]["arguments"]["summary"] == "Meeting mit Hans"
-    assert live_calls[0]["arguments"]["summary"] == "Meeting mit Hans"
     assert assistant.provider_data["_matoloop"]["userEditedToolCalls"] == {
         "call-1": {"summary": "Meeting mit Hans"}
     }
