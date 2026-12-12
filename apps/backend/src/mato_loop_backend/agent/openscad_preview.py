@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from mato_loop_backend.agent import run_support
+from mato_loop_backend.agent.interaction_context import is_current_user_record
 from mato_loop_backend.agent.run_support import (
     OPENSCAD_VISION_REQUEST_MAX_CHARACTERS,
     OPENSCAD_VISION_SYSTEM_PROMPT,
@@ -54,13 +55,11 @@ async def verify_preview(
     )
     if isinstance(render_payload, dict):
         verification = {"status": "unavailable"}
-        latest_user = next(
-            (item for item in reversed(records) if item.role == "user"), None
-        )
+        requests = [item for item in records if is_current_user_record(item)][-3:]
         source_trust = (
             TrustLevel.PRIVATE
             if tool_trust_level == TrustLevel.PRIVATE
-            or (latest_user is not None and latest_user.trust_level == TrustLevel.PRIVATE.value)
+            or any(item.trust_level == TrustLevel.PRIVATE.value for item in requests)
             else TrustLevel.PUBLIC
         )
         verification_target = None
@@ -79,14 +78,14 @@ async def verify_preview(
         if contact_sheet is not None and verification_target is not None:
             attachment_service = AttachmentService(run_id=run.id)
             image_bytes = len(contact_sheet)
+            parallel = {str(item.id) for item in records if getattr(item, "_parallel_history", False)}
             attachment_records = {
                 str(attachment.id): (attachment, record.trust_level)
-                for record in records
+                for record in records if str(record.id) not in parallel
                 for attachment in model_attachments(record)
             }
             selected_references = select_provider_images(
-                projected_messages,
-                target_trust_level=verification_target[2].value,
+                [item for item in projected_messages if item.get("source_message_id") not in parallel],
                 allowed_categories=frozenset({"user_upload", "downloaded"}),
                 max_images=7,
                 max_bytes=max(0, MAX_PROVIDER_IMAGE_BYTES - image_bytes),
@@ -122,9 +121,7 @@ async def verify_preview(
             try:
                 remaining_request_characters = OPENSCAD_VISION_REQUEST_MAX_CHARACTERS
                 recent_requests = []
-                for request_message in reversed(
-                    [item for item in records if item.role == "user"][-3:]
-                ):
+                for request_message in reversed(requests):
                     if remaining_request_characters <= 0:
                         break
                     request_content = request_message.content[:remaining_request_characters]

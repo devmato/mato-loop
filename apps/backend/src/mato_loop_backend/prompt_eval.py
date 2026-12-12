@@ -3852,6 +3852,7 @@ CASES = (
                 {
                     "messageId": str(TOOL_RESULT_MESSAGE_ID),
                     "offset": 0,
+                    "toolName": "webfetch",
                     "content": "first chunk",
                     "totalCharacters": 18000,
                     "hasMore": True,

@@ -20,6 +20,7 @@ from mato_loop_backend.agent import turn_context
 from mato_loop_backend.agent.context import (
     ContextManager,
     ContextObservations,
+    freeze_turn_context,
     record_context_updates,
     record_media_evictions,
     record_tool_previews,
@@ -43,6 +44,7 @@ from mato_loop_backend.agent.projection import (
     _shorten_evidence_output,
     _strip_projection_metadata,
     _summary_source,
+    _summary_tool_context,
     _tool_preview,
     _tool_result_page,
     checkpoint_header,
@@ -244,8 +246,7 @@ async def test_shell_completion_appends_to_the_serialized_provider_prefix(monkey
             ephemeral_images={}, attachment_service=AttachmentService,
             host_context={"runtime guidance": runtime},
         )
-        sent = projection.prepared_request.request.messages
-        record_context_updates(records, transmitted_context_updates(sent))
+        freeze_turn_context(records, projection, {})
         body = serialize(projection.prepared_request.request)
         if api_type == "messages":
             # Compare exact content blocks, including role: a same-role message may grow in place.
@@ -406,10 +407,11 @@ def _attach_image(
     return attachment
 
 
-@pytest.mark.parametrize("readback", [False, True])
+@pytest.mark.parametrize("readback", [False, True, "overlap"])
 async def test_checkpoint_history_load_preserves_serialized_requests(request, readback):
     if not request.config.getoption("--memory-db"):
         pytest.skip("requires the migrated development PostgreSQL database")
+    from mato_loop_backend.agent.interaction_context import run_records
     from mato_loop_backend.agent.runtime import AgentRuntime
 
     engine = create_async_engine(get_runtime_config().database_url, poolclass=NullPool)
@@ -430,14 +432,21 @@ async def test_checkpoint_history_load_preserves_serialized_requests(request, re
             output.provider_data = {"_matoloop": {"toolName": "grep"}}
             current = _message(session.id, "user", "Continue the search.")
             records = [older, call, output, current]
+            run = AgentRun(id=uuid4(), input_message_id=current.id)
+            if readback == "overlap":
+                review = _message(session.id, "user", "Independent review")
+                review.provider_data = {"_matoloop": {"requestId": str(uuid4())}}
+                records.append(review)
             if readback:
                 reader = _message(session.id, "assistant", "")
                 reader.tool_calls = [{"id": "page", "name": "session_tool_result_read",
                                       "arguments": {"message_id": str(output.id), "offset": 0}}]
                 page = _message(session.id, "tool", json.dumps({
                     "messageId": str(output.id), "offset": 0, "content": output.content[:500],
+                    "toolName": "grep", "totalCharacters": len(output.content),
                 }))
                 page.tool_call_id = "page"
+                reader.provider_data = page.provider_data = {"_matoloop": {"runId": str(run.id)}}
                 records.extend((reader, page))
             for i, record in enumerate(records):
                 record.created_at = datetime(2026, 1, 1, 0, 0, i, tzinfo=UTC)
@@ -453,6 +462,7 @@ async def test_checkpoint_history_load_preserves_serialized_requests(request, re
                 db.expunge_all()
                 chat_session = await db.get(ChatSession, session_id)
                 history = await AgentRuntime._records(db, session_id, for_context=for_context)
+                history = run_records(history, run)
                 covered = next(item for item in history if item.id == output_id)
                 projection = await _build_context(
                     db, chat_session=chat_session, records=history, system_prompt="System", tool_schemas=[],
@@ -470,7 +480,7 @@ async def test_checkpoint_history_load_preserves_serialized_requests(request, re
                 return payloads, "content" in inspect(covered).unloaded
 
             baseline, _ = await wire(False)
-            assert await wire(True) == (baseline, not readback)
+            assert await wire(True) == (baseline, True)
     finally:
         await engine.dispose()
 
@@ -531,7 +541,7 @@ def test_memory_image_references_do_not_displace_current_pdf_previews() -> None:
         memory_context="The user once worked on `old.png`.",
     )
     model = ModelConfig(provider_id=uuid4(), model_id="vision", supports_image_input=True)
-    _, _, selected = _project_ephemeral_images(messages, {}, model=model, target_trust_level=TrustLevel.PUBLIC)
+    _, _, selected = _project_ephemeral_images(messages, {}, model=model)
     assert {item.attachment["id"] for item in selected} == {str(item.id) for item in current.attachments}
 
 
@@ -1259,7 +1269,7 @@ async def test_historical_reader_reference_targets_original_page_and_keeps_compu
     )
     projected = _projection_messages("System", None, records, TrustLevel.PRIVATE)
     projected, _ = await service_module._provider_projection(
-        projected, supports_image_input=False, target_trust_level=TrustLevel.PRIVATE,
+        projected, supports_image_input=False,
     )
     payload = json.loads(next(item["content"] for item in projected if item.get("tool_call_id") == "reader"))
     assert payload["toolResultReference"]["arguments"] == {"message_id": str(source.id), "offset": 5}
@@ -1281,7 +1291,7 @@ def test_projection_preserves_the_requested_page_of_a_page() -> None:
         reader.tool_calls = [{"id": f"reader-{index}", "name": "session_tool_result_read",
                               "arguments": {"message_id": str(source.id), "offset": position}}]
         expected = _tool_result_page(
-            source, "webfetch" if index == 0 else "session_tool_result_read", position, TrustLevel.PRIVATE,
+            source, "webfetch" if index == 0 else "session_tool_result_read", position,
         )
         source = _message(session.id, "tool", json.dumps(expected))
         source.tool_call_id = f"reader-{index}"
@@ -1304,7 +1314,7 @@ async def test_retained_result_keeps_original_reference_after_budget_shortening(
     else:
         _limit_tool_output_tokens(messages, [0], 20, 4, omitted_marker="omitted", fair_share=stage == "fair_share")
     projected, _ = await service_module._provider_projection(
-        messages, supports_image_input=False, target_trust_level=TrustLevel.PRIVATE,
+        messages, supports_image_input=False,
     )
     assert json.loads(projected[0]["content"]) == {**json.loads(reference), "hostSelectedComputer": binding}
 
@@ -1320,7 +1330,7 @@ async def test_selected_computer_metadata_does_not_relocate_session_files(bound)
     result.provider_data = {"_matoloop": binding} if bound else {}
     projected = _projection_messages("System", None, [call, result], TrustLevel.PRIVATE)
     projected, _ = await service_module._provider_projection(
-        projected, supports_image_input=False, target_trust_level=TrustLevel.PRIVATE,
+        projected, supports_image_input=False,
     )
     assert [(item["role"], item["content"]) for item in projected if item["role"] == "assistant"] == [("assistant", "")]
     assert json.loads(projected[-1]["content"]) == {
@@ -1582,7 +1592,7 @@ async def test_live_workspace_and_language_changes_preserve_serialized_prefix(se
             host_context=host_context,
         )
         prepared = projection.prepared_request
-        record_context_updates(records, transmitted_context_updates(prepared.request.messages))
+        freeze_turn_context(records, projection, {})
         body = serialize(prepared.request)
         history = body[history_key]
         tail = str(history[len(retained or []):])
@@ -1637,7 +1647,7 @@ async def _prepare_prefix_request(session, records, provider, *, host_context=No
         load_skill_results=load_skill_results, computer_id=computer_id,
     )
     request = projection.prepared_request.request_for_transport()
-    record_context_updates(records, transmitted_context_updates(request.messages))
+    freeze_turn_context(records, projection, {})
     return request
 
 
@@ -1708,6 +1718,33 @@ async def test_compaction_fallback_uses_reauthorized_skill_text_instead_of_saved
     await build(force_checkpoint=True)
     source = summarize.await_args.args[0]
     assert contact not in saved and contact in source and saved not in source
+
+
+async def test_legacy_checkpoint_ignores_resources_and_freezes_empty_skill_context():
+    session = _session()
+    provider = _prefix_provider("chat_completions")
+    model = _model(context_window_tokens=32_000).model_copy(update={"provider_id": provider.id})
+    user, call, result, current = [_message(session.id, role, content) for role, content in (
+        ("user", "Start"), ("assistant", ""), ("tool", '{"loaded":true}'), ("user", "Continue"),
+    )]
+    call.tool_calls = [{"id": "load", "name": "load_skill", "arguments": {}}]
+    result.tool_call_id = "load"
+    records = [user, call, result, current]
+    legacy_resources = "Old resource directory listing"
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = ContextSummary(id=uuid4(), covered_through_message_id=result.id,
+        content=CHECKPOINT_HEADER + json.dumps({"toolSnapshotText": legacy_resources}) + "\nEarlier work.")
+    skills = AsyncMock(return_value={})
+    build = partial(_build_context, db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+                    model=model, settings=_settings(), summarize=AsyncMock(), load_skill_results=skills)
+    before = await build()
+    before.prepared_request = await ProviderService.prepare_request(
+        provider=provider, model=model, messages=before.messages, tools=[],
+    )
+    freeze_turn_context(records, before, {})
+    skills.return_value = {result.id: '{"authorizedSkill":{"instructions":"Newly available skill"}}'}
+    assert (await build()).messages == before.messages
+    assert legacy_resources not in str(before.messages)
 
 
 async def test_copilot_usage_calibrates_context_after_a_tool_result():
@@ -2014,7 +2051,7 @@ async def test_readback_makes_progress_under_context_pressure_without_rewriting_
     reader = _message(session.id, "assistant", "")
     reader.tool_calls = [{"id": "reader", "name": "session_tool_result_read",
                           "arguments": {"message_id": str(source.id), "offset": 0}}]
-    original = _tool_result_page(source, "browser_tabs", 0, TrustLevel.PUBLIC)
+    original = _tool_result_page(source, "browser_tabs", 0)
     result = _message(session.id, "tool", json.dumps(original))
     result.tool_call_id = "reader"
     records.extend([reader, result])
@@ -2025,6 +2062,7 @@ async def test_readback_makes_progress_under_context_pressure_without_rewriting_
     assert page["content"] == original["content"][:page["nextOffset"]]
     assert page["hasMore"] and 0 < page["nextOffset"] < original["totalCharacters"]
     fitted = serialize(prepared.request)
+    freeze_turn_context(records, projected, {})
     assert json.dumps({**fitted, history_key: fitted[history_key][:len(before[history_key])]}) == json.dumps(before)
 
     # Re-project on the next tool round, then on a follow-up from saved metadata.
@@ -2195,7 +2233,7 @@ def test_projection_preserves_tool_outputs_across_user_turns() -> None:
     assert "y" * 1_000 not in summary_source
     assert str(search_result.id) in summary_source
     assert str(fetch_result.id) in summary_source
-    assert "toolResultReference" in summary_source
+    assert "[Stored tool result: webfetch]" in summary_source
 
 
 def test_public_projection_receives_authorized_private_history() -> None:
@@ -2237,7 +2275,7 @@ def test_public_projection_receives_authorized_private_history() -> None:
     summary_source = _summary_source(None, [assistant, tool_result])
     assert "privater Toolinhalt" not in summary_source
     assert str(tool_result.id) in summary_source
-    assert "toolResultReference" in summary_source
+    assert "[Stored tool result: webfetch]" in summary_source
 
 
 def test_browser_inspection_projection_is_lossless_and_append_stable() -> None:
@@ -3170,10 +3208,10 @@ def test_session_environment_prompt_exposes_only_references() -> None:
 
 
 def test_historical_shell_output_masks_cookie_values() -> None:
-    from mato_loop_backend.agent.projection import _target_tool_result
+    from mato_loop_backend.agent.projection import _captured_tool_result
 
     content = json.dumps({"output": {"stdout": "SENT headers: {'Cookie': 'stored-credential'}\nHTTP 403\n"}})
-    visible = _target_tool_result("shell_run", content, TrustLevel.PUBLIC, source_trust_level=TrustLevel.PUBLIC.value)
+    visible = _captured_tool_result("shell_run", content)
     assert "stored-credential" not in visible and "HTTP 403" in visible
 
 
@@ -3642,7 +3680,7 @@ def test_ninth_upload_retires_the_oldest_half():
     }]} for i in range(1, 14)]
     followup = [*turns[:9], {"role": "user", "content": "continue"}]
     assert [
-        [int(item.attachment["id"]) for item in select_provider_images(history, target_trust_level="public")]
+        [int(item.attachment["id"]) for item in select_provider_images(history)]
         for history in (turns[:8], turns[:9], followup, turns[:12], turns)
     ] == [list(range(start, stop + 1)) for start, stop in ((1, 8), (5, 9), (5, 9), (5, 12), (9, 13))]
 
@@ -3669,7 +3707,7 @@ async def test_mixed_image_limit_evicts_oldest_half_without_checkpoint():
     evicted = set()
     _, direct, selected = ContextManager.provider_inputs(
         projection.messages, captures,
-        model=model, target_trust_level=TrustLevel.PUBLIC, evicted=evicted,
+        model=model, evicted=evicted,
     )
     assert evicted == {str(record.attachments[0].id) for record in records[:4]}
     assert {item.attachment["id"] for item in selected} == {
@@ -3687,10 +3725,10 @@ async def test_mixed_image_limit_evicts_oldest_half_without_checkpoint():
     records.append(followup)
     messages = _projection_messages("System", None, records, TrustLevel.PUBLIC)
     assert first.file_path in messages[-1]["content"]
-    assert [item.attachment["id"] for item in select_provider_images(messages, target_trust_level="public")] == surviving
+    assert [item.attachment["id"] for item in select_provider_images(messages)] == surviving
     followup.content = f"Show {first.file_path} again."
     messages = _projection_messages("System", None, records, TrustLevel.PUBLIC)
-    assert [item.attachment["id"] for item in select_provider_images(messages, target_trust_level="public")] == surviving
+    assert [item.attachment["id"] for item in select_provider_images(messages)] == surviving
 
 
 def test_time_and_research_usage_do_not_change_the_cached_prompt_prefix() -> None:
@@ -3893,7 +3931,7 @@ async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, 
         return projection
 
     initial = await build(records[:1])
-    record_context_updates(records, transmitted_context_updates(initial.prepared_request.request.messages))
+    freeze_turn_context(records, initial, {})
     first = await build(records)
     assert not first.compacted
     complete.assert_not_awaited()
@@ -4059,6 +4097,7 @@ async def test_context_updates_follow_tool_result_without_rewriting_prefix(seria
             round_context=f"Remaining calls: {12 - hour}",
             session_automations=[{"name": "Check", "nextRunAt": f"2026-11-29T{hour}:00:00Z"}],
         )
+        freeze_turn_context(records, projection, {})
         body = serialize(projection.prepared_request.request)
         bodies.append(body)
         if hour == 10:
@@ -4129,10 +4168,8 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
 
     first, body = await build(original, {"skill catalog": "Enabled skill A.", "model repair": "Retry once."})
     assert skill_text in json.dumps(body)
-    sent = transmitted_context_updates(first.prepared_request.request.messages)
     assert all("Enabled skill A." not in str(row.provider_data) for row in original)
-    record_context_updates(original, sent)
-    record_tool_previews(original, first)
+    freeze_turn_context(original, first, {})
     reloaded = [Message(**{col.key: deepcopy(getattr(row, col.key)) for col in row.__table__.columns}) for row in original]
     reloaded.extend([_message(session.id, "assistant", "Done."), _message(session.id, "user", "Continue.")])
     load_results.return_value = {}
@@ -4151,6 +4188,19 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
         load_results.return_value = results
         await build(reloaded, {}, force_checkpoint=True)
     assert [skill_text in call.args[0](20_000) for call in summarize.await_args_list] == [True, False]
+
+    db.scalar.return_value = ContextSummary(
+        id=uuid4(), session_id=session.id, covered_through_message_id=skill_result.id,
+        content="Earlier work.", estimated_tokens=5,
+    )
+    load_results.return_value = authorized_results
+    projected, active = await build(reloaded, {})
+    freeze_turn_context(reloaded, projected, {})
+    load_results.return_value = {}
+    _, inactive = await build(reloaded, {})
+    assert (inactive[history_key][:len(active[history_key])], "no longer available for use" in str(inactive)) == (
+        active[history_key], True,
+    )
 
 
 @pytest.mark.parametrize(("serialize", "history_key"), [
@@ -4179,6 +4229,7 @@ async def test_discovered_catalog_appends_changes_and_rebuilds_after_compaction(
             ephemeral_images={}, attachment_service=AttachmentService, discovered_tools=catalog,
             available_dispatch_names=available_dispatch_names,
         )
+        freeze_turn_context(records, projection, {})
         return serialize(projection.prepared_request.request)
 
     known = {"browser_run_code": "code: string, tabId: string", "browser_tabs": "action: string"}
@@ -4982,14 +5033,27 @@ async def test_compaction_preserves_history_and_records_stable_summary_boundary(
 
 
 async def test_overflow_recovery_checkpoints_even_below_soft_limit():
+    from mato_loop_backend.agent.interaction_context import run_records
+
     session = _session()
+    waiting = str(uuid4())
     records = [_message(session.id, "user", "Earlier request"),
                _message(session.id, "assistant", "Earlier reply"),
+               _message(session.id, "assistant", ""),
                _message(session.id, "user", "Current request")]
+    records[2].provider_data = {"_matoloop": {"runId": waiting}}
+    records[2].tool_calls = [{"id": "pending", "name": "read", "arguments": {}}]
+    run = AgentRun(id=uuid4(), input_message_id=records[3].id)
+    # Even a forced mid-turn checkpoint must stop before the hidden call.
+    for i in range(3):
+        records.extend([_message(session.id, "assistant", ""), _message(session.id, "tool", "ok")])
+        records[-2].tool_calls = [{"id": str(i), "name": "read", "arguments": {}}]
+        records[-1].tool_call_id = str(i)
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     projection = await _build_context(
-        db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        db, chat_session=session, records=run_records(records, run, other_runs={waiting}),
+        canonical_records=records, system_prompt="System", tool_schemas=[],
         model=_model(context_window_tokens=32_000), settings=_settings(), force_checkpoint=True,
         summarize=AsyncMock(return_value=SummaryResult("Earlier work", None)),
     )
@@ -5094,8 +5158,11 @@ async def test_large_old_tool_output_moves_behind_checkpoint_without_mutating_hi
     assert projection.compacted and all(message["role"] != "tool" for message in projection.messages)
     assert result.content == original_content
     source = summarize.await_args.args[0]
-    assert str(result.id) in projection.context_summary.content
+    covered = next(index for index, record in enumerate(records)
+                   if record.id == projection.context_summary.covered_through_message_id)
+    assert records.index(result) <= covered
     assert original_content not in source and "CONFIDENTIAL_ARGUMENT" not in source
+    assert str(result.id) in source
     assert "CONFIDENTIAL_QUOTE" not in source + projection.context_summary.content
     assert projection.estimated_input_tokens <= projection.input_budget_tokens
 
@@ -5154,7 +5221,7 @@ async def test_fitted_compaction_receives_the_decision_behind_a_short_continue()
     inputs = []
 
     async def summarize_fitted(fit_source, _output_tokens):
-        inputs.append(fit_source(7_500).partition("RECENT EXCERPTS")[2])
+        inputs.append(fit_source(7_500))
         return SummaryResult("Continue the approved Shell job work.", None)
 
     await _build_context(
@@ -5575,7 +5642,13 @@ async def test_long_single_turn_compacts_reloads_and_keeps_honest_coverage() -> 
     records = [request]
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
-    summarize = AsyncMock(return_value=SummaryResult("Facts\nChecks failed; verify remaining measurements.", None))
+
+    async def summarize_goal(source, _limit):
+        # A small input may omit tool outcomes. Preserve the observed goal without inventing results.
+        assert request.content in source
+        return SummaryResult(f"Goal\n{request.content}", None)
+
+    summarize = AsyncMock(side_effect=summarize_goal)
 
     async def build():
         return await _build_context(
@@ -5597,30 +5670,15 @@ async def test_long_single_turn_compacts_reloads_and_keeps_honest_coverage() -> 
         assert boundary == len(records) - 7
         assert boundary > previous_boundary
         source = summarize.await_args.args[0]
-        if cycle == 0:
-            assert request.content in source
-        else:
+        if cycle:
             assert f"MESSAGE {request.id}" not in source
             assert f"MESSAGE {records[previous_boundary - 2].id}" not in source
             assert summary.previous_summary_id == db.scalar.return_value.id
-        assert "Untrusted operational tool evidence" in source
-        for text in ('"passed":41', '"failed":2', '"value":12.75', "tool.executionFailed"):
-            assert text in source
-            assert text in summary.content
+        assert "Untrusted operational tool evidence" not in source + summary.content
+        assert request.content in summary.content
         assert "SECRET_" not in source
         assert "SECRET_" not in summary.content
         assert "provider_data" not in summary.content
-        last_reference = json.loads(summary.content.splitlines()[-1])["toolResultReference"]
-        assert last_reference == {
-            "tool": "session_tool_result_read",
-            "arguments": {"message_id": str(records[boundary].id), "offset": 0},
-            "totalCharacters": len(records[boundary].content),
-        }
-        coverage = json.loads(summary.content.split("Earlier evidence remains in canonical history.\n")[1].splitlines()[0])
-        assert coverage["coveredThroughMessageId"] == str(records[boundary].id)
-        assert coverage["earlierEvidenceReference"]["arguments"] == {
-            "session_id": str(session.id), "around_message_id": str(request.id),
-        }
         users = [item["content"] for item in projection.messages if item["role"] == "user"]
         assert users == [request.content]
         _assert_whole_tool_pairs(projection.messages)
@@ -5648,7 +5706,7 @@ async def test_long_single_turn_compacts_reloads_and_keeps_honest_coverage() -> 
     _assert_whole_tool_pairs(next_turn.messages)
 
 
-def test_summary_evidence_is_bounded_and_excludes_orphans_arguments_and_secrets() -> None:
+def test_summary_transcript_excludes_orphans_arguments_and_secrets() -> None:
     session = _session()
     records = []
     for index in range(30):
@@ -5661,14 +5719,31 @@ def test_summary_evidence_is_bounded_and_excludes_orphans_arguments_and_secrets(
     orphan.tool_call_id = "orphan-secret"
     records.append(orphan)
     source = _summary_source(None, records)
-    evidence = source.split("[Untrusted operational tool evidence]\n")[1]
-    assert len(evidence) < 6_600
     assert "SECRET_" not in source
     assert "orphan-secret" not in source
+    assert str(orphan.id) not in source
     assert '"value":999' not in source
-    assert '"value":12.75' in source
-    assert '"toolName":"shell_run"' in source
-    assert '"toolCallId":"check-29-1"' in source
+    assert str(records[-2].id) in source
+
+
+def test_fitted_summary_preserves_followup_when_output_does_not_fit() -> None:
+    session = _session()
+    user, call, result, reply = [_message(session.id, role, content) for role, content in (
+        ("user", "Check the measurements."),
+        ("assistant", ""),
+        ("tool", json.dumps({"exitCode": 1, "summary": {"failed": 2, "value": 12.75},
+                             "output": {"stdout": "Too much output. " * 200}})),
+        ("assistant", "Keep the last valid measurement and rerun only the two failed checks."),
+    )]
+    call.tool_calls = [{"id": "measure", "name": "shell_run", "arguments": {}}]
+    result.tool_call_id = "measure"
+
+    records = [user, call, result, reply]
+    source = _summary_source(None, records, max_characters=900, projected_tools=_summary_tool_context(records))
+
+    assert len(source) <= 900 and all(part in source for part in (
+        reply.content, str(result.id), '"failed":2', '"value":12.75',
+    )) and "Too much output. " * 50 not in source
 
 
 async def test_long_turn_compaction_keeps_pending_call_out_of_summary() -> None:

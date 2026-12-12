@@ -1,4 +1,3 @@
-from copy import deepcopy
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -40,12 +39,6 @@ async def test_public_context_requires_sensitive_permission_even_current_session
     assert permission.capability == "session.read_sensitive"
 
 
-def test_private_context_tool_result_is_not_replayed_to_public_model():
-    from mato_loop_backend.agent.projection import _target_tool_result
-
-    assert "private evidence" not in _target_tool_result("session_state", '{"blocks":[{"text":"private evidence"}],"trust_level":"private"}', TrustLevel.PUBLIC)
-
-
 async def test_snapshot_is_turn_local_and_survives_revoked_permission(monkeypatch):
     session = source()
     db = AsyncMock(spec=AsyncSession)
@@ -55,13 +48,15 @@ async def test_snapshot_is_turn_local_and_survives_revoked_permission(monkeypatc
     monkeypatch.setattr(context, "assistant_session_id", AsyncMock(return_value=None))
     authorize = AsyncMock(return_value=PermissionDecision.ALLOW)
     run_id = uuid4()
-    first = await context.prepare_session_contexts(db, session, [current], run_id=run_id, profile=plan_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize)
-    current.provider_data = deepcopy(current.provider_data)
+    staged = {}
+    first = await context.prepare_session_contexts(db, session, [current], run_id=run_id, profile=plan_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize, turn_metadata=staged)
+    assert current.provider_data == {}
+    current.provider_data = {"_matoloop": staged[current.id]}
     session.session_profile["context_state"]["blocks"][0]["text"] = "replacement"
-    second = await context.prepare_session_contexts(db, session, [current], run_id=run_id, profile=plan_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize)
+    second = await context.prepare_session_contexts(db, session, [current], run_id=run_id, profile=plan_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize, turn_metadata={})
     assert second == first and "private evidence" in second[current.id]
     authorize.return_value = PermissionDecision.ASK
-    assert await context.prepare_session_contexts(db, session, [current], run_id=uuid4(), profile=plan_profile(), trust_level=TrustLevel.PUBLIC, authorize=authorize) == first
+    assert await context.prepare_session_contexts(db, session, [current], run_id=uuid4(), profile=plan_profile(), trust_level=TrustLevel.PUBLIC, authorize=authorize, turn_metadata={}) == first
     authorize.assert_awaited_once_with(permission)
 
 
@@ -80,9 +75,13 @@ async def test_assistant_context_prefix_survives_mode_changes_and_revocation(mon
     followup = Message(id=uuid4(), session_id=session.id, role="user", content="Plan the next step.")
 
     async def wire(records, profile):
+        staged = {}
         contexts = await context.prepare_session_contexts(
-            db, session, records, run_id=uuid4(), profile=profile, trust_level=TrustLevel.PRIVATE, authorize=authorize,
+            db, session, records, run_id=uuid4(), profile=profile, trust_level=TrustLevel.PRIVATE, authorize=authorize, turn_metadata=staged,
         )
+        for item in records:
+            if item.id in staged:
+                item.provider_data = {"_matoloop": staged[item.id]}
         messages = _projection_messages("Host rules.", None, records, TrustLevel.PRIVATE, session_contexts=contexts)
         return _chat_body(ProviderRequest(model="test", messages=messages))["messages"]
 
@@ -106,8 +105,9 @@ async def test_automatic_assistant_context_never_requests_approval(monkeypatch):
         return (assistant if target_id == assistant.id else session), session_permission(target_id)
     monkeypatch.setattr(context, "context_session_permission", target)
     authorize = AsyncMock(return_value=PermissionDecision.ASK)
-    assert await context.prepare_session_contexts(db, session, [current], run_id=uuid4(), profile=general_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize) == {}
-    assert current.provider_data["_matoloop"]["sessionContext"]["sources"] == []
+    staged = {}
+    assert await context.prepare_session_contexts(db, session, [current], run_id=uuid4(), profile=general_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize, turn_metadata=staged) == {}
+    assert staged[current.id]["sessionContext"]["sources"] == []
 @pytest.mark.parametrize("tool_name", ["session_state", "message_metadata"])
 @pytest.mark.parametrize("source_trust", ["private", "public"])
 def test_own_context_results_survive_model_changes(tool_name, source_trust):
@@ -132,9 +132,11 @@ def test_raw_agent_metadata_is_not_projected_as_provider_state():
     ("message_metadata", '{"messages":[{"namespaces":{"note":{"data":{"text":"private evidence"},"trustLevel":"private"}}}]}'),
 ])
 def test_legacy_private_results_cannot_use_old_public_message_stamp(name, content):
-    from mato_loop_backend.agent.projection import _target_tool_result
+    from mato_loop_backend.tools.sessions import _message_item
 
-    assert "private evidence" not in _target_tool_result(name, content, TrustLevel.PUBLIC, source_trust_level="public")
+    message = Message(id=uuid4(), role="tool", content=content, trust_level="public")
+    item, _ = _message_item(message, 12_000, {message.id: name}, TrustLevel.PUBLIC, reference_tool_results=False)
+    assert "private evidence" not in item["content"]
 
 
 @pytest.mark.parametrize("tool_name", ["session_state", "message_metadata"])
@@ -150,7 +152,7 @@ def test_session_read_uses_persisted_result_trust(tool_name, source_trust, visib
 
 
 def test_session_read_keeps_private_result_with_its_run_when_call_ids_repeat():
-    from mato_loop_backend.agent.projection import _tool_names_by_message_id
+    from mato_loop_backend.agent.projection import _ToolHistory
     from mato_loop_backend.tools.sessions import _message_item
 
     first, second = str(uuid4()), str(uuid4())
@@ -160,6 +162,6 @@ def test_session_read_keeps_private_result_with_its_run_when_call_ids_repeat():
     result = Message(id=uuid4(), role="tool", tool_call_id="reused", trust_level="private",
                      content='{"text":"private evidence","trust_level":"public"}',
                      provider_data={"_matoloop": {"runId": first}})
-    item, _ = _message_item(result, 12_000, _tool_names_by_message_id([*calls, result]),
+    item, _ = _message_item(result, 12_000, _ToolHistory([*calls, result]).names,
                             TrustLevel.PUBLIC, reference_tool_results=False)
     assert "private evidence" not in item["content"]

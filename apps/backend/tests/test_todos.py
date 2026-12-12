@@ -77,11 +77,11 @@ def test_display_hides_only_terminal_todos_from_an_earlier_run(status):
 
 def _todo_exchange(todos, *, error_code=None):
     call_id = str(uuid4())
+    result = _todo_message(todos, error_code=error_code)
     call = Message(
-        id=uuid4(), session_id=uuid4(), role="assistant", content="",
+        id=uuid4(), session_id=result.session_id, role="assistant", content="",
         tool_calls=[{"id": call_id, "name": "todo_write", "arguments": {"todos": todos}}],
     )
-    result = _todo_message(todos, error_code=error_code)
     result.tool_call_id = call_id
     return [call, result]
 

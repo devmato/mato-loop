@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -7,7 +8,15 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent.context import _model_order
-from mato_loop_backend.agent.projection import _projection_messages, _summary_evidence, message_dict
+from mato_loop_backend.agent.projection import (
+    _SUMMARY_EVIDENCE_MARKER,
+    CHECKPOINT_HEADER,
+    SKILL_CHECKPOINT_MARKER,
+    _projection_messages,
+    checkpoint_header,
+    checkpoint_text,
+    message_dict,
+)
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.media.attachments import AttachmentService, latest_image_references
@@ -65,7 +74,7 @@ async def test_fork_copies_conversation_and_files_and_handles_transaction_failur
                              content=f"Facts\nKeep {session_id} unchanged.\n## Source message IDs\n{second}\n", created_at=now)
     fallback_prefix = "Goal\nContinue\n\nFacts and earlier context\n"
     fallback = ContextSummary(id=uuid4(), session_id=session_id, covered_through_message_id=direct,
-                              content=fallback_prefix + _summary_evidence(_model_order(messages)),
+                              content=fallback_prefix + _SUMMARY_EVIDENCE_MARKER + f'{{"messageId":"{result}"}}',
                               created_at=now, is_fallback=True)
     db = AsyncMock(spec=AsyncSession)
     db.scalar.side_effect = [source, False, False, *([None] if project else []), None]
@@ -110,9 +119,38 @@ async def test_fork_copies_conversation_and_files_and_handles_transaction_failur
            messages[0].content, messages[1].tool_calls,
           [{"root": "session", "rootIdentity": str(target.id), "filename": "note.txt", "path": "note.txt"}],
           target.id, copied_messages[0].id, "updated", "updated", [messages[-1].content],
-          fallback_prefix + _summary_evidence(_model_order(copied_messages)))
+          fallback_prefix + _SUMMARY_EVIDENCE_MARKER + f'{{"messageId":"{copied_messages[-1].id}"}}')
     storage.remove_session(session_id, project_id)
     assert AttachmentService(storage).read_derived_text(copied_attachment, target.id) == "original"
+
+
+async def test_fork_projects_reauthorized_skill_checkpoint_as_active(tmp_path, monkeypatch):
+    user_id, session_id = uuid4(), uuid4()
+    now = datetime.now(UTC)
+    result = Message(id=uuid4(), session_id=session_id, role="tool", tool_call_id="load",
+                     content='{"loaded":true}', created_at=now, attachments=[])
+    authorized = '{"authorizedSkill":{"instructions":"Use this skill when relevant."}}'
+    header = {"skillCheckpoint": {"wire": f"[Host skill checkpoint]\n{authorized}\n[End host skill checkpoint]",
+                                  "binding": {}, "skills": {str(result.id): result.tool_call_id}}}
+    summary = ContextSummary(id=uuid4(), session_id=session_id, covered_through_message_id=result.id,
+                             content=CHECKPOINT_HEADER + json.dumps(header) + "\n<summary>History</summary>",
+                             created_at=now)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.side_effect = [ChatSession(id=session_id, user_id=user_id, title="Source"), False, False, None]
+    db.scalars.side_effect = [Mock(all=Mock(return_value=[result])), Mock(all=Mock(return_value=[summary]))]
+    storage = SessionStorage(tmp_path / "sessions")
+    storage.provision(session_id, user_id=user_id)
+    monkeypatch.setattr(fork, "SessionStorage", lambda: storage)
+    monkeypatch.setattr(fork.SettingsStore, "load", AsyncMock(return_value=InstanceLimits()))
+
+    await fork.fork_session(db, session_id, user_id)
+
+    _, copied_result, copied_summary = [call.args[0] for call in db.add.call_args_list]
+    checkpoint = SimpleNamespace(covered_through_message_id=copied_summary.covered_through_message_id,
+                                 header=checkpoint_header(copied_summary.content), content=checkpoint_text(copied_summary.content))
+    projected = _projection_messages("System", checkpoint, [], TrustLevel.PRIVATE,
+                                    available_records=[copied_result], skill_results={copied_result.id: authorized})
+    assert next(item["_host_inactive_checkpoint_skills"] for item in projected if SKILL_CHECKPOINT_MARKER in item) == []
 
 
 async def test_fork_removes_background_shell_job_references_and_output(tmp_path, monkeypatch):

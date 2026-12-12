@@ -4407,6 +4407,57 @@ def _mock_tool_result_history(context, message, tool_name) -> None:
     context.db.scalars.return_value.all.return_value = [origin, message]
 
 
+async def test_calendar_resource_can_be_read_after_its_exchange_is_compacted(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from context_helpers import _build_context
+
+    from mato_loop_backend.integrations.caldav import adapter
+    from mato_loop_backend.models import ContextSummary
+    from mato_loop_backend.settings import AgentRuntimeSettings
+
+    result_id = uuid4()
+    readback = ToolCall("read-calendar", "session_tool_result_read", {"message_id": str(result_id)})
+    context = _context(tmp_path, readback)
+    calendar = {"calendarKey": "calendar:work-archive", "name": "Work archive"}
+    result = Message(id=result_id, session_id=context.session.id, role="tool", content=json.dumps({"calendars": [calendar]}))
+    _mock_tool_result_history(context, result, "calendar_list_calendars")
+    records = [*context.db.scalars.return_value.all.return_value,
+               Message(id=uuid4(), session_id=context.session.id, role="user", content="Look up the calendar again.")]
+    context.db.scalar.return_value = ContextSummary(id=uuid4(), covered_through_message_id=result.id,
+                                                     content="The available calendars were listed.")
+    projected = await _build_context(
+        context.db, chat_session=context.session, records=records, system_prompt="System", tool_schemas=[],
+        model=ModelConfig(provider_id=uuid4(), model_id="test", context_window_tokens=32_000),
+        settings=AgentRuntimeSettings(), summarize=AsyncMock(),
+    )
+    assert calendar["calendarKey"] not in str(projected.messages)
+
+    # Discovery must use the current account, not the resource list behind the checkpoint.
+    account = IntegrationInstance(name="Work", integration_type="calendar", adapter_type="caldav",
+                                  config={"base_url": "https://calendar.example.test", "username": "test"})
+    context.integration_settings = IntegrationSettings(instances=[account])
+    monkeypatch.setattr(ToolContext, "current_integrations", AsyncMock(return_value=context.integration_settings))
+    monkeypatch.setattr(mock_tools_access, "profile_tool_settings", AsyncMock(return_value=context.tool_settings))
+    client = AsyncMock()
+    client.discover.return_value = SimpleNamespace(calendars=[adapter.CalDavCalendar(
+        key="a" * 32, href="https://calendar.example.test/current/", name="Current", privileges=frozenset({"read"}),
+    )])
+    selected = MagicMock()
+    selected.return_value.__aenter__.return_value = (client, None)
+    monkeypatch.setattr(adapter, "_selected_client", selected)
+    monkeypatch.setattr(adapter, "_remember_resource_labels", AsyncMock())
+    tools = tool_registry.effective(context.integration_settings, tool_settings=context.tool_settings)
+    context.tool_call = ToolCall("discover", "calendar_list_calendars", {"integration_id": str(account.id)})
+    fresh = await tools.execute(context.tool_call, context)
+    assert json.loads(fresh.content)["calendars"][0]["calendarKey"] == "calendar:" + "a" * 32
+
+    context.tool_call = readback
+    context.db.scalar.return_value = result
+    page = await tool_registry.execute(readback, context)
+    assert json.loads(json.loads(page.content)["content"])["calendars"] == [calendar]
+
+
 @pytest.mark.parametrize("tool_name", ["secret_input", "session_tool_result_read"])
 @pytest.mark.parametrize("assignment", ["active", "removed", "other_owner", "revoked"])
 async def test_historical_secret_input_filters_expired_references(tmp_path, tool_name, assignment) -> None:
@@ -4502,6 +4553,7 @@ async def test_session_tool_result_read_pages_survive_projection(tmp_path, tool_
     statement = context.db.scalars.await_args.args[0]
     assert "messages.session_id =" in str(statement)
     assert "ORDER BY messages.created_at, messages.id" in str(statement)
+    assert "messages.content" not in str(statement).split("FROM messages", 1)[0]
     assert context.session.id in statement.compile().params.values()
     assert len(chunks[0]) == 12_000
     assert "".join(chunks) == expected

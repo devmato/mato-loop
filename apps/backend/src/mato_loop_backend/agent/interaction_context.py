@@ -14,57 +14,80 @@ def projection_copy(item):
                            attachments=list(item.attachments))
 
 
-def tool_batches(records):
+def tool_batches(records, *, require_provenance=False):
     """Pair results with the preceding call occurrence in the same run and batch."""
     latest = {}
     results = {}
+    legacy_batch = None
     for index, item in enumerate(records):
         run_id = (item.provider_data or {}).get("_matoloop", {}).get("runId")
+        # Ordering can cross turns. A legacy read requires an uninterrupted batch.
+        if require_provenance and (run_id or item.role != "tool"):
+            legacy_batch = index
         if item.role == "assistant":
             for call in item.tool_calls or []:
                 if call.get("id"):
                     latest[run_id, call["id"]] = index
         elif item.role == "tool":
             batch = latest.get((run_id, item.tool_call_id))
-            if batch is not None:
+            if require_provenance and not run_id and batch != legacy_batch:
+                continue
+            if batch is not None and records[batch].session_id == item.session_id:
                 results.setdefault((batch, item.tool_call_id), index)
     return latest, results
 
 
-def run_records(records, run):
-    """Keep other runs as history, then the executing run's original turn.
+def is_current_user_record(item) -> bool:
+    return item.role == "user" and not getattr(item, "_parallel_history", False)
 
-    Persisted timestamps are untouched. Mark the reordered view so compaction never
-    mistakes it for a completed contiguous canonical prefix.
-    """
-    input_index = next((i for i, item in enumerate(records) if item.id == run.input_message_id), None)
+
+def run_records(records, run, sent_order=(), *, other_runs=()):
+    """Append foreign exchanges only once the entire batch is available."""
+    input_index = next((i for i in reversed(range(len(records))) if records[i].id == run.input_message_id), None)
     if input_index is None:
         return records
-    own = []
-    others = []
-    owner = None
-    active_records = records[input_index:]
-    for item in active_records:
+    records[input_index]._parallel_history = False
+    completed = None
+    excluded = set()
+    positions = {key: i for i, key in enumerate(sent_order)}
+    input_position = positions.get(run.input_message_id, len(positions))
+    owner = run_id = str(run.id)
+    start = 0 if other_runs or sent_order else input_index + 1
+    for index in range(start, len(records)):
+        item = records[index]
+        if index <= input_index and not item.tool_calls:
+            continue
         metadata = (item.provider_data or {}).get("_matoloop", {})
-        source = metadata.get("source")
-        if (item.role == "user" and isinstance(source, dict)
-                and source.get("type") == "sessionHandoff" and source.get("noteOnly") is True):
-            # A note added after this run started is context for a later turn, not steering.
-            continue
-        if metadata.get("voice"):
-            continue
-        if item.role == "user":
-            owner = (str(run.id) if item.id == run.input_message_id else
-                     metadata.get("continuationRunId") or metadata.get("requestId") or str(run.id))
-        belongs = (metadata.get("runId") == str(run.id) if metadata.get("runId")
-                   else owner == str(run.id))
-        (own if belongs else others).append(item)
-    if not others and len(own) == len(active_records):
+        if index < input_index:
+            # Only inspect older calls while their run is waiting or they were deferred.
+            deferred = positions.get(item.id, len(positions)) > input_position
+            if not deferred and metadata.get("runId") not in other_runs:
+                continue
+        else:
+            source = metadata.get("source")
+            if metadata.get("voice") or (item.role == "user" and isinstance(source, dict)
+                                         and source.get("type") == "sessionHandoff" and source.get("noteOnly") is True):
+                excluded.add(index)
+                continue
+            if item.role == "user":
+                owner = metadata.get("continuationRunId") or metadata.get("requestId") or run_id
+        foreign = (metadata.get("runId") or owner) != run_id
+        if foreign and item.tool_calls:
+            if completed is None:
+                _, completed = tool_batches(records)
+            results = [completed.get((index, call.get("id"))) for call in item.tool_calls]
+            if index < input_index and not deferred and None not in results:
+                continue
+            if None in results:
+                excluded.add(index)
+                excluded.update(i for i in results if i is not None)
+        if foreign or getattr(item, "_parallel_history", False):
+            item._parallel_history = foreign
+    if not excluded and not positions:
         return records
-    view = [*records[:input_index], *others, *own]
-    # This marker is process-local; canonical content and timestamps stay intact.
-    for item in view[input_index:]:
-        item._interleaved_review = True
+    view = [item for index, item in enumerate(records) if index not in excluded]
+    if positions:
+        view.sort(key=lambda item: positions.get(item.id, len(positions)))
     return view
 
 

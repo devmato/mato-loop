@@ -20,7 +20,6 @@ from mato_loop_backend.files.roots import (
 from mato_loop_backend.permissions.policy import PermissionRequest
 from mato_loop_backend.settings import TrustLevel
 from mato_loop_backend.tools.actions import ApprovalEditField, ToolAction
-from mato_loop_backend.tools.snapshots import ToolSnapshotPolicy
 
 if TYPE_CHECKING:
     from mato_loop_backend.tools.context import ToolContext
@@ -186,7 +185,6 @@ class ToolDefinition:
     approval_edit_fields: tuple[ApprovalEditField, ...] = ()
     permission_reason_instruction: str | None = None
     requires_permission_reason: bool = False
-    snapshot_policy: ToolSnapshotPolicy | None = None
     output_preview: bool = True  # Host-only; does not bypass visibility checks or context budgets.
     parallel_read: bool = False
     discovery_hint: str | None = None

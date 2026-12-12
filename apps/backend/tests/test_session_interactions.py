@@ -82,22 +82,42 @@ async def test_pending_requests_are_context_not_interrupted_tool_execution(trust
 
 
 def test_resumed_review_retains_original_turn_and_real_crossed_tool_result():
+    from mato_loop_backend.providers.openai_compatible import _responses_input
+
     first, second = uuid4(), uuid4()
     user = Message(id=uuid4(), role="user", content="Original", provider_data={"_matoloop": {"requestId": str(first)}})
     call = Message(id=uuid4(), role="assistant", content="", tool_calls=[{"id": "move", "name": "calendar_update_event", "arguments": {}}], provider_data={"_matoloop": {"runId": str(first)}})
     other = Message(id=uuid4(), role="user", content="Next review", provider_data={"_matoloop": {"requestId": str(second)}})
     response = Message(id=uuid4(), role="assistant", content="Review done", provider_data={"_matoloop": {"runId": str(second)}})
     result = Message(id=uuid4(), role="tool", tool_call_id="move", content=json.dumps({"success": True}), trust_level="public", provider_data={"_matoloop": {"runId": str(first)}})
+    response.tool_calls = [{"id": "review", "name": "read", "arguments": {}}]
     records = [user, call, other, response, result]
-    view = run_records(records, AgentRun(id=first, input_message_id=user.id))
-    assert [item.content for item in view if item.role == "user"] == ["Next review", "Original"]
-    projected = _projection_messages("System", None, _model_order(view), TrustLevel.PUBLIC)
-    assert any(item.get("tool_call_id") == "move" and "success" in item["content"] for item in projected)
-    assert "tool.executionInterrupted" not in str(projected)
-    assert records[0] is user and records[-1] is result
+    run = AgentRun(id=first, input_message_id=user.id)
+
+    def wire(view):
+        return _responses_input(_projection_messages("System", None, _model_order(view), TrustLevel.PUBLIC))
+
+    # The second run sends its request while the first is waiting, then waits itself.
+    review = AgentRun(id=second, input_message_id=other.id)
+    pending = run_records([user, call, other], review, other_runs={str(first)})
+    review_prefix = wire(pending)
+    assert call not in pending and "Next review" in str(review_prefix)
+
+    before = run_records(records, run)
+    prefix = wire(before)
+    assert response not in before and "Next review" in str(prefix) and "success" in str(prefix)
+    assert "tool.executionInterrupted" not in str(prefix)
+    records.append(Message(id=uuid4(), role="tool", tool_call_id="review", content="Review evidence",
+                           provider_data=response.provider_data, trust_level="public"))
+    after = wire(run_records(records, run, tuple(item.id for item in before)))
+    assert after[:len(prefix)] == prefix and "Review evidence" in str(after[len(prefix):])
+
+    resumed = wire(run_records(records, review, tuple(item.id for item in pending)))
+    assert resumed[:len(review_prefix)] == review_prefix and "success" in str(resumed[len(review_prefix):])
 
 
-def test_ongoing_voice_does_not_change_the_executing_tasks_serialized_turn():
+@pytest.mark.parametrize("metadata", [{"voice": True}, {"source": {"type": "sessionHandoff", "noteOnly": True}}])
+def test_background_addition_does_not_change_the_executing_tasks_serialized_turn(metadata):
     from mato_loop_backend.providers.openai_compatible import _responses_input
 
     run_id = uuid4()
@@ -107,18 +127,19 @@ def test_ongoing_voice_does_not_change_the_executing_tasks_serialized_turn():
                    provider_data={"_matoloop": {"runId": str(run_id)}})
     result = Message(id=uuid4(), role="tool", tool_call_id="search", content="Search result", trust_level="public",
                      provider_data={"_matoloop": {"runId": str(run_id)}})
-    voice = Message(id=uuid4(), role="user", content="A different conversational topic.",
-                    provider_data={"_matoloop": {"voice": True}}, trust_level="public")
+    background = Message(id=uuid4(), role="user", content="A different conversational topic.",
+                         provider_data={"_matoloop": metadata}, trust_level="public")
     run = AgentRun(id=run_id, input_message_id=user.id)
 
     def serialized(records):
-        messages = _projection_messages("System", None, _model_order(run_records(records, run)), TrustLevel.PUBLIC)
+        view = run_records(records, run)
+        messages = _projection_messages("System", None, _model_order(view), TrustLevel.PUBLIC)
         return json.dumps(_responses_input(messages), sort_keys=True)
 
     before = serialized([user, call, result])
     persisted = [Message(**{column.key: getattr(item, column.key) for column in item.__table__.columns})
-                 for item in (user, call, voice, result)]
-    assert serialized(persisted) == serialized([user, call, voice, result]) == before
+                 for item in (user, call, background, result)]
+    assert serialized(persisted) == serialized([user, call, background, result]) == before
 
 
 @pytest.mark.parametrize("same_run", [False, True])

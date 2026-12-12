@@ -1103,7 +1103,9 @@ async def test_text_model_marks_or_runs_openscad_visual_verification(
     )
 
 
-async def test_private_openscad_source_uses_public_active_vision_model(monkeypatch) -> None:
+@pytest.mark.parametrize("source_trust,review_trust", [(TrustLevel.PRIVATE, TrustLevel.PUBLIC),
+                                                       (TrustLevel.PUBLIC, TrustLevel.PRIVATE)])
+async def test_openscad_uses_current_request_with_public_active_vision_model(monkeypatch, source_trust, review_trust) -> None:
     agent_id = uuid4()
     integration = IntegrationInstance(
         name="OpenSCAD",
@@ -1142,8 +1144,13 @@ async def test_private_openscad_source_uses_public_active_vision_model(monkeypat
         integration_settings=IntegrationSettings(instances=[integration]),
         execution_agent_id=agent_id,
         execution_operations=("integration.openscad.render", "cache.export"),
-        user_trust_level=TrustLevel.PRIVATE,
+        user_trust_level=source_trust,
     )
+    session = db.get.return_value
+    records = await AgentRuntime._records(db, run.session_id)
+    db.get.side_effect = lambda model, key, **_: records[0] if model is Message and key == records[0].id else session
+    records.append(Message(id=uuid4(), session_id=run.session_id, role="user", content="Independent review",
+                           trust_level=review_trust.value, provider_data={"_matoloop": {"requestId": str(uuid4())}}))
 
     class FakeAttachmentService:
         def __init__(self, **_kwargs):
@@ -1175,7 +1182,10 @@ async def test_private_openscad_source_uses_public_active_vision_model(monkeypat
         "local-model",
     ]
     assert requests[1]["target_trust_level"] == TrustLevel.PUBLIC
-    assert requests[1]["image_inputs"][0].trust_level == TrustLevel.PRIVATE.value
+    assert requests[1]["image_inputs"][0].trust_level == source_trust.value
+    assert json.loads(requests[1]["messages"][1]["content"])["recentRequests"] == [
+        {"messageId": str(records[0].id), "content": "Aktuelle Frage"},
+    ]
 
 
 async def test_failed_active_openscad_verifier_does_not_fallback_and_counts_budget(

@@ -407,7 +407,6 @@ class ToolRegistry:
             prompt_fragments=contribution.prompt_fragments,
             approval_edit_fields=contribution.approval_edit_fields,
             permission_reason_instruction=contribution.permission_reason_instruction,
-            snapshot_policy=contribution.snapshot_policy,
             output_preview=contribution.output_preview,
             parallel_read=contribution.parallel_read,
         )

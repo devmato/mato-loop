@@ -254,8 +254,8 @@ async def test_runtime_retry_requires_original_model(monkeypatch, original_avail
 
     assert run.model_config_id == model.id
     assert run.model_name == "Originalmodell"
-    assert run.trust_level == "private"
-    assert run.pseudonymization_enabled is True
+    assert run.trust_level == provider.trust_level.value
+    assert run.pseudonymization_enabled is provider.pseudonymization_enabled
     assert run.agent_profile_id == current_profile.id
     db.commit.assert_awaited_once()
     schedule.assert_called_once_with(run)

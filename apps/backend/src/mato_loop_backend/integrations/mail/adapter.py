@@ -42,7 +42,6 @@ from mato_loop_backend.tools.actions import (
 )
 from mato_loop_backend.tools.argument_errors import invalid_argument
 from mato_loop_backend.tools.arguments import FileReference
-from mato_loop_backend.tools.snapshots import ToolSnapshotPolicy
 
 MAIL_CREDENTIAL_KIND = "mail.password"
 _HOST_RE = re.compile(r"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|[0-9A-Fa-f:]+)$")
@@ -1044,7 +1043,6 @@ def _tool(
     operation: str,
     *,
     aggregate: bool = False,
-    snapshot_policy: ToolSnapshotPolicy | None = None,
     label: str | None = None,
     file_actions: tuple[ToolAction, ...] = (),
     file_required: bool = False,
@@ -1071,7 +1069,6 @@ def _tool(
             )
         ),
         releases_private_data=action is _READ,
-        snapshot_policy=snapshot_policy,
         approval_edit_fields=(
             ApprovalEditField(("subject",), "Betreff", max_length=1_000),
             ApprovalEditField(("body",), "Mailtext", "textarea", max_length=100_000),
@@ -1088,7 +1085,6 @@ MAIL_SHARED_TOOLS = (
         _READ,
         "mail_list_accounts",
         aggregate=True,
-        snapshot_policy=ToolSnapshotPolicy("accounts", ("integrationId", "name"), max_age_seconds=None),
     ),
     _tool(
         "mail_list_folders",
@@ -1097,7 +1093,6 @@ MAIL_SHARED_TOOLS = (
         mail_list_folders,
         _READ,
         "mail_list_folders",
-        snapshot_policy=ToolSnapshotPolicy("folders", ("mailbox", "flags")),
     ),
     _tool(
         "mail_search",

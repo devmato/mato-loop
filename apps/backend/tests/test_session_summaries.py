@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import re
@@ -121,6 +122,44 @@ async def source(request):
     finally:
         await embedding_client.close()
         await engine.dispose()
+
+
+@pytest.mark.usefixtures("skill_library")
+async def test_retry_then_interrupted_stream_keeps_one_persisted_turn(source, monkeypatch):
+    from runtime_helpers import _runtime_setup
+
+    from mato_loop_backend.agent.runtime import AgentRuntime
+
+    db = source.db
+    build, complete = ContextManager.build, ProviderService.complete
+    setup, run, *_ = await _runtime_setup(monkeypatch, [])
+    session = setup.get.return_value
+    session.user_id = source.user.id
+    user, = await AgentRuntime._records(db, session.id)
+    db.add(session)
+    await db.flush()
+    db.add(user)
+    await db.commit()
+    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
+    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete))
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
+    monkeypatch.setattr(provider_module, "start_attempt", AsyncMock(return_value=None))
+
+    async def transport(*, on_delta, **kwargs):
+        if send.await_count == 1:
+            raise ProviderError("Rate limited", status_code=429, retry_after=0)
+        await on_delta("Partial response")
+        raise asyncio.CancelledError
+
+    send = AsyncMock(side_effect=transport)
+    monkeypatch.setattr(provider_module, "chat_completions", send)
+    monkeypatch.setattr(provider_module, "responses_api", send)
+    with pytest.raises(asyncio.CancelledError):
+        await AgentRuntime._execute_loop(db, run)
+    await db.rollback()
+    saved = (await db.scalar(select(Message.provider_data).where(Message.id == run.input_message_id)))["_matoloop"]
+    assert send.await_count == 2 and saved["turnWorkspace"]["runId"] == str(run.id)
+    assert sum("systemProfile" in update for update in saved["contextUpdates"]) == 1
 
 
 async def test_session_discovery_sends_sonobin_context_without_a_memory(source):

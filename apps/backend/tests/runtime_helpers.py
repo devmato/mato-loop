@@ -262,6 +262,8 @@ async def _runtime_setup(
     streamed_queue = list(streamed_contents) if streamed_contents is not None else None
 
     async def complete(_db, **kwargs):
+        if before_transport := kwargs.get("before_transport"):
+            await before_transport()
         requests.append(kwargs)
         result = queue.pop(0)
         streamed_content = (

@@ -14,12 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.context import (
-    load_context_bodies,
+    freeze_turn_context,
     load_missing_attachments,
-    record_context_updates,
-    record_media_evictions,
-    record_tool_previews,
-    transmitted_context_updates,
 )
 from mato_loop_backend.agent.media_model_helpers import media_model_handlers
 from mato_loop_backend.agent.memory_context import prepare_memory_context
@@ -124,7 +120,6 @@ from mato_loop_backend.tools.contracts import ToolResult
 from mato_loop_backend.tools.discovery import CALL_TOOL, expire_discoveries, resolve_dispatched_call
 from mato_loop_backend.tools.display import tool_display
 from mato_loop_backend.tools.secrets import available_secret_references
-from mato_loop_backend.tools.snapshots import collect_tool_snapshots
 from mato_loop_backend.user_profile import user_profile_content_hashes, user_profile_runtime_payload
 from mato_loop_backend.web.access import webfetch_available
 from mato_loop_backend.web.providers import provider_key as webfetch_provider_key
@@ -300,6 +295,7 @@ async def execute_loop_body(
     continuation_context_stale = False
     provider_turn_state = ProviderTurnState()
     provider_turn_message_id = None
+    sent_order: tuple[UUID, ...] = ()
     overflow_recovery_used = False
     force_checkpoint = False
 
@@ -425,14 +421,20 @@ async def execute_loop_body(
         if delegated:
             memory_state = memory_policy.EffectiveMemory(False, False, False)
         records = await cls._records(db, chat_session.id, for_context=True)
+        canonical_records = records
         review_context = ""
-        from mato_loop_backend.agent.interaction_context import interaction_context, run_records
-        from mato_loop_backend.agent.session_execution import has_other_runs
+        from mato_loop_backend.agent.interaction_context import (
+            interaction_context,
+            is_current_user_record,
+            run_records,
+        )
+        from mato_loop_backend.agent.session_execution import session_runs
 
-        if chat_session.parent_session_id is None:
-            records = run_records(records, run)
+        other_runs = {str(key) for key in session_runs(chat_session.id) if key != run.id} if not delegated else set()
+        if not delegated:
+            records = run_records(records, run, sent_order, other_runs=other_runs)
         context_timings = {"settingsAndHistoryMs": round((time.monotonic() - context_started_at) * 1000)}
-        current_user = next((item for item in reversed(records) if item.role == "user"), None)
+        current_user = next((item for item in reversed(records) if is_current_user_record(item)), None)
         if current_user is not None and current_user.id != provider_turn_message_id:
             provider_turn_state = ProviderTurnState()
             repository_read_cache.clear()
@@ -441,26 +443,19 @@ async def execute_loop_body(
             pdf_context = {}
             pdf_prepared = False
             provider_turn_message_id = current_user.id
+        turn_metadata: dict[UUID, dict] = {}
         if current_user is not None and not preserve_user_turn:
-            data = current_user.provider_data or {}
-            metadata = data.get("_matoloop", {})
-            updated = dict(metadata)
-            # A retry reuses the user message but may select another workspace.
-            if metadata.get("turnWorkspace", {}).get("runId") != str(run.id):
+            metadata = (current_user.provider_data or {}).get("_matoloop", {})
+            if "turnWorkspace" not in metadata:
                 workspace = {"executionAgentId": str(run.execution_agent_id) if run.execution_agent_id else None,
                              "currentDirectory": run.current_directory_snapshot}
                 previous_user = next((item for item in reversed(records)
                                       if item.role == "user" and item.id != current_user.id), None)
                 previous_workspace = ((previous_user.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}).get("binding")
                                       if previous_user is not None else None)
-                updated["turnWorkspace"] = {"binding": workspace, "runId": str(run.id),
+                turn_metadata.setdefault(current_user.id, {})["turnWorkspace"] = {"binding": workspace, "runId": str(run.id),
                                            "changed": previous_workspace is not None and previous_workspace != workspace,
                                            "label": selected_execution_agent.display_name if selected_execution_agent else None}
-            if updated != metadata:
-                current_user.provider_data = {
-                    **data, "_matoloop": updated,
-                }
-                await db.commit()
         summary = None
         if any((item.provider_data or {}).get("_matoloop", {}).get("toolDiscovery") for item in records):
             summary = await db.scalar(select(ContextSummary).where(ContextSummary.session_id == chat_session.id)
@@ -482,11 +477,9 @@ async def execute_loop_body(
         )
         session_contexts = await prepare_session_contexts(
             db, chat_session, records, run_id=run.id, profile=_active_agent_profile,
-            trust_level=model_trust_level, authorize=session_context_authorize,
+            trust_level=model_trust_level, authorize=session_context_authorize, turn_metadata=turn_metadata,
         )
-        if chat_session.parent_session_id is None and has_other_runs(run.id, chat_session.id):
-            # Interleaved review can copy a message before the checkpoint is validated.
-            await load_context_bodies(db, records, {item.id for item in records})
+        if other_runs:
             records, review_context = await interaction_context(db, chat_session, run, records)
         memory_started = time.monotonic()
         memory_turn = await prepare_memory_context(
@@ -580,21 +573,21 @@ async def execute_loop_body(
         )
         main_chat = (current_user is not None and not delegated and not run.automation_origin
                               and chat_session.session_type == "chat" and chat_session.parent_session_id is None)
-        current_workspace = ((current_user.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}).get("binding")
-                             if current_user is not None else None)
+        def workspace_snapshot(record: Message, staged=turn_metadata) -> dict:
+            return (staged.get(record.id, {}).get("turnWorkspace")
+                    or (record.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}))
+
+        current_workspace = workspace_snapshot(current_user) if current_user is not None else {}
         separate_selection = (main_chat and selected_execution_agent is not None
-            and current_workspace == {"executionAgentId": str(run.execution_agent_id),
+            and current_workspace.get("binding") == {"executionAgentId": str(run.execution_agent_id),
                                       "currentDirectory": run.current_directory_snapshot}
-            and ((current_user.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}).get("label")
-                 == selected_execution_agent.display_name))
+            and current_workspace.get("label") == selected_execution_agent.display_name)
         if main_chat:
             # The saved selection describes a turn, not a live computer binding.
             for record in records:
                 if record.role != "user":
                     continue
-                data = record.provider_data or {}
-                host = data.get("_matoloop", {})
-                snapshot = host.get("turnWorkspace", {})
+                snapshot = workspace_snapshot(record)
                 workspace = snapshot.get("binding") or {}
                 try:
                     agent_id = UUID(workspace["executionAgentId"])
@@ -608,6 +601,7 @@ async def execute_loop_body(
                 session_contexts[record.id] = {
                     **(saved if isinstance(saved, dict) else {"session": saved} if saved else {}),
                     "selection": selection,
+                    **({"workspaceChanged": "yes"} if snapshot.get("changed") else {}),
                 }
         computer_context = computer_runtime_prompt(
             chat_session.id,
@@ -635,11 +629,9 @@ async def execute_loop_body(
             turn_profile = "\n\n".join(filter(None, (turn_profile,
                 profile_tool_context((), tool_call_limit if model.supports_tools else None),
                 "Profile permits temporary file writes: " + ("yes" if tool_settings._temporary_files_enabled else "no"))))
-            data = profile_anchor.provider_data or {}
-            metadata = data.get("_matoloop", {})
+            metadata = (profile_anchor.provider_data or {}).get("_matoloop", {})
             if "agentProfileInstructions" not in metadata:
-                profile_anchor.provider_data = {**data, "_matoloop": {**metadata, "agentProfileInstructions": turn_profile}}
-                await db.commit()
+                turn_metadata.setdefault(profile_anchor.id, {})["agentProfileInstructions"] = turn_profile
             elif metadata["agentProfileInstructions"] != turn_profile:
                 profile_update = (
                     "Current agent profile instructions replace the saved turn reminder while this update applies. "
@@ -771,6 +763,7 @@ async def execute_loop_body(
                 settings=runtime_settings,
                 instance_limits=instance_limits,
                 records=records,
+                canonical_records=canonical_records,
                 system_prompt=system_prompt,
                 user_profile=user_profile_payload,
                 replay_binding=replay_binding,
@@ -795,10 +788,6 @@ async def execute_loop_body(
                     RESEARCH_CITATION_HINT if research_sources else None))),
                 schemas=schemas,
                 offered_tool_names=frozenset(effective_toolset.tools if effective_toolset else ()),
-                tool_snapshots=collect_tool_snapshots(
-                    records, effective_toolset.tools if effective_toolset else {},
-                    tool_settings, chat_session.id,
-                ),
                 memory_turn=memory_turn,
                 memory_read_enabled=memory_state.read_enabled,
                 request_options=request_options,
@@ -810,6 +799,7 @@ async def execute_loop_body(
                 available_secret_references=await available_secret_references(db, chat_session, one_time_secrets),
                 preview_cache=preview_cache,
                 force_checkpoint=force_checkpoint,
+                turn_metadata=turn_metadata,
             )
         except ContextError as exc:
             if force_checkpoint or exc.code != "agent.contextWindowExceeded" or not expire_discoveries(records[summary_boundary:]):
@@ -832,6 +822,18 @@ async def execute_loop_body(
         model_request = model_requests + 1
         if await is_session_deleted(db, chat_session):
             raise AgentRunError("session.inTrash")
+
+        async def freeze_context(records=records, projection=projection, turn_metadata=turn_metadata,
+                                 overlapping=bool(other_runs)) -> None:
+            nonlocal sent_order
+            freeze_turn_context(records, projection, turn_metadata)
+            await db.commit()
+            if overlapping or sent_order:
+                sent_order = tuple(item.id for item in records)
+            for key in projection.media_evictions:
+                if not isinstance(key, str):
+                    ephemeral_images.pop(key).data = b""
+
         try:
             model_turn = await complete_model_turn(
                 cls, db, run, chat_session, visible_response,
@@ -842,9 +844,10 @@ async def execute_loop_body(
                 settings=runtime_settings,
                 schemas=schemas,
                 model_request=model_request,
-                user_message=next((message for message in reversed(records) if message.role == "user"), None),
+                user_message=current_user,
                 hold_response=hold_response,
                 provider_turn_state=provider_turn_state,
+                before_transport=freeze_context,
             )
         except ProviderContextRejected:
             if overflow_recovery_used:
@@ -871,16 +874,6 @@ async def execute_loop_body(
             continue
         overflow_recovery_used = False
         model_repair_hint = None
-        sent_host_context = transmitted_context_updates(
-            projection.prepared_request.request.messages,
-        ) if projection.prepared_request is not None else []
-        record_context_updates(records, sent_host_context)
-        for key in projection.media_evictions:
-            if not isinstance(key, str):
-                ephemeral_images.pop(key).data = b""
-        media_changed = record_media_evictions(records, {key for key in projection.media_evictions if isinstance(key, str)})
-        if record_tool_previews(records, projection) or sent_host_context or media_changed:
-            await db.commit()
         result = model_turn.result
         provider_duration_ms = model_turn.duration_ms
         provider_started_at = model_turn.started_at

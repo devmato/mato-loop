@@ -162,9 +162,12 @@ def model_secret_references(content: str, available_references: set[str]) -> str
     if not isinstance(payload, dict) or not isinstance(payload.get("environment"), dict):
         return content
     environment = payload["environment"]
+    unavailable = payload.get("unavailableCredentialNames")
+    unavailable = [name for name in unavailable if isinstance(name, str) and name not in environment] if isinstance(unavailable, list) else []
     return json.dumps({
         "environment": {name: ref for name, ref in environment.items() if isinstance(ref, str) and ref in available_references},
-        "unavailableCredentialNames": [name for name, ref in environment.items() if not isinstance(ref, str) or ref not in available_references],
+        "unavailableCredentialNames": [*unavailable, *(name for name, ref in environment.items()
+                                                       if not isinstance(ref, str) or ref not in available_references)],
         "instruction": "Use available references unchanged. Call secret_input for unavailable credentials; reading history does not restore them.",
     }, ensure_ascii=False)
 

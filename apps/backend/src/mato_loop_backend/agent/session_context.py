@@ -3,6 +3,7 @@
 import json
 from uuid import UUID
 
+from mato_loop_backend.agent.interaction_context import is_current_user_record
 from mato_loop_backend.permissions.policy import PermissionDecision
 from mato_loop_backend.sessions.context_access import context_session_permission
 from mato_loop_backend.sessions.context_state import SessionContextState, session_context_state
@@ -21,8 +22,8 @@ async def assistant_session_id(db, user_id):
     return settings.session_id if settings is not None else None
 
 
-async def prepare_session_contexts(db, session, records, *, run_id, profile, trust_level, authorize):
-    current = next((item for item in reversed(records) if item.role == "user"), None)
+async def prepare_session_contexts(db, session, records, *, run_id, profile, trust_level, authorize, turn_metadata):
+    current = next((item for item in reversed(records) if is_current_user_record(item)), None)
     if current is None:
         return {}
     data = current.provider_data or {}
@@ -43,13 +44,14 @@ async def prepare_session_contexts(db, session, records, *, run_id, profile, tru
             if state.blocks:
                 sources.append({"sessionId": str(target.id), "state": state.model_dump(mode="json")})
         snapshot = {"runId": str(run_id), "sources": sources}
-        current.provider_data = {**data, "_matoloop": {**host, "sessionContext": snapshot}}
-        await db.commit()
+        turn_metadata.setdefault(current.id, {})["sessionContext"] = snapshot
     contexts = {}
     for record in records:
         if record.role != "user" or record.error_code is not None:
             continue
-        saved = (record.provider_data or {}).get("_matoloop", {}).get("sessionContext", {})
+        saved = snapshot if record.id == current.id else (
+            (record.provider_data or {}).get("_matoloop", {}).get("sessionContext", {})
+        )
         if not isinstance(saved, dict) or not isinstance(saved.get("sources"), list):
             continue
         sources = []

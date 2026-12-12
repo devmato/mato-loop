@@ -17,8 +17,8 @@ from mato_loop_backend.agent.context import (
     ContextManager,
     ContextObservations,
     SkillResultsLoader,
-    record_context_updates,
 )
+from mato_loop_backend.agent.interaction_context import is_current_user_record
 from mato_loop_backend.agent.memory_context import MemoryContextSnapshot, MemoryTurn
 from mato_loop_backend.agent.projection import (
     INCREMENTAL_SUMMARY,
@@ -60,6 +60,7 @@ async def build_turn_context(
     settings: AgentRuntimeSettings,
     instance_limits: InstanceLimits,
     records: list[Message],
+    canonical_records: list[Message] | None = None,
     system_prompt: str,
     user_profile: dict[str, Any] | None = None,
     runtime_instructions: str,
@@ -70,7 +71,6 @@ async def build_turn_context(
     request_options: dict[str, Any],
     ephemeral_images: dict[tuple[UUID, int, str, int], ProviderImageInput],
     attachment_service: type[AttachmentService],
-    tool_snapshots: list[dict[str, Any]] | None = None,
     session_automations: list[dict[str, Any]] | None = None,
     repository_context_loader: Callable[..., Awaitable[str]] | None = None,
     tool_context: str = "",
@@ -87,6 +87,7 @@ async def build_turn_context(
     available_secret_references: set[str] | None = None,
     preview_cache: ToolPreviewCache | None = None,
     force_checkpoint: bool = False,
+    turn_metadata: dict[UUID, dict] | None = None,
 ) -> tuple[ContextProjection, int, int]:
     prefix_attempts = 0
 
@@ -185,7 +186,7 @@ async def build_turn_context(
         previous = prepared_request
         media_evictions.clear()
         messages, images, selected_images = ContextManager.provider_inputs(
-            messages, ephemeral_images, model=model, target_trust_level=trust_level, evicted=media_evictions,
+            messages, ephemeral_images, model=model, evicted=media_evictions,
             message_order=message_order,
         )
         prepared_request = await ProviderService.prepare_request(
@@ -302,6 +303,7 @@ async def build_turn_context(
                     db,
                     chat_session=session,
                     records=records,
+                    canonical_records=canonical_records,
                     system_prompt=system_prompt,
                     user_profile=user_profile,
                     runtime_instructions=runtime_instructions,
@@ -310,7 +312,6 @@ async def build_turn_context(
                     session_contexts=session_contexts,
                     load_skill_results=load_skill_results,
                     replay_destination=replay_binding,
-                    tool_snapshots=tool_snapshots,
                     tool_schemas=schemas,
                     model=model,
                     target_trust_level=trust_level,
@@ -388,14 +389,10 @@ async def build_turn_context(
         }
         break
     projection.preparation["projectionMs"] = round((time.monotonic() - projection_started) * 1000)
-    record_context_updates(records, context_updates)
-    current_user = next((item for item in reversed(records) if item.role == "user" and item.error_code is None), None)
-    if current_user is not None and selected_memory_snapshot is not None:
-        data = current_user.provider_data or {}
-        metadata = data.get("_matoloop", {})
-        current_user.provider_data = {**data, "_matoloop": {**metadata, "memoryContext": selected_memory_snapshot}}
-    if context_updates or (current_user is not None and selected_memory_snapshot is not None):
-        await db.commit()
+    projection.context_updates = context_updates
+    current_user = next((item for item in reversed(records) if is_current_user_record(item) and item.error_code is None), None)
+    if current_user is not None and selected_memory_snapshot is not None and turn_metadata is not None:
+        turn_metadata.setdefault(current_user.id, {})["memoryContext"] = selected_memory_snapshot
     if compacted_summary is not None:
         projection.compacted = True
         projection.context_summary = summary = compacted_summary

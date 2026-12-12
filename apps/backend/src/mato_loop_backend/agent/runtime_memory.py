@@ -5,6 +5,7 @@ import re
 from datetime import datetime
 from typing import Any
 
+from mato_loop_backend.agent.interaction_context import is_current_user_record
 from mato_loop_backend.memory.episode_retrieval import (
     EpisodeReference,
     ProjectSessionIndexItem,
@@ -29,7 +30,7 @@ PROJECT_SESSION_INDEX_TITLE_MAX_CHARACTERS = 32
 
 
 def _memory_rag_query(records: list[Message]) -> str | None:
-    user_messages = [item.content.strip() for item in records if item.role == "user"]
+    user_messages = [item.content.strip() for item in records if is_current_user_record(item)]
     if not user_messages or not user_messages[-1]:
         return None
     user_messages = [item for item in user_messages if item]
@@ -42,7 +43,7 @@ def _memory_rag_query(records: list[Message]) -> str | None:
 
 
 def _current_memory_query(records: list[Message]) -> str:
-    return next((item.content.strip()[:2_000] for item in reversed(records) if item.role == "user"), "")
+    return next((item.content.strip()[:2_000] for item in reversed(records) if is_current_user_record(item)), "")
 
 
 def _mentioned_memory_names(records: list[Message], known_names: tuple[str, ...]) -> tuple[str, ...]:

@@ -117,7 +117,6 @@ def ends_with_user_turn(messages: list[dict[str, Any]]) -> bool:
 def select_provider_images(
     messages: list[dict[str, Any]],
     *,
-    target_trust_level: str,
     allowed_categories: frozenset[str] | None = None,
     max_images: int = MAX_PROVIDER_IMAGES,
     max_bytes: int = MAX_PROVIDER_IMAGE_BYTES,

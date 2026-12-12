@@ -486,7 +486,7 @@ def test_private_child_question_is_withheld_from_public_parent():
         "pendingQuestions": [{"question": "Private child question"}], "questionTrustLevel": "private",
     }]}}})
     assert "Private child question" in command_message_content(update, target_trust_level=TrustLevel.PRIVATE)
-    assert "Private child question" not in command_message_content(update)
+    assert "Private child question" not in command_message_content(update, target_trust_level=TrustLevel.PUBLIC)
     item, _ = _message_item(update, 1000, {}, TrustLevel.PRIVATE, reference_tool_results=False)
     assert "Private child question" in item["content"]
 

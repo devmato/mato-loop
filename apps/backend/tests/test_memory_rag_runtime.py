@@ -385,6 +385,8 @@ async def _runtime_setup(
     queue = list(results)
 
     async def complete(_db, **kwargs):
+        if before_transport := kwargs.get("before_transport"):
+            await before_transport()
         requests.append(kwargs)
         result = queue.pop(0)
         if result.content and kwargs.get("on_delta"):

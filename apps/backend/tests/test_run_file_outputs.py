@@ -321,7 +321,7 @@ async def test_superseded_pending_images_do_not_exhaust_context_or_provider_budg
     }
     for messages in (raw, context.messages):
         _, media = await provider_service._provider_projection(
-            messages, supports_image_input=True, target_trust_level=TrustLevel.PUBLIC
+            messages, supports_image_input=True
         )
         assert len(media) == 2
         assert {item.data_url for item in media} == expected_urls
@@ -329,7 +329,7 @@ async def test_superseded_pending_images_do_not_exhaust_context_or_provider_budg
     assert sum(len(message["attachments"]) for message in raw) == 9
     raw[-1]["attachments"][0]["sha256"] = "0" * 64
     _, media = await provider_service._provider_projection(
-        raw, supports_image_input=True, target_trust_level=TrustLevel.PUBLIC
+        raw, supports_image_input=True
     )
     assert sorted(item.status for item in media) == ["ready", "unavailable"]
 
@@ -413,14 +413,13 @@ async def test_pending_images_edit_in_place_project_and_finalize_once(tmp_path, 
     transported, media = await provider_service._provider_projection(
         [{"role": "user", "content": "Inspect the image."}, projected],
         supports_image_input=True,
-        target_trust_level=TrustLevel.PUBLIC,
     )
     assert "attachments" not in transported[1]
     assert media[0].status == "ready"
     record_media_evictions([first_message], {str(first.id)})
     _, replay = await provider_service._provider_projection(
         [{"role": "user", "content": "Continue."}, message_dict(first_message)],
-        supports_image_input=True, target_trust_level=TrustLevel.PUBLIC,
+        supports_image_input=True,
     )
     assert replay == []
 
@@ -926,7 +925,7 @@ def test_ephemeral_projection_shares_the_upload_window(persisted_count):
     }
     model = ModelConfig(provider_id=uuid4(), model_id="vision", supports_image_input=True)
     projected, direct, persisted = mock_agent_run_support._project_ephemeral_images(
-        messages, images, model=model, target_trust_level=TrustLevel.PUBLIC,
+        messages, images, model=model,
     )
     assert messages == original
     assert len(direct) == 8 and not persisted
@@ -948,7 +947,7 @@ async def test_ephemeral_images_preserve_the_provider_prefix_across_tool_rounds(
     images = {(source_id, 0, "capture", 0): ProviderImageInput(0, png("red"), "private", "image/png")}
     bodies = []
     for index in range(2):
-        projected, direct, persisted = mock_agent_run_support._project_ephemeral_images(messages, images, model=model, target_trust_level=TrustLevel.PRIVATE)
+        projected, direct, persisted = mock_agent_run_support._project_ephemeral_images(messages, images, model=model)
         prepared = await provider_service.ProviderService.prepare_request(
             provider=provider, model=model, messages=projected, image_inputs=direct, selected_images=persisted, tools=[],
         )

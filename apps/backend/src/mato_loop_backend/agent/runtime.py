@@ -616,8 +616,8 @@ class AgentRuntime:
             status="queued",
             model_config_id=model_id,
             model_name=(model.name or model.model_id) if before_execution and model else failed_run.model_name,
-            trust_level=(effective_model_trust(provider, model).value if provider and model else TrustLevel.PUBLIC.value) if before_execution else failed_run.trust_level,
-            pseudonymization_enabled=(effective_model_pseudonymization(provider, model) if provider and model else False) if before_execution else failed_run.pseudonymization_enabled,
+            trust_level=effective_model_trust(provider, model).value,
+            pseudonymization_enabled=effective_model_pseudonymization(provider, model),
             execution_agent_id=agent_id,
             execution_agent_revision=execution_agent.revision if before_execution and execution_agent else failed_run.execution_agent_revision,
             current_directory_snapshot=current_directory,
@@ -1585,12 +1585,11 @@ class AgentRuntime:
             if boundary is not None:
                 host = Message.provider_data["_matoloop"]
                 # Only defer known large, plain tool bodies. Keep the rows, calls, media and
-                # policy metadata in canonical order, including all skill and snapshot inputs.
+                # policy metadata in canonical order, including skill inputs.
                 covered = (
                     (tuple_(Message.created_at, Message.id) <= tuple_(*boundary))
                     & (Message.role == "tool")
                     & host["toolName"].astext.in_(("grep", "glob", "shell_run"))
-                    & host["toolSnapshot"].astext.is_(None)
                 ).is_(True)
                 rows = (await db.execute(query.options(defer(Message.content)).add_columns(
                     case((~covered, Message.content)).label("context_content"),

@@ -149,7 +149,6 @@ async def persist_tool_result(
                 **({"argumentsRejected": True} if metadata.get("argumentsRejected") is True else {}),
                 **({"repositoryInstructionsDeferred": True} if metadata.get("repositoryInstructionsDeferred") is True else {}),
                 **({"toolRepair": metadata["toolRepair"]} if "toolRepair" in metadata else {}),
-                **({"toolSnapshot": metadata["toolSnapshot"]} if isinstance(metadata.get("toolSnapshot"), dict) else {}),
                 **({"skillLoad": metadata["skillLoad"]} if call.name == "load_skill"
                    and not metadata.get("errorCode") and isinstance(metadata.get("skillLoad"), dict) else {}),
                 **({"skillReferenceRead": metadata["skillReferenceRead"]} if call.name in {"read", "read_skill_file"}

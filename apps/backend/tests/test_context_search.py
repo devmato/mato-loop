@@ -7,13 +7,13 @@ from uuid import uuid4
 import pytest
 from tool_helpers import _context
 
-from mato_loop_backend.agent.projection import _target_tool_result
 from mato_loop_backend.memory.episode_retrieval import EpisodeReference
-from mato_loop_backend.models import ChatSession, MemoryRecord
+from mato_loop_backend.models import ChatSession, MemoryRecord, Message
 from mato_loop_backend.providers.base import ToolCall
 from mato_loop_backend.settings import IntegrationSettings, ToolSettings, TrustLevel
 from mato_loop_backend.tools import context_search as search
 from mato_loop_backend.tools.catalog import tool_registry
+from mato_loop_backend.tools.sessions import _message_item
 
 
 @pytest.mark.parametrize('memory_status', ['searched', 'unavailable', 'denied'])
@@ -91,9 +91,10 @@ async def test_scoped_context_search_uses_session_search_permission_and_no_memor
     assert episodes.call_args.kwargs['readable_by'] == TrustLevel.PUBLIC
 
 
-def test_context_search_history_revalidates_memory_audience_even_when_nested():
+def test_foreign_read_filters_context_search_memory_audience_even_when_nested():
     content = json.dumps({'memories': [{'audience': 'private_only', 'content': 'secret'},
                                        {'audience': 'both', 'content': 'visible'}], 'sessions': []})
     nested = json.dumps({'messages': [{'role': 'tool', 'toolName': 'context_search', 'content': content}]})
-    projected = _target_tool_result('session_read', nested, TrustLevel.PUBLIC)
-    assert 'secret' not in projected and 'visible' in projected
+    result = Message(id=uuid4(), role='tool', content=nested, trust_level='public')
+    item, _ = _message_item(result, 12_000, {result.id: 'session_read'}, TrustLevel.PUBLIC, reference_tool_results=False)
+    assert 'secret' not in item['content'] and 'visible' in item['content']

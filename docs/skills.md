@@ -131,9 +131,12 @@ exchanges as [session history](harness.md#model-selection-and-session-history),
 even after revocation. Replay does not recheck access. An appended notice marks
 inactive results; their text no longer instructs the model.
 
-Active reuse of the latest load in a main chat and inclusion in a bounded skill
-checkpoint require current eligibility, including owner, revision, model trust
-and permission checks. Checkpoints retain instructions, not file contents.
+Active reuse of the latest load in a main chat and initial inclusion in a bounded
+skill checkpoint require current eligibility, including owner, revision, model
+trust and permission checks. Checkpoints retain instructions, not file contents.
+Once sent, checkpoint text stays in place. A checkpoint that was sent with no
+eligible skills stays empty. If a skill is no longer eligible, append an
+inactive notice rather than removing its checkpoint text.
 Older loads without receipts qualify after the next load. Session browsing returns
 a reference instead of copying guarded results. Each `session_tool_result_read`
 request for guarded skill content checks current access to the exact skill and

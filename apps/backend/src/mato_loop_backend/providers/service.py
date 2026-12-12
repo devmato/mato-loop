@@ -239,7 +239,6 @@ async def _provider_projection(
     messages: list[dict[str, Any]],
     *,
     supports_image_input: bool,
-    target_trust_level: TrustLevel,
     image_inputs: list[ProviderImageInput] | None = None,
     selected_images: list[ProviderImageSelection] | None = None,
 ) -> tuple[list[dict[str, Any]], list[ProviderMedia]]:
@@ -273,10 +272,7 @@ async def _provider_projection(
                 projected["content"] = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         projected_messages.append(projected)
 
-    selected = selected_images if selected_images is not None else select_provider_images(
-        latest_image_references(messages),
-        target_trust_level=target_trust_level.value,
-    )
+    selected = selected_images if selected_images is not None else select_provider_images(latest_image_references(messages))
     if not supports_image_input:
         unavailable_indices = {index for index, message in enumerate(messages) if message.get("image_attachment")} | {
             item.message_index for item in selected
@@ -782,7 +778,6 @@ class ProviderService:
         provider_messages, media = await _provider_projection(
             messages,
             supports_image_input=model.supports_image_input,
-            target_trust_level=model_trust_level,
             image_inputs=image_inputs,
             selected_images=selected_images,
         )

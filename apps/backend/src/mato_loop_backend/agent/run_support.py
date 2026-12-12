@@ -50,7 +50,6 @@ from mato_loop_backend.settings.models import (
     ModelAvailability,
     ModelCapability,
     ModelConfig,
-    TrustLevel,
 )
 from mato_loop_backend.tools.catalog import tool_registry
 from mato_loop_backend.tools.contracts import PERMISSION_REASON_ARGUMENT
@@ -89,7 +88,6 @@ def _project_ephemeral_images(
     images: dict[tuple[UUID, int, str, int], ProviderImageInput],
     *,
     model: ModelConfig,
-    target_trust_level: TrustLevel,
     evicted: set[str | tuple[UUID, int, str, int]] | None = None,
     message_order: dict[str, int] | None = None,
 ) -> tuple[list[dict[str, Any]], list[ProviderImageInput], list[ProviderImageSelection] | None]:
@@ -105,8 +103,7 @@ def _project_ephemeral_images(
         })
         for key, image in images.items()
     ]
-    active = select_provider_images(messages, target_trust_level=target_trust_level.value,
-                                    transient=transient, evicted=evicted, message_order=message_order)
+    active = select_provider_images(messages, transient=transient, evicted=evicted, message_order=message_order)
     projected = list(messages)
     persisted = [item for item in active if isinstance(item.attachment["id"], str)]
     selected = []

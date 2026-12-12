@@ -578,8 +578,10 @@ async def test_responses_retries_once_without_rejected_encrypted_reasoning(monke
     ]
     bodies = []
     timeline = []
+    freeze = AsyncMock()
 
     async def transport(*, request, **kwargs):
+        freeze.assert_awaited_once()
         bodies.append(_responses_body(request)["input"])
         if len(bodies) == 1:
             raise openai_compatible._failed_response_error({
@@ -592,6 +594,7 @@ async def test_responses_retries_once_without_rejected_encrypted_reasoning(monke
     monkeypatch.setattr(service_module, "responses_api", transport)
     result = await ProviderService.complete(
         AsyncMock(spec=AsyncSession), messages=messages, safety_reserve_tokens=512, **options,
+        before_transport=freeze,
         on_transport_event=lambda event, data: timeline.append((event, data.copy())),
     )
     first, retry, after_rate_limit = bodies
@@ -1047,7 +1050,6 @@ async def test_projection_rejects_stale_image_without_substituting_current_bytes
     _projected, media = await service_module._provider_projection(
         [{"role": "tool", "content": "Screenshot", "attachments": [reference]}],
         supports_image_input=True,
-        target_trust_level=TrustLevel.PUBLIC,
     )
 
     assert media[0].status == "unavailable"
@@ -1158,7 +1160,6 @@ async def test_projection_keeps_verified_user_uploads_at_their_source_turns(
             },
         ],
         supports_image_input=True,
-        target_trust_level=TrustLevel.PUBLIC,
     )
 
     assert all("attachments" not in message for message in projected)
@@ -1173,7 +1174,6 @@ async def test_projection_accepts_bounded_transient_images() -> None:
     projected, media = await service_module._provider_projection(
         [{"role": "user", "content": "PDF page 1"}],
         supports_image_input=True,
-        target_trust_level=TrustLevel.PUBLIC,
         image_inputs=[
             ProviderImageInput(
                 0, data, trust_level=TrustLevel.PUBLIC.value, mime_type="image/png"
@@ -1189,7 +1189,6 @@ async def test_projection_accepts_bounded_transient_images() -> None:
     _projected, private_media = await service_module._provider_projection(
         [{"role": "user", "content": "PDF page 1"}],
         supports_image_input=True,
-        target_trust_level=TrustLevel.PUBLIC,
         image_inputs=[
             ProviderImageInput(
                 0, data, trust_level=TrustLevel.PRIVATE.value, mime_type="image/png"
@@ -1202,7 +1201,6 @@ async def test_projection_accepts_bounded_transient_images() -> None:
         await service_module._provider_projection(
             [{"role": "user", "content": "Frames"}],
             supports_image_input=True,
-            target_trust_level=TrustLevel.PUBLIC,
             image_inputs=[
                 ProviderImageInput(0, data, TrustLevel.PUBLIC.value)
                 for _ in range(service_module.MAX_PROVIDER_IMAGES + 1)
@@ -1286,7 +1284,6 @@ async def test_projection_accepts_and_downsizes_mpo_images_for_provider() -> Non
     _projected, media = await service_module._provider_projection(
         [{"role": "user", "content": "Großes Bild"}],
         supports_image_input=True,
-        target_trust_level=TrustLevel.PUBLIC,
         image_inputs=[
             ProviderImageInput(
                 0,
@@ -1318,7 +1315,6 @@ async def test_evicted_image_is_not_reactivated_by_text_or_legacy_tool_output(mo
             {"role": "tool", "tool_call_id": "r", "content": json.dumps({"imageAttachment": {"id": reference["id"]}})},
         ],
         supports_image_input=supports_image_input,
-        target_trust_level=TrustLevel.PUBLIC,
     )
     assert not media
     read.assert_not_called()
@@ -1333,7 +1329,7 @@ def test_upload_byte_overflow_keeps_the_new_batch_and_images_that_fit():
     followup = [*turns[1:], {"role": "user", "content": "continue"}]
 
     assert [
-        [item.attachment["id"] for item in select_provider_images(history, target_trust_level="public", max_bytes=10)]
+        [item.attachment["id"] for item in select_provider_images(history, max_bytes=10)]
         for history in (turns, followup)
     ] == [["1-0", "2-0", "2-1"], ["1-0", "2-0", "2-1"]]
 
@@ -1341,7 +1337,7 @@ def test_upload_byte_overflow_keeps_the_new_batch_and_images_that_fit():
 def test_openscad_reference_budget_reserves_one_place_for_the_contact_sheet():
     references = [_attachment_reference(uuid4(), f"attachments/{i}.png", _png_bytes()) for i in range(8)]
     selected = select_provider_images(
-        [{"role": "user", "attachments": references}], target_trust_level="public", max_images=7,
+        [{"role": "user", "attachments": references}], max_images=7,
         allowed_categories=frozenset({"user_upload", "downloaded"}),
     )
     assert [item.attachment for item in selected] == references[:7]
@@ -1364,7 +1360,6 @@ async def test_public_target_materializes_authorized_private_image(monkeypatch) 
             {"role": "user", "content": private_reference["id"], "attachments": [private_reference]},
         ],
         supports_image_input=True,
-        target_trust_level=TrustLevel.PUBLIC,
     )
 
     assert len(media) == 1
@@ -1391,7 +1386,6 @@ async def test_public_target_materializes_authorized_image_without_trust_label(m
             {"role": "user", "content": reference["id"], "attachments": [reference]},
         ],
         supports_image_input=True,
-        target_trust_level=TrustLevel.PUBLIC,
     )
 
     assert media[0].status == "ready"
@@ -1430,7 +1424,6 @@ async def test_private_target_can_read_private_image(monkeypatch, tmp_path: Path
             }
         ],
         supports_image_input=True,
-        target_trust_level=TrustLevel.PRIVATE,
     )
 
     assert media[0].status == "ready"
@@ -1449,7 +1442,6 @@ async def test_internal_file_path_never_reaches_openai_payload(monkeypatch) -> N
     projected, media = await service_module._provider_projection(
         [{"role": "user", "content": "Bild", "attachments": [reference]}],
         supports_image_input=True,
-        target_trust_level=TrustLevel.PUBLIC,
     )
     request = service_module.ProviderRequest(
         model="vision", messages=projected, media=media
@@ -1603,6 +1595,26 @@ async def test_transient_error_is_not_retried_after_stream_output() -> None:
         await _with_retries(operation, can_retry=lambda: False)
 
     operation.assert_awaited_once()
+
+
+async def test_transport_freezes_context_before_interrupted_stream(monkeypatch):
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible",
+                                config={"base_url": "https://local.test/v1"}, pseudonymization_enabled=False)
+    freeze = AsyncMock()
+
+    async def transport(*, on_delta, **kwargs):
+        freeze.assert_awaited_once()
+        await on_delta("Partial response")
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(service_module, "chat_completions", transport)
+    on_delta = AsyncMock()
+    with pytest.raises(asyncio.CancelledError):
+        await ProviderService.complete(
+            AsyncMock(spec=AsyncSession), provider=provider, model=ModelConfig(provider_id=provider.id, model_id="test"),
+            messages=[{"role": "user", "content": "Start"}], tools=[], before_transport=freeze, on_delta=on_delta,
+        )
+    on_delta.assert_awaited_once_with("Partial response")
 
 
 @pytest.mark.parametrize(("model_fields", "capabilities"), [
@@ -2223,14 +2235,16 @@ async def test_output_budget_invalid_request_counts_fail_before_transport(monkey
     )
     model = ModelConfig(provider_id=provider.id, model_id="arbitrary")
     transport = AsyncMock()
+    freeze = AsyncMock()
     monkeypatch.setattr(service_module, "chat_completions", transport)
     with pytest.raises(ProviderError) as exc_info:
         await ProviderService.complete(
             AsyncMock(spec=AsyncSession), provider=provider, model=model,
-            messages=[{"role": "user", "content": "Test"}], tools=[], **kwargs,
+            messages=[{"role": "user", "content": "Test"}], tools=[], before_transport=freeze, **kwargs,
         )
     assert exc_info.value.public_code == "provider.configurationInvalid"
     transport.assert_not_awaited()
+    freeze.assert_not_awaited()
 
 
 @pytest.mark.parametrize("api_type", ["chat_completions", "responses"])

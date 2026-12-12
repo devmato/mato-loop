@@ -14,7 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.agent.projection import (
     _PRIVATE_TOOL_RESULT,
     _SUMMARY_EVIDENCE_MARKER,
+    CHECKPOINT_HEADER,
     COMPACTION_HEADINGS,
+    checkpoint_header,
     shell_job_result_ids,
 )
 from mato_loop_backend.chat_history import ChatHistoryService
@@ -56,6 +58,20 @@ def _remap_tool_call_references(calls: list[dict], references: dict[str, str]) -
                 if message_id in references:
                     arguments[field] = f"{kind}:{references[message_id]}:{index}"
         call["arguments"] = json.dumps(arguments, ensure_ascii=True) if encoded else arguments
+
+
+def _remap_checkpoint_header(content: str, references: dict[str, str]) -> str:
+    header = checkpoint_header(content)
+    if not header:
+        return content
+    anchor = header.get("anchorMessageId")
+    if isinstance(anchor, str) and anchor in references:
+        header["anchorMessageId"] = references[anchor]
+    checkpoint = header.get("skillCheckpoint")
+    if isinstance(checkpoint, dict) and isinstance(skills := checkpoint.get("skills"), dict):
+        # Uncopied results must still be reported as inactive. Keep the saved wire and binding intact.
+        checkpoint["skills"] = {references.get(result_id, result_id): call_id for result_id, call_id in skills.items()}
+    return CHECKPOINT_HEADER + json.dumps(header, ensure_ascii=False) + "\n" + content.partition("\n")[2]
 
 
 async def fork_session(
@@ -209,7 +225,7 @@ async def _fork_session(
             summary = ContextSummary(
                 id=ids[original.id], session_id=target.id,
                 covered_through_message_id=ids[original.covered_through_message_id],
-                content="".join(parts),
+                content=_remap_checkpoint_header("".join(parts), references),
                 **{key: getattr(original, key) for key in (
                     "estimated_tokens", "model_config_id", "is_fallback", "created_at", "updated_at",
                 )},

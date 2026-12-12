@@ -5,14 +5,15 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
-from sqlalchemy.orm import selectinload
+from sqlalchemy import and_, func, inspect, or_, select, tuple_
+from sqlalchemy.orm import defer, selectinload
 
 import mato_loop_backend.tools.access as tools_access
 from mato_loop_backend.agent.projection import (
+    _PRIVATE_TOOL_RESULT,
+    _PROTECTED_RESULTS,
     SESSION_TOOL_RESULT_CHUNK_CHARACTERS,
     _history_tool_result,
-    _private_tool_source,
     _shorten_evidence_output,
     _tool_result_page,
     _tool_result_reference,
@@ -27,6 +28,7 @@ from mato_loop_backend.agent.skill_context import (
     prepare_skill_context,
 )
 from mato_loop_backend.media.attachments import model_attachments
+from mato_loop_backend.memory.service import memory_visible_to
 from mato_loop_backend.models import AgentRun, ChatSession, Message
 from mato_loop_backend.permissions.policy import (
     session_browse_permission,
@@ -51,6 +53,58 @@ from mato_loop_backend.tools.context import ToolContext as ToolContext
 from mato_loop_backend.tools.contracts import ToolDefinition as ToolDefinition
 from mato_loop_backend.tools.contracts import ToolResult as ToolResult
 from mato_loop_backend.tools.secrets import available_secret_references
+
+
+def _foreign_history_filter(readable_by: TrustLevel):
+    """Apply current access only when importing evidence from a different session."""
+    public = readable_by == TrustLevel.PUBLIC
+
+    def visible(name, content, excerpt, source):
+        if name == "shell_job" or (public and (
+            getattr(source, "trust_level", None) == "private"
+            or (excerpt and (excerpt.get("privateToolSource") or excerpt.get("privateScriptSource")))
+        )):
+            return _PRIVATE_TOOL_RESULT
+        if not name and content.lstrip().startswith(("{", "[")):
+            return _PRIVATE_TOOL_RESULT  # An untyped structured result cannot establish its own scope.
+        if name not in {"context_search", "memory_retrieve", "memory_browse", "session_state", "message_metadata"}:
+            return content
+        try:
+            data = json.loads(content)
+            if name in {"session_state", "message_metadata"}:
+                if not public:
+                    return content
+                # Legacy results can carry stricter labels than their host record.
+                if getattr(source, "trust_level", None) != "public":
+                    return _PRIVATE_TOOL_RESULT
+                if name == "session_state":
+                    return content if data.get("trust_level") == "public" else _PRIVATE_TOOL_RESULT
+                if any(value.get("trustLevel") != "public" for entry in [data, *data.get("messages", [])]
+                       for value in entry.get("namespaces", {}).values()):
+                    return _PRIVATE_TOOL_RESULT
+                return content
+            key = "memories" if name == "context_search" else "items"
+            items = data.get(key)
+            if not isinstance(items, list):
+                return content if isinstance(data.get("error"), dict) else _PRIVATE_TOOL_RESULT
+            data[key] = []
+            for item in items:
+                audience = item.get("audience")
+                if audience is None:
+                    audience = {"public": "both", "private": "private_only"}.get(item.get("trustLevel"))
+                if audience and memory_visible_to(audience, readable_by):
+                    data[key].append(item)
+            if len(items) != len(data[key]):
+                data["redactedPrivateItems" if public else "redactedPublicItems"] = len(items) - len(data[key])
+            if key == "memories":
+                data["readableBy"] = readable_by.value
+            else:
+                data["scope"] = {"readableBy": readable_by.value, "includesPrivate": not public}
+            return json.dumps(data, ensure_ascii=False)
+        except (ValueError, TypeError, AttributeError):
+            return _PRIVATE_TOOL_RESULT
+
+    return visible
 
 
 def _attachment_items(message: Message) -> list[dict[str, Any]]:
@@ -82,13 +136,14 @@ def _message_item(
     available_secret_references: set[str] | None = None,
 ) -> tuple[dict[str, Any], int]:
     content_limit = min(SESSION_TOOL_RESULT_CHUNK_CHARACTERS, max(0, remaining))
-    content = command_message_content(message, target_trust_level=TrustLevel.PRIVATE if reference_tool_results else target_trust_level)
+    content = command_message_content(message, target_trust_level=None if reference_tool_results else target_trust_level)
     tool_name = tool_names.get(message.id)
+    private_source = message.role == "tool" and message.trust_level == "private"
     if message.role == "tool":
         content = _history_tool_result(
-            message, tool_name, target_trust_level, history=history,
+            message, tool_name, history=history,
+            filter_result=None if reference_tool_results else _foreign_history_filter(target_trust_level),
             available_secret_references=available_secret_references or set(),
-            same_session=reference_tool_results,
         )
     full_content = content
     if len(full_content) > content_limit and message.role == "tool":
@@ -113,13 +168,13 @@ def _message_item(
         item["toolCallId"] = message.tool_call_id
         if tool_name:
             item["toolName"] = tool_name
-    if _private_tool_source(message, TrustLevel.PUBLIC):
+    if private_source:
         item["privateToolSource"] = True
     if message.tool_calls:
         item["toolCalls"] = [
             {"id": call.get("id"), "name": call.get("name")} for call in message.tool_calls
         ]
-    if (reference_tool_results or not _private_tool_source(message, target_trust_level)) and (attachments := _attachment_items(message)):
+    if (reference_tool_results or target_trust_level != TrustLevel.PUBLIC or not private_source) and (attachments := _attachment_items(message)):
         item["attachments"] = attachments
     return item, remaining - len(content)
 
@@ -139,24 +194,30 @@ async def _session_tool_result_read(
     if message is None:
         return ToolResult.error("session.messageNotFound")
 
-    records = list(
-        (
-            await context.db.scalars(
-                select(Message)
-                .where(Message.session_id == context.session.id)
-                .order_by(Message.created_at, Message.id)
-            )
-        ).all()
-    )
+    guarded = guarded_skill_result(message)
+    query = select(Message).where(Message.session_id == context.session.id).options(defer(Message.content, raiseload=True))
+    if not guarded and message.created_at is not None:
+        query = query.where(tuple_(Message.created_at, Message.id) <= tuple_(message.created_at, message.id))
+        host = (message.provider_data or {}).get("_matoloop", {})
+        if host.get("runId") and host.get("toolName") and host["toolName"] not in {"session_read", "session_tool_result_read"}:
+            query = query.where(Message.provider_data["_matoloop"]["runId"].astext == host["runId"])
+    records = list((await context.db.scalars(query.order_by(Message.created_at, Message.id))).all())
     history = _ToolHistory(records)
     tool_name = history.names.get(message.id)
     if tool_name is None:
         return ToolResult.error("session.messageNotFound")
-    guarded = guarded_skill_result(message)
     replacement = None
+    if origin := history.reader_sources.get(message.id):
+        source, _ = origin
+        if history.names.get(source.id) in _PROTECTED_RESULTS and "content" in inspect(source).unloaded:
+            await context.db.refresh(source, ["content"])
     if guarded:
         if context.check_permission is None:
             return ToolResult.error("permission.denied")
+        missing = [row.id for row in records if (row.provider_data or {}).get("_matoloop", {}).get("toolName") == "load_skill"
+                   and "content" in inspect(row).unloaded]
+        if missing:
+            await context.db.scalars(select(Message).where(Message.session_id == context.session.id, Message.id.in_(missing)))
         results = await prepare_skill_context(
             context.db, records, run_id=context.run_id, user_id=context.session.user_id,
             root_files=context.root_files, state=context.skill_state, trust=context.model_trust_level,
@@ -167,10 +228,9 @@ async def _session_tool_result_read(
         if replacement in (None, UNAVAILABLE_SKILL_REFERENCE, UNAVAILABLE_SKILL_LOAD):
             return ToolResult.error("permission.denied")
     payload = _tool_result_page(
-        message, tool_name, arguments.offset, context.memory_trust_level,
+        message, tool_name, arguments.offset,
         content_override=replacement,
         history=history,
-        same_session=True,
         available_secret_references=await available_secret_references(
             context.db, context.session, context.one_time_secrets,
         ),

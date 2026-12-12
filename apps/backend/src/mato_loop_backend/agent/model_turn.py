@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -67,6 +68,7 @@ async def complete_model_turn(
     user_message: Message | None,
     hold_response: bool,
     provider_turn_state: ProviderTurnState | None = None,
+    before_transport: Callable[[], Awaitable[None]] | None = None,
 ) -> ModelTurn | None:
     visible_response.reset()
     visible_response.user_message_created_at = user_message.created_at if user_message else None
@@ -231,7 +233,7 @@ async def complete_model_turn(
             turn_state=provider_turn_state,
             # End context and credential preparation before waiting on the provider.
             # The run keeps its execution slot, not its database connection.
-            before_transport=db.commit,
+            before_transport=before_transport or db.commit,
             usage_context=UsageContext(session.user_id, "chat", session.id, run.id, session.parent_session_id),
             cache_model_request=model_request,
             cache_tool_results=cache_tool_results,
