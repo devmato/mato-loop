@@ -37,11 +37,11 @@ class ChatUsageSample:
     actual: int
 
     def snapshot(self) -> dict:
-        return {'v': 2, 'count': self.message_count, 'digest': self.fingerprint.hex(), 'estimate': self.estimate, 'actual': self.actual}
+        return {'v': 3, 'count': self.message_count, 'digest': self.fingerprint.hex(), 'estimate': self.estimate, 'actual': self.actual}
 
     @classmethod
     def restore(cls, saved: Any) -> ChatUsageSample | None:
-        if not isinstance(saved, dict) or saved.get('v') != 2 or not all(
+        if not isinstance(saved, dict) or saved.get('v') != 3 or not all(
             type(saved.get(k)) is int and saved[k] > 0 for k in ('count', 'estimate', 'actual')
         ):
             return None

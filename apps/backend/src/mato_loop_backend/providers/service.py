@@ -591,8 +591,12 @@ class PreparedRequest:
                 sources.append((f"checkpoint:{boundary}", hashlib.sha256(item["content"].encode()).hexdigest()))
             elif source := item.get("source_message_id"):
                 sources.append((item["role"], source))
-        return (self.api_type, self._request.model, model.characters_per_token,
-                self._request.continuation_scope, self._inputs[-1] or self.replay_binding), sources
+        # A usage sample is a budget estimate, not permission to replay opaque state.
+        # Keep it on the same provider route and privacy binding, even across model switches.
+        route = {key: value for key, value in self._request.continuation_scope.items()
+                 if key not in {"modelConfigId", "apiModelId"}}
+        return (self.api_type, model.characters_per_token, route,
+                self._inputs[-1] or self.replay_binding), sources
 
     @property
     def input_token_fingerprint(self) -> str | None:
@@ -605,7 +609,8 @@ class PreparedRequest:
 
 
 _REPLAY_FIELDS = {
-    "responses": ("responses_output_items", "reasoning_encrypted_content"),
+    # Responses serialization consumes usage only for its local token estimate.
+    "responses": ("responses_output_items", "reasoning_encrypted_content", "usage"),
     "chat_completions": ("chat_reasoning_details", "chat_reasoning_content"),
     "messages": (anthropic.REPLAY_KEY,),
 }

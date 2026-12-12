@@ -544,11 +544,14 @@ async def test_public_complete_pseudonymizes_and_restores_request_scope(
     }
     assert result.reasoning is not None
     assert result.reasoning.text == "Gedanke zu anna@example.com"
-    history = [*messages, {"role": "assistant", "content": result.content, "provider_data": result.provider_data}]
+    data = {**result.provider_data, "usage": {"reasoning_tokens": 32, "output_tokens": 100}}
+    history = [*messages, {"role": "assistant", "content": result.content, "provider_data": data}]
     for key in (b"r", b"s"):
         replay = await ProviderService.prepare_request(messages=history, **(options | {"pseudonymization_key": key * 32}))
         if api_type == "responses":
-            items = _responses_body(replay.request)["input"]
+            body = _responses_body(replay.request)
+            assert replay.estimated_input_tokens == estimate_request_input_tokens(body) + (32 if key == b"r" else 0)
+            items = body["input"]
             assert [i.get("encrypted_content") for i in items if i.get("type") == "reasoning"] == (["opaque"] if key == b"r" else [])
             assert items[-1] == {"role": "assistant", "content": [{"type": "output_text", "text": replay.request.messages[-1]["content"]}]}
             assert "not canonical" not in str(items)
@@ -2443,7 +2446,8 @@ def test_output_budget_image_and_opaque_payloads_are_not_text(serializer):
         },
     })
     request.continuation_scope = {"providerId": "same"}
-    assert small + 8192 < estimate_request_input_tokens(serializer(request)) < small + 8400
+    reserve = 187_594 if serializer is _responses_body else 8_192
+    assert small + reserve < estimate_request_input_tokens(serializer(request)) < small + reserve + 200
 
 
 @pytest.mark.parametrize("modality", ["audio", "video"])
@@ -2504,11 +2508,11 @@ async def test_output_budget_large_native_media_has_only_explicit_caps(
 def test_responses_opaque_usage_is_local_and_charged_per_source_response(legacy, usage, known):
     scope = {"providerId": "same"}
     data = {"continuation_scope": scope, "usage": usage,
-            "reasoning_encrypted_content": "legacy"}
+            "reasoning_encrypted_content": "a" * 1200}
     if not legacy:
         data["responses_output_items"] = [
-            {"type": "reasoning", "encrypted_content": f"opaque-{index}"}
-            for index in range(2)
+            {"type": "reasoning", "encrypted_content": "a" * size}
+            for size in (1200, 1600)
         ]
     request = ProviderRequest(
         model="test", continuation_scope=scope,
@@ -2530,9 +2534,12 @@ def test_responses_opaque_usage_is_local_and_charged_per_source_response(legacy,
         assert all(body["input"][index]["type"] == "reasoning" for index in estimates)
     else:
         assert estimates == {}
+    without_payload = {**body, "input": [
+        {key: value for key, value in item.items() if key != "encrypted_content"} for item in body["input"]
+    ]}
+    fallback = 319 if legacy else 319 + 394
     assert estimate_request_input_tokens(body, reasoning_token_estimates=estimates) == (
-        estimate_request_input_tokens(body) - (count * 8192 if known else 0)
-        + sum(estimates.values())
+        estimate_request_input_tokens(without_payload) + (sum(estimates.values()) if known else fallback)
     )
     request.continuation_scope = {"providerId": "different"}
     body = _responses_body(request, reasoning_token_estimates=estimates)
@@ -2561,7 +2568,6 @@ async def test_long_responses_tool_chain_uses_same_estimate_before_transport(mon
     original = deepcopy(messages)
     prepared = await ProviderService.prepare_request(provider=provider, model=model, messages=messages, tools=[])
     body = _responses_body(prepared.request)
-    assert estimate_request_input_tokens(body) > model.context_window_tokens
     assert prepared.estimated_input_tokens < 20_000
     session = ChatSession(id=uuid4())
     records = [Message(id=uuid4(), session_id=session.id, **deepcopy(message)) for message in messages]

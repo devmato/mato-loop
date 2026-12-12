@@ -545,6 +545,7 @@ class ContextManager:
         observations: ContextObservations | None = None,
         preview_cache: ToolPreviewCache | None = None,
         force_checkpoint: bool = False,
+        on_compaction: Callable[[str, int, int], None] | None = None,
     ) -> ContextProjection:
         """Budget original projections with raw request estimates, before slack and safety."""
         provider_estimate = estimate_request
@@ -698,8 +699,7 @@ class ContextManager:
             agent_projection._strip_projection_metadata(messages)
             return ContextProjection(
                 messages, estimated, input_budget, compacted=compacted, context_summary=pending_summary,
-                checkpoint_reason=(("provider-overflow" if force_checkpoint else
-                                    "image-limit" if media_checkpoint else "context-limit") if compacted else None),
+                checkpoint_reason=checkpoint_reason if compacted else None,
                 reserved_output_tokens=reserved_output_tokens,
                 tool_preview_limits=preview_limits,
                 tool_result_diagnostics=result_diagnostics,
@@ -807,6 +807,7 @@ class ContextManager:
                     or sum(image.attachment["size_bytes"] for image in images) > MAX_PROVIDER_IMAGE_BYTES)
 
         media_checkpoint = image_pressure(messages)
+        checkpoint_reason = "provider-overflow" if force_checkpoint else "image-limit" if media_checkpoint else "context-limit"
         if not force_checkpoint and estimated <= max(1, trigger_tokens) and not media_checkpoint:
             return await finish(messages, estimated)
 
@@ -877,6 +878,7 @@ class ContextManager:
             estimated <= trigger_tokens or (extending_previews and estimated <= input_budget)
         ):
             return await finish(messages, estimated)
+        trigger_estimate = estimated
 
         canonical_active = sorted(canonical_positions[item.id] for item in active_records)
         def checkpoint_boundary(turns: int, *, within_turn: bool) -> int:
@@ -976,6 +978,8 @@ class ContextManager:
             output_tokens = max(1, input_budget - estimated - summary_overhead
                                 - agent_projection.estimate_tokens(recent, characters_per_token))
             result = None
+            if on_compaction is not None:
+                on_compaction(checkpoint_reason, trigger_estimate, trigger_tokens)
             if prefix_skip_reason is None and summarize_prefix is not None:
                 summary_prefix = [dict(message) for message in base_messages[:cut]]
                 agent_projection._strip_projection_metadata(summary_prefix)

@@ -31,6 +31,7 @@ from mato_loop_backend.agent.projection import (
 )
 from mato_loop_backend.agent.prompts import memory_context_prompt
 from mato_loop_backend.db.session import AsyncSessionFactory
+from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
 from mato_loop_backend.events import run_events
 from mato_loop_backend.media.attachments import AttachmentService
 from mato_loop_backend.models import AgentRun, ChatSession, Message
@@ -91,6 +92,13 @@ async def build_turn_context(
     force_checkpoint: bool = False,
 ) -> tuple[ContextProjection, int, int]:
     prefix_attempts = 0
+
+    def on_compaction(reason: str, estimated: int, threshold: int) -> None:
+        schedule_diagnostic_event(session.user_id, "context.compaction.started", component="agent",
+                                  session_id=session.id, run_id=run.id, payload={
+                                      "reason": reason, "estimatedInputTokens": estimated,
+                                      "triggerTokens": threshold,
+                                  })
 
     async def summarize(source: str | Callable[[int], str], output_tokens: int) -> SummaryResult:
         await run_support._publish_run_phase(run.id, "compacting_context")
@@ -320,6 +328,7 @@ async def build_turn_context(
                     observations=observations,
                     preview_cache=preview_cache,
                     force_checkpoint=force_checkpoint,
+                    on_compaction=on_compaction if getattr(run, "_diagnostics_active", False) is True else None,
                 )
                 memory_count = candidate_memory_count
                 episode_count = candidate_episode_count

@@ -11,7 +11,7 @@ from mato_loop_backend.settings.models import ModelConfig
 
 IMAGE_INPUT_RESERVE_TOKENS = 2_048
 UNKNOWN_INPUT_RESERVE_TOKENS = 8_192
-ESTIMATION_POLICY = "serialized-characters-reasoning-usage-v2"
+ESTIMATION_POLICY = "serialized-characters-reasoning-usage-v3"
 
 
 def _validate_tokens(value: int, *, minimum: int = 0) -> int:
@@ -110,8 +110,8 @@ def estimate_request_input_tokens(
     """Estimate serialized input framing, instructions, tools, and continuation.
 
     Media payloads are not text. Images reserve 2048 tokens each; audio/video
-    and unknown opaque continuation reserve 8192 each. Responses replay can use
-    local per-input-item estimates based on source usage instead. These are heuristics,
+    and unknown opaque continuation reserve 8192 each. Responses reasoning uses
+    source usage or an estimate based on encrypted length. These are heuristics,
     not upper bounds: duration, tokenization, and server templates are unknown.
     Transport metadata and generation options are deliberately excluded.
     """
@@ -146,11 +146,15 @@ def estimate_request_input_tokens(
         if kind == "thinking":
             opaque_keys.add("signature")
         if any(value.get(key) for key in opaque_keys):
-            media_reserve += (
-                opaque_tokens
-                if type(opaque_tokens) is int and opaque_tokens >= 0
-                else UNKNOWN_INPUT_RESERVE_TOKENS
-            )
+            encrypted = value.get("encrypted_content")
+            if type(opaque_tokens) is int and opaque_tokens >= 0:
+                media_reserve += opaque_tokens
+            elif kind == "reasoning" and isinstance(encrypted, str) and encrypted:
+                # Approximate decoded size minus the envelope, as in Codex. The encoded
+                # bytes are not prompt text; keep the same framing allowance as usage replay.
+                media_reserve += 256 + math.ceil(max(0, len(encrypted) * 3 // 4 - 650) / characters_per_token)
+            else:
+                media_reserve += UNKNOWN_INPUT_RESERVE_TOKENS
         return {
             key: without_payloads(item)
             for key, item in value.items()

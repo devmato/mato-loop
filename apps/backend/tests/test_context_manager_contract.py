@@ -1755,7 +1755,8 @@ async def test_copilot_usage_calibrates_context_after_a_tool_result():
     assert (await build(sample)).input_token_source == "usage-calibrated"
 
 
-async def test_copilot_followup_dispatches_with_saved_usage_below_the_raw_budget(monkeypatch):
+@pytest.mark.parametrize("switch_model", [False, True])
+async def test_copilot_followup_dispatches_with_saved_usage_below_the_raw_budget(monkeypatch, switch_model):
     session = _session()
     model = _model(context_window_tokens=2_048)
     model.discovery_metadata["copilot_api_type"] = "responses"
@@ -1771,6 +1772,9 @@ async def test_copilot_followup_dispatches_with_saved_usage_below_the_raw_budget
     reply.provider_data = {"_matoloop": {"chatUsageSample": sample.snapshot()}}
     records = [user, reply, _message(session.id, "assistant", "Run interrupted"),
                _message(session.id, "user", "Continue.")]
+    if switch_model:
+        model = model.model_copy(update={"id": uuid4(), "model_id": "other-model"})
+        options["model"] = model
     projection, _, _ = await build_turn_context(
         None, db, AgentRun(id=uuid4(), session_id=session.id), session,
         ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
@@ -5939,7 +5943,7 @@ async def test_opaque_continuation_compacts_before_final_allocation(
     scope = (await ProviderService.prepare_request(messages=[], **options)).request.continuation_scope
     records[1].provider_data = {
         "continuation_scope": scope if scope_matches else {**scope, "endpoint": "different"},
-        "reasoning_encrypted_content": "opaque",
+        "reasoning_encrypted_content": "a" * 45_000,
         "chat_reasoning_details": [{"type": "reasoning.encrypted", "data": "opaque"}],
     }
     original = deepcopy(records[1].provider_data)
