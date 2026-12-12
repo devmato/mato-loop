@@ -57,7 +57,7 @@ class SessionTemplate(SessionProfileConfig, ChatModelOverride):
     name: str = Field(min_length=1, max_length=80)
     agent_ids: list[UUID] = Field(min_length=1)
     start_agent_id: UUID
-    memory_mode: Literal["full", "read_only", "disabled"] = "full"
+    memory_mode: Literal["full", "read_only", "on_demand", "disabled"] = "full"
 
     def snapshot(self) -> SessionProfileSnapshot:
         return SessionProfileSnapshot(template_id=self.id, agent_ids=self.agent_ids, keyboard_agent_ids=self.keyboard_agent_ids, agent_models=self.agent_models, worktrees_enabled=self.worktrees_enabled, assistant_context=self.assistant_context).model_copy(deep=True)
@@ -69,7 +69,7 @@ class SessionTemplate(SessionProfileConfig, ChatModelOverride):
         if self.id == CODING_TEMPLATE_ID:
             # Backfill missing defaults without overriding saved choices.
             if "memory_mode" not in self.model_fields_set:
-                self.memory_mode = "read_only"
+                self.memory_mode = "on_demand"
             if "worktrees_enabled" not in self.model_fields_set:
                 self.worktrees_enabled = True
             if "keyboard_agent_ids" not in self.model_fields_set and {PLAN_PROFILE_ID, BUILD_PROFILE_ID}.issubset(self.agent_ids):

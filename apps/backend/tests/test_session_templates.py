@@ -284,8 +284,9 @@ def test_default_templates_and_invalid_agent_selection():
     default, coding = SessionTemplatesSettings().templates
     assert [(item.name, item.agent_ids, item.start_agent_id, item.memory_mode, item.snapshot().worktrees_enabled) for item in (default, coding)] == [
         ("Default", [GENERAL_PROFILE_ID, SYSADMIN_PROFILE_ID], GENERAL_PROFILE_ID, "full", False),
-        ("Coding", [PLAN_PROFILE_ID, BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID], PLAN_PROFILE_ID, "read_only", True),
+        ("Coding", [PLAN_PROFILE_ID, BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID], PLAN_PROFILE_ID, "on_demand", True),
     ]
+    assert SessionTemplate.model_validate({**coding.model_dump(), "memory_mode": "read_only"}).memory_mode == "read_only"
     with pytest.raises(ValidationError):
         SessionTemplate(name="Invalid", agent_ids=[PLAN_PROFILE_ID], start_agent_id=BUILD_PROFILE_ID)
 

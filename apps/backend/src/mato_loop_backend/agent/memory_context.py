@@ -214,6 +214,7 @@ async def prepare_memory_context(
 
     if cache.overview_required is None:
         cache.overview_required = _memory_overview_requested(records)
+    prefetch_overview = cache.overview_required and not memory_state.on_demand
     turn = MemoryTurn(candidates=[])
     if memory_state.read_enabled:
         suppressed = _automatic_context_suppressed(records)
@@ -223,7 +224,7 @@ async def prepare_memory_context(
                 db, session, records, trust_level=trust_level,
                 excluded_content_hashes=excluded_content_hashes,
                 summaries_enabled=settings.session_summaries_enabled,
-                include_current=not cache.overview_required and not cache.refresh_current,
+                include_current=not prefetch_overview and not cache.refresh_current,
             )
             mark("memoryHistoryValidationMs", started)
             current = next((item for item in reversed(records) if item.role == "user" and item.error_code is None), None)
@@ -264,7 +265,17 @@ async def prepare_memory_context(
             has_more_project_sessions=has_more_project_sessions,
         )
         started = time.monotonic()
-        if cache.overview_required:
+        if memory_state.on_demand:
+            pinned_references = [("pinned", item) for item in pinned_memories]
+            turn.candidates.append((
+                _cross_session_context_text(pinned_references, [], project_session_index=bounded_project_index),
+                len(pinned_references), 0,
+            ))
+            if bounded_project_index is not None:
+                turn.candidates.append((
+                    _cross_session_context_text(pinned_references, []), len(pinned_references), 0,
+                ))
+        elif prefetch_overview:
             continuation = _memory_overview_continuation(records)
             should_retrieve = continuation is None or bool(continuation.get("hasMore"))
             cursor_updated_at = None

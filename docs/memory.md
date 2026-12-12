@@ -23,6 +23,7 @@ Each session has a mutable `memoryMode`:
 
 - `full` can receive memory context, search memories through `context_search`, use `memory_browse` and `memory_write`, and act as a Dreaming and automatic prior-session source.
 - `read_only` can receive memory context, search memories, and use `memory_browse`, but cannot write memories, run Dreaming, or act as an automatic prior-session source.
+- `on_demand` has the same access as `read_only` but does not prefetch new memory or session search results. Pins and the project session index remain available. Previously included context remains subject to existing replay and access rules.
 - `disabled` receives no automatic memory context and cannot browse or write memories or act as an automatic prior-session source. Permission-controlled conversation search remains available through `context_search`.
 
 The owner memory switch and effective provider and model memory policies can further restrict model-facing memory. Tool support affects memory tools and Dreaming, but not host-side automatic retrieval. The authenticated UI can still search and manage durable memories while these switches are off. Authenticated global session search and explicit permission-controlled `session_browse`, `context_search`, and `session_read` also continue to cover owned `read_only` and `disabled` sessions.

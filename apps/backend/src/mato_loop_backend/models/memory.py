@@ -52,6 +52,7 @@ class MemoryAudience(StrEnum):
 class MemoryMode(StrEnum):
     FULL = "full"
     READ_ONLY = "read_only"
+    ON_DEMAND = "on_demand"
     DISABLED = "disabled"
 
 

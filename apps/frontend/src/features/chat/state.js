@@ -143,11 +143,11 @@ export function normalizedNewSessionDraft(value) {
       reasoningEffort: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(options.reasoningEffort)
         ? options.reasoningEffort
         : null,
-      memoryMode: ['full', 'read_only', 'disabled'].includes(options.memoryMode)
+      memoryMode: ['full', 'read_only', 'on_demand', 'disabled'].includes(options.memoryMode)
         ? options.memoryMode
         : 'full',
       trustLevel: ['private', 'public'].includes(options.trustLevel) ? options.trustLevel : null,
-      effectiveMemoryMode: ['full', 'read_only', 'disabled'].includes(options.effectiveMemoryMode)
+      effectiveMemoryMode: ['full', 'read_only', 'on_demand', 'disabled'].includes(options.effectiveMemoryMode)
         ? options.effectiveMemoryMode
         : 'full',
       memoryToolsAvailable: options.memoryToolsAvailable !== false,

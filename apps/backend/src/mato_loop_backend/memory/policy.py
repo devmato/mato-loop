@@ -17,6 +17,7 @@ class EffectiveMemory:
     write_enabled: bool
     tools_enabled: bool
     unavailable_reason: str | None = None
+    on_demand: bool = False
 
     @property
     def enabled(self) -> bool:
@@ -26,6 +27,8 @@ class EffectiveMemory:
     def mode(self) -> MemoryMode:
         if not self.read_enabled:
             return MemoryMode.DISABLED
+        if self.on_demand:
+            return MemoryMode.ON_DEMAND
         return MemoryMode.FULL if self.write_enabled else MemoryMode.READ_ONLY
 
 
@@ -52,4 +55,5 @@ def effective_memory(
         can_write,
         model.supports_tools,
         None if model.supports_tools else "memory.modelToolsUnavailable",
+        on_demand=session_mode == MemoryMode.ON_DEMAND,
     )

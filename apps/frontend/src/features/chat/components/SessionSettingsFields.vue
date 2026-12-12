@@ -199,6 +199,7 @@ const modelWarning = computed(() => apiErrorMessage({ error: { code: effectiveSe
 const memoryModeOptions = [
   { label: 'Vollständig', value: 'full', icon: 'memory', description: 'Vorherige Chats und Erinnerungen nutzen; neue Erinnerungen speichern' },
   { label: 'Lesen', value: 'read_only', icon: 'visibility', description: 'Vorherige Chats und Erinnerungen nutzen; nichts speichern' },
+  { label: 'Lesen auf Abruf', value: 'on_demand', icon: 'search', description: 'Angepinnte Erinnerungen und Projektübersicht nutzen; weitere Inhalte bei Bedarf suchen' },
   { label: 'Deaktiviert', value: 'disabled', icon: 'memory', description: 'Keine Inhalte aus vorherigen Chats oder Erinnerungen nutzen' }
 ]
 const effectiveMemoryMode = computed(() => props.session?.effectiveMemoryMode || props.session?.memoryMode || 'disabled')
@@ -209,10 +210,11 @@ const memoryMessage = computed(() => {
   return {
     full: 'Vorherige Chats und Erinnerungen nutzen; neue Erinnerungen speichern.',
     read_only: 'Vorherige Chats und Erinnerungen nutzen; keine neuen Erinnerungen speichern.',
+    on_demand: 'Angepinnte Erinnerungen und Projektübersicht nutzen. Weitere Inhalte bei Bedarf suchen. Keine neuen Erinnerungen speichern.',
     disabled: 'Keine Inhalte aus vorherigen Chats oder Erinnerungen nutzen.'
   }[effectiveMemoryMode.value]
 })
-const memoryModeIcon = computed(() => ({ full: 'memory', read_only: 'visibility', disabled: 'memory' })[props.session?.memoryMode] || 'memory')
+const memoryModeIcon = computed(() => memoryModeOptions.find(option => option.value === props.session?.memoryMode)?.icon || 'memory')
 const searchAvailable = computed(() => integrations.search.effectiveEnabled)
 const webSearchOptions = computed(() => [
   {

@@ -70,6 +70,7 @@ from mato_loop_backend.settings import (
     UserProfileSettings,
 )
 from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig, UserPreferences
+from mato_loop_backend.tools.context_search import source_available
 from mato_loop_backend.tools.contracts import ToolResult
 from mato_loop_backend.tools.registry import EffectiveToolSet
 
@@ -534,20 +535,30 @@ async def _runtime_setup(
 
 @pytest.mark.parametrize(
     ("memory_mode", "automatic_enabled"),
-    [("read_only", True), ("disabled", False)],
+    [("read_only", True), ("on_demand", False), ("disabled", False)],
 )
 async def test_session_memory_mode_controls_automatic_context(
     monkeypatch, memory_mode: str, automatic_enabled: bool
 ) -> None:
     session_id = uuid4()
     user = Message(session_id=session_id, role="user", content="Was ist relevant?")
-    db, run, _requests, _projections, retrieve, execute = await _runtime_setup(
+    read_enabled = memory_mode != "disabled"
+    db, run, _requests, projections, retrieve, execute = await _runtime_setup(
         monkeypatch,
         [ProviderResult(tool_calls=[ToolCall("search", "context_search", {
-            "query": "previous conversation", "scope": "sessions",
+            "query": "prior decision", "scope": "memories" if read_enabled else "sessions",
         })]), ProviderResult(content="Antwort", finish_reason="stop")],
         records=[user],
         memory_mode=memory_mode,
+        project_session=True,
+    )
+    MemoryService.pinned_context.return_value = [MemoryRecord(
+        id=uuid4(), content="Pinned decision", category="fact", pinned=True, audience="private_only", revision=1,
+    )]
+    EpisodeRetrievalService.project_index.return_value = ProjectSessionIndex(
+        items=[ProjectSessionIndexItem(
+            session_id=uuid4(), session_title="Prior project session", latest_message_id=uuid4(),
+        )], has_more=False,
     )
 
     await AgentRuntime._execute_loop(db, run)
@@ -556,6 +567,16 @@ async def test_session_memory_mode_controls_automatic_context(
     assert EpisodeRetrievalService.retrieve.await_count == int(automatic_enabled)
     assert EpisodeRetrievalService.recent.await_count == int(automatic_enabled)
     execute.assert_awaited_once()
+    prompt = projections[0]["memory_context"] or ""
+    context = execute.await_args.args[1]
+    assert (
+        "Pinned decision" in prompt,
+        "Prior project session" in prompt,
+        source_available(context.tool_settings, "memories", memory_enabled=context.memory_read_enabled),
+        context.memory_write_enabled,
+    ) == (read_enabled, read_enabled, read_enabled, False)
+    if memory_mode == "on_demand":
+        embedding_client.embed_query.assert_not_awaited()
 
 
 async def test_automatic_retrieval_falls_back_to_one_lexical_query(monkeypatch) -> None:

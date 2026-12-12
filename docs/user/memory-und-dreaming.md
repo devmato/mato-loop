@@ -10,6 +10,7 @@ Unter **Einstellungen > Memory** findest du drei Tabs: **Einstellungen** für Me
 | --- | --- | --- | --- |
 | Voll | Ja | Ja | Ja |
 | Nur lesen | Ja | Nein | Nein |
+| Lesen auf Abruf | Fest im Kontext und Projektübersicht; weitere Inhalte nur über gezielten Abruf | Nein | Nein |
 | Deaktiviert | Nein | Nein | Nein |
 
 Provider- und Modelleinstellungen können den zulässigen Umgang mit öffentlichen und privaten Inhalten weiter einschränken.

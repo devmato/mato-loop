@@ -84,7 +84,12 @@ const visibleTemplates = computed(() => store.templates.filter((item) => item.sc
 const agentOptions = computed(() => agents.agents.filter((agent) => !admin || agent.scope === 'instance').map((agent) => ({ label: agent.name, value: agent.id })))
 const selectedAgentOptions = computed(() => agentOptions.value.filter((item) => form.value.agentIds?.includes(item.value)))
 const defaults = computed(() => ({ modelId: models.effective.defaultModelId, reasoningEffort: models.effective.reasoningEffort }))
-const memoryOptions = [{ label: 'Vollständig', value: 'full' }, { label: 'Nur lesen', value: 'read_only' }, { label: 'Deaktiviert', value: 'disabled' }]
+const memoryOptions = [
+  { label: 'Vollständig', value: 'full' },
+  { label: 'Nur lesen', value: 'read_only' },
+  { label: 'Lesen auf Abruf', value: 'on_demand' },
+  { label: 'Deaktiviert', value: 'disabled' }
+]
 const assistantContextOptions = [{ label: 'Vom Agenten übernehmen', value: null }, { label: 'Automatisch', value: 'automatic' }, { label: 'Bei Nachfrage', value: 'on_demand' }, { label: 'Deaktiviert', value: 'disabled' }]
 function setAgents(agentIds) {
   Object.assign(form.value, { agentIds, agentModels: Object.fromEntries(Object.entries(form.value.agentModels || {}).filter(([id]) => agentIds.includes(id))), ...(!agentIds.includes(form.value.startAgentId) ? { startAgentId: agentIds[0] || null } : {}) })

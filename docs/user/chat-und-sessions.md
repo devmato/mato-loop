@@ -35,7 +35,7 @@ Unter **Control Center > Session** bearbeitest du die Vorgaben; Agent, Modell un
 | Sessionvorlage | Verfügbare Agenten, Startagent, Memory, Worktree-Unterstützung und optionale Modellvorgaben |
 | Agent | Arbeitsweise, Tool-Rechte und Integrationsauswahl |
 | Modell und Reasoning | Modell und unterstützte Reasoning-Stufe |
-| Memory | Voll, nur lesen oder deaktiviert |
+| Memory | [Session-Modus für den Zugriff auf Erinnerungen und frühere Sessions](memory-und-dreaming.md#session-modi) |
 | Websuche | Bei Bedarf oder deaktiviert |
 | Computer und Arbeitsordner | Optionaler lokaler Ausführungsort |
 

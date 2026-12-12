@@ -65,7 +65,7 @@ class ChatSession(Base):
             name="web_search_policy_valid",
         ),
         CheckConstraint(
-            "memory_mode IN ('full', 'read_only', 'disabled')",
+            "memory_mode IN ('full', 'read_only', 'on_demand', 'disabled')",
             name="memory_mode_valid",
         ),
         CheckConstraint(
