@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -690,12 +691,12 @@ def _tool_call(id_: Any, name: Any, arguments: Any) -> ToolCall:
     )
 
 
-def _retry_after(response: httpx.Response) -> float | None:
-    value = response.headers.get("Retry-After")
+def _retry_after(value: str | None) -> float | None:
     if not value:
         return None
     try:
-        return max(0.0, float(value))
+        seconds = float(value)
+        return max(0.0, seconds) if math.isfinite(seconds) else None
     except ValueError:
         try:
             retry_at = parsedate_to_datetime(value)
@@ -785,7 +786,7 @@ async def _ensure_success(
         f"Provider request failed with HTTP {response.status_code}",
         status_code=response.status_code,
         code=_provider_error_code(error),
-        retry_after=_retry_after(response),
+        retry_after=_retry_after(response.headers.get("Retry-After")),
         provider_error=error,
     )
 
@@ -911,13 +912,15 @@ def _responses_finish_reason(data: dict[str, Any]) -> str | None:
 
 
 def _failed_response_error(
-    data: dict[str, Any], *, redact_errors: bool = False
+    data: dict[str, Any], *, redact_errors: bool = False,
+    status_code: int | None = None, retry_after: float | None = None,
 ) -> ProviderError:
     error = data.get("error")
     details = error if isinstance(error, dict) else {"message": error}
     code = _provider_error_code(error)
     raw_code = details.get("code")
-    status_code = raw_code if type(raw_code) is int and 400 <= raw_code <= 599 else None
+    if status_code is None and type(raw_code) is int and 400 <= raw_code <= 599:
+        status_code = raw_code
     if status_code is None and "server_error" in (raw_code, details.get("type")):
         status_code = 503
     if status_code is None and details.get("type") == "overloaded_error":
@@ -938,6 +941,7 @@ def _failed_response_error(
             else status_code
         ),
         code=code,
+        retry_after=retry_after,
         provider_error=details,
     )
 

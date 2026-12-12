@@ -22,6 +22,18 @@ _CONTINUATION_FIELDS = (
     "model", "tools", "tool_choice", "parallel_tool_calls", "reasoning", "store",
     "stream", "include", "service_tier", "prompt_cache_key", "prompt_cache_options", "text",
 )
+_CODEX_TRANSIENT_SOCKET_STATUS = {
+    "policy_capacity_unavailable": 503,
+    "server_is_overloaded": 503,
+    "slow_down": 429,
+}
+_FINAL_SOCKET_ERRORS = {
+    "authentication_error", "billing_error", "content_filter", "insufficient_quota",
+    "invalid_api_key", "invalid_prompt", "invalid_request_error", "invalid_value",
+    "missing_required_parameter", "model_not_found", "not_found_error", "permission_error",
+    "previous_response_not_found", "request_too_large", "unsupported_value",
+    "websocket_connection_limit_reached",
+}
 
 
 def _digest(value: Any) -> bytes:
@@ -65,6 +77,10 @@ _idle: dict[bytes, Channel] = {}
 
 class RetryOverHttp(ProviderError):
     """The socket request was rejected or never sent. Use HTTP on the next attempt."""
+
+
+class RetrySocketOnce(ProviderError):
+    """An unclassified Codex failure interrupted an active model response."""
 
 
 class HandshakeRejected(ProviderError):
@@ -232,9 +248,17 @@ async def events(
                 kind = event.get("type")
                 if not isinstance(kind, str) and not event.get("error"):
                     raise ProviderError("Invalid provider stream event", code="provider.invalidResponse")
-                if kind == "error" or event.get("error"):
-                    error = event.get("error") or event
-                    if not started and isinstance(error, dict) and error.get("code") in (
+                if kind in ("error", "response.failed") or event.get("error"):
+                    terminal = kind == "response.failed"
+                    response = event.get("response") if terminal else event
+                    error = response.get("error", response if not terminal else None) if isinstance(response, dict) else None
+                    if diagnostic is not None:
+                        diagnostic["providerEvent"] = "response.failed" if terminal else "error"
+                    if not isinstance(error, dict) or (
+                        error.get("code") is not None and type(error["code"]) not in (str, int)
+                    ) or (error.get("type") is not None and not isinstance(error["type"], str)):
+                        raise ProviderError("Invalid provider error event", code="provider.invalidResponse")
+                    if not terminal and not started and error.get("code") in (
                         "previous_response_not_found",
                         "websocket_connection_limit_reached",
                     ):
@@ -244,23 +268,43 @@ async def events(
                         )
                     from mato_loop_backend.providers.openai_compatible import (
                         _failed_response_error,
-                        _provider_error_code,
+                        _retry_after,
                     )
 
-                    if _provider_error_code(error):
-                        raise _failed_response_error({"error": error}, redact_errors=True)
-                    if (not started and scope.get("adapterType") == "openai-codex"
-                            and "previous_response_id" in message and isinstance(error, dict)
+                    codex = scope.get("adapterType") == "openai-codex"
+                    code = error.get("code")
+                    status = event.get("status")
+                    if type(status) is not int or not 400 <= status <= 599:
+                        status = code if type(code) is int and 400 <= code <= 599 else None
+                    if codex and status is None:
+                        status = _CODEX_TRANSIENT_SOCKET_STATUS.get(code)
+                    retry_after = None
+                    for headers in (error.get("headers"), event.get("headers")):
+                        if isinstance(headers, dict):
+                            retry_after = next((
+                                _retry_after(value) for name, value in headers.items()
+                                if name.lower() == "retry-after" and isinstance(value, str) and len(value) <= 128
+                            ), None)
+                            if retry_after is not None:
+                                break
+                    failure = _failed_response_error(
+                        {"error": error}, redact_errors=True, status_code=status, retry_after=retry_after,
+                    )
+                    if (not terminal and not started and codex and failure.code is None
+                            and failure.status_code is None and "previous_response_id" in message
                             and error.get("type") == "invalid_request_error" and error.get("code") is None
                             and error.get("param") in (None, "previous_response_id")):
                         raise RetryOverHttp(
                             "Provider rejected socket continuation", code="provider.connectionInterrupted",
                             provider_error=error,
                         )
-                    raise ProviderError(
-                        "Provider rejected WebSocket request", code="provider.invalidResponse",
-                        provider_error=error if isinstance(error, dict) else None,
-                    )
+                    labels = (code, error.get("type"))
+                    if (codex and started and failure.code is None and failure.status_code is None
+                            and error.get("param") is None
+                            and any(isinstance(label, str) and label and label != "error" for label in labels)
+                            and not any(label in _FINAL_SOCKET_ERRORS for label in labels)):
+                        raise RetrySocketOnce("Codex response failed", retry_after=retry_after, provider_error=error)
+                    raise failure
                 if kind == "codex.rate_limits":
                     if on_rate_limits is None:
                         yield event

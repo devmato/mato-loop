@@ -78,7 +78,7 @@ from mato_loop_backend.providers.output_budget import (
     output_token_limit,
 )
 from mato_loop_backend.providers.reasoning import reasoning_profile
-from mato_loop_backend.providers.responses_socket import RetryOverHttp
+from mato_loop_backend.providers.responses_socket import RetryOverHttp, RetrySocketOnce
 from mato_loop_backend.providers.token_counting import (
     ChatUsageSample,
     UsageHistory,
@@ -478,6 +478,7 @@ async def _with_retries(
     on_retry: Callable[[int, int, int | None, str, float], Awaitable[None]] | None = None,
     *, codex_turn: bool = False,
     on_decision: Callable[[str, str], None] | None = None,
+    can_retry_unclassified_socket: Callable[[], bool] | None = None,
 ) -> ProviderResult:
     delays = (*_RETRY_DELAYS, 10.0) if codex_turn and _RETRY_DELAYS else _RETRY_DELAYS
     total_attempts = len(delays) + 1
@@ -491,6 +492,7 @@ async def _with_retries(
 
     for attempt in range(total_attempts):
         fallback = False
+        retry_reason = "transientError"
         try:
             return await operation()
         except ProviderError as exc:
@@ -504,6 +506,10 @@ async def _with_retries(
                 "nonRetryableError" if not transient or error_code in {"agent.contextWindowExceeded", "provider.invalidResponse"}
                 else retry_blocked(attempt)
             )
+            if isinstance(exc, RetrySocketOnce) and codex_turn and can_retry_unclassified_socket:
+                if can_retry_unclassified_socket():
+                    blocked = retry_blocked(attempt)
+                    retry_reason = "unclassifiedSocketError"
             if blocked:
                 if on_decision:
                     on_decision("abort", blocked)
@@ -535,7 +541,7 @@ async def _with_retries(
             if fallback:
                 on_decision("fallback", "transportFallback")
             else:
-                on_decision("retry", "transientError")
+                on_decision("retry", retry_reason)
         logger.info(
             "Retrying transient provider request (attempt %s/%s in %.1f seconds)",
             next_attempt,
@@ -1250,6 +1256,8 @@ class ProviderService:
                         diagnostic.update(exc.provider_error_diagnostic)
                         if exc.status_code is not None:
                             diagnostic.setdefault("statusCode", exc.status_code)
+                        if exc.retry_after is not None:
+                            diagnostic["retryAfterSeconds"] = exc.retry_after
                     transport_error = exc if isinstance(exc, httpx.RequestError) else exc.__cause__
                     if isinstance(transport_error, httpx.RequestError):
                         diagnostic.setdefault("errorCode", _codex_http_error_code(transport_error) if codex_turn else "provider.unavailable")
@@ -1284,6 +1292,7 @@ class ProviderService:
             return await _with_retries(
                 accounted_operation, can_retry, on_retry, codex_turn=codex_turn,
                 on_decision=record_retry_decision if on_transport_event else None,
+                can_retry_unclassified_socket=lambda: attempt == 1 and not tool_signaled,
             )
 
         try:

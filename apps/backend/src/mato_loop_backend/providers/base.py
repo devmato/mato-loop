@@ -24,22 +24,28 @@ HOST_RUNTIME_CONTEXT = "_matoloopRuntimeContext"
 
 # Provider fields are untrusted; even a code or parameter can contain user text.
 _DIAGNOSTIC_ERROR_FIELDS = {
-    "type": ("providerErrorType", {
-        "api_error", "authentication_error", "billing_error", "insufficient_quota",
-        "invalid_request_error", "not_found_error", "overloaded_error", "permission_error",
-        "rate_limit_error", "request_too_large", "server_error",
-        "context_length_exceeded", "context_window_exceeded", "exceed_context_size_error",
-    }),
-    "code": ("providerErrorCode", {
-        "context_length_exceeded", "context_window_exceeded", "exceed_context_size_error",
-        "insufficient_quota", "invalid_api_key", "invalid_encrypted_content", "invalid_value",
-        "missing_required_parameter", "model_not_found", "previous_response_not_found",
-        "rate_limit_exceeded", "server_error", "unsupported_value", "websocket_connection_limit_reached",
-    }),
-    "param": ("providerErrorParam", {
-        "input", "max_output_tokens", "messages", "model", "previous_response_id", "tools",
-    }),
+    "type": "providerErrorType",
+    "code": "providerErrorCode",
+    "param": "providerErrorParam",
 }
+_DIAGNOSTIC_ERROR_PARAMS = {"input", "max_output_tokens", "messages", "model", "previous_response_id", "tools"}
+_PROVIDER_ERROR_IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9]{0,23}(?:[_.-][A-Za-z0-9]{1,24})*")
+_SENSITIVE_ERROR_IDENTIFIER = re.compile(
+    r"(?:^|[_.-])(?:sk|gh[pousr]|github[_.-]pat|bearer|password|secret|authorization|credential|"
+    r"api[_.-]?key|(?:access|refresh)[_.-]?token)[_.-]"
+    r"|^(?:AKIA|ASIA)[A-Z0-9]{16}$|^eyJ[A-Za-z0-9_-]*\.",
+    re.IGNORECASE,
+)
+
+
+def _diagnostic_error_value(key: str, value: Any) -> str:
+    if not isinstance(value, str):
+        return "unrecognized"
+    if key == "param":
+        return value if value in _DIAGNOSTIC_ERROR_PARAMS else "unrecognized"
+    if len(value) <= 64 and _PROVIDER_ERROR_IDENTIFIER.fullmatch(value) and not _SENSITIVE_ERROR_IDENTIFIER.search(value):
+        return value
+    return "unrecognized"
 
 
 @dataclass(slots=True)
@@ -352,8 +358,8 @@ class ProviderError(RuntimeError):
         self.retry_after = retry_after
         self.params = params
         self.provider_error_diagnostic = {
-            target: value if isinstance(value, str) and value in allowed else "unrecognized"
-            for key, (target, allowed) in _DIAGNOSTIC_ERROR_FIELDS.items()
+            target: _diagnostic_error_value(key, value)
+            for key, target in _DIAGNOSTIC_ERROR_FIELDS.items()
             if provider_error is not None and (value := provider_error.get(key)) is not None
         }
 

@@ -14,10 +14,12 @@ from mato_loop_backend.providers.openai_compatible import _responses_replay_item
 
 
 @pytest.mark.usefixtures("skill_library")
-@pytest.mark.parametrize("incomplete", [False, True])
-@pytest.mark.parametrize("pseudonymization", [False, True])
+@pytest.mark.parametrize(("pseudonymization", "outcome"), [
+    (False, "disconnect"), (True, "disconnect"), (False, "incomplete"), (True, "incomplete"),
+    (False, "unclassified"), (False, "unclassified_repeated"), (False, "unclassified_after_tool"),
+])
 async def test_interrupted_tool_round_resumes_without_replaying_tools(
-    monkeypatch, unused_tcp_port, incomplete, pseudonymization,
+    monkeypatch, unused_tcp_port, outcome, pseudonymization,
 ):
     from mato_loop_backend.agent.runtime import AgentRuntime
     from mato_loop_backend.models import Message
@@ -62,13 +64,19 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
                     await socket.send_json({"type": "response.metadata", "headers": {"X-Codex-Turn-State": "fixture-turn-state"}})
                     await socket.send_json({"type": "response.output_text.delta", "delta": "Checking sources."})
                     await socket.send_json({"type": "response.output_item.done", "item": commentary})
-                await socket.send_json({"type": "response.output_item.done", "item": call})
+                if len(requests) == 1 or outcome in {"disconnect", "incomplete", "unclassified_after_tool"}:
+                    await socket.send_json({"type": "response.output_item.done", "item": call})
                 if len(requests) == 2:
                     await socket.send_json({"type": "response.output_text.delta", "delta": "Interrupted draft"})
-                    if incomplete:
+                    if outcome == "incomplete":
                         await socket.send_json({"type": "response.incomplete", "response": {"status": "incomplete"}})
+                    elif outcome.startswith("unclassified"):
+                        await socket.send_json({"type": "error", "error": {"code": "upstream_capacity_changed"}})
                     await socket.close()
                     break
+            elif outcome == "unclassified_repeated":
+                await socket.send_json({"type": "response.created"})
+                await socket.send_json({"type": "response.failed", "response": {"error": {"code": "upstream_capacity_changed"}}})
             else:
                 await socket.send_json({"type": "response.output_text.delta", "delta": answer})
             await socket.send_json({"type": "response.completed", "response": {"id": "response-1"}})
@@ -80,10 +88,11 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     await runner.setup()
     try:
         await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
-        if incomplete:
+        abort = {"incomplete": 2, "unclassified_repeated": 3, "unclassified_after_tool": 2}.get(outcome)
+        if abort:
             with pytest.raises(ProviderError) as error:
                 await AgentRuntime._execute_loop(db, run)
-            assert error.value.public_code == "provider.invalidResponse"
+            assert error.value.public_code == ("provider.invalidResponse" if outcome == "incomplete" else "provider.requestFailed")
         else:
             await AgentRuntime._execute_loop(db, run)
     finally:
@@ -91,8 +100,8 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
         await runner.cleanup()
     assert [msg.tool_call_id for msg in _tool_messages(db)] == ["completed"]
     tool_registry._execute_definition.assert_awaited_once()
-    if incomplete:
-        assert len(requests) == 2
+    if abort:
+        assert len(requests) == abort
         return
     assert len(requests) == 3 and connections[0] is connections[1] and connections[1] is not connections[2]
     assert requests[1]["previous_response_id"] == "response-1" and "previous_response_id" not in requests[2]
@@ -107,6 +116,11 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     ]
     failure = recorded[1].kwargs["payload"].copy()
     assert failure.pop("elapsedMs") >= 0
+    if outcome == "unclassified":
+        assert (failure["providerEvent"], failure["providerErrorCode"], failure["retryReason"]) == (
+            "error", "upstream_capacity_changed", "unclassifiedSocketError",
+        )
+        return
     assert failure == {"attempt": 1, "transport": "websocket", "stage": "receive", "reused": True, "inputMode": "delta",
                        "receivedEvent": True, "closeCode": 1000, "exceptionClass": "ConnectionError",
                        "errorCode": "provider.connectionInterrupted", "responseStarted": True,
@@ -291,7 +305,11 @@ async def test_idle_socket_close_does_not_consume_a_model_attempt(unused_tcp_por
         await runner.cleanup()
 
 
-@pytest.mark.parametrize("outcome", ["handshake_rejected", "previous_response_not_found", "lost_after_send", "malformed", "rate_limit_exceeded", "context_length_exceeded", "unclassified_delta_rejected", "unclassified_full_rejected", "malformed_error_code"])
+@pytest.mark.parametrize("outcome", [
+    "handshake_rejected", "previous_response_not_found", "lost_after_send", "malformed", "rate_limit_exceeded",
+    "context_length_exceeded", "unclassified_delta_rejected", "unclassified_full_rejected", "malformed_error_code",
+    "server_is_overloaded", "policy_capacity_unavailable", "slow_down",
+])
 async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcome):
     async def serve(request):
         if outcome == "handshake_rejected":
@@ -308,6 +326,8 @@ async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcom
             await socket.send_json({"type": "error", "error": {"type": "invalid_request_error"}})
         elif outcome == "malformed_error_code":
             await socket.send_json({"type": "error", "error": {"code": {}}})
+        elif outcome == "slow_down":
+            await socket.send_json({"type": "error", "error": {"code": outcome}, "headers": {"Retry-After": "3"}})
         elif outcome != "lost_after_send":
             await socket.send_json({"type": "error", "error": {"code": outcome}})
         await socket.close()
@@ -329,15 +349,19 @@ async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcom
         if outcome in {"lost_after_send", "malformed", "unclassified_full_rejected", "malformed_error_code"}:
             with pytest.raises(ProviderError) as error:
                 await anext(stream)
-            assert error.value.public_code == (
-                "provider.connectionInterrupted" if outcome == "lost_after_send" else "provider.invalidResponse"
-            )
-        elif outcome in {"rate_limit_exceeded", "context_length_exceeded"}:
+            assert error.value.public_code == {
+                "lost_after_send": "provider.connectionInterrupted", "unclassified_full_rejected": "provider.requestFailed",
+            }.get(outcome, "provider.invalidResponse")
+        elif outcome in {"rate_limit_exceeded", "context_length_exceeded", "server_is_overloaded", "policy_capacity_unavailable", "slow_down"}:
             with pytest.raises(ProviderError) as error:
                 await anext(stream)
-            assert (error.value.public_code, error.value.status_code) == (
-                ("provider.rateLimited", 429) if outcome == "rate_limit_exceeded" else ("agent.contextWindowExceeded", 400)
-            )
+            assert (error.value.public_code, error.value.status_code, error.value.retry_after) == {
+                "rate_limit_exceeded": ("provider.rateLimited", 429, None),
+                "context_length_exceeded": ("agent.contextWindowExceeded", 400, None),
+                "server_is_overloaded": ("provider.unavailable", 503, None),
+                "policy_capacity_unavailable": ("provider.unavailable", 503, None),
+                "slow_down": ("provider.rateLimited", 429, 3.0),
+            }[outcome]
         else:
             with pytest.raises(codex_socket.RetryOverHttp):
                 await anext(stream)

@@ -25,7 +25,7 @@ from mato_loop_backend.settings import GeneralSettings, SettingsStore
 @pytest.mark.parametrize(("debug", "status", "error_type", "fields"), [
     (True, 400, "invalid_request_error", {"errorCode": "provider.requestFailed", "providerErrorType": "invalid_request_error"}),
     (True, 401, "authentication_error", {"errorCode": "provider.authenticationFailed", "providerErrorType": "authentication_error"}),
-    (True, 429, "private-fixture", {"errorCode": "provider.rateLimited", "providerErrorType": "unrecognized"}),
+    (True, 429, "SECRET-fixture", {"errorCode": "provider.rateLimited", "providerErrorType": "unrecognized"}),
     (False, 400, "invalid_request_error", None),
 ])
 async def test_model_failure_records_only_safe_details_when_debugging(monkeypatch, debug, status, error_type, fields):
@@ -55,7 +55,7 @@ async def test_chat_transport_records_safe_abort_for_openai_compatible(monkeypat
     record = Mock()
     client = httpx.AsyncClient
     transport = httpx.MockTransport(lambda _request: httpx.Response(400, json={
-        "error": {"type": "invalid_request_error", "code": "private-fixture", "param": "model",
+        "error": {"type": "invalid_request_error", "code": "UpstreamBusy", "param": "model",
                   "message": "private provider message"},
     }))
     monkeypatch.setattr(ProviderService, "complete", staticmethod(complete))
@@ -74,7 +74,7 @@ async def test_chat_transport_records_safe_abort_for_openai_compatible(monkeypat
         "attempt": 1, "transport": "http", "stage": "receive", "reused": False,
         "inputMode": "full", "receivedEvent": False, "statusCode": 400,
         "errorCode": "provider.requestFailed", "exceptionClass": "ProviderError",
-        "providerErrorType": "invalid_request_error", "providerErrorCode": "unrecognized",
+        "providerErrorType": "invalid_request_error", "providerErrorCode": "UpstreamBusy",
         "providerErrorParam": "model", "responseStarted": False,
         "retryDecision": "abort", "retryReason": "nonRetryableError",
     }] if debug else [])
