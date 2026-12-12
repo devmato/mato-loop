@@ -26,10 +26,6 @@
       Einen Worktree vom aktuellen Zielbranch kannst du unter „Repository › Arbeitsbereich“ erstellen.
       <template v-if="worktreeRecovery.commit" #action><q-btn flat dense no-caps label="Worktree neu anlegen" :disable="busy || !online" @click="retryWorktreeRecovery" /></template>
     </q-banner>
-    <q-banner v-if="remoteChanged" dense rounded class="app-surface-tonal q-ma-md" role="status">
-      Die Remote-Adresse dieser Session wurde geändert. Übernimm das neue Ziel ausdrücklich, bevor du veröffentlichst.
-      <template #action><q-btn flat dense no-caps label="Ziel übernehmen" :disable="busy || !online" @click="openRemote" /></template>
-    </q-banner>
     <q-tab-panels v-if="!commands.workspaceUnavailable" v-model="changes.view" keep-alive class="col bg-transparent">
       <q-tab-panel name="changes" class="q-pa-none">
         <q-scroll-area class="fit">
@@ -56,7 +52,7 @@
             <section aria-labelledby="git-actions-title">
               <h2 id="git-actions-title" class="text-subtitle2 q-mt-none q-mb-sm">Aktionen</h2>
               <q-card flat bordered class="app-surface overflow-hidden">
-                <GitActionList :disabled="saving || waitingForSession || (missingRepository && (!online || loading || Boolean(error)))" :missing-repository="missingRepository" :target-branch="targetBranch" :remote="remote" @refresh="refreshCommands" />
+                <GitActionList :disabled="saving || waitingForSession || (missingRepository && (!online || loading || Boolean(error)))" :missing-repository="missingRepository" :target-branch="targetBranch" :remote="configuredRemote" @refresh="refreshCommands" />
               </q-card>
             </section>
             <section v-if="project || repository?.repository" aria-labelledby="git-settings-title">
@@ -78,7 +74,7 @@
           <q-card-section class="col scroll q-gutter-y-md">
             <AppSelect v-model="remoteName" outlined dense label="Name" :options="repository?.remotes || []" use-input new-value-mode="add-unique" :disable="saving" :rules="[requiredRule]" @update:model-value="selectRemote" />
             <q-input v-model.trim="remoteUrl" outlined dense label="Adresse" maxlength="4096" :disable="saving" hint="HTTPS-/SSH-Adresse ohne Zugangsdaten. Die Anmeldung wird auf dem Computer eingerichtet." persistent-hint />
-            <div class="text-caption app-muted">Eine Adressänderung betrifft das gemeinsame Repository und alle seine Worktrees. Sie wird als Agentenauftrag ausgeführt. Ein vorhandener unveränderter Remote wird als Ziel übernommen.</div>
+            <div class="text-caption app-muted">Eine Adressänderung betrifft das gemeinsame Repository und alle seine Worktrees. Sie wird als Agentenauftrag ausgeführt. Ohne Adressänderung wählst du den vorhandenen Remote als Ziel.</div>
             <div v-if="!chat.current && context.workspaceMode === 'worktree'" class="text-caption app-muted">Die Einrichtung startet zunächst lokal. Danach kannst du hier in den Einstellungen einen Worktree auswählen.</div>
           </q-card-section>
           <q-card-actions align="right" class="q-pa-md">
@@ -161,13 +157,11 @@ const projectDefaults = computed(() => project.value?.defaultExecutionAgentId ==
   && (project.value?.defaultCurrentDirectory === (repository.value?.repository || context.value?.currentDirectory)
     || repository.value?.worktrees?.some(item => item.path === project.value.defaultCurrentDirectory))
   ? project.value : null)
-const remote = computed(() => boundContext.value && Object.hasOwn(binding.value, 'remote')
-  ? binding.value.remote : projectDefaults.value?.gitRemote || repository.value?.defaultRemote)
+const configuredRemote = computed(() => (boundContext.value && binding.value.remote) || projectDefaults.value?.gitRemote)
+const remote = computed(() => configuredRemote.value || repository.value?.defaultRemote || null)
 const targetBranch = computed(() => (boundContext.value ? binding.value.targetBranch : null) || projectDefaults.value?.gitTargetBranch || repository.value?.defaultBranch)
 const activeRun = computed(() => Boolean(chat.running || chat.runId || chat.current?.activeRun))
 const busy = computed(() => saving.value || commands.busy)
-const remoteChanged = computed(() => boundContext.value && binding.value.remoteIdentity
-  && repository.value?.remoteIdentities?.[remote.value] && binding.value.remoteIdentity !== repository.value.remoteIdentities[remote.value])
 const requiredRule = value => Boolean(String(value || '').trim()) || 'Pflichtfeld'
 async function retryWorktreeRecovery() {
   try {
@@ -243,7 +237,7 @@ async function saveRemote() {
     const exists = info.remotes.includes(name)
     if (exists && (!url || url === info.remoteUrls?.[name])) {
       if (chat.current) {
-        await commands.updateTarget({ remote: name, remote_identity: info.remoteIdentities[name] })
+        await commands.updateTarget({ remote: name })
       } else if (projectDefaults.value) {
         const item = projectDefaults.value
         await projects.update(item.id, item.name, item.instructions, { gitRemote: name })
@@ -252,7 +246,7 @@ async function saveRemote() {
         if (chat.current || scopeKey.value !== scope) return
         const session = await chat.createEmptySession(controlCenter)
         if (!session || chat.current?.id !== session.id || scopeKey.value !== scope) return
-        await commands.updateTarget({ remote: name, remote_identity: info.remoteIdentities[name] })
+        await commands.updateTarget({ remote: name })
       }
       $q.notify({ type: 'positive', message: 'Git-Ziel gespeichert.' })
     } else {

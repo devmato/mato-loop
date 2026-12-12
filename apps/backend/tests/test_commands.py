@@ -245,7 +245,7 @@ async def test_command_binds_worktree_target_and_displays_its_prompt_without_run
     message = Message(id=uuid4(), role="user", content="/git-review only parser changes", provider_data={"_matoloop": {"codingCommand": command}})
     result = message_dict(message)
     assert '"targetBranch": "develop"' in result["content"]
-    assert command["context"]["remote"] is None
+    assert command["context"]["remote"] == "origin"
     finish = await prepare_command(db, session, parse_command("/git-finish"))
     assert (finish["context"]["fetchBeforeActions"], finish["context"]["baseCommit"]) == (project_fetch is not False, "a" * 40)
     assert message.content == "/git-review only parser changes"
@@ -318,18 +318,19 @@ async def test_command_does_not_use_an_assigned_worktree_on_another_computer(mon
     assert session.coding_workspace == binding
 
 
-@pytest.mark.parametrize("name", ["git-sync", "git-publish", "git-open-pr"])
-async def test_local_command_rejects_a_changed_publication_target(monkeypatch, name):
-    session = ChatSession(id=uuid4(), user_id=uuid4(), preferred_execution_agent_id=uuid4(), current_directory="/project", workspace_mode="local")
+async def test_publish_uses_origin_as_fallback_for_legacy_session_without_selection(monkeypatch):
+    agent_id = uuid4()
+    session = ChatSession(id=uuid4(), user_id=uuid4(), preferred_execution_agent_id=agent_id,
+                          current_directory="/project", workspace_mode="local", coding_workspace={
+                              "executionAgentId": str(agent_id), "path": "/project", "remote": None,
+                              "remoteIdentity": "a" * 64,
+                          })
     info = RepositoryResult(
         repository="/project", remotes=["origin"], defaultRemote="origin", defaultBranch="main", branch="main",
-        remoteIdentities={"origin": "a" * 64},
     )
     monkeypatch.setattr("mato_loop_backend.sessions.git_commands.inspect_repository", AsyncMock(return_value=info))
-    await prepare_command(AsyncMock(), session, parse_command("/git-remote"), "/git-remote origin https://example.com/new.git")
-    info.remote_identities["origin"] = "b" * 64
-    with pytest.raises(SessionServiceError, match="git.worktreeChanged"):
-        await prepare_command(AsyncMock(), session, parse_command(f"/{name}"))
+    command = await prepare_command(AsyncMock(), session, parse_command("/git-publish"))
+    assert (command["context"]["remote"], command["context"]["remoteIsFallback"]) == ("origin", True)
 
 
 async def test_workflow_check_requires_implementation_even_without_a_diff():
@@ -357,19 +358,17 @@ async def test_local_workflow_completes_prior_stages_before_any_publication(name
     else:
         assert "no push or PR" in prompt and PUSH_PREFLIGHT_INSTRUCTIONS not in prompt
     assert "Resolve clear conflicts in the task worktree without asking" in command["instructions"]
-    assert 'hashlib.sha256(fetch + b"\\0" + push).hexdigest()' in command["instructions"]
     assert command["context"]["fetchBeforeActions"] is True
 
 
 @pytest.mark.parametrize("name", ["git-push", "git-pr", "git-publish", "git-publish-pr"])
-async def test_every_push_path_includes_remote_identity_and_publication_preflight(name):
+async def test_every_push_path_checks_the_live_destination_and_remote_ref(name):
     command = await prepare_command(AsyncMock(), ChatSession(id=uuid4()), parse_command(f"/{name}"))
 
-    assert 'hashlib.sha256(fetch + b"\\0" + push).hexdigest()' in command["instructions"]
     assert command["instructions"].count(PUSH_PREFLIGHT_INSTRUCTIONS) == 1
     assert all(text in PUSH_PREFLIGHT_INSTRUCTIONS for text in (
-        "ancestor of the selected commit", "local selection and remote ref are unchanged",
-        "Require REMOTE_MATCH", "non-force push of the exact verified commit via <commit>:refs/heads/<branch>",
+        "ancestor of the selected commit", "local selection, push destination and remote ref are unchanged",
+        "exactly one push URL", "non-force push of the exact verified commit via <commit>:refs/heads/<branch>",
         "remote ref again and require byte-for-byte commit equality",
     ))
 
@@ -531,11 +530,12 @@ async def test_queued_followup_rejects_a_predecessor_from_another_session():
         await enqueue(db, ChatSession(id=uuid4()), uuid4(), {"content": "Follow up"}, after_run_id=uuid4())
 
 
-@pytest.mark.parametrize("changed_field", [None, "targetBranch", "remote", "remoteIdentity"])
+@pytest.mark.parametrize("changed_field", [None, "targetBranch", "remote", "remoteIsFallback"])
 def test_followup_revalidates_the_git_target(changed_field):
     context = {"repository": "/worktree", "targetBranch": "main", "remote": "origin", "remoteIdentity": "a" * 64}
-    fresh = {**context, changed_field: "other"} if changed_field else context
+    fresh = {key: value for key, value in context.items() if key != "remoteIdentity"}
     if changed_field:
+        fresh[changed_field] = "other"
         with pytest.raises(SessionServiceError, match="git.worktreeChanged"):
             validate_git_context(context, fresh)
     else:
@@ -625,7 +625,7 @@ async def test_remote_flow_rejects_embedded_credentials(monkeypatch, url):
         await prepare_command(AsyncMock(), session, parse_command("/git-remote"), f"/git-remote origin {url}")
 
 
-async def test_target_adoption_rejects_a_remote_changed_since_the_preview(monkeypatch):
+async def test_target_selection_rejects_a_remote_that_no_longer_exists(monkeypatch):
     from mato_loop_backend.api.errors import ApiError
     from mato_loop_backend.api.routes.git import GitTargetRequest, set_target
 
@@ -634,12 +634,12 @@ async def test_target_adoption_rejects_a_remote_changed_since_the_preview(monkey
     monkeypatch.setattr("mato_loop_backend.api.routes.git.get_owned_session", AsyncMock(return_value=session))
     monkeypatch.setattr("mato_loop_backend.sessions.archive.is_session_archived", AsyncMock(return_value=False))
     monkeypatch.setattr("mato_loop_backend.api.routes.git.inspect_repository", AsyncMock(return_value=RepositoryResult(
-        repository="/project", commonDirectory="/project/.git", remotes=["origin"], defaultRemote="origin",
-        defaultBranch="main", branch="main", remoteIdentities={"origin": "b" * 64},
+        repository="/project", commonDirectory="/project/.git", remotes=[], defaultRemote=None,
+        defaultBranch="main", branch="main",
     )))
     with pytest.raises(ApiError) as error:
-        await set_target(session.id, GitTargetRequest(remote="origin", remote_identity="a" * 64), user, AsyncMock())
-    assert error.value.code == "git.worktreeChanged"
+        await set_target(session.id, GitTargetRequest(remote="origin"), user, AsyncMock())
+    assert error.value.code == "git.remoteRequired"
 
 
 async def test_target_adoption_does_not_change_an_unrelated_project_default(monkeypatch):
@@ -655,11 +655,11 @@ async def test_target_adoption_does_not_change_an_unrelated_project_default(monk
     monkeypatch.setattr("mato_loop_backend.sessions.archive.is_session_archived", AsyncMock(return_value=False))
     monkeypatch.setattr("mato_loop_backend.api.routes.git.inspect_repository", AsyncMock(return_value=RepositoryResult(
         repository="/project", commonDirectory="/project/.git", remotes=["origin"], defaultRemote="origin",
-        defaultBranch="main", branch="main", remoteIdentities={"origin": "a" * 64},
+        defaultBranch="main", branch="main",
     )))
     db = AsyncMock()
     db.scalar.return_value = project
-    result = await set_target(session.id, GitTargetRequest(remote="origin", remote_identity="a" * 64), user, db)
+    result = await set_target(session.id, GitTargetRequest(remote="origin"), user, db)
     assert (result["projectId"], project.git_remote, session.coding_workspace["remote"]) == (None, "upstream", "origin")
 
 

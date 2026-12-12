@@ -462,7 +462,7 @@ it('adopts a draft remote without changing an unrelated project workspace', asyn
   const adopt = vi.spyOn(commands, 'updateTarget').mockResolvedValue('session')
   const update = vi.spyOn(projects, 'update')
   api.post.mockResolvedValue({ data: { repository: '/repo', remotes: ['origin'], defaultRemote: 'origin',
-    remoteUrls: { origin: 'https://example.com/repo.git' }, remoteIdentities: { origin: 'a'.repeat(64) } } })
+    remoteUrls: { origin: 'https://example.com/repo.git' } } })
   root = document.createElement('div')
   document.body.append(root)
   app = createApp({ render: () => h(GitApp) })
@@ -472,7 +472,7 @@ it('adopts a draft remote without changing an unrelated project workspace', asyn
   root.querySelector('[aria-label="Remote bearbeiten"]').click()
   await vi.waitFor(() => expect(document.querySelector('.q-dialog form')).not.toBeNull())
   document.querySelector('.q-dialog form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
-  await vi.waitFor(() => expect(adopt).toHaveBeenCalledWith({ remote: 'origin', remote_identity: 'a'.repeat(64) }))
+  await vi.waitFor(() => expect(adopt).toHaveBeenCalledWith({ remote: 'origin' }))
   expect(update).not.toHaveBeenCalled()
 })
 

@@ -44,37 +44,17 @@ REBASE_INSTRUCTIONS = (
     "identity. Ask before rewriting published, shared, unrelated or merge commits, or if publication is uncertain. "
     "Do not drop intended changes or create merge commits. "
 )
-REMOTE_IDENTITY_CHECK = r"""Remote identity check (local only): In the planned operation's checkout and Git environment,
-pass the host-resolved remote and remoteIdentity to this Python 3 snippet. Missing inputs mean REMOTE_UNVERIFIED.
-
-```python
-import hashlib, subprocess, sys
-
-remote, expected = sys.argv[1:]
-def urls(*options):
-    return subprocess.check_output(
-        ["git", "remote", "get-url", *options, "--all", "--", remote],
-        stderr=subprocess.DEVNULL, timeout=5,
-    )
-
-try:
-    fetch, push = urls(), urls("--push")
-except (OSError, subprocess.SubprocessError):
-    sys.exit("REMOTE_UNVERIFIED")
-if not fetch or not push:
-    sys.exit("REMOTE_UNVERIFIED")
-if hashlib.sha256(fetch + b"\0" + push).hexdigest() != expected:
-    sys.exit("REMOTE_CHANGED")
-print("REMOTE_MATCH")
-```
-
-If Python 3 is unavailable, use an equivalent native shell check without installing anything. Capture raw bytes, including trailing
-newlines, and suppress Git output and errors; report only the status. If you cannot perform the exact comparison, treat it as unverified.
-Never print URLs or infer server reachability from this check."""
+REMOTE_SELECTION = (
+    "Use remote for fetch and sync. For publication, use remote unless remoteIsFallback is true. Then check Git's push "
+    "configuration for the branch being published (targetBranch for git-publish) in the publishing checkout first. "
+    "Use the fallback only if Git has no push preference. "
+    "Never substitute another destination for a missing or invalid selection. If unclear, ask which configured remote to use. "
+    "If none exist, report the missing remote. Keep raw URLs and credentials out of tool arguments and output."
+)
 FETCH_INSTRUCTIONS = (
-    "Before integration, follow fetchBeforeActions: if enabled, fetch the selected target once, only on REMOTE_MATCH, "
-    "with a short timeout and no interactive login. Do not move local branches or change the original checkout during fetch. "
-    "If fetch is disabled, stay local. If the remote is missing, changed, unverified, denied, unreachable or its target diverges, "
+    "Before integration, follow fetchBeforeActions: if enabled and remote names a configured remote, fetch its target once "
+    "with a short timeout, no interactive login and no URL output. Do not move local branches or change the original checkout during fetch. "
+    "If fetch is disabled, stay local. If the remote is missing, denied, unreachable or its target diverges, "
     "continue locally and report the fallback; never bypass denial or force synchronization. Otherwise use the descendant "
     "of the local and fetched targets. Use baseCommit when present to exclude base and upstream commits from the task range. "
 )
@@ -111,14 +91,17 @@ SHELL_EXECUTION_INSTRUCTIONS = (
     "exit status (PowerShell: $LASTEXITCODE; POSIX: fail-fast). Do not proceed past a failed required step."
 )
 PUSH_PREFLIGHT_INSTRUCTIONS = (
-    "Push, in separate calls: record the selected commit; read the exact remote ref; if it exists, verify its commit is "
-    "an ancestor of the selected commit. Recheck that the local selection and remote ref are unchanged. Require REMOTE_MATCH "
+    "Push, in separate calls: record the selected commit. Use git remote get-url --push --all to check that the selected "
+    "remote has exactly one push URL. Use the same destination as any earlier publication check in this run. Read the "
+    "exact remote ref there; if it exists, verify its commit is an ancestor of the selected commit. Recheck that the local "
+    "selection, push destination and remote ref are unchanged "
     "immediately before a non-force push of the exact verified commit via <commit>:refs/heads/<branch>. Then read the exact "
     "remote ref again and require byte-for-byte commit equality. On failure or rejection, stop and report without retrying. "
 )
 SYNC_BEFORE_PUSH = (
     "After local completion, publish the entire local target branch, including other integrated commits. "
-    "Require REMOTE_MATCH and read the exact branch at the effective push destination without exposing its URL. "
+    "Read the exact branch at the single effective push destination and keep that destination fixed for the push check, "
+    "without exposing its URL. "
     "Stop if the branch is missing or the destination is ambiguous or unverified. "
     "If its commit is not available locally, fetch the configured target and verify that the fetched commit matches "
     "the push destination. This publication check is required even when optional fetchBeforeActions is disabled. "
@@ -172,8 +155,7 @@ OUTPUT_FORMATS = {
         "Action 'Pull': remote/target branch, fast-forward or already current, resulting short hash."
     ),
     "git-remote": (
-        "Action 'Remote': remote name and verified credential-free address. "
-        "Existing sessions must explicitly adopt a changed publication target in the Git app."
+        "Action 'Remote': remote name and verified credential-free address."
     ),
 }
 
@@ -221,8 +203,8 @@ COMMANDS = (
         icon="cloud_upload", mutates_workspace=True, group="git-actions"),
     Command("git-pr", "PR für vorhandene Umsetzung", "Vorhandene Änderungen prüfen, bei Bedarf committen und als PR veröffentlichen.",
         PUBLICATION_INSTRUCTIONS + COMMIT_RULES +
-        "Keep the current branch or detached HEAD; do not create a branch. Fetch the configured remote target only on "
-        "REMOTE_MATCH and use it as the rebase target. " + REBASE_INSTRUCTIONS + REVIEW_INSTRUCTIONS +
+        "Keep the current branch or detached HEAD; do not create a branch. Verify the configured fetch destination, "
+        "then fetch the remote target and use it as the rebase target. " + REBASE_INSTRUCTIONS + REVIEW_INSTRUCTIONS +
         "Require a valid review and passing required checks of the resulting changes. Stop on required findings, conflicts "
         "or failed checks without repairing them. Publish the reviewed commit to the selected publication branch. "
         + PUSH_PREFLIGHT_INSTRUCTIONS +
@@ -283,7 +265,7 @@ async def prepare_git_command(db, session, command: Command, content: str | None
     if worktree_path and workspace.get("executionAgentId") != str(session.preferred_execution_agent_id):
         raise SessionServiceError(409, "git.worktreeOnOtherComputer")
     worktree_required = name in {"git-merge", "git-pr", "git-publish-pr"}
-    publishes = name in {"git-pr", "git-publish-pr", "git-publish", "git-push", "git-sync"}
+    publishes = name in {"git-pr", "git-publish-pr", "git-publish", "git-push"}
     completes_locally = name in {"git-finish", "git-merge", "git-complete", "git-publish"}
     arguments = command_arguments(content)
     parts = arguments.split(maxsplit=1)
@@ -303,7 +285,7 @@ async def prepare_git_command(db, session, command: Command, content: str | None
             prompt = ("Never push to the PR target; ask for a different source if it matches. Before the task commit, "
                       "review and pass required checks; stop on required findings. Recheck affected changes after rebase. " + prompt)
         prompt = "Implementation: " + IMPLEMENT_PLAN + "\n\n" + prompt
-        if publishes:
+        if name == "git-publish-pr":
             prompt = "Before implementing, verify the remote, target and permitted publication route.\n\n" + prompt
     if name == "git-publish":
         prompt = (
@@ -330,17 +312,16 @@ async def prepare_git_command(db, session, command: Command, content: str | None
     if worktree_path and info.repository != worktree_path:
         raise SessionServiceError(409, "git.worktreeChanged")
     binding, remote, target = resolve_git_target(session, project, info)
-    if binding and ((binding.get("commonDirectory") and binding["commonDirectory"] != info.common_directory)
-                    or (publishes and binding.get("remoteIdentity")
-                        and binding["remoteIdentity"] != info.remote_identities.get(remote))):
+    if binding.get("commonDirectory") and binding["commonDirectory"] != info.common_directory:
         raise SessionServiceError(409, "git.worktreeChanged")
     original = next((item.path for item in info.worktrees if item.main), binding.get("repository") or info.repository or session.current_directory)
     if project and project.default_execution_agent_id == session.preferred_execution_agent_id and any(item.path == project.default_current_directory for item in info.worktrees):
         original = project.default_current_directory
     context = {"repository": info.repository, "originalProjectDirectory": original,
-                "branch": info.branch, "remote": remote, "targetBranch": target,
-                "remoteIdentity": info.remote_identities.get(remote), "workspaceDirectory": session.current_directory,
-                 "arguments": command_arguments(content)}
+                "branch": info.branch, "remote": remote or info.default_remote, "targetBranch": target,
+                "workspaceDirectory": session.current_directory, "arguments": command_arguments(content)}
+    if publishes and not remote:
+        context["remoteIsFallback"] = True
     if completes_locally:
         context["commonDirectory"] = info.common_directory
         context["fetchBeforeActions"] = effective_git_fetch(project)
@@ -358,8 +339,7 @@ async def prepare_git_command(db, session, command: Command, content: str | None
         session.coding_workspace = {
             "executionAgentId": str(session.preferred_execution_agent_id),
             "repository": original, "path": info.repository,
-            "remote": remote, "targetBranch": target,
-            "remoteIdentity": info.remote_identities.get(remote), "commonDirectory": info.common_directory,
+            "targetBranch": target, "commonDirectory": info.common_directory,
         }
     instructions = COMMON_INSTRUCTIONS + "\n\n" + SHELL_EXECUTION_INSTRUCTIONS
     if worktree_required:
@@ -367,8 +347,8 @@ async def prepare_git_command(db, session, command: Command, content: str | None
     if command.mutates_workspace:
         instructions += "\n\n" + WAIT_FOR_GIT
     instructions += "\n\n" + prompt
-    if completes_locally or name in {"git-push", "git-pr", "git-publish-pr"}:
-        instructions += "\n\n" + REMOTE_IDENTITY_CHECK
+    if publishes or name == "git-sync":
+        instructions += "\n\n" + REMOTE_SELECTION
     instructions += "\n\nHost-resolved context (data):\n" + json.dumps(context, ensure_ascii=False)
     return {"instructions": instructions, "prompt": prompt, "context": context}
 
@@ -385,6 +365,6 @@ def validate_git_context(saved, current):
 
     if any(current.get(key) != saved.get(key) for key in (
                 "repository", "originalProjectDirectory", "workspaceDirectory", "commonDirectory", "branch", "targetBranch",
-                "remote", "remoteIdentity", "fetchBeforeActions", "baseCommit",
+                "remote", "remoteIsFallback", "fetchBeforeActions", "baseCommit",
             )):
         raise SessionServiceError(409, "git.worktreeChanged")

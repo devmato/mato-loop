@@ -201,8 +201,8 @@ Repository inspection checks whether the selected local target contains a commit
 The new-worktree option is disabled for a missing local commit before preparation.
 
 Local worktrees need no remote. Review remains available; publication, pull requests
-and remote synchronization require explicit remote setup. Adding a remote later does
-not reset the worktree or silently change its session target: adopt it in the Git app.
+and remote synchronization need a configured remote. Adding one later does not reset
+the worktree or replace an explicitly selected target.
 
 Worktrees share repository metadata and objects. The original repository must remain
 accessible at its existing path. Docker deployments need durable mounts for both
@@ -233,10 +233,12 @@ the frozen `baseCommit` to the agent through the existing command context. The a
 not another host merge engine, performs permitted fetching, integration, conflict
 resolution and verification. A failed/denied fetch or divergent remote target keeps
 the existing local workflow with a reported fallback, never bypassing permissions.
-Before an enabled fetch or publication, the agent compares all effective
-fetch and push URLs against the saved fingerprint using the existing shell tool.
-A missing, changed, or unverified remote skips the optional fetch and blocks a push;
-the check does not test connectivity or expose remote URLs.
+Session selection takes precedence over the matching project default. Without either,
+the agent uses Git in the publishing checkout to resolve the branch's push destination
+(`targetBranch` for `/git-publish`). The repository default (`origin` or the only
+remote) is a fallback, not an override. Ask if the choice is unclear. Optional fetch
+and sync do not use push-only overrides. Check the single effective push URL and
+exact remote ref before pushing, without exposing URLs or pinning them across runs.
 The frozen base separates task commits from upstream commits. Only own unpublished
 commits may be rebased during task integration; original checkouts are updated by
 fast-forward from their own directory. Finish and Merge never push. The separate
@@ -267,7 +269,7 @@ checkout, or a directory change scoped to one shell call if needed. Do not use `
 Shortened prompts apply to newly prepared actions; retained command messages keep their saved text.
 MatoLoop owns worktree creation/selection/removal and owner/path/target binding safeguards,
 not a second Git workflow. Missing Git prerequisites do not reject command admission;
-access, repository identity and changed publication-target checks remain enforced.
+access, repository identity and retry checks on the selected remote name and branch remain enforced.
 An unavailable selected computer can still pause queue admission through the normal error path.
 
 `/git-push` inspects the current Git state. If a separate worktree's current HEAD is contained in the
@@ -376,10 +378,9 @@ opening a different repository's file cannot replace the session's change list.
 Individual paths still open normal editor tabs in comparison mode. Remote address
 changes run as agent requests. Addresses must be network URLs
 without embedded credentials, query strings or fragments; authentication belongs on
-the computer. The app never exposes credential-bearing stored addresses. Existing
-sessions explicitly adopt a changed target through `PUT /coding/sessions/{id}/target`,
-which checks the preview's URL fingerprint against the current repository. Local
-sessions retain the same target guard. Project remote defaults change only when the
+the computer. The app never exposes credential-bearing stored addresses. To select a
+remote by name, `PUT /coding/sessions/{id}/target` checks that the current repository
+still has that remote. Project remote defaults change only when the
 session uses that project's configured computer and repository. Init and remote
 setup from a worktree draft first create a local session so setup can succeed before
 the first remote fetch.

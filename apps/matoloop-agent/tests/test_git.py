@@ -489,18 +489,6 @@ class GitChangesTests(unittest.IsolatedAsyncioTestCase):
             (len(result["localBranches"]), result["localBranchesTruncated"]), (1000, True)
         )
 
-    async def test_repository_identity_includes_additional_push_destinations(self):
-        self.git("init")
-        self.git("remote", "add", "origin", "https://example.com/project.git")
-        self.git("config", "remote.origin.pushurl", "https://example.com/project.git")
-        before = (await repository(self.fs, str(self.root)))["remoteIdentities"]["origin"]
-        self.git(
-            "config", "--add", "remote.origin.pushurl", "https://other.example.com/project.git"
-        )
-        self.assertNotEqual(
-            (await repository(self.fs, str(self.root)))["remoteIdentities"]["origin"], before
-        )
-
     async def test_repository_target_uses_the_branch_name_when_a_tag_has_the_same_name(self):
         self.git("init", "-b", "release")
         self.git("commit", "--allow-empty", "-m", "Initial")

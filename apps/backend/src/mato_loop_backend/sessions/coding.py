@@ -90,7 +90,6 @@ class RepositoryResult(ExecutionResult):
     branch: str | None = Field(max_length=300)
     local_branches: list[str] = Field(default_factory=list, max_length=1000)
     local_branches_truncated: bool = False
-    remote_identities: dict[str, str] = Field(default_factory=dict, max_length=100)
     remote_urls: dict[str, str | None] = Field(default_factory=dict, max_length=100)
     git_directory: str | None = Field(default=None, max_length=4096)
     worktree_root: str | None = Field(default=None, max_length=4096)
@@ -138,7 +137,7 @@ def resolve_git_target(
                         or any(item.path == project.default_current_directory for item in info.worktrees)))
     return (
         binding,
-        binding["remote"] if "remote" in binding else (project.git_remote if configured else None) or info.default_remote,
+        binding.get("remote") or (project.git_remote if configured else None),
         binding.get("targetBranch") or (project.git_target_branch if configured else None) or info.default_branch,
     )
 
@@ -284,6 +283,7 @@ async def select_session_workspace(db, session, project, directory=None, *, crea
         raise SessionServiceError(409, "sessionTemplate.worktreesDisabled")
     previous, remote, target = resolve_git_target(session, project, original)
     if create:
+        remote = remote or original.default_remote
         if not target or not original.worktree_root or not original.project_worktree_directory:
             raise SessionServiceError(409, "git.configurationRequired")
         if original.project_worktree_directory.rsplit("/", 1)[0] != original.worktree_root:
@@ -329,8 +329,7 @@ async def select_session_workspace(db, session, project, directory=None, *, crea
     session.workspace_mode = "local" if directory == root else "worktree"
     session.coding_workspace = {
         "mode": session.workspace_mode, "executionAgentId": str(agent_id), "repository": root,
-        "path": directory, "targetBranch": target, "remote": remote, "commonDirectory": info.common_directory,
-        "remoteIdentity": previous.get("remoteIdentity") if previous.get("remote") == remote else info.remote_identities.get(remote),
+        "path": directory, "targetBranch": target, "remote": previous.get("remote"), "commonDirectory": info.common_directory,
         **({"baseCommit": recovery.get("baseCommit") if recovery else created.base_commit,
             "warningCode": created.warning_code} if create else {
             key: previous[key] for key in ("baseCommit", "warningCode")

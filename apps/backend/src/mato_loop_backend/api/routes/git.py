@@ -73,7 +73,6 @@ async def repository(
 
 class GitTargetRequest(BaseModel):
     remote: str | None = Field(default=None, min_length=1, max_length=200)
-    remote_identity: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     target_branch: str | None = Field(default=None, min_length=1, max_length=300)
 
     _remote = field_validator("remote")(validate_git_remote)
@@ -106,8 +105,6 @@ async def set_target(
             raise SessionServiceError(409, "git.notRepository")
         if payload.remote is not None and payload.remote not in info.remotes:
             raise SessionServiceError(409, "git.remoteRequired")
-        if payload.remote is not None and info.remote_identities.get(payload.remote) != payload.remote_identity:
-            raise SessionServiceError(409, "git.worktreeChanged")
         binding = dict(resolve_git_target(session, None, info)[0])
         if session.coding_workspace and not binding:
             raise SessionServiceError(409, "git.worktreeChanged")
@@ -123,7 +120,8 @@ async def set_target(
             binding = {"path": info.repository, "repository": info.repository,
                        "executionAgentId": str(session.preferred_execution_agent_id)}
         if payload.remote is not None:
-            binding.update(remote=payload.remote, remoteIdentity=info.remote_identities[payload.remote])
+            binding["remote"] = payload.remote
+        binding.pop("remoteIdentity", None)
         binding.update(targetBranch=payload.target_branch or binding.get("targetBranch") or (project.git_target_branch if configured else None) or info.default_branch,
                        commonDirectory=info.common_directory)
         session.coding_workspace = binding

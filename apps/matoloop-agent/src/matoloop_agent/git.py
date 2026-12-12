@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
 import re
@@ -412,13 +411,13 @@ async def repository(
     remotes = (await _checked(root, "remote")).decode("utf-8").splitlines()
     if len(remotes) > 100:
         raise AgentError("operation.tooLarge", "Too many Git remotes")
-    identities = {}
     urls = {}
     for name in remotes:
-        fetch_urls = await _checked(root, "remote", "get-url", "--all", "--", name)
-        push_urls = await _checked(root, "remote", "get-url", "--push", "--all", "--", name)
-        identities[name] = hashlib.sha256(fetch_urls + b"\0" + push_urls).hexdigest()
-        value = fetch_urls.decode("utf-8").splitlines()[0].strip()
+        code, fetch_url, _ = await _git(root, "remote", "get-url", "--", name)
+        if code:
+            urls[name] = None
+            continue
+        value = fetch_url.decode("utf-8").strip()
         try:
             parsed = urlsplit(value)
             hidden = (
@@ -472,7 +471,6 @@ async def repository(
         "localBranches": local_branches[:1000],
         "localBranchesTruncated": len(local_branches) > 1000,
         "worktrees": await worktrees(filesystem, root),
-        "remoteIdentities": identities,
         "remoteUrls": urls,
         "targetHasCommit": target_has_commit,
         "gitDirectory": (await _checked(root, "rev-parse", "--absolute-git-dir"))

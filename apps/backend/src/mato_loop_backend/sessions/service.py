@@ -1754,7 +1754,7 @@ async def create_session(
           and current_directory == project.default_current_directory):
         item.coding_workspace = {
             "mode": "local", "repository": current_directory, "path": current_directory,
-            "remote": project.git_remote, "targetBranch": project.git_target_branch,
+            "targetBranch": project.git_target_branch,
             "executionAgentId": str(agent_id),
         }
     try:
@@ -2564,7 +2564,7 @@ async def update_session(
             item.workspace_mode = "local"
             item.coding_workspace = {
                 "mode": "local", "repository": item.current_directory, "path": item.current_directory,
-                "remote": target_project.git_remote, "targetBranch": target_project.git_target_branch,
+                "targetBranch": target_project.git_target_branch,
                 "executionAgentId": str(agent_id),
             } if item.current_directory else None
         # A remembered path is not consent to recreate a navigation grant.

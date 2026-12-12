@@ -69,7 +69,9 @@ Beim Wechsel von einem losgelösten Stand warnt die Git-App vor dem möglichen V
 
 Unter **Git > Repository > Einstellungen** wählst du einen vorhandenen Remote oder beauftragst über **Einrichten/Bearbeiten** den Agenten, seine Adresse zu ändern. Verwende HTTPS-/SSH-Adressen ohne Zugangsdaten; richte die Anmeldung auf dem Computer ein.
 
-Eine Remoteänderung betrifft alle Worktrees. Bestehende Sessions müssen das geänderte Ziel über **Ziel übernehmen** bestätigen. Ein nachträglicher Remote setzt den Worktree nicht zurück. Veröffentlichung, Pull Requests und Remote-Synchronisierung benötigen ihn, lokale Arbeit und Review nicht.
+Eine Adressänderung betrifft alle Worktrees. Prüfe deshalb vor dem Veröffentlichen, ob der gewählte Remote noch auf das beabsichtigte Repository zeigt. Du musst eine geänderte Adresse nicht erneut für jede Session bestätigen. Ein nachträglich eingerichteter Remote setzt den Worktree nicht zurück.
+
+Beim Veröffentlichen gilt zuerst deine Remote-Auswahl, dann die Projektvorgabe. Ist beides offen, verwendet MatoLoop die Git-Push-Konfiguration, sonst `origin` oder den einzigen vorhandenen Remote. Lässt sich kein Ziel bestimmen, fragt der Agent nach, sofern es Remotes zur Auswahl gibt. Lokale Arbeit und Review sind auch ohne Remote möglich.
 
 **Git** öffnet beim ersten Aufruf **Repository**. Unter **Aktionen** wählst du den [gewünschten Schritt](#nach-einer-umsetzung-automatisch-abschlieen). Klappe **Einzelaktionen** auf, um nur die gewählte Aktion für bereits vorhandene Arbeit zu starten: **Nur prüfen** (`/git-review`), **Commit**, **Lokal übernehmen** (`/git-merge`), **Nur pushen** (`/git-push`) oder **Pull (Fast-forward)**. **Nur prüfen** berichtet, ohne Projektdateien zu ändern.
 
