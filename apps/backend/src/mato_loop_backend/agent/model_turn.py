@@ -250,8 +250,7 @@ async def complete_model_turn(
                 payload["errorCode"] = exc.public_code
                 if exc.status_code is not None:
                     payload["statusCode"] = exc.status_code
-                if exc.provider_error_type is not None:
-                    payload["providerErrorType"] = exc.provider_error_type
+                payload.update(exc.provider_error_diagnostic)
             schedule_diagnostic_event(
                 session.user_id, "model.failed", component="provider",
                 session_id=session.id, run_id=run.id, correlation_id=correlation_id,

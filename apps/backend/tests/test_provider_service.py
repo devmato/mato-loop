@@ -574,6 +574,7 @@ async def test_responses_retries_once_without_rejected_encrypted_reasoning(monke
         {"role": "user", "content": "Continue"},
     ]
     bodies = []
+    timeline = []
 
     async def transport(*, request, **kwargs):
         bodies.append(_responses_body(request)["input"])
@@ -588,9 +589,14 @@ async def test_responses_retries_once_without_rejected_encrypted_reasoning(monke
     monkeypatch.setattr(service_module, "responses_api", transport)
     result = await ProviderService.complete(
         AsyncMock(spec=AsyncSession), messages=messages, safety_reserve_tokens=512, **options,
+        on_transport_event=lambda event, data: timeline.append((event, data.copy())),
     )
     first, retry, after_rate_limit = bodies
     assert retry == after_rate_limit == [item for item in first if item.get("encrypted_content") != "opaque"] != first
+    assert [
+        (data["attempt"], data["retryDecision"], data["retryReason"])
+        for event, data in timeline if event == "model.transportFailed"
+    ] == [(1, "retry", "withoutEncryptedReasoning"), (2, "retry", "transientError")]
     service_module._rejected_responses_reasoning.clear()
     messages += [{"role": "assistant", "content": result.content, "provider_data": result.provider_data}]
     prepared = await ProviderService.prepare_request(messages=json.loads(json.dumps(messages)), **options)
@@ -791,6 +797,7 @@ async def test_codex_complete_uses_subscription_compatible_responses_payload(
     turn_state = ProviderTurnState()
 
     async def fake_responses_api(**kwargs):
+        captured.clear()
         captured.update(kwargs)
         captured["body"] = _responses_body(
             kwargs["request"], kwargs.get("extra_body")
@@ -839,6 +846,7 @@ async def test_codex_complete_uses_subscription_compatible_responses_payload(
     assert "x-codex-turn-state" not in captured["headers"]
     assert captured["body"]["reasoning"]["effort"] == "low"
 
+    provider.websocket_enabled = False
     await ProviderService.complete(
         db,
         provider=provider,
@@ -849,6 +857,7 @@ async def test_codex_complete_uses_subscription_compatible_responses_payload(
         turn_state=turn_state,
         prompt_cache_key="session-1",
     )
+    assert not captured.get("responses_websocket")
     assert captured["body"]["reasoning"]["effort"] == "ultra"
     assert captured["headers"]["x-codex-turn-state"] == "opaque-turn-token"
     payload["account_id"] = "other-account"
@@ -2765,7 +2774,7 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     session_key = str(uuid4())
     catalog = {
         "id": "gpt-example", "model_picker_enabled": True,
-        "supported_endpoints": [route],
+        "supported_endpoints": [route, "ws:/responses"],
         "capabilities": {
             "supports": {"tool_calls": True, "reasoning_effort": ["medium", "high", "unknown"]},
             "limits": {
@@ -2839,6 +2848,7 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     )
     model, = settings.models
     assert (model.context_window_tokens, model.discovered_max_prompt_tokens) == (32_000, 16_000)
+    assert model.discovery_metadata["copilot_websocket"] is (route == "/responses")
     messages = [{"role": "user", "content": "Look up a value"}]
     tools = [{"name": "lookup", "parameters": {"type": "object"}}]
     user_id = uuid4()
@@ -2897,6 +2907,113 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
         await ProviderService.complete(db, provider=provider, model=model, messages=messages, tools=tools)
     assert exc_info.value.public_code == "agent.contextWindowExceeded"
     assert "private upstream details" not in caplog.text + str(exc_info.value)
+
+
+async def test_github_copilot_reuses_socket_and_falls_back_with_full_input(monkeypatch, unused_tcp_port):
+    from aiohttp import web
+
+    from mato_loop_backend.providers import responses_socket
+
+    session_id = uuid4()
+    usage = UsageContext(uuid4(), "chat", session_id=session_id)
+    provider = LlmProviderConfig(name="Copilot", adapter_type="github-copilot", credential_id=uuid4(),
+                                 pseudonymization_enabled=False)
+    model = ModelConfig(provider_id=provider.id, model_id="gpt-example", discovery_metadata={
+        "copilot_api_type": "responses", "copilot_websocket": True,
+    })
+    db = AsyncMock(spec=AsyncSession)
+    endpoint = f"http://localhost:{unused_tcp_port}"
+    stale = f"{endpoint}/stale"
+    monkeypatch.setattr(github_copilot, "account_api_url", AsyncMock(side_effect=[stale, endpoint, endpoint, endpoint]))
+    forget = Mock()
+    monkeypatch.setattr(github_copilot, "forget_api_url", forget)
+    monkeypatch.setattr(service_module, "load_credential", AsyncMock(return_value=object()))
+    monkeypatch.setattr(service_module, "read_credential", Mock(return_value={"api_key": "fixture"}))
+    monkeypatch.setattr(service_module, "start_attempt", AsyncMock(return_value=None))
+    item = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{}"}
+    reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "stream-fixture"}
+    requests, frames, timeline = [], [], []
+
+    async def serve(request):
+        requests.append((request.method, request.headers.get("X-Initiator"), request.headers.get("OpenAI-Beta")))
+        if request.method == "POST":
+            frames.append(await request.json())
+            return web.Response(text='data: {"type":"response.completed","response":{"status":"completed"}}\n\n',
+                                content_type="text/event-stream")
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        async for message in socket:
+            frames.append(json.loads(message.data))
+            if len(frames) == 1:
+                await socket.send_json({"type": "response.output_item.done", "item": reasoning})
+                await socket.send_json({"type": "response.output_item.done", "item": item})
+                await socket.send_json({"type": "response.completed", "response": {
+                    "id": "r1", "output": [{**reasoning, "encrypted_content": "terminal-fixture"}, item],
+                }})
+            else:
+                await socket.send_json({"type": "error", "error": {"code": "previous_response_not_found"}})
+        return socket
+
+    messages = [{"role": "user", "content": "Look up a value"}]
+
+    async def complete():
+        options = dict(
+            provider=provider, model=model, messages=messages,
+            tools=[{"name": "lookup", "parameters": {"type": "object"}}],
+            prompt_cache_key=str(session_id),
+        )
+        prepared = await ProviderService.prepare_request(**options)
+        return await ProviderService.complete(
+            db, **options, prepared_request=prepared, usage_context=usage,
+            on_transport_event=lambda event, data: timeline.append((event, data)),
+        )
+
+    async def unauthorized(_request):
+        return web.Response(status=401)
+
+    app = web.Application()
+    app.router.add_get("/stale/responses", unauthorized)
+    app.router.add_route("*", "/responses", serve)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "localhost", unused_tcp_port).start()
+        result = await complete()
+        messages.extend([
+            {"role": "assistant", "content": "", "provider_data": result.provider_data, "tool_calls": [
+                {"id": "call_1", "name": "lookup", "arguments": {}},
+            ]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "Found"},
+        ])
+        await complete()
+        provider.websocket_enabled = False
+        await complete()
+    finally:
+        await responses_socket.close_idle()
+        await runner.cleanup()
+
+    forget.assert_called_once()
+    assert forget.call_args.args[1] == stale
+    assert requests == [("GET", None, None), ("POST", "agent", None), ("POST", "agent", None)]
+    first, delta, fallback, http_only = frames
+    assert http_only == fallback
+    output = {"type": "function_call_output", "call_id": "call_1", "output": "Found"}
+    assert (first["initiator"], delta["initiator"], delta["previous_response_id"], delta["input"]) == (
+        "user", "agent", "r1", [output],
+    )
+    assert "previous_response_id" not in fallback and fallback["input"][-1] == output
+    assert fallback["input"][-3] == reasoning
+    assert fallback["input"][:len(first["input"])] == first["input"]
+    assert [
+        (event, data["transport"], data["inputMode"], data["reused"],
+         data.get("providerErrorCode"), data.get("retryDecision"), data.get("fallbackTransport"))
+        for event, data in timeline
+    ] == [
+        ("model.transportCompleted", "websocket", "full", False, None, None, None),
+        ("model.transportFailed", "websocket", "delta", True, "previous_response_not_found", "fallback", "http"),
+        ("model.transportRecovered", "http", "full", False, None, None, None),
+        ("model.transportCompleted", "http", "full", False, None, None, None),
+    ]
 
 
 async def test_github_copilot_rejects_untrusted_catalog_origin():

@@ -399,6 +399,7 @@ class ProviderSettingsService:
         pseudonymization_enabled: bool,
         memory_policy: MemoryPolicy,
         provider_config: LlmProviderConfig | None = None,
+        websocket_enabled: bool | None = None,
         owner_id: UUID | None = None,
         load_credential: CredentialLoader,
         store_credential: CredentialStore,
@@ -447,6 +448,8 @@ class ProviderSettingsService:
         provider_config.trust_level = trust_level
         provider_config.pseudonymization_enabled = pseudonymization_enabled
         provider_config.memory_policy = memory_policy
+        if websocket_enabled is not None:
+            provider_config.websocket_enabled = websocket_enabled
         provider_config.credential_id = credential_id
         provider_config.config = config
         if previous_config is not None and (
@@ -513,6 +516,7 @@ class ProviderSettingsService:
         pseudonymization_enabled: bool,
         memory_policy: MemoryPolicy,
         name: str | None = None,
+        websocket_enabled: bool | None = None,
     ) -> None:
         value = provider(settings, provider_id)
         if name is not None:
@@ -520,6 +524,8 @@ class ProviderSettingsService:
         value.trust_level = trust_level
         value.pseudonymization_enabled = pseudonymization_enabled
         value.memory_policy = memory_policy
+        if websocket_enabled is not None and value.adapter_type == "openai-codex":
+            value.websocket_enabled = websocket_enabled
         await cls.save(db, settings, owner_id)
         await db.commit()
 

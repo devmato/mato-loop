@@ -238,7 +238,7 @@ async def _application_lifespan(_app: FastAPI):
         await asyncio.gather(
             terminal_coordinator.shutdown(), browser_coordinator.shutdown(), AgentRuntime.shutdown(), voice_coordinator.shutdown()
         )
-        from mato_loop_backend.providers.codex.socket import close_idle
+        from mato_loop_backend.providers.responses_socket import close_idle
 
         await close_idle()
         await NotificationService.stop_pushes()

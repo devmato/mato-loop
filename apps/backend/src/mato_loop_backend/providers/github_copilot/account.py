@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import time
+from collections import OrderedDict
+from hashlib import sha256
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -12,6 +15,7 @@ from mato_loop_backend.settings.models import ReasoningEffort
 
 ACCOUNT_URL = "https://api.github.com/copilot_internal/user"
 DEFAULT_API_URL = "https://api.individual.githubcopilot.com"
+_api_urls: OrderedDict[bytes, tuple[float, str]] = OrderedDict()
 
 
 def headers(token: str, request: ProviderRequest | None = None) -> dict[str, str]:
@@ -136,6 +140,7 @@ def _model(entry: Any) -> DiscoveredModel | None:
         id=model_id,
         name=name[:160] if isinstance(name, str) else None,
         copilot_api_type="responses" if route == "/responses" else "chat_completions",
+        copilot_websocket=route == "/responses" and isinstance(routes, list) and "ws:/responses" in routes,
         reasoning_efforts=efforts or None,
         supports_tools=True,
         supports_parallel_tool_calls=supports.get("parallel_tool_calls") is True,
@@ -147,8 +152,23 @@ def _model(entry: Any) -> DiscoveredModel | None:
 
 
 async def account_api_url(token: str, timeout: float) -> str:
+    key = sha256(token.encode()).digest()
+    if (entry := _api_urls.pop(key, None)) is not None and time.monotonic() < entry[0]:
+        _api_urls[key] = entry
+        return entry[1]
     async with httpx.AsyncClient(timeout=timeout) as client:
-        return await resolve_api_url(client, token)
+        url = await resolve_api_url(client, token)
+    _api_urls[key] = (time.monotonic() + 300, url)
+    _api_urls.move_to_end(key)
+    if len(_api_urls) > 256:
+        _api_urls.popitem(last=False)
+    return url
+
+
+def forget_api_url(token: str, url: str) -> None:
+    key = sha256(token.encode()).digest()
+    if (entry := _api_urls.get(key)) is not None and entry[1] == url:
+        _api_urls.pop(key)
 
 
 async def discover_models(token: str, timeout: float) -> list[DiscoveredModel]:

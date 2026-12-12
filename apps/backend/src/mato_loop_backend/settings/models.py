@@ -752,6 +752,7 @@ class LlmProviderConfig(BaseModel):
     name: str
     adapter_type: str
     enabled: bool = True
+    websocket_enabled: bool = True
     trust_level: TrustLevel = Field(
         default=TrustLevel.PUBLIC,
         validation_alias=AliasChoices("trust_level", "trustLevel"),

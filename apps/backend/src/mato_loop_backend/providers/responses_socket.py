@@ -14,6 +14,8 @@ import aiohttp
 from mato_loop_backend.providers.base import ProviderError
 
 _TURN_STATE = "x-codex-turn-state"
+_MAX_SOCKET_AGE = 55 * 60
+_END_FRAMES = {aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED}
 # Same continuation properties as Codex rust-v0.174.0. Delivery options and
 # per-frame routing metadata do not change the referenced response context.
 _CONTINUATION_FIELDS = (
@@ -53,31 +55,90 @@ class Channel:
     invariant: bytes
     prefix: list[bytes]
     response_id: str | None
+    opened_at: float
     expiry: asyncio.TimerHandle | None = None
+    reader: asyncio.Task[aiohttp.WSMessage | None] | None = None
 
 
 _idle: dict[bytes, Channel] = {}
 
 
 class RetryOverHttp(ProviderError):
-    """The socket was explicitly rejected. Charge HTTP to the next attempt."""
+    """The socket request was rejected or never sent. Use HTTP on the next attempt."""
+
+
+class HandshakeRejected(ProviderError):
+    """The upgrade failed before a model request could be sent."""
 
 
 async def close_idle() -> None:
     channels = list(_idle.values())
     _idle.clear()
     for channel in channels:
-        if channel.expiry:
-            channel.expiry.cancel()
+        await _close_channel(channel)
+
+
+async def _close_channel(channel: Channel) -> None:
+    if channel.expiry:
+        channel.expiry.cancel()
+    try:
+        if channel.reader:
+            channel.reader.cancel()
+            await asyncio.gather(channel.reader, return_exceptions=True)
+    finally:
         await channel.client.close()
+
+
+async def _watch_idle(key: bytes, channel: Channel) -> aiohttp.WSMessage | None:
+    try:
+        # aiohttp also handles ping/pong and close inside receive().
+        return await channel.ws.receive()
+    except (aiohttp.ClientError, OSError):
+        if _idle.get(key) is not channel:
+            raise
+        return None
+    finally:
+        if _idle.get(key) is channel:
+            # A close, transport error or unexpected data arrived without an active request.
+            _idle.pop(key)
+            if channel.expiry:
+                channel.expiry.cancel()
+            await channel.client.close()
+
+
+async def _frames(ws: aiohttp.ClientWebSocketResponse, channel: Channel | None) -> AsyncIterator[aiohttp.WSMessage]:
+    if channel and channel.reader:
+        # Hand off the outstanding receive instead of cancelling it or starting a second reader.
+        frame = await channel.reader
+        channel.reader = None
+        if frame is None or frame.type in _END_FRAMES:
+            return
+        yield frame
+    async for frame in ws:
+        yield frame
 
 
 def _expire(key: bytes, channel: Channel) -> None:
     if _idle.get(key) is channel:
         _idle.pop(key)
-        if channel.expiry:
-            channel.expiry.cancel()
-        asyncio.create_task(channel.client.close())
+        asyncio.create_task(_close_channel(channel))
+
+
+def _replay_reasoning(terminal: list, completed: list) -> list:
+    # Completion can re-encrypt an item that was already emitted by output_item.done.
+    # Only use a unique matching reasoning ID and preserve every other terminal field.
+    encrypted: dict[str, Any] = {}
+    for item in completed:
+        if isinstance(item, dict) and item.get("type") == "reasoning" and isinstance(item.get("id"), str):
+            item_id = item["id"]
+            encrypted[item_id] = None if item_id in encrypted else item.get("encrypted_content")
+    return [
+        {**item, "encrypted_content": encrypted[item["id"]]}
+        if isinstance(item, dict) and item.get("type") == "reasoning" and item.get("encrypted_content")
+        and isinstance(item.get("id"), str) and encrypted.get(item["id"])
+        else item
+        for item in terminal
+    ]
 
 
 async def events(
@@ -92,29 +153,49 @@ async def events(
     on_response_headers: Callable[[Mapping[str, str]], None] | None = None,
     on_rate_limits: Callable[[Mapping[str, object]], Awaitable[None]] | None = None,
 ) -> AsyncIterator[dict]:
+    copilot = scope.get("adapterType") == "github-copilot"
     handshake = {k: v for k, v in headers.items() if k.lower() != _TURN_STATE}
+    message = {**body, "type": "response.create"}
+    if copilot:
+        # Initiator changes between the user request and its tool continuations.
+        message["initiator"] = handshake.pop("X-Initiator", "agent")
+        message.pop("stream", None)
+    else:
+        handshake["OpenAI-Beta"] = "responses_websockets=2026-02-06"
     key = _digest([url, scope, handshake])
     invariant = _digest([body.get(field) for field in _CONTINUATION_FIELDS])
     history = [_fingerprint(item) for item in body["input"]]
     channel = _idle.pop(key, None)
-    message = {**body, "type": "response.create"}
-    if token := headers.get(_TURN_STATE):
+    if not copilot and (token := headers.get(_TURN_STATE)):
         message["client_metadata"] = {**(body.get("client_metadata") or {}), _TURN_STATE: token}
+    if channel and (channel.ws.closed or time.monotonic() - channel.opened_at >= _MAX_SOCKET_AGE):
+        await _close_channel(channel)
+        channel = None
     if channel:
         if channel.expiry:
             channel.expiry.cancel()
         n = len(channel.prefix)
         if (
-            not channel.ws.closed
-            and channel.response_id
+            channel.response_id
             and channel.invariant == invariant
             and history[:n] == channel.prefix
         ):
             message.update(input=body["input"][n:], previous_response_id=channel.response_id)
-        elif channel.ws.closed:
-            await channel.client.close()
-            channel = None
-    client = channel.client if channel else aiohttp.ClientSession(trust_env=True)
+        elif copilot and diagnostic is not None:
+            diagnostic["continuationBlockedBy"] = (
+                "noCheckpoint" if not channel.response_id else
+                "requestChanged" if channel.invariant != invariant else "prefixChanged"
+            )
+    trace_configs = []
+    if copilot and channel is None:
+        trace = aiohttp.TraceConfig()
+
+        async def reject_redirect(*_args: Any) -> None:
+            raise ProviderError("Unexpected Copilot WebSocket redirect", code="provider.invalidResponse")
+
+        trace.on_request_redirect.append(reject_redirect)
+        trace_configs.append(trace)
+    client = channel.client if channel else aiohttp.ClientSession(trust_env=True, trace_configs=trace_configs)
     retained = started = False
     stage = "connect"
     begin = time.monotonic()
@@ -131,13 +212,14 @@ async def events(
                 else await client.ws_connect(
                     url.replace("https://", "wss://", 1),
                     max_msg_size=16 << 20,
-                    headers={**handshake, "OpenAI-Beta": "responses_websockets=2026-02-06"},
+                    headers=handshake,
                 )
             )
+            opened_at = channel.opened_at if channel else time.monotonic()
             stage = "send"
             await ws.send_json(message)
             stage = "receive"
-            async for frame in ws:
+            async for frame in _frames(ws, channel):
                 if diagnostic is not None:
                     diagnostic["receivedEvent"] = True
                 if frame.type != aiohttp.WSMsgType.TEXT:
@@ -152,11 +234,14 @@ async def events(
                     raise ProviderError("Invalid provider stream event", code="provider.invalidResponse")
                 if kind == "error" or event.get("error"):
                     error = event.get("error") or event
-                    if not started and isinstance(error, dict) and error.get("code") in {
+                    if not started and isinstance(error, dict) and error.get("code") in (
                         "previous_response_not_found",
                         "websocket_connection_limit_reached",
-                    }:
-                        raise RetryOverHttp("Provider rejected socket continuation", code="provider.connectionInterrupted")
+                    ):
+                        raise RetryOverHttp(
+                            "Provider rejected socket continuation", code="provider.connectionInterrupted",
+                            provider_error=error,
+                        )
                     from mato_loop_backend.providers.openai_compatible import (
                         _failed_response_error,
                         _provider_error_code,
@@ -164,8 +249,17 @@ async def events(
 
                     if _provider_error_code(error):
                         raise _failed_response_error({"error": error}, redact_errors=True)
+                    if (not started and scope.get("adapterType") == "openai-codex"
+                            and "previous_response_id" in message and isinstance(error, dict)
+                            and error.get("type") == "invalid_request_error" and error.get("code") is None
+                            and error.get("param") in (None, "previous_response_id")):
+                        raise RetryOverHttp(
+                            "Provider rejected socket continuation", code="provider.connectionInterrupted",
+                            provider_error=error,
+                        )
                     raise ProviderError(
-                        "Provider rejected WebSocket request", code="provider.invalidResponse"
+                        "Provider rejected WebSocket request", code="provider.invalidResponse",
+                        provider_error=error if isinstance(error, dict) else None,
                     )
                 if kind == "codex.rate_limits":
                     if on_rate_limits is None:
@@ -197,6 +291,14 @@ async def events(
                     terminal_output = response.get("output") or []
                     output = completed_items or terminal_output
                     items = replay(output)
+                    normalized = (
+                        _replay_reasoning(terminal_output, completed_items)
+                        if isinstance(terminal_output, list) and completed_items else terminal_output
+                    )
+                    terminal_matches = not completed_items or not terminal_output or (
+                        isinstance(normalized, list) and len(normalized) == len(items)
+                        and [_fingerprint(item) for item in replay(normalized)] == [_fingerprint(item) for item in items]
+                    )
                     # Check both views when present. A delta must not retain output
                     # that the current authorized projection did not replay.
                     replayable = (
@@ -204,9 +306,7 @@ async def events(
                         and isinstance(terminal_output, list)
                         and (items or not saw_output)
                         and len(items) == len(output)
-                        and (not completed_items or not terminal_output or (
-                            len(terminal_output) == len(items) and replay(terminal_output) == items
-                        ))
+                        and terminal_matches
                         and all(
                             x.get("phase") in (None, "final_answer", "commentary")
                             and (
@@ -216,14 +316,24 @@ async def events(
                             for x in (*completed_items, *terminal_output)
                         )
                     )
+                    if copilot and diagnostic is not None:
+                        diagnostic["checkpointRetained"] = bool(replayable)
+                        if not replayable:
+                            diagnostic["checkpointBlockedBy"] = (
+                                "outputViewsDiffer" if not terminal_matches else "outputNotReplayable"
+                            )
                     # Full input without a previous response starts an independent chain on this socket.
                     if response.get("id"):
+                        if replayable and normalized != terminal_output:
+                            # The parser and the checkpoint must see the same replayable reasoning.
+                            event = {**event, "response": {**response, "output": normalized}}
                         channel = Channel(
                             client,
                             ws,
                             invariant,
                             history + [_fingerprint(x) for x in items] if replayable else [],
                             response["id"] if replayable else None,
+                            opened_at,
                         )
                         if key in _idle:
                             _expire(key, _idle[key])
@@ -234,6 +344,7 @@ async def events(
                         channel.expiry = asyncio.get_running_loop().call_later(
                             180, _expire, key, channel
                         )
+                        channel.reader = asyncio.create_task(_watch_idle(key, channel))
                         retained = True
                 yield event
                 if kind in {"response.completed", "response.incomplete", "response.failed"}:
@@ -244,7 +355,7 @@ async def events(
     except (aiohttp.ClientError, aiohttp.WebSocketError, OSError, ValueError) as exc:
         close_code = exc.code if isinstance(exc, aiohttp.WebSocketError) else ws.close_code if ws is not None else None
         logging.getLogger(__name__).warning(
-            "Codex WebSocket failure: stage=%s reused=%s input=%s receivedEvent=%s exception=%s close=%s elapsedMs=%d",
+            "Responses WebSocket failure: stage=%s reused=%s input=%s receivedEvent=%s exception=%s close=%s elapsedMs=%d",
             stage, channel is not None, "delta" if "previous_response_id" in message else "full", started,
             type(exc).__name__, close_code, (time.monotonic() - begin) * 1000,
         )
@@ -252,10 +363,15 @@ async def events(
             if diagnostic is not None:
                 diagnostic["statusCode"] = exc.status
             if 200 <= exc.status < 300 or exc.status in {404, 405, 426}:
-                raise RetryOverHttp("WebSocket upgrade unavailable", code="provider.connectionInterrupted") from exc
-            raise ProviderError("Provider rejected handshake", status_code=exc.status) from exc
+                raise RetryOverHttp(
+                    "WebSocket upgrade unavailable", code="provider.connectionInterrupted",
+                    status_code=404 if copilot and exc.status == 404 else None,
+                ) from exc
+            raise HandshakeRejected("Provider rejected handshake", status_code=exc.status) from exc
         if isinstance(exc, (aiohttp.ClientSSLError, aiohttp.ServerFingerprintMismatch)):
             raise ProviderError("Unable to verify provider connection", code="provider.requestFailed") from exc
+        if copilot and stage == "connect" and isinstance(exc, (aiohttp.ClientConnectionError, OSError)):
+            raise RetryOverHttp("WebSocket connection unavailable", code="provider.connectionInterrupted") from exc
         if close_code == 1009:
             raise ProviderError("Provider frame too large", code="provider.responseTooLarge") from exc
         if isinstance(exc, ValueError) or close_code in {1002, 1003, 1007, 1008}:
@@ -265,8 +381,12 @@ async def events(
     finally:
         if diagnostic is not None:
             diagnostic.setdefault("receivedEvent", False)
+            diagnostic["responseStarted"] = started
             diagnostic.update(transport="websocket", stage=stage, reused=reused,
                               inputMode="delta" if "previous_response_id" in message else "full",
                               closeCode=close_code or (ws.close_code if ws is not None else None))
         if not retained:
-            await client.close()
+            if channel:
+                await _close_channel(channel)
+            else:
+                await client.close()

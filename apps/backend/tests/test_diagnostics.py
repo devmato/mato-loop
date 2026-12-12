@@ -10,6 +10,7 @@ from runtime_helpers import _runtime_setup
 from sqlalchemy import delete, select
 
 import mato_loop_backend.diagnostics.service as diagnostics_service
+import mato_loop_backend.providers.service as provider_service
 from mato_loop_backend.agent import model_turn
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.db.session import AsyncSessionFactory, engine
@@ -24,7 +25,7 @@ from mato_loop_backend.settings import GeneralSettings, SettingsStore
 @pytest.mark.parametrize(("debug", "status", "error_type", "fields"), [
     (True, 400, "invalid_request_error", {"errorCode": "provider.requestFailed", "providerErrorType": "invalid_request_error"}),
     (True, 401, "authentication_error", {"errorCode": "provider.authenticationFailed", "providerErrorType": "authentication_error"}),
-    (True, 429, "private-fixture", {"errorCode": "provider.rateLimited"}),
+    (True, 429, "private-fixture", {"errorCode": "provider.rateLimited", "providerErrorType": "unrecognized"}),
     (False, 400, "invalid_request_error", None),
 ])
 async def test_model_failure_records_only_safe_details_when_debugging(monkeypatch, debug, status, error_type, fields):
@@ -44,6 +45,39 @@ async def test_model_failure_records_only_safe_details_when_debugging(monkeypatc
     assert [call.kwargs["payload"] for call in record.call_args_list if call.args[1] == "model.failed"] == (
         [{"exceptionClass": "ProviderError", "statusCode": status, **fields}] if fields is not None else []
     )
+
+
+@pytest.mark.usefixtures("skill_library")
+@pytest.mark.parametrize("debug", [True, False])
+async def test_chat_transport_records_safe_abort_for_openai_compatible(monkeypatch, debug):
+    complete = ProviderService.complete
+    db, run, *_ = await _runtime_setup(monkeypatch, [])
+    record = Mock()
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _request: httpx.Response(400, json={
+        "error": {"type": "invalid_request_error", "code": "private-fixture", "param": "model",
+                  "message": "private provider message"},
+    }))
+    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(transport=transport, **kwargs))
+    monkeypatch.setattr(provider_service, "start_attempt", AsyncMock(return_value=None))
+    monkeypatch.setattr(model_turn, "diagnostic_access_active", AsyncMock(return_value=debug))
+    monkeypatch.setattr(model_turn, "schedule_diagnostic_event", record)
+
+    with pytest.raises(ProviderError):
+        await AgentRuntime._execute_loop(db, run)
+
+    assert [
+        {key: value for key, value in call.kwargs["payload"].items() if key != "elapsedMs"}
+        for call in record.call_args_list if call.args[1] == "model.transportFailed"
+    ] == ([{
+        "attempt": 1, "transport": "http", "stage": "receive", "reused": False,
+        "inputMode": "full", "receivedEvent": False, "statusCode": 400,
+        "errorCode": "provider.requestFailed", "exceptionClass": "ProviderError",
+        "providerErrorType": "invalid_request_error", "providerErrorCode": "unrecognized",
+        "providerErrorParam": "model", "responseStarted": False,
+        "retryDecision": "abort", "retryReason": "nonRetryableError",
+    }] if debug else [])
 
 
 async def test_global_budget_rotates_across_admins_without_evicting_for_oversized_events(request):

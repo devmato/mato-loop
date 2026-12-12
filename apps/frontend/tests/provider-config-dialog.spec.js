@@ -96,7 +96,7 @@ it.each([false, true])('requires a PAT for an unconfigured GitHub Copilot provid
   save(label)
   await vi.waitFor(() => expect(action).toHaveBeenCalledWith(editing ? 'copilot' : 'github-copilot', {
     name: 'GitHub Copilot', api_key: 'mock-token', remove_api_key: false,
-    trust_level: 'public', pseudonymization_enabled: true, memory_policy: 'inherit'
+    trust_level: 'public', pseudonymization_enabled: true, memory_policy: 'inherit', websocket_enabled: true
   }))
 })
 
@@ -104,6 +104,10 @@ it.each([false, true])('retains or explicitly removes a saved GitHub token (remo
   const { updateProvider } = await mountDialog(ProviderConfigDialog, { provider: {
     ...copilot, hasCredential: true, trustLevel: 'private', memoryPolicy: 'deny'
   } })
+  const websocketToggle = [...document.querySelectorAll('.provider-dialog .q-toggle')]
+    .find((element) => element.textContent === 'WebSocket verwenden')
+  websocketToggle.click()
+  await nextTick()
   expect(field('Neuer GitHub-Token (optional)').querySelector('input').value).toBe('')
   if (removeKey) {
     await fill('Neuer GitHub-Token (optional)', 'mock-replacement')
@@ -113,7 +117,7 @@ it.each([false, true])('retains or explicitly removes a saved GitHub token (remo
   save('Änderungen speichern')
   await vi.waitFor(() => expect(updateProvider).toHaveBeenCalledWith('copilot', {
     name: 'GitHub Copilot', api_key: null, remove_api_key: removeKey,
-    trust_level: 'private', pseudonymization_enabled: false, memory_policy: 'deny'
+    trust_level: 'private', pseudonymization_enabled: false, memory_policy: 'deny', websocket_enabled: false
   }))
 })
 

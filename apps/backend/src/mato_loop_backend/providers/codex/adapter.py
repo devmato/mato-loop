@@ -20,7 +20,6 @@ from mato_loop_backend.providers.codex.quota import (
     quota_from_headers,
     without_short_window,
 )
-from mato_loop_backend.providers.codex.socket import RetryOverHttp
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
 from mato_loop_backend.providers.quota import (
     QuotaConnection,
@@ -28,6 +27,7 @@ from mato_loop_backend.providers.quota import (
     observe_quota,
     schedule_quota_refresh,
 )
+from mato_loop_backend.providers.responses_socket import RetryOverHttp
 from mato_loop_backend.settings.models import LlmProviderConfig
 
 if TYPE_CHECKING:
@@ -109,7 +109,10 @@ async def operation(
     async def capture_rate_limits(event: Mapping[str, object]) -> None:
         await capture_quota(quota_from_event(event))
 
-    websocket = bool(state is not None and request.prompt_cache_key and request.stream and get_runtime_config().codex_websocket_enabled)
+    websocket = bool(
+        state is not None and request.prompt_cache_key and request.stream
+        and provider.websocket_enabled and get_runtime_config().codex_websocket_enabled
+    )
 
     async def execute() -> ProviderResult:
         nonlocal websocket, observed_quota
@@ -123,7 +126,7 @@ async def operation(
                 on_delta=on_delta, on_reasoning=on_reasoning, on_response_headers=capture_headers,
                 on_codex_quota_headers=capture_quota_headers,
                 on_codex_rate_limits=capture_rate_limits,
-                **({"codex_websocket": True} if websocket else {}),
+                **({"responses_websocket": True} if websocket else {}),
             )
         except RetryOverHttp:
             websocket = False

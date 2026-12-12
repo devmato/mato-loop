@@ -22,6 +22,25 @@ MAX_PROVIDER_VIDEO_BYTES = 50 * 1024 * 1024
 MAX_PROVIDER_MEDIA_INPUTS = 4
 HOST_RUNTIME_CONTEXT = "_matoloopRuntimeContext"
 
+# Provider fields are untrusted; even a code or parameter can contain user text.
+_DIAGNOSTIC_ERROR_FIELDS = {
+    "type": ("providerErrorType", {
+        "api_error", "authentication_error", "billing_error", "insufficient_quota",
+        "invalid_request_error", "not_found_error", "overloaded_error", "permission_error",
+        "rate_limit_error", "request_too_large", "server_error",
+        "context_length_exceeded", "context_window_exceeded", "exceed_context_size_error",
+    }),
+    "code": ("providerErrorCode", {
+        "context_length_exceeded", "context_window_exceeded", "exceed_context_size_error",
+        "insufficient_quota", "invalid_api_key", "invalid_encrypted_content", "invalid_value",
+        "missing_required_parameter", "model_not_found", "previous_response_not_found",
+        "rate_limit_exceeded", "server_error", "unsupported_value", "websocket_connection_limit_reached",
+    }),
+    "param": ("providerErrorParam", {
+        "input", "max_output_tokens", "messages", "model", "previous_response_id", "tools",
+    }),
+}
+
 
 @dataclass(slots=True)
 class ToolCall:
@@ -285,7 +304,14 @@ class ProviderRequest:
     on_tool_signal: Callable[[], None] | None = field(default=None, repr=False, compare=False)
     usage_context: UsageContext | None = field(default=None, repr=False, compare=False)
     user_initiated: bool = False
+    copilot_websocket: bool = False
     anthropic_system_updates: bool = False
+
+    def begin_http_diagnostic(self) -> dict | None:
+        diagnostic = self.transport_diagnostic
+        if diagnostic is not None:
+            diagnostic.update(transport="http", stage="request", reused=False, inputMode="full", receivedEvent=False)
+        return diagnostic
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,14 +344,18 @@ class ProviderError(RuntimeError):
         code: str | None = None,
         retry_after: float | None = None,
         params: dict[str, Any] | None = None,
-        provider_error_type: str | None = None,
+        provider_error: Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.retry_after = retry_after
         self.params = params
-        self.provider_error_type = provider_error_type
+        self.provider_error_diagnostic = {
+            target: value if isinstance(value, str) and value in allowed else "unrecognized"
+            for key, (target, allowed) in _DIAGNOSTIC_ERROR_FIELDS.items()
+            if provider_error is not None and (value := provider_error.get(key)) is not None
+        }
 
     @property
     def public_code(self) -> str:

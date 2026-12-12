@@ -45,19 +45,6 @@ _PROVIDER_REQUEST_ID_HEADERS = (
     "x-correlation-id",
     "trace-id",
 )
-# Only fixed categories may reach run diagnostics; a compatible endpoint can return arbitrary text.
-_DIAGNOSTIC_ERROR_TYPES = frozenset({
-    "api_error",
-    "authentication_error",
-    "billing_error",
-    "insufficient_quota",
-    "invalid_request_error",
-    "not_found_error",
-    "overloaded_error",
-    "permission_error",
-    "rate_limit_error",
-    "request_too_large",
-})
 _DATA_URL = re.compile(r"data:[^\s,;]+(?:;[^\s,]+)*,[^\s]+", re.IGNORECASE)
 _BEARER_TOKEN = re.compile(r"\bBearer\s+\S+", re.IGNORECASE)
 _SENSITIVE_PROVIDER_TEXT = re.compile(
@@ -144,6 +131,7 @@ class DiscoveredModel(BaseModel):
             "reasoning_efforts",
             "api_model_id",
             "copilot_api_type",
+            "copilot_websocket",
             "copilot_max_prompt_tokens",
             "copilot_max_output_tokens",
             "anthropic_max_output_tokens",
@@ -751,7 +739,11 @@ def _provider_error_code(error: Any) -> str | None:
     return None
 
 
-async def _ensure_success(response: httpx.Response, *, redact_errors: bool = False) -> None:
+async def _ensure_success(
+    response: httpx.Response, *, redact_errors: bool = False, diagnostic: dict | None = None,
+) -> None:
+    if diagnostic is not None:
+        diagnostic.update(stage="receive", statusCode=response.status_code)
     if response.is_success or (not redact_errors and response.status_code < 400):
         return
     await response.aread()
@@ -789,15 +781,12 @@ async def _ensure_success(response: httpx.Response, *, redact_errors: bool = Fal
             request_id,
             _safe_provider_text(details.get("message", non_json_message), limit=500),
         )
-    error_type = error.get("type") if error else None
     raise ProviderError(
         f"Provider request failed with HTTP {response.status_code}",
         status_code=response.status_code,
         code=_provider_error_code(error),
         retry_after=_retry_after(response),
-        provider_error_type=(
-            error_type if isinstance(error_type, str) and error_type in _DIAGNOSTIC_ERROR_TYPES else None
-        ),
+        provider_error=error,
     )
 
 
@@ -949,6 +938,7 @@ def _failed_response_error(
             else status_code
         ),
         code=code,
+        provider_error=details,
     )
 
 
@@ -1024,10 +1014,11 @@ async def chat_completions(
     url = f"{base_url.rstrip('/')}/chat/completions"
     if request.observe_body:
         request.observe_body(body)
+    diagnostic = request.begin_http_diagnostic()
     async with httpx.AsyncClient(timeout=request.timeout, headers={"User-Agent": f"MatoLoop/{__version__}"}) as client:
         if not request.stream:
             response = await client.post(url, headers=headers, json=body)
-            await _ensure_success(response, redact_errors=redact_errors)
+            await _ensure_success(response, redact_errors=redact_errors, diagnostic=diagnostic)
             data = _response_json(response)
             result = _chat_result(data)
             if read_reported_usage is not None:
@@ -1049,8 +1040,8 @@ async def chat_completions(
         reasoning_started_at: float | None = None
         reasoning_finished_at: float | None = None
         async with client.stream("POST", url, headers=headers, json=body) as response:
-            await _ensure_success(response, redact_errors=redact_errors)
-            async for event in _sse_events(response, redact_errors=redact_errors):
+            await _ensure_success(response, redact_errors=redact_errors, diagnostic=diagnostic)
+            async for event in _sse_events(response, redact_errors=redact_errors, diagnostic=diagnostic):
                 if read_reported_usage is not None:
                     reported_usage = read_reported_usage(event) or reported_usage
                 if event.get("usage"):
@@ -1058,6 +1049,8 @@ async def chat_completions(
                 choices = event.get("choices") or []
                 if not choices:
                     continue
+                if diagnostic is not None:
+                    diagnostic["responseStarted"] = True
                 choice = choices[0]
                 if choice.get("finish_reason"):
                     finish_reason = _normalize_finish_reason(choice["finish_reason"])
@@ -1140,7 +1133,7 @@ async def responses_api(
     on_response_headers: Callable[[Mapping[str, str]], None] | None = None,
     on_codex_quota_headers: Callable[[Mapping[str, str]], Awaitable[None]] | None = None,
     on_codex_rate_limits: Callable[[Mapping[str, object]], Awaitable[None]] | None = None,
-    codex_websocket: bool = False,
+    responses_websocket: bool = False,
     redact_errors: bool = False,
     read_reported_usage: ReportedUsageReader | None = None,
 ) -> ProviderResult:
@@ -1151,10 +1144,11 @@ async def responses_api(
         request.observe_body(body)
     async with httpx.AsyncClient(timeout=request.timeout, headers={"User-Agent": f"MatoLoop/{__version__}"}) as client:
         if not request.stream:
+            diagnostic = request.begin_http_diagnostic()
             response = await client.post(url, headers=headers, json=body)
             if on_codex_quota_headers and (response.is_success or response.status_code == 429):
                 await on_codex_quota_headers(response.headers)
-            await _ensure_success(response, redact_errors=redact_errors)
+            await _ensure_success(response, redact_errors=redact_errors, diagnostic=diagnostic)
             if on_response_headers:
                 on_response_headers(response.headers)
             data = _response_json(response)
@@ -1180,27 +1174,27 @@ async def responses_api(
         reasoning_finished_at: float | None = None
 
         async def http_events():
-            diagnostic = request.transport_diagnostic
-            if diagnostic is not None:
-                diagnostic.update(transport="http", stage="request", reused=False, inputMode="full", receivedEvent=False)
+            diagnostic = request.begin_http_diagnostic()
             async with client.stream("POST", url, headers=headers, json=body) as response:
-                if diagnostic is not None:
-                    diagnostic.update(stage="receive", statusCode=response.status_code)
                 if on_codex_quota_headers and (response.is_success or response.status_code == 429):
                     await on_codex_quota_headers(response.headers)
-                await _ensure_success(response, redact_errors=redact_errors)
+                await _ensure_success(response, redact_errors=redact_errors, diagnostic=diagnostic)
                 if on_response_headers:
                     on_response_headers(response.headers)
                 async for event in _sse_events(response, redact_errors=redact_errors, strict=codex, diagnostic=diagnostic):
                     yield event
 
-        if codex_websocket:
-            from mato_loop_backend.providers.codex import socket as codex_socket
+        if responses_websocket:
+            from mato_loop_backend.providers import responses_socket
 
-            events = codex_socket.events(url=url, headers=headers, scope=request.continuation_scope,
-                                        body=body, timeout=request.timeout, replay=_responses_replay_items,
-                                        diagnostic=request.transport_diagnostic,
-                                        on_response_headers=on_response_headers)
+            scope = request.continuation_scope
+            if not codex and request.usage_context is not None:
+                scope = {**scope, "sessionId": str(request.usage_context.session_id),
+                         "userId": str(request.usage_context.user_id)}
+            events = responses_socket.events(url=url, headers=headers, scope=scope,
+                                            body=body, timeout=request.timeout, replay=_responses_replay_items,
+                                            diagnostic=request.transport_diagnostic,
+                                            on_response_headers=on_response_headers)
         else:
             events = http_events()
         async with aclosing(events):
@@ -1326,7 +1320,7 @@ async def responses_api(
     ]
     if replay_items:
         provider_data["responses_output_items"] = replay_items
-        if codex_websocket and len(replay_items) == 1 and replay_items[0].get("phase") == "final_answer":
+        if codex and responses_websocket and len(replay_items) == 1 and replay_items[0].get("phase") == "final_answer":
             provider_data["codex_final_answer"] = True
         if codex and tool_calls:
             messages = [item for item in replay_items if item.get("role") == "assistant"]

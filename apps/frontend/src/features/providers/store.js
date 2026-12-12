@@ -239,11 +239,9 @@ export const useProviderStore = defineStore('providers', {
     async setProviderEnabled(id, enabled) {
       await mutateAndRefresh(this, () => api.patch(`/providers/configuration/${id}/enabled`, { enabled }, scopeConfig(this.scope)))
     },
-    async setProviderPolicy(id, { trustLevel, pseudonymizationEnabled, memoryPolicy, name }) {
+    async setProviderPolicy(id, payload) {
       await mutateAndRefresh(this, () => api.patch(
-        `/providers/configuration/${id}/policy`,
-        { trustLevel, pseudonymizationEnabled, memoryPolicy, ...(name === undefined ? {} : { name }) },
-        scopeConfig(this.scope)
+        `/providers/configuration/${id}/policy`, payload, scopeConfig(this.scope)
       ))
     },
     async setPersonalProvidersEnabled(enabled) {

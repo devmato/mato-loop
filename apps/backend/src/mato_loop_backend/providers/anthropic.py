@@ -340,6 +340,8 @@ async def _stream_result(
             if started:
                 raise _invalid_response()
             started = True
+            if request.transport_diagnostic is not None:
+                request.transport_diagnostic["responseStarted"] = True
             usage.update(_object(_object(event.get("message")).get("usage")))
         elif kind == "content_block_start":
             if not started or type(index) is not int or index in blocks:
@@ -398,15 +400,19 @@ async def operation(
         body = messages_body(request, input_prefix=input_prefix if request.enable_thinking else None)
         if request.observe_body:
             request.observe_body(body)
+        diagnostic = request.begin_http_diagnostic()
         async with httpx.AsyncClient(timeout=request.timeout, headers=headers) as client:
             url = f"{BASE_URL}/messages"
             if request.stream:
                 async with client.stream("POST", url, json=body) as response:
-                    await _ensure_success(response, redact_errors=True)
-                    result = await _stream_result(_sse_events(response, redact_errors=True, strict=True), request, on_delta, on_reasoning)
+                    await _ensure_success(response, redact_errors=True, diagnostic=diagnostic)
+                    result = await _stream_result(
+                        _sse_events(response, redact_errors=True, strict=True, diagnostic=diagnostic),
+                        request, on_delta, on_reasoning,
+                    )
             else:
                 response = await client.post(url, json=body)
-                await _ensure_success(response, redact_errors=True)
+                await _ensure_success(response, redact_errors=True, diagnostic=diagnostic)
                 result = _result(_response_json(response))
                 if result.reasoning and on_reasoning:
                     await on_reasoning(result.reasoning.text, result.reasoning.kind)

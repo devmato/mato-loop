@@ -62,6 +62,20 @@
             :options="memoryPolicyOptions"
             hint="Kann Memory für alle Modelle dieses Providers erlauben oder sperren."
           />
+          <div v-if="supportsWebsocket" class="provider-form-section">
+            <q-toggle dense
+              :model-value="websocketAllowed && form.websocket_enabled"
+              :disable="!websocketAllowed || Boolean(codexLogin) || codexLoading"
+              color="primary"
+              label="WebSocket verwenden"
+              @update:model-value="form.websocket_enabled = $event"
+            />
+            <div class="text-caption app-muted">
+              {{ websocketAllowed
+                ? 'Nutzt bei unterstützten Modellen eine dauerhafte Verbindung und sendet nach Möglichkeit nur Änderungen.'
+                : 'Für diese Instanz deaktiviert. MatoLoop nutzt HTTP-Streaming.' }}
+            </div>
+          </div>
         </div>
 
         <q-form v-if="isConfiguredProvider" ref="formRef" class="provider-form-grid">
@@ -282,6 +296,8 @@ const memoryPolicyOptions = [
 const isEditing = computed(() => Boolean(props.provider))
 const isAzureSpeech = computed(() => providerType.value === 'azure-speech')
 const isGitHubCopilot = computed(() => providerType.value === 'github-copilot')
+const supportsWebsocket = computed(() => isGitHubCopilot.value || providerType.value === 'openai-codex')
+const websocketAllowed = computed(() => props.provider?.websocketAllowed !== false)
 const isAnthropic = computed(() => providerType.value === 'anthropic')
 const isRealtime = computed(() => providerType.value === 'realtime')
 const isOpenAICompatible = computed(() => ['openai-compatible', 'kimi-code'].includes(providerType.value))
@@ -380,6 +396,7 @@ function defaultForm(type = null) {
     remove_api_key: false,
     trust_level: isLemonade ? 'private' : 'public',
     pseudonymization_enabled: !isLemonade,
+    websocket_enabled: true,
     memory_policy: 'inherit'
   }
 }
@@ -431,6 +448,7 @@ function initialize() {
     api_type: props.provider.config?.apiType || props.provider.config?.api_type || 'chat_completions',
     trust_level: props.provider.trustLevel || 'public',
     pseudonymization_enabled: props.provider.pseudonymizationEnabled === true,
+    websocket_enabled: props.provider.websocketEnabled !== false,
     memory_policy: props.provider.memoryPolicy || 'inherit'
   } : {})
 }
@@ -448,6 +466,7 @@ async function saveConfiguredProvider() {
       memory_policy: form.memory_policy
     }
     if (!isGitHubCopilot.value) payload.base_url = form.base_url.trim()
+    else payload.websocket_enabled = form.websocket_enabled
     if (isOpenAICompatible.value) payload.api_type = form.api_type
     if (isGitHubCopilot.value && payload.remove_api_key && !await confirm(
       'Gespeicherten Token entfernen? GitHub Copilot ist in MatoLoop erst wieder verfügbar, wenn du einen neuen Token hinterlegst.',
@@ -584,6 +603,7 @@ function providerPolicy() {
   return {
     trustLevel: form.trust_level,
     pseudonymizationEnabled: form.pseudonymization_enabled,
+    websocketEnabled: form.websocket_enabled,
     memoryPolicy: form.memory_policy
   }
 }

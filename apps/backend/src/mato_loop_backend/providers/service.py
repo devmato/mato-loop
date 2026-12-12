@@ -78,6 +78,7 @@ from mato_loop_backend.providers.output_budget import (
     output_token_limit,
 )
 from mato_loop_backend.providers.reasoning import reasoning_profile
+from mato_loop_backend.providers.responses_socket import RetryOverHttp
 from mato_loop_backend.providers.token_counting import (
     ChatUsageSample,
     UsageHistory,
@@ -476,29 +477,41 @@ async def _with_retries(
     can_retry: Callable[[], bool] | None = None,
     on_retry: Callable[[int, int, int | None, str, float], Awaitable[None]] | None = None,
     *, codex_turn: bool = False,
+    on_decision: Callable[[str, str], None] | None = None,
 ) -> ProviderResult:
     delays = (*_RETRY_DELAYS, 10.0) if codex_turn and _RETRY_DELAYS else _RETRY_DELAYS
     total_attempts = len(delays) + 1
+
+    def retry_blocked(attempt: int) -> str | None:
+        if attempt == len(delays):
+            return "retryBudgetExhausted"
+        if can_retry and not can_retry():
+            return "responseAlreadyStarted"
+        return None
+
     for attempt in range(total_attempts):
+        fallback = False
         try:
             return await operation()
         except ProviderError as exc:
             status_code = exc.status_code
             error_code = exc.public_code
-            transient = exc.status_code == 429 or (
+            fallback = isinstance(exc, RetryOverHttp)
+            transient = fallback or exc.status_code == 429 or (
                 exc.status_code is not None and exc.status_code >= 500
             ) or (codex_turn and error_code in {"provider.connectionInterrupted", "provider.timeout"})
-            if (
-                not transient
-                or error_code in {"agent.contextWindowExceeded", "provider.invalidResponse"}
-                or attempt == len(delays)
-                or (can_retry and not can_retry())
-            ):
+            blocked = (
+                "nonRetryableError" if not transient or error_code in {"agent.contextWindowExceeded", "provider.invalidResponse"}
+                else retry_blocked(attempt)
+            )
+            if blocked:
+                if on_decision:
+                    on_decision("abort", blocked)
                 raise
             delay = (
                 exc.retry_after
                 if exc.retry_after is not None
-                else delays[attempt]
+                else 0.0 if fallback and not codex_turn else delays[attempt]
             )
         except httpx.RequestError as exc:
             status_code = None
@@ -506,14 +519,23 @@ async def _with_retries(
             if codex_turn:
                 error_code = _codex_http_error_code(exc)
                 if error_code == "provider.invalidResponse":
+                    if on_decision:
+                        on_decision("abort", "nonRetryableError")
                     raise ProviderError("Invalid provider transport data", code="provider.invalidResponse") from exc
-            if attempt == len(delays) or (can_retry and not can_retry()):
+            if blocked := retry_blocked(attempt):
+                if on_decision:
+                    on_decision("abort", blocked)
                 raise ProviderError(
                     "Provider network request failed", code=error_code
                 ) from exc
             delay = delays[attempt]
         next_attempt = attempt + 2
         delay = min(delay, 30.0)
+        if on_decision:
+            if fallback:
+                on_decision("fallback", "transportFallback")
+            else:
+                on_decision("retry", "transientError")
         logger.info(
             "Retrying transient provider request (attempt %s/%s in %.1f seconds)",
             next_attempt,
@@ -802,6 +824,8 @@ class ProviderService:
             ),
             prompt_cache_key=prompt_cache_key if adapter.supports_prompt_cache else None,
             user_initiated=ends_with_user_turn(messages),
+            copilot_websocket=(adapter.adapter_type == "github-copilot"
+                              and model.discovery_metadata.get("copilot_websocket") is True),
             service_tier=(
                 model.discovery_metadata.get("service_tier") if adapter.codex_auth else None
             ),
@@ -1117,7 +1141,6 @@ class ProviderService:
             return result
 
         codex_turn = bool(adapter.codex_auth and turn_state is not None and request.stream and request.prompt_cache_key)
-
         def can_retry() -> bool:
             return not stream_started or bool(codex_turn and on_retry and usage_context and usage_context.purpose == "chat")
 
@@ -1168,10 +1191,31 @@ class ProviderService:
                 logger.warning("Could not finish token usage attempt: %s", type(exc).__name__)
 
         attempt = 0
+        failed_attempt: dict | None = None
+        abort_reason = "nonRetryableError"
+
+        def emit_failed_attempt(decision: str, reason: str) -> None:
+            nonlocal failed_attempt
+            if failed_attempt is None or on_transport_event is None:
+                return
+            failed_attempt.update(retryDecision=decision, retryReason=reason)
+            if decision == "fallback":
+                failed_attempt["fallbackTransport"] = "http"
+            on_transport_event("model.transportFailed", failed_attempt)
+            failed_attempt = None
+
+        def record_retry_decision(decision: str, reason: str) -> None:
+            nonlocal abort_reason
+            if decision == "abort":
+                # The caller can still retry without rejected encrypted reasoning.
+                abort_reason = reason
+            else:
+                emit_failed_attempt(decision, reason)
 
         async def accounted_operation() -> ProviderResult:
-            nonlocal stream_started, tool_signaled, delta_restorer, attempt
+            nonlocal stream_started, tool_signaled, delta_restorer, attempt, failed_attempt, abort_reason
             attempt += 1
+            abort_reason = "nonRetryableError"
             stream_started = False
             tool_signaled = False
             reasoning_restorers.clear()
@@ -1186,27 +1230,33 @@ class ProviderService:
                     attempt_id = await start_attempt(usage_context, provider, model)
                 except Exception as exc:
                     logger.warning("Could not start token usage attempt: %s", type(exc).__name__)
-            diagnostic = {"attempt": attempt} if codex_turn and on_transport_event else None
+            diagnostic = {"attempt": attempt} if on_transport_event else None
             request.transport_diagnostic = diagnostic
             request.on_tool_signal = signal_tool
             started_at = time.monotonic()
             try:
                 result = await operation()
             except Exception as exc:
-                if diagnostic is not None and on_transport_event and "transport" in diagnostic:
+                if diagnostic is not None and ("transport" in diagnostic or isinstance(exc, (ProviderError, httpx.RequestError))):
                     if isinstance(exc, ProviderError):
                         diagnostic["errorCode"] = exc.public_code
-                    elif isinstance(exc, httpx.RequestError):
-                        diagnostic["errorCode"] = _codex_http_error_code(exc)
-                        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                        diagnostic.update(exc.provider_error_diagnostic)
+                        if exc.status_code is not None:
+                            diagnostic.setdefault("statusCode", exc.status_code)
+                    transport_error = exc if isinstance(exc, httpx.RequestError) else exc.__cause__
+                    if isinstance(transport_error, httpx.RequestError):
+                        diagnostic.setdefault("errorCode", _codex_http_error_code(transport_error) if codex_turn else "provider.unavailable")
+                        diagnostic.setdefault("transport", "http")
+                        if isinstance(transport_error, (httpx.ConnectError, httpx.ConnectTimeout)):
                             diagnostic["stage"] = "connect"
-                        elif isinstance(exc, (httpx.WriteError, httpx.WriteTimeout)):
+                        elif isinstance(transport_error, (httpx.WriteError, httpx.WriteTimeout)):
                             diagnostic["stage"] = "send"
-                        elif isinstance(exc, (httpx.ReadError, httpx.ReadTimeout)):
+                        elif isinstance(transport_error, (httpx.ReadError, httpx.ReadTimeout)):
                             diagnostic["stage"] = "receive"
                     diagnostic.setdefault("exceptionClass", type(exc.__cause__ or exc).__name__)
+                    diagnostic.setdefault("responseStarted", stream_started or tool_signaled)
                     diagnostic["elapsedMs"] = round((time.monotonic() - started_at) * 1000)
-                    on_transport_event("model.transportFailed", diagnostic)
+                    failed_attempt = diagnostic
                 if attempt_id is not None:
                     await record_attempt(attempt_id, {}, status="failed")
                 raise
@@ -1215,7 +1265,7 @@ class ProviderService:
                 request.on_tool_signal = None
             if result.tool_calls and on_tool_signal is not None:
                 on_tool_signal()
-            if attempt > 1 and diagnostic is not None and on_transport_event and "transport" in diagnostic:
+            if attempt > 1 and diagnostic is not None and on_transport_event:
                 on_transport_event("model.transportRecovered", diagnostic)
             elif diagnostic is not None and on_transport_event and "inputMode" in diagnostic:
                 on_transport_event("model.transportCompleted", diagnostic)
@@ -1223,8 +1273,14 @@ class ProviderService:
                 await record_attempt(attempt_id, result.usage, status="completed", reported_usage=result.reported_usage)
             return result
 
+        async def run_attempts() -> ProviderResult:
+            return await _with_retries(
+                accounted_operation, can_retry, on_retry, codex_turn=codex_turn,
+                on_decision=record_retry_decision if on_transport_event else None,
+            )
+
         try:
-            result = await _with_retries(accounted_operation, can_retry, on_retry, codex_turn=codex_turn)
+            result = await run_attempts()
         except ProviderError as exc:
             if api_type != "responses" or exc.code != "provider.invalidEncryptedContent" or stream_started or tool_signaled:
                 raise
@@ -1240,10 +1296,13 @@ class ProviderService:
                 raise
             request.responses_reasoning_rejected = True
             logger.info("Retrying Responses request after encrypted reasoning was rejected")
-            result = await _with_retries(accounted_operation, can_retry, on_retry, codex_turn=codex_turn)
+            emit_failed_attempt("retry", "withoutEncryptedReasoning")
+            result = await run_attempts()
             key = (json.dumps(request.continuation_scope, sort_keys=True), request.model, prompt_cache_key)
             _rejected_responses_reasoning[key] = None
             _rejected_responses_reasoning.move_to_end(key)
             if len(_rejected_responses_reasoning) > 256:
                 _rejected_responses_reasoning.popitem(last=False)
+        finally:
+            emit_failed_attempt("abort", abort_reason)
         return await finalize(result)

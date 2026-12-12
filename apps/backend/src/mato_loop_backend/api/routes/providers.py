@@ -17,6 +17,7 @@ from pydantic import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
+from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.models import UserAccount
@@ -265,6 +266,7 @@ class GitHubCopilotProviderRequest(ApiRequest):
     trust_level: TrustLevel = TrustLevel.PUBLIC
     pseudonymization_enabled: bool = True
     memory_policy: MemoryPolicy = MemoryPolicy.INHERIT
+    websocket_enabled: bool | None = None
 
     @model_validator(mode="after")
     def validate_token(self) -> Self:
@@ -331,6 +333,7 @@ class ProviderPolicyRequest(ApiRequest):
     pseudonymization_enabled: bool
     memory_policy: MemoryPolicy
     name: ProviderName | None = None
+    websocket_enabled: bool | None = None
 
 
 class CodexLoginRequest(ApiRequest):
@@ -339,6 +342,7 @@ class CodexLoginRequest(ApiRequest):
     trust_level: TrustLevel = TrustLevel.PUBLIC
     pseudonymization_enabled: bool = True
     memory_policy: MemoryPolicy = MemoryPolicy.INHERIT
+    websocket_enabled: bool = True
 
 
 def _provider(settings: AiSettingsBase, provider_id: UUID) -> LlmProviderConfig:
@@ -378,6 +382,11 @@ def _settings_payload(
     from mato_loop_backend.settings.models import ModelDefaults
 
     providers_by_id = {provider.id: provider for provider in settings.providers}
+    runtime = get_runtime_config()
+    websocket_allowed = {
+        "openai-codex": runtime.codex_websocket_enabled,
+        "github-copilot": runtime.copilot_websocket_enabled,
+    }
     return {
         **({"modelDefaults": settings.model_dump(mode="json", by_alias=True, include=set(ModelDefaults.model_fields))} if isinstance(settings, AiSettings) else {}),
         **(
@@ -394,6 +403,10 @@ def _settings_payload(
                 "trustLevel": provider.trust_level.value,
                 "pseudonymizationEnabled": provider.pseudonymization_enabled,
                 "memoryPolicy": provider.memory_policy.value,
+                **({
+                    "websocketEnabled": provider.websocket_enabled,
+                    "websocketAllowed": websocket_allowed[provider.adapter_type],
+                } if provider.adapter_type in websocket_allowed else {}),
                 "hasCredential": provider.credential_id is not None,
                 "supportsAccountQuota": _quota_fetcher(provider) is not None,
                 "supportsUsageAccounting": provider_usage_metric(provider.adapter_type) is not None,
@@ -710,6 +723,7 @@ async def _save_github_copilot_provider(
             settings,
             adapter_type="github-copilot",
             credential_kind="github-copilot-api-key",
+            websocket_enabled=payload.websocket_enabled,
             name=payload.name,
             config={},
             api_key=payload.api_key,
@@ -890,6 +904,7 @@ async def set_provider_policy(
             pseudonymization_enabled=payload.pseudonymization_enabled,
             memory_policy=payload.memory_policy,
             name=payload.name,
+            websocket_enabled=payload.websocket_enabled,
         )
     )
     return await _settings_response(db, settings, owner_id)
@@ -1117,7 +1132,7 @@ async def start_codex_login(
         new_provider = LlmProviderConfig(
             name=request.name, adapter_type="openai-codex", owner_id=owner_id,
             trust_level=request.trust_level, pseudonymization_enabled=request.pseudonymization_enabled,
-            memory_policy=request.memory_policy,
+            memory_policy=request.memory_policy, websocket_enabled=request.websocket_enabled,
         )
     try:
         attempt = await oauth_manager.start_login(

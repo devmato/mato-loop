@@ -720,8 +720,18 @@ async def execute_loop_body(
             if current_toolset is not None and (calendar_context := current_toolset.default_calendar_prompt()):
                 host_context["calendar"] = calendar_context
                 break
+        round_provider = provider
+        if provider.adapter_type in {"openai-codex", "github-copilot"}:
+            websocket_enabled = next((
+                item.websocket_enabled for item in ai_settings.providers
+                if (item.id, item.owner_id, item.adapter_type)
+                == (provider.id, provider.owner_id, provider.adapter_type)
+            ), False)
+            # Refresh only the transport preference, not the run's provider binding.
+            if websocket_enabled != provider.websocket_enabled:
+                round_provider = provider.model_copy(update={"websocket_enabled": websocket_enabled})
         request_options: dict[str, Any] = {
-            "provider": provider,
+            "provider": round_provider,
             "model": model,
             "tools": schemas,
             "tool_choice": "auto",

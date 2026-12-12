@@ -165,6 +165,26 @@ async def test_github_copilot_token_is_stored_separately_and_can_be_removed(monk
     assert updated["providers"][0]["hasCredential"] is False
 
 
+@pytest.mark.parametrize("adapter_type", ["openai-codex", "github-copilot"])
+async def test_provider_websocket_can_be_disabled_and_saved(monkeypatch, adapter_type):
+    provider = LlmProviderConfig(name="Test", adapter_type=adapter_type)
+    settings = AiSettings(providers=[provider])
+    db = _db()
+    _mock_settings(monkeypatch, settings)
+    payload = {"name": "Test", "websocketEnabled": False}
+    if adapter_type == "openai-codex":
+        policy = provider_routes.ProviderPolicyRequest.model_validate({
+            **payload, "trustLevel": "public", "pseudonymizationEnabled": True,
+            "memoryPolicy": "inherit",
+        })
+        result = await provider_routes.set_provider_policy(provider.id, policy, db)
+    else:
+        update = provider_routes.GitHubCopilotProviderRequest.model_validate(payload)
+        result = await update_openai_provider(provider.id, update, db)
+    assert result["providers"][0]["websocketEnabled"] is False
+    assert AiSettings.model_validate_json(settings.model_dump_json()).providers[0].websocket_enabled is False
+
+
 @pytest.mark.parametrize(
     "endpoint",
     [

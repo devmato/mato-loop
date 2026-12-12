@@ -38,7 +38,9 @@ Nutze dein bestehendes GitHub-Copilot-Abo ohne Copilot SDK, Copilot CLI oder Git
 
 Für Responses-Modelle zeigt MatoLoop die von Copilot gemeldeten **Reasoning-Stufen** an. Synchronisiere bereits eingerichtete Copilot-Modelle erneut, damit die Auswahl verfügbar wird. Ohne eigene Auswahl gilt der Providerstandard.
 
-MatoLoop unterstützt synchronisierte Modelle mit Tool-Aufrufen über Chat Completions oder Responses; Modelle, die nur das Anthropic-Messages-Protokoll anbieten, werden nicht angezeigt. MatoLoop sendet sichtbare Nachrichten und Tool-Ergebnisse erneut. Bei Responses kann es auch verschlüsselte Reasoning-Daten wiederverwenden, solange dieselbe Provider-, Modell- und Zugangsbindung gilt. Lehnt der Endpunkt diese Daten ab, versucht MatoLoop die Anfrage ohne sie erneut.
+MatoLoop unterstützt synchronisierte Modelle mit Tool-Aufrufen über Chat Completions oder Responses; Modelle, die nur das Anthropic-Messages-Protokoll anbieten, werden nicht angezeigt. Bei Responses kann MatoLoop verschlüsselte Reasoning-Daten wiederverwenden, solange dieselbe Provider-, Modell- und Zugangsbindung gilt. Lehnt der Endpunkt diese Daten ab, versucht MatoLoop die Anfrage ohne sie erneut.
+
+Bei **ChatGPT Codex** und **GitHub Copilot** ist **WebSocket verwenden** pro Provider standardmäßig aktiv. Unterstützte Modelle können eine Verbindung wiederverwenden und nur Änderungen senden. Schalte die Option aus, um ab der nächsten Modellanfrage HTTP-Streaming zu verwenden. Ist WebSocket für diesen Provider-Typ instanzweit deaktiviert, hat diese Sperre Vorrang.
 
 Die Composer-Statuszeile zeigt den Verbrauchswert der aktuellen Session in US-Dollar. Im Tooltip siehst du die von Copilot gemeldeten **AI Credits**; ein Credit entspricht einem US-Cent. Unter **Verbrauch & Kosten** im Provider-Aktionsmenü siehst du die Summe für einen Zeitraum. Die Anzeige umfasst nur in MatoLoop erfasste Aufrufe, nicht die GitHub-Rechnung oder dein restliches Kontingent. Ein Info-Symbol neben dem Betrag kennzeichnet fehlende Credit-Angaben, etwa für ältere Aufrufe. Ohne Credit-Angaben erscheint kein Betrag.
 

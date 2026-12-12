@@ -1,3 +1,4 @@
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -7,8 +8,8 @@ import pytest
 from aiohttp import web
 from runtime_helpers import SOURCE_CITATION, _assistant_messages, _runtime_setup, _tool_messages
 
+from mato_loop_backend.providers import responses_socket as codex_socket
 from mato_loop_backend.providers.base import ProviderError
-from mato_loop_backend.providers.codex import socket as codex_socket
 from mato_loop_backend.providers.openai_compatible import _responses_replay_items
 
 
@@ -107,7 +108,9 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     failure = recorded[1].kwargs["payload"].copy()
     assert failure.pop("elapsedMs") >= 0
     assert failure == {"attempt": 1, "transport": "websocket", "stage": "receive", "reused": True, "inputMode": "delta",
-                       "receivedEvent": True, "closeCode": 1000, "exceptionClass": "ConnectionError", "errorCode": "provider.connectionInterrupted"}
+                       "receivedEvent": True, "closeCode": 1000, "exceptionClass": "ConnectionError",
+                       "errorCode": "provider.connectionInterrupted", "responseStarted": True,
+                       "retryDecision": "retry", "retryReason": "transientError"}
 
 
 @pytest.mark.parametrize("sse,code,total,turn_state", [
@@ -248,7 +251,47 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
         await runner.cleanup()
 
 
-@pytest.mark.parametrize("outcome", ["handshake_rejected", "previous_response_not_found", "lost_after_send", "malformed", "rate_limit_exceeded", "context_length_exceeded"])
+async def test_idle_socket_close_does_not_consume_a_model_attempt(unused_tcp_port):
+    close_first = asyncio.Event()
+    first_closed = asyncio.Event()
+    sent = []
+
+    async def serve(request):
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        sent.append(await socket.receive_json())
+        await socket.send_json({"type": "response.completed", "response": {"id": "r"}})
+        if len(sent) == 1:
+            await close_first.wait()
+            await socket.close()
+            first_closed.set()
+        else:
+            await socket.receive()
+        return socket
+
+    app = web.Application()
+    app.router.add_get("/responses", serve)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "localhost", unused_tcp_port).start()
+        history = [{"role": "user", "content": "fixture"}]
+        options = dict(url=f"http://localhost:{unused_tcp_port}/responses", headers={}, scope={},
+                       body={"input": history}, timeout=2, replay=_responses_replay_items)
+        async for _ in codex_socket.events(**options):
+            pass
+        close_first.set()
+        await asyncio.wait_for(first_closed.wait(), timeout=2)
+        async for _ in codex_socket.events(**options):
+            pass
+        assert [(frame.get("previous_response_id"), frame["input"]) for frame in sent] == [(None, history)] * 2
+    finally:
+        close_first.set()
+        await codex_socket.close_idle()
+        await runner.cleanup()
+
+
+@pytest.mark.parametrize("outcome", ["handshake_rejected", "previous_response_not_found", "lost_after_send", "malformed", "rate_limit_exceeded", "context_length_exceeded", "unclassified_delta_rejected", "unclassified_full_rejected", "malformed_error_code"])
 async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcome):
     async def serve(request):
         if outcome == "handshake_rejected":
@@ -256,8 +299,15 @@ async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcom
         socket = web.WebSocketResponse()
         await socket.prepare(request)
         await socket.receive_json()
+        if outcome == "unclassified_delta_rejected":
+            await socket.send_json({"type": "response.completed", "response": {"id": "r"}})
+            await socket.receive_json()
         if outcome == "malformed":
             await socket.send_str("{")
+        elif outcome in {"unclassified_delta_rejected", "unclassified_full_rejected"}:
+            await socket.send_json({"type": "error", "error": {"type": "invalid_request_error"}})
+        elif outcome == "malformed_error_code":
+            await socket.send_json({"type": "error", "error": {"code": {}}})
         elif outcome != "lost_after_send":
             await socket.send_json({"type": "error", "error": {"code": outcome}})
         await socket.close()
@@ -269,14 +319,19 @@ async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcom
     await runner.setup()
     try:
         await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
-        stream = codex_socket.events(
-            url=f"http://127.0.0.1:{unused_tcp_port}/responses", headers={}, scope={}, body={"input": []},
-            timeout=5, replay=_responses_replay_items,
-        )
-        if outcome in {"lost_after_send", "malformed"}:
+        options = dict(url=f"http://localhost:{unused_tcp_port}/responses", headers={},
+                       scope={"adapterType": "openai-codex"}, body={"input": []}, timeout=5,
+                       replay=_responses_replay_items)
+        if outcome == "unclassified_delta_rejected":
+            async for _ in codex_socket.events(**options):
+                pass
+        stream = codex_socket.events(**options)
+        if outcome in {"lost_after_send", "malformed", "unclassified_full_rejected", "malformed_error_code"}:
             with pytest.raises(ProviderError) as error:
                 await anext(stream)
-            assert error.value.public_code == ("provider.invalidResponse" if outcome == "malformed" else "provider.connectionInterrupted")
+            assert error.value.public_code == (
+                "provider.connectionInterrupted" if outcome == "lost_after_send" else "provider.invalidResponse"
+            )
         elif outcome in {"rate_limit_exceeded", "context_length_exceeded"}:
             with pytest.raises(ProviderError) as error:
                 await anext(stream)
@@ -287,4 +342,5 @@ async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, outcom
             with pytest.raises(codex_socket.RetryOverHttp):
                 await anext(stream)
     finally:
+        await codex_socket.close_idle()
         await runner.cleanup()
