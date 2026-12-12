@@ -46,7 +46,7 @@ def test_private_context_tool_result_is_not_replayed_to_public_model():
     assert "private evidence" not in _target_tool_result("session_state", '{"blocks":[{"text":"private evidence"}],"trust_level":"private"}', TrustLevel.PUBLIC)
 
 
-async def test_snapshot_is_turn_local_and_revalidates_permission(monkeypatch):
+async def test_snapshot_is_turn_local_and_survives_revoked_permission(monkeypatch):
     session = source()
     db = AsyncMock(spec=AsyncSession)
     current = Message(id=uuid4(), role="user", content="Task", provider_data={})
@@ -61,10 +61,11 @@ async def test_snapshot_is_turn_local_and_revalidates_permission(monkeypatch):
     second = await context.prepare_session_contexts(db, session, [current], run_id=run_id, profile=plan_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize)
     assert second == first and "private evidence" in second[current.id]
     authorize.return_value = PermissionDecision.ASK
-    assert await context.prepare_session_contexts(db, session, [current], run_id=run_id, profile=plan_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize) == {}
+    assert await context.prepare_session_contexts(db, session, [current], run_id=uuid4(), profile=plan_profile(), trust_level=TrustLevel.PUBLIC, authorize=authorize) == first
+    authorize.assert_awaited_once_with(permission)
 
 
-async def test_on_demand_preserves_serialized_assistant_context_prefix(monkeypatch):
+async def test_assistant_context_prefix_survives_mode_changes_and_revocation(monkeypatch):
     assistant = source()
     session = ChatSession(id=uuid4(), user_id=assistant.user_id)
     db = AsyncMock(spec=AsyncSession)
@@ -88,17 +89,12 @@ async def test_on_demand_preserves_serialized_assistant_context_prefix(monkeypat
     before = await wire([first], general_profile())
     records = [first, followup]
     on_demand = plan_profile()
-    after = await wire(records, on_demand)
-    disabled = await wire(records, on_demand.model_copy(update={"assistant_context": "disabled"}))
     authorize.return_value = PermissionDecision.DENY
-    denied = await wire(records, on_demand)
-
     new_user = {"role": "user", "content": followup.content}
-    assert (
-        "private evidence" in before[-1]["content"]
-        and after == [*before, new_user]
-        and disabled == denied == [before[0], {"role": "user", "content": first.content}, new_user]
-    )
+    assert "private evidence" in before[-1]["content"]
+    for profile in (on_demand, on_demand.model_copy(update={"assistant_context": "disabled"}), general_profile()):
+        followup.provider_data = {}
+        assert await wire(records, profile) == [*before, new_user]
 
 
 async def test_automatic_assistant_context_never_requests_approval(monkeypatch):

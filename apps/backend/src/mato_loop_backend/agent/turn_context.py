@@ -19,7 +19,7 @@ from mato_loop_backend.agent.context import (
     SkillResultsLoader,
     record_context_updates,
 )
-from mato_loop_backend.agent.memory_context import MemoryTurn, memory_context_snapshot
+from mato_loop_backend.agent.memory_context import MemoryContextSnapshot, MemoryTurn
 from mato_loop_backend.agent.projection import (
     INCREMENTAL_SUMMARY,
     ContextError,
@@ -277,7 +277,7 @@ async def build_turn_context(
         memory_count = 0
         episode_count = 0
         for candidate_index, (candidate_text, candidate_memory_count, candidate_episode_count) in enumerate(memory_turn.candidates):
-            memory_context = memory_turn.current_snapshot["content"] if memory_turn.current_snapshot else memory_context_prompt(
+            memory_context = memory_turn.current_snapshot.content if memory_turn.current_snapshot else memory_context_prompt(
                 memory_text=candidate_text,
                 memory_read_enabled=memory_read_enabled,
                 memory_read_scope=trust_level,
@@ -321,12 +321,12 @@ async def build_turn_context(
                 )
                 memory_count = candidate_memory_count
                 episode_count = candidate_episode_count
-                selected_memory_snapshot = memory_turn.current_snapshot or memory_context_snapshot(
-                    memory_context, candidate_text, session, trust_level,
-                )
-                if selected_memory_snapshot is not None:
-                    selected_memory_snapshot = {**selected_memory_snapshot, "memory_count": memory_count,
-                                                "episode_count": episode_count}
+                if memory_turn.current_snapshot is None:
+                    # Preserve the absence of an envelope across later tool rounds, too.
+                    selected_memory_snapshot = MemoryContextSnapshot(
+                        content=memory_context, memory_count=memory_count, episode_count=episode_count,
+                        overview=memory_turn.overview_runtime_state,
+                    ).model_dump(mode="json")
                 break
             except ContextError as exc:
                 if exc.code != "agent.contextWindowExceeded" or candidate_index == len(memory_turn.candidates) - 1:
@@ -375,16 +375,12 @@ async def build_turn_context(
         break
     projection.preparation["projectionMs"] = round((time.monotonic() - projection_started) * 1000)
     record_context_updates(records, context_updates)
-    current_user = next((item for item in reversed(records) if item.role == "user"), None)
-    if current_user is not None:
+    current_user = next((item for item in reversed(records) if item.role == "user" and item.error_code is None), None)
+    if current_user is not None and selected_memory_snapshot is not None:
         data = current_user.provider_data or {}
         metadata = data.get("_matoloop", {})
-        updated = dict(metadata)
-        if selected_memory_snapshot is not None:
-            updated["memoryContext"] = selected_memory_snapshot
-        if updated != metadata:
-            current_user.provider_data = {**data, "_matoloop": updated}
-    if context_updates or selected_memory_snapshot is not None:
+        current_user.provider_data = {**data, "_matoloop": {**metadata, "memoryContext": selected_memory_snapshot}}
+    if context_updates or (current_user is not None and selected_memory_snapshot is not None):
         await db.commit()
     if compacted_summary is not None:
         projection.compacted = True

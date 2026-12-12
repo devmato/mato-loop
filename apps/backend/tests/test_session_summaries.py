@@ -2,6 +2,7 @@ import json
 import os
 import re
 from datetime import UTC, datetime, timedelta
+from ipaddress import IPv4Address
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -11,12 +12,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from mato_loop_backend.agent.memory_context import (
-    MemoryCache,
-    historical_memory_contexts,
-    memory_context_snapshot,
-    prepare_memory_context,
-)
+from mato_loop_backend.agent.context import ContextManager
+from mato_loop_backend.agent.memory_context import MemoryContextSnapshot, prepare_memory_context
 from mato_loop_backend.agent.projection import _projection_messages
 from mato_loop_backend.agent.runtime_memory import (
     _bounded_automatic_payload,
@@ -51,7 +48,7 @@ from mato_loop_backend.models import (
     Project,
     UserAccount,
 )
-from mato_loop_backend.models.memory import MemoryRetirement
+from mato_loop_backend.models.memory import MemoryAudience, MemoryCategory, MemoryRetirement
 from mato_loop_backend.providers import service as provider_module
 from mato_loop_backend.providers.base import ProviderError, ProviderResult, ToolCall
 from mato_loop_backend.providers.service import ProviderService
@@ -151,11 +148,10 @@ async def test_session_discovery_sends_sonobin_context_without_a_memory(source):
     model = ModelConfig(provider_id=provider.id, model_id="test")
     earlier = Message(id=uuid4(), role="user", content="Emulator für die Navigation", attachments=[])
     latest = Message(id=uuid4(), role="user", content="Und die Wiedergabe in sonobin?", attachments=[])
-    cache = MemoryCache()
     args = dict(model=model, trust_level=TrustLevel.PUBLIC, memory_state=EffectiveMemory(True, True, True),
                 settings=p.settings.model_copy(update={"automatic_session_snippet_limit": 1}),
                 runtime_settings=AgentRuntimeSettings(), excluded_content_hashes=frozenset(),
-                embedding_enabled=lambda: False, cache=cache)
+                embedding_enabled=lambda: False)
     turn = await prepare_memory_context(p.db, p.current, [earlier, latest], **args)
     text, memory_count, episode_count = turn.candidates[0]
     prepared = await ProviderService.prepare_request(
@@ -166,9 +162,6 @@ async def test_session_discovery_sends_sonobin_context_without_a_memory(source):
     assert (memory_count, episode_count) == (0, 1)
     assert "Ich entwickle SonoBin" in wire
     assert "geprüft mit dem Android-Auto-Client" in wire
-    p.session.session_summary = {**p.session.session_summary, "overview": "Regenerated summary"}
-    await p.db.flush()
-    assert (await prepare_memory_context(p.db, p.current, [earlier, latest], **args)).candidates[0] == turn.candidates[0]
 
     # A distinct term that occurs only in the summary can find the session,
     # but not when summaries are disabled or the source is invalidated.
@@ -415,8 +408,12 @@ async def test_manual_retry_adds_summary_to_reused_extraction_run(source, monkey
 
 @pytest.mark.parametrize("serialize, history_key", [(provider_module._chat_body, "messages"), (provider_module._responses_body, "input")])
 @pytest.mark.parametrize("project_session", [False, True])
-async def test_summary_replay_preserves_serialized_prefix_and_revokes_deleted_sources(source, serialize, history_key, project_session):
+@pytest.mark.parametrize("pseudonymization_enabled", [False, True])
+async def test_summary_replay_preserves_prefix_after_source_deletion(
+    source, serialize, history_key, project_session, pseudonymization_enabled,
+):
     p = source
+    p.current.project_id = p.project.id if project_session else None
     p.session.session_summary = {
         **summary_content(p.messages[0].id), "sourceRevision": 0,
         "coveredThroughMessageId": str(p.messages[-1].id), "coveredThroughAt": p.messages[-1].created_at.isoformat(),
@@ -424,25 +421,56 @@ async def test_summary_replay_preserves_serialized_prefix_and_revokes_deleted_so
     await p.db.flush()
     reference = (await EpisodeRetrievalService.recent(
         p.db, owner_id=p.user.id, current_session_id=p.current.id,
-        readable_by=TrustLevel.PUBLIC, full_sessions_only=True, project_id=p.project.id,
+        readable_by=TrustLevel.PUBLIC, full_sessions_only=True, project_id=p.current.project_id,
     )).references
-    options = dict(owner_id=p.user.id, current_session_id=p.current.id, project_id=p.project.id, trust=TrustLevel.PUBLIC)
+    options = dict(owner_id=p.user.id, current_session_id=p.current.id, project_id=p.current.project_id, trust=TrustLevel.PUBLIC)
     cached = await selected_summaries(p.db, reference, **options)
     _, episodes, _ = _bounded_automatic_payload([], reference, [], max_characters=4096, project_session=project_session, session_summaries=cached)
-    text = _cross_session_context_text([], episodes)
+    test_address = str(IPv4Address(bytes((192, 0, 2, 42))))  # RFC 5737 documentation address.
+    memory = await MemoryService.create_manual(
+        p.db, owner_id=p.user.id, content=f"Blue test device: {test_address}",
+        category=MemoryCategory.FACT, audience=MemoryAudience.BOTH,
+    )
+    text = _cross_session_context_text([("relevant", memory)], episodes)
+    snapshot = MemoryContextSnapshot(content=text, memory_count=1, episode_count=len(episodes)).model_dump(mode="json")
     first = Message(session_id=p.current.id, role="user", content="Mach dort weiter.", attachments=[],
-                    provider_data={"_matoloop": {"memoryContext": memory_context_snapshot(text, text, p.current, TrustLevel.PUBLIC)}})
+                    provider_data={"_matoloop": {"memoryContext": snapshot}})
     p.db.add(first)
     await p.db.flush()
     model = ModelConfig(provider_id=uuid4(), model_id="test")
     provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible")
-    prepared = await ProviderService.prepare_request(provider=provider, model=model, tools=[], pseudonymization_enabled=False,
-        messages=_projection_messages("System", None, [first], TrustLevel.PUBLIC, memory_context=text))
-    initial = serialize(prepared.request)
+    runtime_settings = AgentRuntimeSettings()
+
+    async def prepare(messages):
+        return await ProviderService.prepare_request(
+            provider=provider, model=model, tools=[], messages=messages,
+            pseudonymization_enabled=pseudonymization_enabled, pseudonymization_key=b"r" * 32,
+        )
+
+    async def estimate(messages):
+        return (await prepare(messages)).estimated_input_tokens
+
+    async def history(records, *, read_enabled=True, on_demand=False):
+        turn = await prepare_memory_context(
+            p.db, p.current, records, model=model, trust_level=TrustLevel.PUBLIC,
+            memory_state=EffectiveMemory(read_enabled, False, False, on_demand=on_demand), settings=p.settings,
+            runtime_settings=runtime_settings, excluded_content_hashes=frozenset(),
+            embedding_enabled=lambda: False,
+        )
+        projected = await ContextManager.build(
+            p.db, chat_session=p.current, records=records, system_prompt="System", tool_schemas=[],
+            model=model, settings=runtime_settings, summarize=AsyncMock(), estimate_request=estimate,
+            memory_context=turn.current_snapshot.content if turn.current_snapshot else turn.candidates[0][0],
+            memory_contexts=turn.historical_contexts,
+        )
+        return [json.dumps(item) for item in serialize((await prepare(projected.messages)).request)[history_key]]
+
+    initial = await history([first])
+    wire = "\n".join(initial)
+    assert "COLD-BOOT offen" in wire
+    assert (test_address not in wire) == pseudonymization_enabled
     p.session.session_summary = {**p.session.session_summary, "overview": "Newer snapshot, not old-turn content"}
     await p.db.flush()
-    frozen = await selected_summaries(p.db, reference, cached=cached, **options)
-    assert frozen == cached
     p.db.expire(first)
     await p.db.refresh(first)
     await p.db.refresh(first, attribute_names=["attachments"])
@@ -452,26 +480,30 @@ async def test_summary_replay_preserves_serialized_prefix_and_revokes_deleted_so
     result = Message(session_id=p.current.id, role="tool", content="Original source", tool_call_id="read", attachments=[])
     p.db.add_all([call, result])
     await p.db.flush()
-    prepared = await ProviderService.prepare_request(provider=provider, model=model, tools=[], pseudonymization_enabled=False,
-        messages=_projection_messages("System", None, [first, call, result], TrustLevel.PUBLIC, memory_context=text))
-    tool_round = serialize(prepared.request)
-    assert tool_round[history_key][:len(initial[history_key])] == initial[history_key]
+    tool_records = [first, call, result]
+    tool_round = await history(tool_records)
+    assert tool_round[:len(initial)] == initial
     p.db.expire(call)
     p.db.expire(result)
     await p.db.refresh(call)
     await p.db.refresh(result)
     await p.db.refresh(call, attribute_names=["attachments"])
     await p.db.refresh(result, attribute_names=["attachments"])
-    followup = Message(id=uuid4(), session_id=p.current.id, role="user", content="Und weiter?", created_at=datetime.now(UTC), attachments=[])
-    contexts = await historical_memory_contexts(p.db, p.current, [first, call, result, followup], trust_level=TrustLevel.PUBLIC,
-                                               excluded_content_hashes=frozenset(), summaries_enabled=True)
-    prepared = await ProviderService.prepare_request(provider=provider, model=model, tools=[], pseudonymization_enabled=False,
-        messages=_projection_messages("System", None, [first, call, result, followup], TrustLevel.PUBLIC, memory_contexts=contexts))
-    later = serialize(prepared.request)
-    assert later[history_key][:len(tool_round[history_key])] == tool_round[history_key]
+    followup = Message(id=uuid4(), session_id=p.current.id, role="user", content="Nutze keine Erinnerungen.",
+                       created_at=datetime.now(UTC), attachments=[])
+    records = [*tool_records, followup]
+
+    await MemoryService.update(p.db, memory, owner_id=p.user.id, content="Use the green test device.",
+                               category=MemoryCategory.FACT, audience=MemoryAudience.BOTH)
+    assert (await history(records))[:len(tool_round)] == tool_round
+    await MemoryService.delete(p.db, memory, owner_id=p.user.id)
     await invalidate_summaries(p.db, p.session.id)
-    assert await historical_memory_contexts(p.db, p.current, [first, followup], trust_level=TrustLevel.PUBLIC,
-        excluded_content_hashes=frozenset(), summaries_enabled=True) == {}
+    await p.db.delete(p.session)
+    await p.db.flush()
+    assert await history(tool_records, read_enabled=False) == tool_round
+    assert await history(tool_records, on_demand=True) == tool_round
+    assert (await history(records))[:len(tool_round)] == tool_round
+    assert (await history(records, read_enabled=False))[:len(tool_round)] == tool_round
 
 
 async def test_summary_selection_keeps_owner_project_and_trust_boundaries(source):

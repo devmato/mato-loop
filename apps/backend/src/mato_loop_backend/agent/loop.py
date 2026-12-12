@@ -21,7 +21,7 @@ from mato_loop_backend.agent.context import (
     transmitted_context_updates,
 )
 from mato_loop_backend.agent.media_model_helpers import media_model_handlers
-from mato_loop_backend.agent.memory_context import MemoryCache, prepare_memory_context
+from mato_loop_backend.agent.memory_context import prepare_memory_context
 from mato_loop_backend.agent.model_turn import (
     ProviderContextRejected,
     complete_model_turn,
@@ -282,7 +282,6 @@ async def execute_loop_body(
     )
     pseudonymization_cache = shared_protection_cache()
     session_read_cursors: dict[UUID, UUID | None] = {}
-    memory_cache = MemoryCache()
     repository_read_cache: RepositoryReadCache = {}
     preview_cache: ToolPreviewCache = {}
     pdf_cache = {}
@@ -335,7 +334,6 @@ async def execute_loop_body(
                 budget_finalization = tool_call_limit is not None and tool_calls_used >= tool_call_limit
                 provider_turn_state = ProviderTurnState()
                 pdf_cache.clear()
-            memory_cache.invalidate(continuation=True)
             repository_read_cache.clear()
             preview_cache.clear()
             if project is not None:
@@ -494,7 +492,6 @@ async def execute_loop_body(
             runtime_settings=runtime_settings,
             excluded_content_hashes=excluded_memory_content_hashes,
             embedding_enabled=lambda: get_runtime_config().embedding_enabled,
-            cache=memory_cache,
             timings=context_timings,
             known_names=(
                 *((project.name,) if project is not None else ()),
@@ -1244,8 +1241,6 @@ async def execute_loop_body(
             memory_write_pending = False
             memory_write_retries = 0
             memory_write_outcome = resolved_memory_outcome
-            if resolved_memory_outcome in {"stored", "forgotten"}:
-                memory_cache.invalidate()
         elif memory_write_pending or memory_workflow_started:
             consume_retry = memory_write_pending or memory_write_attempted
             memory_write_pending = True

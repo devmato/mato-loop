@@ -1,6 +1,5 @@
 import json
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -9,16 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent import loop as agent_loop
 from mato_loop_backend.agent.context import ContextManager
-from mato_loop_backend.agent.memory_context import (
-    historical_memory_contexts,
-    memory_context_snapshot,
-)
+from mato_loop_backend.agent.memory_context import prepare_memory_context
 from mato_loop_backend.agent.projection import ContextError, ContextProjection
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.agent.runtime_memory import (
     MEMORY_OVERVIEW_MAX_CHARACTERS,
     _automatic_context_character_budget,
-    _automatic_context_suppressed,
     _bounded_automatic_payload,
     _bounded_memory_overview,
     _episode_reference_request_text,
@@ -38,6 +33,7 @@ from mato_loop_backend.memory.episode_retrieval import (
     ProjectSessionIndex,
     ProjectSessionIndexItem,
 )
+from mato_loop_backend.memory.policy import EffectiveMemory
 from mato_loop_backend.memory.retrieval import (
     MemoryRetrieval,
     MemoryRetrievalService,
@@ -77,41 +73,28 @@ from mato_loop_backend.tools.registry import EffectiveToolSet
 pytestmark = pytest.mark.usefixtures("mock_db_settings", "skill_library")
 
 
-@pytest.mark.parametrize("change", [None, "revision", "memory_access", "session_access", "project", "episode_project", "trust", "compacted"])
-async def test_historical_memory_context_revalidates_sources(change):
+@pytest.mark.parametrize("compacted", [False, True])
+async def test_saved_memory_context_respects_checkpoint_without_reading_sources(compacted):
     session = ChatSession(id=uuid4(), user_id=uuid4(), project_id=uuid4())
-    memory_id, source_id, source_message_id = uuid4(), uuid4(), uuid4()
-    source = json.dumps({
-        "durableMemories": [{"id": str(memory_id), "revision": 1}],
-        "priorSessionEpisodes": [{"sessionId": str(source_id), "sessionReadArguments": {
-            "around_message_id": str(source_message_id),
-        }}],
-        "projectSessionIndex": {"sessions": [{"sessionReadArguments": {
-            "session_id": str(source_id), "around_message_id": str(source_message_id),
-        }}]},
-    })
-    if change == "episode_project":
-        payload = json.loads(source)
-        payload.pop("projectSessionIndex")
-        source = json.dumps(payload)
     user = Message(id=uuid4(), session_id=session.id, role="user", content="Earlier request", provider_data={
-        "_matoloop": {"memoryContext": memory_context_snapshot("Private reference", source, session, TrustLevel.PRIVATE)},
+        "_matoloop": {"memoryContext": {
+            "content": "Private reference", "trust_level": "private", "project_id": str(uuid4()),
+            "memories": {str(uuid4()): 1}, "messages": {str(uuid4()): str(uuid4())},
+            "summaries": {str(uuid4()): 1},
+        }},
     })
-    memories = [] if change == "memory_access" else [(memory_id, 2 if change == "revision" else 1)]
-    sources = [] if change == "session_access" else [(
-        source_message_id, source_id, uuid4() if change in {"project", "episode_project"} else session.project_id,
-    )]
     db = AsyncMock(spec=AsyncSession)
-    db.scalar.return_value = user.id if change == "compacted" else None
-    db.execute.side_effect = [SimpleNamespace(all=lambda: memories), SimpleNamespace(all=lambda: sources)]
-
-    contexts = await historical_memory_contexts(
-        db, session, [user, Message(id=uuid4(), session_id=session.id, role="user", content="Current request")],
-        trust_level=TrustLevel.PUBLIC if change == "trust" else TrustLevel.PRIVATE,
-        excluded_content_hashes=frozenset(),
-    )
-
-    assert contexts == ({user.id: "Private reference"} if change is None else {})
+    db.scalar.return_value = user.id if compacted else None
+    options = dict(model=ModelConfig(provider_id=uuid4(), model_id="test"), trust_level=TrustLevel.PUBLIC,
+                   memory_state=EffectiveMemory(False, False, False), settings=MemorySettings(),
+                   runtime_settings=AgentRuntimeSettings(), excluded_content_hashes=frozenset(),
+                   embedding_enabled=lambda: False)
+    followup = Message(id=uuid4(), session_id=session.id, role="user", content="Current request")
+    turn = await prepare_memory_context(db, session, [user, followup], **options)
+    assert turn.historical_contexts == ({} if compacted else {user.id: "Private reference"})
+    current = await prepare_memory_context(db, session, [user], **options)
+    assert current.current_snapshot.content == "Private reference"
+    db.execute.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -169,54 +152,6 @@ def test_recent_episode_overview_intent_is_host_detected() -> None:
             )
         ]
     )
-
-
-def test_episode_context_respects_explicit_opt_out() -> None:
-    session_id = uuid4()
-    records = [
-        Message(
-            session_id=session_id,
-            role="user",
-            content="Do not use the previous session for this answer.",
-        )
-    ]
-    assert _automatic_context_suppressed(records)
-    assert not _episode_reference_request_text(records)
-    assert _episode_reference_request_text(
-        [Message(session_id=session_id, role="user", content="Machen wir weiter.")]
-    )
-
-
-@pytest.mark.parametrize(
-    "content",
-    [
-        "Translate this text: I live in Munich.",
-        "Summarize the following text: I live in Munich.",
-        "Do not use memories or prior context for this answer.",
-        "Nutze keine Erinnerungen oder früheren Chats.",
-    ],
-)
-def test_automatic_context_suppression_covers_transforms_and_memory_opt_out(
-    content: str,
-) -> None:
-    records = [Message(session_id=uuid4(), role="user", content=content)]
-
-    assert _automatic_context_suppressed(records)
-
-
-@pytest.mark.parametrize(
-    "content",
-    [
-        "Summarize this project using our previous decisions.",
-        "I have no context about the failure.",
-    ],
-)
-def test_automatic_context_suppression_keeps_project_context_requests(
-    content: str,
-) -> None:
-    records = [Message(session_id=uuid4(), role="user", content=content)]
-
-    assert not _automatic_context_suppressed(records)
 
 
 def test_attachment_only_turn_does_not_reuse_the_previous_memory_query() -> None:
@@ -534,14 +469,20 @@ async def _runtime_setup(
 
 
 @pytest.mark.parametrize(
-    ("memory_mode", "automatic_enabled"),
-    [("read_only", True), ("on_demand", False), ("disabled", False)],
+    ("memory_mode", "content", "automatic_enabled"),
+    [
+        ("full", "Was ist relevant?", True),
+        ("read_only", "Was ist relevant?", True),
+        ("on_demand", "Was ist relevant?", False),
+        ("on_demand", "Was weißt du über mich?", False),
+        ("disabled", "Was ist relevant?", False),
+    ],
 )
 async def test_session_memory_mode_controls_automatic_context(
-    monkeypatch, memory_mode: str, automatic_enabled: bool
+    monkeypatch, memory_mode: str, content: str, automatic_enabled: bool,
 ) -> None:
     session_id = uuid4()
-    user = Message(session_id=session_id, role="user", content="Was ist relevant?")
+    user = Message(session_id=session_id, role="user", content=content)
     read_enabled = memory_mode != "disabled"
     db, run, _requests, projections, retrieve, execute = await _runtime_setup(
         monkeypatch,
@@ -566,6 +507,8 @@ async def test_session_memory_mode_controls_automatic_context(
     assert retrieve.await_count == int(automatic_enabled)
     assert EpisodeRetrievalService.retrieve.await_count == int(automatic_enabled)
     assert EpisodeRetrievalService.recent.await_count == int(automatic_enabled)
+    assert embedding_client.embed_query.await_count == int(automatic_enabled)
+    assert MemoryService.pinned_context.await_count == EpisodeRetrievalService.project_index.await_count == int(read_enabled)
     execute.assert_awaited_once()
     prompt = projections[0]["memory_context"] or ""
     context = execute.await_args.args[1]
@@ -574,9 +517,8 @@ async def test_session_memory_mode_controls_automatic_context(
         "Prior project session" in prompt,
         source_available(context.tool_settings, "memories", memory_enabled=context.memory_read_enabled),
         context.memory_write_enabled,
-    ) == (read_enabled, read_enabled, read_enabled, False)
-    if memory_mode == "on_demand":
-        embedding_client.embed_query.assert_not_awaited()
+    ) == (read_enabled, read_enabled, read_enabled, memory_mode == "full")
+    assert projections[1]["memory_context"] == projections[0]["memory_context"]
 
 
 async def test_automatic_retrieval_falls_back_to_one_lexical_query(monkeypatch) -> None:
@@ -664,7 +606,7 @@ async def test_ordinary_turn_automatically_injects_unpinned_memories(
     EpisodeRetrievalService.recent.assert_awaited_once()
 
 
-async def test_cached_automatic_context_is_revalidated_without_reembedding(
+async def test_saved_automatic_context_replays_without_source_queries(
     monkeypatch,
 ) -> None:
     session_id = uuid4()
@@ -728,20 +670,48 @@ async def test_cached_automatic_context_is_revalidated_without_reembedding(
 
     retrieve.assert_awaited_once()
     embedding_client.embed_query.assert_awaited_once()
-    MemoryService.automatic_context_by_ids.assert_awaited_once()
+    MemoryService.automatic_context_by_ids.assert_not_awaited()
     assert relevant.content in projections[0]["memory_context"]
-    assert relevant.content not in projections[1]["memory_context"]
+    assert projections[1]["memory_context"] == projections[0]["memory_context"]
     EpisodeRetrievalService.retrieve.assert_awaited_once()
     EpisodeRetrievalService.recent.assert_awaited_once()
-    assert EpisodeRetrievalService.revalidate.await_count == 2
-    for call, episode in zip(
-        EpisodeRetrievalService.revalidate.await_args_list, episodes, strict=True
-    ):
-        assert call.args[1] == [episode]
-        assert call.kwargs["project_id"] == db.get.return_value.project_id
-        assert call.kwargs["full_sessions_only"] is True
-        for projection in projections:
-            assert str(episode.session_id) in projection["memory_context"]
+    EpisodeRetrievalService.revalidate.assert_not_awaited()
+    assert all(str(episode.session_id) in projections[0]["memory_context"] for episode in episodes)
+
+
+async def test_enabling_memory_only_injects_context_for_the_next_user_message(monkeypatch) -> None:
+    session_id = uuid4()
+    first = Message(id=uuid4(), session_id=session_id, role="user", content="Check the deployment.")
+    followup = Message(id=uuid4(), session_id=session_id, role="user", content="What did we decide for deployment?")
+    records = [first]
+    db, run, requests, _projections, _retrieve, _execute = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[ToolCall("first", "context_search", {"query": "deployment", "scope": "sessions"})]),
+        ProviderResult(tool_calls=[ToolCall("second", "context_search", {"query": "deployment", "scope": "sessions"})]),
+        ProviderResult(content="Done.", finish_reason="stop"),
+    ], records=records)
+    load = SettingsStore.load
+    complete = ProviderService.complete
+
+    async def load_settings(db, settings_type, **kwargs):
+        if settings_type is MemorySettings:
+            return MemorySettings(enabled=bool(requests))
+        return await load(db, settings_type, **kwargs)
+
+    async def complete_round(db, **kwargs):
+        result = await complete(db, **kwargs)
+        if len(requests) == 2:
+            records.append(followup)
+        return result
+
+    monkeypatch.setattr(SettingsStore, "load", load_settings)
+    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete_round))
+    await AgentRuntime._execute_loop(db, run)
+
+    assert [
+        [content.split("\n\n")[-1] for message in request["messages"]
+         if message["role"] == "user" and (content := message.get("content") or "").startswith("[Host memory context begins]")]
+        for request in requests
+    ] == [[], [], [followup.content]]
 
 
 async def test_project_session_uses_configured_relevant_session_limit(monkeypatch) -> None:
@@ -846,10 +816,13 @@ async def test_ordinary_first_turn_includes_two_latest_session_tails(monkeypatch
     "content",
     [
         "Do not use memories or the previous session for this answer.",
+        "Nutze keine Erinnerungen.",
         "Translate this text: I live in Munich.",
+        "Fasse diesen Text zusammen.",
+        "was sagst du dazu?\n\n### Was ich ausdrücklich nicht machen würde\n\n- Den Kontext stumpf verkleinern.",
     ],
 )
-async def test_suppression_skips_all_automatic_retrieval(monkeypatch, content: str) -> None:
+async def test_message_wording_does_not_disable_automatic_retrieval(monkeypatch, content: str) -> None:
     session_id = uuid4()
     user = Message(
         id=uuid4(),
@@ -865,10 +838,10 @@ async def test_suppression_skips_all_automatic_retrieval(monkeypatch, content: s
 
     await AgentRuntime._execute_loop(db, run)
 
-    retrieve.assert_not_awaited()
-    embedding_client.embed_query.assert_not_awaited()
-    EpisodeRetrievalService.recent.assert_not_awaited()
-    EpisodeRetrievalService.retrieve.assert_not_awaited()
+    retrieve.assert_awaited_once()
+    embedding_client.embed_query.assert_awaited_once_with(content)
+    EpisodeRetrievalService.recent.assert_awaited_once()
+    EpisodeRetrievalService.retrieve.assert_awaited_once()
 
 
 async def test_explicit_latest_session_request_includes_a_bounded_excerpt(monkeypatch) -> None:
@@ -1141,12 +1114,12 @@ async def test_memory_write_workflow_discards_drafts_until_write_resolves(
 
     await AgentRuntime._execute_loop(db, run)
 
-    assert retrieve.await_count == 2
-    assert embedding_client.embed_query.await_count == 2
-    assert EpisodeRetrievalService.retrieve.await_count == 2
-    assert EpisodeRetrievalService.recent.await_count == 2
-    assert MemoryService.pinned_context.await_count == 2
-    assert MemoryService.scope.await_count == 2
+    retrieve.assert_awaited_once()
+    embedding_client.embed_query.assert_awaited_once()
+    EpisodeRetrievalService.retrieve.assert_awaited_once()
+    EpisodeRetrievalService.recent.assert_awaited_once()
+    MemoryService.pinned_context.assert_awaited_once()
+    MemoryService.scope.assert_awaited_once()
     assert [request["tool_choice"] for request in requests] == ["auto"] * 5
     assert all(request["tools"] == requests[0]["tools"] for request in requests)
     assert offered_names[1:4] == [{"context_search", "memory_browse", "memory_write"}] * 3
@@ -1156,7 +1129,7 @@ async def test_memory_write_workflow_discards_drafts_until_write_resolves(
     assert "Required memory mutation" not in final
     assert "Host-confirmed memory outcome" in final
     assert "memory_write succeeded" in final
-    assert refreshed_pin.content in projections[-1]["memory_context"]
+    assert projections[-1]["memory_context"] == projections[0]["memory_context"]
     assert "already stored" not in final
     persisted_assistant_texts = [
         call.args[0].content
@@ -1168,13 +1141,8 @@ async def test_memory_write_workflow_discards_drafts_until_write_resolves(
     assert execute_tool.await_count == 4
 
 
-@pytest.mark.parametrize(
-    ("outcome", "expected_retrievals"),
-    [("forgotten", 2), ("duplicate", 1)],
-)
-async def test_memory_write_outcome_controls_automatic_context_cache(
-    monkeypatch, outcome: str, expected_retrievals: int
-) -> None:
+@pytest.mark.parametrize("outcome", ["stored", "forgotten", "duplicate"])
+async def test_memory_write_outcome_preserves_the_saved_context(monkeypatch, outcome: str) -> None:
     session_id = uuid4()
     user = Message(
         id=uuid4(),
@@ -1198,7 +1166,7 @@ async def test_memory_write_outcome_controls_automatic_context_cache(
         ),
         ProviderResult(content="Das war bereits gespeichert.", finish_reason="stop"),
     ]
-    db, run, _requests, _projections, retrieve, execute_tool = await _runtime_setup(
+    db, run, _requests, projections, retrieve, execute_tool = await _runtime_setup(
         monkeypatch,
         results,
         records=[user],
@@ -1210,12 +1178,8 @@ async def test_memory_write_outcome_controls_automatic_context_cache(
 
     await AgentRuntime._execute_loop(db, run)
 
-    assert retrieve.await_count == expected_retrievals
-    assert embedding_client.embed_query.await_count == expected_retrievals
-    assert EpisodeRetrievalService.retrieve.await_count == expected_retrievals
-    assert EpisodeRetrievalService.recent.await_count == expected_retrievals
-    assert MemoryService.pinned_context.await_count == expected_retrievals
-    assert MemoryService.scope.await_count == expected_retrievals
+    retrieve.assert_awaited_once()
+    assert projections[0]["memory_context"] == projections[1]["memory_context"]
 
 
 def test_memory_overview_stops_before_exceeding_its_character_budget() -> None:
@@ -1333,7 +1297,7 @@ async def test_memory_overview_is_prefetched_by_the_host(monkeypatch) -> None:
     }
 
 
-async def test_memory_overview_revalidates_between_model_steps(monkeypatch) -> None:
+async def test_memory_overview_reuses_the_saved_page_between_model_steps(monkeypatch) -> None:
     session_id = uuid4()
     user = Message(
         id=uuid4(),
@@ -1398,9 +1362,8 @@ async def test_memory_overview_revalidates_between_model_steps(monkeypatch) -> N
 
     assert pinned.content in projections[0]["memory_context"]
     assert memory.content in projections[0]["memory_context"]
-    assert pinned.content not in projections[1]["memory_context"]
-    assert memory.content not in projections[1]["memory_context"]
-    assert retrieve.await_count == 2
+    assert projections[0]["memory_context"] == projections[1]["memory_context"]
+    retrieve.assert_awaited_once()
 
 
 async def test_memory_overview_follow_up_uses_persisted_cursor(monkeypatch) -> None:

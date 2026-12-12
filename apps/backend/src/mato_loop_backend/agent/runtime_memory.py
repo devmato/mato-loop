@@ -57,48 +57,6 @@ def _mentioned_memory_names(records: list[Message], known_names: tuple[str, ...]
     return tuple(name for _, _, name in sorted(matches)[:4])
 
 
-def _automatic_context_suppressed(records: list[Message]) -> bool:
-    current = next(
-        (item.content.casefold() for item in reversed(records) if item.role == "user"),
-        "",
-    )
-    normalized = re.sub(r"\s+", " ", current).strip()
-    return bool(
-        re.search(
-            r"\b(?:translate|übersetze|uebersetze|rewrite|umschreiben|"
-            r"explain the phrase)\b|\bwhat does .{0,40}\bmean\b|"
-            r"\b(?:summari[sz]e|proofread|edit|rephrase) (?:this|the following) "
-            r"(?:text|content|passage|message|document)\b|"
-            r"\b(?:fasse|korrigiere|bearbeite|formuliere) "
-            r"(?:diesen|diese|das folgende|den folgenden) "
-            r"(?:text|inhalt|abschnitt|nachricht|dokument)\b",
-            normalized,
-        )
-        or re.search(
-            r"\b(?:do not|don't|dont|ignore|avoid|without|"
-            r"nicht|ohne)\b.{0,80}\b"
-            r"(?:memory|memories|context|previous|prior|earlier|"
-            r"erinnerung(?:en)?|gedächtnis|gedaechtnis|kontext|"
-            r"vorherigen|früheren|frueheren)\b",
-            normalized,
-        )
-        or re.search(
-            r"\b(?:use|using|nutze|verwende)\b.{0,30}\b(?:no|keine?)\b.{0,30}\b"
-            r"(?:memory|memories|context|previous|prior|earlier|"
-            r"erinnerung(?:en)?|gedächtnis|gedaechtnis|kontext|"
-            r"vorherigen|früheren|frueheren)\b",
-            normalized,
-        )
-        or re.search(
-            r"\b(?:memory|memories|context|previous|prior|earlier|"
-            r"erinnerung(?:en)?|gedächtnis|gedaechtnis|kontext|"
-            r"vorherige|frühere|fruehere)\b.{0,80}\b"
-            r"(?:irrelevant|do not|don't|dont|ignore|nicht verwenden|nicht nutzen)\b",
-            normalized,
-        )
-    )
-
-
 def _episode_reference_request_text(records: list[Message]) -> str:
     current = next(
         (
@@ -108,10 +66,7 @@ def _episode_reference_request_text(records: list[Message]) -> str:
         ),
         "",
     )
-    normalized = re.sub(r"\s+", " ", current).strip()
-    if _automatic_context_suppressed(records):
-        return ""
-    return normalized
+    return re.sub(r"\s+", " ", current).strip()
 
 
 def _recent_episode_overview_requested(records: list[Message]) -> bool:

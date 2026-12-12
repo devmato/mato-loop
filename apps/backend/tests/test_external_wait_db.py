@@ -117,7 +117,7 @@ async def test_external_wait_leaves_connection_for_session_query(one_connection,
                     settings=MemorySettings(automatic_session_snippet_limit=0, recent_session_snippet_limit=0,
                                             session_summaries_enabled=False),
                     runtime_settings=AgentRuntimeSettings(), excluded_content_hashes=frozenset(),
-                    embedding_enabled=lambda: True, cache=memory_context.MemoryCache(),
+                    embedding_enabled=lambda: True,
                 )
                 return
 
