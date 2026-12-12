@@ -53,7 +53,7 @@
 <script setup>
 import { useQuasar } from 'quasar'
 import { computed, onMounted, ref } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { useConfirm } from 'src/composables/confirm'
 import {
   DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS, MAX_SHELL_BACKGROUND_AFTER_SECONDS, useUserPreferencesStore
@@ -63,7 +63,12 @@ import ExecutionAgentSettingsPage from './ExecutionAgentSettingsPage.vue'
 const $q = useQuasar()
 const { confirm } = useConfirm()
 const preferences = useUserPreferencesStore()
-const tab = ref('settings')
+const route = useRoute()
+const router = useRouter()
+const tab = computed({
+  get: () => route.query.tab === 'devices' ? 'devices' : 'settings',
+  set: (value) => router.replace({ query: { ...route.query, tab: value } })
+})
 const autoBackground = ref(true)
 const delay = ref(DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS)
 const blocked = computed(() => preferences.loading || preferences.saving || !preferences.loaded || preferences.loadFailed)

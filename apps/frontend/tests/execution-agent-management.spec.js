@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { createApp, h, nextTick } from 'vue'
 import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
 import {
   Quasar, QAvatar, QBadge, QBanner, QBtn, QCard, QCardActions, QCardSection, QCheckbox,
-  QChip, QDialog, QForm, QIcon, QInnerLoading, QInput, QItem, QItemLabel,
+  QChip, QDialog, QForm, QIcon, QInnerLoading, QInput, QItem, QItemLabel, QLinearProgress,
   QItemSection, QList, QSelect, QSeparator, QSpace, QTab, QTabPanel, QTabPanels,
   QTable, QTd, QTabs, QToggle, QTooltip, Ripple, ClosePopup, Dialog, Notify, copyToClipboard
 } from 'quasar'
@@ -17,6 +18,7 @@ vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), patch: vi.fn(), post: vi
 
 import ExecutionAgentSettingsPage from '../src/features/computers/ExecutionAgentSettingsPage.vue'
 import ComputerSettingsPage from '../src/features/computers/ComputerSettingsPage.vue'
+import AutomaticAgentUpdateNotice from '../src/features/computers/AutomaticAgentUpdateNotice.vue'
 import { useExecutionAgentStore } from '../src/stores/execution-agents'
 import { notifyError } from 'src/utils/notifications'
 import { api } from 'src/boot/axios'
@@ -29,17 +31,18 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-function mountPage(component = ExecutionAgentSettingsPage) {
+function mountPage(component = ExecutionAgentSettingsPage, router) {
   window.scrollTo = vi.fn()
   root = document.createElement('div')
   document.body.append(root)
   const pinia = createPinia()
   app = createApp({ render: () => h(component) })
   app.use(pinia)
+  if (router) app.use(router)
   app.use(Quasar, {
     components: {
       QAvatar, QBadge, QBanner, QBtn, QCard, QCardActions, QCardSection, QCheckbox,
-      QChip, QDialog, QForm, QIcon, QInnerLoading, QInput, QItem, QItemLabel,
+      QChip, QDialog, QForm, QIcon, QInnerLoading, QInput, QItem, QItemLabel, QLinearProgress,
       QItemSection, QList, QSelect, QSeparator, QSpace, QTab, QTabPanel, QTabPanels,
       QTable, QTd, QTabs, QToggle, QTooltip
     },
@@ -50,18 +53,20 @@ function mountPage(component = ExecutionAgentSettingsPage) {
   return pinia
 }
 
-it('opens shell settings first and shows the existing device manager in the second tab', async () => {
+it('links the automatic update notice directly to the existing device manager', async () => {
   api.get.mockResolvedValue({ data: { items: [] } })
-  mountPage(ComputerSettingsPage)
-  const tabs = [...root.querySelectorAll('[role="tab"]')]
-  const initial = [
-    ...tabs.map(tab => [tab.querySelector('.q-tab__label').textContent, tab.getAttribute('aria-selected')]),
-    Boolean(root.querySelector('input[type="number"]')),
-    root.textContent.includes('Computer hinzufügen')
-  ]
-  tabs[1].click()
-  await vi.waitFor(() => expect([initial, root.textContent.includes('Computer hinzufügen')])
-    .toEqual([[['Einstellungen', 'true'], ['Geräte', 'false'], true, false], true]))
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/settings/execution-agents', name: 'settings-execution-agents', component: ComputerSettingsPage }
+  ] })
+  await router.push({ name: 'settings-execution-agents' })
+  const store = useExecutionAgentStore(mountPage(() => [h(AutomaticAgentUpdateNotice), h(RouterView)], router))
+  store.items = [{ id: 'one', maintenance: {
+    automatic: true, jobId: 'update', status: 'running', startedAt: new Date().toISOString()
+  } }]
+  await nextTick()
+  expect(root.querySelector('input[type="number"]')).not.toBeNull()
+  root.querySelector('.app-notice a').click()
+  await vi.waitFor(() => expect(root.textContent).toContain('Computer hinzufügen'))
 })
 
 it.each([

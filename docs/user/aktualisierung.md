@@ -54,7 +54,9 @@ Wartungsergebnisse werden lokal gespeichert und bei vorübergehender Nichterreic
 
 **Administration > Grundeinstellungen > Agents automatisch aktualisieren** setzt den Instanzstandard; er ist anfangs ausgeschaltet. Pro Computer wählst du unter **Automatische Agent-Updates** **Instanzstandard**, **An** oder **Aus**.
 
-Die Prüfung erfolgt beim Verbinden und nach Änderungen der Einstellung oder Secret-Zuordnung. Automatische Updates unterbrechen keine laufende Arbeit. Beschäftigte Agents und fehlgeschlagene Updates werden erst beim nächsten solchen Ereignis oder manuell erneut versucht; es gibt keine zeitgesteuerten Wiederholungen.
+Eine gemeinsame Meldung zeigt den Fortschritt der automatischen Updates. **Zu den Geräten** öffnet die Geräteliste mit dem Wartungsstatus pro Computer. Wenn du die Meldung schließt, laufen die Updates weiter.
+
+Die Prüfung erfolgt beim Verbinden und nach Änderungen der Einstellung oder Secret-Zuordnung. Automatische Updates unterbrechen keine laufende Arbeit. Kann MatoLoop den Auftrag wegen einer unterbrochenen Verbindung nicht übermitteln, ist ein automatischer Wiederholungsversuch vorgesehen. Bei anderen Fehlern prüfe den Wartungsstatus und starte bei Bedarf ein manuelles Update.
 
 ## Hinweise für ältere Installationen
 

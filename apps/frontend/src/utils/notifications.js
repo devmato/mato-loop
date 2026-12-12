@@ -1,6 +1,5 @@
 import { Notify } from 'quasar'
 import { readonly, ref } from 'vue'
-import { agentDisplayName } from 'src/features/computers/display'
 import { apiErrorMessage, errorDescriptor } from 'src/utils/api-errors'
 
 const unavailable = ref(false)
@@ -91,69 +90,4 @@ export async function withProgressNotice(operation, message) {
   } finally {
     close()
   }
-}
-
-export function createAutomaticAgentUpdateNotices(maxRunningMs) {
-  const active = new Map()
-  let seen = new Map()
-
-  function close(id) {
-    active.get(id)?.()
-    active.delete(id)
-  }
-
-  function unconfirmed(name) {
-    Notify.create({ type: 'warning', message: `${name}: Ergebnis des Agent-Updates nicht bestätigt.` })
-  }
-
-  function sync(agents, targetRevision) {
-    const next = new Map()
-    for (const agent of agents) {
-      const { id, maintenance: job } = agent
-      let phase = job?.automatic ? job.status : null
-      const remaining = Date.parse(job?.startedAt) + maxRunningMs - Date.now()
-      if (phase === 'running' && remaining <= 0) phase = 'unknown'
-      if (phase === 'failed' && job.retryAt) {
-        phase = job.autoUpdate?.revision === targetRevision ? 'retry' : null
-      }
-      const key = phase ? `${job.jobId}:${phase}` : null
-      next.set(id, key)
-      if (seen.get(id) === key) continue
-      close(id)
-      const name = agentDisplayName(agent)
-      if (phase === 'running') {
-        const unmute = muteAgentUpdateErrors(id)
-        const dismiss = progressNotice(`${name}: Agent-Update wird installiert. Die Verbindung kann kurz unterbrochen sein.`)
-        const timer = setTimeout(() => {
-          close(id)
-          seen.set(id, `${job.jobId}:unknown`)
-          unconfirmed(name)
-        }, remaining)
-        active.set(id, () => {
-          clearTimeout(timer)
-          dismiss()
-          unmute()
-        })
-      } else if (seen.has(id)) {
-        if (phase === 'succeeded') {
-          Notify.create({ type: 'positive', message: `${name}: Agent-Update abgeschlossen.` })
-        } else if (phase === 'failed') {
-          const caption = job.errorCode && job.errorCode !== 'maintenance.failed'
-            ? apiErrorMessage({ code: job.errorCode }) : undefined
-          Notify.create({ type: 'warning', message: `${name}: Agent-Update fehlgeschlagen.`, caption })
-        } else if (phase === 'unknown') {
-          unconfirmed(name)
-        }
-      }
-    }
-    for (const id of active.keys()) if (!next.has(id)) close(id)
-    seen = next
-  }
-
-  function dispose() {
-    for (const id of active.keys()) close(id)
-    seen.clear()
-  }
-
-  return { sync, dispose }
 }

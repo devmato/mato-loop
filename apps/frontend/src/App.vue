@@ -11,6 +11,7 @@
           <q-btn flat dense no-caps color="primary" label="Jetzt neu laden" :loading="restarting" @click="applyUpdate" />
         </template>
       </AppNotice>
+      <AutomaticAgentUpdateNotice v-if="auth.authenticated" />
     </div>
   </Teleport>
   <div v-if="!auth.statusLoaded" class="startup-view column items-center justify-center">
@@ -37,6 +38,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Notify } from 'quasar'
 import AppNotice from 'src/shared/ui/AppNotice.vue'
 import { useChangelogStore } from 'src/features/changelog/store'
+import AutomaticAgentUpdateNotice from 'src/features/computers/AutomaticAgentUpdateNotice.vue'
 import AppLogo from 'src/shared/ui/AppLogo.vue'
 import { useAppearanceStore } from 'src/features/settings/appearance-store'
 import { useAuthStore } from 'stores/auth'

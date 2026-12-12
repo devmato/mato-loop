@@ -9,32 +9,35 @@ vi.mock('quasar', () => ({
 }))
 
 import {
-  backendUnavailable, createAutomaticAgentUpdateNotices, notifyBackendReachable,
+  backendUnavailable, notifyBackendReachable,
   notifyBackendUnavailable, notifyError, withRemovalNotice
 } from '../src/utils/notifications'
+import { createAutomaticAgentUpdateSummary } from '../src/features/computers/automatic-updates'
 
-it('announces automatic updates without spamming expected disconnect errors', async () => {
+it('combines parallel automatic updates without spamming expected disconnect errors', async () => {
   vi.useFakeTimers()
-  const notices = createAutomaticAgentUpdateNotices(60_000)
-  const agent = { id: 'mac', displayName: 'Mac' }
+  const updates = createAutomaticAgentUpdateSummary(60_000)
   const job = { automatic: true, jobId: 'update', status: 'running', startedAt: new Date().toISOString() }
+  const agents = ['mac', 'linux', 'server'].map(id => ({ id, maintenance: job }))
   const unavailable = { error: { code: 'executionAgent.unavailable' } }
   try {
-    notices.sync([agent])
-    notices.sync([{ ...agent, maintenance: job }])
+    updates.sync(agents)
     await vi.advanceTimersByTimeAsync(500)
     notifyError(unavailable, undefined, 'mac')
-    notifyError(unavailable, undefined, 'linux')
-    const finished = { ...agent, maintenance: { ...job, status: 'succeeded' } }
-    notices.sync([finished])
-    notices.sync([finished])
-    expect(mocks.create.mock.calls.map(([notice]) => notice)).toEqual([
-      expect.objectContaining({ spinner: true, message: expect.stringContaining('Mac: Agent-Update wird installiert') }),
-      expect.objectContaining({ type: 'negative' }),
-      expect.objectContaining({ type: 'positive', message: 'Mac: Agent-Update abgeschlossen.' })
+    notifyError(unavailable, undefined, 'unrelated')
+    const snapshot = (status) => agents.map((agent, index) => ({
+      ...agent, maintenance: { ...job, status: status[index] }
+    }))
+    updates.sync(snapshot(['running', 'running', 'succeeded']))
+    const progress = updates.summary.value
+    updates.sync(snapshot(['succeeded', 'failed', 'succeeded']))
+    expect([progress, updates.summary.value, mocks.create.mock.calls.map(([notice]) => notice.type)]).toEqual([
+      expect.objectContaining({ total: 3, finished: 1, failed: 0 }),
+      expect.objectContaining({ total: 3, finished: 3, failed: 1 }),
+      ['negative']
     ])
   } finally {
-    notices.dispose()
+    updates.dispose()
     vi.useRealTimers()
     vi.clearAllMocks()
   }

@@ -10,7 +10,7 @@ import { useShellJobsStore } from 'src/features/chat/shell-jobs'
 import { useSessionTabsStore } from 'src/features/chat/session-tabs-store'
 import { useVoiceStore } from 'src/features/voice/store'
 import { useControlCenterStore } from 'stores/control-center'
-import { MAINTENANCE_LIMIT_MS, useExecutionAgentStore } from 'stores/execution-agents'
+import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useInAppNotificationStore } from 'stores/in-app-notifications'
 import { useIntegrationStore } from 'stores/integrations'
 import { useOneDriveStore } from 'stores/onedrive'
@@ -26,7 +26,6 @@ import { terminalControlCenterState } from 'src/app/control-center/manifest'
 import { dispatchResourceChanges } from 'src/app/resource-changes'
 import { isPwaUpdateReload } from 'src/app/pwa-update'
 import { searchShortcutAction } from 'src/features/search/shortcut'
-import { createAutomaticAgentUpdateNotices } from 'src/utils/notifications'
 import { randomUuid } from 'src/utils/random-id'
 import { NOTIFICATION_SOUND_KEY, readNotificationSoundSetting, unlockNotificationSound } from 'src/features/notifications/sound'
 
@@ -46,7 +45,6 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   const home = useHomeStore()
   const controlCenter = useControlCenterStore()
   const executionAgents = useExecutionAgentStore()
-  const updateNotices = createAutomaticAgentUpdateNotices(MAINTENANCE_LIMIT_MS)
   const notifications = useInAppNotificationStore()
   const appearance = useAppearanceStore()
   const integrations = useIntegrationStore()
@@ -381,8 +379,6 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     () => applyBranding(appearance, notifications.unreadCount), { immediate: true })
 
   watch(visibleSessionId, refreshAppPresence)
-  watch([() => executionAgents.items, () => executionAgents.installationTarget?.revision],
-    ([items, revision]) => updateNotices.sync(items, revision), { immediate: true, flush: 'sync' })
   watch(() => [visibleSessionId.value, chat.current?.hasUnreadMessages, chat.current?.messages?.length], ([id, unread], previous = []) => {
     if (id && (unread || id !== previous[0])) void chat.markSessionRead(chat.current).catch(() => {})
   }, { immediate: true, flush: 'post' })
@@ -462,7 +458,6 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
 
   onBeforeUnmount(() => {
     disposed = true
-    updateNotices.dispose()
     chat.setSessionHistorySyncInterrupted(true)
     changeSource?.close()
     window.clearTimeout(heartbeatTimer)
