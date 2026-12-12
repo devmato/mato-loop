@@ -223,17 +223,15 @@ def _ensure_unique_model_id(
         raise ProviderSettingsError("provider.modelIdConflict", field="modelId")
 
 
-def _discovered_context_window(metadata: dict[str, Any]) -> int | None:
-    for key in ("context_length", "max_context_window", "max_model_len"):
+def _discovered_context_window(metadata: dict[str, Any], adapter_type: str) -> int | None:
+    keys = ("max_context_window",) if adapter_type == "openai-codex" else (
+        "context_length", "max_context_window", "max_model_len",
+    )
+    for key in keys:
         value = metadata.get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and value > 1:
+        if type(value) is int and 2 <= value <= 10_000_000:
             return value
     return None
-
-
-def _apply_discovered_context_window(value: ModelConfig, discovered: int | None, adapter_type: str) -> None:
-    value.discovered_context_window_tokens = discovered
-    value.resolve_context_window(adapter_type)
 
 
 async def clear_invalid_model_defaults(
@@ -619,6 +617,8 @@ class ProviderSettingsService:
         }
         for external_id, discovered_model in discovered_by_id.items():
             discovery_metadata = discovered_model.metadata
+            adapter_type = provider_config.adapter_type
+            discovered_context = _discovered_context_window(discovery_metadata, adapter_type)
             prompt_cap = None
             output_cap = discovered_model.discovered_max_output_tokens
             if provider_config.adapter_type == "github-copilot":
@@ -642,11 +642,15 @@ class ProviderSettingsService:
                         for key in ("api_model_id", "service_tier", "supports_reasoning_effort_updates")
                         if key in discovered_model.metadata
                     })
+                    for key in ("max_model_len", "max_context_window"):
+                        value.discovery_metadata.pop(key, None)
+                        if key in discovery_metadata:
+                            value.discovery_metadata[key] = discovery_metadata[key]
+                if value.origin == ModelOrigin.MANUAL:
+                    value.discovered_context_window_tokens = discovered_context
+                    value.resolve_context_window(adapter_type)
             if value is None:
                 name = discovered_model.metadata.get("name")
-                discovered_context = _discovered_context_window(
-                    discovered_model.metadata
-                )
                 context_window = discovered_context or 128_000
                 supports_tools = discovered_model.metadata.get("supports_tools")
                 supports_parallel = discovered_model.metadata.get(
@@ -730,9 +734,8 @@ class ProviderSettingsService:
                 ):
                     value.capabilities = discovered_model.capabilities
                 value.discovery_metadata = discovery_metadata
-                _apply_discovered_context_window(
-                    value, _discovered_context_window(discovered_model.metadata), provider_config.adapter_type,
-                )
+                value.discovered_context_window_tokens = discovered_context
+                value.resolve_context_window(adapter_type)
                 input_modalities = discovered_model.metadata.get("input_modalities")
                 supports_image = discovered_model.metadata.get("supports_image_input")
                 if isinstance(input_modalities, list):
@@ -864,7 +867,8 @@ class ProviderSettingsService:
             validated.discovered_max_output_tokens = None
             validated.discovery_metadata = {
                 key: value for key, value in validated.discovery_metadata.items()
-                if key not in {"api_model_id", "service_tier", "supports_reasoning_effort_updates"}
+                if key not in {"api_model_id", "service_tier", "supports_reasoning_effort_updates",
+                               "max_model_len", "max_context_window"}
             }
         validated.resolve_context_window(model_provider.adapter_type)
         private_candidates = private_models(settings, {current.id})

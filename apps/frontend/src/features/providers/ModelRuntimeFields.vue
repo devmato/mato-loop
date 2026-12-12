@@ -23,7 +23,7 @@
           step="1"
           label="Kontextfenster (Tokens)"
           :hint="contextWindowHint"
-          :readonly="form.contextWindowMode !== 'custom' && form.discoveredContextWindowTokens != null"
+          :readonly="form.contextWindowMode !== 'custom'"
           lazy-rules
           :rules="[positiveIntegerRule, value => Number(value) >= 2 || 'Das Kontextfenster muss mindestens 2 Tokens umfassen.',
             value => Number(value) <= (form.discoveredContextWindowTokens ?? 10000000) || 'Das Kontextfenster überschreitet das Maximum.']"
@@ -201,17 +201,22 @@ function selectTrust(value) {
   form.value.trustLevel = value === 'inherit' ? null : value
   if (value === 'public') form.value.pseudonymizationEnabled = true
 }
-const contextWindowOptions = computed(() => [
-  { label: 'Empfohlen', value: 'recommended' },
-  { label: 'Maximal', value: 'maximum', disable: form.value.discoveredContextWindowTokens == null },
-  { label: 'Eigener Wert', value: 'custom' }
-])
+const contextWindowOptions = computed(() => {
+  const { recommendedContextWindowTokens: recommended, discoveredContextWindowTokens: maximum } = form.value
+  const options = []
+  if (recommended != null && (maximum == null || recommended < maximum)) {
+    options.push({ label: 'Empfohlen', value: 'recommended' })
+  }
+  if (maximum != null) options.push({ label: 'Maximal', value: 'maximum' })
+  options.push({ label: 'Eigener Wert', value: 'custom' })
+  return options
+})
 const contextWindowTokens = computed({
   get: () => effectiveContextWindow(form.value),
   set: (value) => { form.value.contextWindowTokens = value }
 })
 const contextWindowHint = computed(() => form.value.discoveredContextWindowTokens == null
-  ? 'Der Provider meldet kein Kontextfenster.'
+  ? 'Der Provider meldet kein maximales Kontextfenster.'
   : `Maximum laut Provider: ${form.value.discoveredContextWindowTokens.toLocaleString('de-DE')} Tokens.`)
 const outputLimitHint = computed(() => form.value.discoveredMaxOutputTokens == null
   ? 'Provider-Ausgabelimit unbekannt. Auto überträgt kein Limit; die Ausgabe begrenzt der Provider.'

@@ -104,10 +104,12 @@ export function modelRuntimeForm(model) {
 
 export function effectiveContextWindow(form) {
   if (form.contextWindowMode === 'custom') return form.contextWindowTokens
-  const maximum = form.discoveredContextWindowTokens ?? form.contextWindowTokens
-  return form.contextWindowMode === 'recommended'
-    ? Math.min(maximum, form.recommendedContextWindowTokens ?? Infinity)
-    : maximum
+  const maximum = form.discoveredContextWindowTokens
+  const recommended = form.recommendedContextWindowTokens
+  if (form.contextWindowMode === 'recommended' && recommended != null) {
+    return Math.min(recommended, maximum ?? recommended)
+  }
+  return maximum ?? form.contextWindowTokens
 }
 
 export function modelRuntimePayload(form) {

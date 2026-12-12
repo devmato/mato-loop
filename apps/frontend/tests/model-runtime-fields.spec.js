@@ -24,6 +24,33 @@ it('keeps pseudonymization active with private models when the trust selector is
   expect(root.textContent).toMatch(/Schutz von Kennungen und Secrets.*Effektiv: Aktiv/s)
 })
 
+it.each([
+  [2048, 4096, ['Empfohlen', 'Maximal', 'Eigener Wert']],
+  [null, 4096, ['Maximal', 'Eigener Wert']],
+  [2048, null, ['Empfohlen', 'Eigener Wert']],
+  [null, null, ['Eigener Wert']],
+  [4096, 4096, ['Maximal', 'Eigener Wert']]
+])('offers only distinct provider windows (%s, %s)', async (recommended, maximum, expected) => {
+  const form = reactive(modelRuntimeForm({
+    recommendedContextWindowTokens: recommended,
+    discoveredContextWindowTokens: maximum,
+    contextWindowMode: recommended != null && recommended !== maximum ? 'recommended' : maximum != null ? 'maximum' : 'custom'
+  }))
+  root = document.createElement('div')
+  document.body.append(root)
+  app = createApp({ render: () => h(ModelRuntimeFields, { modelValue: form }) })
+  app.use(Quasar, quasarOptions)
+  app.mount(root)
+  root.querySelector('.q-expansion-item .q-item').click()
+  await nextTick()
+  const contextField = root.querySelector('.model-runtime-context-field')
+  expect(contextField.querySelector('input[type="number"]').readOnly).toBe(form.contextWindowMode !== 'custom')
+  contextField.querySelector('.q-select input').click()
+  const options = () => [...document.querySelectorAll('[role="option"] .q-item__label')]
+    .map(item => item.textContent.trim())
+  await vi.waitFor(() => expect(options()).toEqual(expected))
+})
+
 it('toggles Auto, validates manual ceilings independently and never edits them on context changes', async () => {
   const form = reactive(modelRuntimeForm({ discoveredContextWindowTokens: 4096, recommendedContextWindowTokens: 2048 }))
   let qform

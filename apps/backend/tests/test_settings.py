@@ -237,18 +237,21 @@ def test_discovered_context_window_can_drive_effective_runtime_limit() -> None:
     assert model.context_window_source == "provider"
 
 
-@pytest.mark.parametrize("model_id,expected", [
-    ("openai-codex/gpt-6.2-sol", 500_000), ("openai-codex/gpt-6-sol-fast", 272_000),
-    ("gpt-6.2-astra", 272_000),
-])
-def test_codex_provider_value_uses_the_recommended_window(model_id, expected) -> None:
+def test_legacy_codex_recommendation_is_not_a_provider_maximum() -> None:
     provider = LlmProviderConfig(name="Test", adapter_type="openai-codex")
-    values = {"provider_id": provider.id, "model_id": model_id, "discovered_context_window_tokens": 872_000}
-    assert AiSettings(providers=[provider], models=[ModelConfig(**values, use_discovered_context_window=True)]).models[0].context_window_tokens == expected
-    assert AiSettings(providers=[provider], models=[ModelConfig(**values, context_window_mode="maximum")]).models[0].context_window_tokens == 872_000
-    gateway = provider.model_copy(update={"adapter_type": "openai-compatible"})
-    assert AiSettings(providers=[gateway], models=[ModelConfig(**values, context_window_mode="recommended")]).models[0].context_window_tokens == 872_000
-    assert ModelConfig(**values, context_window_tokens=900_000).context_window_tokens == 872_000
+    model = ModelConfig(
+        provider_id=provider.id,
+        model_id="openai-codex/gpt-6.2-astra",
+        context_window_mode="maximum",
+        discovered_context_window_tokens=336_000,
+        discovery_metadata={"max_model_len": 336_000},
+    )
+
+    resolved = AiSettings(providers=[provider], models=[model]).models[0]
+
+    assert (resolved.context_window_mode, resolved.context_window_tokens, resolved.discovered_context_window_tokens) == (
+        "recommended", 336_000, None,
+    )
 
 
 def test_existing_context_window_remains_a_manual_override() -> None:

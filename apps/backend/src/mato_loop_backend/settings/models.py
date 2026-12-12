@@ -893,7 +893,12 @@ class ModelConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_runtime_limits(self) -> Self:
-        self.resolve_context_window()
+        # With metadata, the owning adapter must interpret the limit before applying it.
+        maximum = self.discovered_context_window_tokens
+        if not self.discovery_metadata and maximum is not None:
+            self.context_window_tokens = (
+                maximum if self.use_discovered_context_window else min(self.context_window_tokens, maximum)
+            )
         if not self.supports_tools:
             self.supports_parallel_tool_calls = False
         return self
@@ -906,20 +911,37 @@ class ModelConfig(BaseModel):
     def recommended_context_window_tokens(self, adapter_type: str) -> int | None:
         if adapter_type != "openai-codex" or ModelCapability.CHAT not in self.capabilities:
             return None
-        # OpenCode parity: larger ChatGPT-plan requests use more of the plan than its default windows.
-        api_id = self.discovery_metadata.get("api_model_id") or self.model_id.removeprefix("openai-codex/")
-        match = re.match(r"gpt-(\d+)(?:\.(\d+))?", api_id)
-        if match and ("-astra" in api_id or (int(match[1]), int(match[2] or 0)) < (6, 1)):
-            return 272_000
-        return 500_000
+        # Codex discovery stores the catalog's context_window under max_model_len.
+        value = self.discovery_metadata.get("max_model_len")
+        return value if type(value) is int and 2 <= value <= 10_000_000 else None
 
-    def resolve_context_window(self, adapter_type: str = "") -> None:
+    def resolve_context_window(self, adapter_type: str) -> None:
         maximum = self.discovered_context_window_tokens
-        if maximum is not None:
-            self.context_window_tokens = (maximum if self.use_discovered_context_window
-                                          else min(self.context_window_tokens, maximum))
-        if self.context_window_mode == "recommended" and (recommendation := self.recommended_context_window_tokens(adapter_type)):
-            self.context_window_tokens = min(self.context_window_tokens, recommendation)
+        recommendation = self.recommended_context_window_tokens(adapter_type)
+        if (
+            recommendation is not None
+            and maximum == recommendation
+            and "max_context_window" not in self.discovery_metadata
+        ):
+            # Older settings also copied a recommendation-only Codex catalog value into the maximum.
+            maximum = self.discovered_context_window_tokens = None
+
+        if self.context_window_mode == "custom":
+            if maximum is not None:
+                self.context_window_tokens = min(self.context_window_tokens, maximum)
+            return
+
+        if maximum is not None and (
+            self.context_window_mode == "maximum" or recommendation is None or recommendation >= maximum
+        ):
+            self.context_window_mode = "maximum"
+            self.context_window_tokens = maximum
+        elif recommendation is not None:
+            self.context_window_mode = "recommended"
+            self.context_window_tokens = recommendation
+        else:
+            self.context_window_mode = "custom"
+            self.context_window_tokens = type(self).model_fields["context_window_tokens"].default
 
     @property
     def use_discovered_context_window(self) -> bool:
@@ -927,13 +949,7 @@ class ModelConfig(BaseModel):
 
     @property
     def context_window_source(self) -> str:
-        if self.use_discovered_context_window:
-            return (
-                "provider"
-                if self.discovered_context_window_tokens is not None
-                else "fallback"
-            )
-        return "override"
+        return "provider" if self.use_discovered_context_window else "override"
 
 
 def effective_model_trust(

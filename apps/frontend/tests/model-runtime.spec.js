@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   DEFAULT_MODEL_RUNTIME,
+  effectiveContextWindow,
   modelReasoningEffortOptions,
   modelRuntimeForm,
   modelRuntimePayload
@@ -10,6 +11,12 @@ import {
 describe('model runtime configuration', () => {
   it('uses safe defaults for a new model', () => {
     expect(modelRuntimeForm()).toEqual(DEFAULT_MODEL_RUNTIME)
+  })
+
+  it('uses the provider recommendation without capping it at the manual value', () => {
+    const form = modelRuntimeForm({ contextWindowTokens: 128000, recommendedContextWindowTokens: 336000 })
+    form.contextWindowMode = 'recommended'
+    expect(effectiveContextWindow(form)).toBe(336000)
   })
 
   it('uses only the reasoning efforts advertised by the model', () => {

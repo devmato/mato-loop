@@ -531,16 +531,19 @@ async def test_sync_retains_discovered_input_modalities_without_name_inference(
 
 
 @pytest.mark.parametrize(
-    "limits, expected_context",
+    "limits, expected_maximum, expected_mode, expected_context",
     [
-        ({"context_window": 272_000, "max_context_window": 872_000}, 872_000),
-        ({"context_window": 272_000}, 272_000),
-        ({"context_window": 272_000, "max_context_window": None}, 272_000),
-        ({"max_context_window": 872_000}, 872_000),
-        ({}, None),
+        ({"context_window": 320_000, "max_context_window": 872_000}, 872_000, "recommended", 320_000),
+        ({"context_window": 320_000}, None, "recommended", 320_000),
+        ({"max_context_window": 872_000}, 872_000, "maximum", 872_000),
+        ({}, None, "custom", 128_000),
+        ({"context_window": 320_000, "max_context_window": 320_000}, 320_000, "maximum", 320_000),
+        ({"context_window": 500_000, "max_context_window": 320_000}, 320_000, "maximum", 320_000),
     ],
 )
-async def test_codex_sync_adds_discovered_models(monkeypatch, limits, expected_context) -> None:
+async def test_codex_sync_adds_discovered_models(
+    monkeypatch, limits, expected_maximum, expected_mode, expected_context,
+) -> None:
     provider = LlmProviderConfig(name="Codex", adapter_type="openai-codex")
     settings = AiSettings(providers=[provider])
     _mock_settings(monkeypatch, settings)
@@ -574,13 +577,11 @@ async def test_codex_sync_adds_discovered_models(monkeypatch, limits, expected_c
     assert model.model_id == "openai-codex/gpt-test"
     assert model.origin == ModelOrigin.DISCOVERED
     assert model.enabled is False
-    assert model.context_window_tokens == min(expected_context or 128_000, 500_000)
-    assert model.discovered_context_window_tokens == expected_context
+    assert model.context_window_tokens == expected_context
+    assert model.discovered_context_window_tokens == expected_maximum
     assert model.discovery_metadata == discovered[0].metadata
-    assert result["models"][0]["contextWindowSource"] == (
-        "provider" if expected_context is not None else "fallback"
-    )
-    assert model.use_discovered_context_window is True
+    assert result["models"][0]["contextWindowMode"] == expected_mode
+    assert result["models"][0]["recommendedContextWindowTokens"] == limits.get("context_window")
     assert model.supports_parallel_tool_calls is False
     assert model.supports_image_input is True
     assert result["models"][0]["modelId"] == "openai-codex/gpt-test"
@@ -615,9 +616,16 @@ async def test_sync_maps_manual_codex_alias_to_base_model_and_tier() -> None:
     assert (prepared.request.model, prepared.request.service_tier) == ("gpt-6.1-sol", "ultrafast")
 
 
-@pytest.mark.parametrize("follow_provider", [True, False])
+@pytest.mark.parametrize(
+    "follow_provider, maximum, expected_mode, expected_context",
+    [
+        (True, 872_000, "maximum", 872_000),
+        (False, 872_000, "custom", 64_000),
+        (True, None, "custom", 128_000),
+    ],
+)
 async def test_codex_rediscovery_updates_context_without_replacing_override(
-    monkeypatch, follow_provider,
+    monkeypatch, follow_provider, maximum, expected_mode, expected_context,
 ) -> None:
     provider = LlmProviderConfig(name="Codex", adapter_type="openai-codex")
     model = ModelConfig(
@@ -626,24 +634,23 @@ async def test_codex_rediscovery_updates_context_without_replacing_override(
         origin=ModelOrigin.DISCOVERED,
         context_window_tokens=272_000 if follow_provider else 64_000,
         discovered_context_window_tokens=272_000,
-        use_discovered_context_window=follow_provider,
+        discovery_metadata={"max_model_len": 272_000, "max_context_window": 272_000},
+        context_window_mode="maximum" if follow_provider else "custom",
     )
     settings = AiSettings(providers=[provider], models=[model])
     _mock_settings(monkeypatch, settings)
     discovered = DiscoveredModel(
-        id=model.model_id, max_model_len=272_000, max_context_window=872_000,
+        id=model.model_id, max_model_len=272_000 if maximum is not None else None,
+        max_context_window=maximum,
     )
     monkeypatch.setattr(ProviderService, "discover_models", AsyncMock(return_value=[discovered]))
 
     result = await sync_provider_models(provider.id, _db())
 
-    assert model.context_window_tokens == (500_000 if follow_provider else 64_000)
-    assert model.discovered_context_window_tokens == 872_000
-    assert model.use_discovered_context_window is follow_provider
+    assert model.context_window_tokens == expected_context
+    assert model.discovered_context_window_tokens == maximum
     assert model.discovery_metadata == discovered.metadata
-    assert result["models"][0]["contextWindowSource"] == (
-        "provider" if follow_provider else "override"
-    )
+    assert result["models"][0]["contextWindowMode"] == expected_mode
 
 
 async def test_lemonade_sync_updates_capabilities_without_replacing_context_override(
@@ -1446,7 +1453,7 @@ async def test_discovery_trusts_only_documented_output_cap_metadata(monkeypatch,
 
 
 @pytest.mark.parametrize("manual_cap", [None, 64_000])
-async def test_sync_refreshes_manual_model_output_metadata_without_overwriting_settings(
+async def test_sync_applies_manual_model_provider_limits_without_overwriting_other_settings(
     monkeypatch, manual_cap,
 ) -> None:
     provider = LlmProviderConfig(name="OpenRouter", adapter_type="openai-compatible")
@@ -1461,14 +1468,17 @@ async def test_sync_refreshes_manual_model_output_metadata_without_overwriting_s
     before = model.model_dump()
     for cap in (32_768, None):
         discovered = DiscoveredModel(
-            id=model.model_id, name="Discovered", context_length=128_000,
+            id=model.model_id, name="Discovered", context_length=4_096,
             capabilities={ModelCapability.IMAGE_GENERATION},
             capabilities_authoritative=True, supports_tools=False,
             **({"top_provider": {"max_completion_tokens": cap}} if cap else {}),
         )
         monkeypatch.setattr(ProviderService, "discover_models", AsyncMock(return_value=[discovered]))
         result = await sync_provider_models(provider.id, _db())
-        assert model.model_dump() == {**before, "discovered_max_output_tokens": cap}
+        assert model.model_dump() == {
+            **before, "discovered_max_output_tokens": cap,
+            "discovered_context_window_tokens": 4_096, "context_window_tokens": 4_096,
+        }
         assert result["models"][0]["discoveredMaxOutputTokens"] == cap
         assert result["models"][0]["maxOutputTokens"] == manual_cap
 
