@@ -717,18 +717,9 @@ async def test_unknown_voice_dispatch_never_adopts_an_older_chat_run(voice_db):
 
 
 @pytest.mark.parametrize(("trust", "protected", "expected"), [
-    ("public", False, {"result": "Fresh search finding"}),
-    ("public", True, {"result": "<protected finding>"}),
-    ("private", False, {
-        "resultAvailableInUi": True,
-        "resultUnavailableReason": "privacy",
-        "privacy": {
-            "voiceModel": "voice-deployment",
-            "voiceTrustLevel": "public",
-            "taskModel": "worker",
-            "taskTrustLevel": "private",
-        },
-    }),
+    ("public", False, "Fresh search finding"),
+    ("private", False, "Fresh search finding"),
+    ("private", True, "<protected finding>"),
 ])
 async def test_completed_status_delivers_the_answer_before_reconciliation(voice_db, trust, protected, expected):
     tree = voice_db
@@ -766,11 +757,7 @@ async def test_completed_status_delivers_the_answer_before_reconciliation(voice_
         for call in tree.socket.send_json.await_args_list
         if (item := call.args[0].get("item", {})).get("call_id") == "completed-status"
     )
-    assert {
-        key: output[key]
-        for key in ("result", "resultAvailableInUi", "resultUnavailableReason", "privacy")
-        if key in output
-    } == expected
+    assert output["result"] == expected
     async with tree.factory() as db:
         await delegation.reconcile(db)
     sent = tree.socket.send_json.call_count
@@ -778,6 +765,14 @@ async def test_completed_status_delivers_the_answer_before_reconciliation(voice_
     async with tree.factory() as db:
         assert (await db.get(VoiceDelegation, task.id)).announced
     assert tree.socket.send_json.call_count == sent
+
+
+async def test_voice_does_not_deliver_a_result_from_another_session():
+    db = AsyncMock()
+    db.get.return_value = Message(session_id=uuid4(), role="assistant", content="Other chat's answer")
+    live = SimpleNamespace(session_id=uuid4())
+    task = VoiceDelegation(result_message_id=uuid4())
+    assert await voice.VoiceCoordinator()._task_result(db, live, task) == {"resultUnavailable": True}
 
 
 async def test_cancelled_responses_never_dispatch_partial_function_calls():
@@ -1029,12 +1024,12 @@ async def test_public_voice_context_includes_own_private_history(monkeypatch):
     monkeypatch.setattr(context, "load_effective_agent_identity", AsyncMock(return_value=SimpleNamespace(persona=SimpleNamespace(instructions=""))))
     _, history = await context.project_context(
         db, ChatSession(id=uuid4(), user_id=uuid4()), ModelConfig(provider_id=uuid4(), model_id="voice"),
-        TrustLevel.PUBLIC, None,
+        None,
     )
     assert history == [{"role": "user", "content": "Public detail"}, {"role": "user", "content": "Private detail"}]
 
 
-async def test_public_voice_replays_checkpoint_but_not_private_maintained_context(voice_db):
+async def test_public_voice_gets_checkpoint_and_own_maintained_context(voice_db):
     from mato_loop_backend.voice.context import project_context
 
     tree = voice_db
@@ -1050,6 +1045,6 @@ async def test_public_voice_replays_checkpoint_but_not_private_maintained_contex
         db.add(ContextSummary(session_id=source.id, covered_through_message_id=message.id,
                               content="private-token", estimated_tokens=10))
         await db.commit()
-        instructions, history = await project_context(db, source, tree.model, TrustLevel.PUBLIC, None)
+        instructions, history = await project_context(db, source, tree.model, None)
         assert "private-token" in instructions and "private-token" in str(history)
-        assert "maintained-token" not in instructions
+        assert "maintained-token" in instructions

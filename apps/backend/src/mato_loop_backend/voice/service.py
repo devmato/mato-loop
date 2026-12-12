@@ -243,7 +243,7 @@ class VoiceCoordinator:
         provider, model, key, binding = await resolve(db, session, model_id)
         trust = effective_model_trust(provider, model)
         protector = RequestPseudonymizer() if effective_model_pseudonymization(provider, model) else None
-        instructions, history = await project_context(db, session, model, trust, protector)
+        instructions, history = await project_context(db, session, model, protector)
         if len(instructions) > 100_000 or len(instructions) + sum(len(item["content"]) for item in history) > model.context_window_tokens * model.characters_per_token / 2:
             raise SessionServiceError(409, "agent.contextWindowExceeded")
         tools, _ = await load_agent_profile_tools(db, user_id, session.agent_profile_id, trust)
@@ -832,24 +832,13 @@ class VoiceCoordinator:
 
     async def _task_result(self, db: AsyncSession, live: LiveConnection, task: VoiceDelegation) -> dict:
         message_id = task.result_message_id
-        run = await db.get(AgentRun, task.run_id) if task.run_id else None
-        if message_id is None and run is not None:
-            if run and run.status not in delegation.ACTIVE:
+        if message_id is None and task.run_id:
+            run = await db.get(AgentRun, task.run_id)
+            if run is not None and run.status not in delegation.ACTIVE:
                 message_id = run.result_message_id
         message = await db.get(Message, message_id) if message_id else None
-        if message is None or not message.content:
+        if message is None or message.session_id != live.session_id or not message.content:
             return {"resultUnavailable": True}
-        if live.trust != TrustLevel.PRIVATE and message.trust_level != "public":
-            return {
-                "resultAvailableInUi": True,
-                "resultUnavailableReason": "privacy",
-                "privacy": {
-                    "voiceModel": live.model_name,
-                    "voiceTrustLevel": live.trust.value,
-                    "taskModel": run.model_name if run else None,
-                    "taskTrustLevel": message.trust_level,
-                },
-            }
         return {
             "result": message.content[:8000],
             **({"resultTruncated": True} if len(message.content) > 8000 else {}),

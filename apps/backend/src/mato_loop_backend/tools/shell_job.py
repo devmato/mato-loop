@@ -17,7 +17,6 @@ async def _visible_ids(context: ToolContext, rows: list[ShellJob]) -> set[str]:
     execution_id = host["shellExecution"]["id"].as_string()
     return set((await context.db.scalars(select(execution_id).where(
         Message.session_id == context.session.id, Message.role == "tool",
-        Message.trust_level == context.model_trust_level.value,
         host["toolName"].as_string() == "shell_run", execution_id.in_([str(row.id) for row in rows]),
     ))).all())
 

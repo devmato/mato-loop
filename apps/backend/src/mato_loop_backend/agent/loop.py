@@ -375,17 +375,17 @@ async def execute_loop_body(
             await load_effective_ai(db, chat_session.user_id),
             chat_session, agent_profile_id,
         )
-        # A saved run snapshot cannot authorize new shell evidence after a trust change.
-        same_trust = False
+        shell_delivery_allowed = False
         if shell_continuation or run.execution_agent_id is not None and not delegated and not run.automation_origin:
             current_model = agent_run_support._model_for_id(ai_settings, run.model_config_id or ai_settings.default_model_id)
             current_provider = agent_run_support._provider_for_model(ai_settings, current_model) if current_model else None
-            same_trust = (current_provider is not None and current_model is not None
-                          and effective_model_trust(current_provider, current_model) == model_trust_level
-                          and (chat_session.trust_level != TrustLevel.PUBLIC.value or model_trust_level == TrustLevel.PUBLIC))
-            if not same_trust and shell_continuation:
+            shell_delivery_allowed = (
+                current_provider is not None and current_model is not None
+                and (chat_session.trust_level != TrustLevel.PUBLIC.value or model_trust_level == TrustLevel.PUBLIC)
+            )
+            if not shell_delivery_allowed and shell_continuation:
                 raise AgentRunError("session.queueContextChanged")
-            if same_trust:
+            if shell_delivery_allowed:
                 await deliver_round(db, chat_session, run)
                 apply_run_session_settings(chat_session, run)
         runtime_settings = await SettingsStore.load(db, AgentRuntimeSettings)
@@ -516,7 +516,7 @@ async def execute_loop_body(
             configured_webfetch_provider=configured_webfetch_provider,
             tool_budget_exhausted=tool_budget_exhausted,
             end_turn_available=(
-                same_trust and not tool_execution_stopped and not memory_write_pending and not openscad_render_pending
+                shell_delivery_allowed and not tool_execution_stopped and not memory_write_pending and not openscad_render_pending
                 and openscad_source_review_pending is None and not has_children(run.id)
                 and run.execution_agent_id is not None and chat_session.session_type == "chat"
                 and chat_session.parent_session_id is None and run.parent_run_id is None and not run.automation_origin

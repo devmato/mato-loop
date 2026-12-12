@@ -30,7 +30,7 @@ from mato_loop_backend.models import (
 from mato_loop_backend.sessions import fork
 from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.sessions.service import SessionServiceError
-from mato_loop_backend.settings import InstanceLimits, TrustLevel
+from mato_loop_backend.settings import InstanceLimits
 
 
 @pytest.mark.parametrize("project", [False, True])
@@ -103,7 +103,7 @@ async def test_fork_copies_conversation_and_files_and_handles_transaction_failur
     copied_attachment = next(item for item in stored if isinstance(item, MessageAttachment))
     copied_summary = next(item for item in stored if isinstance(item, ContextSummary))
     copied_fallback = next(item for item in stored if isinstance(item, ContextSummary) and item.is_fallback)
-    projection = _projection_messages("System", None, _model_order(copied_messages), TrustLevel.PRIVATE)
+    projection = _projection_messages("System", None, _model_order(copied_messages))
     target_files = storage.session_path(target.id, project_id=project_id) / "files"
     assert (
         target.title, target.title_generation_status,
@@ -148,7 +148,7 @@ async def test_fork_projects_reauthorized_skill_checkpoint_as_active(tmp_path, m
     _, copied_result, copied_summary = [call.args[0] for call in db.add.call_args_list]
     checkpoint = SimpleNamespace(covered_through_message_id=copied_summary.covered_through_message_id,
                                  header=checkpoint_header(copied_summary.content), content=checkpoint_text(copied_summary.content))
-    projected = _projection_messages("System", checkpoint, [], TrustLevel.PRIVATE,
+    projected = _projection_messages("System", checkpoint, [],
                                     available_records=[copied_result], skill_results={copied_result.id: authorized})
     assert next(item["_host_inactive_checkpoint_skills"] for item in projected if SKILL_CHECKPOINT_MARKER in item) == []
 

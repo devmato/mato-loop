@@ -202,9 +202,9 @@ async def test_large_skill_fits_or_uses_authorized_result_paging(monkeypatch, tm
         state=ctx.skill_state, trust=TrustLevel.PUBLIC, authorize=ctx.check_permission,
         can_load=True, can_read=True, reuse_history=True, computer_id=None,
     )
-    full = _projection_messages("System", None, records, TrustLevel.PUBLIC, skill_results=results)
+    full = _projection_messages("System", None, records, skill_results=results)
     assert json.loads(full[-1]["content"])["authorizedSkill"]["instructions"] == skill.instructions
-    limited = _projection_messages("System", None, records, TrustLevel.PUBLIC, skill_results=results,
+    limited = _projection_messages("System", None, records, skill_results=results,
                                    current_turn_tool_output_tokens=100)
     fallback = json.loads(limited[-1]["content"])["toolResultReference"]
     ctx.db.scalar.return_value = load
@@ -224,7 +224,7 @@ async def test_large_skill_fits_or_uses_authorized_result_paging(monkeypatch, tm
     recorded.id = uuid4()
     assert json.loads(recorded.content)["content"] == ""
     exchange = [*records, reader, recorded]
-    replay = _projection_messages("System", None, exchange, TrustLevel.PRIVATE, skill_results=results,
+    replay = _projection_messages("System", None, exchange, skill_results=results,
                                   replay_destination={"trust": "private"})
     assert json.loads(replay[-1]["content"]) == json.loads(page.content)
     destination = {"trust": "public"}

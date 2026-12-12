@@ -19,8 +19,8 @@ async def context_session_permission(db, session, target_id: UUID, trust_level):
     ).execution_options(populate_existing=True))
     if not isinstance(target, ChatSession):
         target = None
-    private = target is not None and trust_level == TrustLevel.PUBLIC and (
-        (target_id != session.id and target.trust_level != "public")
+    private = target is not None and target_id != session.id and trust_level == TrustLevel.PUBLIC and (
+        target.trust_level != "public"
         or (bool(session_context_state(target).blocks) and session_context_state(target).trust_level != "public")
     )
     return target, session_permission(target_id, private_access=private)

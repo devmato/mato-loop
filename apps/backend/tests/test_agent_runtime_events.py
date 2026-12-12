@@ -1814,7 +1814,7 @@ def test_legacy_mail_reference_is_restored_or_marked_omitted(replay, successful_
         messages = [Message(id=uuid4(), role="assistant", content="", attachments=[], tool_calls=[call])]
         if successful_read:
             messages.append(result)
-        projected = _projection_messages("System", None, messages, TrustLevel.PRIVATE)
+        projected = _projection_messages("System", None, messages)
         arguments = projected[1]["tool_calls"][0]["arguments"]
 
     assert arguments["message_token"] == (f"mail:{result.id}:0" if successful_read else (

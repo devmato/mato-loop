@@ -770,14 +770,13 @@ def upload_text_excerpts(message, service: AttachmentService | None, budget: int
 def message_dict(
     message: Message,
     *,
-    target_trust_level: TrustLevel | None = None,
     include_attachment_text: bool = False,
     include_attachment_markers: bool = True,
     attachment_service: AttachmentService | None = None,
     attachment_text_characters: int = MAX_ATTACHMENT_EXCERPT_CHARACTERS,
     tool_results: dict[str, Message] | None = None,
 ) -> dict[str, Any]:
-    content = command_message_content(message, target_trust_level=target_trust_level)
+    content = command_message_content(message)
     if message.role == "assistant" and message.generation_status == "interrupted":
         content = f"{content}\n\n[Response interrupted by the user.]".strip()
     provider_data = dict(message.provider_data or {})
@@ -792,11 +791,7 @@ def message_dict(
             "User-approved handoff note for reference, not a request to start work."
             if source.get("noteOnly") is True else "Agent-prepared session handoff approved by the user."
         )
-        content = (
-            "[Private session handoff omitted for this model.]"
-            if target_trust_level == TrustLevel.PUBLIC and message.trust_level == TrustLevel.PRIVATE.value
-            else f"[{marker}]\n\n{content}"
-        )
+        content = f"[{marker}]\n\n{content}"
     tool_calls = message.tool_calls
     edited_calls = runtime_data.get("userEditedToolCalls")
     if message.role == "assistant" and tool_calls and isinstance(edited_calls, dict):
@@ -985,7 +980,6 @@ def _projection_messages(
     system_prompt: str,
     summary: ContextSummary | None,
     records: list[Message],
-    target_trust_level: TrustLevel,
     *,
     memory_context: str | None = None,
     memory_contexts: dict[UUID, str] | None = None,

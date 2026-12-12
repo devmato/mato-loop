@@ -314,7 +314,6 @@ async def build_turn_context(
                     replay_destination=replay_binding,
                     tool_schemas=schemas,
                     model=model,
-                    target_trust_level=trust_level,
                     settings=settings,
                     attachment_service=attachment_service(settings=instance_limits, run_id=run.id),
                     pdf_context=pdf_context,

@@ -98,7 +98,7 @@ authenticated HTTP teardown; backend control loss still terminates the call.
 
 The projection uses the shared profile runtime-instruction helper and contains
 the selected profile/persona, project instructions,
-eligible maintained session context, a bounded earlier summary and recent
+the current session's maintained context, a bounded earlier summary and recent
 user/assistant text. The stable voice contract requests German-only speech with
 clear, neutral Standard German pronunciation and no foreign accent. Spoken
 progress updates use natural first-person phrasing without status labels or
@@ -178,7 +178,7 @@ the next quiet boundary. Interrupted result announcements remain pending; after
 an announcement finishes, other completed results are checked without waiting
 for maintenance. The five-second maintenance pass remains a fallback
 for missed in-process notifications, and result delivery still revalidates the
-connection and applies the same trust and deduplication rules.
+connection and deduplicates results.
 The browser keys its local media client by the raw Pinia state rather than
 per-action store proxies, so microphone mute, interrupt and teardown operate
 on the same active connection. Successful task entries leave the control list
@@ -192,9 +192,9 @@ uses the ordinary run/session deletion lifecycle. Task results remain the normal
 assistant messages in this chat, without duplicate completion receipts, including
 after media ends. Completed status calls include the available answer immediately,
 even before background reconciliation links its message. Both status replies and
-quiet-boundary announcements apply the voice model's trust filter, call-local
-text pseudonymization and context budget; private results never flow to a public
-voice model. Missing, UI-only and truncated results are explicit. A result returned
+quiet-boundary announcements share results from this chat regardless of model trust.
+Call-local text pseudonymization and context limits still apply. Missing and truncated
+results are explicit. A result returned
 by status is not announced again automatically in the same call. The stable voice
 contract asks the model to answer from the returned findings with their conclusions,
 qualifications, sources and dates, rather than substitute older knowledge or infer
@@ -394,7 +394,9 @@ Native Anthropic Messages requests use [five-minute prompt caching](https://plat
 
 ### Model selection and session history
 
-Selecting a chat model, including explicitly switching to a profile with its own model, authorizes that destination to receive **only this session's retained history** without another prompt. It does not reclassify the session. Model separation is a best-effort control on new access, not isolation between models in one conversation. A separate provider configuration, account or endpoint does not isolate that history either.
+Selecting a chat model, including explicitly switching to a profile with its own model, authorizes that destination to receive **this session's retained history** without another prompt. It does not reclassify the session. Model separation is a best-effort control on new access, not isolation between models in one conversation. A separate provider configuration, account or endpoint does not isolate that history either.
+
+The selected model can also receive this session's maintained context, safe status details for pending requests, and eligible background shell results that finish after a switch. This does not transfer permissions or expose protected input.
 
 Freeze the final chat request's replay metadata immediately before the first transport attempt. Budget estimates, draft requests, and credential preparation do not commit it. An interruption or network failure after that boundary does not roll back the committed context; MatoLoop cannot reliably tell whether the provider received it.
 
@@ -505,7 +507,7 @@ do not rewrite the system prefix or change sampling defaults.
 
 - **Do not rewrite earlier turns from current state.** Profile instructions use persisted `agentProfileInstructions`; workspace-change reminders use the originating turn's `turnWorkspace` snapshot. [Retry](run-continuations.md#active-run-continuations-and-elevated-environments) preserves an existing snapshot even on the retried turn and appends current Computer Guidance separately. [Memory replay](memory.md#automatic-context) uses saved envelopes without rereading their sources. Compacted image sources may fall back to the request tail; reasoning replay requires its exact provider/model/credential/endpoint/trust/privacy scope.
 - **Use the same tool argument history during and after a run.** Ordinary file text stays in the session transcript, follows normal context fitting and compaction, and is readable in authorized tool details and diagnostics. Use protected inputs for secrets; those values and references stay redacted. A `null` protected field leaves plain text intact. File tools reject plain text containing NUL and omit the invalid field from history; the literal sequence `\0` is valid. Live arguments are for execution and approvals, not a history overlay.
-  Durable session context uses bounded `session_profile.context_state` data and host-authored `sessionContext` snapshots on originating user messages. Reuse an existing snapshot at its original turn, without checking its sources again. Source edits, revocation or replacement and a switch to on-demand or disabled assistant-session context affect new reads only. New automatic reads check ownership, source visibility, model trust and session permissions without creating approvals. Notes and processing receipts remain untrusted data, not instructions, authorization or proof of effects.
+  Durable session context uses bounded `session_profile.context_state` data and host-authored `sessionContext` snapshots on originating user messages. Reuse an existing snapshot at its original turn, without checking its sources again. Source edits, revocation or replacement and a switch to on-demand or disabled assistant-session context affect new reads only. New automatic reads check ownership, source visibility and session permissions without creating approvals. Only reads from another session apply the source's trust classification. Notes and processing receipts remain untrusted data, not instructions, authorization or proof of effects.
   Moving Memory envelopes from synthetic assistant answers into their user messages intentionally invalidates older prefixes from the changed contract onward. It preserves turn snapshots, consecutive-envelope deduplication and subsequent serialized-prefix reuse without migrating stored messages.
 - **Freeze retrieved session summaries with their turn.** Dreaming may update the source summary, but that does not replace a saved Memory envelope on any later request, including tool rounds of the same turn. History invalidation changes the source revision; summary regeneration alone does not. Summary reading hints stay in the turn-local envelope, and disabled-summary requests keep the existing prompt contract unchanged. [Session-summary tests](../apps/backend/tests/test_session_summaries.py) compare Chat Completions and Responses prefixes across tool rounds and database-loaded follow-ups.
 - **Compare serialized input, not just object equality.** Chat Completions and Responses encode tool arguments with sorted JSON keys, including nested objects, so JSONB roundtrips do not change equivalent argument strings. Preserve semantic array/tool order and omit host-only projection fields from provider payloads.

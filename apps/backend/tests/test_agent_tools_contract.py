@@ -4492,7 +4492,7 @@ async def test_historical_secret_input_filters_expired_references(tmp_path, tool
     )
     projected = _projection_messages(
         "System", None, [*context.db.scalars.return_value.all.return_value, reader, page],
-        TrustLevel.PRIVATE, available_secret_references=await available_secret_references(
+        available_secret_references=await available_secret_references(
             context.db, context.session, context.one_time_secrets,
         ),
     )
@@ -4541,7 +4541,7 @@ async def test_session_tool_result_read_pages_survive_projection(tmp_path, tool_
             id=uuid4(), session_id=context.session.id, role="tool",
             tool_call_id=call.id, content=result.content, trust_level="public",
         )
-        projected = _projection_messages("System", None, [reader, page], TrustLevel.PUBLIC)
+        projected = _projection_messages("System", None, [reader, page])
         payload = json.loads(next(item["content"] for item in projected if item["role"] == "tool"))
         assert payload["content"]
         assert payload["toolName"] == tool_name
@@ -4606,7 +4606,7 @@ async def test_session_read_replays_verified_tool_result_and_nested_page(tmp_pat
                        trust_level="public", content=history.content)
 
     def replay(sources):
-        projected = _projection_messages("System", None, [*sources, history_call, snapshot], TrustLevel.PUBLIC)
+        projected = _projection_messages("System", None, [*sources, history_call, snapshot])
         content = next(item["content"] for item in projected if item.get("tool_call_id") == call.id)
         return {item["id"]: item["content"] for item in json.loads(content)["messages"] if item["role"] == "tool"}
 
@@ -4627,7 +4627,7 @@ async def test_session_read_replays_verified_tool_result_and_nested_page(tmp_pat
     page.content = json.dumps({**json.loads(page_result.content), "messageId": str(uuid4()), "toolName": "read"})
     # A mismatch blocks the changed page, not an earlier, independent capture.
     assert json.loads(replay(records)[str(page.id)]) == json.loads(page_result.content)
-    changed = _projection_messages("System", None, records, TrustLevel.PUBLIC)
+    changed = _projection_messages("System", None, records)
     assert json.loads(changed[-1]["content"])["redactedNestedToolResult"] is True
     page.content = page_result.content
     source.trust_level = "private"
@@ -4662,7 +4662,7 @@ def test_history_replays_captured_private_result_in_own_session(name) -> None:
         if not sources:
             excerpt["privateToolSource"] = True
             stored.content = json.dumps(payload)
-        projected = _projection_messages("System", None, [*sources, caller, stored], TrustLevel.PUBLIC)
+        projected = _projection_messages("System", None, [*sources, caller, stored])
         assert all(value in projected[-1]["content"] for value in (child.content, "private.png"))
 
 
@@ -4710,16 +4710,15 @@ async def test_session_tool_result_read_preserves_captured_results_across_pages(
         )
         reader.tool_calls[0]["arguments"] = dict(call.arguments)
         projected = _projection_messages(
-            "System", None, [*context.db.scalars.return_value.all.return_value, reader, page], TrustLevel.PUBLIC,
+            "System", None, [*context.db.scalars.return_value.all.return_value, reader, page],
         )
         restored = json.loads(next(item["content"] for item in projected if item.get("tool_call_id") == call.id))
         assert restored["content"] == payload["content"]
-        # No serialized marker authorizes partial JSON after a trust change.
-        for target in (TrustLevel.PUBLIC, TrustLevel.PRIVATE):
-            projected = _projection_messages("System", None, [reader, page], target)
-            filtered = json.loads(next(item["content"] for item in projected if item["role"] == "tool"))
-            assert filtered["content"] == ""
-            assert filtered["redactedNestedToolResult"] is True
+        # A serialized marker cannot authorize partial JSON without the source records.
+        projected = _projection_messages("System", None, [reader, page])
+        filtered = json.loads(next(item["content"] for item in projected if item["role"] == "tool"))
+        assert filtered["content"] == ""
+        assert filtered["redactedNestedToolResult"] is True
     assert "private secret" in "".join(chunks)
     json.loads("".join(chunks))
 
@@ -4818,7 +4817,7 @@ async def test_session_tool_result_read_without_reason_survives_projection(
         id=uuid4(), session_id=context.session.id, role="tool",
         tool_call_id=call.id, content=result.content, trust_level=trust_level.value,
     )
-    projected = _projection_messages("System", None, [reader, page], trust_level)
+    projected = _projection_messages("System", None, [reader, page])
     payload = json.loads(next(item["content"] for item in projected if item["role"] == "tool"))
     assert payload["messageId"] == str(message.id)
     assert payload["content"] == message.content

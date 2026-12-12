@@ -27,7 +27,7 @@ from mato_loop_backend.permissions.policy import (
 from mato_loop_backend.sessions import service, templates
 from mato_loop_backend.sessions.contracts import SessionCreateRequest
 from mato_loop_backend.sessions.serialization import message_payload
-from mato_loop_backend.settings import AiSettings, TrustLevel
+from mato_loop_backend.settings import AiSettings
 from mato_loop_backend.settings.models import (
     BUILD_PROFILE_ID,
     PLAN_PROFILE_ID,
@@ -197,7 +197,7 @@ async def test_stored_private_note_keeps_its_source_link_outside_the_brief(monke
     assert session.trust_level == "private"
     assert message_payload(message)["handoffSourceSessionId"] == str(source_id)
     assert message.content == "Private idea"
-    assert "Private idea" not in message_dict(message, target_trust_level=TrustLevel.PUBLIC)["content"]
+    assert message.trust_level == "private"
 
 
 def test_handoff_note_is_context_for_later_runs_only():

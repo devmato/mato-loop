@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from sqlalchemy import String, select
 
 from mato_loop_backend.models import AgentRun, ApprovalRequest, Message, QuestionRequest
-from mato_loop_backend.settings import TrustLevel
 
 
 def projection_copy(item):
@@ -121,16 +120,14 @@ async def existing_action(db, session, run, call, permission):
 
 
 async def interaction_context(db, session, run, records):
-    """Only same-session, same-trust request details; never include protected input."""
+    """Only same-session request details; never include protected input."""
     approvals = list((await db.scalars(select(ApprovalRequest).join(AgentRun, AgentRun.id == ApprovalRequest.run_id).where(
         ApprovalRequest.session_id == session.id, ApprovalRequest.user_id == session.user_id,
         ApprovalRequest.status == "pending", AgentRun.session_id == session.id,
-        AgentRun.trust_level == run.trust_level if run.trust_level == TrustLevel.PUBLIC.value else True,
     ).order_by(ApprovalRequest.created_at, ApprovalRequest.id))).all())
     questions = list((await db.scalars(select(QuestionRequest).join(AgentRun, AgentRun.id == QuestionRequest.run_id).where(
         QuestionRequest.session_id == session.id, AgentRun.session_id == session.id,
         QuestionRequest.status == "pending",
-        AgentRun.trust_level == run.trust_level if run.trust_level == TrustLevel.PUBLIC.value else True,
     ).order_by(QuestionRequest.created_at, QuestionRequest.id))).all())
     active_roots = set((await db.scalars(select(AgentRun.id).where(
         AgentRun.session_id == session.id, AgentRun.id != run.id,

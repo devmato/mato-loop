@@ -35,7 +35,6 @@ from mato_loop_backend.settings.models import (
     IntegrationSettings,
     ModelConfig,
     ToolSettings,
-    TrustLevel,
     general_profile,
 )
 from mato_loop_backend.tools.catalog import tool_registry
@@ -622,7 +621,7 @@ async def test_youtube_research_discovers_transcript_tool(monkeypatch, skill_lib
     assert 'Call call_tool with name "fetch_transcript"' in json.loads(rejected["content"])["repair"]
     assert "Erlenpfad" in requests[-1]["messages"][-1]["content"]
     assert any(call["name"] == "fetch_transcript" for item in records for call in item.tool_calls or [])
-    replay = _projection_messages("System", None, records, TrustLevel.PUBLIC)
+    replay = _projection_messages("System", None, records)
     assert [call for msg in replay for call in msg.get("tool_calls") or [] if call["id"] == "captions"] == [
         {"id": "captions", "name": "call_tool", "arguments": {"name": "fetch_transcript", "arguments": {"url": url}}},
     ]

@@ -195,7 +195,7 @@ async def test_session_discovery_sends_sonobin_context_without_a_memory(source):
     text, memory_count, episode_count = turn.candidates[0]
     prepared = await ProviderService.prepare_request(
         provider=provider, model=model, tools=[], pseudonymization_enabled=False,
-        messages=_projection_messages("System", None, [latest], TrustLevel.PUBLIC, memory_context=text),
+        messages=_projection_messages("System", None, [latest], memory_context=text),
     )
     wire = json.dumps(provider_module._chat_body(prepared.request)["messages"], ensure_ascii=False)
     assert (memory_count, episode_count) == (0, 1)

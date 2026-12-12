@@ -20,7 +20,6 @@ from mato_loop_backend.models import (
     Message,
     QuestionRequest,
 )
-from mato_loop_backend.settings import TrustLevel
 
 
 async def test_review_runs_while_waiting_but_resolution_cannot_execute_concurrently():
@@ -54,10 +53,9 @@ async def test_review_runs_while_waiting_but_resolution_cannot_execute_concurren
         await asyncio.gather(task, return_exceptions=True)
 
 
-@pytest.mark.parametrize("trust", ["private", "public"])
-async def test_pending_requests_are_context_not_interrupted_tool_execution(trust):
+async def test_pending_requests_are_context_not_interrupted_tool_execution():
     session = ChatSession(id=uuid4(), user_id=uuid4())
-    run = AgentRun(id=uuid4(), session_id=session.id, trust_level=trust)
+    run = AgentRun(id=uuid4(), session_id=session.id, trust_level="public")
     pending = ApprovalRequest(id=uuid4(), run_id=uuid4(), title="Move event", summary="Tuesday to Wednesday",
                               status="pending", payload={"toolCallId": "move"})
     question = QuestionRequest(id=uuid4(), run_id=pending.run_id, tool_call_id="secret", status="pending",
@@ -75,10 +73,9 @@ async def test_pending_requests_are_context_not_interrupted_tool_execution(trust
     view, context = await interaction_context(db, session, run, [call, result])
     assert "Move event" in context and "Protected prompt" not in context
     assert len(view[0].tool_calls) == 1 and len(call.tool_calls) == 3
-    projected = _projection_messages("System", None, view, TrustLevel(trust))
+    projected = _projection_messages("System", None, view)
     assert "count" in str(projected) and "tool.executionInterrupted" not in str(projected)
-    if trust == "public":
-        assert "agent_runs.trust_level" in str(db.scalars.await_args_list[0].args[0])
+    assert all("agent_runs.trust_level" not in str(query.args[0]) for query in db.scalars.await_args_list[:2])
 
 
 def test_resumed_review_retains_original_turn_and_real_crossed_tool_result():
@@ -95,7 +92,7 @@ def test_resumed_review_retains_original_turn_and_real_crossed_tool_result():
     run = AgentRun(id=first, input_message_id=user.id)
 
     def wire(view):
-        return _responses_input(_projection_messages("System", None, _model_order(view), TrustLevel.PUBLIC))
+        return _responses_input(_projection_messages("System", None, _model_order(view)))
 
     # The second run sends its request while the first is waiting, then waits itself.
     review = AgentRun(id=second, input_message_id=other.id)
@@ -133,7 +130,7 @@ def test_background_addition_does_not_change_the_executing_tasks_serialized_turn
 
     def serialized(records):
         view = run_records(records, run)
-        messages = _projection_messages("System", None, _model_order(view), TrustLevel.PUBLIC)
+        messages = _projection_messages("System", None, _model_order(view))
         return json.dumps(_responses_input(messages), sort_keys=True)
 
     before = serialized([user, call, result])

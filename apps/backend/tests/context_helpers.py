@@ -21,10 +21,10 @@ def _request_estimator(model, *, tools=None, target_trust_level=TrustLevel.PUBLI
     return estimate
 
 
-async def _build_context(db, **kwargs):
+async def _build_context(db, *, estimator_trust_level=TrustLevel.PUBLIC, **kwargs):
     return await ContextManager.build(
         db, **kwargs, estimate_request=_request_estimator(
             kwargs["model"], tools=kwargs["tool_schemas"],
-            target_trust_level=kwargs.get("target_trust_level", TrustLevel.PUBLIC),
+            target_trust_level=estimator_trust_level,
         ),
     )

@@ -11,7 +11,6 @@ from mato_loop_backend.agent.projection import (
 )
 from mato_loop_backend.agent.todos import session_todos
 from mato_loop_backend.models import ContextSummary, Message
-from mato_loop_backend.settings import TrustLevel
 from mato_loop_backend.tools.arguments import TodoWriteArguments
 
 
@@ -102,7 +101,7 @@ def test_checklist_checkpoint_preserves_prefix_and_chronological_updates() -> No
 
     def project(values):
         messages = _projection_messages(
-            "System", summary, values[values.index(latest_user):], TrustLevel.PUBLIC,
+            "System", summary, values[values.index(latest_user):],
             available_records=values,
         )
         _strip_projection_metadata(messages)
@@ -138,7 +137,7 @@ async def test_compacted_checklist_is_reconstructed_and_current_results_survive_
     summary = ContextSummary(covered_through_message_id=covered[-1].id, content="Summary")
     source = [user, *covered, *later, followup]
     projected = _projection_messages(
-        "System", summary, [user, *later, followup], TrustLevel.PUBLIC,
+        "System", summary, [user, *later, followup],
         available_records=source, current_turn_tool_output_tokens=0,
         omitted_tool_result_ids={later[-1].id},
     )

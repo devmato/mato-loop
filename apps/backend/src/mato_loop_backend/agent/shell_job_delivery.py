@@ -32,7 +32,7 @@ def is_shell_continuation(run: AgentRun, anchor: Message | None) -> bool:
 async def has_pending_shell_result(db: AsyncSession, run: AgentRun, records: list[Message]) -> bool:
     call_ids = []
     for record in records:
-        if record.role != "tool" or record.trust_level != run.trust_level or record.tool_call_id is None:
+        if record.role != "tool" or record.tool_call_id is None:
             continue
         host = (record.provider_data or {}).get("_matoloop", {})
         execution = host.get("shellExecution", {})
@@ -51,14 +51,13 @@ async def has_pending_shell_result(db: AsyncSession, run: AgentRun, records: lis
 class ShellCompletion:
     entry: QueuedMessage
     job: ShellJob
-    trust_level: str
     directory: str | None
     agent_revision: int | None
     request_id: UUID | None
 
     @property
-    def binding(self) -> tuple[UUID, int | None, str | None, str]:
-        return self.job.execution_agent_id, self.agent_revision, self.directory, self.trust_level
+    def binding(self) -> tuple[UUID, int | None, str | None]:
+        return self.job.execution_agent_id, self.agent_revision, self.directory
 
     def payload(self, delivered_at: datetime) -> dict:
         job = self.job
@@ -70,8 +69,8 @@ class ShellCompletion:
         }
 
 
-def _run_binding(run: AgentRun) -> tuple[UUID | None, int | None, str | None, str]:
-    return run.execution_agent_id, run.execution_agent_revision, run.current_directory_snapshot, run.trust_level
+def _run_binding(run: AgentRun) -> tuple[UUID | None, int | None, str | None]:
+    return run.execution_agent_id, run.execution_agent_revision, run.current_directory_snapshot
 
 
 def _message(run: AgentRun, session: ChatSession, results: list[ShellCompletion], *, inline: bool = False) -> Message:
@@ -159,7 +158,7 @@ async def _completion(
         anchor = await db.get(Message, UUID(request_id)) if request_id else None
     request = anchor if anchor and anchor.role == "user" and anchor.session_id == session.id else None
     await _validate_command(db, session, request)
-    return ShellCompletion(entry, job, result.trust_level, directory, origin.execution_agent_revision,
+    return ShellCompletion(entry, job, directory, origin.execution_agent_revision,
                            request.id if request else None)
 
 

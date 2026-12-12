@@ -31,12 +31,14 @@ def test_mode_inheritance_and_typed_context():
     assert SessionProfileSnapshot.model_validate(source().session_profile).context_state.revision == 1
 
 
-async def test_public_context_requires_sensitive_permission_even_current_session():
-    session = source()
+@pytest.mark.parametrize(("same_session", "capability"), [(True, "session.read"), (False, "session.read_sensitive")])
+async def test_private_context_only_requires_sensitive_permission_from_another_session(same_session, capability):
+    target = source()
+    session = target if same_session else ChatSession(id=uuid4(), user_id=target.user_id)
     db = AsyncMock(spec=AsyncSession)
-    db.scalar.return_value = session
-    _, permission = await context_session_permission(db, session, session.id, TrustLevel.PUBLIC)
-    assert permission.capability == "session.read_sensitive"
+    db.scalar.return_value = target
+    _, permission = await context_session_permission(db, session, target.id, TrustLevel.PUBLIC)
+    assert permission.capability == capability
 
 
 async def test_snapshot_is_turn_local_and_survives_revoked_permission(monkeypatch):
@@ -82,7 +84,7 @@ async def test_assistant_context_prefix_survives_mode_changes_and_revocation(mon
         for item in records:
             if item.id in staged:
                 item.provider_data = {"_matoloop": staged[item.id]}
-        messages = _projection_messages("Host rules.", None, records, TrustLevel.PRIVATE, session_contexts=contexts)
+        messages = _projection_messages("Host rules.", None, records, session_contexts=contexts)
         return _chat_body(ProviderRequest(model="test", messages=messages))["messages"]
 
     before = await wire([first], general_profile())
@@ -116,7 +118,7 @@ def test_own_context_results_survive_model_changes(tool_name, source_trust):
     assistant = Message(id=uuid4(), session_id=session_id, role="assistant", content="", tool_calls=[call], provider_data={})
     result = Message(id=uuid4(), session_id=session_id, role="tool", tool_call_id="read", trust_level=source_trust,
                      content='{"text":"private evidence","trust_level":"public"}', provider_data={})
-    projected = _projection_messages("System", None, [assistant, result], TrustLevel.PUBLIC)
+    projected = _projection_messages("System", None, [assistant, result])
     assert "private evidence" in projected[-1]["content"]
 
 

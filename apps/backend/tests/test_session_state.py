@@ -98,20 +98,21 @@ async def test_state_preparation_declares_write_and_delete_without_mutating():
     requests = await builtin_permissions(state.SessionStateArguments(operation="update_context", expected_revision=0, blocks=[]), context, "session_state")
     assert {request.capability for request in requests} == {"session.state.write", "session.state.delete", "session.read"}
     context.db.commit.assert_not_awaited()
-async def test_public_replacement_requires_sensitive_read(monkeypatch):
+
+
+async def test_public_replacement_of_own_context_uses_normal_read_permission(monkeypatch):
     context = tool_context()
     context.model_trust_level = TrustLevel.PUBLIC
     context.session.session_profile[state.CONTEXT_STATE_KEY] = {
         "revision": 0, "trust_level": "private", "blocks": [{"key": "note", "text": "private evidence"}],
     }
     context.db.scalar.return_value = context.session
-    allow = AsyncMock(side_effect=[True, False])
+    allow = AsyncMock(return_value=True)
     monkeypatch.setattr(state.tools_access, "allow", allow)
     result = await state._session_state(state.SessionStateArguments(
         operation="update_context", expected_revision=0, blocks=[state.ContextBlock(key="note", text="replacement")],
     ), context)
-    assert result.is_error and allow.call_args.args[1].capability == "session.read_sensitive"
-    context.db.commit.assert_not_awaited()
+    assert not result.is_error and allow.call_args.args[1].capability == "session.read"
 
 
 async def test_context_write_revoked_during_delete_approval_does_not_lock_or_persist(monkeypatch):

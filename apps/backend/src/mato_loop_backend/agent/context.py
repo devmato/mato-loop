@@ -41,7 +41,7 @@ from mato_loop_backend.providers.output_budget import (
     model_input_capacity,
     raw_input_budget,
 )
-from mato_loop_backend.settings.models import AgentRuntimeSettings, ModelConfig, TrustLevel
+from mato_loop_backend.settings.models import AgentRuntimeSettings, ModelConfig
 
 logger = logging.getLogger(__name__)
 
@@ -424,10 +424,10 @@ class ContextManager:
 
     @staticmethod
     def _assemble(
-        system_prompt, summary, selected, trust, *, observations=None, records=None,
+        system_prompt, summary, selected, *, observations=None, records=None,
         pending_updates: list[dict] | None = None, **projection_options,
     ) -> list[dict[str, Any]]:
-        messages = agent_projection._projection_messages(system_prompt, summary, selected, trust, **projection_options)
+        messages = agent_projection._projection_messages(system_prompt, summary, selected, **projection_options)
         destination = projection_options.get("replay_destination")
         if destination:
             sources = {str(item.id): item for item in selected if item.role == "user"}
@@ -455,7 +455,7 @@ class ContextManager:
         """Project a fitted fixture through the same placement rules, without storage or a model call."""
         if sent_updates:
             record_context_updates(records, sent_updates)
-        return ContextManager._assemble(system_prompt, summary, _model_order(records), TrustLevel.PUBLIC,
+        return ContextManager._assemble(system_prompt, summary, _model_order(records),
                                         observations=observations, pending_updates=pending_updates, **options)
 
     @staticmethod
@@ -521,7 +521,6 @@ class ContextManager:
         estimate_request: EstimateCallback,
         summarize_fitted: Callable[[Callable[[int], str], int], Awaitable[SummaryResult]] | None = None,
         summarize_prefix: PrefixSummaryCallback | None = None,
-        target_trust_level: TrustLevel = TrustLevel.PUBLIC,
         memory_context: str | None = None,
         memory_contexts: dict[UUID, str] | None = None,
         session_contexts: dict[UUID, str | dict[str, str]] | None = None,
@@ -745,7 +744,6 @@ class ContextManager:
                 system["content"],
                 projected_summary,
                 selected_records,
-                target_trust_level,
                 memory_context=memory_context,
                 memory_contexts=memory_contexts,
                 session_contexts=session_contexts,

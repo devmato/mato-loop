@@ -173,7 +173,6 @@ async def test_deferred_child_results_fit_small_context_with_retrieval_reference
         model=ModelConfig(provider_id=uuid4(), model_id="test", context_window_tokens=8000, max_output_tokens=512),
         settings=AgentRuntimeSettings(safety_reserve_tokens=0),
         summarize=AsyncMock(return_value=SummaryResult("Summary", None)),
-        target_trust_level=TrustLevel.PUBLIC,
     )
     assert projection.estimated_input_tokens <= projection.input_budget_tokens and all(
         value in str(projection.messages) for value in (str(child_id), str(result_id), "session_read")
@@ -191,21 +190,20 @@ def _shell_completion(session, run_id):
     return delivered
 
 
-def test_shell_job_evidence_requires_matching_session_not_trust():
+def test_shell_job_evidence_requires_matching_session():
     run_id = uuid4()
     delivered = _shell_completion(_session(), run_id)
 
-    def visible(recipient, trust):
+    def visible(recipient):
         messages = _projection_messages(
-            "System", None, [delivered], trust,
+            "System", None, [delivered],
             attachment_service=AttachmentService(run_id=recipient),
         )
         return messages[-1]["role"], "private shell evidence" in messages[-1]["content"]
 
-    assert [visible(run_id, TrustLevel.PRIVATE), visible(run_id, TrustLevel.PUBLIC),
-            visible(uuid4(), TrustLevel.PRIVATE)] == [("user", True)] * 3
+    assert [visible(run_id), visible(uuid4())] == [("user", True)] * 2
     delivered.session_id = uuid4()
-    assert visible(run_id, TrustLevel.PRIVATE) == ("assistant", False)
+    assert visible(run_id) == ("assistant", False)
 
 
 _WIRE_SERIALIZERS = [
@@ -281,7 +279,7 @@ async def test_shell_completion_fits_with_exit_code_and_readback():
     result = await _build_context(
         db, chat_session=session, records=[_message(session.id, "user", "Run the check."), done],
         system_prompt="System", tool_schemas=[], model=_model(context_window_tokens=3_000), settings=_settings(),
-        summarize=AsyncMock(), target_trust_level=TrustLevel.PRIVATE, attachment_service=AttachmentService(run_id=run_id),
+        summarize=AsyncMock(), estimator_trust_level=TrustLevel.PRIVATE, attachment_service=AttachmentService(run_id=run_id),
     )
     content = result.messages[-1]["content"]
     assert ("large preview" in content, str(job_id) in content, '"exitCode":7' in content,
@@ -305,7 +303,7 @@ async def test_compaction_includes_shell_job_tool_output_in_both_inputs(use_pref
     await _build_context(
         db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
         model=_model(context_window_tokens=12_000), settings=_settings(), force_checkpoint=True,
-        summarize=summarize, summarize_prefix=summarize_prefix, target_trust_level=TrustLevel.PRIVATE,
+        summarize=summarize, summarize_prefix=summarize_prefix, estimator_trust_level=TrustLevel.PRIVATE,
     )
     assert (summarize_prefix.await_count, "private job bytes" in str(summarize_prefix.await_args.args[2]),
             summarize.await_count, "private job bytes" in str(summarize.await_args)) == (1, True, int(not use_prefix), not use_prefix)
@@ -326,6 +324,9 @@ async def test_shell_completion_repairs_a_text_only_followup_call(monkeypatch):
     session.session_type = "chat"
     records = await AgentRuntime._records(db, session.id)
     completion = _shell_completion(session, run.id)
+    # The run retains its private snapshot even though the configured provider is now public.
+    run.trust_level = TrustLevel.PRIVATE.value
+    session.trust_level = TrustLevel.PRIVATE.value
     run.input_message_id = completion.id
     records.append(completion)
     db.get.side_effect = lambda model, _id: completion if model is Message else session
@@ -537,7 +538,7 @@ def test_memory_image_references_do_not_displace_current_pdf_previews() -> None:
         size_bytes=123, metadata_json={"pdfPreview": True},
     ) for _ in range(8)]
     messages = _projection_messages(
-        "System", None, [earlier, current], TrustLevel.PUBLIC,
+        "System", None, [earlier, current],
         memory_context="The user once worked on `old.png`.",
     )
     model = ModelConfig(provider_id=uuid4(), model_id="vision", supports_image_input=True)
@@ -805,7 +806,6 @@ def test_projection_marks_user_edited_tool_arguments_as_authoritative() -> None:
         "System",
         None,
         [assistant, tool, second_tool],
-        TrustLevel.PRIVATE,
     )
 
     assert projected[1]["tool_calls"][0]["arguments"] == {
@@ -852,12 +852,8 @@ def test_user_active_file_context_remains_stable_between_turns(onedrive: bool) -
             active.pop("sha256")
             active.update(root="onedrive", integrationId=str(uuid4()), itemId="item")
 
-    first_turn = _projection_messages(
-        "System", None, [previous], TrustLevel.PRIVATE
-    )
-    second_turn = _projection_messages(
-        "System", None, [previous, latest], TrustLevel.PRIVATE
-    )
+    first_turn = _projection_messages("System", None, [previous])
+    second_turn = _projection_messages("System", None, [previous, latest])
 
     assert first_turn[1] == second_turn[1]
     assert "old.txt" in second_turn[1]["content"]
@@ -877,7 +873,6 @@ def test_runtime_error_message_is_excluded_from_model_projection() -> None:
         "System",
         None,
         [user, error],
-        TrustLevel.PUBLIC,
     )
 
     assert [item["role"] for item in projected] == ["system", "user"]
@@ -986,7 +981,7 @@ def test_projection_omits_redacted_tool_arguments() -> None:
     ]
     tool = _message(session_id, "tool", '{"root":"files","edited":"note.txt"}')
     tool.tool_call_id = "edit"
-    projected = _projection_messages("System", None, [assistant, tool], TrustLevel.PUBLIC)
+    projected = _projection_messages("System", None, [assistant, tool])
 
     assert projected[1]["tool_calls"][0]["arguments"] == {"root": "files", "path": "note.txt"}
 
@@ -1010,9 +1005,7 @@ def test_message_projection_translates_historical_file_roots_for_models() -> Non
     tool = _message(session_id, "tool", '{"root":"workspace","copied":"a.txt"}')
     tool.tool_call_id = "copy"
 
-    projected = _projection_messages(
-        "System", None, [user, assistant, tool], TrustLevel.PRIVATE
-    )
+    projected = _projection_messages("System", None, [user, assistant, tool])
 
     assert projected[2]["tool_calls"][0]["arguments"] == {
         "source_root": "files",
@@ -1044,7 +1037,7 @@ def test_message_projection_does_not_present_redacted_qr_content_as_failure() ->
     )
 
 
-def test_stored_memory_result_is_the_same_for_each_target() -> None:
+def test_projection_keeps_the_stored_memory_result() -> None:
     session = _session()
     assistant = _message(session.id, "assistant", "Ich prüfe das Memory.")
     assistant.tool_calls = [{"id": "memory-1", "name": "memory_retrieve", "arguments": {}}]
@@ -1058,21 +1051,12 @@ def test_stored_memory_result_is_the_same_for_each_target() -> None:
     )
     tool.tool_call_id = "memory-1"
 
-    public_messages = _projection_messages(
-        "System", None, [assistant, tool], TrustLevel.PUBLIC
-    )
-    private_messages = _projection_messages(
-        "System", None, [assistant, tool], TrustLevel.PRIVATE
-    )
+    projected = _projection_messages("System", None, [assistant, tool])
 
-    public_result = next(item for item in public_messages if item["role"] == "tool")
-    private_content = next(
-        item for item in private_messages if item["role"] == "tool"
-    )["content"]
-    assert public_result["content"] == private_content == tool.content
+    assert next(item["content"] for item in projected if item["role"] == "tool") == tool.content
 
 
-def test_public_projection_keeps_captured_memory_inside_session_read() -> None:
+def test_projection_keeps_captured_memory_inside_session_read() -> None:
     session = _session()
     assistant = _message(session.id, "assistant", "Ich lese die Session.")
     assistant.tool_calls = [{"id": "session-1", "name": "session_read", "arguments": {}}]
@@ -1089,22 +1073,13 @@ def test_public_projection_keeps_captured_memory_inside_session_read() -> None:
     )
     tool.tool_call_id = "session-1"
 
-    public_messages = _projection_messages(
-        "System", None, [assistant, tool], TrustLevel.PUBLIC
-    )
-    private_messages = _projection_messages(
-        "System", None, [assistant, tool], TrustLevel.PRIVATE
-    )
+    projected = _projection_messages("System", None, [assistant, tool])
 
-    public_result = next(item for item in public_messages if item["role"] == "tool")
-    assert "geheim" in public_result["content"]
-    assert "geheim" in next(
-        item for item in private_messages if item["role"] == "tool"
-    )["content"]
+    assert "geheim" in next(item["content"] for item in projected if item["role"] == "tool")
     assert "geheim" not in _summary_source(None, [assistant, tool])
 
 
-def test_public_projection_infers_paginated_memory_result_in_session_read() -> None:
+def test_projection_infers_paginated_memory_result_in_session_read() -> None:
     session = _session()
     assistant = _message(session.id, "assistant", "Ich lese die nächste Seite.")
     assistant.tool_calls = [{"id": "session-1", "name": "session_read", "arguments": {}}]
@@ -1131,10 +1106,9 @@ def test_public_projection_infers_paginated_memory_result_in_session_read() -> N
     )
     tool.tool_call_id = "session-1"
 
-    result = _projection_messages("System", None, [assistant, tool], TrustLevel.PUBLIC)
+    result = _projection_messages("System", None, [assistant, tool])
 
-    public_result = next(item for item in result if item["role"] == "tool")
-    assert "geheim" in public_result["content"]
+    assert "geheim" in next(item["content"] for item in result if item["role"] == "tool")
 
 
 def test_projection_sanitizes_memory_inside_tool_result_read() -> None:
@@ -1162,11 +1136,9 @@ def test_projection_sanitizes_memory_inside_tool_result_read() -> None:
     )
     tool.tool_call_id = "result-1"
 
-    private_messages = _projection_messages(
-        "System", None, [assistant, tool], TrustLevel.PRIVATE
-    )
+    projected = _projection_messages("System", None, [assistant, tool])
 
-    content = next(item for item in private_messages if item["role"] == "tool")[
+    content = next(item for item in projected if item["role"] == "tool")[
         "content"
     ]
     assert "öffentlich" not in content
@@ -1197,14 +1169,14 @@ def test_projection_redacts_partial_sensitive_or_untyped_tool_result_read_conten
     )
     tool.tool_call_id = "result-1"
 
-    messages = _projection_messages("System", None, [assistant, tool], TrustLevel.PRIVATE)
+    messages = _projection_messages("System", None, [assistant, tool])
 
     content = next(item for item in messages if item["role"] == "tool")["content"]
     assert "private fragment" not in content
     assert "redactedNestedToolResult" in content
 
 
-def test_public_projection_pairs_reused_tool_ids_with_their_own_turn() -> None:
+def test_projection_pairs_reused_tool_ids_with_their_own_turn() -> None:
     session = _session()
     memory_call = _message(session.id, "assistant", "Memory")
     memory_call.tool_calls = [{"id": "reused", "name": "memory_retrieve"}]
@@ -1223,7 +1195,6 @@ def test_public_projection_pairs_reused_tool_ids_with_their_own_turn() -> None:
         "System",
         None,
         [memory_call, memory_result, other_call, other_result],
-        TrustLevel.PUBLIC,
     )
 
     tool_results = [item["content"] for item in result if item["role"] == "tool"]
@@ -1238,9 +1209,7 @@ def test_projection_discards_orphaned_tool_results() -> None:
     orphan.tool_call_id = "deleted-call"
     latest_user = _message(session.id, "user", "Neue Frage")
 
-    projected = _projection_messages(
-        "System", None, [answer, orphan, latest_user], TrustLevel.PRIVATE
-    )
+    projected = _projection_messages("System", None, [answer, orphan, latest_user])
 
     assert [item["role"] for item in projected] == ["system", "assistant", "user"]
     assert all("verwaistes Ergebnis" not in item["content"] for item in projected)
@@ -1267,7 +1236,7 @@ async def test_historical_reader_reference_targets_original_page_and_keeps_compu
         "mato_loop_backend.agent.projection._tool_result_page",
         Mock(side_effect=AssertionError("Omitted pages must not be rebuilt")),
     )
-    projected = _projection_messages("System", None, records, TrustLevel.PRIVATE)
+    projected = _projection_messages("System", None, records)
     projected, _ = await service_module._provider_projection(
         projected, supports_image_input=False,
     )
@@ -1296,7 +1265,7 @@ def test_projection_preserves_the_requested_page_of_a_page() -> None:
         source = _message(session.id, "tool", json.dumps(expected))
         source.tool_call_id = f"reader-{index}"
         records.extend([reader, source])
-    projected = _projection_messages("System", None, records, TrustLevel.PRIVATE)
+    projected = _projection_messages("System", None, records)
     assert json.loads(next(item["content"] for item in projected if item.get("tool_call_id") == "reader-1")) == expected
 
 
@@ -1328,7 +1297,7 @@ async def test_selected_computer_metadata_does_not_relocate_session_files(bound)
     result.tool_call_id = "write"
     binding = {"executionAgentId": str(uuid4()), "executionAgentAlias": "Server"}
     result.provider_data = {"_matoloop": binding} if bound else {}
-    projected = _projection_messages("System", None, [call, result], TrustLevel.PRIVATE)
+    projected = _projection_messages("System", None, [call, result])
     projected, _ = await service_module._provider_projection(
         projected, supports_image_input=False,
     )
@@ -1392,12 +1361,12 @@ async def test_recorded_computers_preserve_provider_request_prefix(serialize, hi
         result.provider_data = {"_matoloop": {"executionAgentId": str(agent_id), "executionAgentAlias": "Server"}}
         records.extend([call, result])
         if collection:
-            compact = json.loads(_projection_messages(system, None, records, TrustLevel.PRIVATE)[-1]["content"])
+            compact = json.loads(_projection_messages(system, None, records)[-1]["content"])
             assert compact[items][0][token] == f"{prefix}:{result.id}:0"
         elif large_result == "attachment":
             assert "Do not call provide_file" in message_dict(result)["content"]
         elif large_result:
-            preview = json.loads(_projection_messages(system, None, records, TrustLevel.PRIVATE)[-1]["content"])
+            preview = json.loads(_projection_messages(system, None, records)[-1]["content"])
             assert preview["toolOutputShortened"] and preview["toolResultReference"]["arguments"]["message_id"] == str(result.id)
             assert len(json.dumps(preview)) < 20_000
             assert "first" in str(preview) and "last" in str(preview)
@@ -1413,7 +1382,7 @@ async def test_recorded_computers_preserve_provider_request_prefix(serialize, hi
                 record.provider_data = json.loads(json.dumps(record.provider_data, sort_keys=True))
         prepared = await ProviderService.prepare_request(
             provider=provider, model=model, tools=[], pseudonymization_enabled=False,
-            messages=_projection_messages(system, None, records, TrustLevel.PRIVATE),
+            messages=_projection_messages(system, None, records),
         )
         bodies.append(serialize(prepared.request))
     retained = {**bodies[1], history_key: bodies[1][history_key][:len(bodies[0][history_key])]}
@@ -1704,7 +1673,7 @@ async def test_compaction_fallback_uses_reauthorized_skill_text_instead_of_saved
     build = partial(
         _build_context, db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
         model=model, settings=_settings(), summarize=summarize, replay_destination=destination,
-        target_trust_level=TrustLevel.PRIVATE, pseudonymization_enabled=True, load_skill_results=load_results,
+        estimator_trust_level=TrustLevel.PRIVATE, pseudonymization_enabled=True, load_skill_results=load_results,
     )
     projection = await build()
     prepared = await ProviderService.prepare_request(
@@ -1851,7 +1820,7 @@ def test_computer_selection_reappears_after_a_turn_without_a_computer():
     session = _session()
     turns = [_message(session.id, "user", text) for text in ("Start", "Continue", "No computer", "Resume")]
     contexts = {turn.id: {"selection": "Computer A"} for turn in (turns[0], turns[1], turns[3])}
-    messages = _projection_messages("System", None, turns, TrustLevel.PUBLIC, session_contexts=contexts)
+    messages = _projection_messages("System", None, turns, session_contexts=contexts)
     assert ["Computer A" in m["content"] for m in messages if m["role"] == "user"] == [True, False, False, True]
 
 
@@ -2087,7 +2056,7 @@ def test_generic_preview_keeps_readback_reference_under_context_pressure() -> No
     result = _message(session.id, "tool", json.dumps({"id": "item", "data": "x" * 20_000}))
     result.tool_call_id = "result"
     messages = _projection_messages(
-        "System", None, [call, result], TrustLevel.PRIVATE, current_turn_tool_output_tokens=500,
+        "System", None, [call, result], current_turn_tool_output_tokens=500,
     )
     assert json.loads(messages[-1]["content"])["toolResultReference"]["arguments"]["message_id"] == str(result.id)
 
@@ -2101,7 +2070,7 @@ def test_shortened_grouped_grep_preview_references_original_length() -> None:
     result.tool_call_id = "grep"
     result.provider_data = {"_matoloop": {"grepProjection": "grouped-v1"}}
 
-    messages = _projection_messages("System", None, [call, result], TrustLevel.PRIVATE)
+    messages = _projection_messages("System", None, [call, result])
 
     assert json.loads(messages[-1]["content"])["toolResultReference"]["totalCharacters"] == len(result.content)
 
@@ -2117,7 +2086,7 @@ def test_new_browser_tab_keeps_its_id_and_readback_reference_under_pressure() ->
     }))
     result.tool_call_id = "open"
     messages = _projection_messages(
-        "System", None, [call, result], TrustLevel.PRIVATE, current_turn_tool_output_tokens=25,
+        "System", None, [call, result], current_turn_tool_output_tokens=25,
     )
     page = json.loads(messages[-1]["content"])
     assert (page["tabId"], page["toolResultReference"]["arguments"]) == (
@@ -2151,7 +2120,7 @@ def test_tool_definition_can_disable_generic_output_preview(monkeypatch, source)
     if source == "dynamic":
         result.provider_data = {"_matoloop": {"outputPreview": False}}
     records = [call, result, _message(session.id, "user", "Continue without integrations.")]
-    messages = _projection_messages("System", None, records, TrustLevel.PRIVATE)
+    messages = _projection_messages("System", None, records)
     assert messages[-2]["content"] == result.content
 
 
@@ -2217,8 +2186,8 @@ def test_projection_preserves_tool_outputs_across_user_turns() -> None:
         answer,
         recent_user, recent_call, recent_result,
     ]
-    previous = _projection_messages("System", None, records, TrustLevel.PRIVATE)
-    projected = _projection_messages("System", None, [*records, latest_user], TrustLevel.PRIVATE)
+    previous = _projection_messages("System", None, records)
+    projected = _projection_messages("System", None, [*records, latest_user])
 
     tool_results = [item["content"] for item in projected if item["role"] == "tool"]
     assert tool_results == [item["content"] for item in previous if item["role"] == "tool"]
@@ -2236,7 +2205,7 @@ def test_projection_preserves_tool_outputs_across_user_turns() -> None:
     assert "[Stored tool result: webfetch]" in summary_source
 
 
-def test_public_projection_receives_authorized_private_history() -> None:
+def test_projection_keeps_authorized_private_history() -> None:
     session = _session()
     assistant = _message(session.id, "assistant", "Normale Antwort")
     assistant.trust_level = TrustLevel.PRIVATE.value
@@ -2258,7 +2227,6 @@ def test_public_projection_receives_authorized_private_history() -> None:
         "System",
         None,
         [assistant, tool_result, latest_user],
-        TrustLevel.PUBLIC,
     )
 
     content = next(item["content"] for item in projected if item["role"] == "tool")
@@ -2347,7 +2315,7 @@ def test_browser_inspection_projection_is_lossless_and_append_stable() -> None:
         append_output(original, name="example"),
     ]
     canonical = [(item.content, deepcopy(item.provider_data), deepcopy(item.tool_calls)) for item in records]
-    projected = _projection_messages("System", None, records, TrustLevel.PRIVATE)
+    projected = _projection_messages("System", None, records)
     by_id = {item.id: output for item, output in zip(records, projected[1:], strict=True)}
 
     for tool, source in ((first, inspection), (second, second_inspection)):
@@ -2372,7 +2340,7 @@ def test_browser_inspection_projection_is_lossless_and_append_stable() -> None:
         message_dict(item)["provider_data"] for item in records
     ]
     append_output(original)
-    appended = _projection_messages("System", None, records, TrustLevel.PRIVATE)
+    appended = _projection_messages("System", None, records)
     assert appended[:len(projected)] == projected
     assert json.dumps(appended[:len(projected)]) == json.dumps(projected)
     assert appended[-1]["content"] == by_id[first.id]["content"]
@@ -2519,7 +2487,6 @@ def test_projection_distributes_current_tool_output_budget_fairly() -> None:
         "System",
         None,
         [user, assistant, first, second],
-        TrustLevel.PRIVATE,
         current_turn_tool_output_tokens=300,
     )
 
@@ -2545,7 +2512,7 @@ def test_omitted_current_mail_result_keeps_its_exact_reader_reference() -> None:
     result.tool_call_id = "mail"
 
     projected = _projection_messages(
-        "System", None, [user, call, result], TrustLevel.PRIVATE,
+        "System", None, [user, call, result],
         current_turn_tool_output_tokens=20,
     )
 
@@ -2571,7 +2538,7 @@ def test_large_webfetch_pdf_keeps_its_image_and_original_reference(continuing, b
     if continuing:
         records.append(_message(session.id, "user", "Continue"))
     projected = _projection_messages(
-        "System", None, records, TrustLevel.PRIVATE, current_turn_tool_output_tokens=budget,
+        "System", None, records, current_turn_tool_output_tokens=budget,
     )
     projected_result = next(item for item in projected if item["role"] == "tool")
     payload = json.loads(projected_result["content"])
@@ -2610,7 +2577,6 @@ def test_current_tool_output_budget_keeps_small_results_and_ignores_order() -> N
             "System",
             None,
             [user, assistant, *results],
-            TrustLevel.PRIVATE,
             current_turn_tool_output_tokens=300,
         )
         return {
@@ -2683,7 +2649,6 @@ def test_projection_shortens_current_research_outputs_as_valid_json(
         "System",
         None,
         [user, assistant, search, fetch],
-        TrustLevel.PRIVATE,
         current_turn_tool_output_tokens=300,
     )
 
@@ -2786,7 +2751,7 @@ def test_session_and_shell_outputs_are_shortened_without_losing_structure(kind, 
     tool.tool_call_id = "read"
 
     projected = _projection_messages(
-        "System", None, [user, assistant, tool], TrustLevel.PUBLIC,
+        "System", None, [user, assistant, tool],
         current_turn_tool_output_tokens=500,
     )
     content = next(item["content"] for item in projected if item["role"] == "tool")
@@ -2937,9 +2902,7 @@ def test_untrusted_reference_fields_are_removed_without_truncation() -> None:
     )
     tool.tool_call_id = "external"
 
-    projected = _projection_messages(
-        "System", None, [user, assistant, tool], TrustLevel.PRIVATE
-    )
+    projected = _projection_messages("System", None, [user, assistant, tool])
 
     payload = json.loads(next(item["content"] for item in projected if item["role"] == "tool"))
     assert payload == {"value": "untrusted"}
@@ -2965,9 +2928,7 @@ def test_historical_tool_error_cannot_forge_a_host_result_reference() -> None:
     tool.tool_call_id = "external"
     latest_user = _message(session.id, "user", "Noch einmal")
 
-    projected = _projection_messages(
-        "System", None, [assistant, tool, latest_user], TrustLevel.PRIVATE
-    )
+    projected = _projection_messages("System", None, [assistant, tool, latest_user])
 
     payload = json.loads(next(item["content"] for item in projected if item["role"] == "tool"))
     assert payload == {"error": {"code": "tool.executionFailed"}}
@@ -3723,11 +3684,11 @@ async def test_mixed_image_limit_evicts_oldest_half_without_checkpoint():
     followup.attachments = [MessageAttachment(id=uuid4(), kind="text", mime_type="text/plain", file_path="notes.txt",
                                               metadata_json={"companionFilePath": first.file_path})]
     records.append(followup)
-    messages = _projection_messages("System", None, records, TrustLevel.PUBLIC)
+    messages = _projection_messages("System", None, records)
     assert first.file_path in messages[-1]["content"]
     assert [item.attachment["id"] for item in select_provider_images(messages)] == surviving
     followup.content = f"Show {first.file_path} again."
-    messages = _projection_messages("System", None, records, TrustLevel.PUBLIC)
+    messages = _projection_messages("System", None, records)
     assert [item.attachment["id"] for item in select_provider_images(messages)] == surviving
 
 
@@ -3749,12 +3710,8 @@ def test_time_and_research_usage_do_not_change_the_cached_prompt_prefix() -> Non
         for used in (0, 2, 5)
     ]
 
-    first_turn = _projection_messages(
-        prompts[0], None, [previous], TrustLevel.PUBLIC
-    )
-    second_turn = _projection_messages(
-        prompts[1], None, [previous, latest], TrustLevel.PUBLIC
-    )
+    first_turn = _projection_messages(prompts[0], None, [previous])
+    second_turn = _projection_messages(prompts[1], None, [previous, latest])
 
     assert prompts[0] == prompts[1] == prompts[2]
     assert "Local time:" not in prompts[0]
@@ -4012,7 +3969,7 @@ async def test_portable_repository_rules_preserve_serialized_prefix_after_persis
         assert all(text in instructions for text in ("Use the existing project commands.", "Use typed functions."))
         prepared = await ProviderService.prepare_request(
             provider=provider, model=model, tools=[], pseudonymization_enabled=False,
-            messages=_projection_messages("System\n" + instructions, None, records, TrustLevel.PRIVATE),
+            messages=_projection_messages("System\n" + instructions, None, records),
         )
         bodies.append(serialize(prepared.request))
     retained = {**bodies[1], history_key: bodies[1][history_key][:len(bodies[0][history_key])]}
@@ -4439,7 +4396,7 @@ async def test_context_raw_budget_boundary_fits_provider_allocation(manual, prom
     estimate = _request_estimator(model)
     reminder = {"role": "user", "content": "<system-reminder>\nHost runtime state, not a new user request:\nTool budget exhausted.\n</system-reminder>"}
     framing = await estimate(
-        [*_projection_messages("System", None, [current], TrustLevel.PUBLIC), reminder],
+        [*_projection_messages("System", None, [current]), reminder],
     )
     current.content = "x" * (capacity - framing)
     db = AsyncMock(spec=AsyncSession)
@@ -5370,7 +5327,7 @@ def test_unsnapshotted_runtime_instructions_are_current_projection_only(delegate
     for selected in (records, [*records, *_tool_segment(session.id, 0)]):
         for _ in range(2):
             messages = _projection_messages(
-                system, None, selected, TrustLevel.PRIVATE,
+                system, None, selected,
                 runtime_instructions=agent_profile_runtime_instructions(profile, delegated=delegated),
             )
             users = [message["content"] for message in messages if message["role"] == "user"]
@@ -5379,10 +5336,10 @@ def test_unsnapshotted_runtime_instructions_are_current_projection_only(delegate
             assert sum(str(message.get("content", "")).count(profile.runtime_instructions)
                        for message in messages) == 1
     assert current.content == "Inspect the code"
-    switched = _projection_messages(system, None, records, TrustLevel.PRIVATE,
+    switched = _projection_messages(system, None, records,
                                    runtime_instructions="Use the updated workflow.")
     assert "Never publish changes." not in str(switched)
-    cleared = _projection_messages(system, None, records, TrustLevel.PRIVATE)
+    cleared = _projection_messages(system, None, records)
     assert cleared[-1]["content"] == current.content
 
 
@@ -5454,7 +5411,7 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     assert 'Configured response language (data): "fr"' in guidance
     user_id = next(item.id for item in reversed(records) if item.role == "user")
     saved_session_context = {user_id: "[Untrusted saved session context] Original durable note"}
-    first = _projection_messages(system, None, records, TrustLevel.PRIVATE,
+    first = _projection_messages(system, None, records,
                                  memory_context="Earlier memory", memory_contexts={user_id: "Earlier memory"},
                                  session_contexts=saved_session_context,
                                  runtime_instructions=projections[0]["runtime_instructions"],
@@ -5472,7 +5429,7 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
         record.tool_calls = json.loads(json.dumps(record.tool_calls, sort_keys=True))
     second = _projection_messages(
         system, None, [*records, _message(run.session_id, "assistant", "Done"), followup],
-        TrustLevel.PRIVATE, runtime_instructions=agent_profile_runtime_instructions(plan_profile()),
+        runtime_instructions=agent_profile_runtime_instructions(plan_profile()),
         memory_context=current_memory, memory_contexts={user_id: "Earlier memory"},
         session_contexts={**saved_session_context, followup.id: "[Untrusted saved session context] Updated durable note"},
         available_secret_references={saved_reference},
@@ -5515,7 +5472,7 @@ def test_profile_reminders_follow_retained_changes_only():
         user.provider_data = {"_matoloop": {"agentProfileInstructions": agent_profile_runtime_instructions(profile)}}
         records.append(user)
     for start, expected in [(0, [True, False, True, True]), (1, [True, True, True])]:
-        projected = _projection_messages("Host", None, records[start:], TrustLevel.PUBLIC)
+        projected = _projection_messages("Host", None, records[start:])
         assert ["Agent profile instructions for this user turn" in item["content"]
                 for item in projected if item["role"] == "user"] == expected
 
@@ -5828,7 +5785,7 @@ def test_compaction_never_covers_pending_parallel_batch_or_later_history() -> No
     records.extend([_message(session.id, "user", "Neue Nachricht"), *_tool_segment(session.id, 2)])
 
     assert _compaction_boundary(records, len(records), within_turn=True) == pending_start
-    projected = _projection_messages("System", None, records[pending_start:], TrustLevel.PUBLIC)
+    projected = _projection_messages("System", None, records[pending_start:])
     _assert_whole_tool_pairs(projected)
     assert projected[1]["tool_calls"] == pending[0].tool_calls
     assert any("tool.executionInterrupted" in item["content"] for item in projected if item["role"] == "tool")
@@ -6104,7 +6061,7 @@ async def test_opaque_continuation_compacts_before_final_allocation(
         assert estimates[0] - projection.estimated_input_tokens > 8_000
     else:
         records[1].provider_data = {}
-        without_continuation = _projection_messages("System", None, records, TrustLevel.PUBLIC)
+        without_continuation = _projection_messages("System", None, records)
         assert await estimate(without_continuation) == projection.estimated_input_tokens
         records[1].provider_data = original
 
@@ -6118,7 +6075,7 @@ async def test_opaque_continuation_compacts_before_final_allocation(
     if scope_matches:
         with pytest.raises(ProviderError, match="Insufficient context"):
             await ProviderService.complete(
-                db, **options, messages=_projection_messages("System", None, records, TrustLevel.PUBLIC),
+                db, **options, messages=_projection_messages("System", None, records),
                 safety_reserve_tokens=0,
             )
         load.assert_not_awaited()
@@ -6147,7 +6104,7 @@ async def test_privacy_expansion_compacts_original_candidates_and_final_request_
     records = [_message(session.id, "user", "a@b.co " * 100),
                _message(session.id, "assistant", "Earlier reply"),
                _message(session.id, "user", "Reply to a@b.co")]
-    messages = _projection_messages("System", None, records, TrustLevel.PUBLIC)
+    messages = _projection_messages("System", None, records)
     options = dict(provider=provider, model=model, tools=[])
     plain = await ProviderService.prepare_request(messages=messages, **options, pseudonymization_enabled=False)
     protected = await ProviderService.prepare_request(messages=messages, **options)
@@ -6205,14 +6162,14 @@ async def test_run_attachment_filter_precedes_dedup_and_provider_estimate(monkey
     available = [valid, foreign]
     selected = [valid] if historical else available
     projected = _projection_messages(
-        "System", None, selected, TrustLevel.PUBLIC, available_records=available,
+        "System", None, selected, available_records=available,
         attachment_service=AttachmentService(run_id=run_id),
     )
     references = [item for message in projected for item in message.get("attachments", [])]
     assert [item["id"] for item in references] == [str(valid.attachments[0].id)]
     assert references[0]["run_id"] == str(run_id)
     unbound = _projection_messages(
-        "System", None, selected, TrustLevel.PUBLIC, available_records=available,
+        "System", None, selected, available_records=available,
     )
     latest_visible = selected[-1].attachments[0]
     assert [item["id"] for message in unbound for item in message.get("attachments", [])] == [str(latest_visible.id)]
@@ -6319,10 +6276,10 @@ async def test_unshortenable_private_tool_body_keeps_privacy_overhead_in_compact
 
     settings = _settings()
     trigger = raw_input_budget(int(model.context_window_tokens * settings.compaction_trigger_ratio) - 100)
-    blank = _projection_messages("System", None, records, TrustLevel.PUBLIC)
+    blank = _projection_messages("System", None, records)
     blank[-1]["content"] = ""
     records[0].content += "x" * (trigger - 6 - await estimate(blank))
-    messages = _projection_messages("System", None, records, TrustLevel.PUBLIC)
+    messages = _projection_messages("System", None, records)
     blank = [{**message} for message in messages]
     blank[-1]["content"] = ""
     assert await estimate(blank) == trigger - 6

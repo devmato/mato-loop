@@ -74,7 +74,7 @@ Unter **Administration > Provider > Einstellungen > Modelltrennung** aktivierst 
 
 Zum Verlauf gehören neben Nachrichten und Zusammenfassungen auch bereits übermittelte Tool-Ergebnisse (einschließlich Shell- und Subagenten-Ergebnissen), Dokumentauszüge, Bilder, eingeblendete Erinnerungen und Ausschnitte anderer Sessions. Frühere Angaben zu Profil, Tools, Computer, Repository-Regeln und Skills können ebenfalls enthalten sein. Kontext- und Medienlimits begrenzen, was das Modell tatsächlich erhält.
 
-Der Wechsel ändert weder die Vertraulichkeit der Session noch erteilt er Zugriffsrechte. Auch andere Sessions, private Erinnerungen und Profilfelder werden nicht neu zugänglich.
+Auch dauerhaft gespeicherte Kontextnotizen, der Status offener Rückfragen und Freigabeanfragen sowie nach dem Wechsel eintreffende Shell-Ergebnisse dieser Session können für das neue Modell sichtbar sein. Der Wechsel ändert weder die Vertraulichkeit der Session noch erteilt er Zugriffsrechte. Geschützte Eingaben bleiben verborgen. Andere Sessions, private Erinnerungen und Profilfelder werden nicht neu zugänglich.
 
 **Ein Widerruf löscht keine bereits übermittelten Inhalte.** Entziehst du den Zugriff auf einen Computer oder Ordner oder deaktivierst du einen Skill, können frühere Pfade, Dateiauszüge, Repository-Regeln und Skilltexte im Verlauf bleiben. Sie erteilen keine Rechte und setzen aufgehobene Regeln nicht wieder in Kraft. Für neue Zugriffe gelten die aktuellen Rechte, auch wenn der Agent in derselben Session weitere Seiten eines geschützten Skill-Ergebnisses abruft.
 
