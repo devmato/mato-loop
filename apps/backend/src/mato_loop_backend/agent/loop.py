@@ -9,12 +9,12 @@ from functools import partial
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.context import (
     freeze_turn_context,
+    latest_checkpoint,
     load_missing_attachments,
 )
 from mato_loop_backend.agent.media_model_helpers import media_model_handlers
@@ -181,8 +181,6 @@ async def execute_loop_body(
     project_instructions = project.instructions if project is not None else ""
     await cls._ensure_user_active(db, chat_session.user_id)
     ai_settings = await load_effective_ai(db, chat_session.user_id)
-    runtime_settings = await SettingsStore.load(db, AgentRuntimeSettings)
-    instance_limits = await SettingsStore.load(db, InstanceLimits)
     response_language = await preferred_language(db, chat_session.user_id) if not delegated else None
     skills = await SkillService.list(db, chat_session.user_id)
     skill_state = RunSkillState.from_skills(skills)
@@ -220,9 +218,7 @@ async def execute_loop_body(
     agent_identity = await load_effective_agent_identity(
         db, chat_session.user_id, prompt_agent_profile
     )
-    input_message = await db.get(Message, run.input_message_id) if run.input_message_id else None
-    if not isinstance(input_message, Message):
-        input_message = next((item for item in reversed(await cls._records(db, chat_session.id)) if item.role == "user"), None)
+    input_message = await cls._input_message(db, run)
     input_metadata = (input_message.provider_data or {}).get("_matoloop", {}) if input_message else {}
     shell_continuation = is_shell_continuation(run, input_message)
     preserve_user_turn = shell_continuation
@@ -296,6 +292,7 @@ async def execute_loop_body(
     provider_turn_state = ProviderTurnState()
     provider_turn_message_id = None
     sent_order: tuple[UUID, ...] = ()
+    canonical_records = None
     overflow_recovery_used = False
     force_checkpoint = False
 
@@ -425,7 +422,11 @@ async def execute_loop_body(
         )
         if delegated:
             memory_state = memory_policy.EffectiveMemory(False, False, False)
-        records = await cls._records(db, chat_session.id, for_context=True)
+        history_started = time.monotonic()
+        history_cpu = time.thread_time()
+        records = await cls._records(db, chat_session.id, for_context=True, previous=canonical_records)
+        history_loaded = time.monotonic()
+        history_cpu = time.thread_time() - history_cpu
         canonical_records = records
         review_context = ""
         from mato_loop_backend.agent.interaction_context import (
@@ -438,7 +439,15 @@ async def execute_loop_body(
         other_runs = {str(key) for key in session_runs(chat_session.id) if key != run.id} if not delegated else set()
         if not delegated:
             records = run_records(records, run, sent_order, other_runs=other_runs)
-        context_timings = {"settingsAndHistoryMs": round((time.monotonic() - context_started_at) * 1000)}
+        history_processed = time.monotonic()
+        context_timings = {
+            "settingsAndHistoryMs": round((history_processed - context_started_at) * 1000),
+            "settingsMs": round((history_started - context_started_at) * 1000),
+            "historyLoadMs": round((history_loaded - history_started) * 1000),
+            "historyLoadThreadCpuMs": round(history_cpu * 1000),
+            "historyProcessingMs": round((history_processed - history_loaded) * 1000),
+            "historyRecordCount": len(canonical_records),
+        }
         current_user = next((item for item in reversed(records) if is_current_user_record(item)), None)
         if current_user is not None and current_user.id != provider_turn_message_id:
             provider_turn_state = ProviderTurnState()
@@ -461,12 +470,11 @@ async def execute_loop_body(
                 turn_metadata.setdefault(current_user.id, {})["turnWorkspace"] = {"binding": workspace, "runId": str(run.id),
                                            "changed": previous_workspace is not None and previous_workspace != workspace,
                                            "label": selected_execution_agent.display_name if selected_execution_agent else None}
-        summary = None
+        summary_boundary = 0
         if any((item.provider_data or {}).get("_matoloop", {}).get("toolDiscovery") for item in records):
-            summary = await db.scalar(select(ContextSummary).where(ContextSummary.session_id == chat_session.id)
-                                      .order_by(ContextSummary.created_at.desc(), ContextSummary.id.desc()).limit(1))
-        summary_boundary = next((index + 1 for index, item in enumerate(records)
-                                 if summary is not None and item.id == summary.covered_through_message_id), 0)
+            covered_id = await db.scalar(latest_checkpoint(chat_session.id).with_only_columns(ContextSummary.covered_through_message_id))
+            if covered_id is not None:
+                summary_boundary = next((i + 1 for i, item in enumerate(records) if item.id == covered_id), 0)
         root_files = RootFileService(
             chat_session.id,
             run_id=run.id,

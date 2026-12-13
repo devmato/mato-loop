@@ -52,8 +52,8 @@ def apply_session_ai(settings: AiSettings, session: ChatSession, profile_id: UUI
     effective = settings.model_copy(deep=True)
     configuration = SessionProfileSnapshot.model_validate(session.session_profile or {})
     agent_id = profile_id or session.agent_profile_id
-    override = configuration.agent_models.get(agent_id, ChatModelOverride())
-    profile_override = settings.profile_models.get(agent_id, ChatModelOverride())
+    override = configuration.agent_models.get(agent_id) or ChatModelOverride()
+    profile_override = settings.profile_models.get(agent_id) or ChatModelOverride()
     choices = (override, ChatModelOverride(model_id=session.model_config_id, reasoning_effort=session.reasoning_effort),
                profile_override, ChatModelOverride(model_id=settings.default_model_id, reasoning_effort=settings.reasoning_effort))
     valid = [index for index, choice in enumerate(choices) if choice.model_id is None or not retired_model(settings, choice.model_id)]
@@ -181,7 +181,7 @@ async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal
                                          **defaults.model_dump(include=set(ModelDefaults.model_fields), exclude_none=True)})
     personal_defaults = None
     if include_personal and await personal_settings_allowed(db, user_id, defaults.personal_settings_enabled):
-        personal_defaults = await SettingsStore.load_optional(db, UserModelDefaultsSettings, user_id=user_id) or UserModelDefaultsSettings()
+        personal_defaults = await SettingsStore.load_optional(db, UserModelDefaultsSettings, user_id=user_id)
     personal = await SettingsStore.load_optional(db, UserAiSettings, user_id=user_id) if include_personal else None
     for provider in instance.providers:
         provider.owner_id = None
@@ -203,7 +203,7 @@ async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal
         instance.speech_generation_voices.update(personal_defaults.speech_generation_voices)
         for profile_id, choice in personal_defaults.profile_models.items():
             fields = choice.model_dump(exclude_none=True)
-            inherited = instance.profile_models.get(profile_id, ChatModelOverride())
+            inherited = instance.profile_models.get(profile_id) or ChatModelOverride()
             instance.profile_models[profile_id] = inherited.model_copy(update=fields)
 
     general = await SettingsStore.load_optional(db, GeneralSettings) or GeneralSettings()
@@ -264,29 +264,16 @@ async def load_effective_integrations(
     ):
         personal_rules = {}
     for item in instance.instances:
-        if (
-            item.integration_type == "microsoft365"
-            and item.adapter_type == "microsoft_graph"
-            and item.owner_id is None
-        ):
-            item.config["user_scoped"] = True
-        item.owner_id = (
-            user_id
-            if item.integration_type == "microsoft365"
-            and item.adapter_type == "microsoft_graph"
-            and item.config.get("user_scoped") is True
-            else None
-        )
-        if (
-            item.integration_type == "microsoft365"
-            and item.adapter_type == "microsoft_graph"
-            and item.config.get("user_scoped") is True
-        ):
-            from mato_loop_backend.integrations.microsoft365.oauth import delegated_payload
+        if not supports_personal_permission_rules(item):
+            item.owner_id = None
+            continue
+        from mato_loop_backend.integrations.microsoft365.oauth import delegated_payload
 
-            payload, _credential = await delegated_payload(db, item, user_id)
-            item.config = payload.config.model_dump(mode="json")
-            apply_personal_permission_rules(item.permissions, personal_rules.get(item.id))
+        item.config["user_scoped"] = True
+        item.owner_id = user_id
+        payload, _credential = await delegated_payload(db, item, user_id)
+        item.config = payload.config.model_dump(mode="json")
+        apply_personal_permission_rules(item.permissions, personal_rules.get(item.id))
     instance.instances = [
         item
         for item in instance.instances
@@ -481,6 +468,16 @@ class EffectiveAgentProfiles:
     default_profile_id: UUID = GENERAL_PROFILE_ID
 
 
+async def _load_integration_profiles(db: AsyncSession, user_id: UUID) -> tuple[AgentProfile, ...]:
+    from mato_loop_backend.integrations.registry import effective_integration_contributions
+
+    integrations = await load_effective_integrations(db, user_id)
+    profiles = effective_integration_contributions(integrations).agent_profiles
+    for profile in profiles:
+        profile.owner_id = user_id
+    return profiles
+
+
 async def load_effective_agent_profiles(
     db: AsyncSession,
     user_id: UUID,
@@ -489,7 +486,6 @@ async def load_effective_agent_profiles(
     include_personal: bool = True,
     include_integrations: bool = True,
 ) -> EffectiveAgentProfiles:
-    from mato_loop_backend.integrations.registry import effective_integration_contributions
     from mato_loop_backend.settings.models import apply_profile_overrides
 
     instance = await SettingsStore.load_optional(
@@ -527,10 +523,7 @@ async def load_effective_agent_profiles(
             if profile.base_profile_id in bases
         )
     if include_integrations:
-        integrations = await load_effective_integrations(db, user_id)
-        for profile in effective_integration_contributions(integrations).agent_profiles:
-            profile.owner_id = user_id
-            effective.profiles.append(profile)
+        effective.profiles.extend(await _load_integration_profiles(db, user_id))
     return effective
 
 
@@ -547,8 +540,8 @@ async def load_agent_profile(
     profile_id = profile_id or settings.default_profile_id
     profile = next((item for item in settings.profiles if item.id == profile_id), None)
     if profile is None:
-        settings = await load_effective_agent_profiles(db, user_id, for_update=for_update)
-        profile = next((item for item in settings.profiles if item.id == profile_id), None)
+        integration_profiles = await _load_integration_profiles(db, user_id)
+        profile = next((item for item in integration_profiles if item.id == profile_id), None)
     if profile is None:
         raise AgentProfileUnavailable
     return profile

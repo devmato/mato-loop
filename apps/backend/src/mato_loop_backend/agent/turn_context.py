@@ -373,9 +373,7 @@ async def build_turn_context(
                 projection.counted_input_fingerprint = prepared.input_token_fingerprint
         projection.prepared_request = prepared
         projection.media_evictions = set(media_evictions)
-        projection.preparation = {
-            **preparation, "usageCalibration": "server-count" if counting_available else usage_calibration,
-        }
+        projection.preparation.update(preparation, usageCalibration="server-count" if counting_available else usage_calibration)
         break
     projection.preparation["projectionMs"] = round((time.monotonic() - projection_started) * 1000)
     projection.preparation["projectionThreadCpuMs"] = round((time.thread_time() - projection_cpu) * 1000)

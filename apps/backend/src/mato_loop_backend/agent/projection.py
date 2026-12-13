@@ -241,23 +241,18 @@ def _omitted_tool_result(message_id: UUID, content: str, reference: dict[str, An
     )
 
 
-def _sanitize_tool_result_reference_fields(content: str) -> str:
+def _sanitize_tool_result_reference_fields(content: str, *, translate_roots: bool = False) -> str:
     try:
         payload = json.loads(content)
     except (TypeError, json.JSONDecodeError):
         return content
-    if not isinstance(payload, dict):
-        return content
-    changed = False
-    for key in ("toolResultOmitted", "toolResultReference"):
-        if key in payload:
-            payload.pop(key)
-            changed = True
-    return (
-        json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        if changed
-        else content
-    )
+    result = model_file_roots(payload) if translate_roots else payload
+    changed = result != payload
+    if isinstance(result, dict) and ("toolResultOmitted" in result or "toolResultReference" in result):
+        result.pop("toolResultOmitted", None)
+        result.pop("toolResultReference", None)
+        changed = True
+    return json.dumps(result, ensure_ascii=False, separators=(",", ":")) if changed else content
 
 
 def _model_webfetch_result(message_id: UUID, content: str) -> str:
@@ -283,19 +278,6 @@ def _model_webfetch_result(message_id: UUID, content: str) -> str:
     payload["toolOutputShortened"] = True
     payload["toolResultReference"] = _tool_result_reference(message_id, content)
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-
-
-def _model_file_tool_result(content: str) -> str:
-    try:
-        payload = json.loads(content)
-    except (TypeError, json.JSONDecodeError):
-        return content
-    translated = model_file_roots(payload)
-    return (
-        json.dumps(translated, ensure_ascii=False, separators=(",", ":"))
-        if translated != payload
-        else content
-    )
 
 
 def _grouped_grep_result(content: str) -> str:
@@ -340,9 +322,7 @@ def _render_tool_result(
     message_id: UUID, content: str, tool_name: str | None, original_grep: str | None,
     browser_inspect: bool, preview: bool,
 ) -> str:
-    content = _sanitize_tool_result_reference_fields(
-        model_tool_references(tool_name, _model_file_tool_result(content), message_id)
-    )
+    content = model_tool_references(tool_name, _sanitize_tool_result_reference_fields(content, translate_roots=True), message_id)
     if original_grep is not None:
         content = _grouped_grep_result(content)
     if browser_inspect:
@@ -1009,7 +989,7 @@ def _projection_messages(
     from mato_loop_backend.tools.catalog import tool_registry
 
     records = [item for item in records if item.error_code is None]
-    if available_records is not None:
+    if available_records is not None and tool_history is None:
         available_records = [item for item in available_records if item.error_code is None]
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     if summary is not None:
@@ -2101,7 +2081,7 @@ def _history_tool_result(
         available_secret_references=available_secret_references,
     )
     return model_tool_references(
-        tool_name, _sanitize_tool_result_reference_fields(_model_file_tool_result(content)), message.id,
+        tool_name, _sanitize_tool_result_reference_fields(content, translate_roots=True), message.id,
     )
 
 

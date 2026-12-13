@@ -7,10 +7,15 @@ from sqlalchemy import String, select
 
 from mato_loop_backend.models import AgentRun, ApprovalRequest, Message, QuestionRequest
 
+_MESSAGE_FIELDS = tuple(key for key in Message.__table__.columns.keys() if key != "content")
+
 
 def projection_copy(item):
-    return SimpleNamespace(**{column.key: getattr(item, column.key) for column in item.__table__.columns},
-                           attachments=list(item.attachments))
+    values = vars(item)
+    # Only content can be deferred. Never silently omit a missing policy field.
+    return SimpleNamespace(**{key: values[key] if key in values else getattr(item, key) for key in _MESSAGE_FIELDS},
+                           content=values.get("content", ""), _deferred_body="content" not in values,
+                           attachments=item.attachments)
 
 
 def tool_batches(records, *, require_provenance=False):

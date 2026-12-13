@@ -408,8 +408,8 @@ def _attach_image(
     return attachment
 
 
-@pytest.mark.parametrize("readback", [False, True, "overlap"])
-async def test_checkpoint_history_load_preserves_serialized_requests(request, readback):
+@pytest.mark.parametrize("readback,name", [(False, "grep"), (True, "grep"), ("overlap", "grep"), ("overlap", "read"), (True, "webfetch")])
+async def test_checkpoint_history_load_preserves_serialized_requests(request, readback, name):
     if not request.config.getoption("--memory-db"):
         pytest.skip("requires the migrated development PostgreSQL database")
     from mato_loop_backend.agent.interaction_context import run_records
@@ -427,10 +427,10 @@ async def test_checkpoint_history_load_preserves_serialized_requests(request, re
             await db.flush()
             older = _message(session.id, "user", "Search the source.")
             call = _message(session.id, "assistant", "")
-            call.tool_calls = [{"id": "grep", "name": "grep", "arguments": {}}]
+            call.tool_calls = [{"id": name, "name": name, "arguments": {}}]
             output = _message(session.id, "tool", "old search data " * 1_000)
-            output.tool_call_id = "grep"
-            output.provider_data = {"_matoloop": {"toolName": "grep"}}
+            output.tool_call_id = name
+            output.provider_data = {"_matoloop": {"toolName": name}}
             current = _message(session.id, "user", "Continue the search.")
             records = [older, call, output, current]
             run = AgentRun(id=uuid4(), input_message_id=current.id)
@@ -444,7 +444,7 @@ async def test_checkpoint_history_load_preserves_serialized_requests(request, re
                                       "arguments": {"message_id": str(output.id), "offset": 0}}]
                 page = _message(session.id, "tool", json.dumps({
                     "messageId": str(output.id), "offset": 0, "content": output.content[:500],
-                    "toolName": "grep", "totalCharacters": len(output.content),
+                    "toolName": name, "totalCharacters": len(output.content),
                 }))
                 page.tool_call_id = "page"
                 reader.provider_data = page.provider_data = {"_matoloop": {"runId": str(run.id)}}
@@ -463,6 +463,11 @@ async def test_checkpoint_history_load_preserves_serialized_requests(request, re
                 db.expunge_all()
                 chat_session = await db.get(ChatSession, session_id)
                 history = await AgentRuntime._records(db, session_id, for_context=for_context)
+                if for_context and readback:
+                    # The next round can see new rows and partially expired instances.
+                    db.expire(history[-2], ["provider_data"])
+                    db.expunge(history[-1])
+                    history = await AgentRuntime._records(db, session_id, for_context=True, previous=history)
                 history = run_records(history, run)
                 covered = next(item for item in history if item.id == output_id)
                 projection = await _build_context(

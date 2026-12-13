@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import case, delete, inspect, select, tuple_, update
+from sqlalchemy import ARRAY, case, cast, delete, func, select, tuple_, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
@@ -17,6 +17,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.activity import run_activity_label
+from mato_loop_backend.agent.context import latest_checkpoint
 from mato_loop_backend.agent.projection import (
     SummaryResult,
 )
@@ -583,9 +584,7 @@ class AgentRuntime:
                 raise AgentRunError("agentProfile.selectedUnavailable") from exc
             if profile is not None and not profile.enabled:
                 raise AgentRunError("agentProfile.selectedUnavailable")
-            input_message = await db.get(Message, run.input_message_id) if run.input_message_id else None
-            if not isinstance(input_message, Message):
-                input_message = next((item for item in reversed(await cls._records(db, chat_session.id)) if item.role == "user"), None)
+            input_message = await cls._input_message(db, run)
             if input_message is None:
                 raise AgentRunError("session.retryUnavailable")
             metadata = (input_message.provider_data or {}).get("_matoloop", {})
@@ -1555,39 +1554,55 @@ class AgentRuntime:
 
         return await execute_loop_body(cls, db, run, visible_response, ephemeral_images, one_time_secrets)
 
+    @classmethod
+    async def _input_message(cls, db: AsyncSession, run: AgentRun) -> Message | None:
+        message = await db.get(Message, run.input_message_id) if run.input_message_id else None
+        if isinstance(message, Message):
+            return message
+        candidates = await cls._records(db, run.session_id, latest_user_only=True)
+        return next((item for item in reversed(candidates) if item.role == "user"), None)
+
     @staticmethod
-    async def _records(db: AsyncSession, session_id: UUID, *, for_context: bool = False) -> list[Message]:
+    async def _records(
+        db: AsyncSession, session_id: UUID, *, for_context: bool = False, latest_user_only: bool = False,
+        previous: list[Message] | None = None,
+    ) -> list[Message]:
         query = select(Message).options(selectinload(Message.attachments)).where(
             Message.session_id == session_id, Message.error_code.is_(None),
-        ).order_by(Message.created_at, Message.id)
-        if for_context:
-            # The UI notice is not an assistant reply. The user turn already carries the selected directory.
-            query = query.where(
-                Message.provider_data["_matoloop"]["projectDirectoryNotice"].as_boolean().is_distinct_from(True)
-            )
-            boundary = (await db.execute(
-                select(Message.created_at, Message.id).select_from(ContextSummary)
-                .join(Message, Message.id == ContextSummary.covered_through_message_id)
-                .where(ContextSummary.session_id == session_id, Message.session_id == session_id)
-                .order_by(ContextSummary.created_at.desc(), ContextSummary.id.desc()).limit(1)
-            )).first()
-            if boundary is not None:
-                host = Message.provider_data["_matoloop"]
-                # Only defer known large, plain tool bodies. Keep the rows, calls, media and
-                # policy metadata in canonical order, including skill inputs.
-                covered = (
-                    (tuple_(Message.created_at, Message.id) <= tuple_(*boundary))
-                    & (Message.role == "tool")
-                    & host["toolName"].astext.in_(("grep", "glob", "shell_run"))
-                ).is_(True)
-                rows = (await db.execute(query.options(defer(Message.content)).add_columns(
-                    case((~covered, Message.content)).label("context_content"),
-                ))).all()
-                for message, content in rows:
-                    if content is not None and "content" in inspect(message).unloaded:
-                        set_committed_value(message, "content", content)
-                return [message for message, _ in rows]
-        return list((await db.scalars(query)).all())
+        )
+        if latest_user_only:
+            query = query.where(Message.role == "user").order_by(Message.created_at.desc(), Message.id.desc()).limit(1)
+        else:
+            query = query.order_by(Message.created_at, Message.id)
+        if not for_context:
+            return list((await db.scalars(query)).all())
+
+        host = Message.provider_data["_matoloop"]
+        boundary = (latest_checkpoint(session_id).with_only_columns(Message.created_at, Message.id).select_from(ContextSummary)
+                    .join(Message, Message.id == ContextSummary.covered_through_message_id)
+                    .where(Message.session_id == session_id).correlate(None))
+        covered = ((tuple_(Message.created_at, Message.id) <= boundary.scalar_subquery())
+                   & (Message.role == "tool")
+                   & host["toolName"].astext.in_(("grep", "glob", "shell_run", "read", "webfetch"))
+                   & host["skillReferenceRead"].is_(None)).is_(True)
+        # Recheck membership and order in SQL. Don't transfer large fields the ORM
+        # would discard for already populated instances in this same session.
+        fields = (Message.content, Message.provider_data, Message.tool_calls, Message.public_reasoning)
+        loaded = [item.id for item in previous or () if item in db and all(field.key in vars(item) for field in fields)]
+        # One join rather than searching an array of IDs for every column and row.
+        known = func.unnest(cast(loaded, ARRAY(Message.id.type))).table_valued("id").render_derived()
+        query = query.outerjoin(known, known.c.id == Message.id)
+        reuse = known.c.id.is_not(None)
+        query = query.where(host["projectDirectoryNotice"].as_boolean().is_distinct_from(True)).options(
+            *(defer(field) for field in fields),
+        ).add_columns(case((~(covered | reuse), Message.content)), *(case((reuse, None), else_=field) for field in fields[1:]))
+        records = []
+        async for message, *values in await db.stream(query.execution_options(yield_per=256)):
+            for field, value in zip(fields, values, strict=True):
+                if field.key not in vars(message) and not (field is Message.content and value is None):
+                    set_committed_value(message, field.key, value)
+            records.append(message)
+        return records
 
     @staticmethod
     async def _terminalize_incomplete_tool_calls(

@@ -9,10 +9,9 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.agent.context import _model_order
+from mato_loop_backend.agent.context import _model_order, latest_checkpoint
 from mato_loop_backend.agent.interaction_context import is_current_user_record
 from mato_loop_backend.agent.projection import CHECKPOINT_HEADER, checkpoint_header
 from mato_loop_backend.agent.run_support import (
@@ -70,11 +69,7 @@ async def _historical_memory_contexts(
 ) -> dict[UUID, str]:
     if not any(index != current_index and item.role == "user" for index, item in enumerate(records)):
         return {}
-    checkpoint = await db.scalar(
-        select(ContextSummary)
-        .where(ContextSummary.session_id == session.id, ContextSummary.content.startswith(CHECKPOINT_HEADER))
-        .order_by(ContextSummary.created_at.desc(), ContextSummary.id.desc()).limit(1)
-    )
+    checkpoint = await db.scalar(latest_checkpoint(session.id).where(ContextSummary.content.startswith(CHECKPOINT_HEADER)))
     covered_id = checkpoint.covered_through_message_id if checkpoint is not None else None
     boundary = next((index + 1 for index, item in enumerate(records) if item.id == covered_id), 0)
     anchor_id = checkpoint_header(checkpoint.content).get("anchorMessageId") if boundary else None

@@ -21,27 +21,10 @@ class SettingsStore:
         user_id: UUID | None = None,
         for_update: bool = False,
     ) -> SettingsType:
-        SettingsStore._validate_scope(settings_type, user_id)
-        if for_update:
-            await SettingsStore._lock_scope(
-                session, settings_type.settings_key, user_id
-            )
-        statement = (
-            select(SettingRecord)
-            .where(
-                SettingRecord.key == settings_type.settings_key,
-                SettingRecord.user_id == user_id,
-            )
-            .execution_options(populate_existing=True)
+        settings = await SettingsStore.load_optional(
+            session, settings_type, user_id=user_id, for_update=for_update
         )
-        if for_update:
-            statement = statement.with_for_update()
-        record = await session.scalar(
-            statement
-        )
-        if record is None:
-            return settings_type()
-        return settings_type.model_validate(record.data)
+        return settings if settings is not None else settings_type()
 
     @staticmethod
     async def load_optional(
