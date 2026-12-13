@@ -1,52 +1,68 @@
 <template>
   <div v-if="todos.length || subagents.length || shellJobs.length || $slots.end" class="session-activity">
-    <div class="row no-wrap items-center session-activity__chips">
-      <SessionActivityChip
-        v-if="todos.length"
-        icon="checklist"
-        :aria-label="`Aufgaben · ${completedCount} von ${todos.length} erledigt`"
-        :expanded="selected === 'todos'"
-        :aria-controls="selected === 'todos' ? detailsId : undefined"
-        @click="toggle('todos')"
-      >
-        <span class="session-activity__label">Aufgaben ·</span>
-        <span class="session-activity__count session-activity__count--tasks">{{ completedCount }}/{{ todos.length }}</span>
-      </SessionActivityChip>
-      <SessionActivityChip
-        v-if="subagents.length"
-        icon="account_tree"
-        :aria-label="`Subagenten · ${subagents.length} aktiv`"
-        :expanded="selected === 'subagents'"
-        :aria-controls="selected === 'subagents' ? detailsId : undefined"
-        @click="toggle('subagents')"
-      >
-        <span class="session-activity__label">Subagenten ·</span>
-        <span class="session-activity__count">{{ subagents.length }}</span>
-        <span class="session-activity__label">aktiv</span>
-      </SessionActivityChip>
-      <div v-if="shellJobs.length" class="session-activity__jobs row no-wrap items-center q-py-xs">
-        <SessionActivityChip
-          v-for="job in shellJobs" :key="job.id"
-          icon="terminal"
-          :aria-label="`Shell: ${job.command || 'Befehl'} · ${shellJobStatus(job)}`"
-          :expanded="job.id === selectedJob?.id"
-          :aria-controls="job.id === selectedJob?.id ? detailsId : undefined"
-          @click="toggle(job.id)"
-        >
-          <span class="ellipsis">{{ shellCommandPreview(job.command) || 'Shell-Befehl' }}</span>
-          <template #action>
-            <q-btn
-              v-if="!shellStopDisabled && shellJobHasAction(job, 'stop')"
-              dense round flat size="sm"
-              class="col-auto q-mr-xs"
-              :aria-label="`Shell-Befehl stoppen: ${job.command || 'Befehl'}`"
-              :disable="pendingJobs.has(job.id)"
-              @click="emit('shell-job-action', job, 'stop')"
+    <div class="row no-wrap items-center session-activity__controls">
+      <div class="col row no-wrap items-center" @wheel="onChipsWheel">
+        <q-resize-observer :debounce="0" @resize="updateArrows" />
+        <q-btn
+          v-if="hasOverflow" dense round unelevated size="sm" icon="chevron_left"
+          class="col-auto app-surface all-pointer-events" :class="{ invisible: !canScrollLeft }"
+          :aria-controls="chipsId" aria-label="Aktivitäten nach links scrollen" @click="scrollChips(-1)"
+        />
+        <div :id="chipsId" ref="viewport" class="col-shrink scroll-x hide-scrollbar all-pointer-events" @scroll="updateArrows">
+          <div class="row no-wrap items-center q-py-xs session-activity__chips">
+            <q-resize-observer :debounce="0" @resize="updateArrows" />
+            <SessionActivityChip
+              v-if="todos.length"
+              icon="checklist"
+              :aria-label="`Aufgaben · ${completedCount} von ${todos.length} erledigt`"
+              :expanded="selected === 'todos'"
+              :aria-controls="selected === 'todos' ? detailsId : undefined"
+              @click="toggle('todos')"
             >
-              <q-icon name="crop_square" color="negative" aria-hidden="true" />
-            </q-btn>
-          </template>
-        </SessionActivityChip>
+              <span class="session-activity__label">Aufgaben ·</span>
+              <span class="session-activity__count session-activity__count--tasks">{{ completedCount }}/{{ todos.length }}</span>
+            </SessionActivityChip>
+            <SessionActivityChip
+              v-if="subagents.length"
+              icon="account_tree"
+              :aria-label="`Subagenten · ${subagents.length} aktiv`"
+              :expanded="selected === 'subagents'"
+              :aria-controls="selected === 'subagents' ? detailsId : undefined"
+              @click="toggle('subagents')"
+            >
+              <span class="session-activity__label">Subagenten ·</span>
+              <span class="session-activity__count">{{ subagents.length }}</span>
+              <span class="session-activity__label">aktiv</span>
+            </SessionActivityChip>
+            <SessionActivityChip
+              v-for="job in shellJobs" :key="job.id"
+              icon="terminal"
+              :aria-label="`Shell: ${job.command || 'Befehl'} · ${shellJobStatus(job)}`"
+              :expanded="job.id === selectedJob?.id"
+              :aria-controls="job.id === selectedJob?.id ? detailsId : undefined"
+              @click="toggle(job.id)"
+            >
+              <span class="ellipsis session-activity__command">{{ shellCommandPreview(job.command) || 'Shell-Befehl' }}</span>
+              <template #action>
+                <q-btn
+                  v-if="!shellStopDisabled && shellJobHasAction(job, 'stop')"
+                  dense round flat size="sm"
+                  class="col-auto q-mr-xs"
+                  :aria-label="`Shell-Befehl stoppen: ${job.command || 'Befehl'}`"
+                  :disable="pendingJobs.has(job.id)"
+                  @click="emit('shell-job-action', job, 'stop')"
+                >
+                  <q-icon name="crop_square" color="negative" aria-hidden="true" />
+                </q-btn>
+              </template>
+            </SessionActivityChip>
+          </div>
+        </div>
+        <q-btn
+          v-if="hasOverflow" dense round unelevated size="sm" icon="chevron_right"
+          class="col-auto app-surface all-pointer-events" :class="{ invisible: !canScrollRight }"
+          :aria-controls="chipsId" aria-label="Aktivitäten nach rechts scrollen" @click="scrollChips(1)"
+        />
       </div>
       <div v-if="$slots.end" class="session-activity__end"><slot name="end" /></div>
     </div>
@@ -106,7 +122,35 @@ const props = defineProps({
   shellStopDisabled: Boolean
 })
 const emit = defineEmits(['shell-job-action'])
+const chipsId = useId()
 const detailsId = useId()
+const viewport = ref(null)
+const canScrollLeft = ref(false)
+const canScrollRight = ref(false)
+const hasOverflow = computed(() => canScrollLeft.value || canScrollRight.value)
+
+function updateArrows() {
+  const { scrollLeft, scrollWidth, clientWidth, parentElement } = viewport.value
+  // Compare with the full row so the arrows never cause their own overflow.
+  const overflow = scrollWidth > parentElement.clientWidth
+  canScrollLeft.value = overflow && scrollLeft > 0
+  canScrollRight.value = overflow && scrollWidth - clientWidth - scrollLeft > 0.5
+}
+
+function scrollChips(direction) {
+  viewport.value.scrollBy({ left: direction * viewport.value.clientWidth * 0.8 })
+}
+
+function onChipsWheel(event) {
+  if (!event.cancelable || event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return
+  const el = viewport.value
+  const before = el.scrollLeft
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+    : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? el.clientWidth : 1
+  el.scrollLeft += event.deltaY * unit
+  if (el.scrollLeft !== before) event.preventDefault()
+}
+
 const selected = ref(null)
 const selectedJob = computed(() => props.shellJobs.find(job => job.id === selected.value))
 function toggle(section) {
@@ -138,19 +182,16 @@ const completedCount = computed(() => props.todos.filter((todo) => todo.status =
   flex-direction: column-reverse;
 }
 
+.session-activity__controls,
 .session-activity__chips {
   gap: 8px;
 }
 
-.session-activity__jobs {
-  min-width: 0;
-  overflow-x: auto;
-  gap: 8px;
-  pointer-events: auto;
+.session-activity__chips {
+  width: max-content;
 }
 
-.session-activity__jobs :deep(.session-activity__chip-frame) {
-  flex: 0 0 auto;
+.session-activity__command {
   max-width: min(14rem, 42cqw);
 }
 

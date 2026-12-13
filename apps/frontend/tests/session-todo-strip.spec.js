@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { createApp, h, nextTick, ref } from 'vue'
-import { Quasar, QBtn, QCard, QIcon, QLinearProgress } from 'quasar'
+import { Quasar } from 'quasar'
 import { afterEach, expect, it, vi } from 'vitest'
+import { quasarOptions } from './quasar-options'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 
@@ -12,7 +13,7 @@ function mount(todos) {
   root = document.createElement('div')
   document.body.append(root)
   app = createApp({ render: () => h(SessionActivityStrip, { todos: todos.value }) })
-  app.use(Quasar, { components: { QBtn, QCard, QIcon, QLinearProgress } })
+  app.use(Quasar, quasarOptions)
   app.mount(root)
   return root.querySelector('button')
 }
