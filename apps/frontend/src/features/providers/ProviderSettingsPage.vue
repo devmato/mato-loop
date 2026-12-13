@@ -303,9 +303,12 @@
           <template v-else>
             <p v-if="!usageTotals.length" class="app-muted q-mt-md q-mb-xs">Keine Verbrauchsdaten für diesen Zeitraum verfügbar.</p>
             <div v-for="total in usageTotals" :key="`${total.unit}:${total.source}`">
-              <p class="text-subtitle1 q-mt-md q-mb-xs">{{ formatProviderUsage(total) }}</p>
-              <p class="text-caption app-muted q-mb-none">{{ providerUsageLabel(total) }} · Nur Aufrufe in MatoLoop</p>
-              <p v-if="total.missingAttempts" class="text-caption app-muted q-mb-none">Unvollständig: {{ total.missingAttempts }} {{ total.missingAttempts === 1 ? 'Aufruf' : 'Aufrufe' }} ohne Wert</p>
+              <p class="text-subtitle1 q-mt-md q-mb-xs">{{ total.amount == null ? 'Nicht verfügbar' : formatProviderUsageValue(total) }}</p>
+              <p v-if="total.unit === 'github_ai_credit' && total.amount != null" class="text-caption app-muted q-mb-none">
+                {{ formatProviderUsage(total) }} · Erfasster Verbrauch in MatoLoop, kein Rechnungsbetrag
+              </p>
+              <p v-else class="text-caption app-muted q-mb-none">{{ providerUsageLabel(total) }} · Nur Aufrufe in MatoLoop</p>
+              <p v-if="total.missingAttempts" class="text-caption app-muted q-mb-none">Unvollständig: {{ formatMetricInteger(total.missingAttempts) }} {{ total.missingAttempts === 1 ? 'Aufruf' : 'Aufrufe' }} ohne Wert</p>
             </div>
           </template>
         </q-card-section>
@@ -345,6 +348,7 @@ import ModelConfigDialog from 'src/features/providers/ModelConfigDialog.vue'
 import ProviderConfigDialog from 'src/features/providers/ProviderConfigDialog.vue'
 import { useConfirm } from 'src/composables/confirm'
 import { withRemovalNotice } from 'src/utils/notifications'
+import { formatMetricInteger } from 'src/utils/resource-metrics'
 import {
   discoveryState,
   isModelEffective,
@@ -359,7 +363,7 @@ import { useProviderStore } from 'stores/providers'
 import { useAuthStore } from 'stores/auth'
 import PersonalSettingsGate from 'src/features/settings/PersonalSettingsGate.vue'
 import { useGeneralSettingsStore } from 'src/features/settings/general-settings-store'
-import { formatProviderUsage, providerUsageLabel, usagePeriods, useTokenUsageStore } from 'src/features/settings/token-usage-store'
+import { formatProviderUsage, formatProviderUsageValue, providerUsageLabel, usagePeriods, useTokenUsageStore } from 'src/features/settings/token-usage-store'
 
 defineOptions({ name: 'ProviderSettingsPage' })
 

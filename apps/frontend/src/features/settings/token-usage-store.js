@@ -18,6 +18,13 @@ export function formatProviderUsage({ amount, unit }) {
   return `${value > 0 && value < 0.01 ? '< 0,01' : costNumber.format(value)} ${label}`
 }
 
+export function formatProviderUsageValue(usage) {
+  if (usage.unit === 'github_ai_credit' && usage.amount != null) {
+    return formatProviderUsage({ amount: Number(usage.amount) / 100, unit: 'USD' })
+  }
+  return formatProviderUsage(usage)
+}
+
 export function providerUsageLabel({ source }) {
   return source === 'estimated' ? 'Geschätzte API-Kosten' : 'Gemeldeter Verbrauch'
 }

@@ -36,12 +36,17 @@ it('keeps global and personal lists and creation scopes separate when switching 
     if (url === '/providers' && config?.params?.scope === 'personal') return Promise.resolve({ data: {
       providers: [
         { id: 'mine', name: 'Privat', adapterType: 'openai-compatible', enabled: true, config: { baseUrl: 'https://mine.example' } },
-        { id: 'claude', name: 'Anthropic', adapterType: 'anthropic', enabled: true, supportsUsageAccounting: true }
+        { id: 'claude', name: 'Anthropic', adapterType: 'anthropic', enabled: true, supportsUsageAccounting: true },
+        { id: 'copilot', name: 'GitHub Copilot', adapterType: 'github-copilot', enabled: true, supportsUsageAccounting: true }
       ],
       models: []
     } })
     if (url === '/token-usage/me' && config?.params?.providerId === 'claude' && config.params.period === '30') return Promise.resolve({ data: [
       { provider_id: 'claude', provider_usage: { amount: '0.125', unit: 'USD', source: 'estimated', missingAttempts: 0 } }
+    ] })
+    if (url === '/token-usage/me' && config?.params?.providerId === 'copilot' && config.params.period === '30') return Promise.resolve({ data: [
+      { provider_id: 'copilot', provider_usage: { amount: '400.39388', unit: 'github_ai_credit', source: 'reported', missingAttempts: 3568 } },
+      { provider_id: 'copilot', provider_usage: { amount: '428', unit: 'github_ai_credit', source: 'reported', missingAttempts: 0 } }
     ] })
     throw new Error(`Unexpected request: ${url}`)
   })
@@ -113,9 +118,15 @@ it('keeps global and personal lists and creation scopes separate when switching 
   expect(Notify.create).toHaveBeenLastCalledWith({ type: 'positive', message: 'Provider-Modelle synchronisiert.' })
   expect(dismiss).toHaveBeenCalledOnce()
 
-  root.querySelector('[aria-label="Aktionen für Anthropic"]').click()
-  const usageAction = await vi.waitUntil(() => [...document.querySelectorAll('.q-menu .q-item')]
-    .find(item => item.textContent.includes('Verbrauch & Kosten')))
-  usageAction.click()
-  await vi.waitFor(() => expect(document.querySelector('[aria-labelledby="provider-usage-title"]').textContent).toContain('0,13 US‑$'))
+  for (const [provider, amount] of [['Anthropic', '0,13 US‑$'], ['GitHub Copilot', '8,28 US‑$']]) {
+    root.querySelector(`[aria-label="Aktionen für ${provider}"]`).click()
+    const usageAction = await vi.waitUntil(() => [...document.querySelectorAll('.q-menu .q-item')]
+      .find(item => item.textContent.includes('Verbrauch & Kosten')))
+    usageAction.click()
+    const dialog = () => document.querySelector('[aria-labelledby="provider-usage-title"]')
+    await vi.waitFor(() => expect(dialog()?.querySelector('.text-subtitle1')?.textContent).toBe(amount))
+    const close = [...dialog().querySelectorAll('button')].find(button => button.textContent === 'Schließen')
+    close.click()
+    await vi.waitFor(() => expect(dialog()).toBeNull())
+  }
 })

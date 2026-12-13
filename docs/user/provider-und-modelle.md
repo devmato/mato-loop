@@ -42,7 +42,9 @@ MatoLoop unterstützt synchronisierte Modelle mit Tool-Aufrufen über Chat Compl
 
 Bei **ChatGPT Codex** und **GitHub Copilot** ist **WebSocket verwenden** pro Provider standardmäßig aktiv. Unterstützte Modelle können eine Verbindung wiederverwenden und nur Änderungen senden. Schalte die Option aus, um ab der nächsten Modellanfrage HTTP-Streaming zu verwenden. Ist WebSocket für diesen Provider-Typ instanzweit deaktiviert, hat diese Sperre Vorrang.
 
-Die Composer-Statuszeile zeigt den Verbrauchswert der aktuellen Session in US-Dollar. Im Tooltip siehst du die von Copilot gemeldeten **AI Credits**; ein Credit entspricht einem US-Cent. Unter **Verbrauch & Kosten** im Provider-Aktionsmenü siehst du die Summe für einen Zeitraum. Die Anzeige umfasst nur in MatoLoop erfasste Aufrufe, nicht die GitHub-Rechnung oder dein restliches Kontingent. Ein Info-Symbol neben dem Betrag kennzeichnet fehlende Credit-Angaben, etwa für ältere Aufrufe. Ohne Credit-Angaben erscheint kein Betrag.
+Die Composer-Statuszeile zeigt den Verbrauchswert der aktuellen Session in US-Dollar; im Tooltip siehst du die von Copilot gemeldeten **AI Credits**. Unter **Verbrauch & Kosten** im Provider-Aktionsmenü steht die Summe für den gewählten Zeitraum ebenfalls in US-Dollar, darunter die Credits. Ein Credit entspricht einem US-Cent. Der Betrag umfasst nur in MatoLoop erfasste Aufrufe und zeigt weder die GitHub-Rechnung noch dein restliches Kontingent.
+
+Fehlende Credit-Angaben, etwa für ältere Aufrufe, erkennst du in der Statuszeile am Info-Symbol. Der Dialog nennt die Anzahl fehlender Aufrufe. Liegen für keinen Aufruf Credit-Angaben vor, erscheint kein Dollarbetrag.
 
 ### Anthropic (API-Key)
 

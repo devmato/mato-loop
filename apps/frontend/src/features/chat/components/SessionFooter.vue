@@ -85,7 +85,7 @@ import { computed, ref, watch } from 'vue'
 import { useChatStore } from 'src/features/chat/store'
 import { quotaWindowLabel, useAccountQuota } from 'src/features/providers/account-quota'
 import { useProviderStore } from 'src/features/providers/store'
-import { formatProviderUsage, providerUsageLabel } from 'src/features/settings/token-usage-store'
+import { formatProviderUsage, formatProviderUsageValue, providerUsageLabel } from 'src/features/settings/token-usage-store'
 import { useControlCenterStore } from 'stores/control-center'
 import { formatMetricInteger, modelContextPercentage } from 'src/utils/resource-metrics'
 
@@ -126,8 +126,7 @@ const sessionUsageHint = computed(() => [creditHint.value, partialUsageHint.valu
 const sessionUsageText = computed(() => {
   const total = sessionUsage.value
   if (!total || total.amount == null) return '–'
-  const display = creditHint.value ? { amount: Number(total.amount) / 100, unit: 'USD' } : total
-  return `${total.source === 'estimated' ? '≈ ' : ''}${formatProviderUsage(display)}`
+  return `${total.source === 'estimated' ? '≈ ' : ''}${formatProviderUsageValue(total)}`
 })
 const sessionUsageDescription = computed(() => sessionUsage.value &&
   `${providerUsageLabel(sessionUsage.value)} dieser Session: ${sessionUsage.value.amount == null ? 'nicht verfügbar' : sessionUsageText.value}${sessionUsageHint.value ? ` · ${sessionUsageHint.value}` : ''}`)
