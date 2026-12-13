@@ -72,8 +72,10 @@ export const useSkillStore = defineStore('skills', {
     async setEnabled(id, enabled) {
       return this._save(() => api.patch(`/skills/${id}/enabled`, { enabled }, scopeConfig(this.scope)))
     },
-    async resetSkill(id) {
-      return this._save(() => api.post(`/skills/${id}/reset`, null, scopeConfig(this.scope)))
+    async resetSkill(skill) {
+      return this._save(() => api.post(`/skills/${skill.id}/reset`, null, {
+        params: { scope: skill.scope, expected_revision: skill.revision }
+      }))
     },
     async deleteSkill(id) {
       this.saving = true

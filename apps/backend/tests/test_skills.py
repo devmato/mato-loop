@@ -273,16 +273,56 @@ async def test_personal_gate_and_global_admin_authority(monkeypatch, admin):
             await SkillService.set_enabled(db, user.id, own.id, False)
 
 
-async def test_default_personal_override_is_separate(monkeypatch):
+@pytest.mark.parametrize("legacy_copy", [False, True])
+async def test_personal_activation_follows_bundled_upgrade(monkeypatch, skill_library, legacy_copy):
     user_id = uuid4()
     personal, instance = SkillsSettings(), InstanceSkillsSettings()
     async def load(_db, model, **kwargs):
         return instance if model is InstanceSkillsSettings else personal
     monkeypatch.setattr(SettingsStore, "load", load)
+    monkeypatch.setattr(SettingsStore, "load_optional", load)
     monkeypatch.setattr(SettingsStore, "save", AsyncMock())
-    skill = await SkillService.set_enabled(AsyncMock(spec=AsyncSession), user_id, WEATHER_SKILL_ID, True)
-    assert skill.owner_id == user_id and skill.enabled
-    assert not instance.skills[0].enabled
+    db = AsyncMock(spec=AsyncSession)
+    skill = DEFAULT_SKILLS[FORGEJO_REPO_OPS_SKILL_ID]
+    if legacy_copy:
+        ref = next(item for item in instance.skills if item.id == skill.id)
+        skill_library.publish(user_id, skill.id, default_package(skill.id))
+        personal.skills.append(ref.model_copy(update={"enabled": True}))
+    else:
+        await SkillService.set_enabled(db, user_id, skill.id, True)
+        assert not personal.skills and not skill_library.root.joinpath("users", str(user_id)).exists()
+
+    record = SettingRecord(key="skills", user_id=user_id, data=personal.model_dump(mode="json"))
+    db.scalars.return_value = SimpleNamespace(all=lambda: [record])
+    monkeypatch.setitem(DEFAULT_SKILLS, skill.id, skill.model_copy(update={"instructions": "Updated PR workflow"}))
+    await initialize_skill_library(db)
+    personal, instance = SkillsSettings.model_validate(record.data), InstanceSkillsSettings()
+    active = next(item for item in await SkillService.list(db, user_id) if item.id == skill.id)
+    assert (personal.skills, active.owner_id, active.instructions) == ([], None, "Updated PR workflow")
+    assert not (await SkillService.get(db, user_id, skill.id, "instance")).enabled
+
+
+async def test_unrecognized_personal_version_needs_explicit_reset(monkeypatch):
+    user_id = uuid4()
+    skill = DEFAULT_SKILLS[WRITING_STYLE_SKILL_ID].model_copy(update={"instructions": "Older rules", "enabled": False})
+    previous = store_skill(skill, user_id)
+    record = SettingRecord(key="skills", user_id=user_id, data={"skills": [previous.model_dump(mode="json")]})
+    db = AsyncMock(spec=AsyncSession)
+    db.scalars.return_value = SimpleNamespace(all=lambda: [record])
+    monkeypatch.setattr(SettingsStore, "save", AsyncMock())
+    await initialize_skill_library(db)
+    personal = SkillsSettings.model_validate(record.data)
+    instance = InstanceSkillsSettings()
+    async def load(_db, model, **kwargs):
+        return instance if model is InstanceSkillsSettings else personal
+    monkeypatch.setattr(SettingsStore, "load", load)
+    current = await SkillService.get(db, user_id, skill.id, "personal")
+    assert current.instructions == "Older rules" and skill_routes._payload(current, "personal").modified
+    with pytest.raises(SkillError, match="skill.changed"):
+        await SkillService.reset(db, user_id, skill.id, expected_revision=default_package(skill.id).revision)
+    restored = await SkillService.reset(db, user_id, skill.id, expected_revision=previous.revision)
+    assert not skill_routes._payload(restored, "personal").modified
+    assert not (await SkillService.get(db, user_id, skill.id, "personal")).enabled
 
 
 async def test_github_skill_is_shipped_disabled_for_existing_installations(monkeypatch):

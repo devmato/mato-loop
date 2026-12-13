@@ -98,7 +98,15 @@ Eigene Skills verwaltest du unter **Einstellungen > Skills**, globale unter **Ad
 
 Über **Importieren** übernimmst du eine `SKILL.md` oder ein ZIP-Paket. **Skill erstellen** und das Stiftsymbol öffnen eine eigene Bearbeitungsseite. Dort erhältst du über **Paket herunterladen** ein ZIP mit dem vollständigen gespeicherten Skill. Im Paketeditor wählst du einzelne Dateien aus; Textdateien lassen sich bearbeiten, Binärdateien herunterladen oder ersetzen. Die gemeinsame Editor-Werkzeugleiste bietet unter anderem Suche, Zeilenumbruch und Markdown-Vorschau. Änderungen speicherst du mit **Speichern** oder Strg/Cmd+S. Beim Dateiwechsel oder Verlassen der Seite wirst du auf ungespeicherte Änderungen hingewiesen. Ein Paket darf insgesamt 8 MiB und 256 Dateien enthalten, höchstens 4 MiB je Datei. Die Verzeichnisstruktur ist auf 16 Ebenen und 512 Verzeichnisse einschließlich Paketwurzel begrenzt.
 
-Die persönliche Sammlung hat höchstens 20 Skills; auch der globale Einstellungsbereich ist begrenzt. Namen müssen im jeweiligen Bereich eindeutig sein. Aktiviere gewünschte Skills über den Schalter in der Liste. Löschen und gegebenenfalls Zurücksetzen findest du im Drei-Punkte-Menü. Mit **Standard** gekennzeichnete mitgelieferte Skills sind nicht löschbar; ein veränderter Standard lässt sich zurücksetzen, ohne seinen Aktivierungsstatus zu ändern. Änderungen gelten ab dem nächsten Lauf; laufende Agenten behalten ihren Startkatalog.
+Die persönliche Sammlung hat höchstens 20 eigene Skills; auch der globale Einstellungsbereich ist begrenzt. Namen müssen im jeweiligen Bereich eindeutig sein. Eigene Skills kannst du im Drei-Punkte-Menü löschen, mitgelieferte nicht. Änderungen gelten ab dem nächsten Lauf; laufende Agenten behalten ihren Startkatalog.
+
+### Standard-Skills aktuell halten
+
+Mit dem Schalter unter **Einstellungen > Skills** aktivierst oder deaktivierst du einen Standard-Skill nur für dich. Du verwendest weiter die aktuelle Fassung der Instanz. Erst wenn du andere Inhalte speicherst, entsteht eine persönliche Fassung.
+
+**Abweichende Fassung** kann auch eine ältere Version sein, deren Herkunft sich nicht sicher feststellen lässt. Prüfe die Dateien im Editor und sichere sie bei Bedarf über **Paket herunterladen**.
+
+Wähle im Drei-Punkte-Menü **Auf Standard zurücksetzen**, um wieder den aktuellen Standard der Instanz zu verwenden. **Dabei gehen alle eigenen Dateien und Beispiele dieses Pakets verloren.** Der Schalter bleibt unverändert. In der globalen Verwaltung stellt dieselbe Aktion den ausgelieferten Standard wieder her.
 
 !!! warning "Keine Secrets speichern"
     Trage keine Passwörter, API-Schlüssel, Tokens oder andere Geheimnisse in Skills, Chat-Anfragen oder Entwurfsdateien ein. Skill-Inhalte können bei Erstellung, Bearbeitung und Nutzung an das aktive Sessionmodell gesendet werden. Automatische Schutzmaßnahmen erkennen nicht jede Darstellung zuverlässig.

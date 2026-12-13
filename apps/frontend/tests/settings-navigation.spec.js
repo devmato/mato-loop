@@ -2,13 +2,13 @@
 import { createApp, h, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { Notify, Quasar, QLayout, QPageContainer } from 'quasar'
+import { Dialog, Notify, Quasar, QLayout, QPageContainer } from 'quasar'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { quasarOptions } from './quasar-options'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 vi.mock('#q-app/wrappers', () => ({ defineRouter: (factory) => factory }))
-vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), patch: vi.fn() } }))
+vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), patch: vi.fn(), post: vi.fn() } }))
 vi.mock('../src/router/routes', async (importOriginal) => {
   const original = await importOriginal()
   const stub = (records) => records.map((record) => ({
@@ -22,6 +22,7 @@ vi.mock('../src/router/routes', async (importOriginal) => {
 import createAppRouter from '../src/router/index'
 import Page from '../src/features/settings/SettingsPage.vue'
 import MemoryPage from '../src/features/memory/MemorySettingsPage.vue'
+import SkillSettingsPage from '../src/features/skills/SkillSettingsPage.vue'
 import { settingsRoutes } from '../src/features/settings/routes'
 import { api } from 'src/boot/axios'
 import { useAuthStore } from '../src/stores/auth'
@@ -94,6 +95,28 @@ it('keeps disabled personal providers out of direct navigation after a policy lo
   await router.push('/settings/providers')
   expect(router.currentRoute.value.name).toBe('settings-personalization')
   expect(store.personalPolicyLoaded).toBe(false)
+})
+
+it('lets a non-admin confirm a reset of only the displayed personal skill revision', async () => {
+  const skill = { id: 'one', name: 'forgejo-repo-ops', scope: 'personal', enabled: true, isDefault: true, modified: true, revision: 'a'.repeat(64) }
+  api.get.mockImplementation(async url => ({ data: url === '/skills/settings' ? { personalSkillsEnabled: true } : { items: [skill] } }))
+  api.post.mockImplementation(async () => ({ data: { ...skill, modified: false } }))
+  const route = settingsRoutes.find(item => item.name === 'settings-skills')
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ ...route, path: '/skills', component: SkillSettingsPage }] })
+  await router.push('/skills')
+  root = document.createElement('div')
+  document.body.append(root)
+  app = createApp(RouterView)
+  app.use(pinia).use(router).use(Quasar, { ...quasarOptions, plugins: { Dialog, Notify } })
+  app.mount(root)
+  await vi.waitFor(() => expect(root.textContent).toContain('Abweichende Fassung'))
+  root.querySelector('[aria-label="Weitere Aktionen für forgejo-repo-ops"]').click()
+  const reset = await vi.waitUntil(() => document.querySelector('.q-menu .q-item'))
+  reset.click()
+  const submit = await vi.waitUntil(() => [...document.querySelectorAll('.q-dialog button')].find(button => button.textContent.includes('Zurücksetzen')))
+  expect(api.post).not.toHaveBeenCalled()
+  submit.click()
+  await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/skills/one/reset', null, { params: { scope: 'personal', expected_revision: skill.revision } }))
 })
 
 it('keeps Memory tabs visible on run pages and lets the active processing tab return home', async () => {

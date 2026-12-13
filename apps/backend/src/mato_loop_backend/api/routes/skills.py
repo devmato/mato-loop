@@ -114,7 +114,9 @@ def _payload(skill: SkillDefinition, scope: SkillScope) -> SkillCatalogItem:
         **skill.model_dump(),
         scope=scope,
         is_default=default is not None,
-        modified=default is not None and skill.revision != default_package(skill.id).revision,
+        modified=default is not None and (
+            skill.owner_id is not None if scope == "personal" else skill.revision != default_package(skill.id).revision
+        ),
     )
 
 
@@ -349,10 +351,11 @@ async def reset_skill(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     scope: Annotated[SkillScope, Query()] = "personal",
+    expected_revision: Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$")] = None,
 ) -> SkillCatalogItem:
     _require_scope(user, scope)
     try:
-        skill = await SkillService.reset(db, user.id, skill_id, scope)
+        skill = await SkillService.reset(db, user.id, skill_id, scope, expected_revision=expected_revision)
     except SkillError as exc:
         _raise_api_error(exc)
     await db.commit()

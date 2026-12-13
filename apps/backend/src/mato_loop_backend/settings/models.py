@@ -1907,6 +1907,10 @@ Do not silently replace an existing entry. Never request a token in chat.
 
 ## Choose an access path
 
+Use the browser only when the user explicitly asks to use it. A link or a request to review a PR
+is not a browser request. If access fails (including HTTP 401/403), report the blocker instead
+of opening a browser.
+
 Prefer an installed `gh` for reads. Bind the target explicitly (`--repo github.com/OWNER/REPO`
 or `gh api --hostname github.com`) and pass the selected `valueRef` as `GH_TOKEN` through
 `shell_run.environment`; do not log in, store credentials in the CLI, or enable debug output.
@@ -2007,7 +2011,9 @@ from a verified link or project context. Use `git remote get-url origin` only as
 fallback; a remote alone does not establish that the server is Forgejo. Do not clone, fetch,
 push, commit, or switch branches as a prerequisite. This skill grants no permissions.
 
-For REST access or token setup, look up the exact saved name with `variable_read(name=...)` if known.
+Authenticate before the first REST repository request, including issue and PR lists, reviews,
+merge status and CI checks. Never probe anonymously first. For REST access or token setup,
+look up the exact saved name with `variable_read(name=...)` if known.
 Otherwise search once by verified host, e.g. `variable_read(query="git.example.org")`. Use only a secret
 whose description has a `URL:` line matching the exact verified base URL, including any port and subpath.
 Check account, repo, and purpose. If no entry fits or several fit, ask for the exact saved name.
@@ -2026,6 +2032,10 @@ Never request a token in chat.
 
 ## Choose an access path
 
+Use the browser only when the user explicitly asks to use it. A link or a request to review a PR
+is not a browser request. If access fails (including HTTP 401/403), report the blocker instead
+of opening a browser.
+
 For reads, prefer an already authorized `fj` if its configured login matches the verified
 instance and account and its installed version supports the operation. Explicitly select that
 login and repo using verified flags. Do not install software, log in, or change CLI configuration.
@@ -2034,6 +2044,8 @@ endpoints and filters in `<base-url>/api/swagger` or `<base-url>/swagger.v1.json
 `FORGEJO_TOKEN` through `shell_run.environment`; supply the `Authorization: token` header via
 stdin, not process arguments. Verify TLS, preserve the subpath, and do not follow authenticated
 redirects or forward the token elsewhere. Do not guess flags or bypass a denial.
+Check the HTTP status before parsing results. On 401/403, stop the affected operation and
+distinguish authentication, permissions and rate limits when the response allows it.
 
 ## CI failure diagnosis
 
@@ -2112,6 +2124,12 @@ class SkillsSettings(SettingsDocument):
     settings_scope = SettingsScope.USER
 
     skills: list[SkillReference] = Field(default_factory=list, max_length=40)
+    default_enabled: dict[UUID, StrictBool] = Field(default_factory=dict)
+
+    def inherited(self, reference: SkillReference) -> SkillReference:
+        if reference.id in DEFAULT_SKILLS and reference.id in self.default_enabled:
+            return reference.model_copy(update={"enabled": self.default_enabled[reference.id]})
+        return reference
 
     @model_validator(mode="after")
     def validate_custom_limit(self) -> Self:

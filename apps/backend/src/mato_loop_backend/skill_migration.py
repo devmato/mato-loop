@@ -104,6 +104,7 @@ async def initialize_skill_library(db: AsyncSession) -> None:
         await asyncio.to_thread(storage.publish, None, skill_id, default_package(skill_id))
     for record in records:
         references = []
+        default_enabled = dict(record.data.get("default_enabled", {}))
         names: set[str] = set()
         for item in record.data.get("skills", []):
             if "instructions" not in item:
@@ -130,12 +131,19 @@ async def initialize_skill_library(db: AsyncSession) -> None:
                         raise
                     logger.warning("Skipping invalid bundled skill update for %s: %s; keeping original package", reference.id, exc.code)
                     updated = reference
+                # Only collapse complete matches, never packages with private resources.
+                if record.user_id is not None and updated.revision == default_package(reference.id).revision:
+                    default_enabled[str(reference.id)] = reference.enabled
+                    continue
                 if updated.revision != reference.revision:
                     await asyncio.to_thread(storage.publish, record.user_id, reference.id, package)
                 reference = updated
             names.add(reference.name)
             references.append(reference.model_dump(mode="json"))
-        record.data = {**record.data, "skills": references}
+        data = {**record.data, "skills": references}
+        if default_enabled:
+            data["default_enabled"] = default_enabled
+        record.data = data
     if not any(record.user_id is None for record in records):
         await SettingsStore.save(db, InstanceSkillsSettings())
     await db.commit()

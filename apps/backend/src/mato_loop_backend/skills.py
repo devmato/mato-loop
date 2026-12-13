@@ -85,10 +85,11 @@ class SkillService:
     async def list_scoped(db: AsyncSession, user_id: UUID, scope: SkillScope) -> list[SkillDefinition]:
         settings, owner_id = await SkillService._load_scoped(db, user_id, scope)
         skills = [await SkillService._definition(item, owner_id) for item in settings.skills]
-        if scope == "personal":
+        if isinstance(settings, SkillsSettings):
             existing = {item.id for item in skills}
             instance = await SettingsStore.load(db, InstanceSkillsSettings)
-            skills = [await SkillService._definition(item, None) for item in instance.skills if item.id in DEFAULT_SKILLS and item.id not in existing] + skills
+            skills = [await SkillService._definition(settings.inherited(item), None) for item in instance.skills
+                      if item.id in DEFAULT_SKILLS and item.id not in existing] + skills
         return skills
 
     @staticmethod
@@ -97,7 +98,8 @@ class SkillService:
         allowed = await personal_skills_allowed(db, user_id)
         personal = await SettingsStore.load(db, SkillsSettings, user_id=user_id) if allowed else SkillsSettings()
         overrides = {skill.id for skill in personal.skills}
-        references = [(item, None) for item in instance.skills if item.id not in overrides] + [(item, user_id) for item in personal.skills]
+        references = [(personal.inherited(item), None) for item in instance.skills if item.id not in overrides]
+        references.extend((item, user_id) for item in personal.skills)
         return [(item, owner_id) for item, owner_id in references if item.enabled], allowed
 
     @staticmethod
@@ -157,8 +159,13 @@ class SkillService:
     ) -> SkillDefinition:
         settings, owner_id = await SkillService._load_scoped(db, user_id, scope, for_update=True)
         current = next((item for item in settings.skills if item.id == skill_id), None)
-        if current is None and not create and scope == "personal" and skill_id in DEFAULT_SKILLS:
-            current = await SkillService._default_base(db, skill_id)
+        if isinstance(settings, SkillsSettings) and skill_id in DEFAULT_SKILLS:
+            base = await SkillService._default_base(db, skill_id)
+            if not create and expected_revision == (current or base).revision and package.revision == base.revision:
+                if current is None:
+                    return await SkillService._definition(settings.inherited(base), None)
+                return await SkillService._use_default(db, user_id, settings, base, current.enabled)
+            current = current or settings.inherited(base)
         if create and current is not None:
             raise SkillError("skill.duplicate")
         if not create and current is None:
@@ -178,6 +185,8 @@ class SkillService:
         settings.skills = [replacement if item.id == skill_id else item for item in settings.skills]
         if not any(item.id == skill_id for item in settings.skills):
             settings.skills.append(replacement)
+        if isinstance(settings, SkillsSettings):
+            settings.default_enabled.pop(skill_id, None)
         await SettingsStore.save(db, settings, user_id=owner_id)
         return definition(replacement, owner_id, package)
 
@@ -195,11 +204,9 @@ class SkillService:
     async def set_enabled(db: AsyncSession, user_id: UUID, skill_id: UUID, enabled: bool, scope: SkillScope = "personal") -> SkillDefinition:
         settings, owner_id = await SkillService._load_scoped(db, user_id, scope, for_update=True)
         current = next((item for item in settings.skills if item.id == skill_id), None)
-        if current is None and scope == "personal" and skill_id in DEFAULT_SKILLS:
-            current = await SkillService._default_base(db, skill_id)
-            package = await asyncio.to_thread(SkillStorage().read, None, current.id, current.revision, current.name)
-            await asyncio.to_thread(SkillStorage().publish, owner_id, current.id, package)
-            settings.skills.append(current)
+        if current is None and isinstance(settings, SkillsSettings) and skill_id in DEFAULT_SKILLS:
+            base = await SkillService._default_base(db, skill_id)
+            return await SkillService._use_default(db, user_id, settings, base, enabled)
         if current is None:
             raise SkillError("skill.notFound")
         current.enabled = enabled
@@ -207,13 +214,30 @@ class SkillService:
         return await SkillService._definition(current, owner_id)
 
     @staticmethod
-    async def reset(db: AsyncSession, user_id: UUID, skill_id: UUID, scope: SkillScope = "personal") -> SkillDefinition:
+    async def reset(db: AsyncSession, user_id: UUID, skill_id: UUID, scope: SkillScope = "personal",
+                    *, expected_revision: str | None = None) -> SkillDefinition:
         if skill_id not in DEFAULT_SKILLS:
             raise SkillError("skill.notFound")
+        if scope == "personal":
+            settings, _ = await SkillService._load_scoped(db, user_id, scope, for_update=True)
+            base = await SkillService._default_base(db, skill_id)
+            current = next((item for item in settings.skills if item.id == skill_id), settings.inherited(base))
+            if expected_revision is not None and current.revision != expected_revision:
+                raise SkillError("skill.changed")
+            return await SkillService._use_default(db, user_id, settings, base, current.enabled)
         current = await SkillService.get(db, user_id, skill_id, scope)
-        return await SkillService.save_package(db, user_id, skill_id, default_package(skill_id), scope=scope, expected_revision=current.revision)
+        return await SkillService.save_package(db, user_id, skill_id, default_package(skill_id), scope=scope,
+                                               expected_revision=expected_revision or current.revision)
+
+    @staticmethod
+    async def _use_default(db: AsyncSession, user_id: UUID, settings: SkillsSettings,
+                           base: SkillReference, enabled: bool) -> SkillDefinition:
+        settings.skills = [item for item in settings.skills if item.id != base.id]
+        settings.default_enabled[base.id] = enabled
+        await SettingsStore.save(db, settings, user_id=user_id)
+        return await SkillService._definition(settings.inherited(base), None)
 
     @staticmethod
     async def _default_base(db: AsyncSession, skill_id: UUID) -> SkillReference:
         instance = await SettingsStore.load(db, InstanceSkillsSettings)
-        return next(item.model_copy(deep=True) for item in instance.skills if item.id == skill_id)
+        return next(item for item in instance.skills if item.id == skill_id)

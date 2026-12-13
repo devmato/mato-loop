@@ -68,6 +68,8 @@ Die Integration verwendet die API von Arcane 3.x. Aktualisiere einen Arcane-2.x-
 
 ### Schreibstil-Beispiele und mitgelieferte Skills
 
+Entspricht deine persönliche Kopie nach dem Update vollständig dem ausgelieferten Standard, verwendet MatoLoop beim Backendstart wieder die Fassung der Instanz. Deine Wahl am Aktivierungsschalter bleibt erhalten. Ist die Zuordnung unklar, behält MatoLoop das persönliche Paket. Prüfe eine **Abweichende Fassung** bei Bedarf unter [Einstellungen > Skills](skills.md#standard-skills-aktuell-halten).
+
 Bekannte alte Standardanweisungen von **writing-style** werden beim Backendstart aktualisiert, auch in persönlichen Fassungen mit eigenen Beispielen. Die Beispiele wandern unverändert aus `SKILL.md` nach `references/writing-examples.md`; ID, Eigentümer und Aktivierungsstatus bleiben erhalten. Die Übernahme bereinigt bestehende Beispiele nicht nachträglich.
 
 Hast du die Anweisungen selbst geändert oder existiert bereits eine gleichnamige Beispieldatei, bleibt die Fassung unverändert. Prüfe sie unter **Einstellungen > Skills** beziehungsweise in der globalen Skill-Verwaltung und übernimm neue Regeln gezielt. Setze persönliche Pakete mit Beispielen nicht pauschal zurück: Zurücksetzen ersetzt das vollständige Paket und entfernt eigene Dateien. Sichere es vorher über **Paket herunterladen**.

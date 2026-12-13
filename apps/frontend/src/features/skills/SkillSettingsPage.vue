@@ -45,7 +45,7 @@
           <q-item-section>
             <q-item-label class="settings-list-name text-subtitle1 text-weight-medium">
               {{ skillDisplayName(skill) }}
-              <q-badge v-if="skill.isDefault" outline color="primary" label="Standard" class="q-ml-xs" />
+              <q-badge v-if="skill.isDefault" outline color="primary" :label="skill.modified ? 'Abweichende Fassung' : 'Standard'" class="q-ml-xs" />
               <q-badge outline color="grey-7" :label="skill.scope === 'instance' ? 'Global' : 'Persönlich'" class="q-ml-xs" />
             </q-item-label>
             <q-item-label caption class="text-body2 q-mt-xs">{{ skillDisplayDescription(skill) }}</q-item-label>
@@ -55,10 +55,10 @@
               <q-toggle dense :model-value="skill.enabled" :aria-label="`${skillDisplayName(skill)} ${skill.enabled ? 'deaktivieren' : 'aktivieren'}`" :disable="writeBlocked || (skill.scope === 'instance' && !auth.isAdmin)" @update:model-value="setEnabled(skill, $event)" />
               <div class="row items-center no-wrap q-gutter-xs">
                 <q-btn flat round dense :icon="personalBlocked ? 'visibility' : 'edit'" :aria-label="`${skillDisplayName(skill)} ${personalBlocked ? 'ansehen' : 'bearbeiten'}`" :to="{ name: admin ? 'admin-skill-edit' : 'settings-skill-edit', params: { skillId: skill.id } }" />
-                <q-btn flat round dense icon="more_vert" :aria-label="`Weitere Aktionen für ${skillDisplayName(skill)}`" :disable="writeBlocked || (skill.scope === 'instance' && !auth.isAdmin) || (skill.isDefault && !(skill.modified && auth.isAdmin))">
+                <q-btn flat round dense icon="more_vert" :aria-label="`Weitere Aktionen für ${skillDisplayName(skill)}`" :disable="writeBlocked || (skill.scope === 'instance' && !auth.isAdmin) || (skill.isDefault && !skill.modified)">
                   <AppMenu>
                     <q-list>
-                      <q-item v-if="skill.isDefault && skill.modified && auth.isAdmin" clickable v-close-popup @click="resetSkill(skill)">
+                      <q-item v-if="skill.isDefault && skill.modified" clickable v-close-popup @click="resetSkill(skill)">
                         <q-item-section avatar><q-icon name="restart_alt" /></q-item-section>
                         <q-item-section>Auf Standard zurücksetzen</q-item-section>
                       </q-item>
@@ -178,10 +178,14 @@ async function setPersonalSkillsEnabled(enabled) {
 }
 
 async function resetSkill(skill) {
-  if (!await confirm(`Soll der Skill „${skillDisplayName(skill)}“ auf den ausgelieferten Standard zurückgesetzt werden?`, 'Skill zurücksetzen', { okLabel: 'Zurücksetzen' })) return
+  if (writeBlocked.value) return
+  const target = skill.scope === 'personal' ? 'den aktuellen Standard dieser Instanz' : 'den ausgelieferten Standard für alle Benutzer'
+  const message = `„${skillDisplayName(skill)}“ auf ${target} zurücksetzen? Die bisherige Fassung einschließlich eigener Dateien geht verloren. Der Schalter bleibt unverändert.`
+  if (!await confirm(message, 'Skill zurücksetzen', { okLabel: 'Zurücksetzen', okColor: 'negative' })) return
+  if (writeBlocked.value || skill.scope !== scope.value) return
   try {
     skills.selectScope(skill.scope)
-    await skills.resetSkill(skill.id)
+    await skills.resetSkill(skill)
     await load()
     $q.notify({ type: 'positive', message: 'Skill auf Standard zurückgesetzt' })
   } catch { /* Central API toast. */ }

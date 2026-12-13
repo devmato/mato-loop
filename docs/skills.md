@@ -37,16 +37,25 @@ the stable ID. Inline content is removed only after complete publication. This
 conversion is restart-safe and fails startup on error. Normal runtime has only
 the package-backed path. No relational schema changes are needed.
 
-Personal overrides of shipped defaults keep their existing scoped identities.
-At startup, bundled packages update in global and personal scopes. The registry's
+For bundled skills, a personal toggle stores only an explicit `default_enabled`
+value by ID. The catalog reads the current instance package with that switch,
+or the instance switch if no preference exists. Saving different content creates
+a personal package with its own switch. Resetting it restores the instance package
+and preserves the switch; an instance reset restores the shipped package. The UI
+sends the displayed revision to prevent resetting a newer edit.
+
+At startup, bundled packages update in global and personal scopes. Personal
+packages matching the complete shipped revision after this update become
+switch-only preferences. Unknown older packages without a verified baseline stay
+intact and can be reset explicitly. The registry's
 `bundled_files` map tracks the last shipped hash of each managed file, including its
 executable flag. Only files still matching that hash are replaced or removed;
 user-edited or deleted files and untracked resources are preserved. New shipped
 files are added only at unused paths. Packages are published before registry changes
 commit; repeated startup is idempotent. If a generated update fails package validation,
 startup keeps the valid original and logs a warning; failures reading the original
-still abort startup. No background worker or runtime inheritance
-is involved, and exports contain complete standard Agent Skills packages without
+still abort startup. There is no background worker or per-file runtime merge.
+Exports contain complete standard Agent Skills packages without
 the registry's update metadata.
 
 Writing-style instructions remain in `SKILL.md`; personal examples belong in
@@ -176,8 +185,10 @@ access. For mutable files, use a separate working copy outside the cache.
 
 The opt-in `github-repo-ops` and `forgejo-repo-ops` packages contain instructions only.
 They prefer a suitable, configured `gh` or `fj`, respectively, for reads and
-fall back to the respective REST API. No CLI is installed automatically. Missing CI
-logs are reported explicitly. Bundling Forgejo does not replace a personal override.
+use authenticated REST requests when the CLI is unavailable or lacks the operation.
+Both skills instruct the agent to use the browser only on explicit request. A PR link
+or an access error is not a request to open a tab. No CLI is installed automatically.
+Missing CI logs are reported explicitly. Bundling Forgejo does not replace a personal override.
 
 ## Select saved credentials
 
