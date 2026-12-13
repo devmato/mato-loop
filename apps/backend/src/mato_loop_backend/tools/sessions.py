@@ -31,6 +31,7 @@ from mato_loop_backend.media.attachments import model_attachments
 from mato_loop_backend.memory.service import memory_visible_to
 from mato_loop_backend.models import AgentRun, ChatSession, Message
 from mato_loop_backend.permissions.policy import (
+    PermissionRequest,
     session_browse_permission,
     session_permission,
     session_search_permission,
@@ -182,6 +183,17 @@ def _message_item(
 async def _session_tool_result_read(
     arguments: SessionToolResultReadArguments, context: ToolContext
 ) -> ToolResult:
+    if not await tools_access.allow(context, PermissionRequest(
+        capability=_SESSION_TOOL_RESULT_READ.capability,
+        resource_type="session_tool_result",
+        resource_scope=str(arguments.message_id),
+        action_kind="session_tool_result_read",
+        risk_level="low",
+        title="Tool-Ergebnis nachlesen?",
+        summary="Der Agent möchte ein gespeichertes Tool-Ergebnis aus dieser Session nachlesen.",
+        available_decisions=("allow_once", "deny"),
+    )):
+        return ToolResult.error("permission.denied")
     filters = [
         Message.id == arguments.message_id,
         Message.session_id == context.session.id,

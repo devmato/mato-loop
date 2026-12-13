@@ -55,7 +55,30 @@ async def test_context_search_combines_sources_without_requiring_memory(tmp_path
     assert episodes.await_args.kwargs['readable_by'] == (TrustLevel.PRIVATE if include_private else TrustLevel.PUBLIC)
     assert episodes.await_args.kwargs['project_id'] == (None if all_projects else context.session.project_id)
     assert search.GlobalSearchService.session_titles.await_args.kwargs['project_id'] == (None if all_projects else context.session.project_id)
-    assert [call.args[0].capability for call in context.ask_handler.await_args_list if call.args[0].resource_type == 'session_collection'] == ['session.read_sensitive' if include_private else 'session.search']
+    assert {call.args[0].capability for call in context.ask_handler.await_args_list if call.args[0].resource_type == 'session_collection'} == {'session.read_sensitive' if include_private else 'session.search'}
+
+
+async def test_context_search_does_not_read_source_revoked_during_approval(tmp_path, monkeypatch):
+    call = ToolCall('search', 'context_search', {'query': 'Atlas'})
+    context = _context(tmp_path, call)
+    context.memory_read_enabled = True
+
+    async def approve(request, *, check_only=False):
+        if request.capability == 'session.search':
+            if check_only:
+                return search.PermissionDecision.ASK
+            context.tool_settings.tool_availability['memory_retrieve'] = False
+        return search.PermissionDecision.ALLOW
+
+    context.ask_handler.side_effect = approve
+    monkeypatch.setattr(search.access, 'profile_tool_settings', AsyncMock(return_value=context.tool_settings))
+    monkeypatch.setattr(search, 'get_runtime_config', lambda: SimpleNamespace(embedding_enabled=False))
+    monkeypatch.setattr(search.MemoryRetrievalService, 'retrieve', AsyncMock())
+    monkeypatch.setattr(search.EpisodeRetrievalService, 'retrieve', AsyncMock(return_value=SimpleNamespace(references=[])))
+    monkeypatch.setattr(search.GlobalSearchService, 'session_titles', AsyncMock(return_value=[]))
+
+    result = await tool_registry.execute(call, context)
+    assert json.loads(result.content)['sources'] == {'memories': 'unavailable', 'sessions': 'searched'}
 
 
 @pytest.mark.parametrize(('legacy', 'capability'), [('memory_retrieve', 'memory.read'), ('session_search', 'session.search')])

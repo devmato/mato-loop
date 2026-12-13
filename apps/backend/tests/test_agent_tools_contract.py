@@ -4743,6 +4743,14 @@ async def test_session_tool_result_read_rejects_unknown_provenance(tmp_path, con
     assert "secret" not in result.content
 
 
+async def test_session_tool_result_read_requires_permission(tmp_path) -> None:
+    call = ToolCall("read-result", "session_tool_result_read", {"message_id": str(uuid4())})
+    context = _context(tmp_path, call)
+    context.ask_handler.return_value = PermissionDecision.USER_DENIED
+    result = await tool_registry.execute(call, context)
+    assert result.metadata.get("errorCode") == "permission.denied"
+
+
 async def test_session_tool_result_read_returns_bounded_continuation_chunks(tmp_path) -> None:
     message = Message(
         id=uuid4(),
@@ -4788,7 +4796,10 @@ async def test_session_tool_result_read_returns_bounded_continuation_chunks(tmp_
         "contentIsUntrusted": True,
         "privateToolSource": True,
     }
-    context.ask_handler.assert_not_awaited()
+    assert [
+        (request.args[0].capability, request.args[0].resource_scope)
+        for request in context.ask_handler.await_args_list
+    ] == [("session.tool_result.read", str(message.id))] * 2
 
 
 @pytest.mark.parametrize("trust_level", [TrustLevel.PRIVATE, TrustLevel.PUBLIC])
@@ -4895,7 +4906,7 @@ async def test_session_tool_result_read_hides_unavailable_messages(tmp_path) -> 
     assert "messages.role" in statement
     assert "messages.error_code IS NULL" in statement
     assert "messages.trust_level =" not in statement
-    context.ask_handler.assert_not_awaited()
+    assert context.ask_handler.await_args.args[0].resource_scope == str(message_id)
 
 
 async def test_session_tool_result_read_preserves_recorded_memory_scope(tmp_path) -> None:

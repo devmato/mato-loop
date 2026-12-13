@@ -155,11 +155,12 @@ async def test_reconciliation_keeps_exact_lexical_and_semantic_candidates(
     exact = _record("User prefers vegetarian meals")
     lexical = [_record(f"User meal preference {index}") for index in range(5)]
     semantic = _record("Avoid meat in recipes")
+    public = _record("Use tofu", audience="public_only")
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = exact
     db.scalars.side_effect = [
         Mock(all=Mock(return_value=items))
-        for items in (lexical, [], [semantic])
+        for items in (lexical, [], [semantic, public])
     ]
     db.begin_nested = Mock(return_value=_NestedTransaction())
     monkeypatch.setattr(
@@ -176,7 +177,8 @@ async def test_reconciliation_keeps_exact_lexical_and_semantic_candidates(
         db,
         owner_id=uuid4(),
         candidates=[(exact.content, MemoryCategory.FACT)],
-        readable_by=TrustLevel.PRIVATE,
+        readable_by=TrustLevel.PUBLIC,
+        also_readable_by=TrustLevel.PRIVATE,
     )
 
     assert result == [[exact, lexical[0], semantic, *lexical[1:]]]

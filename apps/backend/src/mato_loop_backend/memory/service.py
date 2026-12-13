@@ -357,6 +357,7 @@ class MemoryService:
         content: str,
         category: MemoryCategory,
         trust_level: TrustLevel,
+        readable_by: TrustLevel,
         session_id: UUID,
         message_id: UUID,
         run_id: UUID,
@@ -366,21 +367,24 @@ class MemoryService:
             db, owner_id=owner_id, session_id=session_id, message_id=message_id,
             run_id=run_id, dream_run_id=None,
         )
-        existing = await db.scalar(
-            select(MemoryRecord).where(
-                MemoryRecord.user_id == owner_id,
-                MemoryRecord.source_type == MemorySourceType.TOOL_CALL.value,
-                MemoryRecord.source_run_id == run_id,
-                MemoryRecord.source_tool_call_id == tool_call_id,
-            )
-        )
+        prior_call = select(MemoryRecord).where(
+            MemoryRecord.user_id == owner_id,
+            MemoryRecord.source_type == MemorySourceType.TOOL_CALL.value,
+            MemoryRecord.source_run_id == run_id,
+            MemoryRecord.source_tool_call_id == tool_call_id,
+        ).execution_options(populate_existing=True).with_for_update()
+        existing = await db.scalar(prior_call)
         if existing is not None:
+            if not memory_visible_to(existing.audience, readable_by):
+                return MemoryMutation(None, conflict=True)
             return MemoryMutation(existing, created=True)
         _, content_hash = normalize_content(content)
         duplicate = await MemoryService._duplicate_by_hash(
             db, owner_id=owner_id, content_hash=content_hash, for_update=True
         )
         if duplicate is not None:
+            if not memory_visible_to(duplicate.audience, readable_by):
+                return MemoryMutation(None, conflict=True)
             if not duplicate.user_managed:
                 duplicate.user_managed = True
                 duplicate.revision = (duplicate.revision or 1) + 1
@@ -403,21 +407,18 @@ class MemoryService:
                 )
                 return MemoryMutation(item, created=True)
         except IntegrityError:
-            replay = await db.scalar(
-                select(MemoryRecord).where(
-                    MemoryRecord.user_id == owner_id,
-                    MemoryRecord.source_type == MemorySourceType.TOOL_CALL.value,
-                    MemoryRecord.source_run_id == run_id,
-                    MemoryRecord.source_tool_call_id == tool_call_id,
-                )
-            )
+            replay = await db.scalar(prior_call)
             if replay is not None:
+                if not memory_visible_to(replay.audience, readable_by):
+                    return MemoryMutation(None, conflict=True)
                 return MemoryMutation(replay, created=True)
             duplicate = await MemoryService._duplicate_by_hash(
                 db, owner_id=owner_id, content_hash=content_hash, for_update=True
             )
             if duplicate is None:
                 raise
+            if not memory_visible_to(duplicate.audience, readable_by):
+                return MemoryMutation(None, conflict=True)
             if not duplicate.user_managed:
                 duplicate.user_managed = True
                 duplicate.revision = (duplicate.revision or 1) + 1
@@ -486,6 +487,8 @@ class MemoryService:
             )
             if duplicate is None:
                 raise
+            if not memory_visible_to(duplicate.audience, readable_by):
+                return MemoryMutation(item, conflict=True)
             source_evidence = list(
                 (
                     await db.scalars(
@@ -541,51 +544,46 @@ class MemoryService:
         run_id: UUID,
         evidence_message_ids: list[UUID],
         include_manual: bool = False,
+        readable_by: TrustLevel | None = None,
     ) -> MemoryMutation:
         _, content_hash = normalize_content(content)
-        existing = await MemoryService._duplicate_by_hash(
+        duplicate = await MemoryService._duplicate_by_hash(
             db, owner_id=owner_id, content_hash=content_hash, for_update=True
         )
-        if existing is not None:
-            await MemoryService._merge_automatic_metadata(
-                db,
-                existing,
-                owner_id=owner_id,
-                source_audience=memory_audience_for_source(trust_level),
-                evidence_message_ids=evidence_message_ids,
-                include_manual=include_manual,
-            )
-            return MemoryMutation(existing, duplicate=True)
-        try:
-            async with db.begin_nested():
-                item = await MemoryService._create(
-                    db,
-                    owner_id=owner_id,
-                    content=content,
-                    category=category,
-                    source_type=MemorySourceType.DREAMING,
-                    audience=memory_audience_for_source(trust_level),
-                    session_id=session_id,
-                    message_id=(evidence_message_ids[0] if evidence_message_ids else None),
-                    dream_run_id=run_id,
-                    evidence_message_ids=evidence_message_ids,
+        if duplicate is None:
+            try:
+                async with db.begin_nested():
+                    item = await MemoryService._create(
+                        db,
+                        owner_id=owner_id,
+                        content=content,
+                        category=category,
+                        source_type=MemorySourceType.DREAMING,
+                        audience=memory_audience_for_source(trust_level),
+                        session_id=session_id,
+                        message_id=(evidence_message_ids[0] if evidence_message_ids else None),
+                        dream_run_id=run_id,
+                        evidence_message_ids=evidence_message_ids,
+                    )
+                    return MemoryMutation(item, created=True)
+            except IntegrityError:
+                duplicate = await MemoryService._duplicate_by_hash(
+                    db, owner_id=owner_id, content_hash=content_hash, for_update=True
                 )
-                return MemoryMutation(item, created=True)
-        except IntegrityError:
-            duplicate = await MemoryService._duplicate_by_hash(
-                db, owner_id=owner_id, content_hash=content_hash, for_update=True
-            )
-            if duplicate is None:
-                raise
-            await MemoryService._merge_automatic_metadata(
-                db,
-                duplicate,
-                owner_id=owner_id,
-                source_audience=memory_audience_for_source(trust_level),
-                evidence_message_ids=evidence_message_ids,
-                include_manual=include_manual,
-            )
-            return MemoryMutation(duplicate, duplicate=True)
+                if duplicate is None:
+                    raise
+        if not (memory_visible_to(duplicate.audience, trust_level)
+                and memory_visible_to(duplicate.audience, readable_by or trust_level)):
+            return MemoryMutation(None, conflict=True)
+        await MemoryService._merge_automatic_metadata(
+            db,
+            duplicate,
+            owner_id=owner_id,
+            source_audience=memory_audience_for_source(trust_level),
+            evidence_message_ids=evidence_message_ids,
+            include_manual=include_manual,
+        )
+        return MemoryMutation(duplicate, duplicate=True)
 
     @staticmethod
     async def update_dreaming(
@@ -847,6 +845,7 @@ class MemoryService:
         owner_id: UUID,
         candidates: list[tuple[str, MemoryCategory]],
         readable_by: TrustLevel,
+        also_readable_by: TrustLevel | None = None,
         excluded_content_hashes: frozenset[str] | set[str] = frozenset(),
         max_items_per_candidate: int = 10,
         max_characters: int = 40_000,
@@ -860,6 +859,8 @@ class MemoryService:
             MemoryRecord.user_id == owner_id,
             memory_visibility_filter(readable_by),
         ]
+        if also_readable_by is not None and also_readable_by != readable_by:
+            trust_filters.append(memory_visibility_filter(also_readable_by))
         if excluded_content_hashes:
             trust_filters.append(memory_content_hash_exclusion(excluded_content_hashes))
         result: list[list[MemoryRecord]] = []
@@ -911,7 +912,8 @@ class MemoryService:
                 for ranked in (lexical, hybrid.items):
                     if rank < len(ranked):
                         item = ranked[rank]
-                        selected.setdefault(item.id, item)
+                        if also_readable_by is None or memory_visible_to(item.audience, also_readable_by):
+                            selected.setdefault(item.id, item)
             local: list[MemoryRecord] = []
             for item in selected.values():
                 if len(local) >= max_items_per_candidate:

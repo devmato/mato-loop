@@ -132,7 +132,7 @@ def test_trust_defaults_and_inheritance() -> None:
         (TrustLevel.PRIVATE, TrustLevel.PRIVATE, TrustLevel.PRIVATE),
     ],
 )
-def test_dreaming_memory_reads_use_intersection_of_input_and_model_trust(
+def test_dreaming_session_evidence_uses_stricter_read_scope(
     input_trust: TrustLevel,
     model_trust: TrustLevel,
     expected: TrustLevel,
@@ -476,6 +476,19 @@ async def test_dreaming_create_uses_first_evidence_as_current_source(monkeypatch
     assert result.created is True
     assert create.await_args.kwargs["message_id"] == evidence_id
     assert "pinned" not in create.await_args.kwargs
+
+
+async def test_dreaming_create_does_not_merge_hidden_duplicate(monkeypatch) -> None:
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = MemoryRecord(audience="private_only", source_type="dreaming")
+    merge = AsyncMock()
+    monkeypatch.setattr(MemoryService, "_merge_automatic_metadata", merge)
+    await MemoryService.create_dreaming(
+        db, owner_id=uuid4(), content="Example", category=MemoryCategory.FACT,
+        trust_level=TrustLevel.PRIVATE, readable_by=TrustLevel.PUBLIC,
+        session_id=uuid4(), run_id=uuid4(), evidence_message_ids=[uuid4()],
+    )
+    merge.assert_not_awaited()
 
 
 async def test_new_dreaming_memory_is_unpinned(monkeypatch) -> None:
@@ -852,6 +865,19 @@ async def test_tool_update_merges_exact_duplicate_and_preserves_evidence(
     assert add_evidence.await_args.kwargs["owner_id"] == owner_id
     assert add_evidence.await_args.kwargs["memory_id"] == canonical.id
     db.delete.assert_awaited_once_with(stale)
+
+
+async def test_memory_create_does_not_modify_hidden_duplicate(monkeypatch) -> None:
+    hidden = MemoryRecord(audience="private_only", user_managed=False, revision=3)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.side_effect = [None, hidden]
+    monkeypatch.setattr(MemoryService, "_validate_source_references", AsyncMock())
+    result = await MemoryService.create_tool(
+        db, owner_id=uuid4(), content="Example", category=MemoryCategory.FACT,
+        trust_level=TrustLevel.PUBLIC, readable_by=TrustLevel.PUBLIC,
+        session_id=uuid4(), message_id=uuid4(), run_id=uuid4(), tool_call_id="memory",
+    )
+    assert (result.item, result.conflict, hidden.user_managed, hidden.revision) == (None, True, False, 3)
 
 
 async def test_memory_write_reports_duplicate_without_storing(monkeypatch, tmp_path) -> None:

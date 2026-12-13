@@ -29,7 +29,7 @@ Geeignete Anfragen können begrenzte Ausschnitte aus anderen eigenen Sessions ab
 
 Der zusätzliche Projektindex enthält bis zu zehn neueste geeignete Sessions desselben Projekts, nur mit Titeln und Verweisen auf aktuelle Nachrichten. Relevante Ausschnitte danach können standardmäßig bis zu drei unterschiedliche eigene Sessions desselben Projekts berücksichtigen. Sie liefern den stärksten thematischen Anker, nie automatisch das vollständige Gespräch. Für einen konkreten projektübergreifenden Bedarf kann der Agent gezielt außerhalb des Projekts suchen, ohne jedes Mal nachzufragen. Leere Projekttreffer allein lösen keine globale Suche aus. Allgemeine Nutzerpräferenzen bleiben verfügbar; fremde Projekte bestimmen nicht das Thema der aktuellen Anfrage.
 
-Beim ersten Beitrag oder bei einer ausdrücklichen Frage nach den letzten Sessions können zusätzlich kleine aktuelle Ausschnitte erscheinen. Ein ausdrücklicher Verzicht auf Memory oder vorherige Sessions und reine Textumformungen unterdrücken den automatischen Abruf.
+Beim ersten Beitrag oder bei einer ausdrücklichen Frage nach den letzten Sessions können zusätzlich kleine aktuelle Ausschnitte erscheinen. Eine Bitte im Chat stoppt den automatischen Abruf nicht. Wähle **Lesen auf Abruf**, um die automatische Suche zu überspringen, oder **Deaktiviert**, um neue Memory-Abrufe zu verhindern. Bereits übernommene Inhalte bleiben im Verlauf.
 
 Unter **Einstellungen > Memory > Einstellungen > Automatischer Kontext** begrenzt du die Anzahl der Memory-Treffer, relevanten und letzten Session-Auszüge sowie das gemeinsame Token-Budget. Über **Speichern** speicherst du nur diese vier Werte, unabhängig von ungespeicherten Einstellungen im Tab **Verarbeitung**.
 

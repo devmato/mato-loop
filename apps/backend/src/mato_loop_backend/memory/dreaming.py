@@ -1852,7 +1852,8 @@ class DreamingService:
                 db,
                 owner_id=session.user_id,
                 candidates=[(candidate.content, candidate.category)],
-                readable_by=memory_read_trust,
+                readable_by=input_trust,
+                also_readable_by=model_trust,
                 excluded_content_hashes=profile_hashes,
             )
             if not candidate.remove or candidate.retiring:
@@ -1860,7 +1861,8 @@ class DreamingService:
                 related = (await db.scalars(select(MemoryRecord).where(
                     MemoryRecord.user_id == session.user_id,
                     MemoryRecord.dream_subject_key == candidate.subject_key,
-                    memory_visibility_filter(memory_read_trust),
+                    memory_visibility_filter(input_trust),
+                    memory_visibility_filter(model_trust),
                 ).order_by(MemoryRecord.id).limit(40))).all()
                 matches = list({item.id: item for item in [*related, *matches]}.values())
             elif candidate.remove:
@@ -1945,7 +1947,8 @@ class DreamingService:
             if (
                 target is None
                 or target.revision != planned_revisions[memory_id]
-                or not memory_visible_to(target.audience, memory_read_trust)
+                or not memory_visible_to(target.audience, input_trust)
+                or not memory_visible_to(target.audience, model_trust)
             ):
                 raise RuntimeError("memory.dreamingTargetChanged")
             locked_targets[memory_id] = target
@@ -2138,6 +2141,7 @@ class DreamingService:
                 run_id=run.id,
                 evidence_message_ids=candidate_evidence,
                 include_manual=memory.dreaming_include_manual_memories,
+                readable_by=model_trust,
             )
             if mutation.item is None:
                 continue

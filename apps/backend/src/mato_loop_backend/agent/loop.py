@@ -415,8 +415,13 @@ async def execute_loop_body(
             integration_settings, _active_agent_profile, allowed_ids=integration_ceiling_ids(ceiling)
         )
         web_fetch_enabled = webfetch_available(tool_settings)
+        current_model = agent_run_support._model_for_id(ai_settings, model.id)
+        current_provider = agent_run_support._provider_for_model(ai_settings, current_model) if current_model else None
+        current_model_matches = (current_provider is not None and current_model is not None
+                                 and current_provider.id == provider.id
+                                 and effective_model_trust(current_provider, current_model) == model_trust_level)
         memory_state = memory_policy.effective_memory(
-            chat_session, memory_settings, provider, model
+            chat_session, memory_settings, current_provider if current_model_matches else None, current_model,
         )
         if delegated:
             memory_state = memory_policy.EffectiveMemory(False, False, False)

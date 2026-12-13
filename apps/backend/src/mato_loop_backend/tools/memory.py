@@ -132,11 +132,14 @@ async def _memory_write(
         content=arguments.content,
         category=arguments.category,
         trust_level=write_trust_level,
+        readable_by=context.memory_trust_level,
         session_id=context.session.id,
         message_id=context.assistant_message_id,
         run_id=context.run_id,
         tool_call_id=context.tool_call.id,
     )
+    if result.conflict or result.item is None:
+        return ToolResult.error("memory.changed")
     if arguments.pin and not result.item.pinned:
         await MemoryService.set_pinned(
             context.db,

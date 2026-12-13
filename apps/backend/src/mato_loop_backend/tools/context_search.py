@@ -56,29 +56,43 @@ def requested_sources(arguments: ContextSearchArguments) -> tuple[str, ...]:
 
 async def context_search(arguments: ContextSearchArguments, context: ToolContext) -> ToolResult:
     settings = await access.profile_tool_settings(context)
-    requested = requested_sources(arguments)
     statuses = {}
-    pending = []
-    session_readable_by = context.model_trust_level
-    for source in requested:
+    permissions = {}
+    pending = set()
+
+    async def source_permission(source: str):
+        if source == "memories":
+            return memory_read_permission(context.session.user_id)
+        return await session_context_permission(arguments, context)
+
+    for source in requested_sources(arguments):
         statuses[source] = "unavailable"
         if source_available(settings, source, memory_enabled=context.memory_read_enabled):
-            permission = (
-                memory_read_permission(context.session.user_id)
-                if source == "memories" else await session_context_permission(arguments, context)
-            )
-            if source == "sessions" and (
-                permission.capability == "session.read_sensitive" or arguments.session_id == context.session.id
-            ):
-                session_readable_by = TrustLevel.PRIVATE
+            permission = permissions[source] = await source_permission(source)
             decision = await context.ask_handler(permission, check_only=True)
             if decision == PermissionDecision.ASK:
-                pending.append((source, permission))
+                pending.add(source)
             else:
                 statuses[source] = "searched" if decision == PermissionDecision.ALLOW else "denied"
     # Retain already-authorized sources when a later approval is refused.
-    for source, permission in pending:
-        statuses[source] = "searched" if await access.allow(context, permission) else "denied"
+    for source in permissions:
+        if source in pending:
+            statuses[source] = "searched" if await access.allow(context, permissions[source]) else "denied"
+    if pending:
+        settings = await access.profile_tool_settings(context)
+        for source, status in statuses.items():
+            if status != "searched":
+                continue
+            if not source_available(settings, source, memory_enabled=context.memory_read_enabled):
+                statuses[source] = "unavailable"
+                continue
+            permission = await source_permission(source)
+            decision = await context.ask_handler(permission, check_only=True)
+            # A one-time approval still counts for this exact request, not for a changed scope.
+            if permission != permissions[source] or not (
+                decision == PermissionDecision.ALLOW or source in pending and decision == PermissionDecision.ASK
+            ):
+                statuses[source] = "denied"
     if not any(status == "searched" for status in statuses.values()):
         return ToolResult.error("permission.denied")
     vector = None
@@ -107,6 +121,10 @@ async def context_search(arguments: ContextSearchArguments, context: ToolContext
             for item in result.items
         ]
     if statuses.get("sessions") == "searched":
+        session_readable_by = (
+            TrustLevel.PRIVATE if permissions["sessions"].capability == "session.read_sensitive"
+            or arguments.session_id == context.session.id else context.model_trust_level
+        )
         project_id = context.session.project_id if not arguments.all_projects and arguments.session_id is None else None
         result = await EpisodeRetrievalService.retrieve(
             context.db, owner_id=context.session.user_id,

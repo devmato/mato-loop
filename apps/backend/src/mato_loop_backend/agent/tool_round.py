@@ -54,12 +54,14 @@ from mato_loop_backend.settings import (
     MemorySettings,
     SettingsStore,
     ToolSettings,
+    load_effective_ai,
 )
 from mato_loop_backend.settings.models import (
     EffectiveAgentIdentity,
     LlmProviderConfig,
     ModelConfig,
     TrustLevel,
+    effective_model_trust,
 )
 from mato_loop_backend.skills import RunSkillState
 from mato_loop_backend.tools.context import ToolContext
@@ -393,6 +395,18 @@ async def execute_tool_batch(
         "executionAgent.exclusiveCallRequired" if invalid_agent_batch else None
     )
 
+    async def current_tool_memory() -> memory_policy.EffectiveMemory:
+        if delegated:
+            return memory_policy.EffectiveMemory(False, False, False)
+        current_settings = await SettingsStore.load(db, MemorySettings, user_id=session.user_id)
+        current_ai = await load_effective_ai(db, session.user_id)
+        current_model = run_support._model_for_id(current_ai, model.id)
+        current_provider = run_support._provider_for_model(current_ai, current_model) if current_model else None
+        if (current_provider is None or current_model is None or current_provider.id != provider.id
+                or effective_model_trust(current_provider, current_model) != trust_level):
+            return memory_policy.EffectiveMemory(False, False, False)
+        return memory_policy.effective_memory(session, current_settings, current_provider, current_model)
+
     async def ask(
         context: ToolContext,
         authorize: Callable[..., Awaitable[PermissionDecision]],
@@ -400,6 +414,13 @@ async def execute_tool_batch(
         *, check_only: bool = False,
     ) -> PermissionDecision:
         decision = await authorize(request, check_only=check_only)
+        if (request.capability in {"memory.read", "memory.write"}
+                and (decision == PermissionDecision.ALLOW or check_only and decision == PermissionDecision.ASK)):
+            # The authorization may have waited while Memory or the bound model changed.
+            memory = await current_tool_memory()
+            if not (memory.tools_enabled and (memory.read_enabled if request.capability == "memory.read"
+                                              else memory.write_enabled)):
+                return PermissionDecision.DENY
         if (decision not in {PermissionDecision.DENY, PermissionDecision.USER_DENIED}
                 and repository_entries is not None and repository_authorize_block is not None
                 and execution_client is not None):
@@ -473,14 +494,9 @@ async def execute_tool_batch(
         repeated_research_call = is_research_call and call_signature in successful_research_calls
         failure_signature = validation_signature if validation_signature in failed_tool_call_signatures else call_signature
         if call.name in {"memory_write", "memory_retrieve", "memory_browse", "context_search"}:
-            current_settings = await SettingsStore.load(db, MemorySettings, user_id=session.user_id)
-            current_memory_state = memory_policy.effective_memory(
-                session, current_settings, provider, model,
-            )
-            if delegated:
-                current_memory_state = memory_policy.EffectiveMemory(False, False, False)
-            memory_available_now = current_memory_state.read_enabled
-            memory_write_available_now = current_memory_state.write_enabled
+            current_memory_state = await current_tool_memory()
+            memory_available_now = current_memory_state.tools_enabled and current_memory_state.read_enabled
+            memory_write_available_now = current_memory_state.tools_enabled and current_memory_state.write_enabled
         if exclusive_error_code is not None:
             content = json.dumps(error_payload(exclusive_error_code), ensure_ascii=False)
             metadata = {"errorCode": exclusive_error_code}
@@ -614,7 +630,7 @@ async def execute_tool_batch(
                 audio_analysis_handler=audio_analysis_handler,
                 audio_analysis_target=audio_target,
                 video_analysis_target=video_target, assistant_message_id=assistant.id,
-                memory_read_enabled=current_memory_state.read_enabled,
+                memory_read_enabled=current_memory_state.read_enabled and current_memory_state.tools_enabled,
                 memory_write_enabled=current_memory_state.write_enabled,
                 memory_trust_level=trust_level,
                 excluded_memory_content_hashes=excluded_memory_content_hashes,

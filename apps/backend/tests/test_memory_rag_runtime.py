@@ -66,7 +66,12 @@ from mato_loop_backend.settings import (
     TrustLevel,
     UserProfileSettings,
 )
-from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig, UserPreferences
+from mato_loop_backend.settings.models import (
+    LlmProviderConfig,
+    MemoryPolicy,
+    ModelConfig,
+    UserPreferences,
+)
 from mato_loop_backend.tools.context_search import source_available
 from mato_loop_backend.tools.contracts import ToolResult
 from mato_loop_backend.tools.registry import EffectiveToolSet
@@ -524,6 +529,28 @@ async def test_session_memory_mode_controls_automatic_context(
         context.memory_write_enabled,
     ) == (read_enabled, read_enabled, read_enabled, memory_mode == "full")
     assert projections[1]["memory_context"] == projections[0]["memory_context"]
+
+
+async def test_provider_memory_denial_takes_effect_before_the_next_tool_call(monkeypatch) -> None:
+    user = Message(id=uuid4(), session_id=uuid4(), role="user", content="Search for the prior decision.")
+    db, run, requests, _projections, _retrieve, execute = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[ToolCall("search", "context_search", {"query": "prior decision"})]),
+        ProviderResult(content="Done.", finish_reason="stop"),
+    ], records=[user])
+    load = SettingsStore.load
+
+    async def load_settings(db, settings_type, **kwargs):
+        settings = await load(db, settings_type, **kwargs)
+        if settings_type is AiProviderSettings and requests:
+            return settings.model_copy(update={
+                "providers": [provider.model_copy(update={"memory_policy": MemoryPolicy.DENY}) for provider in settings.providers],
+            })
+        return settings
+
+    monkeypatch.setattr(SettingsStore, "load", load_settings)
+    await AgentRuntime._execute_loop(db, run)
+
+    assert execute.await_args.args[1].memory_read_enabled is False
 
 
 async def test_automatic_retrieval_falls_back_to_one_lexical_query(monkeypatch) -> None:
