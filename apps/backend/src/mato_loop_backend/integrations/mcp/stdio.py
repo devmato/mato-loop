@@ -173,11 +173,10 @@ async def referenced_environment(
         if variable is None:
             raise McpClientError("personalVariable.notFound")
         variables[variable_id] = variable
-    if context is not None:
+    if context is not None and variables:
         from mato_loop_backend.tools.secrets import allow_personal_variables
 
-        protected = [item for item in variables.values() if item.metadata_json.get("secret") is True]
-        if protected and not await allow_personal_variables(context, protected):
+        if not await allow_personal_variables(context, list(variables.values())):
             raise McpClientError("permission.denied")
     values = {}
     for variable_id, variable in variables.items():
@@ -303,7 +302,7 @@ async def execute_stdio_tool(instance, item, arguments, context):
         wire = await runtime_arguments(
             context.db, instance, context.session.id, user_id=context.session.user_id, context=context,
         )
-        # A linked secret may have required an approval wait before dispatch.
+        # A linked variable or secret may have required an approval wait before dispatch.
         if not any(
             candidate.id == instance.id and candidate.enabled
             and candidate.binding_data() == instance.binding_data()

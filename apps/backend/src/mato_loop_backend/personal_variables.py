@@ -117,7 +117,7 @@ def personal_variable_payload(variable: Credential, *, include_access: bool = Fa
     }
     if not secret:
         result["value"] = personal_variable_value(variable)
-    elif include_access:
+    if include_access:
         result["automatic_access"] = secret_automatic_access(variable)
     return result
 
@@ -159,7 +159,7 @@ def _variable_metadata(secret: bool, description: str | None, automatic_access: 
     metadata: dict[str, object] = {"secret": secret}
     if description:
         metadata["description"] = description
-    if secret and automatic_access != "disabled":
+    if automatic_access != "disabled":
         metadata["automatic_access"] = automatic_access
     return metadata
 
@@ -187,10 +187,10 @@ async def update_personal_variable(
         raise PersonalVariableError("personalVariable.duplicate", "name")
     was_secret = variable.metadata_json.get("secret") is True
     if automatic_access is None:
-        automatic_access = secret_automatic_access(variable) if was_secret else "disabled"
+        automatic_access = secret_automatic_access(variable)
     metadata = _variable_metadata(secret, description, automatic_access)
     if value is None:
-        if variable.metadata_json.get("secret") is True and not secret:
+        if was_secret and not secret:
             raise PersonalVariableError("personalVariable.valueRequired", "value")
         variable.label = name
         variable.metadata_json = metadata

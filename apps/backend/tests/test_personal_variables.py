@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -11,9 +12,8 @@ from mato_loop_backend.models import Credential
 from mato_loop_backend.permissions.policy import (
     PermissionDecision,
     PermissionPolicy,
-    personal_secrets_permission,
-    personal_variable_matches_permission,
-    personal_variables_permission,
+    personal_variable_access_permission,
+    session_grant_matches_request,
 )
 from mato_loop_backend.personal_variables import (
     PersonalVariableError,
@@ -62,6 +62,7 @@ def test_personal_variable_description_is_optional_and_normalized() -> None:
         normalize_personal_variable_description("x" * 501)
 
 
+@pytest.mark.parametrize("protected", [False, True])
 @pytest.mark.parametrize(("mode", "trust", "granted", "policy", "expected"), [
     (None, "private", False, "auto", "ask"),
     ("private_models", "private", False, "ask", "allow"),
@@ -70,17 +71,16 @@ def test_personal_variable_description_is_optional_and_normalized() -> None:
     ("all_models", "public", False, "ask", "allow"),
     ("all_models", "private", True, "disabled", "deny"),
 ])
-async def test_secret_access_is_scoped_to_mode_trust_and_grant(mode, trust, granted, policy, expected):
+async def test_variable_access_is_scoped_to_mode_trust_and_grant(protected, mode, trust, granted, policy, expected):
     session = SimpleNamespace(id=uuid4(), user_id=uuid4())
-    variable = Credential(id=uuid4(), user_id=session.user_id, label="TOKEN",
-                          metadata_json=dict(secret=True, automatic_access=mode))
-    other_scope = str(uuid4())
+    metadata = dict.fromkeys(("secret",), protected)
+    metadata["automatic_access"] = mode
+    variable = Credential(id=uuid4(), user_id=session.user_id, label="VALUE", metadata_json=metadata)
+    request = personal_variable_access_permission([variable])
+    grant, = request.effective_session_grants
     db = AsyncMock()
-    db.scalars.side_effect = [
-        Mock(all=Mock(return_value=[variable])),
-        Mock(all=Mock(return_value=[str(variable.id)] if granted else [other_scope])),
-    ]
-    request = personal_secrets_permission({variable.id: variable.label})
+    db.scalars.return_value = Mock(all=lambda: [variable])
+    db.execute.return_value = Mock(all=lambda: [(grant.resource_type, grant.resource_scope)] if granted else [])
 
     decision = await PermissionPolicy.evaluate(
         db, session, request, Mock(), ToolExecutionPolicy(policy), trust_level=TrustLevel(trust),
@@ -121,10 +121,13 @@ def test_variable_read_rejects_combining_name_and_prefix():
         VariableReadArguments(name="API_TOKEN_WORK", prefix="API_TOKEN")
 
 
-@pytest.mark.parametrize(("query", "expected"), [
-    ("  GIT.EXAMPLE.ORG  ", (0, 3)), ("example_org", (1,)), ("unmatched", ()),
+@pytest.mark.parametrize(("lookup", "expected"), [
+    ({"query": "  GIT.EXAMPLE.ORG  "}, (0, 3)),
+    ({"query": "example_org"}, (1,)),
+    ({"query": "unmatched"}, ()),
+    ({"name": "FORGEJO_HOST"}, (3,)),
 ])
-async def test_variable_read_query_authorizes_only_metadata_matches(monkeypatch, query, expected):
+async def test_variable_read_authorizes_only_requested_entries_together(monkeypatch, lookup, expected):
     owner = uuid4()
     variables = [
         Credential(id=uuid4(), user_id=owner, label=name, metadata_json={"secret": True, "description": description})
@@ -138,9 +141,9 @@ async def test_variable_read_query_authorizes_only_metadata_matches(monkeypatch,
     variables[3].metadata_json["secret"] = False
     context = SimpleNamespace(
         db=AsyncMock(), session=SimpleNamespace(user_id=owner),
-        ask_handler=AsyncMock(return_value=PermissionDecision.ALLOW),
     )
     context.db.scalars.return_value = Mock(all=Mock(return_value=variables))
+    context.db.scalar.return_value = variables[3]
     allow = AsyncMock(return_value=True)
     monkeypatch.setattr(interaction.tools_access, "allow", allow)
 
@@ -150,40 +153,40 @@ async def test_variable_read_query_authorizes_only_metadata_matches(monkeypatch,
 
     monkeypatch.setattr(personal_variables, "read_credential", read)
 
-    result = await interaction._variable_read(VariableReadArguments(query=query), context)
+    result = await interaction._variable_read(VariableReadArguments(**lookup), context)
 
     matches = [variables[index] for index in expected]
-    assert ([item["name"] for item in json.loads(result.content)["variables"]],
+    assert ([item["name"] for item in json.loads(result.content)["variables"]], allow.await_count,
             sorted((scope.resource_type, scope.resource_scope)
                    for call in allow.await_args_list for scope in call.args[1].effective_session_grants)) == (
-        [variable.label for variable in matches],
+        [variable.label for variable in matches], int(bool(matches)),
         sorted(("personal_variable" if variable is variables[3] else "personal_secret", str(variable.id))
                for variable in matches),
     )
 
 
-async def test_filtered_variable_grant_does_not_cover_other_variables_or_collection():
+async def test_variable_grant_only_covers_the_exact_entry_and_classification():
     session = SimpleNamespace(id=uuid4(), user_id=uuid4())
     matched, other = [
         Credential(id=uuid4(), user_id=session.user_id, label=name, metadata_json={})
         for name in ("MATCH", "OTHER")
     ]
-    match_request = personal_variable_matches_permission({matched.id: matched.label})
+    match_request = personal_variable_access_permission([matched])
     session_grant, = match_request.effective_session_grants
     db = AsyncMock()
-    db.scalars.side_effect = [
-        Mock(all=lambda: [matched]), Mock(all=lambda: [session_grant.resource_scope]),
-        Mock(all=lambda: [other]), Mock(all=lambda: [session_grant.resource_scope]),
-        Mock(all=lambda: []),
-    ]
-    assert [
-        await PermissionPolicy.evaluate(db, session, request, Mock(), ToolExecutionPolicy.ASK)
-        for request in (
-            match_request,
-            personal_variable_matches_permission({other.id: other.label}),
-            personal_variables_permission(session.user_id),
-        )
-    ] == [PermissionDecision.ALLOW, PermissionDecision.ASK, PermissionDecision.ASK]
+    db.scalars.side_effect = [Mock(all=lambda: [matched]), Mock(all=lambda: [other])]
+    db.execute.return_value = Mock(all=lambda: [(session_grant.resource_type, session_grant.resource_scope)])
+    legacy = replace(match_request, resource_type="personal_variable_collection", resource_scope=str(session.user_id))
+    assert (
+        [
+            await PermissionPolicy.evaluate(db, session, request, Mock(), ToolExecutionPolicy.ASK)
+            for request in (match_request, personal_variable_access_permission([other]), legacy)
+        ],
+        session_grant_matches_request(
+            match_request.capability, match_request.resource_type, match_request.resource_scope,
+            replace(session_grant, resource_type="personal_secret"),
+        ),
+    ) == ([PermissionDecision.ALLOW, PermissionDecision.ASK, PermissionDecision.DENY], False)
 
 
 @pytest.mark.parametrize("stored_secret", [False, True])
@@ -207,13 +210,15 @@ async def test_variable_rename_preserves_value_without_implicitly_revealing_secr
         store.assert_not_awaited()
 
 
-async def test_secret_access_mode_can_change_without_replacing_value(monkeypatch):
-    flags = dict.fromkeys(('secret',), True)
+@pytest.mark.parametrize("protected", [False, True])
+async def test_variable_access_mode_can_change_without_replacing_value(monkeypatch, protected):
+    flags = dict.fromkeys(('secret',), protected)
     variable = Credential(id=uuid4(), user_id=uuid4(), label='TOKEN',
                           encrypted_payload=b'encrypted', metadata_json=flags)
     db = AsyncMock()
     db.scalar.side_effect = [variable.user_id, variable, None]
-    monkeypatch.setattr(personal_variables, 'read_credential', Mock(side_effect=AssertionError))
+    read = Mock(side_effect=AssertionError) if protected else Mock(return_value={"value": "fixture value"})
+    monkeypatch.setattr(personal_variables, 'read_credential', read)
 
     await personal_variables.update_personal_variable(
         db, variable.user_id, variable.id, name=variable.label, value=None,

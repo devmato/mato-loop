@@ -17,7 +17,7 @@ import mato_loop_backend.tools.access as tools_access
 from mato_loop_backend.permissions.policy import (
     PermissionRequest,
     personal_settings_permission,
-    personal_variables_permission,
+    personal_variables_write_permission,
 )
 from mato_loop_backend.personal_variables import (
     PERSONAL_VARIABLE_DESCRIPTION_MAX_LENGTH,
@@ -332,8 +332,10 @@ async def _personal_settings(
         if write_policy == ToolExecutionPolicy.DISABLED:
             return ToolResult.error("tool.unavailable")
         if write_policy == ToolExecutionPolicy.ASK and not await tools_access.allow(
-            context, personal_variables_permission(context.session.user_id, write=True,
-                                                   names=(changes.name or current.label,) if action != "delete" else (current.label,)),
+            context, personal_variables_write_permission(
+                context.session.user_id,
+                names=(changes.name or current.label,) if action != "delete" else (current.label,),
+            ),
         ):
             return ToolResult.error("permission.denied")
         context.tool_settings = await tools_access.profile_tool_settings(context)

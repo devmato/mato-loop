@@ -8,17 +8,17 @@
 2. Gib einen eindeutigen Namen, optional eine Beschreibung und den Wert ein.
 3. Aktiviere für Zugangsdaten **Als Secret schützen** und speichere.
 
-Normale Variablen zeigen ihren Wert an; Secrets sind nach dem Speichern ausgeblendet und werden auch dem Modell nicht als Klartext zurückgegeben. Namen sind ohne Beachtung der Groß-/Kleinschreibung eindeutig. Werte liegen verschlüsselt im Credential-Speicher und gehören nur deinem Konto.
+Normale Variablen zeigen ihren Wert an; ein Modell kann ihn nach der Freigabe lesen. Secrets sind nach dem Speichern ausgeblendet und werden dem Modell nicht als Klartext zurückgegeben. Namen sind ohne Beachtung der Groß-/Kleinschreibung eindeutig. Werte liegen verschlüsselt im Credential-Speicher und gehören nur deinem Konto.
 
 Beim Bearbeiten eines Secrets kannst du **Neuer Wert (optional)** leer lassen, um den gespeicherten Wert zu erhalten. Für einen Austausch gibst du einen neuen Wert ein. Löschen benötigt eine Bestätigung und kann spätere davon abhängige Tool-Aufrufe verhindern; bereits erfolgte externe Verwendung lässt sich dadurch nicht rückgängig machen.
 
-Unter **Automatischer Zugriff** legst du pro Secret fest, wann MatoLoop beim Suchen oder Verwenden nachfragt:
+Unter **Automatischer Zugriff** legst du für jede Variable und jedes Secret fest, wann MatoLoop beim Abrufen oder Verwenden nachfragt. Das gilt auch bei der Übergabe an eine Shell oder an eine lokale MCP-Verbindung mit verknüpften Einträgen:
 
 - **Deaktiviert** (Standard): Alle Modelle benötigen eine Freigabe.
-- **Nur private Modelle**: Private Modelle greifen ohne Secret-Rückfrage zu; öffentliche Modelle brauchen eine Freigabe.
-- **Alle Modelle**: Private und öffentliche Modelle greifen ohne Secret-Rückfrage zu. Wähle das nur, wenn beide das Secret in Tools verwenden dürfen.
+- **Nur private Modelle**: Private Modelle greifen ohne Rückfrage zu; öffentliche Modelle brauchen eine Freigabe.
+- **Alle Modelle**: Private und öffentliche Modelle greifen ohne Rückfrage zu. Wähle das nur, wenn beide den Eintrag verwenden dürfen.
 
-**Für diese Session erlauben** gilt nur für die angezeigten Secrets und den aktuellen Modell-Vertrauensstatus sowie das Agentenprofil. Die Einstellung erteilt keine Freigabe für die eigentliche Aktion und hebt keine Toolsperren auf.
+Du kannst die angezeigten Einträge gemeinsam **Für diesen Lauf erlauben** oder **Für Session erlauben**. Die Session-Freigabe gilt nur für diese Einträge, den aktuellen Modell-Vertrauensstatus und das Agentenprofil. Andere Einträge sind nicht mit freigegeben. Eine Zugriffsfreigabe ersetzt keine Freigabe für die eigentliche Aktion und hebt keine Toolsperren auf.
 
 ## Mehrere Zugangsdaten für Skills verwenden
 

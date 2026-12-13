@@ -98,7 +98,7 @@ async def _variable_read(
             ]
             if not variables:
                 return ToolResult.json({"variables": []})
-    if not await allow_personal_variables(context, variables, scope_plain_entries=arguments.query is not None):
+    if not await allow_personal_variables(context, variables):
         return ToolResult.error("permission.denied")
     return ToolResult.json(
         {

@@ -31,7 +31,8 @@
               <q-chip dense outline :icon="variable.secret ? 'lock' : 'visibility'">{{ variable.secret ? 'Secret' : 'Variable' }}</q-chip>
             </div>
             <q-item-label v-if="variable.description" caption lines="2">{{ variable.description }}</q-item-label>
-            <q-item-label caption lines="2">{{ variable.secret ? `Automatischer Zugriff: ${accessLabel(variable.automatic_access)}` : variable.value }}</q-item-label>
+            <q-item-label v-if="!variable.secret" caption lines="2">{{ variable.value }}</q-item-label>
+            <q-item-label caption>Automatischer Zugriff: {{ accessLabel(variable.automatic_access) }}</q-item-label>
           </q-item-section>
           <q-item-section side top>
             <div class="row items-center no-wrap q-gutter-xs">
@@ -79,7 +80,6 @@
               Der Wert ist nach dem Speichern nicht mehr sichtbar.
             </q-banner>
             <AppSelect
-              v-if="form.secret"
               v-model="automaticAccess"
               outlined
               emit-value
@@ -156,7 +156,7 @@ async function save() {
   try {
     const payload = { name: form.name, description: form.description.trim() || null, value: form.value, secret: form.secret }
     if (selected.value?.secret && form.secret && !form.value) delete payload.value
-    if (form.secret) payload.automatic_access = automaticAccess.value
+    payload.automatic_access = automaticAccess.value
     if (selected.value) await variables.updateVariable(selected.value.id, payload)
     else await variables.createVariable(payload)
     clearValue()
