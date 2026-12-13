@@ -78,9 +78,9 @@
     </q-scroll-area>
     <div v-if="$slots.overlay" class="chat-transcript-overlay">
       <slot name="overlay" />
-      <q-resize-observer @resize="overlayHeight = $event.height" />
+      <q-resize-observer :debounce="0" @resize="measuredHeight = $event.height" />
     </div>
-    <div v-if="showLoading" class="chat-transcript chat-history-loading chat-page__session-loading q-pa-md" role="status" aria-label="Session wird geladen">
+    <div v-if="loading" class="chat-transcript chat-history-loading chat-page__session-loading q-pa-md" role="status" aria-label="Session wird geladen">
       <div v-for="width in ['42%', '86%', '64%']" :key="width" class="chat-session-skeleton" aria-hidden="true">
         <q-skeleton type="text" width="88px" />
         <q-skeleton type="text" :width="width" height="24px" />
@@ -107,6 +107,7 @@ const props = defineProps({
   messageProps: { type: Function, default: null },
   messageActions: { type: Object, default: () => ({}) },
   showMessages: Boolean,
+  reserveOverlay: Boolean,
   loadError: Boolean,
   gitAgentId: { type: String, default: null },
   historyPaused: Boolean,
@@ -124,7 +125,9 @@ const messageSize = computed(() => preferences.messageSize)
 const scrollArea = ref(null)
 const scrollContent = ref(null)
 const virtualScroll = ref(null)
-const overlayHeight = ref(0)
+// The jump button floats over the transcript; it must not move the scroll boundary.
+const measuredHeight = ref(0)
+const overlayHeight = computed(() => props.reserveOverlay ? measuredHeight.value : 0)
 const historyWindow = shallowRef(null)
 const expandedWorkHistoryIds = shallowRef(new Set())
 function setWorkHistoryExpanded(id, expanded) {
@@ -159,13 +162,6 @@ const {
 })
 const loading = computed(() => !props.loadError && !positionLoadFailed.value
   && (props.showMessages ? transcriptPreparing.value : props.source.loading && !props.source.current))
-const showLoading = ref(false)
-watch([loading, () => props.sessionId], ([pending], _, onCleanup) => {
-  showLoading.value = pending && props.readOnly
-  if (!pending || props.readOnly) return
-  const timer = setTimeout(() => { showLoading.value = true }, 150)
-  onCleanup(() => clearTimeout(timer))
-}, { immediate: true })
 
 defineExpose({
   followingBottom, transcriptPreparing, historyWindow, positionLoadFailed, retryPositionLoad,

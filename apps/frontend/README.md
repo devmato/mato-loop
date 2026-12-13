@@ -28,7 +28,9 @@ The default URL is `http://localhost:10020`. Installed packages live in `fronten
 
 See [module ownership](../../docs/modularity.md). Register Control Center apps in `src/app/control-center/manifest.js`; persisted IDs are inert data, not component paths or remote code.
 
-`ChatPage.vue` composes the chat surface. `useChatNavigation` owns route-driven session loading and stale-navigation guards; `useChatViewport` owns one cancellable layout operation for initial positioning, search, following and reading anchors. `ChatMessage.vue` renders a message and its metadata. Domain-specific skill previews belong to approvals, not the page. Keep server state in the existing stores and presentation timing inside the viewport helper.
+`ChatPage.vue` composes the chat surface. `useChatNavigation` owns route-driven session loading and stale-navigation guards. `ChatMessage.vue` renders a message and its metadata. Domain-specific skill previews belong to approvals, not the page. Keep server state in the existing stores and presentation timing inside the viewport helper.
+
+`useChatViewport` follows the live end or preserves a reading anchor. User input changes the mode; layout updates do not. Reaching the live end resumes following immediately, even during a gesture. Ordinary updates align mounted rows directly. Only navigation, a size reset or an off-screen target needs a cancellable virtual-list operation.
 
 ## API Errors and Runtime State
 

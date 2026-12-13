@@ -53,7 +53,7 @@
           @load="delete loadErrors[attachment.id]"
         >
           <template #loading>
-            <span class="text-caption app-muted" role="status">Bild wird geladen …</span>
+            <q-spinner class="app-muted" role="status" aria-label="Bild wird geladen" />
           </template>
           <template #error>
             <span class="absolute-full column items-center justify-center text-caption app-muted">

@@ -620,7 +620,7 @@ describe('voice attachment composer', () => {
     expect(pageRequests()).toEqual([false, true])
   })
 
-  it('follows a new request after reaching the bottom without an active scroll gesture', async () => {
+  it('follows new requests only after the user scrolls back to the bottom', async () => {
     const target = document.createElement('div')
     Object.defineProperties(target, {
       clientHeight: { value: 400 },
@@ -642,10 +642,14 @@ describe('voice attachment composer', () => {
     target.scrollTop = 1000
     target.dispatchEvent(new Event('scroll'))
     await nextTick()
+    expect(arrow()).not.toBeNull()
+    target.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }))
+    await nextTick()
     expect(arrow()).toBeNull()
 
     useQuestionStore().add({ id: 'question', sessionId: 'session-1', questions: [{ id: 'choice', question: 'Weiter?' }] })
-    await vi.advanceTimersByTimeAsync(250)
+    // The request must be visible while the downward gesture is still active.
+    await vi.advanceTimersByTimeAsync(32)
     expect(target.scrollTop).toBe(1200)
   })
 
@@ -853,8 +857,8 @@ describe('voice attachment composer', () => {
       return { top: 100 + shift - target.scrollTop, bottom: 1100 + shift - target.scrollTop }
     }
     target.dispatchEvent(new Event('scroll'))
-    target.dispatchEvent(new Event('touchstart'))
-    target.dispatchEvent(new Event('touchmove'))
+    target.dispatchEvent(new TouchEvent('touchstart', { touches: [{ clientY: 150 }] }))
+    target.dispatchEvent(new TouchEvent('touchmove', { touches: [{ clientY: 200 }] }))
     target.scrollTop = 600
     target.dispatchEvent(new Event('scroll'))
     releaseSession({ data: { id: 'session-1', messages: [message, { id: 'reply', role: 'assistant', content: 'Antwort' }] } })

@@ -40,6 +40,7 @@
       :message-props="transcriptMessageProps"
       :message-actions="transcriptMessageActions"
       :show-messages="showTranscript"
+      :reserve-overlay="showActivityChips || showShellJobs"
       :load-error="Boolean(chat.loadError)"
       :history-paused="chat.transcriptUnverified"
       :git-agent-id="currentGitContext?.executionAgentId"

@@ -9,7 +9,9 @@
           <q-btn no-caps color="primary" label="Starten" @click="startPreview" />
         </template>
       </AppStateMessage>
-      <div v-else class="col flex flex-center app-muted" role="status">Vorschau wird geladen …</div>
+      <div v-else class="col flex flex-center app-muted" role="status" aria-label="Vorschau wird geladen">
+        <q-spinner aria-hidden="true" />
+      </div>
     </div>
     <template v-else-if="!fullscreen">
       <HtmlFilePreview inline :filename="attachment.filename" :html="html" @resize="emit('resized')" />

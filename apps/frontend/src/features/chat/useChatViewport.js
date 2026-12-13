@@ -7,17 +7,15 @@ import {
   chatReadingAnchor,
   chatReadingOffset,
   chatScrollKey,
+  chatScrollTouch,
   chatScrollWheel,
   chatShouldFollowBottom,
-  chatTouchTowardHistory,
   scrollChatToBottom
 } from './scroll'
 
 // Keep interactive prepends smaller than the rendered slice so the current
 // message stays mounted while Quasar updates its range.
 const SCROLL_HISTORY_PAGE_SIZE = 8
-const FOLLOW_DISTANCE = 64
-const BOTTOM_TOLERANCE = 1
 const HISTORY_PROGRESS_DELAY = 250
 const STORED_MESSAGE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
@@ -26,28 +24,23 @@ export function useChatViewport({
   scrollArea, scrollContent, virtualScroll, displayMessages, historyWindow, setWorkHistoryExpanded
 }) {
   const followingBottom = ref(true)
-  const atBottom = ref(true)
   const transcriptPreparing = ref(Boolean(chat.current))
   const positionLoadFailed = ref(false)
-  const showScrollToBottom = computed(() => !followingBottom.value && (positionLoadFailed.value
-    || !transcriptPreparing.value && (Boolean(historyWindow.value) || !atBottom.value)))
+  const showScrollToBottom = computed(() => positionLoadFailed.value || !transcriptPreparing.value && !followingBottom.value)
   const showHistoryProgress = ref(false)
   const highlightedMessageId = ref(null)
   let target, observer, operation, scheduledFrame, userScrollTimer, highlightTimer
   let diagnosticsFrame
   let disposed = false
-  let pending = false
   let resetSizes = false
   let revealMessageId = null
   let readingAnchor = null
-  let deferredReconciliation = false
-  let userScrolling = false
-  let touching = false
+  // null: idle, 0: scrollbar drag, +/-1: directed input.
+  let gesture = null
   let touchStartY = null
   let lastScrollTop = 0
   const failedHistoryCursors = ref({})
   const historyCursor = computed(() => historyWindow.value ? historyWindow.value.nextCursor : chat.current?.nextMessageCursor)
-  const historyItems = computed(() => historyWindow.value?.items || chat.current?.messages || [])
   const olderHistoryFailed = computed(() => Boolean(historyCursor.value)
     && (historyCursor.value === failedHistoryCursors.value.nextCursor || !historyWindow.value && chat.olderMessagesLoadFailed))
   const newerHistoryFailed = computed(() => Boolean(historyWindow.value?.newerCursor)
@@ -84,8 +77,6 @@ export function useChatViewport({
     highlightedMessageId.value = null
     if (scheduledFrame != null) window.cancelAnimationFrame(scheduledFrame)
     scheduledFrame = null
-    if (operation?.frame != null) window.cancelAnimationFrame(operation.frame)
-    operation?.resume?.()
     operation?.controller?.abort()
     operation = null
   }
@@ -93,26 +84,16 @@ export function useChatViewport({
   async function rendered(request) {
     await nextTick()
     if (!isCurrent(request)) return false
-    await new Promise(resolve => {
-      request.resume = resolve
-      request.frame = window.requestAnimationFrame(() => {
-        request.frame = null
-        request.resume = null
-        resolve()
-      })
-    })
+    await new Promise(resolve => window.requestAnimationFrame(resolve))
     await nextTick()
     return isCurrent(request)
   }
 
-  function scheduleTranscriptLayout(reset = false) {
-    if (disposed) return
-    pending = true
-    resetSizes ||= reset
-    if (!active.value || userScrolling || operation || scheduledFrame != null) return
+  function scheduleTranscriptLayout() {
+    if (disposed || !active.value || scheduledFrame != null) return
     scheduledFrame = window.requestAnimationFrame(() => {
       scheduledFrame = null
-      void layoutTranscript()
+      layoutTranscript()
     })
   }
 
@@ -147,9 +128,13 @@ export function useChatViewport({
     scheduleTranscriptLayout()
   }
 
-  function restoreReadingPosition(element, anchor) {
-    const offset = chatReadingOffset(target, element, anchor, transcriptPreparing.value)
-    if (offset != null) target.scrollTop = offset
+  function alignPosition(element, anchor) {
+    if (followingBottom.value) scrollChatToBottom(target)
+    else {
+      const offset = chatReadingOffset(target, element, anchor, transcriptPreparing.value)
+      if (offset != null) target.scrollTop = offset
+    }
+    lastScrollTop = target?.scrollTop || 0
   }
 
   async function position(request, index, edge, anchor) {
@@ -157,28 +142,18 @@ export function useChatViewport({
     const id = message ? rowId(message) : null
     if (id && (edge === 'center' || !findElement(id))) {
       request.view.scrollTo(index, `${edge}-force`)
-      if (request.preserve) {
-        // Compensate before paint, then correct against Quasar's measured slice.
-        await nextTick()
-        if (!isCurrent(request)) return false
-        if (edge === 'end') scrollChatToBottom(target)
-        else restoreReadingPosition(findElement(id), anchor)
-        lastScrollTop = target?.scrollTop || 0
-      }
+      // Move with the new slice, not a frame later when Quasar has measured it.
+      await nextTick()
+      if (!isCurrent(request)) return false
+      if (edge !== 'center') alignPosition(findElement(id), anchor)
       if (!await rendered(request)) return false
     }
     const element = id ? findElement(id) : null
     if (id && !element) return false
-    if (edge === 'end') scrollChatToBottom(target)
-    else {
-      const centered = edge === 'center' && element && target
-      const reference = centered ? {
-        offsetTop: Math.max(0, (target.clientHeight - element.getBoundingClientRect().height) / 2)
-      } : anchor
-      restoreReadingPosition(element, reference)
-    }
-    lastScrollTop = target?.scrollTop || 0
-    atBottom.value = chatBottomDistance(target) <= BOTTOM_TOLERANCE
+    const reference = edge === 'center' && element && target ? {
+      offsetTop: Math.max(0, (target.clientHeight - element.getBoundingClientRect().height) / 2)
+    } : anchor
+    alignPosition(element, reference)
     return element || true
   }
 
@@ -204,7 +179,7 @@ export function useChatViewport({
   }
 
   function reportVisiblePosition(request, searchedMessage, element) {
-    if (!tabs || request.preserve) return
+    if (!tabs) return
     const deepLink = Boolean(routeMessageId.value)
     const action = positionedSessionCandidate(request.routeId, deepLink)
     if (!action || deepLink && !searchedMessage) return
@@ -228,65 +203,77 @@ export function useChatViewport({
     })
   }
 
-  // Use one operation for every position change. A visible anchor captured before
-  // Vue replaces rows is restored before paint, even during an older-page gesture.
-  async function layoutTranscript(preservation = null) {
+  // Ordinary updates need only the mounted row. Do not ask Quasar to reset or
+  // refresh the virtual list for every token, image or composer resize.
+  function layoutTranscript(prepended = false) {
+    if (scheduledFrame != null) window.cancelAnimationFrame(scheduledFrame)
+    scheduledFrame = null
     const view = virtualScroll.value
     const sessionId = chat.current?.id
     const routeId = routeSessionId.value
-    if (disposed || !active.value || !view || routeId && sessionId !== routeId) return
-    const preserve = Boolean(preservation)
-    if (preserve) cancelLayout()
-    else if (userScrolling || operation || positionLoadFailed.value
-      || chat.olderMessagesLoading && revealMessageId) return
-    const request = operation = { view, sessionId, routeId, preserve }
-    pending = false
-    const messageId = revealMessageId
-    let anchor = preservation?.anchor || (!followingBottom.value && (readingAnchor || (!transcriptPreparing.value && captureAnchor())))
+    if (disposed || !active.value || !view || routeId && sessionId !== routeId || positionLoadFailed.value) return
+    if (operation) {
+      operation.pending = true
+      return
+    }
+    if (!transcriptPreparing.value && !revealMessageId && !resetSizes) {
+      // Only a prepend may compensate under the user's finger. Following the
+      // live end, on the other hand, never waits for a gesture to settle.
+      if (!followingBottom.value && gesture != null && !prepended) return
+      const last = displayMessages.value.at(-1)
+      const id = followingBottom.value ? last && rowId(last) : readingAnchor?.id
+      const element = id && findElement(id)
+      if (!id || element) {
+        alignPosition(element, readingAnchor)
+        maybeLoadOlderHistory()
+        return
+      }
+    }
+    if (revealMessageId && chat.olderMessagesLoading) return
+    operation = { view, sessionId, routeId }
+    void positionTranscript(operation, revealMessageId)
+  }
+
+  // Only navigation, a size reset or an off-screen target needs a cancellable
+  // operation. A session switch invalidates it before another row can be shown.
+  async function positionTranscript(request, messageId) {
     let findTarget, searchedMessage
     try {
-      if (!preserve) {
+      if (messageId) {
         try {
-          if (messageId) {
-            findTarget = await resolveMessageLink(messageId, request)
-            if (!isCurrent(request) || !findTarget) return
-            searchedMessage = displayMessages.value[findTarget()]
-          }
+          findTarget = await resolveMessageLink(messageId, request)
         } catch {
           if (isCurrent(request)) positionLoadFailed.value = true
           return
         }
-        if (!isCurrent(request)) return
+        if (!isCurrent(request) || !findTarget) return
+        searchedMessage = displayMessages.value[findTarget()]
         if (searchedMessage) {
-          followingBottom.value = false
-          anchor = readingAnchor = null
+          setFollowMode(false, null)
           highlightedMessageId.value = searchedMessage.id
           if (searchedMessage.id !== messageId && searchedMessage.workHistory) {
             setWorkHistoryExpanded(searchedMessage.workHistory.id || searchedMessage.id, true)
           }
         }
       }
-      await nextTick()
-      if (!isCurrent(request)) return
-      if (!preserve) {
-        if (resetSizes) view.reset?.()
-        else view.refresh?.(-1)
+      if (resetSizes) {
+        request.view.reset?.()
         resetSizes = false
-        // Quasar may not emit a virtual-scroll event when its range stays unchanged.
-        if (!await rendered(request)) return
       }
-      const anchorIndex = findAnchorIndex(anchor)
-      // Only an explicit message link may fetch a different section before positioning.
-      if (!searchedMessage && transcriptPreparing.value && anchorIndex < 0) resumeFollowingBottom()
-      const edge = searchedMessage ? 'center' : followingBottom.value ? 'end' : 'start'
-      const index = searchedMessage ? findTarget() : edge === 'end' ? displayMessages.value.length - 1 : anchorIndex
-      let element = await position(request, index, edge, anchor)
-      if (!isCurrent(request)) return
-      if (!element && transcriptPreparing.value && edge === 'start') {
-        resumeFollowingBottom()
-        anchor = null
-        element = await position(request, displayMessages.value.length - 1, 'end', null)
+      if (transcriptPreparing.value && !await rendered(request)) return
+
+      let element
+      if (searchedMessage) element = await position(request, findTarget(), 'center')
+      else if (!followingBottom.value) {
+        const index = findAnchorIndex(readingAnchor)
+        if (index >= 0) element = await position(request, index, 'start', readingAnchor)
+        if (!isCurrent(request)) return
+        // Never fetch another page just to restore a tab. If a live row was
+        // removed, keep reading at the current position rather than jumping.
+        if (!element && transcriptPreparing.value) setFollowMode(true)
+        else if (!element) readingAnchor = captureAnchor()
       }
+      if (followingBottom.value) element = await position(request, displayMessages.value.length - 1, 'end')
       if (!isCurrent(request) || !element) return
       transcriptPreparing.value = false
       if (searchedMessage) {
@@ -298,14 +285,13 @@ export function useChatViewport({
         highlightTimer = window.setTimeout(() => { highlightedMessageId.value = null }, 2500)
       }
       if (revealMessageId === messageId) revealMessageId = null
-      if (!followingBottom.value) readingAnchor = captureAnchor() || anchor
+      if (!followingBottom.value) readingAnchor = captureAnchor() || readingAnchor
       reportVisiblePosition(request, searchedMessage, element)
-      if (!messageId && !preserve) maybeLoadOlderHistory()
-      return true
+      maybeLoadOlderHistory()
     } finally {
       if (isCurrent(request)) {
         operation = null
-        if (pending) scheduleTranscriptLayout()
+        if (request.pending) scheduleTranscriptLayout()
       }
     }
   }
@@ -349,21 +335,19 @@ export function useChatViewport({
     }
     if (chat.olderMessagesLoading) return
     const request = {
-      sessionId, newer, firstMessage: historyItems.value[0]?.id,
+      sessionId, newer,
       controller: currentWindow ? new AbortController() : null
     }
     historyRequest = request
     delete failedHistoryCursors.value[cursorKey]
     if (!newer) {
-      if (!followingBottom.value) readingAnchor = request.anchor = captureAnchor() || readingAnchor
       clearTimeout(historyProgressTimer)
       if (!showHistoryProgress.value) {
         historyProgressTimer = window.setTimeout(() => { showHistoryProgress.value = true }, HISTORY_PROGRESS_DELAY)
       }
     }
-    let positioned = false
     try {
-      const pageSize = newer || request.anchor ? SCROLL_HISTORY_PAGE_SIZE : undefined
+      const pageSize = newer || !followingBottom.value ? SCROLL_HISTORY_PAGE_SIZE : undefined
       if (currentWindow) {
         const page = await chat.fetchMessagePage(sessionId, cursor, pageSize, request.controller.signal, newer)
         if (historyRequest !== request || historyWindow.value !== currentWindow || chat.current?.id !== sessionId) return
@@ -371,7 +355,6 @@ export function useChatViewport({
           failedHistoryCursors.value[cursorKey] = cursor
           return
         }
-        if (newer) readingAnchor = captureAnchor() || readingAnchor
         const [base, preferred] = newer ? [currentWindow, page] : [page, currentWindow]
         const window = {
           ...currentWindow,
@@ -380,14 +363,12 @@ export function useChatViewport({
           [cursorKey]: page.nextCursor || null
         }
         historyWindow.value = newer && chat.joinHistoryWindow(window) ? null : window
-        if (!newer) await nextTick()
       } else {
         await chat.loadOlderMessages(sessionId, pageSize)
         if (historyRequest === request && !historyPaused.value && historyCursor.value === cursor) {
           failedHistoryCursors.value[cursorKey] = cursor
         }
       }
-      if (!newer) positioned = await request.positioned
     } catch {
       if (currentWindow && historyRequest === request) failedHistoryCursors.value[cursorKey] = cursor
     } finally {
@@ -397,16 +378,15 @@ export function useChatViewport({
           if (olderHistoryFailed.value || !showHistoryProgress.value) resetHistoryProgress()
           else historyProgressTimer = window.setTimeout(resetHistoryProgress, HISTORY_PROGRESS_DELAY)
         }
-        if (!positioned) scheduleTranscriptLayout()
         if (request.loadNewerNext) void loadHistory(true)
-        else if (positioned) maybeLoadOlderHistory()
+        else scheduleTranscriptLayout()
       }
     }
   }
 
   function handleVirtualScroll() {
     if (operation) return
-    if (userScrolling && !followingBottom.value) {
+    if (gesture != null && !followingBottom.value) {
       readingAnchor = captureAnchor() || readingAnchor
     }
     if (transcriptPreparing.value || revealMessageId) scheduleTranscriptLayout()
@@ -420,111 +400,94 @@ export function useChatViewport({
     readingAnchor = captureAnchor() || readingAnchor
   }
 
-  function resumeFollowingBottom() {
-    followingBottom.value = true
-    readingAnchor = null
-    if (tabs && positionSessionId) delete tabs.readingPositions[positionSessionId]
+  function setFollowMode(follow, anchor = null) {
+    followingBottom.value = follow
+    readingAnchor = follow ? null : anchor
+    if (follow && tabs && positionSessionId) delete tabs.readingPositions[positionSessionId]
   }
 
-  function updateFollowState() {
-    if (!active.value) return
-    const bottomDistance = chatBottomDistance(target)
-    atBottom.value = bottomDistance <= BOTTOM_TOLERANCE
-    const movedUp = target.scrollTop < lastScrollTop
-    const movedDown = target.scrollTop > lastScrollTop
+  // Only user input changes the mode, never a measurement or a layout write.
+  function applyMovement(direction) {
+    if (direction < 0 && historyRequest) historyRequest.loadNewerNext = false
+    const follow = !historyWindow.value && chatShouldFollowBottom(followingBottom.value, direction, chatBottomDistance(target))
+    if (follow === followingBottom.value) return
+    setFollowMode(follow, follow ? null : captureAnchor())
+    if (follow) scheduleTranscriptLayout()
+  }
+
+  function handleScroll() {
+    const movement = Math.sign(target.scrollTop - lastScrollTop)
     lastScrollTop = target.scrollTop
-    if (transcriptPreparing.value || operation?.preserve) return
-    if (operation && !userScrolling) return
-    if (userScrolling && movedUp && historyRequest) historyRequest.loadNewerNext = false
-    const follow = chatShouldFollowBottom(followingBottom.value, userScrolling && movedUp,
-      !historyWindow.value && (atBottom.value || userScrolling && movedDown && bottomDistance <= FOLLOW_DISTANCE))
-    if (follow && !followingBottom.value) resumeFollowingBottom()
-    else followingBottom.value = follow
-    const anchor = !operation && !followingBottom.value ? captureAnchor() : null
-    if (!operation) readingAnchor = followingBottom.value ? null : anchor || readingAnchor
-    if (userScrolling && movedDown) maybeLoadNewerHistory()
-    else if (userScrolling && movedUp && !anchor && target.scrollTop <= 0 && displayMessages.value.length) {
-      // Bring the loaded slice into view after a large jump; don't wait for it to request history.
+    if (!active.value || gesture == null || operation || !movement) return
+    if (!gesture || movement === gesture) applyMovement(movement)
+    const anchor = !followingBottom.value && captureAnchor()
+    if (anchor) readingAnchor = anchor
+    if (movement > 0) maybeLoadNewerHistory()
+    else if (!anchor && target.scrollTop <= 0 && displayMessages.value.length) {
+      // Bring the loaded slice into view after a large jump.
       virtualScroll.value?.scrollTo(0, 'start')
     }
     maybeLoadOlderHistory()
-    if (userScrolling && !touching) scheduleUserScrollEnd()
+    if (touchStartY == null && gesture) scheduleUserScrollEnd()
   }
 
-  function beginUserScroll() {
-    if (!operation?.preserve) cancelLayout()
+  function beginUserScroll(direction) {
+    cancelLayout()
     revealMessageId = null
     positionLoadFailed.value = false
-    userScrolling = true
+    gesture = direction
     clearTimeout(userScrollTimer)
   }
 
   function scheduleUserScrollEnd() {
     clearTimeout(userScrollTimer)
     userScrollTimer = window.setTimeout(() => {
-      userScrolling = false
+      gesture = null
       // Momentum scrolling can continue after touchend; capture only when it settles.
       if (!transcriptPreparing.value && !followingBottom.value) readingAnchor = captureAnchor() || readingAnchor
-      if (deferredReconciliation) {
-        deferredReconciliation = false
-        reconcileReadingPosition()
-      }
-      scheduleTranscriptLayout()
     }, 180)
   }
 
-  function browseFromTop() {
-    if (historyRequest) historyRequest.loadNewerNext = false
-    // At the top an upward gesture may not emit a scroll event. Stop following
-    // the bottom so a page arriving during that gesture keeps the reading position.
-    if (!target || target.scrollTop > 0 || !historyCursor.value) return
-    followingBottom.value = false
-    readingAnchor = captureAnchor() || readingAnchor
-    maybeLoadOlderHistory()
-  }
-  function browseTowardLatest() {
-    // Short windows and overscroll may not emit a scroll event at the edge.
-    if (!target || chatBottomDistance(target) > BOTTOM_TOLERANCE) return
-    if (historyWindow.value) maybeLoadNewerHistory()
-    else if (!followingBottom.value) {
-      resumeFollowingBottom()
-      scheduleTranscriptLayout()
+  function scrollGesture(direction, event) {
+    if (!direction || !active.value || transcriptPreparing.value || !target) return
+    if (direction > 0 && followingBottom.value && !revealMessageId) return
+    // Let nested scroll areas (e.g. terminal output) consume their own input.
+    for (let node = event.target; node && node !== target && target.contains(node); node = node.parentElement) {
+      if (node.scrollHeight > node.clientHeight && /auto|scroll/.test(getComputedStyle(node).overflowY)
+        && (direction < 0 ? node.scrollTop > 0 : chatBottomDistance(node) > 1)) return
     }
+    if (direction < 0 && target.scrollTop <= 0 && !historyCursor.value) return
+    beginUserScroll(direction)
+    applyMovement(direction)
+    // A gesture at the edge of a history window may not emit a scroll event.
+    if (direction < 0) maybeLoadOlderHistory()
+    else maybeLoadNewerHistory()
+    if (touchStartY == null) scheduleUserScrollEnd()
   }
 
   function handleTouchStart(event) {
     if (transcriptPreparing.value) return
-    touching = true
     touchStartY = event.touches?.[0]?.clientY ?? null
-    beginUserScroll()
   }
   function handleTouchMove(event) {
-    if (transcriptPreparing.value) return
-    if (!userScrolling) beginUserScroll()
-    if (chatTouchTowardHistory(event, touchStartY)) browseFromTop()
-    else if (touchStartY != null && event.touches?.[0]?.clientY < touchStartY - 8) browseTowardLatest()
+    const direction = chatScrollTouch(event, touchStartY)
+    if (!direction) return
+    touchStartY = event.touches[0].clientY
+    scrollGesture(direction, event)
   }
   function handleTouchEnd() {
-    touching = false
     touchStartY = null
-    if (userScrolling) scheduleUserScrollEnd()
-  }
-  function scrollGesture(direction) {
-    if (!direction || transcriptPreparing.value) return
-    beginUserScroll()
-    if (direction < 0) browseFromTop()
-    else browseTowardLatest()
-    scheduleUserScrollEnd()
+    if (gesture != null) scheduleUserScrollEnd()
   }
   function handleScrollAreaMouseDown(event) {
     if (transcriptPreparing.value || event.button !== 0 || !target || target.contains(event.target)) return
-    beginUserScroll()
+    beginUserScroll(0)
     window.removeEventListener('mouseup', scheduleUserScrollEnd)
     window.addEventListener('mouseup', scheduleUserScrollEnd, { once: true })
   }
 
   function stopUserScroll() {
-    touching = userScrolling = false
+    gesture = null
     touchStartY = null
     clearTimeout(userScrollTimer)
     window.removeEventListener('mouseup', scheduleUserScrollEnd)
@@ -535,14 +498,14 @@ export function useChatViewport({
     revealMessageId = null
     positionLoadFailed.value = false
     stopUserScroll()
-    resumeFollowingBottom()
-    deferredReconciliation = false
+    setFollowMode(true)
     if (historyWindow.value) {
       resetHistoryPaging()
       transcriptPreparing.value = true
       historyWindow.value = null
+      resetSizes = true
     }
-    scheduleTranscriptLayout(true)
+    scheduleTranscriptLayout()
   }
 
   watch(() => tabs?.followLatestRequest, request => {
@@ -553,7 +516,6 @@ export function useChatViewport({
 
   watch([() => chat.current?.id, routeSessionId, routeMessageId], ([sessionId], previous = []) => {
     cancelLayout()
-    deferredReconciliation = false
     positionLoadFailed.value = false
     failedHistoryCursors.value = {}
     revealMessageId = routeMessageId.value
@@ -565,57 +527,37 @@ export function useChatViewport({
         positionSessionId = sessionId || null
         stopUserScroll()
       }
-      readingAnchor = switched ? tabs?.readingPositions[sessionId] || null : null
-      followingBottom.value = !readingAnchor
+      const anchor = switched ? tabs?.readingPositions[sessionId] : null
+      setFollowMode(!anchor, anchor)
       transcriptPreparing.value = Boolean(sessionId)
       resetSizes = true
     }
     scheduleTranscriptLayout()
   }, { immediate: true, flush: 'sync' })
 
-  function reconcileReadingPosition() {
-    if (followingBottom.value || revealMessageId || !virtualScroll.value) return
-    if (findAnchorIndex(readingAnchor) < 0) resumeFollowingBottom()
-  }
-
-  watch([displayMessages, () => chat.current], ([, session], [, oldSession]) => {
-    const request = historyRequest
-    if (active.value && request && !request.newer && !request.positioned && virtualScroll.value
-      && !revealMessageId && routeSessionId.value === request.sessionId
-      && chat.current?.id === request.sessionId && historyItems.value[0]?.id !== request.firstMessage) {
-      const anchor = !followingBottom.value && (captureAnchor() || request.anchor || readingAnchor)
-      if (followingBottom.value || anchor) {
-        request.positioned = layoutTranscript({ anchor })
-        return
-      }
-    }
+  watch([displayMessages, () => chat.current], ([rows, session], [previous, oldSession]) => {
     const reconciled = !historyWindow.value && session && session !== oldSession && session.id === oldSession?.id && !chat.loading
     if (reconciled && transcriptPreparing.value) cancelLayout()
-    if (reconciled && !transcriptPreparing.value && !followingBottom.value) {
-      if (active.value) readingAnchor = captureAnchor() || readingAnchor
-      if (userScrolling) deferredReconciliation = true
-      else {
-        reconcileReadingPosition()
-        if (readingAnchor) {
-          void layoutTranscript({ anchor: readingAnchor })
-          return
-        }
-        cancelLayout()
-      }
+    // Sample the old DOM once, immediately before Vue replaces or prepends rows.
+    const prepended = historyRequest && !historyRequest.newer && rows[0]?.id !== previous[0]?.id
+    if ((prepended || reconciled) && active.value && !transcriptPreparing.value && !revealMessageId) {
+      if (!followingBottom.value) readingAnchor = captureAnchor() || readingAnchor
+      nextTick(() => layoutTranscript(prepended))
+    } else {
+      scheduleTranscriptLayout()
     }
-    scheduleTranscriptLayout()
   }, { flush: 'pre' })
   watch(() => chat.loading, loading => {
     if (loading) cancelLayout()
     else scheduleTranscriptLayout()
   }, { flush: 'sync' })
-  watch(historyPaused, paused => {
-    if (!paused) scheduleTranscriptLayout()
+  watch([historyPaused, () => chat.olderMessagesLoading], ([paused, loading]) => {
+    if (!paused && !loading) scheduleTranscriptLayout()
   })
-  watch(() => chat.olderMessagesLoading, loading => {
-    if (!loading) scheduleTranscriptLayout()
+  watch(messageSize, () => {
+    resetSizes = true
+    scheduleTranscriptLayout()
   })
-  watch(messageSize, () => scheduleTranscriptLayout(true), { flush: 'pre' })
   watch(active, shown => {
     if (shown) {
       scheduleTranscriptLayout()
@@ -635,15 +577,15 @@ export function useChatViewport({
   }, { flush: 'post' })
 
   const listeners = {
-    scroll: updateFollowState, touchstart: handleTouchStart, touchmove: handleTouchMove,
-    touchend: handleTouchEnd, touchcancel: handleTouchEnd, wheel: event => scrollGesture(chatScrollWheel(event))
+    scroll: handleScroll, touchstart: handleTouchStart, touchmove: handleTouchMove,
+    touchend: handleTouchEnd, touchcancel: handleTouchEnd, wheel: event => scrollGesture(chatScrollWheel(event), event)
   }
   onMounted(() => {
     target = scrollArea.value?.getScrollTarget?.() || null
     lastScrollTop = target?.scrollTop || 0
     for (const [event, listener] of Object.entries(listeners)) target?.addEventListener(event, listener, { passive: true })
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => scheduleTranscriptLayout())
+      observer = new ResizeObserver(() => layoutTranscript())
       if (scrollContent.value) observer.observe(scrollContent.value)
       if (target) observer.observe(target)
     }
@@ -665,7 +607,7 @@ export function useChatViewport({
     scheduleTranscriptLayout, loadHistory, olderHistoryFailed, newerHistoryFailed,
     showHistoryProgress, showScrollToBottom, enableFollowMode,
     beginActivityResize, handleVirtualScroll,
-    handleScrollKey: event => scrollGesture(chatScrollKey(event)), handleScrollAreaMouseDown,
+    handleScrollKey: event => scrollGesture(chatScrollKey(event), event), handleScrollAreaMouseDown,
     scrollToTop: () => { if (target) target.scrollTop = 0 }
   }
 }

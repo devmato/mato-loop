@@ -13,10 +13,10 @@ export function scrollChatToBottom(target) {
   target.scrollTop = chatBottomOffset(target)
 }
 
-export function chatShouldFollowBottom(following, userScrolledUp, userReachedBottom) {
-  if (userReachedBottom) return true
-  if (userScrolledUp) return false
-  return following
+export function chatShouldFollowBottom(following, direction, distance) {
+  // scrollTop can be fractional even though the two heights are rounded.
+  if (direction < 0) return false
+  return following || (direction > 0 && distance <= 1)
 }
 
 export function chatReadingAnchor(target, elements = []) {
@@ -50,7 +50,7 @@ export function chatHistoryNearTop(target) {
 }
 
 export function chatScrollWheel(event) {
-  return event.ctrlKey ? 0 : Math.sign(event.deltaY)
+  return event.ctrlKey || event.defaultPrevented ? 0 : Math.sign(event.deltaY)
 }
 
 export function chatScrollKey(event) {
@@ -61,6 +61,8 @@ export function chatScrollKey(event) {
   return ['ArrowDown', 'PageDown', 'End'].includes(event.key) ? 1 : 0
 }
 
-export function chatTouchTowardHistory(event, startY) {
-  return startY != null && event.touches?.[0]?.clientY - startY > 8
+export function chatScrollTouch(event, startY) {
+  if (startY == null || event.touches.length !== 1) return 0
+  const delta = startY - event.touches[0].clientY
+  return Math.abs(delta) > 8 ? Math.sign(delta) : 0
 }
