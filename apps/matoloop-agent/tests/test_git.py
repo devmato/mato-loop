@@ -59,7 +59,7 @@ class GitChangesTests(unittest.IsolatedAsyncioTestCase):
                 (
                     git_module.project_worktree_directory(self.config, self.fs, project) / name
                 ).as_posix()
-                for name in [session[:8], uuid4().hex[:8]]
+                for name in ["calm-fox", "silent-otter"]
             ],
             targetBranch="develop",
         )
@@ -542,7 +542,7 @@ class GitChangesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_worktree_does_not_reserve_a_technical_branch_name(self):
         source, args = await self.managed_source()
-        self.git("branch", f"worktree-{args.session_id[:8]}", cwd=source)
+        self.git("branch", f"worktree-{Path(args.destinations[0]).name}", cwd=source)
         result = await prepare_worktree(self.config, self.fs, args)
         self.assertEqual(result["path"], args.destinations[0])
 
@@ -575,7 +575,7 @@ class GitChangesTests(unittest.IsolatedAsyncioTestCase):
             await prepare_worktree(
                 self.config,
                 self.fs,
-                args.model_copy(update={"destinations": [str(self.root / "outside")]}),
+                args.model_copy(update={"destinations": [str(self.root / "calm-fox")]}),
             )
         self.assertEqual(error.exception.code, "git.worktreeChanged")
 

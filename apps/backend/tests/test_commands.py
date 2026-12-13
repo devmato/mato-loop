@@ -1,5 +1,6 @@
+import re
 from unittest.mock import AsyncMock
-from uuid import uuid4, uuid5
+from uuid import uuid4
 
 import pytest
 
@@ -409,7 +410,7 @@ async def test_worktree_checks_destination_policy_before_creating_files(monkeypa
 @pytest.mark.parametrize("remote", [None, "upstream"])
 @pytest.mark.parametrize("fetch", [True, False])
 async def test_worktree_creation_binds_an_independent_identity(monkeypatch, outside, attached, remote, fetch):
-    from mato_loop_backend.sessions.coding import select_session_workspace
+    from mato_loop_backend.sessions.coding import _worktree_names, select_session_workspace
 
     agent_id = uuid4()
     session = ChatSession(id=uuid4(), user_id=uuid4(), preferred_execution_agent_id=agent_id, session_profile={"worktrees_enabled": True})
@@ -417,7 +418,8 @@ async def test_worktree_creation_binds_an_independent_identity(monkeypatch, outs
                       git_fetch_before_actions=fetch)
     session.coding_workspace = {"executionAgentId": str(agent_id), "path": "/project", "repository": "/project", "fetchBeforeActions": not fetch}
     identity = uuid4()
-    name = uuid5(identity, "1").hex[:8]
+    name = _worktree_names(str(identity))[1]
+    assert re.fullmatch(r"[a-z]+-[a-z]+", name)
     destination = f"/data/worktrees/{str(project.id)[:8]}/{name}"
     client = AsyncMock()
     client.request.return_value = WorktreeResult(

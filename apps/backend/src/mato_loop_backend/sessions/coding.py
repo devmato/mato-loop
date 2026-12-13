@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import re
+from random import Random
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid5
@@ -22,6 +23,22 @@ from mato_loop_backend.execution.client import (
 from mato_loop_backend.execution.manager import execution_agent_connections
 from mato_loop_backend.execution.paths import absolute_path, within
 from mato_loop_backend.models import AgentRun, ChatSession, ExecutionAgent, Message, Project
+
+_WORKTREE_ADJECTIVES = (
+    "amber bold bright brisk calm clever cool cozy curious eager gentle glad happy lively "
+    "lucky mellow merry misty nimble quiet rapid rosy shy silent sleepy sunny swift warm"
+).split()
+_WORKTREE_ANIMALS = (
+    "badger bear bison bobcat cougar crane deer dolphin duck eagle falcon finch fox frog "
+    "gecko hare heron ibis koala lemur lynx mole moose orca otter owl panda puffin raven "
+    "robin seal sparrow stoat swan tiger turtle whale wolf wren zebra"
+).split()
+_WORKTREE_NAMES = [f"{adj}-{animal}" for adj in _WORKTREE_ADJECTIVES for animal in _WORKTREE_ANIMALS]
+
+
+def _worktree_names(identity: str) -> list[str]:
+    # Stable candidates let a repeated creation request recover its chosen destination.
+    return Random(identity).sample(_WORKTREE_NAMES, 10)
 
 
 def validate_git_remote(value: str | None) -> str | None:
@@ -289,9 +306,7 @@ async def select_session_workspace(db, session, project, directory=None, *, crea
         if original.project_worktree_directory.rsplit("/", 1)[0] != original.worktree_root:
             raise SessionServiceError(502, "executionAgent.protocolError")
         identity = recovery["id"] if recovery else str(worktree_id or uuid5(session.id, "worktree"))
-        # Stable candidates let a repeated creation request recover its chosen destination.
-        names = [identity[:8], *(uuid5(UUID(identity), str(attempt)).hex[:8] for attempt in range(1, 10))]
-        paths = [f"{original.project_worktree_directory}/{name}" for name in names]
+        paths = [f"{original.project_worktree_directory}/{name}" for name in _worktree_names(identity)]
         agent = await db.get(ExecutionAgent, agent_id)
         paths = [path for path in paths if execution_filesystem_policy(agent, path) != "deny"]
         if not paths:

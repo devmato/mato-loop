@@ -40,6 +40,8 @@ Worktrees stehen für Projekt-Sessions mit konfiguriertem Computer, Repository u
 2. Prüfe den lokalen Zielbranch. Er muss einen Commit besitzen.
 3. Starte die Session. Ist **Remote vor Git-Aktionen abrufen** eingeschaltet, versucht MatoLoop, den Zielbranch vom ausgewählten Remote abzurufen. Der neuere, linear passende lokale oder Remote-Commit wird zur Basis der getrennten Arbeitskopie, zunächst ohne eigenen Branch (**Losgelöster Stand**, technisch Detached HEAD).
 
+Mit einem aktuellen MatoLoop Agent bekommen neue Worktrees Ordnernamen wie `silent-otter`. Das übergeordnete Projektverzeichnis und die Namen bestehender Worktrees bleiben unverändert.
+
 Kann MatoLoop den Worktree nicht anlegen, startet eine normale Session im regulären Arbeitsverzeichnis. Eine Warnung nennt den Pfad: Änderungen dort sind nicht vom ursprünglichen Checkout getrennt. Du musst die erste Nachricht nicht erneut senden.
 
 Beim Anlegen bleiben der ursprüngliche Checkout und der lokale Zielbranch unverändert, auch bei uncommitteten Änderungen oder einem anderswo ausgecheckten Zielbranch. Ist der Abruf nicht möglich, fehlt der Remote-Branch oder sind die Stände auseinander gelaufen, verwendet MatoLoop den lokalen Commit und speichert einen Host-Hinweis im Chat. Ohne ausgewählten Remote oder bei ausgeschaltetem Abruf wird direkt der lokale Stand verwendet. Bereits erstellte Worktrees und eingefrorene Vorbereitungsstände werden nicht erneut aktualisiert.

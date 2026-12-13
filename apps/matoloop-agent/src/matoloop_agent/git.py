@@ -888,7 +888,7 @@ async def _prepare_worktree(config, filesystem, arguments, state_directory) -> d
         destination
         for destination in arguments.destinations
         if PurePosixPath(destination).parent == PurePosixPath(project_directory.as_posix())
-        and re.fullmatch(r"[0-9a-f]{8}", PurePosixPath(destination).name)
+        and re.fullmatch(r"[a-z]{1,24}-[a-z]{1,24}", PurePosixPath(destination).name)
     ]
     if not candidates:
         raise AgentError("git.worktreeChanged", "No authorized worktree destination was supplied")
