@@ -572,6 +572,7 @@ async def execute_loop_body(
                 discovery_scope=(chat_session.user_id, chat_session.id),
                 before_remote_io=db.commit,
                 read_cache=repository_read_cache,
+                timings=context_timings,
             )
         connected = selected_execution_agent is not None and execution_agent_connections.is_connected(
             selected_execution_agent.id,

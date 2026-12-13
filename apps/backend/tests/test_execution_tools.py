@@ -596,7 +596,7 @@ async def test_repository_prefetch_preserves_authorization_errors() -> None:
 
 
 @pytest.mark.parametrize("suffixes,expected", [(("AGENTS.md",), 3), (("/rules", "/instructions"), 7)])
-async def test_repository_prefetch_overlaps_authorized_instruction_stats(suffixes, expected) -> None:
+async def test_repository_prefetch_overlaps_authorized_instruction_stats(suffixes, expected, monkeypatch) -> None:
     def stat(arguments):
         path = arguments["path"]
         if path.endswith(("AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", "copilot-instructions.md", "/rules", "/instructions")):
@@ -605,13 +605,18 @@ async def test_repository_prefetch_overlaps_authorized_instruction_stats(suffixe
 
     client = FakeExecutionClient({"filesystem.stat": stat}, {"filesystem.stat"}, "/work")
     original_request = client.request
-    active = maximum = 0
+    active = maximum = elapsed = 0
+    timings = {}
+    monkeypatch.setattr("mato_loop_backend.agent.repository_instructions.time", SimpleNamespace(monotonic=lambda: elapsed))
 
     async def request(operation, arguments, result_model):
-        nonlocal active, maximum
+        nonlocal active, maximum, elapsed
         if arguments["path"].endswith(suffixes):
             active += 1
             maximum = max(maximum, active)
+            elapsed += 1
+            if active == 1:  # The earliest request finishes last.
+                await asyncio.sleep(0)
             await asyncio.sleep(0)
             active -= 1
         return await original_request(operation, arguments, result_model)
@@ -620,8 +625,10 @@ async def test_repository_prefetch_overlaps_authorized_instruction_stats(suffixe
     await repository_instructions_prompt(
         client, [], AsyncMock(return_value=PermissionDecision.ALLOW),
         target_paths=("/work/a/main.py", "/work/b/main.py"),
+        timings=timings, fits_context=AsyncMock(return_value=True),
     )
     assert maximum == expected
+    assert timings["repositoryIoMs"] == expected * 1000
 
 
 async def test_repository_prefetch_does_not_defer_unchanged_aggregate_size_omissions() -> None:

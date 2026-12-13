@@ -11,6 +11,7 @@ from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import cached_property
 from io import BytesIO
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -563,7 +564,7 @@ async def _with_retries(
     raise ProviderError("Provider request failed", code="provider.requestFailed")
 
 
-@dataclass(slots=True, repr=False, frozen=True)
+@dataclass(repr=False, frozen=True)
 class PreparedRequest:
     _request: ProviderRequest
     adapter: ProviderAdapter
@@ -592,10 +593,6 @@ class PreparedRequest:
         return deepcopy(self._inputs[9])
 
     @property
-    def selected_images(self) -> list[ProviderImageSelection] | None:
-        return deepcopy(self._inputs[-2])
-
-    @property
     def has_media(self) -> bool:
         return bool(self._request.media)
 
@@ -617,7 +614,7 @@ class PreparedRequest:
         return (self.api_type, model.characters_per_token, route,
                 self._inputs[-1] or self.replay_binding), sources
 
-    @property
+    @cached_property
     def input_token_fingerprint(self) -> str | None:
         if self.has_media or self.api_type not in {"responses", "chat_completions"}:
             return None
@@ -886,15 +883,16 @@ class ProviderService:
             body = _chat_body(request)
         if pseudonymizer is not None:
             pseudonymizer.retain_transmitted(body)
+        # Snapshot shared message and tool data once. Only copies leave PreparedRequest.
+        request, inputs = deepcopy((request, inputs))
         return PreparedRequest(
-            deepcopy(request), adapter, api_type, pseudonymizer,
+            request, adapter, api_type, pseudonymizer,
             estimate_request_input_tokens(
                 body, model.characters_per_token,
                 reasoning_token_estimates=reasoning_token_estimates,
             ),
             binding,
-            # The protection cache is a shared service with a lock, not request data.
-            deepcopy(inputs, {id(pseudonymization_cache): pseudonymization_cache}),
+            inputs,
         )
 
     @staticmethod
@@ -947,11 +945,8 @@ class ProviderService:
         """
         if usage_context is not None and usage_context.purpose == "chat" and prepared_request is None:
             raise RuntimeError("Chat requests must be prepared before dispatch")
-        selected_images = (
-            prepared_request.selected_images
-            if prepared_request is not None and prepared_request.source_messages == messages
-            and prepared_request.source_images == image_inputs else None
-        )
+        if prepared_request is not None and (prepared_request._inputs[2] != messages or prepared_request._inputs[9] != image_inputs):
+            raise RuntimeError("Chat request inputs changed after context preparation")
         prepared = await ProviderService.prepare_request(
             provider=provider,
             model=model,
@@ -965,7 +960,7 @@ class ProviderService:
             pseudonymization_cache=pseudonymization_cache,
             replay_binding=replay_binding,
             image_inputs=image_inputs,
-            selected_images=selected_images,
+            selected_images=prepared_request._inputs[-2] if prepared_request is not None else None,
             media_inputs=media_inputs,
             prompt_cache_key=prompt_cache_key,
             reasoning_effort=reasoning_effort,

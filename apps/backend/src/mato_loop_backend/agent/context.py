@@ -227,9 +227,10 @@ def _project_context_updates(
     """Replay retained observations at their original exchange, then append changes."""
     if current.keys() - (CHRONOLOGICAL_CONTEXT | REQUEST_ONLY_CONTEXT):
         raise ValueError("Every host context source must declare its placement and retention policy")
-    fingerprints = {key: context_digest(current[key][0]) for key in current.keys() & DESTINATION_CONTEXT}
-    if "computer" in fingerprints:
-        fingerprints["computer"] = context_digest(json.dumps([computer_id, current["computer"][0]]))
+    fingerprints = {
+        key: context_digest(json.dumps([computer_id, content]) if key == "computer" else content)
+        for key, (content, _) in current.items() if key in DESTINATION_CONTEXT
+    }
     history = {
         str(record.id): (record.provider_data or {}).get("_matoloop", {}).get("contextUpdates", [])
         for record in records if not getattr(record, "_interleaved_review", False)
@@ -247,9 +248,9 @@ def _project_context_updates(
             if (not update.get("systemProfile") and update["key"] in CHRONOLOGICAL_CONTEXT
                     and (update["key"] not in DESTINATION_CONTEXT or (update["key"] in current and "wire" in update))):
                 key = update["key"]
-                if (key == DISCOVERED_TOOLS_CONTEXT or "base" in update) and update.get("base") != hashlib.sha256(
-                    previous.get(key, {}).get("content", "").encode(),
-                ).hexdigest():
+                if (key == DISCOVERED_TOOLS_CONTEXT or "base" in update) and update.get("base") != context_digest(
+                    previous.get(key, {}).get("content", ""),
+                ):
                     # A checkpoint may omit the baseline for this delta.
                     continue
                 previous[key] = update
@@ -306,13 +307,9 @@ def _project_context_updates(
                     else repository_instruction_update(before, content))
             if key == DISCOVERED_TOOLS_CONTEXT and not text:
                 continue
-            base = hashlib.sha256(before.encode()).hexdigest()
-        elif content and prior is None:
-            text = content
-        elif content:
-            text = f"This {key} update replaces all earlier {key} context.\n\n{content}"
+            base = context_digest(before)
         else:
-            text = f"The previous {key} context no longer applies."
+            text = context_update_text(key, content, replacing=prior is not None)
         projected.append({**runtime_context_message(text), PROJECTED_CONTEXT_UPDATE: True})
         if anchor:
             pending.append({"anchor": anchor, "key": key, "content": content, "binding": binding, "text": text,
@@ -463,47 +460,43 @@ class ContextManager:
         projection: ContextProjection, records: list[Message], observations: ContextObservations,
         estimate: EstimateCallback, *, exact_estimate: EstimateCallback | None = None,
         repository_loader=None, automations=None,
-    ) -> tuple[int, list[dict]]:
+    ) -> list[dict]:
         """Admit optional observations without giving discovery access to the message list."""
         from mato_loop_backend.agent.prompts import automation_context_prompt
 
         initial = projection.messages
         base = [message for message in initial if not message.get(PROJECTED_CONTEXT_UPDATE)]
+        updates: list[dict] = []
 
-        def project() -> tuple[list[dict], list[dict]]:
-            # Optional observations do not change the fitted system context or history.
-            return observations._project(base, records)
+        async def fit(count=estimate) -> bool:
+            nonlocal updates
+            projection.messages, updates = observations._project(base, records)
+            projection.estimated_input_tokens = await count(projection.messages)
+            return projection.estimated_input_tokens <= projection.input_budget_tokens
 
         async def fits_repository(content: str) -> bool:
             observations.values["repository"] = (content, {})
-            messages, _ = project()
-            return await estimate(messages) <= projection.input_budget_tokens
+            return await fit()
 
         content = await repository_loader(fits_context=fits_repository) if repository_loader is not None else ""
+        if automations is None and projection.messages is not initial and observations.values["repository"][0] == content:
+            return updates
         observations.values["repository"] = (content, {})
         if automations is not None:
             entries = [{
                 **{key: item[key] for key in ("id", "name", "revision", "enabled", "triggers", "nextRunAt") if key in item},
                 "taskExcerpt": item.get("task", "")[:240], "scheduleCount": len(item.get("schedules", [])),
             } for item in automations]
-            observations.values["automation"] = ("", {})
             while entries:
                 observations.values["automation"] = (
                     automation_context_prompt(entries, omitted_count=len(automations) - len(entries)), {},
                 )
-                messages, _ = project()
-                if await (exact_estimate or estimate)(messages) <= projection.input_budget_tokens:
-                    break
+                if await fit(exact_estimate or estimate):
+                    return updates
                 entries = entries[:len(entries) // 2]
-                if not entries:
-                    observations.values["automation"] = ("", {})
-        projection.messages, updates = project()
-        if projection.messages == initial:
-            return projection.estimated_input_tokens, updates
-        projection.estimated_input_tokens = await estimate(projection.messages)
-        if projection.estimated_input_tokens > projection.input_budget_tokens:
-            return await estimate(initial), updates
-        return projection.estimated_input_tokens, updates
+            observations.values["automation"] = ("", {})
+        await fit()
+        return updates
 
     @staticmethod
     async def build(

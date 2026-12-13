@@ -105,7 +105,7 @@ Automatic hybrid ranking selects at most one primary anchor per source session; 
 
 Search requests take priority over new background embedding requests in the same backend process. The shared client sends at most one small indexing request at a time so a search can run between requests; it cannot preempt work already submitted to the embedding service.
 
-The model's `contextPreparation` timings break down automatic retrieval when each step runs: `memoryEmbeddingMs` is the query embedding round trip, `memorySearchMs` and `memoryEpisodeSearchMs` measure the two searches, and `memoryRecentEpisodesMs` and `memorySummariesMs` measure optional context loading. These times are included in `memoryRetrievalAndAssemblyMs`; do not add them to that total. The backend separately logs process-wide event-loop delays over 100 ms in at most one aggregate warning per minute, without storing a diagnostic event.
+The model's `contextPreparation` timings break down automatic retrieval when each step runs: `memoryEmbeddingMs` is the query embedding round trip, `memorySearchMs` and `memoryEpisodeSearchMs` measure the two searches, and `memoryRecentEpisodesMs` and `memorySummariesMs` measure optional context loading. These times are included in `memoryRetrievalAndAssemblyMs`; do not add them to that total. The backend logs event-loop delays over 100 ms in at most one aggregate warning per minute. Subtract `peak_ended_ms_ago` from the log timestamp to locate the slowest sample. `peak_thread_cpu_ms` and `peak_elapsed_ms` cover that whole sample, including the scheduled 100 ms sleep; `max_ms` is the excess delay.
 
 ## Dreaming
 

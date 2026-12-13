@@ -261,6 +261,7 @@ async def build_turn_context(
     round_observations.update((key, (host_context.get(key, ""), replay_binding)) for key in sorted(DESTINATION_CONTEXT))
     round_observations.update((key, (text, replay_binding)) for key, text in host_context.items())
     projection_started = time.monotonic()
+    projection_cpu = time.thread_time()
     optional_headroom = 0
 
     async def estimate_base(messages: list[dict[str, Any]]) -> int:
@@ -270,15 +271,6 @@ async def build_turn_context(
         estimated = await estimate_request(messages)
         counted = await count_request(prepared_request) if counting_available else None
         return estimated if counted is None else counted
-
-    async def load_repository(*, fits_context) -> str:
-        assert repository_context_loader is not None
-        started = time.monotonic()
-        try:
-            return await repository_context_loader(fits_context=fits_context)
-        finally:
-            elapsed = round((time.monotonic() - started) * 1000)
-            preparation["repositoryInstructionsMs"] = preparation.get("repositoryInstructionsMs", 0) + elapsed
 
     for attempt in range(2):
         projection = None
@@ -346,21 +338,19 @@ async def build_turn_context(
             compacted_summary = projection.context_summary
             force_checkpoint = False
         base_messages = projection.messages
-        base_tokens, context_updates = await ContextManager.fit_observations(
+        context_updates = await ContextManager.fit_observations(
             projection, records, observations, estimate_request,
             exact_estimate=estimate_automation,
-            repository_loader=load_repository if repository_context_loader is not None else None,
+            repository_loader=repository_context_loader,
             automations=session_automations,
         )
         if projection.messages != base_messages and projection.estimated_input_tokens > projection.input_budget_tokens:
             if attempt == 0:
-                optional_headroom = projection.estimated_input_tokens - base_tokens
+                optional_headroom = projection.estimated_input_tokens - await estimate_request(base_messages)
                 if optional_headroom > 0:
                     continue
             raise ContextError("agent.contextWindowExceeded")
-        if optional_headroom and projection.messages == base_messages:
-            projection.estimated_input_tokens = await estimate_request(base_messages)
-        prepared = await prepare(projection.messages)
+        prepared = prepared_request
         if counting_available:
             final_count = await count_request(prepared)
             projection.input_token_source = "server-calibrated"
@@ -388,6 +378,7 @@ async def build_turn_context(
         }
         break
     projection.preparation["projectionMs"] = round((time.monotonic() - projection_started) * 1000)
+    projection.preparation["projectionThreadCpuMs"] = round((time.thread_time() - projection_cpu) * 1000)
     projection.context_updates = context_updates
     current_user = next((item for item in reversed(records) if is_current_user_record(item) and item.error_code is None), None)
     if current_user is not None and selected_memory_snapshot is not None and turn_metadata is not None:

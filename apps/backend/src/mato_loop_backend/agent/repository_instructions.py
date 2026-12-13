@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import posixpath
+import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from uuid import UUID
@@ -120,20 +121,27 @@ async def repository_instructions_prompt(
     discovery_scope: tuple[UUID, UUID] | None = None,
     before_remote_io: Callable[[], Awaitable[None]] | None = None,
     read_cache: RepositoryReadCache | None = None,
+    timings: dict[str, int] | None = None,
+    check_only: bool = False,
 ) -> str:
     if checked_entries is not None:
         checked_entries.clear()
     cwd = client.current_directory
     if not cwd:
         return ""
+    started = time.monotonic()
+    authorization = io = 0.0
+    in_flight = 0
     if authorize_block is not None:
         authorize = await authorize_block()
+        authorization = time.monotonic() - started
     if authorize is None:
         raise TypeError("Repository discovery requires an authorizer")
     requests = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
     directory_entries: dict[str, set[str]] = {}
 
     async def read(operation, query, result_type, *, cacheable=True):
+        nonlocal io, in_flight
         # Every caller has just authorized this path. Never reuse that decision.
         cache = read_cache if cacheable else None
         key = (client.agent_id, cwd, operation, query["path"])
@@ -141,29 +149,37 @@ async def repository_instructions_prompt(
             if (result := cache[key]) is None:
                 raise ExecutionClientError("file.pathNotFound")
             return result
+        # Measure from the first outstanding request to the last completion.
+        if not in_flight:
+            io -= time.monotonic()
+        in_flight += 1
         try:
             result = await client.request(operation, query, result_type)
         except ExecutionClientError as exc:
             if cache is not None and exc.code == "file.pathNotFound" and len(cache) < MAX_CACHED_TARGETS:
                 cache[key] = None
             raise
+        finally:
+            in_flight -= 1
+            if not in_flight:
+                io += time.monotonic()
         if cache is not None and len(cache) < MAX_CACHED_TARGETS:
             cache[key] = result
         return result
 
-    def known_missing(path: str) -> bool:
-        return any(
-            within(path, directory) and path != directory
-            and posixpath.relpath(path, directory).split("/")[0] not in names
-            for directory, names in directory_entries.items()
-        )
-
     async def stat_permission(path: str) -> str:
+        nonlocal authorization
+        # Only exact canonical directory prefixes can prove absence. Otherwise authorize normally.
+        for prefix, names in directory_entries.items():
+            if path.startswith(prefix) and path[len(prefix):].partition("/")[0] not in names:
+                return "missing"
+        start = time.monotonic()
         request = execution_directory_permission(
             client.agent_id, path, capability="filesystem.read", action_kind="read",
             title="Projektanweisungen lesen?", summary=f"Der Agent möchte {path} prüfen.",
         )
         decision = await authorize(request)
+        authorization += time.monotonic() - start
         if decision != PermissionDecision.ALLOW:
             return "approval_required" if decision == PermissionDecision.ASK else "denied"
         return "allowed"
@@ -179,8 +195,6 @@ async def repository_instructions_prompt(
             return None, "missing" if exc.code == "file.pathNotFound" else exc.code
 
     async def stat(path: str, *, cacheable: bool = True) -> tuple[WorkspaceStatResult | None, str]:
-        if known_missing(path):
-            return None, "missing"
         status = await stat_permission(path)
         if status != "allowed":
             return None, status
@@ -202,7 +216,7 @@ async def repository_instructions_prompt(
         if any(not child.name or child.name in {".", ".."} or "/" in child.name or "\\" in child.name
                or child.path != posixpath.join(path, child.name) for child in listing.entries):
             return
-        directory_entries[path] = {child.name for child in listing.entries}
+        directory_entries[posixpath.join(path, "")] = {child.name for child in listing.entries}
 
     async def scan_rules(path: str, permission: str) -> tuple[str, WorkspaceListResult | None]:
         if permission != "allowed":
@@ -228,8 +242,7 @@ async def repository_instructions_prompt(
     ancestors, boundary_status = await repository_boundary(cwd, stat)
     directories = set(ancestors if boundary_status == "found" else [cwd])
     paths = list(target_paths)
-    inspected_paths = set(target_paths)
-    target_sources: dict[str, UUID] = {}
+    target_sources: dict[str, UUID | None] = dict.fromkeys(target_paths)
     for record in records:
         metadata = (record.provider_data or {}).get("_matoloop", {})
         if record.role != "tool" or record.error_code or not isinstance(metadata, dict) or metadata.get("errorCode"):
@@ -246,11 +259,11 @@ async def repository_instructions_prompt(
                            if is_absolute_path(path)]
             paths.extend(bound_paths)
             if inspect:
-                inspected_paths.update(bound_paths)
                 target_sources.update((path, record.id) for path in bound_paths)
-    for path in dict.fromkeys(paths):
+    unique_paths = dict.fromkeys(paths)
+    for path in unique_paths:
         directory = parent(path)
-        if path in inspected_paths and within(path, cwd):
+        if path in target_sources and within(path, cwd):
             cache_key = (
                 (*discovery_scope, client.agent_id, cwd, target_sources[path], path)
                 if discovery_scope is not None and path not in target_paths else None
@@ -270,7 +283,7 @@ async def repository_instructions_prompt(
                     _TARGET_DIRECTORIES.move_to_end(cache_key)
                     if len(_TARGET_DIRECTORIES) > MAX_CACHED_TARGETS:
                         _TARGET_DIRECTORIES.popitem(last=False)
-        while directory != cwd and within(directory, cwd):
+        while directory != cwd and directory not in directories and within(directory, cwd):
             directories.add(directory)
             directory = parent(directory)
 
@@ -307,8 +320,7 @@ async def repository_instructions_prompt(
         del scans[:len(batch)]
         scanned += len(batch)
         # Authorize serially on the shared database session, then overlap only I/O.
-        permissions = ["missing" if known_missing(path) else await stat_permission(path)
-                       for path, _directory, _format in batch]
+        permissions = [await stat_permission(path) for path, _, _ in batch]
         if before_remote_io is not None and "allowed" in permissions:
             await before_remote_io()
         async with asyncio.TaskGroup() as group:
@@ -346,8 +358,7 @@ async def repository_instructions_prompt(
     candidates = candidates[:MAX_INSTRUCTION_FILES]
 
     # Keep authorization errors unwrapped and database access sequential.
-    permissions = ["missing" if known_missing(path) else await stat_permission(path)
-                   for path, _directory, _format in candidates]
+    permissions = [await stat_permission(path) for path, _, _ in candidates]
     if before_remote_io is not None and "allowed" in permissions:
         await before_remote_io()
     observations = []
@@ -384,7 +395,7 @@ async def repository_instructions_prompt(
                     entry.update(status="available", activation=rule.activation, description=rule.description)
                 elif not rule.patterns or any(
                     matches_rule_path(posixpath.relpath(target, directory), pattern)
-                    for target in dict.fromkeys(paths) if within(target, directory) and target != directory
+                    for target in unique_paths if within(target, directory) and target != directory
                     for pattern in rule.patterns
                 ):
                     entry.update(status="loaded", content=rule.content)
@@ -428,23 +439,27 @@ async def repository_instructions_prompt(
         )
 
     if checked_entries is not None:
-        # Keep the observed baseline separate from budget-trimmed presentation.
-        checked_entries.update({entry["path"]: dict(entry) for entry in entries})
-    if fits_context is not None:
-        for entry in reversed(entries):
-            if "content" not in entry and entry["status"] != "available":
-                continue
-            context = render()
-            if await fits_context(context):
-                return context
-            entry.pop("content", None)
-            entry["status"] = "context_budget_exceeded"
+        # Pre-effect checks need the observed baseline, not a rendered prompt.
+        checked_entries.update({entry["path"]: entry for entry in entries})
+    if check_only:
+        return ""
+    if fits_context is None:
+        return render()
+    fitting = time.monotonic()
+    context = render()
+    optional = [i for i, entry in enumerate(entries) if "content" in entry or entry["status"] == "available"]
+    while context and not await fits_context(context):
+        if not optional:
+            context = ""
+            break
+        entries[optional.pop()] = {"status": "context_budget_exceeded"}
         context = render()
-        if await fits_context(context):
-            return context
-        notice = INCOMPLETE_INSTRUCTIONS_NOTICE
-        return notice if await fits_context(notice) else ""
-    return render()
+    if timings is not None:
+        end = time.monotonic()
+        for name, duration in (("repositoryAuthorizationMs", authorization), ("repositoryIoMs", io),
+                               ("repositoryFitMs", end - fitting), ("repositoryInstructionsMs", end - started)):
+            timings[name] = timings.get(name, 0) + round(duration * 1000)
+    return context
 
 
 async def check_repository_instruction_targets(
@@ -491,7 +506,7 @@ async def check_repository_instruction_targets(
     current_entries: dict[str, dict] = {}
     # Preserve the model snapshot's aggregate file budget when comparing instruction state.
     await repository_instructions_prompt(
-        client, records, authorize, target_paths=paths, checked_entries=current_entries,
+        client, records, authorize, target_paths=paths, checked_entries=current_entries, check_only=True,
         authorize_block=authorize_block,
         discovery_scope=discovery_scope, before_remote_io=before_remote_io, read_cache=read_cache,
     )

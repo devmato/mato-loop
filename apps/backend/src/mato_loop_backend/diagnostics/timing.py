@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from random import random
-from time import perf_counter
+from time import perf_counter, thread_time
 from uuid import UUID, uuid4
 
 from fastapi import Request
@@ -151,23 +151,28 @@ async def monitor_event_loop_lag() -> None:
     """Log one aggregate per minute when the process misses its wakeups."""
     loop = asyncio.get_running_loop()
     sample_interval = 0.1
-    report_at = loop.time() + 60
-    slow_samples = 0
-    max_lag_s = 0.0
+    now = loop.time()
     while True:
-        expected = loop.time() + sample_interval
-        await asyncio.sleep(sample_interval)
-        now = loop.time()
-        lag_s = now - expected
-        if lag_s > 0.1:
-            slow_samples += 1
-            max_lag_s = max(max_lag_s, lag_s)
-        if now >= report_at:
-            if slow_samples:
-                logger.warning("Event loop lag: max_ms=%.0f samples_over_100ms=%d", max_lag_s * 1000, slow_samples)
-            report_at = now + 60
-            slow_samples = 0
-            max_lag_s = 0.0
+        report_at = now + 60
+        slow_samples = 0
+        max_lag_s = 0.0
+        while now < report_at:
+            expected = loop.time() + sample_interval
+            cpu_start = thread_time()
+            await asyncio.sleep(sample_interval)
+            now = loop.time()
+            lag_s = now - expected
+            if lag_s > 0.1:
+                slow_samples += 1
+                if lag_s > max_lag_s:
+                    max_lag_s, peak_end, peak_cpu_s = lag_s, now, thread_time() - cpu_start
+        if slow_samples:
+            logger.warning(
+                "Event loop lag: max_ms=%.0f samples_over_100ms=%d peak_ended_ms_ago=%.0f "
+                "peak_thread_cpu_ms=%.0f peak_elapsed_ms=%.0f",
+                max_lag_s * 1000, slow_samples, (now - peak_end) * 1000,
+                peak_cpu_s * 1000, (max_lag_s + sample_interval) * 1000,
+            )
 
 
 class TimedQueuePool(AsyncAdaptedQueuePool):

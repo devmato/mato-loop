@@ -186,9 +186,9 @@ async def complete_model_turn(
             **projection.tool_result_diagnostics.get(message["source_message_id"], {}),
         }
         for message in request_messages
-        if diagnostics_active and message.get("role") == "tool"
+        if message.get("role") == "tool"
         and message.get("tool_call_id") and message.get("source_message_id")
-    }
+    } if diagnostics_active else {}
 
     def on_transport_event(event_type: str, payload: dict) -> None:
         schedule_diagnostic_event(session.user_id, event_type, component="provider", session_id=session.id,

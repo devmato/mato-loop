@@ -9,7 +9,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import Text, bindparam, delete, func, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.db.session import AsyncSessionFactory
@@ -22,6 +23,8 @@ RETENTION_DAYS = 14
 MAX_PENDING_EVENTS = 1_000
 _pending_events: deque[tuple[Callable[..., Awaitable[None]], tuple[Any, ...], dict[str, Any]]] = deque()
 _writer_task: asyncio.Task[None] | None = None
+# Bind the measured JSON as text so the JSONB serializer does not encode it again.
+_INSERT_EVENTS = DiagnosticEvent.__table__.insert().values(payload=bindparam("payload_json", type_=Text).cast(JSONB))
 
 
 async def prune_diagnostic_events(
@@ -57,30 +60,36 @@ async def diagnostic_access_active(db: Any, user_id: UUID) -> bool:
     return isinstance(enabled, UUID)
 
 
+def _encode_payload(payload: dict[str, Any]) -> tuple[str, int]:
+    text = json.dumps(payload, ensure_ascii=False, default=str)
+    return text, len(text.encode())
+
+
 async def _store_diagnostics(db: AsyncSession, events: list[DiagnosticEvent]) -> None:
     if not events:
         return
+    prepared = [(event, *_encode_payload(event.payload)) for event in events]
     # Share the lock with budget changes and writers in other processes.
     settings = await SettingsStore.load(db, GeneralSettings, for_update=True)
     budget = settings.debug_storage_budget_bytes
     stored = await db.scalar(select(func.coalesce(func.sum(DiagnosticEvent.payload_bytes), 0)))
     added = 0
-    for row in events:
-        encoded = json.dumps(row.payload, ensure_ascii=False, default=str).encode()
-        size = len(encoded)
+    rows = []
+    for row, encoded, size in prepared:
         if size > budget:
-            encoded = json.dumps({
+            encoded, size = _encode_payload({
                 "truncated": True, "originalBytes": size, "availableKeys": sorted(row.payload),
-            }, ensure_ascii=False).encode()
-            size = len(encoded)
+            })
             if stored + added + size > budget:
                 continue
-        row.payload = json.loads(encoded)
-        row.payload_bytes = size
-        db.add(row)
+        rows.append(dict(
+            user_id=row.user_id, session_id=row.session_id, run_id=row.run_id, component=row.component,
+            event_type=row.event_type, correlation_id=row.correlation_id, created_at=row.created_at,
+            payload_json=encoded, payload_bytes=size,
+        ))
         added += size
-    if stored + added > budget and added:
-        await db.flush()
+    if rows:
+        await db.execute(_INSERT_EVENTS, rows)
         await prune_diagnostic_events(db, budget, excess_bytes=stored + added - budget)
     await db.commit()
 

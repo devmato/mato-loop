@@ -1207,6 +1207,21 @@ async def test_dreaming_queue_queries_exclude_automation_sessions() -> None:
     assert "chat_sessions.session_type" in requeue_sql
 
 
+async def test_dreaming_requeues_only_manual_runs_when_automatic_is_disabled(monkeypatch) -> None:
+    owner, manual = uuid4(), uuid4()
+    db = AsyncMock(spec=AsyncSession)
+    db.execute.return_value = Mock(all=Mock(return_value=[(owner, manual, "manual"), (owner, uuid4(), "scheduled")]))
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
+    model = ModelConfig(provider_id=provider.id, model_id="model")
+    ai = AiSettings(providers=[provider], models=[model], default_model_id=model.id)
+    monkeypatch.setattr("mato_loop_backend.memory.dreaming.load_effective_ai", AsyncMock(return_value=ai))
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=MemorySettings(automatic_dreaming_enabled=False)))
+
+    await DreamingService.requeue_compatible_blocked(db)
+
+    assert [manual] in db.execute.await_args.args[0].compile().params.values()
+
+
 @pytest.mark.parametrize("safety", [0, 4_096])
 async def test_dreaming_queue_fits_sources_using_loaded_runtime_safety(monkeypatch, safety):
     session = ChatSession(id=uuid4(), user_id=uuid4(), memory_mode="full", session_type="chat")

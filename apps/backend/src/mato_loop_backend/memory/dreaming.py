@@ -5,6 +5,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -19,7 +20,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.db.session import AsyncSessionFactory
@@ -1140,9 +1141,25 @@ async def _plan_reconciliation(
     return decisions
 
 
-def _model_and_provider(
-    ai: AiSettings,
-) -> tuple[ModelConfig | None, LlmProviderConfig | None]:
+@dataclass(frozen=True)
+class _DreamingConfig:
+    memory: MemorySettings
+    model: ModelConfig
+    provider: LlmProviderConfig
+    reasoning_effort: ReasoningEffort | None
+
+
+def _memory_block_reason(memory: MemorySettings, *, automatic: bool) -> str | None:
+    if not memory.enabled:
+        return "memory.disabled"
+    if automatic and not memory.automatic_dreaming_enabled:
+        return "memory.dreamingDisabled"
+    if not memory.memory_extraction_enabled and not memory.session_summaries_enabled:
+        return "memory.processingDisabled"
+    return None
+
+
+def _resolve_dreaming_model(memory: MemorySettings, ai: AiSettings) -> _DreamingConfig | str:
     model_id = ai.dreaming_model_id or ai.default_model_id
     model = next(
         (
@@ -1155,19 +1172,26 @@ def _model_and_provider(
         ),
         None,
     )
-    provider = (
-        next(
-            (item for item in ai.providers if item.id == model.provider_id and item.enabled),
-            None,
-        )
-        if model
-        else None
-    )
-    if provider is not None and (
-        provider.adapter_type == "openai-codex" and provider.credential_id is None
-    ):
-        provider = None
-    return model, provider
+    if model is None:
+        return "memory.dreamingModelUnavailable"
+    provider = next((p for p in ai.providers if p.id == model.provider_id and p.enabled), None)
+    if provider is None or (provider.adapter_type == "openai-codex" and provider.credential_id is None):
+        return "memory.dreamingModelUnavailable"
+    if not model.supports_tools:
+        return "memory.dreamingModelToolsUnavailable"
+    if provider.memory_policy == MemoryPolicy.DENY:
+        return "memory.providerDenied"
+    if model.memory_policy == MemoryPolicy.DENY:
+        return "memory.modelDenied"
+    return _DreamingConfig(memory, model, provider, ai.dreaming_reasoning_effort)
+
+
+async def _load_dreaming_config(
+    db: AsyncSession, user_id: UUID, *, automatic: bool, for_update: bool = False,
+) -> _DreamingConfig | str:
+    memory = await SettingsStore.load(db, MemorySettings, user_id=user_id, for_update=for_update)
+    reason = _memory_block_reason(memory, automatic=automatic)
+    return reason or _resolve_dreaming_model(memory, await load_effective_ai(db, user_id))
 
 
 def dreaming_availability(
@@ -1176,22 +1200,8 @@ def dreaming_availability(
     *,
     automatic: bool,
 ) -> tuple[bool, str | None]:
-    if not memory.enabled:
-        return False, "memory.disabled"
-    if automatic and not memory.automatic_dreaming_enabled:
-        return False, "memory.dreamingDisabled"
-    if not memory.memory_extraction_enabled and not memory.session_summaries_enabled:
-        return False, "memory.processingDisabled"
-    model, provider = _model_and_provider(ai)
-    if model is None or provider is None:
-        return False, "memory.dreamingModelUnavailable"
-    if not model.supports_tools:
-        return False, "memory.dreamingModelToolsUnavailable"
-    if provider.memory_policy == MemoryPolicy.DENY:
-        return False, "memory.providerDenied"
-    if model.memory_policy == MemoryPolicy.DENY:
-        return False, "memory.modelDenied"
-    return True, None
+    result = _memory_block_reason(memory, automatic=automatic) or _resolve_dreaming_model(memory, ai)
+    return (False, result) if isinstance(result, str) else (True, None)
 
 
 class DreamingService:
@@ -1307,25 +1317,17 @@ class DreamingService:
         candidates = (await db.execute(statement.order_by(ChatSession.updated_at, ChatSession.id))).all()
         await db.commit()
         runs: list[MemoryDreamRun] = []
-        settings_by_user: dict[UUID, MemorySettings] = {}
-        ai_by_user: dict[UUID, AiSettings] = {}
+        configs: dict[UUID, _DreamingConfig | str] = {}
         runtime = None
         for candidate_id, owner_id in candidates:
-            ai = ai_by_user.get(owner_id)
-            if ai is None:
-                ai = ai_by_user[owner_id] = await load_effective_ai(db, owner_id)
-                settings_by_user[owner_id] = await SettingsStore.load(db, MemorySettings, user_id=owner_id)
+            config = configs.get(owner_id)
+            if config is None:
+                config = configs[owner_id] = await _load_dreaming_config(db, owner_id, automatic=scheduled)
+                if runtime is None and isinstance(config, _DreamingConfig):
+                    runtime = await SettingsStore.load(db, AgentRuntimeSettings)
                 await db.commit()
-            memory = settings_by_user[owner_id]
-            model, _provider = _model_and_provider(ai)
-            available, _reason = dreaming_availability(
-                memory, ai, automatic=scheduled,
-            )
-            if not available or model is None:
+            if isinstance(config, str) or runtime is None:
                 continue
-            if runtime is None:
-                runtime = await SettingsStore.load(db, AgentRuntimeSettings)
-                await db.commit()
             # Lock one session, never its joined account. Recheck after gaining
             # the lock: queue admission and another scheduler may have advanced it.
             session = await db.scalar(
@@ -1340,7 +1342,7 @@ class DreamingService:
                 .select_from(ChatSession).where(ChatSession.id == candidate_id)
             ):
                 run = await DreamingService._enqueue_session(
-                    db, session, trigger, memory, model, runtime, now, explicit=session_id is not None,
+                    db, session, trigger, config.memory, config.model, runtime, now, explicit=session_id is not None,
                 )
             await db.commit()
             if run is not None:
@@ -1442,71 +1444,42 @@ class DreamingService:
             Message.generation_status == "completed",
         ]
         if checkpoint_id is not None:
-            checkpoint = await db.get(Message, checkpoint_id)
-            if checkpoint is not None:
-                filters.append(
-                    or_(
-                        Message.created_at > checkpoint.created_at,
-                        and_(
-                            Message.created_at == checkpoint.created_at,
-                            Message.id > checkpoint.id,
-                        ),
-                    )
-                )
-        return list(
-            (
-                await db.scalars(
-                    select(Message)
-                    .where(*filters)
-                    .order_by(Message.created_at, Message.id)
-                    .limit(limit)
-                )
-            ).all()
-        )
+            checkpoint_at = await db.scalar(select(Message.created_at).where(Message.id == checkpoint_id))
+            if checkpoint_at is not None:
+                filters.append(tuple_(Message.created_at, Message.id) > (checkpoint_at, checkpoint_id))
+        statement = select(Message).where(*filters).order_by(Message.created_at, Message.id).limit(limit)
+        return list((await db.scalars(statement)).all())
 
     @staticmethod
     async def requeue_compatible_blocked(db: AsyncSession) -> None:
-        rows = list(
-            (
-                await db.execute(
-                    select(ChatSession, MemoryDreamRun)
-                    .join(MemoryDreamRun, MemoryDreamRun.session_id == ChatSession.id)
-                    .join(UserAccount, UserAccount.id == ChatSession.user_id)
-                    .where(
-                        MemoryDreamRun.status == MemoryDreamStatus.BLOCKED.value,
-                        ChatSession.memory_mode == MemoryMode.FULL.value,
-                        ChatSession.session_type == "chat",
-                        ChatSession.parent_session_id.is_(None),
-                        ~deleted_session_clause(),
-                        UserAccount.is_active.is_(True),
-                    )
-                )
-            ).all()
-        )
-        settings_by_user: dict[UUID, MemorySettings] = {}
-        ai_by_user: dict[UUID, AiSettings] = {}
-        compatible_run_ids = []
-        for session, run in rows:
-            ai = ai_by_user.get(session.user_id)
-            if ai is None:
-                ai = await load_effective_ai(db, session.user_id)
-                ai_by_user[session.user_id] = ai
-            model, _provider = _model_and_provider(ai)
-            if model is None:
-                continue
-            memory = settings_by_user.get(session.user_id)
-            if memory is None:
-                memory = await SettingsStore.load(
-                    db, MemorySettings, user_id=session.user_id
-                )
-                settings_by_user[session.user_id] = memory
-            available, _reason = dreaming_availability(
-                memory,
-                ai,
-                automatic=run.trigger == MemoryDreamTrigger.SCHEDULED.value,
+        rows = (await db.execute(
+            select(ChatSession.user_id, MemoryDreamRun.id, MemoryDreamRun.trigger)
+            .select_from(ChatSession)
+            .join(MemoryDreamRun, MemoryDreamRun.session_id == ChatSession.id)
+            .join(UserAccount, UserAccount.id == ChatSession.user_id)
+            .where(
+                MemoryDreamRun.status == MemoryDreamStatus.BLOCKED.value,
+                ChatSession.memory_mode == MemoryMode.FULL.value,
+                ChatSession.session_type == "chat",
+                ChatSession.parent_session_id.is_(None),
+                ~deleted_session_clause(),
+                UserAccount.is_active.is_(True),
             )
-            if available:
-                compatible_run_ids.append(run.id)
+        )).all()
+        settings_by_user: dict[UUID, MemorySettings] = {}
+        model_available: dict[UUID, bool] = {}
+        compatible_run_ids = []
+        for owner_id, run_id, trigger in rows:
+            if owner_id not in settings_by_user:
+                settings_by_user[owner_id] = await SettingsStore.load(db, MemorySettings, user_id=owner_id)
+            memory = settings_by_user[owner_id]
+            if _memory_block_reason(memory, automatic=trigger == MemoryDreamTrigger.SCHEDULED.value):
+                continue
+            if owner_id not in model_available:
+                result = _resolve_dreaming_model(memory, await load_effective_ai(db, owner_id))
+                model_available[owner_id] = isinstance(result, _DreamingConfig)
+            if model_available[owner_id]:
+                compatible_run_ids.append(run_id)
         if compatible_run_ids:
             await db.execute(
                 update(MemoryDreamRun)
@@ -1595,26 +1568,20 @@ class DreamingService:
                     await DreamingService._block(db, run, "memory.sessionDisabled")
                     return
 
-                memory = await SettingsStore.load(db, MemorySettings, user_id=user_id)
-                ai = await load_effective_ai(db, user_id)
-                available, reason = dreaming_availability(
-                    memory, ai, automatic=run.trigger == "scheduled",
-                )
-                model, provider = _model_and_provider(ai)
-                if not available or model is None or provider is None:
-                    await DreamingService._block(db, run, reason or "memory.dreamingModelUnavailable")
+                config = await _load_dreaming_config(db, user_id, automatic=run.trigger == "scheduled")
+                if isinstance(config, str):
+                    await DreamingService._block(db, run, config)
                     return
                 if await DreamingService._cancel_if_inactive(db, run, user_id):
                     return
-                if not memory.session_summaries_enabled:
+                if not config.memory.session_summaries_enabled:
                     run.summary_status = "disabled"
                     run.summary = None
                     await db.commit()
                 else:
                     try:
                         await process_summary(
-                            db, run, session, model, provider,
-                            reasoning_effort=ai.dreaming_reasoning_effort,
+                            db, run, session, config.model, config.provider, reasoning_effort=config.reasoning_effort,
                         )
                     except Exception as exc:
                         logger.exception("Session summary for Dreaming run %s failed", run_id)
@@ -1662,37 +1629,24 @@ class DreamingService:
             run.next_attempt_at = None
             await db.commit()
             return
-        memory = await SettingsStore.load(
-            db, MemorySettings, user_id=session.user_id
-        )
-        ai = await load_effective_ai(db, session.user_id)
-        available, reason = dreaming_availability(
-            memory,
-            ai,
-            automatic=run.trigger == MemoryDreamTrigger.SCHEDULED.value,
-        )
-        model, provider = _model_and_provider(ai)
         if session.memory_mode != MemoryMode.FULL.value:
             await DreamingService._block(db, run, "memory.sessionDisabled")
             return
-        if not available or model is None or provider is None:
-            await DreamingService._block(db, run, reason or "memory.dreamingModelUnavailable")
+        config = await _load_dreaming_config(db, session.user_id, automatic=run.trigger == "scheduled")
+        if isinstance(config, str):
+            await DreamingService._block(db, run, config)
             return
+        memory, model, provider = config.memory, config.model, config.provider
         if not memory.memory_extraction_enabled:
             run.memory_completed_at = datetime.now(UTC)
             await db.commit()
             return
-        model_trust = effective_model_trust(provider, model)
-        profile = await SettingsStore.load(
-            db, UserProfileSettings, user_id=session.user_id
-        )
-        profile_hashes = user_profile_content_hashes(profile)
         active = await db.scalar(
             select(AgentRun.id).where(
                 AgentRun.session_id == session.id,
                 AgentRun.parent_run_id.is_(None),
                 AgentRun.status.in_(["queued", "running", "waiting_approval", "waiting_input"]),
-            )
+            ).limit(1)
         )
         if active is not None:
             run.status = MemoryDreamStatus.QUEUED.value
@@ -1706,35 +1660,18 @@ class DreamingService:
         last = await db.get(Message, run.source_to_message_id)
         if first is None or last is None:
             raise RuntimeError("memory.dreamingSourceMissing")
-        messages = list(
-            (
-                await db.scalars(
-                    select(Message)
-                    .where(
-                        Message.session_id == session.id,
-                        Message.role.in_(["user", "assistant"]),
-                        Message.content != "",
-                        Message.error_code.is_(None),
-                        Message.generation_status == "completed",
-                        or_(
-                            Message.created_at > first.created_at,
-                            and_(
-                                Message.created_at == first.created_at,
-                                Message.id >= first.id,
-                            ),
-                        ),
-                        or_(
-                            Message.created_at < last.created_at,
-                            and_(
-                                Message.created_at == last.created_at,
-                                Message.id <= last.id,
-                            ),
-                        ),
-                    )
-                    .order_by(Message.created_at, Message.id)
-                )
-            ).all()
-        )
+        position = tuple_(Message.created_at, Message.id)
+        messages = (await db.scalars(
+            select(Message).where(
+                Message.session_id == session.id,
+                Message.role.in_(["user", "assistant"]),
+                Message.content != "",
+                Message.error_code.is_(None),
+                Message.generation_status == "completed",
+                position >= (first.created_at, first.id),
+                position <= (last.created_at, last.id),
+            ).order_by(Message.created_at, Message.id).limit(run.source_message_count + 1)
+        )).all()
         if (
             len(messages) != run.source_message_count
             or not messages
@@ -1742,25 +1679,23 @@ class DreamingService:
             or messages[-1].id != run.source_to_message_id
         ):
             raise DreamingContractError("memory.dreamingSourceChanged")
+        model_trust = effective_model_trust(provider, model)
         input_trust = await effective_session_trust(db, session)
         memory_read_trust = _memory_read_trust(input_trust, model_trust)
-        user_evidence_ids = {item.id for item in messages if _personal_evidence(item)}
-        source_messages = [
-            item for item in messages
-            if item.role == "assistant" or _personal_evidence(item)
-        ]
+        direct = {item.id: item for item in messages if _personal_evidence(item)}
+        source_messages = [item for item in messages if item.role == "assistant" or item.id in direct]
+        profile_hashes = user_profile_content_hashes(
+            await SettingsStore.load(db, UserProfileSettings, user_id=session.user_id)
+        ) if direct else frozenset()
         earlier_messages = list((await db.scalars(
             select(Message).where(
                 Message.session_id == session.id,
-                or_(
-                    Message.created_at < first.created_at,
-                    and_(Message.created_at == first.created_at, Message.id < first.id),
-                ),
+                position < (first.created_at, first.id),
                 Message.role == "user",
                 Message.content != "",
                 Message.generation_status == "completed", Message.error_code.is_(None),
             ).order_by(Message.created_at.desc(), Message.id.desc()).limit(4)
-        )).all()) if user_evidence_ids else []
+        )).all()) if direct else []
         earlier_messages = [
             item for item in reversed(earlier_messages)
             if _personal_evidence(item)
@@ -1790,7 +1725,6 @@ class DreamingService:
             system_prompt += DREAMING_GUIDANCE_PREFIX + instructions
         if await DreamingService._cancel_if_inactive(db, run, session.user_id):
             return
-        direct = {item.id: item for item in messages if _personal_evidence(item)}
         original_statements = {key: item.content for key, item in direct.items()}
         output = await _extract_candidates(
             db,
@@ -1801,10 +1735,10 @@ class DreamingService:
             max_candidates=memory.dreaming_max_candidates,
             original_statements=original_statements,
             safety_reserve_tokens=runtime_settings.safety_reserve_tokens,
-            reasoning_effort=ai.dreaming_reasoning_effort,
+            reasoning_effort=config.reasoning_effort,
             active_check=ensure_active,
             usage_context=UsageContext(session.user_id, "memory", session.id),
-        ) if user_evidence_ids else DreamCandidates()
+        ) if direct else DreamCandidates()
         if await DreamingService._cancel_if_inactive(db, run, session.user_id):
             return
         validated_candidates: list[tuple[DreamCandidate, list[UUID]]] = []
@@ -1826,7 +1760,7 @@ class DreamingService:
                 older = await _corroborate_candidate(
                     db, session, message, candidate, provider=provider, model=model,
                     readable_by=memory_read_trust, active_check=ensure_active,
-                    reasoning_effort=ai.dreaming_reasoning_effort,
+                    reasoning_effort=config.reasoning_effort,
                 )
                 if len(older) != 2:
                     continue
@@ -1839,7 +1773,7 @@ class DreamingService:
                 "content": item.content,
                 **_message_time_context(item),
             }
-            for item in messages if _personal_evidence(item)
+            for item in direct.values()
         }
         user_evidence.update({key: {"content": value[1]} for key, value in supports.items()})
 
@@ -1882,7 +1816,7 @@ class DreamingService:
             user_evidence=user_evidence,
             earlier_context=earlier_context,
             safety_reserve_tokens=runtime_settings.safety_reserve_tokens,
-            reasoning_effort=ai.dreaming_reasoning_effort,
+            reasoning_effort=config.reasoning_effort,
             active_check=ensure_active,
             usage_context=UsageContext(session.user_id, "memory", session.id),
         )
@@ -1905,15 +1839,6 @@ class DreamingService:
             or await effective_session_trust(db, locked_session) != input_trust
         ):
             raise DreamingContractError("memory.dreamingSourceChanged")
-        memory = await SettingsStore.load(
-            db, MemorySettings, user_id=locked_session.user_id, for_update=True
-        )
-        current_ai = await load_effective_ai(db, locked_session.user_id)
-        available, reason = dreaming_availability(
-            memory,
-            current_ai,
-            automatic=run.trigger == MemoryDreamTrigger.SCHEDULED.value,
-        )
         if locked_session.memory_mode != MemoryMode.FULL.value:
             await DreamingService._block(db, run, "memory.sessionDisabled")
             return
@@ -1924,9 +1849,13 @@ class DreamingService:
             run.next_attempt_at = None
             await db.commit()
             return
-        if not available:
-            await DreamingService._block(db, run, reason or "memory.dreamingModelUnavailable")
+        current = await _load_dreaming_config(
+            db, locked_session.user_id, automatic=run.trigger == "scheduled", for_update=True,
+        )
+        if isinstance(current, str):
+            await DreamingService._block(db, run, current)
             return
+        memory = current.memory
         if not memory.memory_extraction_enabled:
             run.memory_completed_at = datetime.now(UTC)
             await db.commit()
