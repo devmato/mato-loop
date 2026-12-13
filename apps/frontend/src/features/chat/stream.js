@@ -13,6 +13,7 @@ import { notifyError } from 'src/utils/notifications'
 import { ACTIVE_TITLE_GENERATION_STATUSES, FILESYSTEM_MUTATION_TOOLS, controlCenterFileTarget, mergeMessages } from 'src/features/chat/model'
 
 const STREAM_UPDATE_INTERVAL_MS = 50
+const quiet = { suppressErrorToast: true }
 
 export const streamActions = {
     watchRun(sessionId, runId, run = {}) {
@@ -130,7 +131,7 @@ export const streamActions = {
         // Rebuild the presentation without discarding the current run clock.
         if (payload.events?.length) this.setActivity('idle')
         // Reserve anchored reconciliation before replay handlers queue refreshes.
-        const reconciliation = this.refreshSession(sessionId, { recoveryAnchor })
+        const reconciliation = this.refreshSession(sessionId, { ...quiet, recoveryAnchor })
         for (const item of payload.events || []) {
           source.dispatchEvent(new MessageEvent(item.type, { data: JSON.stringify(item) }))
         }
@@ -140,8 +141,7 @@ export const streamActions = {
             recoveryAnchor = session.messages?.findLast((message) => message.role !== 'tool')
           }
         }).catch(() => {})
-        void useApprovalStore().fetchPending().catch(() => {})
-        void useQuestionStore().fetchPending().catch(() => {})
+        void this.refreshPendingInputs()
         if (useSubagentStore().parentId === sessionId) void useSubagentStore().loadChildren()
       })
       source.addEventListener('run.timing', (event) => {
@@ -234,7 +234,7 @@ export const streamActions = {
         }
         this.streamContextSummary = null
         if (this.activity.phase === 'compacting_context') this.setActivity('preparing_context')
-        void this.refreshSession(sessionId).catch(() => {})
+        void this.refreshSession(sessionId, quiet).catch(() => {})
       })
       source.addEventListener('process.output', (event) => {
         if (this.eventSource !== source) return
@@ -290,7 +290,7 @@ export const streamActions = {
         const payload = JSON.parse(event.data)
         promoteStreamedMessage(payload.message)
         if (payload.workspaceChanged) {
-          void this.refreshSession(sessionId, { suppressErrorToast: true }).catch(() => {})
+          void this.refreshSession(sessionId, quiet).catch(() => {})
           return
         }
         this.runWarnings = []
@@ -429,36 +429,19 @@ export const streamActions = {
         this.setSessionRunStatus(sessionId, 'waiting_approval')
         useApprovalStore().add(approval)
       })
-      source.addEventListener('approval.resolved', (event) => {
-        if (this.eventSource !== source) return
-        const payload = JSON.parse(event.data)
-        useApprovalStore().remove(payload.approvalId)
-        if (payload.subagentSessionId) {
-          void useApprovalStore().fetchPending().catch(() => {})
-          return
-        }
-        this.setActivity('processing_tool', {
-          tool: this.activity.tool,
-          toolCallId: this.activity.toolCallId
+      for (const name of ['approval.resolved', 'approval.expired']) {
+        source.addEventListener(name, (event) => {
+          if (this.eventSource !== source) return
+          const payload = JSON.parse(event.data)
+          const approvals = useApprovalStore()
+          approvals.remove(payload.approvalId)
+          if (!payload.subagentSessionId) {
+            this.setActivity('processing_tool', { tool: this.activity.tool, toolCallId: this.activity.toolCallId })
+            this.setSessionRunStatus(sessionId, 'running')
+          }
+          void approvals.fetchPending(quiet).catch(() => {})
         })
-        this.setSessionRunStatus(sessionId, 'running')
-        useApprovalStore().fetchPending()
-      })
-      source.addEventListener('approval.expired', (event) => {
-        if (this.eventSource !== source) return
-        const payload = JSON.parse(event.data)
-        useApprovalStore().remove(payload.approvalId)
-        if (payload.subagentSessionId) {
-          void useApprovalStore().fetchPending().catch(() => {})
-          return
-        }
-        this.setActivity('processing_tool', {
-          tool: this.activity.tool,
-          toolCallId: this.activity.toolCallId
-        })
-        this.setSessionRunStatus(sessionId, 'running')
-        useApprovalStore().fetchPending()
-      })
+      }
       source.addEventListener('question.created', (event) => {
         if (this.eventSource !== source) return
         const payload = JSON.parse(event.data)
@@ -478,19 +461,17 @@ export const streamActions = {
       for (const name of ['question.answered', 'question.rejected', 'question.expired']) {
         source.addEventListener(name, (event) => {
           if (this.eventSource !== source) return
-          if (JSON.parse(event.data).subagentSessionId) {
-            void useQuestionStore().fetchPending().catch(() => {})
-            return
+          if (!JSON.parse(event.data).subagentSessionId) {
+            this.setActivity('processing_tool', { tool: 'question', toolCallId: this.activity.toolCallId })
+            this.setSessionRunStatus(sessionId, 'running')
           }
-          this.setActivity('processing_tool', { tool: 'question', toolCallId: this.activity.toolCallId })
-          this.setSessionRunStatus(sessionId, 'running')
-          void useQuestionStore().fetchPending().catch(() => {})
+          void useQuestionStore().fetchPending(quiet).catch(() => {})
         })
       }
       for (const name of ['session.executionAgentChanged', 'session.browserTabAdded']) {
         source.addEventListener(name, () => {
           if (this.eventSource !== source) return
-          void this.refreshSession(sessionId).catch(() => {})
+          void this.refreshSession(sessionId, quiet).catch(() => {})
         })
       }
       const finish = () => {
@@ -521,20 +502,19 @@ export const streamActions = {
         this.setSessionRunStatus(sessionId, null)
         if (useSubagentStore().parentId === sessionId) void useSubagentStore().loadChildren()
         if (!this.historyActionPending) {
-          void this.refreshSession(sessionId)
+          void this.refreshSession(sessionId, quiet)
             .then(refreshChangedFiles)
             .catch(() => {})
             .finally(() => {
               this.cancelQueueDrain()
               this.scheduleQueueDrain(0)
             })
-          void this.syncSessionSummaries([sessionId]).catch(() => {})
+          void this.syncSessionSummaries([sessionId], quiet).catch(() => {})
         } else {
           this.scheduleQueueDrain(0)
         }
-        useApprovalStore().fetchPending()
-        void useQuestionStore().fetchPending().catch(() => {})
-        void useAgentIdentityStore().fetchIdentity({ suppressErrorToast: true }).catch(() => {})
+        void this.refreshPendingInputs()
+        void useAgentIdentityStore().fetchIdentity(quiet).catch(() => {})
         if (titleGenerationActive) void this.refreshGeneratedTitle(sessionId)
       }
       for (const name of ['run.failed', 'run.completed', 'run.cancelled']) {
@@ -553,8 +533,7 @@ export const streamActions = {
         if (!this.cancelRequested) this.setActivity('reconnecting')
         this.reconnectAttempts += 1
         if (useSubagentStore().parentId === sessionId) void useSubagentStore().loadChildren()
-        void useApprovalStore().fetchPending().catch(() => {})
-        void useQuestionStore().fetchPending().catch(() => {})
+        void this.refreshPendingInputs()
 
         const stopDisconnectedRun = (terminal = false) => {
           if (this.runId !== runId) return
@@ -569,12 +548,11 @@ export const streamActions = {
           this.streamModelName = null
           this.clearActivity()
           this.setSessionRunStatus(sessionId, null)
-          void this.refreshSession(sessionId).then((session) => {
+          void this.refreshSession(sessionId, quiet).then((session) => {
             if (terminal) return refreshChangedFiles(session)
           }).catch(() => {})
-          void this.syncSessionSummaries([sessionId]).catch(() => {})
-          useApprovalStore().fetchPending()
-          void useQuestionStore().fetchPending().catch(() => {})
+          void this.syncSessionSummaries([sessionId], quiet).catch(() => {})
+          void this.refreshPendingInputs()
         }
         const scheduleReconnect = (runState = {}) => {
           if (this.reconnectAttempts > 3) {
@@ -589,9 +567,7 @@ export const streamActions = {
         }
 
         try {
-          const { data } = await api.get(`/sessions/${sessionId}/runs/${runId}`, {
-            suppressErrorToast: true
-          })
+          const { data } = await api.get(`/sessions/${sessionId}/runs/${runId}`, quiet)
           if (this.selectedSessionId !== sessionId || this.runId !== runId) return
           if (['queued', 'running', 'waiting_approval', 'waiting_input'].includes(data.status)) {
             scheduleReconnect(data)

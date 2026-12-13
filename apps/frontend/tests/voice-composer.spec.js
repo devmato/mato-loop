@@ -1258,6 +1258,7 @@ describe('voice attachment composer', () => {
       { id: 'sending', content: 'Sending', attachments: [] },
       { id: 'planned', content: 'Planned', attachments: [] },
       { id: 'failed', content: 'Failed', attachments: [], paused: true },
+      { id: 'paused', content: 'Paused', attachments: [], paused: true, serverQueued: true, errorCode: 'file.pathNotFound' },
       { id: 'unconfirmed', content: 'Unconfirmed', attachments: [], paused: true, deliveryUnconfirmed: true }
     ]
     chat.queueSendingEntryId = 'sending'
@@ -1266,9 +1267,10 @@ describe('voice attachment composer', () => {
     await nextTick()
     const status = (id) => root.querySelector(`[data-message-id="${id}"] [role="status"]`)
     await click('Nachricht rückgängig machen')
-    expect([['sending', 'planned', 'failed', 'unconfirmed'].map((id) => [status(id).textContent, status(id).querySelector('[name]')?.getAttribute('name')]),
+    expect([['sending', 'planned', 'failed', 'paused', 'unconfirmed'].map((id) => [status(id).textContent, status(id).querySelector('[name]')?.getAttribute('name')]),
       undo.mock.calls[0]?.[0]]).toEqual([
-      [['Wird gesendet …', 'send'], ['Geplant', 'schedule'], ['Nicht gesendet', 'error_outline'], ['Versand nicht bestätigt', 'error_outline']], 'sending'
+      [['Wird gesendet …', 'send'], ['Geplant', 'schedule'], ['Nicht gesendet', 'error_outline'],
+        ['Verarbeitung pausiert· Die Datei oder der Ordner wurde nicht gefunden.', 'error_outline'], ['Versand nicht bestätigt', 'error_outline']], 'sending'
     ])
   })
 

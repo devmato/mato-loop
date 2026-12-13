@@ -42,7 +42,7 @@ describe('tbs.Desk stores', () => {
     await store.testTbsDesk('tbs-1')
     await store.removeTbsDesk('tbs-1')
 
-    expect(api.get).toHaveBeenCalledWith('/integrations/support/tbs-desk')
+    expect(api.get).toHaveBeenCalledWith('/integrations/support/tbs-desk', {})
     expect(api.post).toHaveBeenCalledWith('/integrations/support/tbs-desk', payload)
     expect(api.put).toHaveBeenCalledWith('/integrations/support/tbs-desk/tbs-1', {
       name: 'Support', baseUrl: 'https://support.example.com', username: 'mato', enabled: true

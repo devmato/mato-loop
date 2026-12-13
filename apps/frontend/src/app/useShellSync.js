@@ -407,9 +407,10 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   )
 
   watch(() => route.name, (name) => {
-    if (name !== 'chat') controlCenter.cancelPendingReveal()
-    else void Promise.allSettled([
-      integrations.fetchCatalog(), integrations.fetchBrowser(), integrations.fetchTbsDesk()
+    if (name !== 'chat') return controlCenter.cancelPendingReveal()
+    const quiet = { suppressErrorToast: true }
+    void Promise.allSettled([
+      integrations.fetchCatalog(quiet), integrations.fetchBrowser(quiet), integrations.fetchTbsDesk(quiet)
     ])
   }, { immediate: true })
 

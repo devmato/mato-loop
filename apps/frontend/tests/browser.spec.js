@@ -150,8 +150,7 @@ it.each(['view', 'control'])('restores the same browser after a %s disconnect wi
   socket.message({ ...navigation, completed: true })
   expect({ ready: browser.ready, browserId: browser.browserId, attempts: browser.reconnectAttempts, commands: socket.send.mock.calls.map(([raw]) => JSON.parse(raw).action) })
     .toEqual({ ready: true, browserId: 'runtime-1', attempts: 0, commands: target === 'control' ? ['state'] : [] })
-  expect(notifyError.mock.calls).toEqual(target === 'control'
-    ? [[{ error: { code: 'browser.outcomeUnknown' } }, undefined, context.agentId]] : [])
+  expect(notifyError).not.toHaveBeenCalled()
 })
 
 it('limits reconnects that receive state but never display an image', async () => {

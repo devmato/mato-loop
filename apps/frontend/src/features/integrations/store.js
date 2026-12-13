@@ -316,11 +316,11 @@ export const useIntegrationStore = defineStore('integrations', {
       this.loadFailed = false
       clearIntegrations(this)
     },
-    async fetchCatalog() {
+    async fetchCatalog(config = {}) {
       this.catalogLoading = true
       this.catalogLoadFailed = false
       try {
-        const { data } = await api.get('/integrations/catalog')
+        const { data } = await api.get('/integrations/catalog', config)
         this.catalog = data.adapters
         this.catalogLoaded = true
         return this.catalog
@@ -405,7 +405,7 @@ export const useIntegrationStore = defineStore('integrations', {
     fetchMicrosoft365() {
       return this.fetchResource('microsoft365', '/integrations/microsoft365')
     },
-    async fetchTbsDesk() {
+    async fetchTbsDesk(config = {}) {
       const context = scopeContext(this)
       const loadVersion = (this.loadVersions.tbsDesk || 0) + 1
       this.loadVersions.tbsDesk = loadVersion
@@ -413,7 +413,7 @@ export const useIntegrationStore = defineStore('integrations', {
       this.loading = true
       this.loadFailed = false
       try {
-        const { data } = await api.get('/integrations/support/tbs-desk')
+        const { data } = await api.get('/integrations/support/tbs-desk', config)
         if (!contextIsCurrent(this, context) || this.loadVersions.tbsDesk !== loadVersion) return
         this.tbsDesk = data
         this.loaded = true
@@ -513,7 +513,7 @@ export const useIntegrationStore = defineStore('integrations', {
     async testOpenCode(id) {
       return (await api.post(`/integrations/coding/opencode/${id}/test`)).data
     },
-    async fetchBrowser() {
+    async fetchBrowser({ suppressErrorToast } = {}) {
       const version = ++this.browserLoadVersion
       let data = { configured: false, instances: [] }
       if (!this.catalogLoaded || this.catalogLoadFailed || this.adapterAvailable('browser', 'personal')) {
@@ -521,7 +521,7 @@ export const useIntegrationStore = defineStore('integrations', {
           data = (await api.get('/integrations/browser', scopeConfig('personal', { suppressErrorToast: true }))).data
         } catch (error) {
           if (!['integration.adapterDisabled', 'integration.personalAdapterDisabled'].includes(error?.response?.data?.error?.code)) {
-            notifyError(error)
+            if (!suppressErrorToast) notifyError(error)
             throw error
           }
         }

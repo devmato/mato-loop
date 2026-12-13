@@ -122,7 +122,7 @@ This file defines the mandatory working rules for coding agents in MatoLoop.
 - Display effective runtime policy state, not only stored desired values.
 - Use `useConfirm` or `v-confirm` for destructive user actions. Dismissing an individual notification needs no confirmation because its source remains unchanged.
 - Use Quasar dialogs for input and decisions beyond simple confirmation.
-- Show local success messages with Quasar Notify; do not duplicate API error notifications.
+- Show local success messages with Quasar Notify. Keep background refreshes quiet. Report actionable failures once using the existing UI; see the [error contract](docs/architecture.md#error-contract).
 - Keep dialogs and drawers fully usable on small viewports.
 - Do not add tooltips by default. Use them only when they provide necessary information not already conveyed by visible labels or content; preserve accessible names independently of tooltips.
 - For server-backed removals, hide affected list entries while pending and show them again if the request fails. Keep access and other effective runtime state visible until confirmed. Use `withRemovalNotice` for delayed progress and confirmed success; let the existing error handler report failures once. Do not discard local drafts or report a failed refresh as a failed removal.

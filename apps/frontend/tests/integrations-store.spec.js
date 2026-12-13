@@ -162,7 +162,7 @@ describe('integration store', () => {
 
     await store.fetchCatalog()
 
-    expect(api.get).toHaveBeenCalledWith('/integrations/catalog')
+    expect(api.get).toHaveBeenCalledWith('/integrations/catalog', {})
     expect(store.catalog).toEqual(catalogResponse.adapters)
     expect(store.catalogLoaded).toBe(true)
     expect(store.catalogLoadFailed).toBe(false)
@@ -546,7 +546,7 @@ describe('integration store', () => {
 
     expect(api.get).toHaveBeenCalledTimes(Object.keys(responses).length)
     for (const path of Object.keys(responses)) {
-      if (path === '/integrations/support/tbs-desk') expect(api.get).toHaveBeenCalledWith(path)
+      if (path === '/integrations/support/tbs-desk') expect(api.get).toHaveBeenCalledWith(path, {})
       else {
         expect(api.get).toHaveBeenCalledWith(path, {
           params: { scope: 'personal' },

@@ -1668,7 +1668,7 @@ describe('chat drafts', () => {
 
     expect(chat.streamContextSummary).toBeNull()
     expect(chat.current.contextSummaries).toEqual([summary])
-    expect(refresh).toHaveBeenCalledWith('session-1')
+    expect(refresh).toHaveBeenCalledWith('session-1', { suppressErrorToast: true })
   })
 
   it('keeps a session unread when acknowledging it fails', async () => {
@@ -2463,8 +2463,8 @@ describe('chat drafts', () => {
     await vi.waitFor(() => expect(chat.current.messages.find((message) => message.id === 'tool-1')?.fileActions).toEqual([action]))
     expect(open).not.toHaveBeenCalled()
     expect(api.get.mock.calls.filter(([url]) => url.startsWith(`/sessions/${sessionId}`))).toEqual([
-      [`/sessions/${sessionId}/messages/tool-1`, { params: { compact: true } }],
-      [`/sessions/${sessionId}/messages/assistant-1`, { params: { compact: true } }]
+      [`/sessions/${sessionId}/messages/tool-1`, { params: { compact: true }, suppressErrorToast: true }],
+      [`/sessions/${sessionId}/messages/assistant-1`, { params: { compact: true }, suppressErrorToast: true }]
     ])
   })
 
@@ -3048,7 +3048,7 @@ describe('chat drafts', () => {
     expect(chat.current.title).toBe('Standardmodelle konfigurieren')
     expect(chat.current.titleGenerationStatus).toBe('completed')
     expect(api.get).toHaveBeenCalledWith('/sessions', {
-      params: { standalone: true, pageSize: 8 }
+      params: { standalone: true, pageSize: 8 }, suppressErrorToast: true
     })
   })
 
@@ -3585,7 +3585,7 @@ describe('chat drafts', () => {
     expect(chat.streamContent).toBe('Unfinished assistant response')
     expect(chat.streamReasoning).toEqual({ text: 'Reasoning' })
     expect(chat.activity.phase).toBe(phase)
-    expect(api.get).toHaveBeenCalledWith('/sessions/session-1/messages/user-1', { params: { compact: true } })
+    expect(api.get).toHaveBeenCalledWith('/sessions/session-1/messages/user-1', { params: { compact: true }, suppressErrorToast: true })
     api.get.mockClear()
     chat.current = { id: 'session-2', messages: [] }
     chat.selectedSessionId = 'session-2'

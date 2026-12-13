@@ -438,7 +438,7 @@ describe('read-only subagents', () => {
       await vi.advanceTimersByTimeAsync(4000)
     }
     expect(store.error).toEqual({ code: 'stream.connectionLost' })
-    expect(notifyError).toHaveBeenCalledWith({ code: 'stream.connectionLost' })
+    expect(notifyError).not.toHaveBeenCalled()
   })
 
   it('loads older messages once, keeps newer results and ignores stale pages', async () => {

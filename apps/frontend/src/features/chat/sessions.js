@@ -48,6 +48,10 @@ function reconcileSummaryRows(rows, requested, replacements, insertMissing = fal
 }
 
 export const sessionsActions = {
+    refreshPendingInputs() {
+      const quiet = { suppressErrorToast: true }
+      return Promise.allSettled([useApprovalStore().fetchPending(quiet), useQuestionStore().fetchPending(quiet)])
+    },
     async applySessionSummaries(requested, summaries) {
       if (!requested.length) return
       const owner = this.draftOwnerUserId
@@ -450,7 +454,7 @@ export const sessionsActions = {
           : this.findCachedSession(sessionId)
         if (!ACTIVE_TITLE_GENERATION_STATUSES.has(localSession?.titleGenerationStatus)) return
         try {
-          await this.refreshSessions(null, localSession?.projectId || null)
+          await this.refreshSessions({ suppressErrorToast: true }, localSession?.projectId || null)
         } catch {
           continue
         }
@@ -659,14 +663,14 @@ export const sessionsActions = {
       this.sessionLoadPromise = null
     },
     async refreshMessage(sessionId, messageId) {
-      if (!messageId) return this.refreshSession(sessionId)
+      if (!messageId) return this.refreshSession(sessionId, { suppressErrorToast: true })
       const version = this.sessionLoadVersion
       const key = `${sessionId}:${messageId}`
       const token = Symbol()
       this.messageRefreshRequests[key] = token
       try {
         const { data } = await api.get(`/sessions/${sessionId}/messages/${messageId}`, {
-          params: { compact: true }
+          params: { compact: true }, suppressErrorToast: true
         })
         if (this.current?.id !== sessionId || this.sessionLoadVersion !== version) return
         if (this.messageRefreshRequests[key] === token) {
@@ -1271,8 +1275,7 @@ export const sessionsActions = {
             } else this.updateSessionSummary(canonical)
           }).catch(() => {})
         }
-        void useApprovalStore().fetchPending()
-        void useQuestionStore().fetchPending().catch(() => {})
+        void this.refreshPendingInputs()
         return data
       } finally {
         this.historyActionPending = false
@@ -1351,8 +1354,7 @@ export const sessionsActions = {
         } else {
           this.updateSessionSummary(updatedSession)
         }
-        void useApprovalStore().fetchPending()
-        void useQuestionStore().fetchPending().catch(() => {})
+        void this.refreshPendingInputs()
         return data
       } finally {
         this.historyActionPending = false

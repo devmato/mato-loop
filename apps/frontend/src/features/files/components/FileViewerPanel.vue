@@ -494,7 +494,7 @@ const editable = computed(() => (
   && ['text', 'markdown', 'openscad'].includes(preview.value.kind)
   && workspace.operationAvailable('filesystem.write')
 ))
-const usingTextEditor = computed(() => diffActive.value || (workspace.editorActive && editable.value))
+const usingTextEditor = computed(() => diffActive.value || (workspace.editorActive && editable.value && !loadError.value))
 const canPreviewHtml = computed(() => !diffActive.value && !loading.value && !loadError.value
   && preview.value.kind === 'text' && typeof preview.value.content === 'string' && isHtmlFile(props.entry?.name))
 const commentScope = computed(() => !historical.value && !comparison.value?.deleted && editable.value
@@ -663,9 +663,9 @@ async function loadPreview({ revalidate = false } = {}) {
       } else if (result.kind === 'openscad' && !historical.value) void renderOpenScad()
     }
   } catch (error) {
-    if (version === previewVersion) {
-      loadError.value = error
-      if (revalidate) notifyError(error)
+    if (version === previewVersion && !diffActive.value) {
+      if (revalidate && workspace.editorDirty) notifyError(error)
+      else loadError.value = error
     }
   } finally {
     if (version === previewVersion) loading.value = false

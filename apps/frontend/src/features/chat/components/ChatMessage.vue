@@ -168,7 +168,7 @@
         icon="refresh"
         color="negative"
         class="chat-message__meta-action"
-        :aria-label="message.queueRecoveryId ? 'Versand fortsetzen' : 'Nachricht erneut senden'"
+        :aria-label="message.serverQueued ? 'Verarbeitung fortsetzen' : message.queueRecoveryId ? 'Versand fortsetzen' : 'Nachricht erneut senden'"
         @click.stop="emit('recover')"
       />
       <q-btn
@@ -279,7 +279,9 @@ const metadata = computed(() => {
     deliveryIcon: message.deliveryStatus === 'sending' ? 'send'
       : message.deliveryStatus === 'failed' ? 'error_outline' : 'schedule',
     deliveryLabel: message.deliveryStatus === 'sending' ? 'Wird gesendet …'
-      : message.deliveryStatus === 'failed' ? (message.deliveryUnconfirmed ? 'Versand nicht bestätigt' : 'Nicht gesendet') : 'Geplant',
+      : message.deliveryStatus === 'queued' ? 'Geplant'
+      : message.serverQueued ? 'Verarbeitung pausiert'
+      : message.deliveryUnconfirmed ? 'Versand nicht bestätigt' : 'Nicht gesendet',
     canUndo: !props.historyOnly && message.role === 'user' && !chat.current?.archived && !String(message.id).startsWith('local-'),
     canRetry: !props.historyOnly && !chat.current?.archived && retryAvailableForMessage(message, chat.current?.messages, chat.running),
     canRecover: (message.deliveryStatus === 'failed' && message.outboxId === firstQueuedId)

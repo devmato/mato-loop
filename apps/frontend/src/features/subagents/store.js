@@ -4,7 +4,6 @@ import { api } from 'src/boot/axios'
 import { emptyActivity } from 'src/features/chat/state'
 import { mergeMessages } from 'src/features/chat/model'
 import { mergeAgentActivity } from 'src/features/chat/agent-activity'
-import { notifyError } from 'src/utils/notifications'
 import { useApprovalStore } from 'src/stores/approvals'
 import { useQuestionStore } from 'src/stores/questions'
 import { mergeResearchSources } from 'src/features/chat/research-sources'
@@ -81,7 +80,7 @@ export const useSubagentStore = defineStore('subagents', () => {
       do {
         listDirty = false
         try {
-          const { data } = await api.get(`/sessions/${id}/children`)
+          const { data } = await api.get(`/sessions/${id}/children`, { suppressErrorToast: true })
           if (version !== listVersion) return
           if (listDirty) continue
           children.value = Array.isArray(data) ? data : []
@@ -188,7 +187,7 @@ export const useSubagentStore = defineStore('subagents', () => {
         const revision = messageRevision
         try {
           const { data } = await api.get(`/sessions/${id}`, {
-            signal, params: { historyPreview: !current.value || resetHistory }
+            signal, params: { historyPreview: !current.value || resetHistory }, suppressErrorToast: true
           })
           if (version !== selectionVersion) return
           if (data.id !== id || data.parentSessionId !== parent || data.readOnly !== true) {
@@ -197,7 +196,7 @@ export const useSubagentStore = defineStore('subagents', () => {
           }
           const knownRun = data.activeRun || run.value || children.value.find((child) => child.id === id)?.run
           const runData = knownRun?.id
-            ? (await api.get(`/sessions/${id}/runs/${knownRun.id}`, { signal })).data
+            ? (await api.get(`/sessions/${id}/runs/${knownRun.id}`, { signal, suppressErrorToast: true })).data
             : null
           if (version !== selectionVersion) return
           if (revision !== messageRevision) {
@@ -434,7 +433,6 @@ export const useSubagentStore = defineStore('subagents', () => {
         } else {
           reconnecting.value = false
           error.value = { code: 'stream.connectionLost' }
-          notifyError(error.value)
         }
       }
       void recover()

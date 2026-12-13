@@ -1040,7 +1040,7 @@ describe('chat message queue', () => {
       .toEqual([['/sessions/session-1/messages/sent/undo'], 'session-1', [], 'Erster Entwurf'])
   })
 
-  it('keeps the visible queue untouched and announces a new failure in another session once', async () => {
+  it('keeps the visible queue untouched and failures in other sessions quiet', async () => {
     const chat = useChatStore()
     activeSession(chat)
     const entry = { id: 'visible', sessionId: 'session-1', content: 'Entwurf', queuePosition: 1, serverQueued: true, attachments: [] }
@@ -1056,7 +1056,7 @@ describe('chat message queue', () => {
     await chat.refreshServerQueue(['other'])
     await chat.refreshServerQueue(['other'])
     expect([pausedQueue !== visibleQueue, chat.activeQueuedMessages === pausedQueue, vi.mocked(notifyError).mock.calls]).toEqual([
-      true, true, [[{}, 'Versand in einer anderen Session: Die Nachricht konnte nicht gesendet werden.']]
+      true, true, []
     ])
   })
 

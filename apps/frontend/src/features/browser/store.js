@@ -27,7 +27,7 @@ export const useBrowserStore = defineStore('browser', {
     activationKey: null, activationAttempted: false, viewVisible: false,
     reconnectEligible: false, reconnectTarget: null, reconnectTimer: null, reconnectAttempts: 0,
     resizeTarget: null, resizeInFlight: null, resizeLast: null, resizeTimer: null,
-    navigation: null, navigationPending: false, navigationAction: null, navigationInterrupted: false
+    navigation: null, navigationPending: false, navigationAction: null
   }),
   getters: {
     ownsDisplay: (state) => Boolean(state.sessionId && state.sessionId === state.displayedSessionId),
@@ -189,7 +189,6 @@ export const useBrowserStore = defineStore('browser', {
         socket?.close()
         this.viewId = null
         this.navigation = null
-        this.navigationInterrupted ||= this.navigationPending && this.navigationAction !== 'state'
         this.navigationPending = false
         this.resizeInFlight = null
         this.resizeLast = null
@@ -337,11 +336,9 @@ export const useBrowserStore = defineStore('browser', {
           this.reconnectAttempts = 0
           this.reconnectError = null
           this.viewStatus = 'open'
-          if (this.ownsDisplay && this.viewVisible && this.reconnectEligible && !document.hidden) {
-            if (this.navigationInterrupted) notifyError({ error: { code: 'browser.outcomeUnknown' } }, undefined, this.agentId)
-            else if (this.restoreNoticePending) notifyError({}, 'Nicht alle Browser-Tabs konnten wiederhergestellt werden.', this.agentId)
+          if (this.restoreNoticePending && this.ownsDisplay && this.viewVisible && this.reconnectEligible && !document.hidden) {
+            notifyError({}, 'Nicht alle Browser-Tabs konnten wiederhergestellt werden.', this.agentId)
           }
-          this.navigationInterrupted = false
           this.restoreNoticePending = false
           if (this.viewVisible && this.ownsDisplay && viewHost.parentElement !== this.viewParent) {
             this.viewParent.replaceChildren(viewHost)

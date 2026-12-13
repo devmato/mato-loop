@@ -463,7 +463,7 @@ export const outboxActions = {
       if (currentId && applies(currentId) && this.queuedMessages[currentId]?.some(entry => (
         entry.serverQueued && !incoming.get(currentId)?.some(item => item.id === entry.id)
       ))) {
-        await this.refreshSession(currentId)
+        await this.refreshSession(currentId, { suppressErrorToast: true })
       }
       if (!isCurrent()) return
       const keys = () => requested || new Set([...Object.keys(this.queuedMessages), ...incoming.keys()])
@@ -491,10 +491,6 @@ export const outboxActions = {
           const old = byId.get(entry.id)
           const next = { ...entry, attachments: entry.attachments.map((attachment, index) => ({ ...attachment,
             ...(old?.attachments[index]?.file ? { file: old.attachments[index].file } : {}) })) }
-          if (entry.paused && entry.errorCode && entry.errorCode !== old?.errorCode && key !== this.activeQueueKey) {
-            const detail = apiErrorMessage({ code: entry.errorCode }, 'Die Nachricht konnte nicht gesendet werden.')
-            notifyError({}, `Versand in einer anderen Session: ${detail}`)
-          }
           return equalJson(old, next) ? old : next
         })
         const serverIds = new Set(server.map(entry => entry.id))
@@ -701,10 +697,6 @@ export const outboxActions = {
             notifyError({}, 'Der Pausenstatus konnte nicht gespeichert werden.')
           }
           this.queuedSendPausedSessions[key] = true
-          if (key !== this.activeQueueKey) {
-            const detail = entry.deliveryError || 'Der Versand konnte nicht bestätigt werden.'
-            notifyError({}, `Versand in einer anderen Session: ${detail}`)
-          }
         }
         return null
       } finally {

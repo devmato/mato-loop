@@ -130,6 +130,8 @@ Ohne laufenden Auftrag kann eine vorgemerkte Nachricht sofort starten.
 
 Die Uhr mit **Geplant** kennzeichnet wartende Nachrichten. Der Papierflieger mit **Wird gesendet …** steht für die Übertragung. Bei **Nicht gesendet** kannst du es erneut versuchen oder die Nachricht in den Entwurf zurückholen.
 
+**Verarbeitung pausiert** bedeutet, dass der Server die Nachricht bereits angenommen hat, aber nicht verarbeiten konnte. Prüfe den Hinweis an der Nachricht und wähle **Verarbeitung fortsetzen**, sobald die Ursache behoben ist. Du musst die Nachricht nicht neu senden.
+
 Mit **Nachricht rückgängig machen** holst du Text und Anhänge in den Entwurf zurück. Du kannst schon während des Sendens klicken. Die App prüft dann, ob die Nachricht bereits angekommen ist. Wartet die Nachricht noch, läuft der aktuelle Auftrag weiter. Ist sie schon im Chat angekommen, bestätige zuerst das Entfernen aus dem Chatverlauf. Dabei werden auch spätere Chatnachrichten entfernt und der laufende Auftrag gestoppt. Bereits ausgeführte Aktionen bleiben bestehen. Änderst du Computer oder Arbeitsordner, hält die Queue betroffene Nachrichten an; übernimm sie in den Entwurf, prüfe den neuen Kontext und sende erneut.
 
 **Versand nicht bestätigt** heißt, dass der Browser keine verlässliche Antwort erhalten hat. Beim Wiederverbinden prüft MatoLoop, ob der Server die Nachricht schon angenommen hat. Bleibt der Hinweis stehen, kannst du mit **Nachricht erneut senden** denselben Versand wiederholen oder mit **Nachricht rückgängig machen** Text und Anhänge zurück in den Entwurf holen. Solange der Server nicht antwortet, bleibt die Nachricht im Browser gespeichert. Kopiere den Text nicht in eine neue Nachricht, solange unklar ist, ob der ursprüngliche Auftrag schon läuft.
