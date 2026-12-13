@@ -311,6 +311,7 @@ import SidebarSessionItem from 'src/features/chat/components/SidebarSessionItem.
 import SessionDialogs from 'src/features/chat/components/SessionDialogs.vue'
 import { useProjectNavigation } from 'src/features/projects/useProjectNavigation'
 import { useHomeStore } from 'src/features/home/store'
+import { noteHomeClick } from 'src/utils/performance-diagnostics'
 import { withRemovalNotice } from 'src/utils/notifications'
 import { useProjectReorder } from 'src/features/projects/useProjectReorder'
 import { useSidebarSessions } from 'src/features/chat/useSidebarSessions'
@@ -466,6 +467,7 @@ async function archiveProject(project) {
 function revealHome(event) {
   closeDrawerOnMobile()
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+  noteHomeClick(router)
   // A click on Home can leave the current route unchanged while the chat is covered.
   if (route.name === 'chat' && !['session', 'project', 'new', 'personal', 'subagent', 'message']
     .some(key => Object.hasOwn(route.query, key))) restoreSplit?.()

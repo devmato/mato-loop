@@ -329,7 +329,7 @@ import { apiErrorMessage } from 'src/utils/api-errors'
 import { reuseList } from 'src/utils/api-snapshot'
 import { notifyError } from 'src/utils/notifications'
 import {
-  cancelSessionOpen, finishRenderTiming, startRenderTiming, startSessionOpen
+  cancelOpen, finishRenderTiming, startOpen, startRenderTiming
 } from 'src/utils/performance-diagnostics'
 
 defineOptions({ name: 'ChatPage' })
@@ -430,8 +430,8 @@ watch(() => auth.performanceDiagnosticsEnabled, (enabled, wasEnabled, onCleanup)
     if (typeof session !== 'string' || typeof subagent === 'string') return
     const deepLink = typeof message === 'string' && Boolean(message)
     if (session === previousSession && (!deepLink || message === previousMessage)) return
-    const action = startSessionOpen(session, deepLink, chat.current?.id === session)
-    if (action) onNavigate(() => cancelSessionOpen(action))
+    const action = startOpen({ sessionId: session, deepLink, warm: chat.current?.id === session })
+    if (action) onNavigate(() => cancelOpen(action))
   }, { immediate: wasEnabled === undefined, flush: 'sync' })
   onCleanup(stopNavigation)
 }, { immediate: true })

@@ -4,8 +4,9 @@ from collections import defaultdict
 from math import ceil, isfinite
 from typing import Any, Literal, get_args
 
-FrontendKind = Literal["sessionOpen", "interaction", "longTask", "transcript", "markdown", "request"]
+FrontendKind = Literal["sessionOpen", "homeOpen", "interaction", "longTask", "transcript", "markdown", "request"]
 PerformanceVariant = Literal[
+    "home", "mountCold", "mountWarm",
     "cold", "warm", "deepLink", "older", "newer", "window", "composer", "controlCenter", "firstView", "metadata", "detail", "other",
 ]
 PerformanceMetric = Literal[
@@ -42,8 +43,8 @@ def summarize_performance(rows: list[Any], metric: PerformanceMetric) -> dict[st
             threshold = None
         elif event_type in ("http.request", "frontend.request"):
             threshold = 250
-        elif event_type == "frontend.sessionOpen":
-            threshold = 100 if variant == "warm" else 200
+        elif event_type in ("frontend.sessionOpen", "frontend.homeOpen"):
+            threshold = 100 if variant in ("warm", "mountWarm") else 200
         elif event_type == "frontend.interaction" and variant != "composer":
             threshold = 100
         else:

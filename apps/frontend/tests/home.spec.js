@@ -147,7 +147,7 @@ it('shows effective status, keeps cached sessions on failure and offers a retry 
   await vi.waitFor(() => expect(root.querySelector('h1').textContent).toBe('Willkommen zurück, Ada Lovelace'))
   useUserProfileStore().assignProfile({})
   await vi.waitFor(() => expect(root.querySelector('h1').textContent).toBe('Willkommen zurück'))
-  expect(mocks.get).toHaveBeenCalledWith('/sessions/home', { retainedIds: [] }, { suppressErrorToast: true })
+  expect(mocks.get).toHaveBeenCalledWith('/sessions/home', { retainedIds: [] }, { suppressErrorToast: true, params: { view: 'status' } })
   expect(root.textContent).not.toContain('Neue Antwort')
   expect(root.querySelector('.home-activity-row [role="status"]').getAttribute('aria-label')).toBe('Agent arbeitet')
   app.config.globalProperties.$q.screen.gt.xs = false
@@ -190,6 +190,9 @@ it('shows effective status, keeps cached sessions on failure and offers a retry 
   await router.push('/home')
   await vi.waitFor(() => expect(mocks.get.mock.calls.filter(([path]) => path === '/sessions/home')).toHaveLength(sessionRequests + 1))
   await useHomeStore().loadRequest
+  expect(mocks.get.mock.calls.filter(([path]) => path === '/user-profile')).toEqual([
+    ['/user-profile', { suppressErrorToast: true }]
+  ])
   failed = true
   await useHomeStore().load().catch(() => {})
   expect(root.querySelector('.home-activity-row').textContent).toContain('Ein Gespräch fortsetzen')

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import {
   configurePerformanceDiagnostics, finishDiagnosticsRequest, finishRenderTiming, noteSessionTranscriptAvailable,
-  positionedSessionCandidate, reportPositionedSession, startDiagnosticsRequest, startRenderTiming, startSessionOpen
+  noteHomeClick, positionedSessionCandidate, reportOpen, startDiagnosticsRequest, startOpen, startRenderTiming
 } from '../src/utils/performance-diagnostics'
 
 const sessionId = 'c91dcdba-8e89-492b-8173-87470f17e47f'
@@ -28,7 +29,7 @@ it.each([
   ['detail', `/messages/${correlationId}`, {}]
 ])('records allowlisted %s request timing without a backend correlation ID', async (variant, path, params) => {
   configurePerformanceDiagnostics('admin', send)
-  startSessionOpen(sessionId, false, false)
+  startOpen({ sessionId, deepLink: false, warm: false })
   noteSessionTranscriptAvailable(sessionId)
   const firstView = { method: 'get', baseURL: '/api', url: `/sessions/${sessionId}`, params: { firstView: true } }
   const uncorrelated = { ...firstView, url: firstView.url + path, params }
@@ -43,7 +44,7 @@ it.each([
   finishDiagnosticsRequest({ config: unrelated, headers })
   const open = positionedSessionCandidate(sessionId, false)
   await vi.advanceTimersByTimeAsync(5)
-  reportPositionedSession(open)
+  reportOpen(open)
   await vi.advanceTimersByTimeAsync(10000)
 
   expect(send.mock.calls[0][0]).toEqual([
@@ -53,10 +54,29 @@ it.each([
   ])
 })
 
+it.each([false, true])('links Home click to its request even when the cached list renders first (cached=%s)', async cached => {
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'chat', component: {} }] })
+  configurePerformanceDiagnostics('admin', send)
+  noteHomeClick(router)
+  await vi.advanceTimersByTimeAsync(20)
+  await router.push('/')
+  const opening = startOpen({ homeRoute: router.currentRoute.value, warm: cached })
+  const config = startDiagnosticsRequest({ method: 'post', baseURL: '/api', url: '/sessions/home' })
+  if (cached) reportOpen(opening)
+  await vi.advanceTimersByTimeAsync(80)
+  finishDiagnosticsRequest({ config, headers: { 'x-request-id': correlationId } })
+  if (!cached) reportOpen(opening)
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(send.mock.calls[0][0]).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'homeOpen', actionId: opening.actionId, variant: cached ? 'warm' : 'cold', durationMs: cached ? 20 : 100 }),
+    expect.objectContaining({ kind: 'request', actionId: opening.actionId, correlationId, variant: 'home', durationMs: 80 })
+  ]))
+})
+
 it('records a session open without an action ID when secure randomness is unavailable', async () => {
   vi.stubGlobal('crypto', undefined)
   configurePerformanceDiagnostics('admin', send)
-  reportPositionedSession(startSessionOpen(sessionId, false, false))
+  reportOpen(startOpen({ sessionId, deepLink: false, warm: false }))
   await vi.advanceTimersByTimeAsync(10000)
 
   expect(send.mock.calls[0][0]).toEqual([

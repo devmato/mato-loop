@@ -20,6 +20,7 @@ import { useSearchStore } from 'stores/search'
 import { useTerminalStore } from 'stores/terminal'
 import { useWorkspaceStore } from 'stores/workspace'
 import { useHomeStore } from 'src/features/home/store'
+import { useUserProfileStore } from 'stores/user-profile'
 import { useProviderStore } from 'src/features/providers/store'
 import { applyBranding, useAppearanceStore } from 'src/features/settings/appearance-store'
 import { terminalControlCenterState } from 'src/app/control-center/manifest'
@@ -43,6 +44,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   const sessionTabs = useSessionTabsStore()
   const voice = useVoiceStore()
   const home = useHomeStore()
+  const profile = useUserProfileStore()
   const controlCenter = useControlCenterStore()
   const executionAgents = useExecutionAgentStore()
   const notifications = useInAppNotificationStore()
@@ -164,8 +166,10 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     if (disposed) return
     if (!changes.length) return
     for (const change of changes) {
-      if (change.resource === 'all') providers.invalidateAccountQuota()
-      else if (change.resource === 'provider_quota_connection') providers.invalidateAccountQuota(change.providerId)
+      if (change.resource === 'all') {
+        providers.invalidateAccountQuota()
+        profile.stale = true
+      } else if (change.resource === 'provider_quota_connection') providers.invalidateAccountQuota(change.providerId)
       // Invalidate before the debounced refresh so a tab can be opened immediately after the hint.
       if (change.resource === 'messages' || change.resource === 'all') {
         chat.invalidateSessionHistory(change.resource === 'messages' ? change.sessionId : undefined)

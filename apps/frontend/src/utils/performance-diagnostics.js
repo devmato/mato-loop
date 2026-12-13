@@ -14,6 +14,7 @@ let owner, transport, onDenied, listeners
 let recording
 let visibleSince = 0
 let timer, open
+const homeClicks = new WeakMap()
 const queue = []
 const sampledAt = new Map()
 const requestTimings = new WeakMap()
@@ -127,14 +128,34 @@ function actionId() {
   try { return randomUuid() } catch { return undefined }
 }
 
-export function startSessionOpen(sessionId, deepLink, warm) {
+export function noteHomeClick(router) {
+  if (!recording) return
+  const startedAt = now()
+  const signal = recording.signal
+  // A rejected route change must not count towards a later visit.
+  const off = router.afterEach((to, from, failure) => {
+    off()
+    if (!failure && !signal.aborted && to.name === 'chat' && !to.query.session) homeClicks.set(to, startedAt)
+  })
+}
+
+export function startOpen({ sessionId, deepLink, warm, homeRoute }) {
   open = null
-  if (!recording || document.visibilityState !== 'visible' || !isUuid(sessionId)) return
+  if (!recording || document.visibilityState !== 'visible') return
+  if (!homeRoute && !isUuid(sessionId)) return
   open = { sessionId, deepLink, warm, startedAt: now(), actionId: actionId(), requestCount: 0 }
+  if (homeRoute) {
+    const click = homeClicks.get(homeRoute)
+    homeClicks.delete(homeRoute)
+    if (click >= visibleSince) {
+      open.startedAt = click
+      open.variant = warm ? 'warm' : 'cold'
+    } else open.variant = warm ? 'mountWarm' : 'mountCold'
+  }
   return open
 }
 
-export function cancelSessionOpen(action) {
+export function cancelOpen(action) {
   if (open === action) open = null
 }
 
@@ -147,27 +168,37 @@ export function positionedSessionCandidate(sessionId, deepLink) {
     && now() - open.startedAt <= OPEN_DEADLINE ? open : null
 }
 
-export function reportPositionedSession(action) {
+export function reportOpen(action) {
   if (!open || open !== action || open.completed) return
   open.completed = true
-  const variant = open.deepLink ? 'deepLink' : open.warm ? 'warm' : open.firstViewStarted ? 'cold' : 'other'
+  if (open.sessionId) open.variant = open.deepLink ? 'deepLink' : open.warm ? 'warm' : open.firstViewStarted ? 'cold' : 'other'
   const endedAt = now()
-  enqueue('sessionOpen', endedAt - open.startedAt, endedAt, { ...open, variant })
+  enqueue(open.sessionId ? 'sessionOpen' : 'homeOpen', endedAt - open.startedAt, endedAt, open)
+}
+
+function requestVariant(config) {
+  if (!open.sessionId) {
+    if (!open.requestCount && config.method === 'post' && config.url === '/sessions/home') return 'home'
+    return
+  }
+  if (config.method !== 'get') return
+  const matched = SESSION_REQUEST.exec(config.url)
+  if (!matched || matched[1] !== open.sessionId || matched[2] && !isUuid(matched[2])) return
+  if (matched[0] === `/sessions/${open.sessionId}`) {
+    if (config.params?.viewMetadata === true) return 'metadata'
+    return config.params?.firstView === true ? 'firstView' : 'detail'
+  }
+  if (matched[2]) return matched[3] ? 'window' : 'detail'
+  return config.params?.newer === true ? 'newer' : 'older'
 }
 
 export function startDiagnosticsRequest(config) {
-  if (!open || config.baseURL !== '/api' || config.method !== 'get') return config
-  const matched = SESSION_REQUEST.exec(config.url)
-  if (!matched || matched[1] !== open.sessionId || matched[2] && !isUuid(matched[2])) return config
-  const metadata = config.params?.viewMetadata === true && matched[0] === `/sessions/${open.sessionId}`
-  if (open.completed && !metadata) return config
+  if (!open || config.baseURL !== '/api') return config
+  const variant = requestVariant(config)
+  if (!variant || (open.completed && variant !== 'metadata')) return config
   const startedAt = now()
   if (startedAt - open.startedAt > OPEN_DEADLINE) return config
-  let variant = config.params?.newer === true ? 'newer' : 'older'
-  if (matched[0] === `/sessions/${open.sessionId}`) {
-    variant = metadata ? 'metadata' : config.params?.firstView === true ? 'firstView' : 'detail'
-    if (variant === 'firstView') open.firstViewStarted = true
-  } else if (matched[2]) variant = matched[3] ? 'window' : 'detail'
+  if (variant === 'firstView') open.firstViewStarted = true
   if (!open.completed) open.requestCount = Math.min(100, open.requestCount + 1)
   requestTimings.set(config, { action: open, signal: recording.signal, startedAt, variant })
   return config
@@ -180,7 +211,7 @@ export function finishDiagnosticsRequest({ config, headers }) {
   if (timing.signal.aborted) return
   const correlationId = headers?.['x-request-id']
   const { action, startedAt, variant } = timing
-  if (variant === 'firstView' && isUuid(correlationId)) action.correlationId ??= correlationId
+  if ((variant === 'firstView' || variant === 'home') && isUuid(correlationId)) action.correlationId ??= correlationId
   const endedAt = now()
   // Axios wall time includes browser scheduling, response handling and JSON decoding.
   enqueue('request', endedAt - startedAt, endedAt, {
@@ -197,6 +228,6 @@ export function startRenderTiming(kind) {
 export function finishRenderTiming(kind, startedAt, sessionId) {
   if (startedAt == null || !recording || startedAt < visibleSince) return
   const endedAt = now()
-  const actionId = open && open.sessionId === sessionId && !open.completed ? open.actionId : undefined
+  const actionId = sessionId && open?.sessionId === sessionId && !open.completed ? open.actionId : undefined
   enqueue(kind, endedAt - startedAt, endedAt, { sessionId, actionId })
 }

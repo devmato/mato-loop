@@ -51,6 +51,7 @@ export const useUserProfileStore = defineStore('user-profile', {
   state: () => ({
     ...normalizeProfile(),
     loaded: false,
+    stale: false,
     loadFailed: false,
     loading: false,
     saving: false,
@@ -68,6 +69,8 @@ export const useUserProfileStore = defineStore('user-profile', {
     },
     async fetchProfile(options) {
       const requestRevision = ++this.requestRevision
+      // Keep invalidations arriving during the request for the next refresh.
+      this.stale = false
       this.loading = true
       this.loadFailed = false
       try {

@@ -72,7 +72,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { useRoute, useRouter } from 'vue-router'
 import AppLogo from 'src/shared/ui/AppLogo.vue'
@@ -92,6 +92,7 @@ import { useProjectStore } from 'stores/projects'
 import { useQuestionStore } from 'stores/questions'
 import { useUserProfileStore } from 'stores/user-profile'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from 'src/utils/date-time'
+import { cancelOpen, reportOpen, startOpen } from 'src/utils/performance-diagnostics'
 import { sessionSidebarStatus } from 'src/features/chat/session-groups'
 import { useHomeStore } from './store'
 
@@ -147,8 +148,26 @@ const projectName = (id) => id ? projects.items.find((item) => item.id === id)?.
 
 const retrySessions = () => home.load({ suppressErrorToast: true }).catch(() => {})
 
+const opening = startOpen({ homeRoute: router.currentRoute.value, warm: home.loaded })
+if (opening) {
+  // A warm list is ready on mount. A cold list must not wait for a queued refresh.
+  const readyFrame = () => window.requestAnimationFrame(() => reportOpen(opening))
+  if (home.loaded) onMounted(readyFrame)
+  else watch(() => home.loaded || home.loadFailed, done => {
+    if (!done) return
+    if (home.loaded) readyFrame()
+    else cancelOpen(opening)
+  }, { flush: 'post' })
+  onBeforeUnmount(() => cancelOpen(opening))
+}
+
 onMounted(() => {
-  void Promise.allSettled([home.beginVisit({ suppressErrorToast: true }), approvals.ensurePending(), questions.ensurePending(), profile.fetchProfile()])
+  const quiet = { suppressErrorToast: true }
+  const refreshProfile = !profile.loaded || profile.stale || profile.loadFailed || chat.sessionHistorySyncInterrupted
+  void Promise.allSettled([
+    home.beginVisit(quiet), approvals.ensurePending(), questions.ensurePending(),
+    refreshProfile && !profile.loading && !profile.saving && profile.fetchProfile(quiet)
+  ])
 })
 onBeforeUnmount(() => home.endVisit())
 </script>

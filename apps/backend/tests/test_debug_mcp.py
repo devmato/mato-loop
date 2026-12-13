@@ -338,6 +338,9 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
             for index, role in enumerate(("user", "assistant", "tool", "assistant"))
         ]
         db.add_all(messages)
+        # The unread session must survive the Home cutoff, unlike the seventh newer, read session.
+        db.add_all(ChatSession(user_id=first.id, title=f"Recent {i}", created_at=created_at + timedelta(minutes=i))
+                   for i in range(1, 8))
         await db.commit()
 
     await record_diagnostic_event(
@@ -391,12 +394,22 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                 response.raise_for_status()
                 await stop_diagnostic_writer()
                 request_id = response.headers["X-Request-ID"]
+                home = await client.post("/api/sessions/home?view=status", json={"retainedIds": [str(foreign.id)]})
+                home.raise_for_status()
+                *recent, row = home.json()["items"]
+                assert [item["title"] for item in recent] == [f"Recent {i}" for i in range(7, 1, -1)]
+                assert row["id"] == str(own.id) and row["hasUnreadMessages"] and "activityAt" in row
+                assert {"preferredExecutionAgentId", "currentDirectory", "workspaceMode"} <= row.keys()
+                assert "sessionProfile" not in row
+                home_id = home.headers["X-Request-ID"]
                 sample = {"kind": "sessionOpen", "durationMs": 77, "correlationId": request_id, "variant": "cold"}
                 assert (await client.post("/api/diagnostics/frontend", json={
                     "ownerId": str(first.id),
                     "events": [
                         {**sample, "sessionId": str(own.id)},
                         {**sample, "sessionId": str(foreign.id), "durationMs": 90},
+                        {"kind": "homeOpen", "durationMs": 82, "correlationId": home_id, "variant": "mountCold"},
+                        {"kind": "request", "durationMs": 75, "correlationId": home_id, "variant": "home"},
                     ],
                 })).status_code == 204
                 await stop_diagnostic_writer()
@@ -405,6 +418,11 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                 ) as (read, write, _session_id):
                     async with ClientSession(read, write) as mcp_session:
                         await mcp_session.initialize()
+                        home_trace = await mcp_session.call_tool("get_diagnostics", {"correlation_id": home_id})
+                        trace = {event["type"]: event["payload"] for event in home_trace.structuredContent["items"]}
+                        assert trace["frontend.homeOpen"]["durationMs"] == 82 and trace["frontend.request"]["durationMs"] == 75
+                        assert trace["http.request"]["route"] == "/sessions/home"
+                        assert trace["http.request"]["homeSessionCount"] == 7
                         result = await mcp_session.call_tool("list_sessions", {"limit": 100})
                         timing = await mcp_session.call_tool("get_diagnostics", {
                             "event_type": "http.request", "session_id": str(own.id),

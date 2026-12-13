@@ -87,7 +87,7 @@ export const useHomeStore = defineStore('home', {
           const retainedIds = retainOrder ? this.sessions.map((session) => session.id) : []
           const patches = new Map()
           inFlightPatches.set(this, patches)
-          const { data } = await api.post('/sessions/home', { retainedIds }, config)
+          const { data } = await api.post('/sessions/home', { retainedIds }, { ...config, params: { view: 'status' } })
           // A queued refresh should not delay the first list, unless the response was invalidated.
           const firstList = this.displayed && !this.visitReady && visit === this.visit
           if (revision !== this.revision && (!firstList || revision < this.invalidatedRevision)) return

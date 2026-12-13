@@ -1,5 +1,5 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { positionedSessionCandidate, reportPositionedSession } from 'src/utils/performance-diagnostics'
+import { positionedSessionCandidate, reportOpen } from 'src/utils/performance-diagnostics'
 import { mergeMessages } from './model'
 import {
   chatBottomDistance,
@@ -180,7 +180,7 @@ export function useChatViewport({
       const right = Math.min(window.innerWidth, viewport.right, rect.right)
       const bottom = Math.min(window.innerHeight, viewport.bottom, rect.bottom)
       if (left >= right || top >= bottom) return
-      if (row.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))) reportPositionedSession(action)
+      if (row.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))) reportOpen(action)
     })
   }
 

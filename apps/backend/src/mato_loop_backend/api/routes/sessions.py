@@ -566,10 +566,13 @@ async def home_sessions(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     payload: HomeSessionsRequest,
+    view: Literal["full", "status"] = "full",
 ) -> dict[str, Any]:
+    _capture_session_request(user, "homeStatus" if view == "status" else "home")
     return await session_service.list_sessions(
         db, user.id, page_size=6, cursor=None, project_id=None, standalone=False,
         session_serializer_factory=_session_list_serializer, sort="recent", home_session_ids=payload.retained_ids,
+        status_only=view == "status",
     )
 
 

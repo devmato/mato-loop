@@ -1299,9 +1299,6 @@ async def list_sessions(
     home_session_ids: list[UUID] | None = None,
     status_only: bool = False,
 ) -> dict[str, Any]:
-    from mato_loop_backend.sessions.archive import active_session_clause
-    from mato_loop_backend.sessions.state import deleted_session_clause
-
     if project_id is not None and standalone:
         raise SessionServiceError(400, "validation.invalid", field="projectId")
     if project_id is not None:
@@ -1330,17 +1327,16 @@ async def list_sessions(
         .correlate(ChatSession)
         .scalar_subquery()
     )
+    # All lists select roots, so checking the session and its project covers the entire ancestry.
     session_filters = [
         ChatSession.user_id == user_id,
         ChatSession.session_type == "chat",
         ChatSession.parent_session_id.is_(None),
+        ChatSession.delete_at.is_(None),
+        Project.delete_at.is_(None),
     ]
     status_archived = or_(ChatSession.archived_at.is_not(None), Project.archived_at.is_not(None))
-    if status_only:
-        # The list only selects roots, so no ancestor traversal is needed.
-        session_filters.extend((ChatSession.delete_at.is_(None), Project.delete_at.is_(None)))
-    else:
-        session_filters.append(~deleted_session_clause())
+    home = home_session_ids is not None
     if session_ids is not None:
         session_filters.append(ChatSession.id.in_(session_ids))
     else:
@@ -1354,16 +1350,10 @@ async def list_sessions(
     elif standalone:
         session_filters.append(ChatSession.project_id.is_(None))
     if not include_archived:
-        if status_only:
-            session_filters.append(status_archived if archived else ~status_archived)
-        else:
-            session_filters.append(~active_session_clause() if archived else active_session_clause())
+        session_filters.append(status_archived if archived else ~status_archived)
         if archived and project_id is None:
-            session_filters.append(
-                Project.archived_at.is_(None) if status_only else ~select(Project.id).where(
-                    Project.id == ChatSession.project_id, Project.archived_at.is_not(None),
-                ).correlate(ChatSession).exists()
-            )
+            session_filters.append(Project.archived_at.is_(None))
+    statement = select(ChatSession).outerjoin(Project, Project.id == ChatSession.project_id).where(*session_filters)
     # Seek the newest matching row in the session/creation index instead of
     # aggregating every message before the session page can be selected.
     def latest_message_at(condition):
@@ -1377,7 +1367,11 @@ async def list_sessions(
         )
 
     last_message_at = latest_message_at(Message.role.in_(VISIBLE_MESSAGE_ROLES))
-    last_assistant_message_at = latest_message_at(unread_response_clause())
+    response_filter = unread_response_clause()
+    if home:
+        # Bound the session/creation index scan by the non-null read marker.
+        response_filter = and_(response_filter, Message.created_at > ChatSession.last_read_at)
+    last_assistant_message_at = latest_message_at(response_filter)
     last_user_message_at = latest_message_at(Message.role == "user")
     activity_at = func.coalesce(last_user_message_at, ChatSession.created_at)
     if sort == "recent":
@@ -1440,28 +1434,7 @@ async def list_sessions(
         )
         activity_at = func.greatest(activity_at, last_response_at, last_question_at, last_approval_at)
     priority = ChatSession.is_pinned
-    statement = (
-        select(
-            ChatSession,
-            last_message_at.label("last_message_at"),
-            last_assistant_message_at.label("last_assistant_message_at"),
-            active_run_status.label("active_run_status"),
-            activity_at.label("activity_at"),
-            last_user_message_at.label("last_user_message_at"),
-        )
-        .where(*session_filters)
-    )
-    if status_only:
-        statement = (
-            statement.outerjoin(Project, Project.id == ChatSession.project_id)
-            .options(load_only(
-                ChatSession.id, ChatSession.project_id, ChatSession.archived_at, ChatSession.title,
-                ChatSession.title_generation_status, ChatSession.is_pinned, ChatSession.created_at,
-                ChatSession.updated_at, ChatSession.last_read_at, raiseload=True,
-            ))
-            .add_columns(status_archived.label("archived"))
-        )
-    if home_session_ids is not None:
+    if home:
         pending_approval = select(ApprovalRequest.id).where(
             ApprovalRequest.session_id == ChatSession.id,
             ApprovalRequest.user_id == user_id,
@@ -1472,26 +1445,39 @@ async def list_sessions(
             QuestionRequest.session_id == ChatSession.id,
             QuestionRequest.status == "pending",
         ).correlate(ChatSession).exists()
-        candidates = statement.add_columns(
-            func.row_number().over(order_by=(activity_at.desc(), ChatSession.id.desc())).label("home_rank"),
-            or_(
-                active_run_status.is_not(None), pending_approval, pending_question,
-                and_(
-                    last_assistant_message_at.is_not(None),
-                    or_(ChatSession.last_read_at.is_(None),
-                        last_assistant_message_at > ChatSession.last_read_at),
-                ),
-            ).label("home_relevant"),
+        # Rank narrow rows once. Fetch session data and display-only dates only for selected IDs.
+        activity = statement.with_only_columns(
+            ChatSession.id, activity_at.label("activity_at"), status_archived.label("archived"),
+            last_assistant_message_at.label("unread_at"), active_run_status.label("active_run_status"),
+            or_(pending_approval, pending_question).label("pending"),
+        ).subquery()
+        candidates = select(
+            activity,
+            func.row_number().over(order_by=(activity.c.activity_at.desc(), activity.c.id.desc())).label("home_rank"),
         ).cte("home_sessions")
-        home_session = aliased(ChatSession, candidates)
-        rows = (await db.execute(select(
-            home_session, candidates.c.last_message_at, candidates.c.last_assistant_message_at,
-            candidates.c.active_run_status, candidates.c.activity_at, candidates.c.last_user_message_at,
-        ).where(or_(
-            candidates.c.home_rank <= page_size, candidates.c.home_relevant,
-            candidates.c.id.in_(home_session_ids),
-        )).order_by(candidates.c.home_rank))).all()
-    elif cursor is not None:
+        ranked = candidates.c
+        statement = select(ChatSession).join(candidates, ranked.id == ChatSession.id).where(or_(
+            ranked.home_rank <= page_size, ranked.pending, ranked.active_run_status.is_not(None),
+            ranked.unread_at.is_not(None), ranked.id.in_(home_session_ids),
+        )).order_by(ranked.home_rank)
+        last_assistant_message_at, active_run_status = ranked.unread_at, ranked.active_run_status
+        activity_at, status_archived = ranked.activity_at, ranked.archived
+    statement = statement.add_columns(
+        last_message_at.label("last_message_at"), last_assistant_message_at.label("last_assistant_message_at"),
+        active_run_status.label("active_run_status"), activity_at.label("activity_at"),
+        last_user_message_at.label("last_user_message_at"),
+    )
+    if status_only:
+        # Home's move dialog checks unsaved files and worktree changes before switching projects.
+        workspace = (
+            ChatSession.preferred_execution_agent_id, ChatSession.current_directory, ChatSession.workspace_mode,
+        ) if home else ()
+        statement = statement.options(load_only(
+            ChatSession.id, ChatSession.project_id, ChatSession.archived_at, ChatSession.title,
+            ChatSession.title_generation_status, ChatSession.is_pinned, ChatSession.created_at,
+            ChatSession.updated_at, ChatSession.last_read_at, *workspace, raiseload=True,
+        )).add_columns(status_archived.label("archived"))
+    if not home and cursor is not None:
         cursor_priority, cursor_activity_at, cursor_id = _decode_session_cursor(
             cursor, user_id, scope
         )
@@ -1506,25 +1492,24 @@ async def list_sessions(
                 else and_(priority.is_(False), activity_tail)
             )
         statement = statement.where(activity_tail)
-    if home_session_ids is None:
+    if home:
+        with request_phase("homeRanking"):
+            rows = (await db.execute(statement)).all()
+        request_counter("homeSessionCount", len(rows))
+        request_counter("homeRetainedCount", len(home_session_ids))
+    else:
         if sort == "pinned":
             statement = statement.order_by(priority.desc())
-        rows = (
-            await db.execute(
-                statement.order_by(
-                    activity_at.desc(),
-                    ChatSession.id.desc(),
-                ).limit(page_size + 1)
-            )
-        ).all()
-    page = rows if home_session_ids is not None else rows[:page_size]
+        statement = statement.order_by(activity_at.desc(), ChatSession.id.desc()).limit(page_size + 1)
+        rows = (await db.execute(statement)).all()
+    page = rows if home else rows[:page_size]
     if not page:
         return {"items": [], "nextCursor": None}
-    if not status_only and session_serializer_factory is None:
-        raise ValueError("Full session lists require a serializer factory")
-    session_serializer = None if session_serializer_factory is None or status_only else await session_serializer_factory(
-        db, [row[0] for row in page],
-    )
+    session_serializer = None
+    if not status_only:
+        if session_serializer_factory is None:
+            raise ValueError("Full session lists require a serializer factory")
+        session_serializer = await session_serializer_factory(db, [row[0] for row in page])
     items = []
     for row in page:
         item, last_message_at, last_assistant_message_at, active_status, activity_at, last_user_message_at = row[:6]
@@ -1533,6 +1518,12 @@ async def list_sessions(
             payload = _session_status_payload(
                 item, archived=row[6], last_message_at=last_message_at, has_unread=has_unread,
             )
+            if home:
+                agent_id = item.preferred_execution_agent_id
+                payload.update(
+                    preferredExecutionAgentId=str(agent_id) if agent_id else None,
+                    currentDirectory=item.current_directory, workspaceMode=item.workspace_mode or "local",
+                )
         else:
             payload = await session_serializer(
                 db, item, last_message_at=last_message_at, has_unread_messages=has_unread,
@@ -1544,7 +1535,7 @@ async def list_sessions(
             "lastUserMessageAt": last_user_message_at.isoformat() if last_user_message_at else None,
         })
     next_cursor = None
-    if home_session_ids is None and len(rows) > page_size:
+    if not home and len(rows) > page_size:
         item, _, _, _, activity_at, _ = page[-1][:6]
         next_cursor = _encode_session_cursor(
             user_id, scope,

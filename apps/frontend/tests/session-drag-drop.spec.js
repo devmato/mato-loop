@@ -11,6 +11,7 @@ import { useIntegrationStore } from 'stores/integrations'
 import { useAutomationStore } from 'stores/automations'
 import { useInAppNotificationStore } from 'stores/in-app-notifications'
 import { useHomeStore } from 'src/features/home/store'
+import { useUserProfileStore } from 'stores/user-profile'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserPreferencesStore } from '../src/features/settings/user-preferences-store'
 
@@ -565,7 +566,9 @@ it('reconciles an external run hint and reloads on reconnect', async () => {
   await vi.advanceTimersByTimeAsync(50)
   source.emit([{ resource: 'workspace' }])
   await vi.advanceTimersByTimeAsync(50)
+  expect(useUserProfileStore().stale).toBe(false)
   source.emit([{ resource: 'all' }])
+  expect(useUserProfileStore().stale).toBe(true)
   await vi.advanceTimersByTimeAsync(50)
   expect([useChatStore().refreshSession.mock.calls.length, refreshWorkspace.mock.calls.length]).toEqual([2, 2])
   refreshWorkspace.mockRestore()

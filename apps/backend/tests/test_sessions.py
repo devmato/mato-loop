@@ -395,8 +395,8 @@ async def test_session_list_first_page_has_cursor_and_payload_metadata(lookup_id
     assert 2 in statement.compile().params.values()
     assert user.id in statement.compile().params.values()
     assert "chat_sessions.parent_session_id IS NULL" in sql
-    assert "chat_sessions.delete_at IS NOT NULL" in sql
-    assert "projects.delete_at IS NOT NULL" in sql
+    assert "chat_sessions.delete_at IS NULL" in sql and "projects.delete_at IS NULL" in sql
+    assert "LEFT OUTER JOIN projects" in sql and "WITH RECURSIVE" not in sql
     assert ("settings.key" in sql) is not lookup_ids
     if lookup_ids:
         assert [session.id, next_session.id] in statement.compile().params.values()
@@ -606,7 +606,11 @@ async def test_home_sessions_include_relevant_and_retained_sessions_without_page
     assert (
         "row_number() OVER" in sql
         and "home_sessions.home_rank <=" in sql
-        and "home_sessions.home_relevant" in sql
+        and "home_sessions.pending" in sql
+        and "home_sessions.active_run_status IS NOT NULL" in sql
+        and "home_sessions.unread_at IS NOT NULL" in sql
+        and "WITH RECURSIVE" not in sql
+        and "chat_sessions.delete_at IS NULL" in sql and "projects.delete_at IS NULL" in sql
         and "approval_requests.status" in sql
         and "question_requests.status" in sql
         and "> chat_sessions.last_read_at" in sql
