@@ -30,7 +30,7 @@ See [module ownership](../../docs/modularity.md). Register Control Center apps i
 
 `ChatPage.vue` composes the chat surface. `useChatNavigation` owns route-driven session loading and stale-navigation guards. `ChatMessage.vue` renders a message and its metadata. Domain-specific skill previews belong to approvals, not the page. Keep server state in the existing stores and presentation timing inside the viewport helper.
 
-`useChatViewport` follows the live end or preserves a reading anchor. User input changes the mode; layout updates do not. Reaching the live end resumes following immediately, even during a gesture. Ordinary updates align mounted rows directly. Only navigation, a size reset or an off-screen target needs a cancellable virtual-list operation.
+`ChatTranscript` renders the loaded history in chronological order. Quasar's reverse `QInfiniteScroll` starts the older-page fetch and compensates for the prepend. If the scroll height changes during the fetch, `useChatViewport` renews Quasar's measurement before insertion so streaming below the reader is not counted. It handles explicit navigation, tab restoration, and live-end following without a second prepend correction. User input changes the follow mode; layout updates do not.
 
 ## API Errors and Runtime State
 

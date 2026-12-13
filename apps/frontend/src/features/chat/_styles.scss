@@ -268,6 +268,8 @@
 .chat-page__content .q-scrollarea__container {
   overflow-x: hidden;
   overscroll-behavior-y: contain;
+  // QInfiniteScroll already compensates for inserted history.
+  overflow-anchor: none;
 }
 
 .chat-page__content .q-scrollarea__content {
@@ -762,20 +764,13 @@
 
 .chat-transcript {
   width: min(880px, 100%);
-  // The virtual list and viewport controller position messages explicitly.
-  overflow-anchor: none;
   margin: 0 auto;
   padding-top: 28px;
   padding-bottom: var(--chat-transcript-bottom-padding, 0px);
 }
 
-.chat-transcript > .q-virtual-scroll__padding {
-  // Quasar 2 paints placeholder gradients here; retain spacing without loader visuals.
-  background-image: none;
-}
-
 .chat-transcript__history-progress {
-  // Use the existing transcript padding without affecting virtual scroll measurements.
+  // Keep the indicator out of the measured scroll content.
   position: absolute;
   inset: 6px 0 auto;
   display: flex;
@@ -799,7 +794,7 @@
 }
 
 .chat-transcript__item {
-  // Include message margins in the height measured by QVirtualScroll.
+  // Keep the existing spacing even when a message has no visible text.
   display: flow-root;
 }
 

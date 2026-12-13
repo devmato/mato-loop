@@ -10,7 +10,8 @@ export function chatBottomOffset(target) {
 
 export function scrollChatToBottom(target) {
   if (!target) return
-  target.scrollTop = chatBottomOffset(target)
+  const offset = chatBottomOffset(target)
+  if (Math.abs(offset - target.scrollTop) > 0.5) target.scrollTop = offset
 }
 
 export function chatShouldFollowBottom(following, direction, distance) {
@@ -43,10 +44,6 @@ export function chatReadingOffset(target, element, anchor, reopening = false) {
     && (anchor.offsetTop + height < minVisible || anchor.offsetTop > target.clientHeight - minVisible)
     ? 0 : anchor.offsetTop
   return target.scrollTop + top - viewportTop - offsetTop
-}
-
-export function chatHistoryNearTop(target) {
-  return target?.clientHeight > 0 && target.scrollTop <= target.clientHeight
 }
 
 export function chatScrollWheel(event) {

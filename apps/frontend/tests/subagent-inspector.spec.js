@@ -2,7 +2,7 @@
 import { computed, createApp, defineComponent, h, nextTick, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
-import { Quasar } from 'quasar'
+import { QInfiniteScroll, Quasar } from 'quasar'
 import { quasarOptions } from './quasar-options'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Terminal } from '@xterm/xterm'
@@ -490,15 +490,7 @@ describe('subagent inspector navigation and presentation', () => {
     app.use(pinia)
     app.use(router)
     app.use(Quasar, { config: { dark }, components })
-    // The viewport controller runs against a laid-out slice; jsdom cannot size Quasar's virtual rows.
-    app.component('QVirtualScroll', {
-      props: ['items'],
-      emits: ['virtual-scroll'],
-      methods: { reset() {}, refresh() {}, scrollTo() {} },
-      render() {
-        return h('div', [this.$slots.before?.(), ...this.items.map(item => this.$slots.default?.({ item })), this.$slots.after?.()])
-      }
-    })
+    app.component('QInfiniteScroll', QInfiniteScroll)
     app.config.globalProperties.$q.dark.set(dark)
     mountApp()
     const parentScroll = document.getElementById('parent-scroll')
@@ -530,7 +522,7 @@ describe('subagent inspector navigation and presentation', () => {
       historyHeader.getAttribute('aria-expanded') === 'true' ? 1075 : 1000)
     historyHeader.click()
     await vi.waitFor(() => expect(target.scrollTop).toBe(675))
-    height.mockRestore()
+    height.mockImplementation(() => transcript.querySelector('[data-message-id="old"]') ? 1100 : 1000)
     target.scrollTop = 0
     expect(inspector.textContent).toContain('Ich prüfe die Datei.')
     expect(inspector.textContent).toContain('Datei freigeben')
@@ -541,7 +533,7 @@ describe('subagent inspector navigation and presentation', () => {
     expect(inspector.textContent).not.toMatch(/Für diesen Lauf erlauben|Fertig|Ablehnen|Erneut versuchen|Einstellungen/)
     expect(api.get.mock.calls.filter(([url]) => url.endsWith('/messages'))).toHaveLength(0)
     expect(inspector.textContent).not.toContain('Ältere Nachrichten laden')
-    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 })
     const bounds = HTMLElement.prototype.getBoundingClientRect
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
       if (this.dataset.messageId !== 'answer' || !transcript.contains(this)) return bounds.call(this)
@@ -560,6 +552,7 @@ describe('subagent inspector navigation and presentation', () => {
       } else {
         transcript.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'PageUp' }))
       }
+      target.dispatchEvent(new Event('scroll'))
     }
     if (finishes) {
       api.get.mockResolvedValueOnce({ data: { items: [], nextCursor: 'older' } })

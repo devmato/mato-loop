@@ -19,30 +19,34 @@
             : undefined
         }"
       >
-        <q-virtual-scroll
+        <div
           v-if="showMessages"
-          ref="virtualScroll"
+          ref="transcript"
           class="chat-transcript q-pa-md relative-position"
           :class="{ invisible: transcriptPreparing }"
           :inert="transcriptPreparing"
           tabindex="0"
           role="region"
           :aria-label="label"
-          :items="displayMessages"
-          :scroll-target="`#${scrollId} > .scroll`"
-          :virtual-scroll-item-size="96"
-          @virtual-scroll="handleVirtualScroll"
         >
-          <template #before>
-            <q-btn v-if="olderHistoryFailed && !positionLoadFailed" flat dense no-caps color="primary" label="Ältere Nachrichten erneut laden" :disable="historyPaused" @click="loadHistory()" />
-            <div v-else-if="showHistoryProgress" class="chat-transcript__history-progress" role="status">
-              <q-spinner size="16px" aria-hidden="true" />
-              <span class="app-sr-only">Ältere Nachrichten werden geladen</span>
-            </div>
-            <slot name="before" />
-          </template>
-          <template #default="{ item: message, index }">
+          <q-infinite-scroll
+            v-if="scrollTarget"
+            ref="olderHistoryLoader"
+            reverse
+            :scroll-target="scrollTarget"
+            :offset="historyOffset"
+            :disable="olderHistoryDisabled"
+            @load="loadOlderHistory"
+          />
+          <q-btn v-if="olderHistoryFailed && !positionLoadFailed" flat dense no-caps color="primary" label="Ältere Nachrichten erneut laden" :disable="historyPaused" @click="retryOlderHistory" />
+          <div v-else-if="showHistoryProgress" class="chat-transcript__history-progress" role="status">
+            <q-spinner size="16px" aria-hidden="true" />
+            <span class="app-sr-only">Ältere Nachrichten werden geladen</span>
+          </div>
+          <slot name="before" />
+          <div class="chat-transcript__messages">
             <div
+              v-for="(message, index) in displayMessages"
               :key="message.renderId || message.id"
               class="chat-transcript__item"
               :class="{
@@ -67,12 +71,10 @@
                 @resized="scheduleTranscriptLayout()"
               />
             </div>
-          </template>
-          <template #after>
-            <q-btn v-if="newerHistoryFailed" flat dense no-caps color="primary" label="Neuere Nachrichten erneut laden" :disable="historyPaused" @click="loadHistory(true)" />
-            <slot name="after" :history-window="historyWindow" />
-          </template>
-        </q-virtual-scroll>
+          </div>
+          <q-btn v-if="newerHistoryFailed" flat dense no-caps color="primary" label="Neuere Nachrichten erneut laden" :disable="historyPaused" @click="loadNewerHistory" />
+          <slot name="after" :history-window="historyWindow" />
+        </div>
         <slot v-else :resize-start="beginActivityResize" :resized="scheduleTranscriptLayout" />
       </div>
     </q-scroll-area>
@@ -124,7 +126,8 @@ const messageSize = computed(() => preferences.messageSize)
 
 const scrollArea = ref(null)
 const scrollContent = ref(null)
-const virtualScroll = ref(null)
+const transcript = ref(null)
+const olderHistoryLoader = ref(null)
 // The jump button floats over the transcript; it must not move the scroll boundary.
 const measuredHeight = ref(0)
 const overlayHeight = computed(() => props.reserveOverlay ? measuredHeight.value : 0)
@@ -151,14 +154,15 @@ watch(() => Boolean(props.gitAgentId && props.active && props.showMessages && !p
   )))), needed => emit('inline-git', needed), { immediate: true })
 const {
   followingBottom, transcriptPreparing, highlightedMessageId, positionLoadFailed, retryPositionLoad,
-  scheduleTranscriptLayout, loadHistory, olderHistoryFailed, newerHistoryFailed,
+  scheduleTranscriptLayout, loadOlderHistory, retryOlderHistory, loadNewerHistory,
+  scrollTarget, historyOffset, olderHistoryDisabled, olderHistoryFailed, newerHistoryFailed,
   showHistoryProgress, showScrollToBottom, enableFollowMode,
-  beginActivityResize, handleVirtualScroll, handleScrollKey, handleScrollAreaMouseDown, scrollToTop
+  beginActivityResize, handleScrollKey, handleScrollAreaMouseDown, scrollToTop
 } = useChatViewport({
   chat: props.source, tabs: props.readOnly ? null : useSessionTabsStore(),
   routeSessionId: toRef(props, 'sessionId'), routeMessageId: toRef(props, 'messageId'),
-  active: toRef(props, 'active'), messageSize, historyPaused: toRef(props, 'historyPaused'),
-  scrollArea, scrollContent, virtualScroll, displayMessages, historyWindow, setWorkHistoryExpanded
+  active: toRef(props, 'active'), historyPaused: toRef(props, 'historyPaused'),
+  scrollArea, scrollContent, transcript, olderHistoryLoader, displayMessages, historyWindow, setWorkHistoryExpanded
 })
 const loading = computed(() => !props.loadError && !positionLoadFailed.value
   && (props.showMessages ? transcriptPreparing.value : props.source.loading && !props.source.current))

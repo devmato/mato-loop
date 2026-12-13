@@ -13,7 +13,7 @@ Persisted `ai` documents use `AiProviderSettings` and `UserAiSettings` for provi
 
 ## Session behavior
 
-Templates and the Session Control Center expose `messageSize` (`standard` or `small`). The size is copied into `chat_sessions.session_profile` on creation and template selection and can then be changed per session. Small messages use smaller text, Markdown headings, and code, with tighter line, paragraph, message, and user-bubble spacing. Switching sizes recalculates the virtual transcript heights. Existing sessions without a size remain standard; template edits do not rewrite sessions. Agent profiles have no presentation setting.
+The transcript and composer use the account's `messageSize` preference (`standard` or `small`), not a size from the session template. Small messages use smaller text, Markdown headings, and code, with tighter line, paragraph, message, and user-bubble spacing. The browser lays out the loaded messages at the selected size.
 
 Home and the blank-session composer show four equal-size fields in this order: project, workspace, template, memory. At less than 600px they use a centered two-column grid. Web search is configurable in the existing Session Control Center. Projects can select a default session template alongside the computer and working directory. Creation and preview prefer an explicit template, then the project's template, then the general template. Template references are owner-validated when assigned. An unavailable reference must be replaced or explicitly overridden; existing sessions and configured drafts are not rewritten. Fresh drafts reload the current project defaults.
 

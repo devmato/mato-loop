@@ -5,7 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ notify: vi.fn(), copyToClipboard: vi.fn(), api: { post: vi.fn(), get: vi.fn(), patch: vi.fn(), delete: vi.fn() }, recorder: null, mobile: false, touch: false, resetMessageSizes: vi.fn() }))
+const mocks = vi.hoisted(() => ({ notify: vi.fn(), copyToClipboard: vi.fn(), api: { post: vi.fn(), get: vi.fn(), patch: vi.fn(), delete: vi.fn() }, recorder: null, mobile: false, touch: false }))
 vi.mock('src/boot/axios', () => ({ api: mocks.api }))
 vi.mock('quasar', () => ({ Screen: { lt: { get md() { return mocks.mobile } } }, copyToClipboard: mocks.copyToClipboard, useQuasar: () => ({ notify: mocks.notify, platform: { is: { mobile: mocks.mobile }, has: { get touch() { return mocks.touch } } }, screen: { gt: { xs: !mocks.mobile, sm: !mocks.mobile }, lt: { sm: mocks.mobile } } }) }))
 vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm: async () => true }) }))
@@ -182,12 +182,8 @@ beforeEach(async () => {
   app.directive('close-popup', {})
   app.component('QPage', { render() { return h('div', this.$slots.default?.()) } })
   app.component('QScrollArea', { methods: { getScrollTarget() { return mocks.scrollTarget } }, render() { return h('div', this.$slots.default?.()) } })
-  app.component('QVirtualScroll', {
-    props: ['items'],
-    emits: ['virtual-scroll'],
-    methods: { reset: mocks.resetMessageSizes, refresh() { this.$emit('virtual-scroll', { from: 0, direction: 'decrease' }) }, scrollTo() {} },
-    render() { return h('div', [this.$slots.before?.(), ...this.items.map((item) => this.$slots.default?.({ item })), this.$slots.after?.()]) }
-  })
+  const { QInfiniteScroll } = await import('quasar/dist/quasar.client.js')
+  app.component('QInfiniteScroll', QInfiniteScroll)
   app.component('QSkeleton', { render: () => null })
   app.component('QResizeObserver', { render: () => null })
   app.component('QDialog', { render: () => null })
@@ -474,7 +470,7 @@ describe('voice attachment composer', () => {
     const message = { id: 'cached', role: 'user', content: 'Cached', createdAt: '2026-01-01T00:00:00Z' }
     const target = document.createElement('div')
     Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { value: 400 } })
-    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 })
     mocks.scrollTarget = target
     chat.cacheSessionWindow({ id: 'session-1', messages: [message], nextMessageCursor: message.id })
     let rejectLoad
@@ -494,8 +490,9 @@ describe('voice attachment composer', () => {
 
   it('reveals a warm reading position before REST and preserves it as the preview reconciles', async () => {
     const target = document.createElement('div')
-    Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { value: 1400 } })
-    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    const earlierHeight = () => root.querySelector('[data-message-id="earlier"]') ? 350 : 0
+    Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { get: () => 1400 + earlierHeight() } })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 })
     mocks.scrollTarget = target
     const makeMessage = (id, minute) => ({ id, role: 'user', content: id, createdAt: `2026-01-01T00:0${minute}:00Z` })
     const saved = makeMessage('saved', 2)
@@ -508,7 +505,7 @@ describe('voice attachment composer', () => {
     const getBounds = HTMLElement.prototype.getBoundingClientRect
     const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
       if (this.dataset.messageId !== saved.id) return getBounds.call(this)
-      const top = 120 + (root.querySelector('[data-message-id="earlier"]') ? 350 : 0) - target.scrollTop
+      const top = 120 + earlierHeight() - target.scrollTop
       return { top, bottom: top + 180 }
     })
     let releaseSession
@@ -522,8 +519,8 @@ describe('voice attachment composer', () => {
       showPage.value = true
       await vi.waitFor(() => expect([savedOffset(), chat.loading, chat.sessionVerifying]).toEqual([-20, false, true]))
       releaseSession({ id: 'session-1', messages: [newest], nextMessageCursor: newest.id })
-      await vi.waitFor(() => expect([savedOffset(), chat.current.messages.map(m => m.id), chat.current.nextMessageCursor])
-        .toEqual([-20, ['earlier', 'saved', 'bridge', 'newest'], 'earlier']))
+      await vi.waitFor(() => expect([savedOffset(), chat.current.messages.map(m => m.id)])
+        .toEqual([-20, ['earlier', 'saved', 'bridge', 'newest']]))
     } finally {
       bounds.mockRestore()
     }
@@ -563,7 +560,7 @@ describe('voice attachment composer', () => {
     Object.defineProperties(target, {
       clientHeight: { value: 400 }, scrollHeight: { value: 400 }, scrollTop: { get: () => 0, set: () => {} }
     })
-    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 })
     mocks.scrollTarget = target
     let releasePage
     const firstPage = new Promise(resolve => { releasePage = resolve })
@@ -600,7 +597,7 @@ describe('voice attachment composer', () => {
     Object.defineProperties(target, {
       clientHeight: { value: 400 }, scrollHeight: { value: 400 }, scrollTop: { get: () => 0, set: () => {} }
     })
-    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 })
     const older = Promise.withResolvers()
     mocks.scrollTarget = target
     await router.push(`/?session=session-1&message=${id}`)
@@ -687,11 +684,12 @@ describe('voice attachment composer', () => {
       data: { id: 'session-1', messages: [message(6)], nextMessageCursor: 'm6' }
     }))
 
-    const opening = chat.loadSession('session-1')
+    showPage.value = true
     await vi.waitFor(() => expect(page).toHaveBeenCalled())
     expect(chat.sessionVerifying).toBe(false)
     releasePage()
-    await opening
+    await vi.waitUntil(() => !chat.sessionHistoryBridging)
+    expect(root.textContent.includes('Ältere Nachrichten erneut laden')).toBe(reason === 'server error')
     expect([page.mock.calls.length, chat.current?.messages.map(item => item.id), chat.current?.nextMessageCursor, chat.loadError])
       .toEqual(reason === 'limit' ? [2, ['m4', 'm5', 'm6'], 'm4', null] : [2, ['m5', 'm6'], 'm5', null])
   })
@@ -764,7 +762,7 @@ describe('voice attachment composer', () => {
   it('reveals an explicit message link after retrying a failed history page', async () => {
     const target = document.createElement('div')
     Object.defineProperties(target, { clientHeight: { value: 400 }, scrollHeight: { value: 1400 } })
-    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 })
     mocks.scrollTarget = target
     const id = '550e8400-e29b-41d4-a716-446655440002'
     await router.push(`/?session=session-1&message=${id}`)
@@ -807,7 +805,7 @@ describe('voice attachment composer', () => {
       clientHeight: { value: 400 }, scrollHeight: { get: () => Math.max(400, contentHeight()) },
       scrollTop: { get: () => scrollTop, set: value => { scrollTop = Math.min(Math.max(0, value), target.scrollHeight - 400) } }
     })
-    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 })
     mocks.scrollTarget = target
     const id = '550e8400-e29b-41d4-a716-446655440004'
     const saved = { id, role: 'user', createdAt: '2026-01-01T00:00:00Z' }
@@ -847,7 +845,7 @@ describe('voice attachment composer', () => {
       clientHeight: { value: 400 },
       scrollHeight: { value: 1400 }
     })
-    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 })
     mocks.scrollTarget = target
     showPage.value = true
     await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) [data-message-id="message"]')).not.toBeNull())
@@ -874,6 +872,40 @@ describe('voice attachment composer', () => {
     expect(target.scrollTop).toBe(300)
   })
 
+  it('keeps the message under the finger when the live tail grows during older paging', async () => {
+    const target = document.createElement('div')
+    const older = Promise.withResolvers()
+    const loaded = () => root.querySelector('[data-message-id="earlier"]')
+    const addedHeight = () => loaded() ? 530 : 0
+    let tailGrowth = 0
+    Object.defineProperties(target, {
+      clientHeight: { value: 400 }, scrollHeight: { get: () => 1400 + addedHeight() + tailGrowth }
+    })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 })
+    mocks.scrollTarget = target
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1/messages' ? await older.promise
+      : url === '/sessions/session-1' ? { id: 'session-1', messages: [{ id: 'latest', role: 'user' }], nextMessageCursor: 'latest' }
+        : { items: [] } }))
+    showPage.value = true
+    const latest = () => root.querySelector('.chat-transcript:not(.invisible) [data-message-id="latest"]')
+    await vi.waitUntil(latest)
+    latest().getBoundingClientRect = () => {
+      const top = 315 + addedHeight() - target.scrollTop
+      return { top, bottom: top + 90 }
+    }
+    target.dispatchEvent(new TouchEvent('touchstart', { touches: [{ clientY: 100 }] }))
+    target.dispatchEvent(new TouchEvent('touchmove', { touches: [{ clientY: 180 }] }))
+    target.scrollTop = 300
+    target.dispatchEvent(new Event('scroll'))
+    await vi.waitUntil(() => mocks.api.get.mock.calls.some(([url]) => url.endsWith('/messages')))
+    const offset = latest().getBoundingClientRect().top
+    tailGrowth = 180
+    older.resolve({ items: [{ id: 'earlier', role: 'user' }] })
+
+    await vi.waitUntil(loaded)
+    expect(latest().getBoundingClientRect().top).toBe(offset)
+  })
+
   it('fills a collapsed opening preview without waiting for a scroll gesture', async () => {
     const older = vi.fn(async () => {
       await new Promise(resolve => setTimeout(resolve, 120))
@@ -888,7 +920,7 @@ describe('voice attachment composer', () => {
       clientHeight: { value: 400 },
       scrollHeight: { get: () => 400 + earlierHeight() }
     })
-    target.getBoundingClientRect = () => ({ top: 0, bottom: 400 })
+    target.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 })
     mocks.scrollTarget = target
     const messages = Array.from({ length: 60 }, (_, index) => ({
       id: `reply-${index}`, role: 'assistant', content: 'Reply',
@@ -1113,13 +1145,12 @@ describe('voice attachment composer', () => {
       : { items: [] } }))
     showPage.value = true
     await vi.waitFor(() => expect(chat.current?.sessionProfile?.messageSize).toBe('small'))
-    mocks.resetMessageSizes.mockClear()
     const previousInput = root.querySelector('.chat-composer__input')
     expect(previousInput.classList.contains('chat-composer__input--small')).toBe(false)
 
     useUserPreferencesStore().messageSize = 'small'
 
-    await vi.waitFor(() => expect(mocks.resetMessageSizes).toHaveBeenCalled())
+    await vi.waitFor(() => expect(root.querySelector('.chat-transcript-content.chat-messages--small')).not.toBeNull())
     expect(root.querySelector('.chat-composer__input--small')).not.toBeNull()
     expect(previousInput.isConnected).toBe(false)
   })

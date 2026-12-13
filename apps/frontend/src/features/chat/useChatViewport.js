@@ -1,9 +1,8 @@
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { positionedSessionCandidate, reportPositionedSession } from 'src/utils/performance-diagnostics'
 import { mergeMessages } from './model'
 import {
   chatBottomDistance,
-  chatHistoryNearTop,
   chatReadingAnchor,
   chatReadingOffset,
   chatScrollKey,
@@ -13,15 +12,13 @@ import {
   scrollChatToBottom
 } from './scroll'
 
-// Keep interactive prepends smaller than the rendered slice so the current
-// message stays mounted while Quasar updates its range.
 const SCROLL_HISTORY_PAGE_SIZE = 8
 const HISTORY_PROGRESS_DELAY = 250
 const STORED_MESSAGE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
 export function useChatViewport({
-  chat, tabs, routeSessionId, routeMessageId, active, messageSize, historyPaused,
-  scrollArea, scrollContent, virtualScroll, displayMessages, historyWindow, setWorkHistoryExpanded
+  chat, tabs, routeSessionId, routeMessageId, active, historyPaused,
+  scrollArea, scrollContent, transcript, olderHistoryLoader, displayMessages, historyWindow, setWorkHistoryExpanded
 }) {
   const followingBottom = ref(true)
   const transcriptPreparing = ref(Boolean(chat.current))
@@ -29,11 +26,13 @@ export function useChatViewport({
   const showScrollToBottom = computed(() => positionLoadFailed.value || !transcriptPreparing.value && !followingBottom.value)
   const showHistoryProgress = ref(false)
   const highlightedMessageId = ref(null)
+  const scrollTarget = shallowRef(null)
+  const historyOffset = ref(0)
+  const historyRequest = shallowRef(null)
+  const revealMessageId = ref(null)
   let target, observer, operation, scheduledFrame, userScrollTimer, highlightTimer
   let diagnosticsFrame
   let disposed = false
-  let resetSizes = false
-  let revealMessageId = null
   let readingAnchor = null
   // null: idle, 0: scrollbar drag, +/-1: directed input.
   let gesture = null
@@ -42,10 +41,20 @@ export function useChatViewport({
   const failedHistoryCursors = ref({})
   const historyCursor = computed(() => historyWindow.value ? historyWindow.value.nextCursor : chat.current?.nextMessageCursor)
   const olderHistoryFailed = computed(() => Boolean(historyCursor.value)
-    && (historyCursor.value === failedHistoryCursors.value.nextCursor || !historyWindow.value && chat.olderMessagesLoadFailed))
+    && historyCursor.value === failedHistoryCursors.value.nextCursor)
   const newerHistoryFailed = computed(() => Boolean(historyWindow.value?.newerCursor)
     && historyWindow.value.newerCursor === failedHistoryCursors.value.newerCursor)
-  let historyRequest = null
+  // Reopening a cached tab can fail to bridge history before Quasar starts paging.
+  watch(() => chat.olderMessagesLoadFailed, failed => {
+    if (failed && !historyWindow.value) failedHistoryCursors.value.nextCursor = historyCursor.value
+  })
+  const pagingPaused = computed(() => !active.value || historyPaused.value || chat.transcriptUnverified
+    || chat.loading || transcriptPreparing.value || Boolean(revealMessageId.value) || positionLoadFailed.value
+    || !chat.current?.id || chat.current.id !== routeSessionId.value)
+  // Keep an older load enabled through done(), including its final page.
+  const olderHistoryDisabled = computed(() => historyRequest.value?.newer ?? (
+    pagingPaused.value || !historyOffset.value || !historyCursor.value || chat.olderMessagesLoading || olderHistoryFailed.value
+  ))
   let historyProgressTimer
   let positionSessionId = chat.current?.id || null
 
@@ -58,17 +67,17 @@ export function useChatViewport({
   }
   watch(routeSessionId, savePosition, { flush: 'sync' })
 
-  const elements = () => [...(scrollContent.value?.querySelectorAll('[data-message-id]') || [])]
-  const findElement = id => elements().find(element => element.dataset.messageId === id || element.dataset.renderId === id)
-  const captureAnchor = () => chatReadingAnchor(target, elements())
-  const rowId = message => message.renderId || message.id
-  function findAnchorIndex(anchor) {
-    if (!anchor) return -1
-    const index = displayMessages.value.findIndex(message => rowId(message) === anchor.id)
-    return index >= 0 ? index : displayMessages.value.findIndex(message => message.id === anchor.messageId)
+  // A live collection tracks inserted rows without rebuilding a list on each layout.
+  const rows = computed(() => transcript.value?.getElementsByClassName('chat-message') || [])
+  const captureAnchor = () => chatReadingAnchor(target, rows.value)
+  function findAnchor(anchor) {
+    if (!anchor) return null
+    for (const row of rows.value) {
+      if (row.dataset.renderId === anchor.id || row.dataset.messageId === anchor.messageId) return row
+    }
   }
   const matchesView = request => !disposed && active.value
-    && virtualScroll.value === request.view && chat.current?.id === request.sessionId
+    && transcript.value === request.view && chat.current?.id === request.sessionId
     && routeSessionId.value === request.routeId
   const isCurrent = request => operation === request && matchesView(request)
 
@@ -91,22 +100,15 @@ export function useChatViewport({
 
   function scheduleTranscriptLayout() {
     if (disposed || !active.value || scheduledFrame != null) return
-    scheduledFrame = window.requestAnimationFrame(() => {
-      scheduledFrame = null
-      layoutTranscript()
-    })
+    scheduledFrame = window.requestAnimationFrame(layoutTranscript)
   }
 
   async function loadUntil(findIndex, request) {
-    let index = findIndex()
-    while (index < 0 && isCurrent(request) && chat.current?.nextMessageCursor) {
+    while (isCurrent(request) && chat.current?.nextMessageCursor && findIndex() < 0) {
       const cursor = chat.current.nextMessageCursor
       await chat.loadOlderMessages(request.sessionId)
-      if (!isCurrent(request)) break
-      index = findIndex()
-      if (chat.current.nextMessageCursor === cursor) break
+      if (chat.current?.nextMessageCursor === cursor) break
     }
-    return index
   }
 
   async function jumpToMessageWindow(id, request) {
@@ -119,7 +121,6 @@ export function useChatViewport({
     transcriptPreparing.value = true
     historyWindow.value = chat.joinHistoryWindow(result) ? null : result
     failedHistoryCursors.value = {}
-    resetSizes = true
     return result
   }
 
@@ -132,29 +133,9 @@ export function useChatViewport({
     if (followingBottom.value) scrollChatToBottom(target)
     else {
       const offset = chatReadingOffset(target, element, anchor, transcriptPreparing.value)
-      if (offset != null) target.scrollTop = offset
+      if (offset != null && Math.abs(offset - target.scrollTop) > 0.5) target.scrollTop = offset
     }
     lastScrollTop = target?.scrollTop || 0
-  }
-
-  async function position(request, index, edge, anchor) {
-    const message = displayMessages.value[index]
-    const id = message ? rowId(message) : null
-    if (id && (edge === 'center' || !findElement(id))) {
-      request.view.scrollTo(index, `${edge}-force`)
-      // Move with the new slice, not a frame later when Quasar has measured it.
-      await nextTick()
-      if (!isCurrent(request)) return false
-      if (edge !== 'center') alignPosition(findElement(id), anchor)
-      if (!await rendered(request)) return false
-    }
-    const element = id ? findElement(id) : null
-    if (id && !element) return false
-    const reference = edge === 'center' && element && target ? {
-      offsetTop: Math.max(0, (target.clientHeight - element.getBoundingClientRect().height) / 2)
-    } : anchor
-    alignPosition(element, reference)
-    return element || true
   }
 
   async function resolveMessageLink(messageId, request) {
@@ -190,7 +171,7 @@ export function useChatViewport({
       diagnosticsFrame = null
       if (!matchesView(request) || transcriptPreparing.value || positionLoadFailed.value
         || positionedSessionCandidate(routeSessionId.value, Boolean(routeMessageId.value)) !== action) return
-      const row = element === true ? request.view.$el : element
+      const row = element || request.view
       if (!target?.contains(row) || row.closest('[inert]') || window.getComputedStyle(row).visibility !== 'visible') return
       const viewport = target.getBoundingClientRect()
       const rect = row.getBoundingClientRect()
@@ -203,12 +184,10 @@ export function useChatViewport({
     })
   }
 
-  // Ordinary updates need only the mounted row. Do not ask Quasar to reset or
-  // refresh the virtual list for every token, image or composer resize.
-  function layoutTranscript(prepended = false) {
+  function layoutTranscript() {
     if (scheduledFrame != null) window.cancelAnimationFrame(scheduledFrame)
     scheduledFrame = null
-    const view = virtualScroll.value
+    const view = transcript.value
     const sessionId = chat.current?.id
     const routeId = routeSessionId.value
     if (disposed || !active.value || !view || routeId && sessionId !== routeId || positionLoadFailed.value) return
@@ -216,26 +195,20 @@ export function useChatViewport({
       operation.pending = true
       return
     }
-    if (!transcriptPreparing.value && !revealMessageId && !resetSizes) {
-      // Only a prepend may compensate under the user's finger. Following the
-      // live end, on the other hand, never waits for a gesture to settle.
-      if (!followingBottom.value && gesture != null && !prepended) return
-      const last = displayMessages.value.at(-1)
-      const id = followingBottom.value ? last && rowId(last) : readingAnchor?.id
-      const element = id && findElement(id)
-      if (!id || element) {
-        alignPosition(element, readingAnchor)
-        maybeLoadOlderHistory()
-        return
-      }
+    if (!transcriptPreparing.value && !revealMessageId.value) {
+      // Quasar owns prepends. Do not align over its correction or an active gesture.
+      if (followingBottom.value) return alignPosition()
+      if (gesture != null) return
+      const element = findAnchor(readingAnchor)
+      if (!element) readingAnchor = captureAnchor()
+      return alignPosition(element, readingAnchor)
     }
-    if (revealMessageId && chat.olderMessagesLoading) return
+    if (revealMessageId.value && (historyRequest.value || chat.olderMessagesLoading)) return
     operation = { view, sessionId, routeId }
-    void positionTranscript(operation, revealMessageId)
+    void positionTranscript(operation, revealMessageId.value)
   }
 
-  // Only navigation, a size reset or an off-screen target needs a cancellable
-  // operation. A session switch invalidates it before another row can be shown.
+  // Only navigation needs a cancellable positioning operation.
   async function positionTranscript(request, messageId) {
     let findTarget, searchedMessage
     try {
@@ -256,38 +229,29 @@ export function useChatViewport({
           }
         }
       }
-      if (resetSizes) {
-        request.view.reset?.()
-        resetSizes = false
-      }
-      if (transcriptPreparing.value && !await rendered(request)) return
+      if (!await rendered(request)) return
 
-      let element
-      if (searchedMessage) element = await position(request, findTarget(), 'center')
-      else if (!followingBottom.value) {
-        const index = findAnchorIndex(readingAnchor)
-        if (index >= 0) element = await position(request, index, 'start', readingAnchor)
-        if (!isCurrent(request)) return
-        // Never fetch another page just to restore a tab. If a live row was
-        // removed, keep reading at the current position rather than jumping.
-        if (!element && transcriptPreparing.value) setFollowMode(true)
-        else if (!element) readingAnchor = captureAnchor()
-      }
-      if (followingBottom.value) element = await position(request, displayMessages.value.length - 1, 'end')
-      if (!isCurrent(request) || !element) return
+      const element = findAnchor(searchedMessage
+        ? { id: searchedMessage.renderId || searchedMessage.id, messageId: searchedMessage.id }
+        : readingAnchor)
+      // Never fetch an older page solely to restore a tab.
+      if (!element && !followingBottom.value && transcriptPreparing.value) setFollowMode(true)
+      const anchor = searchedMessage && element && target ? {
+        offsetTop: Math.max(0, (target.clientHeight - element.getBoundingClientRect().height) / 2)
+      } : readingAnchor
+      alignPosition(element, anchor)
       transcriptPreparing.value = false
       if (searchedMessage) {
         // Focus only after Vue has removed inert.
         await nextTick()
         if (!isCurrent(request)) return
-        element.focus?.({ preventScroll: true })
+        element?.focus?.({ preventScroll: true })
         clearTimeout(highlightTimer)
         highlightTimer = window.setTimeout(() => { highlightedMessageId.value = null }, 2500)
       }
-      if (revealMessageId === messageId) revealMessageId = null
+      if (revealMessageId.value === messageId) revealMessageId.value = null
       if (!followingBottom.value) readingAnchor = captureAnchor() || readingAnchor
       reportVisiblePosition(request, searchedMessage, element)
-      maybeLoadOlderHistory()
     } finally {
       if (isCurrent(request)) {
         operation = null
@@ -296,17 +260,9 @@ export function useChatViewport({
     }
   }
 
-  function maybeLoadOlderHistory() {
-    // Fill the viewport and keep a screen of history ahead, including on open and restore.
-    if (!transcriptPreparing.value && !revealMessageId
-      && !positionLoadFailed.value && chatHistoryNearTop(target) && !olderHistoryFailed.value) {
-      void loadHistory()
-    }
-  }
-
   function maybeLoadNewerHistory() {
     if (historyWindow.value?.newerCursor && !newerHistoryFailed.value && target?.clientHeight > 0
-      && chatBottomDistance(target) <= target.clientHeight) void loadHistory(true)
+      && chatBottomDistance(target) <= target.clientHeight) void loadNewerHistory()
   }
 
   function resetHistoryProgress() {
@@ -315,30 +271,50 @@ export function useChatViewport({
   }
 
   function resetHistoryPaging() {
-    historyRequest?.controller?.abort()
-    historyRequest = null
+    historyRequest.value?.loader?.stop()
+    historyRequest.value?.controller?.abort()
+    historyRequest.value = null
     failedHistoryCursors.value = {}
     resetHistoryProgress()
   }
 
-  async function loadHistory(newer = false) {
+  // Quasar measures the entire scroll height at @load. If the live tail grew
+  // during the fetch, renew that measurement just before Vue inserts the page.
+  watch(historyCursor, () => {
+    const request = historyRequest.value
+    if (!request?.loader || request.loader !== olderHistoryLoader.value || request.height === target.scrollHeight) return
+    request.loader.stop()
+    request.done = null
+    request.loader.resume()
+    if (!request.done) request.loader.trigger()
+  }, { flush: 'pre' })
+
+  function loadOlderHistory(_index, done) {
+    if (historyRequest.value?.loader) historyRequest.value.done = done
+    else void loadHistory(false, done)
+  }
+  const loadNewerHistory = () => loadHistory(true)
+
+  async function retryOlderHistory() {
+    const loader = olderHistoryLoader.value
+    delete failedHistoryCursors.value.nextCursor
+    await nextTick()
+    if (loader === olderHistoryLoader.value && !historyRequest.value) loader?.trigger()
+  }
+
+  async function loadHistory(newer, done) {
     const currentWindow = historyWindow.value
     const cursorKey = newer ? 'newerCursor' : 'nextCursor'
     const cursor = newer ? currentWindow?.newerCursor : historyCursor.value
     const sessionId = chat.current?.id
-    if (!cursor || !sessionId || sessionId !== routeSessionId.value || disposed || !active.value
-      || historyPaused.value || chat.loading || newer && transcriptPreparing.value) return
-    if (historyRequest) {
-      // Remember the user's direction without paging in parallel or across windows.
-      if (newer && !historyRequest.newer) historyRequest.loadNewerNext = true
-      return
-    }
-    if (chat.olderMessagesLoading) return
+    const pending = historyRequest.value
+    if (newer && pending?.loader) pending.loadNewerNext = true
+    if (pending || !cursor || disposed || pagingPaused.value || chat.olderMessagesLoading) return done?.()
     const request = {
-      sessionId, newer,
+      newer, done, loader: newer ? null : olderHistoryLoader.value, height: target?.scrollHeight,
       controller: currentWindow ? new AbortController() : null
     }
-    historyRequest = request
+    historyRequest.value = request
     delete failedHistoryCursors.value[cursorKey]
     if (!newer) {
       clearTimeout(historyProgressTimer)
@@ -348,55 +324,56 @@ export function useChatViewport({
     }
     try {
       const pageSize = newer || !followingBottom.value ? SCROLL_HISTORY_PAGE_SIZE : undefined
-      if (currentWindow) {
-        const page = await chat.fetchMessagePage(sessionId, cursor, pageSize, request.controller.signal, newer)
-        if (historyRequest !== request || historyWindow.value !== currentWindow || chat.current?.id !== sessionId) return
-        if (page.nextCursor === cursor || newer && page.nextCursor && !page.items?.some(message => message.id === page.nextCursor)) {
-          failedHistoryCursors.value[cursorKey] = cursor
-          return
-        }
-        const [base, preferred] = newer ? [currentWindow, page] : [page, currentWindow]
-        const window = {
-          ...currentWindow,
-          items: mergeMessages(base.items, preferred.items),
-          contextSummaries: mergeMessages(base.contextSummaries, preferred.contextSummaries),
-          [cursorKey]: page.nextCursor || null
-        }
-        historyWindow.value = newer && chat.joinHistoryWindow(window) ? null : window
-      } else {
+      if (!currentWindow) {
         await chat.loadOlderMessages(sessionId, pageSize)
-        if (historyRequest === request && !historyPaused.value && historyCursor.value === cursor) {
-          failedHistoryCursors.value[cursorKey] = cursor
+        if (historyRequest.value === request && !pagingPaused.value && historyCursor.value === cursor) {
+          failedHistoryCursors.value.nextCursor = cursor
         }
+        return
       }
+      const page = await chat.fetchMessagePage(sessionId, cursor, pageSize, request.controller.signal, newer)
+      if (historyRequest.value !== request || historyWindow.value !== currentWindow || chat.current?.id !== sessionId) return
+      if (page.nextCursor === cursor || newer && page.nextCursor && !page.items?.some(message => message.id === page.nextCursor)) {
+        failedHistoryCursors.value[cursorKey] = cursor
+        return
+      }
+      const [base, preferred] = newer ? [currentWindow, page] : [page, currentWindow]
+      const merged = {
+        ...currentWindow,
+        items: mergeMessages(base.items, preferred.items),
+        contextSummaries: mergeMessages(base.contextSummaries, preferred.contextSummaries),
+        [cursorKey]: page.nextCursor || null
+      }
+      historyWindow.value = newer && chat.joinHistoryWindow(merged) ? null : merged
     } catch {
-      if (currentWindow && historyRequest === request) failedHistoryCursors.value[cursorKey] = cursor
+      if (historyRequest.value === request) failedHistoryCursors.value[cursorKey] = cursor
     } finally {
-      if (historyRequest === request) {
-        historyRequest = null
-        if (!newer) {
-          if (olderHistoryFailed.value || !showHistoryProgress.value) resetHistoryProgress()
-          else historyProgressTimer = window.setTimeout(resetHistoryProgress, HISTORY_PROGRESS_DELAY)
-        }
-        if (request.loadNewerNext) void loadHistory(true)
-        else scheduleTranscriptLayout()
-      }
+      await finishHistory(request)
     }
   }
 
-  function handleVirtualScroll() {
-    if (operation) return
-    if (gesture != null && !followingBottom.value) {
-      readingAnchor = captureAnchor() || readingAnchor
+  async function finishHistory(request) {
+    await nextTick()
+    if (historyRequest.value !== request) return
+    if (request.loader) {
+      if (olderHistoryFailed.value || !showHistoryProgress.value) resetHistoryProgress()
+      else historyProgressTimer = window.setTimeout(resetHistoryProgress, HISTORY_PROGRESS_DELAY)
+      if (!olderHistoryFailed.value && active.value && request.loader === olderHistoryLoader.value) {
+        request.done()
+        await nextTick()
+        if (historyRequest.value !== request) return
+        lastScrollTop = target.scrollTop
+        if (!followingBottom.value) readingAnchor = captureAnchor()
+      } else request.loader.stop()
     }
-    if (transcriptPreparing.value || revealMessageId) scheduleTranscriptLayout()
+    historyRequest.value = null
+    if (request.loadNewerNext) void loadNewerHistory()
+    else if (request.newer || followingBottom.value) scheduleTranscriptLayout()
   }
 
   function beginActivityResize() {
     if (!chat.current || followingBottom.value) return
-    cancelLayout()
-    revealMessageId = null
-    positionLoadFailed.value = false
+    cancelNavigation()
     readingAnchor = captureAnchor() || readingAnchor
   }
 
@@ -408,7 +385,7 @@ export function useChatViewport({
 
   // Only user input changes the mode, never a measurement or a layout write.
   function applyMovement(direction) {
-    if (direction < 0 && historyRequest) historyRequest.loadNewerNext = false
+    if (direction < 0 && historyRequest.value) historyRequest.value.loadNewerNext = false
     const follow = !historyWindow.value && chatShouldFollowBottom(followingBottom.value, direction, chatBottomDistance(target))
     if (follow === followingBottom.value) return
     setFollowMode(follow, follow ? null : captureAnchor())
@@ -416,25 +393,17 @@ export function useChatViewport({
   }
 
   function handleScroll() {
+    if (!historyOffset.value) historyOffset.value = target.clientHeight
     const movement = Math.sign(target.scrollTop - lastScrollTop)
     lastScrollTop = target.scrollTop
     if (!active.value || gesture == null || operation || !movement) return
     if (!gesture || movement === gesture) applyMovement(movement)
-    const anchor = !followingBottom.value && captureAnchor()
-    if (anchor) readingAnchor = anchor
     if (movement > 0) maybeLoadNewerHistory()
-    else if (!anchor && target.scrollTop <= 0 && displayMessages.value.length) {
-      // Bring the loaded slice into view after a large jump.
-      virtualScroll.value?.scrollTo(0, 'start')
-    }
-    maybeLoadOlderHistory()
     if (touchStartY == null && gesture) scheduleUserScrollEnd()
   }
 
   function beginUserScroll(direction) {
-    cancelLayout()
-    revealMessageId = null
-    positionLoadFailed.value = false
+    if (gesture == null || operation || revealMessageId.value) cancelNavigation()
     gesture = direction
     clearTimeout(userScrollTimer)
   }
@@ -450,7 +419,7 @@ export function useChatViewport({
 
   function scrollGesture(direction, event) {
     if (!direction || !active.value || transcriptPreparing.value || !target) return
-    if (direction > 0 && followingBottom.value && !revealMessageId) return
+    if (direction > 0 && followingBottom.value && !revealMessageId.value) return
     // Let nested scroll areas (e.g. terminal output) consume their own input.
     for (let node = event.target; node && node !== target && target.contains(node); node = node.parentElement) {
       if (node.scrollHeight > node.clientHeight && /auto|scroll/.test(getComputedStyle(node).overflowY)
@@ -459,9 +428,8 @@ export function useChatViewport({
     if (direction < 0 && target.scrollTop <= 0 && !historyCursor.value) return
     beginUserScroll(direction)
     applyMovement(direction)
-    // A gesture at the edge of a history window may not emit a scroll event.
-    if (direction < 0) maybeLoadOlderHistory()
-    else maybeLoadNewerHistory()
+    // At the end of a history window a gesture may not emit a scroll event.
+    if (direction > 0) maybeLoadNewerHistory()
     if (touchStartY == null) scheduleUserScrollEnd()
   }
 
@@ -493,17 +461,20 @@ export function useChatViewport({
     window.removeEventListener('mouseup', scheduleUserScrollEnd)
   }
 
-  function enableFollowMode() {
+  function cancelNavigation() {
     cancelLayout()
-    revealMessageId = null
+    revealMessageId.value = null
     positionLoadFailed.value = false
+  }
+
+  function enableFollowMode() {
+    cancelNavigation()
     stopUserScroll()
     setFollowMode(true)
     if (historyWindow.value) {
       resetHistoryPaging()
       transcriptPreparing.value = true
       historyWindow.value = null
-      resetSizes = true
     }
     scheduleTranscriptLayout()
   }
@@ -517,12 +488,11 @@ export function useChatViewport({
   watch([() => chat.current?.id, routeSessionId, routeMessageId], ([sessionId], previous = []) => {
     cancelLayout()
     positionLoadFailed.value = false
-    failedHistoryCursors.value = {}
-    revealMessageId = routeMessageId.value
+    revealMessageId.value = routeMessageId.value
+    resetHistoryPaging()
     const switched = sessionId !== previous[0] || routeSessionId.value !== previous[1]
     if (switched || historyWindow.value) {
       historyWindow.value = null
-      resetHistoryPaging()
       if (switched) {
         positionSessionId = sessionId || null
         stopUserScroll()
@@ -530,19 +500,17 @@ export function useChatViewport({
       const anchor = switched ? tabs?.readingPositions[sessionId] : null
       setFollowMode(!anchor, anchor)
       transcriptPreparing.value = Boolean(sessionId)
-      resetSizes = true
     }
     scheduleTranscriptLayout()
   }, { immediate: true, flush: 'sync' })
 
-  watch([displayMessages, () => chat.current], ([rows, session], [previous, oldSession]) => {
+  watch([displayMessages, () => chat.current], ([, session], [, oldSession]) => {
     const reconciled = !historyWindow.value && session && session !== oldSession && session.id === oldSession?.id && !chat.loading
     if (reconciled && transcriptPreparing.value) cancelLayout()
-    // Sample the old DOM once, immediately before Vue replaces or prepends rows.
-    const prepended = historyRequest && !historyRequest.newer && rows[0]?.id !== previous[0]?.id
-    if ((prepended || reconciled) && active.value && !transcriptPreparing.value && !revealMessageId) {
+    // Sample the old DOM before a warm preview is replaced, not on prepends.
+    if (reconciled && active.value && !transcriptPreparing.value && !revealMessageId.value) {
       if (!followingBottom.value) readingAnchor = captureAnchor() || readingAnchor
-      nextTick(() => layoutTranscript(prepended))
+      nextTick(layoutTranscript)
     } else {
       scheduleTranscriptLayout()
     }
@@ -551,19 +519,15 @@ export function useChatViewport({
     if (loading) cancelLayout()
     else scheduleTranscriptLayout()
   }, { flush: 'sync' })
-  watch([historyPaused, () => chat.olderMessagesLoading], ([paused, loading]) => {
-    if (!paused && !loading) scheduleTranscriptLayout()
-  })
-  watch(messageSize, () => {
-    resetSizes = true
-    scheduleTranscriptLayout()
+  watch(() => chat.olderMessagesLoading, loading => {
+    if (!loading && revealMessageId.value) scheduleTranscriptLayout()
   })
   watch(active, shown => {
     if (shown) {
       scheduleTranscriptLayout()
     } else {
       // Preserve the last visible row before pausing the viewport.
-      if (historyRequest) historyRequest.loadNewerNext = false
+      if (historyRequest.value) historyRequest.value.loadNewerNext = false
       if (!followingBottom.value && !transcriptPreparing.value && !operation) {
         readingAnchor = captureAnchor() || readingAnchor
       }
@@ -571,7 +535,7 @@ export function useChatViewport({
       stopUserScroll()
     }
   }, { flush: 'sync' })
-  watch(virtualScroll, () => {
+  watch(transcript, () => {
     cancelLayout()
     scheduleTranscriptLayout()
   }, { flush: 'post' })
@@ -582,10 +546,16 @@ export function useChatViewport({
   }
   onMounted(() => {
     target = scrollArea.value?.getScrollTarget?.() || null
+    scrollTarget.value = target
+    if (target?.clientHeight > 0) historyOffset.value = target.clientHeight
     lastScrollTop = target?.scrollTop || 0
     for (const [event, listener] of Object.entries(listeners)) target?.addEventListener(event, listener, { passive: true })
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => layoutTranscript())
+      observer = new ResizeObserver(() => {
+        historyOffset.value = target?.clientHeight || 0
+        scheduleTranscriptLayout()
+        olderHistoryLoader.value?.poll()
+      })
       if (scrollContent.value) observer.observe(scrollContent.value)
       if (target) observer.observe(target)
     }
@@ -604,9 +574,10 @@ export function useChatViewport({
 
   return {
     followingBottom, transcriptPreparing, highlightedMessageId, positionLoadFailed, retryPositionLoad,
-    scheduleTranscriptLayout, loadHistory, olderHistoryFailed, newerHistoryFailed,
+    scheduleTranscriptLayout, loadOlderHistory, retryOlderHistory, loadNewerHistory,
+    scrollTarget, historyOffset, olderHistoryDisabled, olderHistoryFailed, newerHistoryFailed,
     showHistoryProgress, showScrollToBottom, enableFollowMode,
-    beginActivityResize, handleVirtualScroll,
+    beginActivityResize,
     handleScrollKey: event => scrollGesture(chatScrollKey(event), event), handleScrollAreaMouseDown,
     scrollToTop: () => { if (target) target.scrollTop = 0 }
   }

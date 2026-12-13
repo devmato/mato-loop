@@ -3,11 +3,12 @@ import { createApp, h, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Quasar, QAvatar, QBanner, QBtn, QCard, QCardActions, QCardSection, QCheckbox, QChip, QDialog, QExpansionItem, QForm, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QScrollArea, QSelect, QSeparator, QSkeleton, QSpace, QSpinner, QSpinnerGrid, QToggle, QTooltip } from 'quasar'
+import { Quasar, QAvatar, QBanner, QBtn, QCard, QCardActions, QCardSection, QCheckbox, QChip, QDialog, QExpansionItem, QForm, QIcon, QInfiniteScroll, QInput, QItem, QItemLabel, QItemSection, QList, QScrollArea, QSelect, QSeparator, QSkeleton, QSpace, QSpinner, QSpinnerGrid, QToggle, QTooltip } from 'quasar'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }))
 vi.mock('src/features/chat/components/ChatComposer.vue', () => ({ default: { methods: { focus() {} }, render: () => null } }))
+vi.mock('src/features/chat/components/ChatMessage.vue', () => ({ default: { render: () => null } }))
 vi.mock('src/app/control-center/ControlCenterPanel.vue', () => ({ default: { render: () => null } }))
 vi.mock('src/features/chat/components/MessageContent.vue', () => ({ default: { render: () => null } }))
 vi.mock('src/features/chat/components/ChatFiles.vue', () => ({ default: { render: () => null } }))
@@ -64,9 +65,8 @@ async function mountPage({ actionKind = 'build_skill', rootIdentity, reply, loca
   root = document.createElement('div')
   document.body.append(root)
   app = createApp({ render: () => h(ChatPage) })
-  app.use(pinia).use(router).use(Quasar, { components: { QAvatar, QBanner, QBtn, QCard, QCardActions, QCardSection, QCheckbox, QChip, QDialog, QExpansionItem, QForm, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QScrollArea, QSelect, QSeparator, QSkeleton, QSpace, QSpinner, QSpinnerGrid, QToggle, QTooltip } })
+  app.use(pinia).use(router).use(Quasar, { components: { QAvatar, QBanner, QBtn, QCard, QCardActions, QCardSection, QCheckbox, QChip, QDialog, QExpansionItem, QForm, QIcon, QInfiniteScroll, QInput, QItem, QItemLabel, QItemSection, QList, QScrollArea, QSelect, QSeparator, QSkeleton, QSpace, QSpinner, QSpinnerGrid, QToggle, QTooltip } })
   app.component('QPage', { render() { return h('div', this.$slots.default?.()) } })
-  app.component('QVirtualScroll', { render() { return h('div', this.$slots.after?.()) } })
   app.mount(root)
   if (location.includes('session=parent')) {
     await vi.waitFor(() => expect(root.querySelector('.approval-card')).not.toBeNull())
