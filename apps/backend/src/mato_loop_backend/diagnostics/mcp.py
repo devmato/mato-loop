@@ -25,6 +25,13 @@ from mato_loop_backend.auth.sessions import hash_token
 from mato_loop_backend.build_info import build_revision
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.diagnostics.logs import read_backend_logs
+from mato_loop_backend.diagnostics.performance import (
+    MAX_SUMMARY_ROWS,
+    PERFORMANCE_EVENTS,
+    FrontendKind,
+    PerformanceMetric,
+    summarize_performance,
+)
 from mato_loop_backend.diagnostics.service import RETENTION_DAYS
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.execution.manager import execution_agent_connections
@@ -811,6 +818,10 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
         since: AwareDatetime | None = None,
         until: AwareDatetime | None = None,
         route: Annotated[str | None, Field(min_length=1, max_length=200)] = None,
+        component: Annotated[str | None, Field(min_length=1, max_length=80)] = None,
+        version: Annotated[str | None, Field(min_length=1, max_length=50)] = None,
+        action_id: UUID | None = None,
+        min_duration_ms: Annotated[float | None, Field(ge=0, le=120_000)] = None,
     ) -> dict[str, Any]:
         """List recent owned diagnostics. Filter by correlation ID or time range.
 
@@ -844,6 +855,19 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
                 statement = statement.where(
                     DiagnosticEvent.event_type == "http.request", DiagnosticEvent.payload["route"].astext == route,
                 )
+            if component is not None:
+                statement = statement.where(DiagnosticEvent.component == component)
+            if version is not None:
+                statement = statement.where(DiagnosticEvent.payload["version"].astext == version)
+            if action_id is not None:
+                statement = statement.where(
+                    DiagnosticEvent.component == "frontend", DiagnosticEvent.payload["actionId"].astext == str(action_id),
+                )
+            if min_duration_ms is not None:
+                duration = DiagnosticEvent.payload["durationMs"]
+                statement = statement.where(case(
+                    (func.jsonb_typeof(duration) == "number", duration.as_float()),
+                ) >= min_duration_ms)
             if tool_name is not None:
                 statement = statement.where(
                     DiagnosticEvent.component == "tool", DiagnosticEvent.payload["name"].astext == tool_name,
@@ -856,6 +880,53 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
                 statement.order_by(DiagnosticEvent.created_at.desc(), DiagnosticEvent.id.desc()).limit(limit)
             )).all()
         return {"items": [_event_payload(event) for event in events]}
+
+    @server.tool(annotations=READ_ONLY)
+    @_safe_tool
+    async def get_performance_summary(
+        since: AwareDatetime | None = None,
+        until: AwareDatetime | None = None,
+        session_id: UUID | None = None,
+        version: Annotated[str | None, Field(min_length=1, max_length=50)] = None,
+        action: FrontendKind | Literal["http.request"] | None = None,
+        component: Literal["frontend", "http"] | None = None,
+        metric: PerformanceMetric = "durationMs",
+    ) -> dict[str, Any]:
+        """Summarize owned performance samples over at most seven days (default: 24 hours).
+
+        Duration-dependent HTTP samples are reported separately from comparison samples.
+        Check counts, sampling notes and truncation before comparing releases.
+        """
+        user_id = _user_id()
+        now = datetime.now(UTC)
+        end = min(until or now, now)
+        requested_start = since or end - timedelta(days=1)
+        start = max(requested_start, now - timedelta(days=RETENTION_DAYS))
+        if start >= end or end - requested_start > timedelta(days=7):
+            return {"error": describe_error("validation.invalid", field="since").payload()}
+        event = DiagnosticEvent
+        data = event.payload
+        value = data["phasesMs"]["historyPage"] if metric == "historyPageMs" else data[metric]
+        statement = select(
+            event.event_type, data["version"].astext, data["frontVersion"].astext,
+            data["variant"].astext, data["comparisonSample"], value, data["route"].astext,
+        ).where(
+            event.user_id == user_id, event.created_at >= start, event.created_at < end,
+            event.event_type.in_(PERFORMANCE_EVENTS), func.jsonb_typeof(value) == "number",
+        )
+        async with AsyncSessionFactory() as db:
+            if session_id is not None:
+                if await _owned_session(db, session_id, user_id) is None:
+                    return _not_found()
+                statement = statement.where(event.session_id == session_id)
+            if version is not None:
+                statement = statement.where(data["version"].astext == version)
+            if action is not None:
+                statement = statement.where(event.event_type == (action if action == "http.request" else f"frontend.{action}"))
+            if component is not None:
+                statement = statement.where(event.component == component)
+            rows = (await db.execute(statement.order_by(event.created_at.desc(), event.id.desc()).limit(MAX_SUMMARY_ROWS + 1))).all()
+        return {"since": start.isoformat(), "until": end.isoformat(), **summarize_performance(rows, metric)}
 
     @server.tool(annotations=READ_ONLY)
     @_safe_tool

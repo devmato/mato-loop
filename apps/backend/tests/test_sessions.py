@@ -1648,6 +1648,26 @@ def test_first_view_keeps_session_state_without_loading_detail_metadata() -> Non
     db.stream_scalars.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_session_metadata_does_not_build_full_session_payload(monkeypatch) -> None:
+    user = _user()
+    session = ChatSession(
+        id=uuid4(), user_id=user.id, title="Test", memory_mode="disabled",
+        preferred_execution_agent_id=uuid4(),
+    )
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.side_effect = [session, None, None]
+    db.execute.return_value = MagicMock(one=MagicMock(return_value=(None, None, 0, None, None)))
+    db.stream_scalars.return_value = AsyncMock()
+
+    full_payload = MagicMock(side_effect=AssertionError("Metadata must not serialize the control center"))
+    monkeypatch.setattr("mato_loop_backend.api.routes.sessions.session_payload", full_payload)
+    result = await get_session(session.id, user, db, view_metadata=True)
+
+    assert db.scalar.await_count == 2  # Session and latest run, not the execution agent.
+    assert result["memoryUnavailableReason"] == "memory.sessionDisabled"
+
+
 @pytest.mark.parametrize(("history_preview", "first_view"), [(False, False), (False, True), (True, True)])
 @pytest.mark.parametrize("input_outside_page", [False, True])
 async def test_session_payload_marks_latest_restart_error_retryable(input_outside_page, history_preview, first_view) -> None:
@@ -1805,6 +1825,7 @@ async def test_session_message_page_keeps_non_tool_anchor_with_results_and_curso
     assert "runId" in result_query.compile().params.values()
     assert ["call-1"] in result_query.compile().params.values()
     assert continuation_id not in result_query.compile().params.values()
+    assert "(messages.created_at, messages.id) >" in result_sql
     if newer:
         assert "(messages.created_at, messages.id) >" in str(anchor_query)
         assert "ORDER BY messages.created_at, messages.id" in str(anchor_query)
@@ -2511,16 +2532,19 @@ def test_message_payload_validates_file_actions_and_derives_download_url() -> No
         "executionAgentId": execution_agent_id,
         "currentDirectory": "/home/user/project",
     }
+    content = '{"output":"' + 'x' * 3_000 + r'", "\u0069sError":true, "licenseRequired":true}'
     message = Message(
         id=uuid4(),
         session_id=session_id,
         role="tool",
-        content="{}",
+        content=content,
         provider_data={"_matoloop": {"fileActions": [stored_action]}},
     )
 
-    payload = message_payload(message)
+    payload = message_payload(message, compact=True)
 
+    assert payload["resultSummary"]["error"]["code"] == "mcp.callFailed"
+    assert message_payload(message)["content"] == content
     action = payload["fileActions"][0]
     query = parse_qs(urlparse(action.pop("downloadUrl")).query)
     assert action == stored_action

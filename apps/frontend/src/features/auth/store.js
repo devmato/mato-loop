@@ -5,6 +5,7 @@ import { useChatStore } from 'src/features/chat/store'
 import { useInAppNotificationStore } from 'src/stores/in-app-notifications'
 import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 import { notifyError } from 'src/utils/notifications'
+import { configurePerformanceDiagnostics } from 'src/utils/performance-diagnostics'
 
 function identityFrom(data, authenticated = data.authenticated) {
   return {
@@ -12,6 +13,7 @@ function identityFrom(data, authenticated = data.authenticated) {
     userId: data.userId ?? data.user_id ?? null,
     username: data.username ?? null,
     isAdmin: Boolean(data.isAdmin ?? data.is_admin),
+    performanceDiagnosticsEnabled: (data.performanceDiagnosticsEnabled ?? data.performance_diagnostics_enabled) === true,
     hasLocalPassword: data.hasLocalPassword ?? data.has_local_password ?? true,
     modelTrustEnabled: data.modelTrustEnabled ?? data.model_trust_enabled ?? true,
     warnChatInteractivePreview: !authenticated || (data.warnChatInteractivePreview ?? data.warn_chat_interactive_preview) !== false,
@@ -40,13 +42,24 @@ export const useAuthStore = defineStore('auth', {
     userId: null,
     username: null,
     isAdmin: false,
+    performanceDiagnosticsEnabled: false,
     hasLocalPassword: true,
     modelTrustEnabled: true,
     warnChatInteractivePreview: true,
     warnFileHtmlPreview: true
   }),
   actions: {
+    setPerformanceDiagnosticsEnabled(enabled) {
+      const owner = enabled && this.authenticated && this.isAdmin && this.userId ? this.userId : null
+      this.performanceDiagnosticsEnabled = Boolean(owner)
+      configurePerformanceDiagnostics(owner, (events, signal) => api.post('/diagnostics/frontend',
+        { ownerId: owner, events }, { frontendDiagnostics: true, signal, timeout: 5000 }
+      ), () => {
+        if (this.userId === owner) this.performanceDiagnosticsEnabled = false
+      })
+    },
     async clearIdentityState() {
+      this.setPerformanceDiagnosticsEnabled(false)
       useUserPreferencesStore().$reset()
       await endVoice({ localOnly: true })
       const chat = useChatStore()
@@ -75,6 +88,7 @@ export const useAuthStore = defineStore('auth', {
       )
       const clearing = accountChanged ? this.clearIdentityState() : null
       Object.assign(this, next)
+      this.setPerformanceDiagnosticsEnabled(!accountChanged && next.performanceDiagnosticsEnabled)
       useChatStore().setDraftOwner(next.authenticated ? next.userId : null)
       if (accountChanged) {
         await clearing
@@ -124,9 +138,17 @@ export const useAuthStore = defineStore('auth', {
       hardReload('/login')
     },
     async logout() {
-      await endVoice()
-      await useInAppNotificationStore().removePushForLogout()
-      await api.post('/auth/logout')
+      const enabled = this.performanceDiagnosticsEnabled
+      const owner = this.userId
+      this.setPerformanceDiagnosticsEnabled(false)
+      try {
+        await endVoice()
+        await useInAppNotificationStore().removePushForLogout()
+        await api.post('/auth/logout')
+      } catch (error) {
+        if (this.userId === owner) this.setPerformanceDiagnosticsEnabled(enabled)
+        throw error
+      }
       await this.clearIdentityState()
       this.authenticated = false
       this.userId = null

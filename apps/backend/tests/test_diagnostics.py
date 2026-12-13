@@ -14,11 +14,28 @@ import mato_loop_backend.providers.service as provider_service
 from mato_loop_backend.agent import model_turn
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.db.session import AsyncSessionFactory, engine
+from mato_loop_backend.diagnostics.performance import summarize_performance
 from mato_loop_backend.models import DiagnosticEvent, UserAccount
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.openai_compatible import _ensure_success
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.settings import GeneralSettings, SettingsStore
+
+
+def test_performance_summary_reports_distribution_only_for_comparison_samples() -> None:
+    rows = [("http.request", "new", None, "firstView", True, value, "/sessions/{session_id}") for value in range(1, 21)]
+    rows.append(("http.request", "new", None, "firstView", False, 2_000, "/sessions/{session_id}"))
+    for event_type in ("frontend.interaction", "frontend.longTask", "frontend.sessionOpen"):
+        rows.extend((event_type, "new", None, None, None, value, None) for value in range(51, 71))
+    result = summarize_performance(rows, "durationMs")
+    assert {(row["eventType"], row["cohort"]): (row["count"], row["mean"], row["median"], row["p95"], row["max"])
+            for row in result["items"]} == {
+        ("http.request", "comparison"): (20, 10.5, 10.5, 19, 20),
+        ("http.request", "operational"): (1, None, None, None, 2_000),
+        ("frontend.interaction", "clientSlow"): (20, None, None, None, 70),
+        ("frontend.longTask", "clientSlow"): (20, None, None, None, 70),
+        ("frontend.sessionOpen", "client"): (20, 60.5, 60.5, 69, 70),
+    }
 
 
 @pytest.mark.usefixtures("skill_library")

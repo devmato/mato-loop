@@ -2,6 +2,7 @@ import axios from 'axios'
 import { getActivePinia } from 'pinia'
 import { boot } from 'quasar/wrappers'
 import { decodeBlobApiError, errorDescriptor, isApiConnectionFailure } from 'src/utils/api-errors'
+import { finishDiagnosticsRequest, startDiagnosticsRequest } from 'src/utils/performance-diagnostics'
 import {
   notifyBackendReachable,
   notifyBackendUnavailable,
@@ -47,13 +48,16 @@ export async function recoverControlledAuth(error) {
   }
 }
 
+api.interceptors.request.use(startDiagnosticsRequest, undefined, { synchronous: true })
 api.interceptors.response.use(
   (response) => {
+    if (response.config?.frontendDiagnostics) return response
+    finishDiagnosticsRequest(response)
     notifyBackendReachable()
     return response
   },
   async (error) => {
-    if (axios.isCancel(error)) return Promise.reject(error)
+    if (error.config?.frontendDiagnostics || axios.isCancel(error)) return Promise.reject(error)
     const decoded = await decodeBlobApiError(error)
     await recoverControlledAuth(decoded)
     if (isApiConnectionFailure(decoded)) {

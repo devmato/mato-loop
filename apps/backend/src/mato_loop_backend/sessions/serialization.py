@@ -36,6 +36,7 @@ from mato_loop_backend.web.fetch import WebFetchError, canonicalize_url
 
 LAST_MESSAGE_AT_UNSET = object()
 _TOOL_PREVIEW_BYTES = 2_000
+_TOOL_RESULT_SUMMARY_KEYS = {"error", "isError", "code", "session"}
 _PUBLIC_WARNING_CODES = {
     "privacy.placeholderRestorationIncomplete", "privacy.toolCallRepairing", "agent.toolCallLimitReached",
 }
@@ -298,19 +299,7 @@ def session_payload(
             "tabs": [_control_center_tab_payload(tab) for tab in control_center["tabs"]],
             "activeAppId": control_center["active_app_id"],
             "open": bool(control_center.get("open", False)),
-            "fileView": (
-                {
-                    "scope": file_view["scope"],
-                    "selectedPath": file_view["selected_path"],
-                    "selectedKind": file_view["selected_kind"],
-                    "viewedFilePath": file_view.get("viewed_file_path"),
-                    "rootIdentity": file_view.get("root_identity"),
-                    "executionAgentId": file_view.get("execution_agent_id"),
-                    "currentDirectory": file_view.get("current_directory"),
-                }
-                if isinstance(file_view, dict)
-                else None
-            ),
+            "fileView": _control_center_file_view_payload(file_view),
             "fileViews": {
                 scope: _control_center_file_view_payload(
                     file_views.get(scope) if isinstance(file_views, dict) else None
@@ -406,6 +395,20 @@ def _control_center_file_view_payload(
 
 def _tool_result_summary(content: str) -> dict[str, Any]:
     """Keep display metadata independent of a potentially incomplete JSON preview."""
+    # Only JSON objects can carry summary metadata.
+    if not content or content[0] not in "{ \t\r\n":
+        return {"error": None}
+    # Skip a canonical one-string object only when its sole key is unescaped and
+    # unrelated to the summary. Ambiguous shapes still use the full JSON parser.
+    if content.startswith('{"') and content.endswith('"}'):
+        key_end = content.find('"', 2, 32)
+        if key_end != -1 and content.startswith(': "', key_end + 1):
+            key = content[2:key_end]
+            if (
+                "\\" not in key and key not in _TOOL_RESULT_SUMMARY_KEYS
+                and content.find('"', key_end + 4) == len(content) - 2
+            ):
+                return {"error": None}
     try:
         value = json.loads(content)
     except (ValueError, RecursionError):

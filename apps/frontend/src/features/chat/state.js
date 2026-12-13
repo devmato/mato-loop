@@ -211,14 +211,11 @@ export function sessionScopeParams(projectId) {
 }
 
 function lastVisibleMessageAt(messages) {
-  return [...messages]
-    .reverse()
-    .find((message) => ['user', 'assistant'].includes(message.role))
-    ?.createdAt || null
+  return messages.findLast((message) => ['user', 'assistant'].includes(message.role))?.createdAt || null
 }
 
 export function lastAssistantMessage(messages) {
-  return [...(messages || [])].reverse().find((message) => message.role === 'assistant')
+  return messages?.findLast((message) => message.role === 'assistant')
 }
 
 export function sessionBeforeUserMessage(session, messageId) {
@@ -235,7 +232,7 @@ export function sessionBeforeUserMessage(session, messageId) {
     contextSummaries,
     activeRun: null,
     lastMessageAt: lastVisibleMessageAt(messages),
-    lastUserMessageAt: [...messages].reverse().find((message) => message.role === 'user')?.createdAt || null
+    lastUserMessageAt: messages.findLast((message) => message.role === 'user')?.createdAt || null
   }
 }
 

@@ -19,7 +19,7 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 import mato_loop_backend.diagnostics.mcp as diagnostics_mcp
-from mato_loop_backend.api.routes import sessions
+from mato_loop_backend.api.routes import diagnostics, sessions
 from mato_loop_backend.db.session import AsyncSessionFactory, engine
 from mato_loop_backend.diagnostics import logs
 from mato_loop_backend.diagnostics.service import record_diagnostic_event, stop_diagnostic_writer
@@ -288,6 +288,24 @@ async def test_debug_mcp_loads_owner_model_defaults(monkeypatch) -> None:
     assert profile_ai.await_args_list[1].args[1:] == (user.id,)
 
 
+@pytest.mark.parametrize(("enabled", "same_owner", "extra", "status"), [
+    (False, True, {}, 403),
+    (True, False, {}, 403),
+    (True, True, {"content": "fixture"}, 422),
+])
+async def test_frontend_diagnostics_rejects_disabled_wrong_owner_or_unlisted_data(enabled, same_owner, extra, status) -> None:
+    user = UserAccount(id=uuid4(), is_admin=True, debug_token_hash="set" if enabled else None)
+    app = FastAPI()
+    app.include_router(diagnostics.router, prefix="/api")
+    app.dependency_overrides[require_user] = lambda: user
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/diagnostics/frontend", json={
+            "ownerId": str(user.id if same_owner else uuid4()),
+            "events": [{"kind": "longTask", "durationMs": 77, **extra}],
+        })
+    assert response.status_code == status
+
+
 async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
     if not request.config.getoption("--debug-db"):
         pytest.skip("requires --debug-db")
@@ -355,6 +373,7 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
     server, mcp_app = diagnostics_mcp.create_debug_mcp()
     app = FastAPI()
     app.include_router(sessions.router, prefix="/api")
+    app.include_router(diagnostics.router, prefix="/api")
     app.dependency_overrides[require_user] = lambda: first
     app.mount("/api/debug", mcp_app)
     transport = httpx.ASGITransport(app=app)
@@ -372,6 +391,15 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                 response.raise_for_status()
                 await stop_diagnostic_writer()
                 request_id = response.headers["X-Request-ID"]
+                sample = {"kind": "sessionOpen", "durationMs": 77, "correlationId": request_id, "variant": "cold"}
+                assert (await client.post("/api/diagnostics/frontend", json={
+                    "ownerId": str(first.id),
+                    "events": [
+                        {**sample, "sessionId": str(own.id)},
+                        {**sample, "sessionId": str(foreign.id), "durationMs": 90},
+                    ],
+                })).status_code == 204
+                await stop_diagnostic_writer()
                 async with streamable_http_client(
                     "https://matoloop.test/api/debug/mcp", http_client=client
                 ) as (read, write, _session_id):
@@ -383,6 +411,14 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                             "route": "/sessions/{session_id}", "correlation_id": request_id,
                             "since": started.isoformat(), "until": datetime.now(UTC).isoformat(),
                         })
+                        frontend = await mcp_session.call_tool("get_performance_summary", {
+                            "component": "frontend", "action": "sessionOpen",
+                        })
+                        assert [(row["count"], row["median"]) for row in frontend.structuredContent["items"]] == [(1, 77)]
+                        expired = await mcp_session.call_tool("get_performance_summary", {
+                            "until": (started - timedelta(days=15)).isoformat(),
+                        })
+                        assert expired.structuredContent["error"]["code"] == "validation.invalid"
                         filtered = await mcp_session.call_tool("get_diagnostics", {
                             "session_id": str(own.id), "tool_name": "read", "errors_only": True, "limit": 1,
                         })

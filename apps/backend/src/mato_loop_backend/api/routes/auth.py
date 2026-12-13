@@ -74,6 +74,7 @@ class AuthStatusResponse(BaseModel):
     user_id: str | None = None
     username: str | None = None
     is_admin: bool = False
+    performance_diagnostics_enabled: bool = False
     has_local_password: bool = True
     model_trust_enabled: bool = True
     warn_chat_interactive_preview: bool = True
@@ -85,6 +86,7 @@ def _identity_payload(user: UserAccount, settings: GeneralSettings) -> dict[str,
         "userId": str(user.id),
         "username": user.username,
         "isAdmin": user.is_admin,
+        "performanceDiagnosticsEnabled": user.is_admin and user.debug_token_hash is not None,
         "hasLocalPassword": user.password_hash is not None,
         "modelTrustEnabled": settings.model_trust_enabled,
         "warnChatInteractivePreview": settings.warn_chat_interactive_preview,
@@ -122,6 +124,7 @@ async def auth_status(
         authenticated=True,
         user_id=str(user.id),
         username=user.username,
+        performance_diagnostics_enabled=user.is_admin and user.debug_token_hash is not None,
         is_admin=user.is_admin,
         has_local_password=user.password_hash is not None,
         model_trust_enabled=settings.model_trust_enabled,

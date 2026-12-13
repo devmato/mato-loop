@@ -34,6 +34,7 @@ import MessageQuoteSelection from './MessageQuoteSelection.vue'
 import { renderMarkdown } from 'src/features/chat/markdown'
 import { verifyExternalImage } from 'src/features/chat/image-verification'
 import { mermaidErrorMessage, renderMermaid } from 'src/features/chat/mermaid'
+import { finishRenderTiming, startRenderTiming } from 'src/utils/performance-diagnostics'
 
 defineOptions({ name: 'MessageContent' })
 
@@ -92,6 +93,7 @@ function renderContent() {
   if (mermaidDialog.value) mermaidDialog.value = false
   renderTimer = null
   const version = ++renderVersion
+  const started = startRenderTiming('markdown')
   rendered.value = renderMarkdown(props.content, {
     codeCache,
     allowImages: props.allowImages,
@@ -102,6 +104,7 @@ function renderContent() {
     streaming: props.streaming,
     trustedImageOrigins: props.trustedImageOrigins
   })
+  finishRenderTiming('markdown', started)
   syncImageVerifications()
   if (props.streaming) {
     void nextTick(() => {

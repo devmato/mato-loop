@@ -1,4 +1,4 @@
-import { markRaw, toRaw } from 'vue'
+import { markRaw, toRaw, watch } from 'vue'
 import { api } from 'src/boot/axios'
 import { useApprovalStore } from 'src/stores/approvals'
 import { controlCenterRequestState, useControlCenterStore } from 'src/stores/control-center'
@@ -7,6 +7,7 @@ import { downloadMessageAttachmentFiles, releaseAttachmentDrafts } from 'src/fea
 import { compareSessions, defaultSessionOptions, lastAssistantMessage, mergeSessionSummary, sanitizedSessionOptions, sessionBeforeUserMessage, sessionCreatePayload, sessionScopeKey, sessionScopeParams, sortSessions } from 'src/features/chat/state'
 import { deleteChatOutboxEntries, saveChatOutboxEntries } from 'src/features/chat/outbox-storage'
 import { notifyError, withRemovalNotice } from 'src/utils/notifications'
+import { noteSessionTranscriptAvailable } from 'src/utils/performance-diagnostics'
 import { errorDescriptor } from 'src/utils/api-errors'
 import { SESSION_PAGE_SIZE, ACTIVE_TITLE_GENERATION_STATUSES, compareMessages, mergeMessages, notifyWorktreeFallback, sessionStateAfterMutation } from 'src/features/chat/model'
 import { useSessionTabsStore } from './session-tabs-store'
@@ -485,6 +486,7 @@ export const sessionsActions = {
       this.current = cached && !cached.historyStale
         ? { ...cached, messages: [...cached.messages], contextSummaries: [...(cached.contextSummaries || [])] } : null
       const warm = Boolean(this.current)
+      if (warm) noteSessionTranscriptAvailable(id)
       this.loading = Boolean(id) && !warm
       this.sessionVerifying = Boolean(id)
       this.sessionHistoryBridging = false
@@ -500,25 +502,7 @@ export const sessionsActions = {
         controlCenter.resetDraft()
       }
       if (this.runSessionId !== id || (!id && this.running && !this.runId)) {
-        clearTimeout(this.reconnectTimer)
-        this.reconnectTimer = null
-        this.reconnectAttempts = 0
-        this.eventSource?.close()
-        this.eventSource = null
-        this.runSessionId = null
-        this.runId = null
-        this.runAgentProfileId = null
-        this.running = false
-        this.stopping = false
-        this.cancelRequested = false
-        this.streamContent = ''
-        this.streamResearchSources = []
-        this.streamReasoning = null
-        this.streamContextSummary = null
-        this.streamModelName = null
-        this.processOutputs = {}
-        this.completedToolCallId = null
-        this.clearActivity()
+        this.clearRunTracking({ switchingSession: true })
       }
       if (!id) {
         return
@@ -637,19 +621,28 @@ export const sessionsActions = {
         const current = () => this.current?.id === id && this.sessionLoadVersion === version
           && this.current.firstView && !this.sessionRefreshPromise
         if (!current()) return
+        const controller = new AbortController()
+        const stopWatching = watch(current, (valid) => {
+          if (!valid) controller.abort()
+        }, { flush: 'sync' })
+        let response
         try {
-          const { data } = await api.get(`/sessions/${id}`, {
-            params: { viewMetadata: true }, suppressErrorToast: true
+          response = await api.get(`/sessions/${id}`, {
+            signal: controller.signal, params: { viewMetadata: true }, suppressErrorToast: true
           })
-          if (!current() || !data.viewMetadata) return
-          for (const field of detailFields) this.current[field] = data[field]
-          for (const field of ['archived', 'readOnly']) this.current[field] = data[field]
-          delete this.current.firstView
-          this.updateSessionSummary(this.current)
-          this.cacheSessionWindow(this.current)
         } catch (error) {
-          if (current() && sessionAccessFailed(error)) this.clearFailedSessionLoad(id, error)
+          if (!controller.signal.aborted && current() && sessionAccessFailed(error)) this.clearFailedSessionLoad(id, error)
+          return
+        } finally {
+          stopWatching()
         }
+        const { data } = response
+        if (controller.signal.aborted || !current() || !data.viewMetadata) return
+        for (const field of detailFields) this.current[field] = data[field]
+        for (const field of ['archived', 'readOnly']) this.current[field] = data[field]
+        delete this.current.firstView
+        this.updateSessionSummary(this.current)
+        this.cacheSessionWindow(this.current)
       }, 120)
     },
     clearFailedSessionLoad(id, error) {
@@ -712,7 +705,7 @@ export const sessionsActions = {
             if (this.current?.id === id) {
               // After a disconnect, bridge a gap larger than the newest page.
               // Normal live updates fetch single messages and never enter this loop.
-              const latest = queued.recoveryAnchor || [...(this.current.messages || [])].reverse().find((message) => message.role !== 'tool')
+              const latest = queued.recoveryAnchor || this.current.messages?.findLast((message) => message.role !== 'tool')
               let cursor = session.nextMessageCursor
               while (latest?.createdAt && cursor && !session.messages.some((message) => message.id === latest.id)
                 && Date.parse(session.messages[0]?.createdAt) >= Date.parse(latest.createdAt)) {
@@ -1090,7 +1083,7 @@ export const sessionsActions = {
       )
       return data
     },
-    clearRunTracking() {
+    clearRunTracking({ switchingSession = false } = {}) {
       const sessionId = this.runSessionId
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
@@ -1107,12 +1100,13 @@ export const sessionsActions = {
       this.streamResearchSources = []
       this.streamReasoning = null
       this.streamContextSummary = null
-      this.runWarnings = []
+      if (!switchingSession) this.runWarnings = []
       this.streamModelName = null
       this.processOutputs = {}
       this.completedToolCallId = null
       this.clearActivity()
-      if (sessionId) this.setSessionRunStatus(sessionId, null)
+      // Leaving a session detaches the stream, but its run can continue in the background.
+      if (sessionId && !switchingSession) this.setSessionRunStatus(sessionId, null)
     },
     setSessionRunStatus(sessionId, status) {
       if (this.current?.id === sessionId) this.current.activeRunStatus = status
@@ -1121,8 +1115,8 @@ export const sessionsActions = {
     updateSessionSummary(session) {
       if (session.archived) { this.removeCachedSession(session.id); return }
       const summary = { ...session }
-      const lastUserMessage = [...(session.messages || [])].reverse().find((message) => message.role === 'user')
-      if (lastUserMessage && !Object.hasOwn(session, 'lastUserMessageAt')) summary.lastUserMessageAt = lastUserMessage.createdAt
+      const lastUserMessage = !Object.hasOwn(session, 'lastUserMessageAt') && session.messages?.findLast((message) => message.role === 'user')
+      if (lastUserMessage) summary.lastUserMessageAt = lastUserMessage.createdAt
       delete summary.messages
       delete summary.contextSummaries
       delete summary.activeRun

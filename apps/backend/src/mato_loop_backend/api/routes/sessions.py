@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from dataclasses import replace
+from datetime import datetime
 from functools import partial
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -65,7 +66,7 @@ from mato_loop_backend.media.attachments import (
     processing_limits,
     safe_filename,
 )
-from mato_loop_backend.memory import effective_memory
+from mato_loop_backend.memory import EffectiveMemory, effective_memory
 from mato_loop_backend.models import (
     AgentRun,
     ChatSession,
@@ -154,6 +155,11 @@ def _raise_api_error(exc: session_service.SessionServiceError) -> None:
         field=exc.field,
         params=exc.params,
     ) from exc
+
+
+def _capture_session_request(user: UserAccount, variant: str, *, session_id: UUID | None = None) -> None:
+    if user.is_admin and user.debug_token_hash is not None:
+        capture_request_diagnostic(user.id, session_id=session_id, variant=variant)
 
 
 async def _mutable_session(
@@ -404,30 +410,34 @@ async def _session_payload(
     memory_settings: MemorySettings | None = None,
     archived: bool | None = None,
     workspace_context: dict[str, Any] | None = None,
+    metadata_only: bool = False,
 ) -> dict[str, Any]:
     if archived is None:
         archived = await is_session_archived(db, item)
-    if workspace_context is None:
+    if workspace_context is None and not metadata_only:
         workspace_context = await session_service.workspace_context(db, item)
     if item.memory_mode == MemoryMode.DISABLED.value:
-        return {**session_payload(
-            item,
-            effective_memory_mode=MemoryMode.DISABLED,
-            memory_tools_available=False,
-            memory_unavailable_reason="memory.sessionDisabled",
-            workspace_context=workspace_context,
-            last_message_at=last_message_at,
-            has_unread_messages=has_unread_messages,
-        ), "archived": archived}
-    ai = session_ai if session_ai is not None else apply_session_ai(
-        base_ai if base_ai is not None else await load_effective_ai(db, item.user_id), item
-    )
-    memory = memory_settings if memory_settings is not None else await SettingsStore.load(
-        db, MemorySettings, user_id=item.user_id
-    )
-    model_id = ai.default_model_id
-    model = _model_for_session(ai, model_id) if _model_available(ai, model_id) else None
-    state = effective_memory(item, memory, _provider_for_session(ai, model), model)
+        state = EffectiveMemory(False, False, False, "memory.sessionDisabled")
+    else:
+        ai = session_ai if session_ai is not None else apply_session_ai(
+            base_ai if base_ai is not None else await load_effective_ai(db, item.user_id), item
+        )
+        memory = memory_settings if memory_settings is not None else await SettingsStore.load(
+            db, MemorySettings, user_id=item.user_id
+        )
+        model_id = ai.default_model_id
+        model = _model_for_session(ai, model_id) if _model_available(ai, model_id) else None
+        state = effective_memory(item, memory, _provider_for_session(ai, model), model)
+    if metadata_only:
+        return {
+            "archived": archived,
+            "readOnly": item.parent_session_id is not None,
+            "lastMessageAt": last_message_at.isoformat() if isinstance(last_message_at, datetime) else None,
+            "hasUnreadMessages": has_unread_messages,
+            "effectiveMemoryMode": state.mode.value,
+            "memoryToolsAvailable": state.tools_enabled,
+            "memoryUnavailableReason": state.unavailable_reason,
+        }
     return {**session_payload(
         item,
         effective_memory_mode=state.mode,
@@ -525,6 +535,7 @@ async def list_sessions(
     session_ids: Annotated[list[UUID] | None, Query(alias="sessionIds", max_length=100)] = None,
     view: Literal["full", "status"] = "full",
 ) -> dict[str, Any]:
+    _capture_session_request(user, "status" if view == "status" else "list")
     try:
         return await session_service.list_sessions(
             db,
@@ -877,12 +888,13 @@ async def get_session(
     if item is None:
         raise ApiError(404, "session.notFound")
     first_view = first_view and history_preview
-    if user.is_admin and user.debug_token_hash is not None:
-        variant = "metadata" if view_metadata else "firstView" if first_view else "preview" if history_preview else "detail"
-        capture_request_diagnostic(user.id, session_id=item.id, variant=variant)
+    variant = "metadata" if view_metadata else "firstView" if first_view else "preview" if history_preview else "detail"
+    _capture_session_request(user, variant, session_id=item.id)
     if view_metadata:
         with request_phase("sessionMetadata"):
-            return await session_service.session_view_metadata(db, item, _session_payload)
+            return await session_service.session_view_metadata(
+                db, item, partial(_session_payload, metadata_only=True),
+            )
     with request_phase("sessionDetail"):
         return await session_service.session_detail_payload(
             db,
@@ -918,6 +930,7 @@ async def get_session_statistics(
 ) -> SessionChatUsage:
     if await _owned_session(db, session_id, user.id) is None:
         raise ApiError(404, "session.notFound")
+    _capture_session_request(user, "modelStatistics" if model_id is not None else "statistics", session_id=session_id)
     if model_id is None:
         return await session_chat_usage(db, session_id, user.id)
     settings = await load_effective_ai(db, user.id)
@@ -942,17 +955,20 @@ async def get_session_messages(
         raise ApiError(404, "session.notFound")
     if newer and cursor is None:
         raise ApiError(400, "validation.invalid", field="cursor")
+    _capture_session_request(user, "newer" if newer else "older" if cursor else "messages", session_id=session_id)
     try:
-        messages, context_summaries, next_cursor = await session_service.session_message_page(
-            db,
-            session_id,
-            page_size=page_size,
-            cursor=cursor,
-            newer=newer,
-        )
+        with request_phase("historyPage"):
+            messages, context_summaries, next_cursor = await session_service.session_message_page(
+                db,
+                session_id,
+                page_size=page_size,
+                cursor=cursor,
+                newer=newer,
+            )
     except session_service.SessionServiceError as exc:
         _raise_api_error(exc)
-    attributions = await session_service.message_attributions(db, messages)
+    with request_phase("historyAttributions"):
+        attributions = await session_service.message_attributions(db, messages)
     with serialization_timing():
         return {
             "items": [
@@ -980,14 +996,17 @@ async def get_session_message_window(
 ) -> dict[str, Any]:
     if await _owned_session(db, session_id, user.id) is None:
         raise ApiError(404, "session.notFound")
+    _capture_session_request(user, "window", session_id=session_id)
     try:
-        window = await session_service.session_message_window(db, session_id, message_id)
+        with request_phase("historyPage"):
+            window = await session_service.session_message_window(db, session_id, message_id)
     except session_service.SessionServiceError as exc:
         _raise_api_error(exc)
     if window is None:
         return {"requiresPaging": True}
     messages, summaries, next_cursor, newer_cursor = window
-    attributions = await session_service.message_attributions(db, messages)
+    with request_phase("historyAttributions"):
+        attributions = await session_service.message_attributions(db, messages)
     with serialization_timing():
         return {
             "items": [
@@ -1012,6 +1031,7 @@ async def get_session_children(
 ) -> list[dict[str, Any]]:
     if await _owned_session(db, session_id, user.id) is None:
         raise ApiError(404, "session.notFound")
+    _capture_session_request(user, "children", session_id=session_id)
     latest_run_id = (
         select(AgentRun.id)
         .where(AgentRun.session_id == ChatSession.id, AgentRun.parent_run_id.is_(None))
@@ -1056,20 +1076,24 @@ async def get_session_message(
 ) -> dict[str, Any]:
     if await _owned_session(db, session_id, user.id) is None:
         raise ApiError(404, "session.notFound")
-    message = await db.scalar(
-        select(Message)
-        .where(Message.id == message_id, Message.session_id == session_id)
-        .options(selectinload(Message.attachments))
-    )
+    _capture_session_request(user, "compactMessage" if compact else "message", session_id=session_id)
+    with request_phase("historyMessages"):
+        message = await db.scalar(
+            select(Message)
+            .where(Message.id == message_id, Message.session_id == session_id)
+            .options(selectinload(Message.attachments))
+        )
     if message is None:
         raise ApiError(404, "session.messageNotFound")
-    attributions = await session_service.message_attributions(db, [message])
-    return message_payload(
-        message,
-        attribution=attributions.get(message.id),
-        attribution_resolved=True,
-        compact=compact,
-    )
+    with request_phase("historyAttributions"):
+        attributions = await session_service.message_attributions(db, [message])
+    with serialization_timing():
+        return message_payload(
+            message,
+            attribution=attributions.get(message.id),
+            attribution_resolved=True,
+            compact=compact,
+        )
 
 
 @router.post("/{session_id}/read")

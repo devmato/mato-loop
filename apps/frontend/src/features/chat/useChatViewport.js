@@ -1,4 +1,5 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { positionedSessionCandidate, reportPositionedSession } from 'src/utils/performance-diagnostics'
 import { mergeMessages } from './model'
 import {
   chatBottomDistance,
@@ -33,6 +34,7 @@ export function useChatViewport({
   const showHistoryProgress = ref(false)
   const highlightedMessageId = ref(null)
   let target, observer, operation, scheduledFrame, userScrollTimer, highlightTimer
+  let diagnosticsFrame
   let disposed = false
   let pending = false
   let resetSizes = false
@@ -72,9 +74,10 @@ export function useChatViewport({
     const index = displayMessages.value.findIndex(message => rowId(message) === anchor.id)
     return index >= 0 ? index : displayMessages.value.findIndex(message => message.id === anchor.messageId)
   }
-  const isCurrent = request => !disposed && active.value && operation === request
+  const matchesView = request => !disposed && active.value
     && virtualScroll.value === request.view && chat.current?.id === request.sessionId
     && routeSessionId.value === request.routeId
+  const isCurrent = request => operation === request && matchesView(request)
 
   function cancelLayout() {
     clearTimeout(highlightTimer)
@@ -200,6 +203,31 @@ export function useChatViewport({
     return find
   }
 
+  function reportVisiblePosition(request, searchedMessage, element) {
+    if (!tabs || request.preserve) return
+    const deepLink = Boolean(routeMessageId.value)
+    const action = positionedSessionCandidate(request.routeId, deepLink)
+    if (!action || deepLink && !searchedMessage) return
+    if (diagnosticsFrame != null) window.cancelAnimationFrame(diagnosticsFrame)
+    // Vue removes the invisible/inert state before the next browser frame.
+    // A visible positioned frame is a rendering opportunity, not a paint timestamp.
+    diagnosticsFrame = window.requestAnimationFrame(() => {
+      diagnosticsFrame = null
+      if (!matchesView(request) || transcriptPreparing.value || positionLoadFailed.value
+        || positionedSessionCandidate(routeSessionId.value, Boolean(routeMessageId.value)) !== action) return
+      const row = element === true ? request.view.$el : element
+      if (!target?.contains(row) || row.closest('[inert]') || window.getComputedStyle(row).visibility !== 'visible') return
+      const viewport = target.getBoundingClientRect()
+      const rect = row.getBoundingClientRect()
+      const left = Math.max(0, viewport.left, rect.left)
+      const top = Math.max(0, viewport.top, rect.top)
+      const right = Math.min(window.innerWidth, viewport.right, rect.right)
+      const bottom = Math.min(window.innerHeight, viewport.bottom, rect.bottom)
+      if (left >= right || top >= bottom) return
+      if (row.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))) reportPositionedSession(action)
+    })
+  }
+
   // Use one operation for every position change. A visible anchor captured before
   // Vue replaces rows is restored before paint, even during an older-page gesture.
   async function layoutTranscript(preservation = null) {
@@ -271,6 +299,7 @@ export function useChatViewport({
       }
       if (revealMessageId === messageId) revealMessageId = null
       if (!followingBottom.value) readingAnchor = captureAnchor() || anchor
+      reportVisiblePosition(request, searchedMessage, element)
       if (!messageId && !preserve) maybeLoadOlderHistory()
       return true
     } finally {
@@ -623,6 +652,7 @@ export function useChatViewport({
   onBeforeUnmount(() => {
     savePosition()
     disposed = true
+    if (diagnosticsFrame != null) window.cancelAnimationFrame(diagnosticsFrame)
     cancelLayout()
     resetHistoryPaging()
     stopUserScroll()

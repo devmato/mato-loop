@@ -1338,6 +1338,20 @@ describe('chat drafts', () => {
     expect(chat.current.messages.map((message) => message.id)).toEqual(['new'])
   })
 
+  it('aborts pending first-view metadata when leaving the session', async () => {
+    vi.useFakeTimers()
+    api.get.mockResolvedValueOnce({ data: { id: 'session-1', messages: [], firstView: true } })
+    api.get.mockImplementationOnce((_, { signal }) => new Promise((_, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }))
+    const chat = useChatStore()
+    await chat.loadSession('session-1')
+    await vi.advanceTimersByTimeAsync(120)
+    await chat.loadSession(null)
+
+    expect(api.get.mock.calls.find(([, config]) => config?.params?.viewMetadata)?.[1].signal?.aborted).toBe(true)
+  })
+
   it('shows a recent session immediately and shares its in-flight reconciliation', async () => {
     const chat = useChatStore()
     chat.applySessionResult({ id: 'session-1', messages: [{ id: 'cached', role: 'user' }], nextMessageCursor: 'cached' })

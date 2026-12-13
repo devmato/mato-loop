@@ -35,7 +35,8 @@ describe('auth store', () => {
         authenticated: true,
         user_id: 'user-1',
         username: 'viktor',
-        is_admin: true
+        is_admin: true,
+        performance_diagnostics_enabled: true
       }
     })
     const auth = useAuthStore()
@@ -45,6 +46,7 @@ describe('auth store', () => {
     expect(auth.authenticated).toBe(true)
     expect(auth.userId).toBe('user-1')
     expect(auth.isAdmin).toBe(true)
+    expect(auth.performanceDiagnosticsEnabled).toBe(true)
     await useChatStore().outboxLoadPromise
     expect(api.get.mock.calls.map(([url]) => url)).toEqual(['/auth/status', '/sessions/message-queue'])
     expect(api.get).toHaveBeenCalledWith('/auth/status')

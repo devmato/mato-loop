@@ -88,7 +88,7 @@ export const streamActions = {
       }
       let finished = false
       // Capture before replayed completion events can promote a newer message.
-      let recoveryAnchor = [...(this.current?.messages || [])].reverse().find((message) => message.role !== 'tool')
+      let recoveryAnchor = this.current?.messages?.findLast((message) => message.role !== 'tool')
       this.eventSource = markRaw(source)
       this.runSessionId = sessionId
       this.runId = runId
@@ -97,25 +97,17 @@ export const streamActions = {
       if (!run.reconnecting) this.runWarnings = []
       if (run.status) this.setSessionRunStatus(sessionId, run.status)
       this.streamModelName = run.modelName || this.streamModelName
+      const resumedPhase = ['waiting_approval', 'waiting_input', 'queued'].includes(run.status)
+        ? run.status : 'preparing_context'
       source.onopen = () => {
         if (this.eventSource !== source) return
         if (useSubagentStore().parentId === sessionId) void useSubagentStore().loadChildren()
         this.reconnectAttempts = 0
         if (this.activity.phase === 'reconnecting') {
-          const connectedPhase = run.status === 'waiting_approval' || run.status === 'waiting_input'
-            ? run.status
-            : run.status === 'queued' ? 'queued' : 'preparing_context'
-          this.setActivity(connectedPhase, { ...run, startedAt: run.createdAt })
+          this.setActivity(resumedPhase, { ...run, startedAt: run.createdAt })
         }
       }
-      if (run.reconnecting) {
-        this.setActivity('reconnecting', { ...run, startedAt: run.createdAt })
-      } else {
-        const resumedPhase = run.status === 'waiting_approval' || run.status === 'waiting_input'
-          ? run.status
-          : run.status === 'queued' ? 'queued' : 'preparing_context'
-        this.setActivity(resumedPhase, { ...run, startedAt: run.createdAt })
-      }
+      this.setActivity(run.reconnecting ? 'reconnecting' : resumedPhase, { ...run, startedAt: run.createdAt })
       source.addEventListener('run.started', (event) => {
         if (this.eventSource !== source) return
         const payload = JSON.parse(event.data)
@@ -145,7 +137,7 @@ export const streamActions = {
         showStreamText(payload.content)
         void reconciliation.then((session) => {
           if (session && this.eventSource === source) {
-            recoveryAnchor = [...(session.messages || [])].reverse().find((message) => message.role !== 'tool')
+            recoveryAnchor = session.messages?.findLast((message) => message.role !== 'tool')
           }
         }).catch(() => {})
         void useApprovalStore().fetchPending().catch(() => {})
@@ -541,14 +533,8 @@ export const streamActions = {
         void useAgentIdentityStore().fetchIdentity({ suppressErrorToast: true }).catch(() => {})
         if (titleGenerationActive) void this.refreshGeneratedTitle(sessionId)
       }
-      source.addEventListener('run.failed', () => {
-        if (this.eventSource !== source) return
-        finish()
-      })
-      for (const name of ['run.completed', 'run.cancelled']) {
-        source.addEventListener(name, () => {
-          finish()
-        })
+      for (const name of ['run.failed', 'run.completed', 'run.cancelled']) {
+        source.addEventListener(name, finish)
       }
       source.onerror = async () => {
         if (this.eventSource !== source) return

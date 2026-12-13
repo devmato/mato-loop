@@ -301,6 +301,7 @@ import SubagentInspector from 'src/features/subagents/SubagentInspector.vue'
 import { isActiveSubagent, useSubagentStore } from 'stores/subagents'
 import { useAgentProfileStore } from 'stores/agent-profiles'
 import { useApprovalStore } from 'stores/approvals'
+import { useAuthStore } from 'stores/auth'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
 import { useExecutionAgentStore } from 'stores/execution-agents'
@@ -326,6 +327,9 @@ import {
 import { apiErrorMessage } from 'src/utils/api-errors'
 import { reuseList } from 'src/utils/api-snapshot'
 import { notifyError } from 'src/utils/notifications'
+import {
+  cancelSessionOpen, finishRenderTiming, startRenderTiming, startSessionOpen
+} from 'src/utils/performance-diagnostics'
 
 defineOptions({ name: 'ChatPage' })
 
@@ -415,6 +419,21 @@ const liveWorkHistory = computed(() => ({
   activeDurationMs: chat.activity.activeDurationMs,
   activeDurationUpdatedAt: chat.activity.activeDurationUpdatedAt
 }))
+// Register before navigation starts loading, so synchronous cache adoption and requests are included.
+const auth = useAuthStore()
+watch(() => auth.performanceDiagnosticsEnabled, (enabled, wasEnabled, onCleanup) => {
+  if (!enabled) return
+  const stopNavigation = watch([
+    () => route.query.session, () => route.query.message, () => route.query.subagent
+  ], ([session, message, subagent], [previousSession, previousMessage], onNavigate) => {
+    if (typeof session !== 'string' || typeof subagent === 'string') return
+    const deepLink = typeof message === 'string' && Boolean(message)
+    if (session === previousSession && (!deepLink || message === previousMessage)) return
+    const action = startSessionOpen(session, deepLink, chat.current?.id === session)
+    if (action) onNavigate(() => cancelSessionOpen(action))
+  }, { immediate: wasEnabled === undefined, flush: 'sync' })
+  onCleanup(stopNavigation)
+}, { immediate: true })
 const { routeSessionId, routeProjectId, routeMessageId, routeSubagentId, routeSession,
   destination, personalRequested, newSessionRequested, audioNavigationPending, loadRouteSession } = useChatNavigation({
   chat, route, router, composer, controlCenter, subagents, projects, transcriptPositioned
@@ -542,10 +561,9 @@ const activeQuestion = computed(() => sessionQuestions.value[0] || null)
 const hasStreamText = computed(() => Boolean(chat.streamContent))
 const readStreamText = () => chat.streamContent
 const readProcessOutput = toolCallId => chat.processOutputs[toolCallId]
-const transcript = computed(() => buildChatTranscript(
-  chat.current?.messages,
-  sessionApprovals.value,
-  {
+const transcript = computed(() => {
+  const started = startRenderTiming('transcript')
+  const result = buildChatTranscript(chat.current?.messages, sessionApprovals.value, {
     running: chat.running && chat.activity.phase !== 'submitting',
     runId: chat.runId || chat.current?.activeRun?.id,
     toolExecutionActive: chat.activity.phase === 'processing_tool',
@@ -565,8 +583,10 @@ const transcript = computed(() => buildChatTranscript(
       streaming: hasStreamText.value,
       workHistory: liveWorkHistory.value
     } : null
-  }
-))
+  })
+  if (started != null) finishRenderTiming('transcript', started, chat.current?.id)
+  return result
+})
 const sessionSubagents = computed(() => subagents.parentId === routeSessionId.value ? subagents.children : emptyItems)
 const activeSubagents = computed(() => sessionSubagents.value.filter(isActiveSubagent))
 const childrenByMessage = computed(() => {

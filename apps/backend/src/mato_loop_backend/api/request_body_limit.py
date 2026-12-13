@@ -18,11 +18,16 @@ MAIL_UPLOAD_REQUEST_LIMIT = ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES + _MULTIPART_OVER
 WORKSPACE_FILE_EDIT_REQUEST_LIMIT = 6 * 16 * 1024 * 1024 + 64 * 1024
 QUESTION_ANSWERS_REQUEST_LIMIT = 8 * 1024 * 1024
 AGENT_PROFILE_REQUEST_LIMIT = 256 * 1024
+FRONTEND_DIAGNOSTICS_REQUEST_LIMIT = 16 * 1024
 _TOO_LARGE_BODY = json.dumps(
     error_payload("attachment.tooLarge"), separators=(",", ":")
 ).encode("utf-8")
 _FILE_TOO_LARGE_BODY = json.dumps(
     error_payload("file.tooLarge"), separators=(",", ":")
+).encode("utf-8")
+_DIAGNOSTICS_TOO_LARGE_BODY = json.dumps(
+    error_payload("validation.tooLong", field="events", params={"maxLength": FRONTEND_DIAGNOSTICS_REQUEST_LIMIT}),
+    separators=(",", ":"),
 ).encode("utf-8")
 _QUESTION_ANSWER_TOO_LARGE_BODY = json.dumps(
     error_payload("question.answerTooLarge"), separators=(",", ":")
@@ -92,6 +97,8 @@ def _request_limit(scope: Scope) -> int | None:
         return MAIL_UPLOAD_REQUEST_LIMIT
     if method != "POST":
         return None
+    if path == "/api/diagnostics/frontend":
+        return FRONTEND_DIAGNOSTICS_REQUEST_LIMIT
     if len(parts) == 5 and parts[1:3] == ["api", "browsers"] and parts[4] == "upload":
         return 64 * 1024 * 1024 + _MULTIPART_OVERHEAD_BYTES
     if _is_question_answer_path(path):
@@ -148,6 +155,8 @@ class MediaRequestBodyLimitMiddleware:
             error_body = _PERSONA_PROFILE_TOO_LARGE_BODY
         elif _is_question_answer_path(path):
             error_body = _QUESTION_ANSWER_TOO_LARGE_BODY
+        elif path == "/api/diagnostics/frontend":
+            error_body = _DIAGNOSTICS_TOO_LARGE_BODY
         else:
             error_body = _TOO_LARGE_BODY
 

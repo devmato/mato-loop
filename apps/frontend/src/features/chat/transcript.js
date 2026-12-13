@@ -37,6 +37,7 @@ export function retryAvailableForMessage(message, messages = [], running = false
 }
 
 export function withQueuedTranscriptMessages(messages, queuedMessages, sendingId, pendingId) {
+  if (!queuedMessages.length) return messages
   const sentIds = new Set(messages.flatMap((message) => [message.id, message.requestId]))
   const pausedEntries = new Map(queuedMessages.filter((entry) => entry.paused)
     .map((entry) => [entry.sentMessageId || entry.id, entry.id]))
@@ -109,13 +110,14 @@ export function buildChatTranscript(
     liveMessage = null
   } = {}
 ) {
-  const latestUser = messages.findLast((message) => message.role === 'user')
+  let lastUserIndex = messages.findLastIndex((message) => message.role === 'user')
+  const latestUser = messages[lastUserIndex]
   const continuingLatestUser = running && runId && latestUser?.continuationRunId === runId
   if (liveMessage) {
     if (runId && !liveMessage.runId) liveMessage = { ...liveMessage, runId }
     // The status can follow a direct message immediately. Streamed text still belongs to its source.
     const followDirectMessage = continuingLatestUser && !hasMessageText(liveMessage)
-    const originIndex = followDirectMessage ? messages.lastIndexOf(latestUser)
+    const originIndex = followDirectMessage ? lastUserIndex
       : liveMessage.userMessageId
         ? messages.findIndex((message) => message.id === liveMessage.userMessageId)
         : messages.findIndex((message) => (!runId || !message.runId || message.runId === runId)
@@ -125,6 +127,7 @@ export function buildChatTranscript(
     if (!liveMessage.userMessageId || originIndex >= 0) {
       const index = nextUserIndex < 0 ? messages.length : nextUserIndex
       messages = [...messages.slice(0, index), liveMessage, ...messages.slice(index)]
+      if (index <= lastUserIndex) lastUserIndex += 1
     }
   }
   const results = new Map()
@@ -138,7 +141,7 @@ export function buildChatTranscript(
       }
     }
     if (message.role !== 'tool' || !message.toolCallId) continue
-    const carrier = [...(carriers.get(message.toolCallId) || [])].reverse().find((candidate) => (
+    const carrier = carriers.get(message.toolCallId)?.findLast((candidate) => (
       !candidate.runId || !message.runId || candidate.runId === message.runId
     ))
     if (!carrier) continue
@@ -154,10 +157,6 @@ export function buildChatTranscript(
 
   const questionsByToolCall = new Map(questions.map((question) => [`${question.runId || ''}:${question.toolCallId}`, question]))
 
-  let lastUserIndex = -1
-  messages.forEach((message, index) => {
-    if (message.role === 'user') lastUserIndex = index
-  })
   const liveContinuation = continuingLatestUser && liveMessage && messages.lastIndexOf(liveMessage) > lastUserIndex
 
   const matchedApprovalIds = new Set()
@@ -203,7 +202,7 @@ export function buildChatTranscript(
       }),
       workHistory: null
     }))
-  const latestUserTime = Date.parse(messages[lastUserIndex]?.createdAt || '')
+  const latestUserTime = Date.parse(latestUser?.createdAt || '')
   const summaryMessages = contextSummaries.map((summary) => {
     const summaryTime = Date.parse(summary.createdAt || '')
     return {
@@ -263,20 +262,19 @@ export function buildChatTranscript(
     if (!assistantSection.length) return
     const live = assistantSection.find((message) => message.id === liveMessage?.id)
     const liveHistory = live ? liveMessage.workHistory : null
-    const reversedSection = [...assistantSection].reverse()
     const currentTurn = running && (!runId || !sectionRunId || sectionRunId === runId) && assistantSection.some((message) => (
       message === live || message._sourceIndex > lastUserIndex || (!liveContinuation && (
         message.contextSummaryEntry?.current || message.toolCalls.some((tool) => tool.active || tool.approval || tool.question)
       ))
     ))
-    const lastResponse = reversedSection.find((message) => hasMessageText(message) || message.toolCalls.length)
+    const lastResponse = assistantSection.findLast((message) => hasMessageText(message) || message.toolCalls.length)
     const endTurn = lastResponse?.toolCalls.length === 1 ? lastResponse.toolCalls[0] : null
     const silentEnd = !currentTurn && endTurn?.tool.name === 'end_turn' && !endTurn.result?.error
       && /^\{\s*"ended"\s*:\s*true\s*\}$/u.test(endTurn.result?.content ?? '')
       && !assistantSection.some((message) => message.kind === 'runtime_error' || message.generationStatus === 'interrupted')
     // A silent end adds no reply, but it does not retract the last persisted status message.
     const finalAnswer = silentEnd
-      ? reversedSection.find((message) => message.content?.trim())
+      ? assistantSection.findLast((message) => message.content?.trim())
       : finalAssistantAnswer(assistantSection)
     if (finalAnswer && !finalAnswer.continuationSegment) {
       const partial = assistantSection.filter((message) => message.continuationSegment && message.content)
@@ -307,26 +305,26 @@ export function buildChatTranscript(
         : []),
       ...message.toolCalls.filter((item) => !silentEnd || item !== endTurn).map((item) => ({ ...item, type: 'tool' }))
     ])
-    const reasoningItems = workEntries
-      .filter((entry) => entry.type === 'reasoning')
-      .map((entry) => entry.reasoning)
     const historyCarrier = assistantSection.find((message) => message.agentProfileId) || assistantSection[0]
     const carrier = finalAnswer || historyCarrier
     carrier.agentProfileId ||= historyCarrier.agentProfileId
-    carrier.preparedReply = [...workEntries].reverse().find((entry) => (
+    carrier.preparedReply = workEntries.findLast((entry) => (
       entry.type === 'tool' && entry.result?.preparedReply
     ))?.result.preparedReply || null
-    const finalCreatedAt = reversedSection.find((message) => message.createdAt)?.createdAt || null
-    const activeDurationMs = reversedSection.find((message) => (
+    const finalCreatedAt = assistantSection.findLast((message) => message.createdAt)?.createdAt || null
+    const activeDurationMs = assistantSection.findLast((message) => (
       Number.isInteger(message.activeDurationMs) && message.activeDurationMs >= 0
     ))?.activeDurationMs ?? null
     if (workEntries.length || (!silentEnd && Number.isInteger(activeDurationMs)) || liveHistory) {
-      const durations = reasoningItems.map((item) => item.observedDurationMs).filter(Number.isFinite)
+      const observedDurationMs = workEntries.reduce((total, { type, reasoning }) => {
+        const duration = type === 'reasoning' ? reasoning.observedDurationMs : null
+        return Number.isFinite(duration) ? (total ?? 0) + duration : total
+      }, null)
       carrier.workHistory = {
         id: continuedHistoryId || `work-history-${turnRenderId || historyCarrier.id}`,
         entries: workEntries,
         ...(silentEnd ? { silentEnd: true } : {}),
-        observedDurationMs: durations.length ? durations.reduce((total, value) => total + value, 0) : null,
+        observedDurationMs,
         activeDurationMs: liveHistory?.activeDurationMs ?? activeDurationMs,
         activeDurationUpdatedAt: liveHistory?.activeDurationUpdatedAt || null,
         startedAt: turnStartedAt,
@@ -349,7 +347,7 @@ export function buildChatTranscript(
     const effectiveTrust = trustLevels.includes('private')
       ? 'private'
       : trustLevels.includes('public') ? 'public' : null
-    const finalModelName = reversedSection.find((message) => message.modelName)?.modelName || null
+    const finalModelName = assistantSection.findLast((message) => message.modelName)?.modelName || null
     const hasContent = assistantSection.some(hasMessageText)
 
     for (const message of assistantSection) {

@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from collections import deque
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -19,7 +20,7 @@ logger = logging.getLogger("mato_loop_backend.diagnostics")
 RETENTION_DAYS = 14
 # ponytail: process-wide cap; add per-user queues only if diagnostics throughput needs it.
 MAX_PENDING_EVENTS = 1_000
-_pending_events: deque[tuple[tuple[Any, ...], dict[str, Any]]] = deque()
+_pending_events: deque[tuple[Callable[..., Awaitable[None]], tuple[Any, ...], dict[str, Any]]] = deque()
 _writer_task: asyncio.Task[None] | None = None
 
 
@@ -56,6 +57,34 @@ async def diagnostic_access_active(db: Any, user_id: UUID) -> bool:
     return isinstance(enabled, UUID)
 
 
+async def _store_diagnostics(db: AsyncSession, events: list[DiagnosticEvent]) -> None:
+    if not events:
+        return
+    # Share the lock with budget changes and writers in other processes.
+    settings = await SettingsStore.load(db, GeneralSettings, for_update=True)
+    budget = settings.debug_storage_budget_bytes
+    stored = await db.scalar(select(func.coalesce(func.sum(DiagnosticEvent.payload_bytes), 0)))
+    added = 0
+    for row in events:
+        encoded = json.dumps(row.payload, ensure_ascii=False, default=str).encode()
+        size = len(encoded)
+        if size > budget:
+            encoded = json.dumps({
+                "truncated": True, "originalBytes": size, "availableKeys": sorted(row.payload),
+            }, ensure_ascii=False).encode()
+            size = len(encoded)
+            if stored + added + size > budget:
+                continue
+        row.payload = json.loads(encoded)
+        row.payload_bytes = size
+        db.add(row)
+        added += size
+    if stored + added > budget and added:
+        await db.flush()
+        await prune_diagnostic_events(db, budget, excess_bytes=stored + added - budget)
+    await db.commit()
+
+
 async def record_diagnostic_event(
     user_id: UUID,
     event_type: str,
@@ -88,59 +117,61 @@ async def record_diagnostic_event(
                 )
             ) is None:
                 return
-            # Share the lock with budget changes and other diagnostic writers across processes.
-            settings = await SettingsStore.load(db, GeneralSettings, for_update=True)
-            budget = settings.debug_storage_budget_bytes
-            payload = payload or {}
-            encoded = json.dumps(payload, ensure_ascii=False, default=str).encode()
-            size = len(encoded)
-            stored = await db.scalar(select(func.coalesce(func.sum(DiagnosticEvent.payload_bytes), 0)))
-            if size > budget:
-                # Do not let a single oversized event evict history, even for its metadata.
-                encoded = json.dumps({
-                    "truncated": True, "originalBytes": size, "availableKeys": sorted(payload),
-                }, ensure_ascii=False).encode()
-                size = len(encoded)
-                if stored + size > budget:
-                    return
-            db.add(DiagnosticEvent(
+            await _store_diagnostics(db, [DiagnosticEvent(
                 user_id=user_id,
                 session_id=session_id,
                 run_id=run_id,
                 component=component,
                 event_type=event_type,
                 correlation_id=str(correlation_id) if correlation_id is not None else None,
-                payload=json.loads(encoded),
-                payload_bytes=size,
+                payload=payload or {},
                 created_at=occurred_at or datetime.now(UTC),
-            ))
-            if stored + size > budget:
-                await db.flush()
-                await prune_diagnostic_events(db, budget, excess_bytes=stored + size - budget)
-            await db.commit()
+            )])
     except Exception as exc:
         logger.error(
             "Could not persist diagnostic event %s (%s)", event_type, type(exc).__name__
         )
 
 
-def schedule_diagnostic_event(*args: Any, **kwargs: Any) -> None:
-    """Record diagnostics outside the agent's critical path."""
+async def _record_frontend_diagnostics(user_id: UUID, events: list[DiagnosticEvent]) -> None:
+    try:
+        async with AsyncSessionFactory() as db:
+            if not await diagnostic_access_active(db, user_id):
+                return
+            session_ids = {row.session_id for row in events if row.session_id is not None}
+            owned = set(await db.scalars(select(ChatSession.id).where(
+                ChatSession.id.in_(session_ids), ChatSession.user_id == user_id,
+            ))) if session_ids else set()
+            await _store_diagnostics(db, [row for row in events if row.session_id is None or row.session_id in owned])
+    except Exception as exc:
+        logger.error("Could not persist frontend diagnostics (%s)", type(exc).__name__)
+
+
+def _enqueue(writer: Callable[..., Awaitable[None]], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
     global _writer_task
     if len(_pending_events) >= MAX_PENDING_EVENTS:
         logger.warning("Diagnostic event dropped because the pending limit was reached")
         return
-    kwargs["occurred_at"] = datetime.now(UTC)
-    _pending_events.append((args, kwargs))
+    _pending_events.append((writer, args, kwargs))
     if _writer_task is None or _writer_task.done():
         _writer_task = asyncio.create_task(_write_pending_events())
+
+
+def schedule_diagnostic_event(*args: Any, **kwargs: Any) -> None:
+    """Record diagnostics outside the agent's critical path."""
+    kwargs["occurred_at"] = datetime.now(UTC)
+    _enqueue(record_diagnostic_event, args, kwargs)
+
+
+def schedule_frontend_diagnostics(user_id: UUID, events: list[DiagnosticEvent]) -> None:
+    _enqueue(_record_frontend_diagnostics, (user_id, events), {})
 
 
 async def _write_pending_events() -> None:
     # Queue before checkout: the database already serializes diagnostic writes.
     while _pending_events:
-        args, kwargs = _pending_events.popleft()
-        await record_diagnostic_event(*args, **kwargs)
+        writer, args, kwargs = _pending_events.popleft()
+        await writer(*args, **kwargs)
 
 
 async def stop_diagnostic_writer() -> None:

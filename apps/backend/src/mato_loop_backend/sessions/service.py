@@ -36,7 +36,11 @@ from mato_loop_backend.agent.session_settings import RunSessionSettings
 from mato_loop_backend.agent.todos import todo_snapshot
 from mato_loop_backend.automations import automation_impact_token
 from mato_loop_backend.chat_history import ChatHistoryService
-from mato_loop_backend.diagnostics.timing import request_phase, serialization_timing
+from mato_loop_backend.diagnostics.timing import (
+    request_counter,
+    request_phase,
+    serialization_timing,
+)
 from mato_loop_backend.execution import (
     DirectoryResult,
     ExecutionClient,
@@ -522,8 +526,10 @@ async def session_detail_payload(
             history_preview=history_preview,
             first_view=first_view,
         )
-    attributions = await message_attributions(db, messages)
-    latest_run = await _latest_root_run(db, item.id)
+    with request_phase("historyAttributions"):
+        attributions = await message_attributions(db, messages)
+    with request_phase("sessionLatestRun"):
+        latest_run = await _latest_root_run(db, item.id)
     active_run = latest_run if latest_run and latest_run.status in ACTIVE_RUN_STATUSES else None
     if active_run is None or active_run.status in {"waiting_approval", "waiting_input"}:
         active_run = await db.scalar(select(AgentRun).where(
@@ -615,64 +621,74 @@ async def _latest_root_run(db: AsyncSession, session_id: UUID) -> AgentRun | Non
 async def session_view_metadata(
     db: AsyncSession, item: ChatSession, serializer: PayloadSerializer,
 ) -> dict[str, Any]:
-    session, metadata = await _session_detail_metadata(db, item, await _latest_root_run(db, item.id), serializer)
-    return {"viewMetadata": True, **metadata, **{key: session.get(key) for key in (
-        "archived", "readOnly", "lastMessageAt", "hasUnreadMessages", "effectiveMemoryMode",
-        "memoryToolsAvailable", "memoryUnavailableReason",
-    )}}
+    with request_phase("sessionLatestRun"):
+        latest_run = await _latest_root_run(db, item.id)
+    session, metadata = await _session_detail_metadata(db, item, latest_run, serializer)
+    return {"viewMetadata": True, **metadata, **session}
 
 
 async def _session_detail_metadata(
     db: AsyncSession, item: ChatSession, latest_run: AgentRun | None, session_serializer: PayloadSerializer,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     latest_performance_provider_data = _model_context_query(item.id).scalar_subquery()
-    (
-        last_message_at,
-        last_assistant_message_at,
-        user_request_count,
-        latest_performance_data,
-        last_user_message_at,
-    ) = (
-        await db.execute(
-            select(
-                func.max(Message.created_at).filter(
-                    Message.role.in_(VISIBLE_MESSAGE_ROLES)
-                ),
-                func.max(Message.created_at).filter(unread_response_clause()),
-                func.count(Message.id).filter(Message.role == "user"),
-                latest_performance_provider_data,
-                func.max(Message.created_at).filter(Message.role == "user"),
-            ).where(Message.session_id == item.id)
+    unread = select(1).where(
+        Message.session_id == item.id, unread_response_clause(),
+    ).correlate(None)
+    if item.last_read_at is not None:
+        unread = unread.where(Message.created_at > item.last_read_at)
+    with request_phase("sessionMessageMetrics"):
+        (
+            last_message_at,
+            has_unread,
+            user_request_count,
+            latest_performance_data,
+            last_user_message_at,
+        ) = (
+            await db.execute(
+                select(
+                    func.max(Message.created_at),
+                    unread.exists(),
+                    func.count(Message.id).filter(Message.role == "user"),
+                    latest_performance_provider_data,
+                    func.max(Message.created_at).filter(Message.role == "user"),
+                ).where(Message.session_id == item.id, Message.role.in_(VISIBLE_MESSAGE_ROLES))
+            )
+        ).one()
+    with request_phase("sessionTodoSnapshot"):
+        todos = await _latest_session_todos(db, item.id, latest_run.id if latest_run else None)
+    with request_phase("sessionViewState"):
+        session = await session_serializer(
+            db, item, last_message_at=last_message_at, has_unread_messages=bool(has_unread),
         )
-    ).one()
-    todos = []
-    snapshots = await db.stream_scalars(
-        select(Message).where(
-            Message.session_id == item.id,
-            Message.role == "tool",
-            Message.provider_data["_matoloop"]["toolName"].as_string() == "todo_write",
-        ).order_by(Message.created_at.desc(), Message.id.desc())
-        .execution_options(yield_per=20)
-    )
-    try:
-        async for message in snapshots:
-            snapshot = todo_snapshot(message, latest_run_id=latest_run.id if latest_run else None)
-            if snapshot is not None:
-                todos = snapshot
-                break
-    finally:
-        await snapshots.close()
-    session = await session_serializer(
-        db, item,
-        last_message_at=last_message_at,
-        has_unread_messages=has_unread_messages(item, last_assistant_message_at),
-    )
     return session, {
         "lastUserMessageAt": last_user_message_at.isoformat() if last_user_message_at else None,
         "todos": todos,
         "userRequestCount": user_request_count,
         "latestModelContext": _latest_model_context(latest_performance_data),
     }
+
+
+async def _latest_session_todos(db: AsyncSession, session_id: UUID, latest_run_id: UUID | None) -> list[dict[str, Any]]:
+    runtime = Message.provider_data["_matoloop"]
+    snapshots = await db.stream_scalars(
+        select(Message)
+        .options(load_only(Message.role, Message.content, Message.error_code, Message.provider_data, raiseload=True))
+        .where(
+            Message.session_id == session_id,
+            Message.role == "tool",
+            runtime["toolName"].as_string() == "todo_write",
+            runtime["errorCode"].as_string().is_(None),
+        ).order_by(Message.created_at.desc(), Message.id.desc())
+        .execution_options(yield_per=20)
+    )
+    try:
+        async for message in snapshots:
+            snapshot = todo_snapshot(message, latest_run_id=latest_run_id)
+            if snapshot is not None:
+                return snapshot
+    finally:
+        await snapshots.close()
+    return []
 
 
 def _model_context_query(session_id: UUID, model: ModelConfig | None = None):
@@ -731,12 +747,12 @@ def _message_window_anchors(session_id: UUID) -> Any:
     ).where(Message.session_id == session_id, Message.role != "tool")
 
 
-def _tool_result_carrier() -> Any:
+def _tool_result_carrier(lower_bound: tuple[datetime, UUID] | None = None) -> Any:
     carrier = aliased(Message)
     carrier_run = carrier.provider_data["_matoloop"]["runId"].as_string()
     result_run = Message.provider_data["_matoloop"]["runId"].as_string()
     # Reused legacy call IDs belong to the nearest compatible carrier.
-    return select(carrier.id).where(
+    statement = select(carrier.id).where(
         carrier.session_id == Message.session_id,
         carrier.role == "assistant",
         carrier.tool_calls.contains(func.jsonb_build_array(
@@ -744,7 +760,11 @@ def _tool_result_carrier() -> Any:
         )),
         tuple_(carrier.created_at, carrier.id) < tuple_(Message.created_at, Message.id),
         or_(carrier_run.is_(None), result_run.is_(None), carrier_run == result_run),
-    ).order_by(carrier.created_at.desc(), carrier.id.desc()).limit(1).correlate(Message).scalar_subquery()
+    )
+    if lower_bound is not None:
+        # Older carriers cannot win over an in-window carrier, and would not be returned anyway.
+        statement = statement.where(tuple_(carrier.created_at, carrier.id) >= lower_bound)
+    return statement.order_by(carrier.created_at.desc(), carrier.id.desc()).limit(1).correlate(Message).scalar_subquery()
 
 
 async def session_message_page(
@@ -759,15 +779,16 @@ async def session_message_page(
 ) -> tuple[list[Message], list[ContextSummary], str | None]:
     cursor_order: tuple[datetime, UUID] | None = None
     if cursor is not None:
-        cursor_row = (
-            await db.execute(
-                select(Message.created_at, Message.id).where(
-                    Message.id == cursor,
-                    Message.session_id == session_id,
-                    Message.role != "tool",
+        with request_phase("historyCursor"):
+            cursor_row = (
+                await db.execute(
+                    select(Message.created_at, Message.id).where(
+                        Message.id == cursor,
+                        Message.session_id == session_id,
+                        Message.role != "tool",
+                    )
                 )
-            )
-        ).one_or_none()
+            ).one_or_none()
         if cursor_row is None:
             raise SessionServiceError(400, "validation.invalid", field="cursor")
         cursor_order = (cursor_row.created_at, cursor_row.id)
@@ -788,13 +809,12 @@ async def session_message_page(
     byte_budget = _MESSAGE_PAGE_BYTES
     if preview and first_view:
         carrier_limit, section_limit, byte_budget = _FIRST_VIEW_CARRIERS, _FIRST_VIEW_SECTIONS, _FIRST_VIEW_BYTES
-    anchors = (
-        await db.execute(
-            anchors_statement.order_by(*sort_order).limit(
-                carrier_limit + 1
+    with request_phase("historyAnchors"):
+        anchors = (
+            await db.execute(
+                anchors_statement.order_by(*sort_order).limit(carrier_limit + 1)
             )
-        )
-    ).all()
+        ).all()
     # This is an approximate visible-message budget, not a response-size cap.
     # A carrier and its parallel results remain atomic; tool bodies/arguments are lazy.
     count = size = sections = last_boundary = 0
@@ -841,9 +861,10 @@ async def session_message_window(
     A window whose complete section exceeds the budget falls back to paging.
     The caller must not append this window to an unrelated latest preview.
     """
-    target = (await db.execute(select(
-        Message.id, Message.role, case((Message.role == "tool", _tool_result_carrier())).label("carrier_id"),
-    ).where(Message.session_id == session_id, Message.id == message_id))).one_or_none()
+    with request_phase("historyCursor"):
+        target = (await db.execute(select(
+            Message.id, Message.role, case((Message.role == "tool", _tool_result_carrier())).label("carrier_id"),
+        ).where(Message.session_id == session_id, Message.id == message_id))).one_or_none()
     anchor_id = target and (target.carrier_id if target.role == "tool" else target.id)
     if anchor_id is None:
         raise SessionServiceError(404, "session.messageNotFound")
@@ -852,9 +873,10 @@ async def session_message_window(
         Message.session_id == session_id, Message.id == anchor_id,
     ).scalar_subquery()
     rows = _message_window_anchors(session_id).add_columns(_message_section_start().label("section_start"))
-    older = (await db.execute(rows.where(order <= target_order).order_by(
-        Message.created_at.desc(), Message.id.desc(),
-    ).limit(_HISTORY_PREVIEW_CARRIERS + 1))).all()
+    with request_phase("historyAnchors"):
+        older = (await db.execute(rows.where(order <= target_order).order_by(
+            Message.created_at.desc(), Message.id.desc(),
+        ).limit(_HISTORY_PREVIEW_CARRIERS + 1))).all()
     if not older:
         raise SessionServiceError(404, "session.messageNotFound")
     start = next((index for index, row in enumerate(older) if row.section_start), len(older) - 1)
@@ -862,9 +884,10 @@ async def session_message_window(
     remaining = _HISTORY_PREVIEW_CARRIERS - len(selected)
     if remaining < 0:
         return None
-    newer = (await db.execute(rows.where(order > target_order).order_by(
-        Message.created_at, Message.id,
-    ).limit(remaining + 1))).all()
+    with request_phase("historyAnchors"):
+        newer = (await db.execute(rows.where(order > target_order).order_by(
+            Message.created_at, Message.id,
+        ).limit(remaining + 1))).all()
     end = next((index for index, row in enumerate(newer) if row.section_start), len(newer))
     if end > remaining:
         return None
@@ -892,29 +915,35 @@ async def _load_message_window(
         Message.role != "tool",
         Message.id.in_(anchor_ids),
     )
-    messages = list(
-        (
-            await db.scalars(
-                messages_statement.options(selectinload(Message.attachments)).order_by(
-                    Message.created_at, Message.id
+    with request_phase("historyMessages"):
+        messages = list(
+            (
+                await db.scalars(
+                    messages_statement.options(selectinload(Message.attachments)).order_by(
+                        Message.created_at, Message.id
+                    )
                 )
-            )
-        ).all()
-    )
+            ).all()
+        )
+    request_counter("historyMessageCount", len(messages))
     call_ids = {
         call["id"] for message in messages if message.role == "assistant"
         for call in (message.tool_calls or [])
         if isinstance(call, dict) and isinstance(call.get("id"), str)
     }
     if call_ids:
-        results = (await db.scalars(select(Message).where(
-            Message.session_id == session_id,
-            Message.role == "tool",
-            Message.tool_call_id.in_(call_ids),
-            _tool_result_carrier().in_([message.id for message in messages if message.role == "assistant"]),
-        ).options(selectinload(Message.attachments)))).all()
+        with request_phase("historyToolResults"):
+            results = (await db.scalars(select(Message).where(
+                Message.session_id == session_id,
+                Message.role == "tool",
+                Message.tool_call_id.in_(call_ids),
+                # Results must follow their carrier, but may be later than the page's upper bound.
+                tuple_(Message.created_at, Message.id) > lower_bound,
+                _tool_result_carrier(lower_bound).in_([message.id for message in messages if message.role == "assistant"]),
+            ).options(selectinload(Message.attachments)))).all()
         messages.extend(results)
         messages.sort(key=lambda message: (message.created_at, message.id))
+    request_counter("historyToolResultCount", len(results) if call_ids else 0)
     summaries_statement = select(ContextSummary).where(
         ContextSummary.session_id == session_id,
         tuple_(ContextSummary.created_at, ContextSummary.id) >= lower_bound,
@@ -923,15 +952,16 @@ async def _load_message_window(
         summaries_statement = summaries_statement.where(
             tuple_(ContextSummary.created_at, ContextSummary.id) < upper_bound
         )
-    context_summaries = list(
-        (
-            await db.scalars(
-                summaries_statement.order_by(
-                    ContextSummary.created_at, ContextSummary.id
+    with request_phase("historyContextSummaries"):
+        context_summaries = list(
+            (
+                await db.scalars(
+                    summaries_statement.order_by(
+                        ContextSummary.created_at, ContextSummary.id
+                    )
                 )
-            )
-        ).all()
-    )
+            ).all()
+        )
     return messages, context_summaries
 
 

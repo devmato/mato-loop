@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from random import random
 from time import perf_counter
 from uuid import UUID, uuid4
 
@@ -17,12 +18,14 @@ from sqlalchemy import event
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from starlette.responses import JSONResponse, Response
 
+from mato_loop_backend import __version__
+
 logger = logging.getLogger(__name__)
 SLOW_REQUEST_MS = 250
 # Give slow requests their own budget so fast comparisons cannot crowd them out.
-REQUEST_SAMPLES_PER_MINUTE = {True: 30, False: 6}
+REQUEST_SAMPLES_PER_MINUTE = {"slow": 30, "fast": 6, "comparison": 12}
 _request_sample_minute = -1
-_request_sample_counts: dict[bool, int] = {}
+_request_sample_counts: dict[str, int] = {}
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,7 @@ class Timing:
     serialization_s: float = 0
     diagnostic: RequestDiagnostic | None = None
     phases_s: dict[str, float] = field(default_factory=dict)
+    counters: dict[str, int] = field(default_factory=dict)
 
     def server_timing(self, elapsed_s: float) -> str:
         return (
@@ -88,25 +92,34 @@ def capture_request_diagnostic(user_id: UUID, *, variant: str, session_id: UUID 
 def request_phase(name: str) -> Iterator[None]:
     """Measure a named route phase; it can include SQL and serialization time."""
     timing = _current()
-    started = perf_counter() if timing is not None else 0
+    if timing is None or timing.diagnostic is None:
+        yield
+        return
+    started = perf_counter()
     try:
         yield
     finally:
-        if timing is not None and timing.diagnostic is not None:
-            elapsed_s = perf_counter() - started
-            timing.phases_s[name] = timing.phases_s.get(name, 0) + elapsed_s
+        elapsed_s = perf_counter() - started
+        timing.phases_s[name] = timing.phases_s.get(name, 0) + elapsed_s
 
 
-def _sample_request(ended: float, *, slow: bool) -> bool:
+def request_counter(name: str, count: int) -> None:
+    """Record an existing size or count using a server-defined metric name."""
+    timing = _current()
+    if timing is not None and timing.diagnostic is not None:
+        timing.counters[name] = timing.counters.get(name, 0) + count
+
+
+def _sample_request(ended: float, bucket: str) -> bool:
     global _request_sample_minute
     minute = int(ended // 60)
     if minute != _request_sample_minute:
         _request_sample_minute = minute
         _request_sample_counts.clear()
-    count = _request_sample_counts.get(slow, 0)
-    if count >= REQUEST_SAMPLES_PER_MINUTE[slow]:
+    count = _request_sample_counts.get(bucket, 0)
+    if count >= REQUEST_SAMPLES_PER_MINUTE[bucket]:
         return False
-    _request_sample_counts[slow] = count + 1
+    _request_sample_counts[bucket] = count + 1
     return True
 
 
@@ -210,7 +223,9 @@ class TimedRoute(APIRoute):
             elapsed_s = ended - timing.started
             response.headers.append("Server-Timing", timing.server_timing(elapsed_s))
             diagnostic = timing.diagnostic
-            if diagnostic is not None and _sample_request(ended, slow=elapsed_s * 1000 >= SLOW_REQUEST_MS):
+            comparison = diagnostic is not None and random() < 0.2 and _sample_request(ended, "comparison")
+            bucket = "slow" if elapsed_s * 1000 >= SLOW_REQUEST_MS else "fast"
+            if diagnostic is not None and (comparison or _sample_request(ended, bucket)):
                 # The database session module imports the timing hooks above.
                 from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
 
@@ -223,6 +238,8 @@ class TimedRoute(APIRoute):
                         "method": request.method,
                         "route": self.path_format,
                         "variant": diagnostic.variant,
+                        "version": __version__,
+                        "comparisonSample": comparison,
                         "statusCode": response.status_code,
                         "responseBytes": len(response.body) if isinstance(response, JSONResponse) else None,
                         "durationMs": round(elapsed_s * 1000, 3),
@@ -231,6 +248,7 @@ class TimedRoute(APIRoute):
                         "dbStatementCount": timing.sql_count,
                         "serializationMs": round(timing.serialization_s * 1000, 3),
                         "phasesMs": {name: round(seconds * 1000, 3) for name, seconds in timing.phases_s.items()},
+                        **timing.counters,
                     },
                 )
             return response

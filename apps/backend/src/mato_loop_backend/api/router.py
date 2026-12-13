@@ -12,6 +12,7 @@ from mato_loop_backend.api.routes.browsers import router as browsers_router
 from mato_loop_backend.api.routes.changelog import router as changelog_router
 from mato_loop_backend.api.routes.channels import router as channels_router
 from mato_loop_backend.api.routes.commands import router as commands_router
+from mato_loop_backend.api.routes.diagnostics import router as diagnostics_router
 from mato_loop_backend.api.routes.events import router as events_router
 from mato_loop_backend.api.routes.execution_agents import router as execution_agents_router
 from mato_loop_backend.api.routes.general_settings import router as general_settings_router
@@ -57,6 +58,7 @@ api_router.include_router(health_router, tags=["health"])
 api_router.include_router(changelog_router, tags=["changelog"])
 api_router.include_router(events_router, tags=["events"])
 api_router.include_router(auth_router, tags=["auth"])
+api_router.include_router(diagnostics_router, tags=["diagnostics"])
 api_router.include_router(automations_router, tags=["automations"])
 api_router.include_router(assistant_router, tags=["assistant"])
 api_router.include_router(channels_router, tags=["channels"])

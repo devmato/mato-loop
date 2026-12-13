@@ -1,0 +1,202 @@
+import { randomUuid } from './random-id'
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const isUuid = value => typeof value === 'string' && UUID.test(value)
+const SESSION_REQUEST = /^\/sessions\/([^/]+)(?:\/messages(?:\/([^/]+)(\/window)?)?)?$/
+const WEB_REVISION = process.env.MATOLOOP_WEB_REVISION || ''
+const BATCH_SIZE = 20
+const QUEUE_LIMIT = 40
+const FLUSH_INTERVAL = 10000
+const OPEN_DEADLINE = 30000
+const SAMPLE_INTERVAL = 1000
+
+let owner, transport, onDenied, listeners
+let recording
+let visibleSince = 0
+let timer, open
+const queue = []
+const sampledAt = new Map()
+const requestTimings = new WeakMap()
+const now = () => performance.now()
+
+function stop() {
+  recording?.abort()
+  recording = null
+  clearTimeout(timer)
+  timer = null
+  queue.length = 0
+  open = null
+  sampledAt.clear()
+}
+
+function syncVisibility() {
+  if (document.visibilityState !== 'visible') return stop()
+  if (!owner || recording) return
+  recording = new AbortController()
+  visibleSince = now()
+  const types = globalThis.PerformanceObserver?.supportedEntryTypes
+  if (!types) return
+  const { signal } = recording
+  const observer = new PerformanceObserver(list => {
+    if (signal.aborted || document.visibilityState !== 'visible') return
+    for (const entry of list.getEntries()) {
+      if (queue.length >= QUEUE_LIMIT) break
+      if (entry.startTime < visibleSince) continue
+      if (entry.entryType === 'longtask') {
+        if (sample('longTask', entry.startTime)) enqueue('longTask', entry.duration, entry.startTime + entry.duration)
+      } else observeInteraction(entry)
+    }
+  })
+  signal.addEventListener('abort', () => observer.disconnect(), { once: true })
+  try {
+    if (types.includes('longtask')) observer.observe({ type: 'longtask' })
+    if (types.includes('event')) observer.observe({ type: 'event', durationThreshold: 40 })
+  } catch { /* Native timing is optional. */ }
+}
+
+function observeInteraction(entry) {
+  // Use native click-to-presentation timing, not async app readiness or typing data.
+  if (entry.name !== 'click' || !entry.interactionId || !entry.target?.closest) return
+  const variant = entry.target.closest('.chat-composer') ? 'composer'
+    : entry.target.closest('#control-center-panel, [aria-controls="control-center-panel"]') ? 'controlCenter' : null
+  if (variant && sample(variant, entry.startTime)) {
+    enqueue('interaction', entry.duration, entry.startTime + entry.duration, { variant })
+  }
+}
+
+// The auth store passes an owner only for an authenticated admin with active debug access.
+export function configurePerformanceDiagnostics(userId, send, denied) {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return
+  transport = userId ? send : null
+  onDenied = userId ? denied : null
+  if (owner === userId) return
+  stop()
+  listeners?.abort()
+  owner = userId
+  if (!owner) return
+  listeners = new AbortController()
+  const { signal } = listeners
+  document.addEventListener('visibilitychange', syncVisibility, { signal })
+  window.addEventListener('pagehide', stop, { signal })
+  window.addEventListener('pageshow', syncVisibility, { signal })
+  syncVisibility()
+}
+
+function sample(kind, startedAt) {
+  if (queue.length >= QUEUE_LIMIT || startedAt - (sampledAt.get(kind) ?? -Infinity) < SAMPLE_INTERVAL) return false
+  sampledAt.set(kind, startedAt)
+  return true
+}
+
+function enqueue(kind, duration, endedAt, { sessionId, actionId, correlationId, variant, requestCount } = {}) {
+  if (!recording || document.visibilityState !== 'visible' || queue.length >= QUEUE_LIMIT
+    || !Number.isFinite(duration) || duration < 0 || duration > OPEN_DEADLINE) return
+  const event = { kind, durationMs: Math.round(duration) }
+  if (isUuid(sessionId)) event.sessionId = sessionId
+  if (isUuid(actionId)) event.actionId = actionId
+  if (isUuid(correlationId)) event.correlationId = correlationId
+  if (variant) event.variant = variant
+  if (requestCount !== undefined) event.requestCount = requestCount
+  if (/^[0-9a-f]{40}$/.test(WEB_REVISION)) event.frontVersion = WEB_REVISION
+  queue.push({ event, endedAt })
+  if (timer == null) timer = setTimeout(flush, FLUSH_INTERVAL)
+}
+
+async function flush() {
+  if (!recording || document.visibilityState !== 'visible') return stop()
+  const { signal } = recording
+  const sentAt = now()
+  const events = queue.splice(0, BATCH_SIZE)
+    .filter(({ endedAt }) => sentAt - endedAt <= OPEN_DEADLINE)
+    .map(({ event, endedAt }) => ({ ...event, ageMs: Math.max(0, Math.round(sentAt - endedAt)) }))
+  try {
+    if (events.length) await transport(events, signal)
+  } catch (error) {
+    // Drop every failed batch; loss of authorization also clears pending samples.
+    if (!signal.aborted && [401, 403].includes(error?.response?.status)) {
+      const denied = onDenied
+      configurePerformanceDiagnostics(null)
+      denied?.()
+    }
+  }
+  // Keep the timer reserved during upload; a stopped recording cannot reschedule it.
+  if (!signal.aborted) timer = queue.length ? setTimeout(flush, FLUSH_INTERVAL) : null
+}
+
+function actionId() {
+  try { return randomUuid() } catch { return undefined }
+}
+
+export function startSessionOpen(sessionId, deepLink, warm) {
+  open = null
+  if (!recording || document.visibilityState !== 'visible' || !isUuid(sessionId)) return
+  open = { sessionId, deepLink, warm, startedAt: now(), actionId: actionId(), requestCount: 0 }
+  return open
+}
+
+export function cancelSessionOpen(action) {
+  if (open === action) open = null
+}
+
+export function noteSessionTranscriptAvailable(sessionId) {
+  if (open && open.sessionId === sessionId && !open.firstViewStarted) open.warm = true
+}
+
+export function positionedSessionCandidate(sessionId, deepLink) {
+  return open && open.sessionId === sessionId && open.deepLink === deepLink && !open.completed
+    && now() - open.startedAt <= OPEN_DEADLINE ? open : null
+}
+
+export function reportPositionedSession(action) {
+  if (!open || open !== action || open.completed) return
+  open.completed = true
+  const variant = open.deepLink ? 'deepLink' : open.warm ? 'warm' : open.firstViewStarted ? 'cold' : 'other'
+  const endedAt = now()
+  enqueue('sessionOpen', endedAt - open.startedAt, endedAt, { ...open, variant })
+}
+
+export function startDiagnosticsRequest(config) {
+  if (!open || config.baseURL !== '/api' || config.method !== 'get') return config
+  const matched = SESSION_REQUEST.exec(config.url)
+  if (!matched || matched[1] !== open.sessionId || matched[2] && !isUuid(matched[2])) return config
+  const metadata = config.params?.viewMetadata === true && matched[0] === `/sessions/${open.sessionId}`
+  if (open.completed && !metadata) return config
+  const startedAt = now()
+  if (startedAt - open.startedAt > OPEN_DEADLINE) return config
+  let variant = config.params?.newer === true ? 'newer' : 'older'
+  if (matched[0] === `/sessions/${open.sessionId}`) {
+    variant = metadata ? 'metadata' : config.params?.firstView === true ? 'firstView' : 'detail'
+    if (variant === 'firstView') open.firstViewStarted = true
+  } else if (matched[2]) variant = matched[3] ? 'window' : 'detail'
+  if (!open.completed) open.requestCount = Math.min(100, open.requestCount + 1)
+  requestTimings.set(config, { action: open, signal: recording.signal, startedAt, variant })
+  return config
+}
+
+export function finishDiagnosticsRequest({ config, headers }) {
+  const timing = requestTimings.get(config)
+  if (!timing) return
+  requestTimings.delete(config)
+  if (timing.signal.aborted) return
+  const correlationId = headers?.['x-request-id']
+  const { action, startedAt, variant } = timing
+  if (variant === 'firstView' && isUuid(correlationId)) action.correlationId ??= correlationId
+  const endedAt = now()
+  // Axios wall time includes browser scheduling, response handling and JSON decoding.
+  enqueue('request', endedAt - startedAt, endedAt, {
+    sessionId: action.sessionId, actionId: action.actionId, correlationId, variant
+  })
+}
+
+export function startRenderTiming(kind) {
+  if (!recording) return null
+  const startedAt = now()
+  return sample(kind, startedAt) ? startedAt : null
+}
+
+export function finishRenderTiming(kind, startedAt, sessionId) {
+  if (startedAt == null || !recording || startedAt < visibleSince) return
+  const endedAt = now()
+  const actionId = open && open.sessionId === sessionId && !open.completed ? open.actionId : undefined
+  enqueue(kind, endedAt - startedAt, endedAt, { sessionId, actionId })
+}
