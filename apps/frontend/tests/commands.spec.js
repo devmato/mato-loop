@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createApp, h, nextTick } from 'vue'
+import { createApp, h, nextTick, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -7,11 +7,12 @@ import { Quasar, Dialog, Notify } from 'quasar'
 import { quasarOptions } from './quasar-options'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
-vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
+vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() } }))
 vi.mock('src/composables/confirm', () => ({ useConfirm: vi.fn(() => ({ confirm: vi.fn().mockResolvedValue(true) })) }))
 
 import GitActionList from '../src/features/coding/GitActionList.vue'
 import GitApp from '../src/features/coding/GitApp.vue'
+import GitReview from '../src/features/coding/GitReview.vue'
 import GitWorkspacePanel from '../src/features/coding/GitWorkspacePanel.vue'
 import WorkspaceField from '../src/features/coding/WorkspaceField.vue'
 import { useGitActionStore } from '../src/features/coding/git-actions-store'
@@ -33,7 +34,36 @@ import { useWorkspaceStore } from '../src/stores/workspace'
 import { useConfirm } from 'src/composables/confirm'
 
 let app, root
-afterEach(() => { app?.unmount(); root?.remove(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.useRealTimers() })
+afterEach(() => { app?.unmount(); root?.remove(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
+
+it('restores a viewed file and updates the review progress after sighting the next file', async () => {
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback) { this.callback = callback }
+    observe() { queueMicrotask(() => this.callback([{ isIntersecting: true }])) }
+    unobserve() {}
+    disconnect() {}
+  })
+  const file = { path: 'open.txt', revision: 'r' }
+  const version = ref(0)
+  const scope = { repository: '/repo', baseCommit: '1234567' }
+  api.get.mockImplementation(async (_url, { params }) => ({ data: params.file
+    ? { ...scope, file, before: '', after: scope.baseCommit }
+    : { ...scope, scope: 'review', files: [{ path: 'seen.txt', revision: 's' }, file], viewed: ['seen.txt'] } }))
+  api.patch.mockResolvedValue({})
+  root = document.createElement('div')
+  const context = { sessionId: 'session', targetBranch: 'develop', remote: null }
+  app = createApp({ render: () => h(GitReview, { context, active: true, refreshVersion: version.value }) })
+  app.use(Quasar, quasarOptions).mount(root)
+  const checkbox = () => root.querySelector('[aria-label="open.txt: Gesichtet"]')
+  await vi.waitFor(() => expect(checkbox()?.hasAttribute('aria-disabled')).toBe(false))
+  expect(root.querySelector('[role="progressbar"]').getAttribute('aria-label')).toBe('1 von 2 gesichtet · 1 offen')
+  scope.baseCommit = '7654321'
+  version.value++
+  await vi.waitFor(() => expect(root.querySelector('.cm-content')?.textContent).toContain(scope.baseCommit))
+  checkbox().click()
+  await vi.waitFor(() => expect(root.querySelector('[role="progressbar"]').getAttribute('aria-label')).toBe('2 von 2 gesichtet · 0 offen'))
+  expect(root.querySelector('[aria-label="open.txt: Diff aufklappen"]')).not.toBeNull()
+})
 
 it('dispatches local navigation and help without a chat send and validates IDs', async () => {
   const id = '8b11bde4-5fbb-4bb5-84c4-8da642a162a6'
@@ -605,7 +635,7 @@ it('creates a branch from the workspace panel using the standard prompt', async 
   app.use(pinia).use(Quasar, { ...quasarOptions, plugins: { Dialog, Notify } }).mount(root)
   const tabs = [...root.querySelectorAll('[role="tab"]')]
   expect(tabs.map(tab => [tab.textContent, tab.getAttribute('aria-selected')])).toEqual([
-    ['Repository', 'true'], ['Änderungen', 'false']
+    ['Repository', 'true'], ['Änderungen', 'false'], ['Review', 'false'], ['Commits', 'false']
   ])
   await vi.waitFor(() => expect(root.querySelector('[aria-label="Branch bearbeiten"]')?.disabled).toBe(false))
   expect([...root.querySelectorAll('h2')].map(heading => heading.textContent)).toEqual(['Aktionen', 'Einstellungen'])

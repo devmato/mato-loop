@@ -28,6 +28,8 @@ from .protocol import (
     Event,
     ExportArguments,
     GitChangesArguments,
+    GitHistoryArguments,
+    GitReviewArguments,
     GlobArguments,
     GrepArguments,
     Hello,
@@ -293,12 +295,24 @@ class MatoLoopAgent:
 
         if isinstance(arguments, StatArguments):
             return await asyncio.to_thread(self.filesystem.stat, arguments.path)
-        if isinstance(arguments, GitChangesArguments):
+        if isinstance(arguments, (GitChangesArguments, GitReviewArguments)):
             from .git import changes
 
+            if isinstance(arguments, GitReviewArguments):
+                return await changes(
+                    self.filesystem,
+                    arguments.path,
+                    arguments.file,
+                    target_branch=arguments.target_branch,
+                    remote=arguments.remote,
+                )
             return await changes(
                 self.filesystem, arguments.path, arguments.file, status_only=arguments.status_only
             )
+        if isinstance(arguments, GitHistoryArguments):
+            from .git import history
+
+            return await history(self.filesystem, arguments)
         if operation == "git.repository":
             from .git import _check_removal_permissions, project_worktree_directory, repository
 

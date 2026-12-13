@@ -201,6 +201,8 @@ class WindowsPlatform:
             *(
                 (
                     "git.changes",
+                    "git.history",
+                    "git.review",
                     "git.repository",
                     "git.branch",
                     "git.worktree",

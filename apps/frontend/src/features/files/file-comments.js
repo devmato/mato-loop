@@ -112,7 +112,8 @@ export function fileCommentQuote(comment, anchor = comment.anchor) {
   return {
     text: anchor.text,
     comment: comment.body,
-    file: { path: comment.target.path, firstLine, lastLine, commentId: comment.id }
+    file: { path: comment.target.path, firstLine, lastLine, commentId: comment.id,
+      ...(anchor.originalCommit ? { originalCommit: anchor.originalCommit } : {}) }
   }
 }
 

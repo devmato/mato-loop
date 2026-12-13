@@ -4,6 +4,7 @@ import asyncio
 import base64
 import errno
 import hashlib
+import json
 import zipfile
 from dataclasses import replace
 from pathlib import PurePosixPath
@@ -135,6 +136,7 @@ from mato_loop_backend.media.svg import MAX_SAFE_SVG_BYTES, validate_svg
 from mato_loop_backend.models import ChatSession, ExecutionAgent, Message, UserAccount
 from mato_loop_backend.security import hash_token, require_user
 from mato_loop_backend.sessions.serialization import public_file_actions
+from mato_loop_backend.sessions.state import deleted_session_clause
 from mato_loop_backend.settings import load_effective_integrations
 
 router = APIRouter(prefix="/workspace")
@@ -228,6 +230,13 @@ class GitFileDiffResponse(BaseModel):
     reason: Literal["binary", "tooLarge", "unsupported"] | None
 
 
+def _validate_git_file(file: str) -> str:
+    try:
+        return GitChangedFile.relative_path(file)
+    except ValueError as exc:
+        raise ApiError(400, "file.invalidPath") from exc
+
+
 @router.get("/git-changes", response_model=GitChangesResponse | GitFileDiffResponse)
 async def get_git_changes(
     user: Annotated[UserAccount, Depends(require_user)],
@@ -238,10 +247,7 @@ async def get_git_changes(
     file: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
 ) -> GitChangesResponse | GitFileDiffResponse:
     if file is not None:
-        try:
-            GitChangedFile.relative_path(file)
-        except ValueError as exc:
-            raise ApiError(400, "file.invalidPath") from exc
+        _validate_git_file(file)
     context = await _file_context(
         FileScope.FILESYSTEM, session_id, user, db,
         execution_agent_id=execution_agent_id, current_directory=current_directory,
@@ -265,6 +271,189 @@ async def get_git_changes(
         return parsed
     except (ValidationError, ValueError, ApiError) as exc:
         raise ApiError(502, "executionAgent.protocolError") from exc
+
+
+GitReviewRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+GitCommitId = Annotated[str, Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
+
+
+class GitCommitSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: GitCommitId
+    author: str = Field(max_length=300)
+    date: str = Field(max_length=40)
+    subject: str = Field(max_length=1000)
+
+
+class GitHistoryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    repository: str | None = Field(max_length=4096)
+    refs: list[Annotated[str, Field(max_length=1024, pattern=r"^refs/(?:heads|remotes)/.+$")]] = Field(max_length=500)
+    commits: list[GitCommitSummary] = Field(max_length=40)
+    more: bool
+
+
+@router.get("/git-history", response_model=GitHistoryResponse | GitChangesResponse | GitFileDiffResponse)
+async def get_git_history(
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    session_id: Annotated[UUID, Query()],
+    ref: Annotated[str, Query(min_length=1, max_length=1024)] = "HEAD",
+    offset: Annotated[int, Query(ge=0)] = 0,
+    commit: Annotated[str | None, Query(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")] = None,
+    file: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
+) -> GitHistoryResponse | GitChangesResponse | GitFileDiffResponse:
+    if file is not None:
+        _validate_git_file(file)
+        if commit is None:
+            raise ApiError(400, "validation.required", field="commit")
+    context = await _file_context(FileScope.FILESYSTEM, session_id, user, db)
+    _require_agent_operations(context, "git.history")
+    if not context.current_directory:
+        raise ApiError(400, "file.workspaceNotSelected")
+    arguments = {"path": _normalize_agent_path(context.current_directory), "ref": ref, "offset": offset}
+    if commit is not None:
+        arguments["commit"] = commit
+    if file is not None:
+        arguments["file"] = file
+    await db.rollback()
+    result = await _agent_request(context, "git.history", arguments, timeout=60)
+    try:
+        if file is not None:
+            diff = GitFileDiffResponse.model_validate(result)
+            _normalize_agent_path(diff.repository)
+            if diff.file.path != file:
+                raise ValueError("Agent returned a different Git file")
+            return diff
+        if commit is not None:
+            return GitChangesResponse.model_validate(result)
+        overview = GitHistoryResponse.model_validate(result)
+        if overview.repository is not None:
+            _normalize_agent_path(overview.repository)
+        return overview
+    except (ValidationError, ValueError, ApiError) as exc:
+        raise ApiError(502, "executionAgent.protocolError") from exc
+
+
+class GitReviewFile(GitChangedFile):
+    revision: GitReviewRevision | None = None
+
+
+class GitReviewResponse(GitChangesResponse):
+    files: list[GitReviewFile] = Field(max_length=500)
+    baseCommit: GitCommitId
+
+
+class GitReviewDiffResponse(GitFileDiffResponse):
+    file: GitReviewFile
+    baseCommit: GitCommitId
+
+
+class GitReviewMark(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    target_branch: str = Field(min_length=1, max_length=300)
+    remote: str | None = Field(default=None, min_length=1, max_length=200)
+    scope: GitReviewRevision
+    file: str = Field(min_length=1, max_length=4096)
+    revision: GitReviewRevision
+    viewed: bool
+
+
+def _review_scope(agent_id: UUID | None, directory: str | None, branch: str, remote: str | None) -> str:
+    return hashlib.sha256(json.dumps([str(agent_id), directory, branch, remote]).encode()).hexdigest()
+
+
+def _review_marks(state: dict, scope: str) -> dict[str, str]:
+    review = state.get("git_review") or {}
+    return review.get("marks", {}) if review.get("scope") == scope else {}
+
+
+def _review_file_key(file: str) -> str:
+    return hashlib.sha256(file.encode()).hexdigest()
+
+
+@router.get("/git-review")
+async def get_git_review(
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    session_id: Annotated[UUID, Query()],
+    target_branch: Annotated[str, Query(min_length=1, max_length=300)],
+    remote: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+    file: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
+):
+    if file is not None:
+        _validate_git_file(file)
+    context = await _file_context(FileScope.FILESYSTEM, session_id, user, db)
+    _require_agent_operations(context, "git.review")
+    if not context.current_directory:
+        raise ApiError(400, "file.workspaceNotSelected")
+    scope = _review_scope(context.agent_id, context.current_directory, target_branch, remote)
+    arguments = {"path": _normalize_agent_path(context.current_directory), "targetBranch": target_branch}
+    if remote is not None:
+        arguments["remote"] = remote
+    if file is not None:
+        arguments["file"] = file
+        marks = {}
+    else:
+        state = await db.scalar(select(ChatSession.control_center).where(
+            ChatSession.id == session_id, ChatSession.user_id == user.id,
+        ))
+        marks = _review_marks(state or {}, scope)
+    await db.rollback()
+    result = await _agent_request(context, "git.review", arguments, timeout=60)
+    try:
+        if file is not None:
+            diff = GitReviewDiffResponse.model_validate(result)
+            _normalize_agent_path(diff.repository)
+            if diff.file.path != file:
+                raise ValueError("Agent returned a different Git file")
+            return diff
+        if result == {"repository": None, "files": [], "truncated": False}:
+            return {**result, "scope": scope, "baseCommit": None, "viewed": []}
+        overview = GitReviewResponse.model_validate(result)
+    except (ValidationError, ValueError, ApiError) as exc:
+        raise ApiError(502, "executionAgent.protocolError") from exc
+    return {
+        **overview.model_dump(), "scope": scope,
+        "viewed": [item.path for item in overview.files if item.revision is not None
+                   and marks.get(_review_file_key(item.path)) == item.revision],
+    }
+
+
+@router.patch("/git-review", status_code=204)
+async def set_git_review_mark(
+    mark: GitReviewMark,
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    session_id: Annotated[UUID, Query()],
+):
+    _validate_git_file(mark.file)
+    session = await db.scalar(select(ChatSession).where(
+        ChatSession.id == session_id, ChatSession.user_id == user.id, ~deleted_session_clause(),
+    ).with_for_update())
+    if session is None:
+        raise ApiError(404, "session.notFound")
+    if session.parent_session_id is not None:
+        raise ApiError(403, "session.readOnly")
+    scope = _review_scope(session.preferred_execution_agent_id, session.current_directory, mark.target_branch, mark.remote)
+    if not session.current_directory or not session.preferred_execution_agent_id or mark.scope != scope:
+        raise ApiError(409, "file.changed")
+    state = session.control_center or {}
+    marks = dict(_review_marks(state, scope))
+    key = _review_file_key(mark.file)
+    if mark.viewed:
+        if key not in marks and len(marks) >= 1_000:
+            del marks[next(iter(marks))]
+        marks[key] = mark.revision
+    elif marks.get(key) == mark.revision:
+        del marks[key]
+    else:
+        return
+    session.control_center = {**state, "git_review": {"scope": scope, "marks": marks}}
+    await db.commit()
 
 
 class RenameEntryRequest(BaseModel):

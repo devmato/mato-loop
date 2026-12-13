@@ -11,7 +11,7 @@ import signal
 import stat
 import subprocess
 from concurrent.futures import Executor, ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -21,6 +21,7 @@ from .errors import AgentError
 from .platform import FilesystemAdapter
 from .protocol import (
     GitBranchArguments,
+    GitHistoryArguments,
     GitWorktreeArguments,
     GitWorktreeRemoveArguments,
     _relative_path,
@@ -205,7 +206,12 @@ async def _disabled_filters(directory: str) -> dict[str, str]:
 
 
 async def _diff(
-    filesystem: FilesystemAdapter, root: str, reference: str, paths: tuple[str, ...]
+    filesystem: FilesystemAdapter,
+    root: str,
+    reference: str,
+    paths: tuple[str, ...],
+    *,
+    review: bool = False,
 ) -> tuple[bytes, bytes]:
     # Keep file-tool writes from introducing a new filter between inspection and comparison.
     while not filesystem._lock.acquire(blocking=False):
@@ -214,7 +220,14 @@ async def _diff(
         config = await _disabled_filters(root)
         flags = ("--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all")
         names = await _checked(
-            root, "diff", *flags, "--name-status", "-z", reference, *paths, config=config
+            root,
+            "diff",
+            *flags,
+            *(("--raw", "--no-abbrev") if review else ("--name-status",)),
+            "-z",
+            reference,
+            *paths,
+            config=config,
         )
         stats = await _checked(
             root, "diff", *flags, "--numstat", "-z", reference, *paths, config=config
@@ -249,12 +262,65 @@ async def _working(
     return await asyncio.to_thread(filesystem._read_bytes, f"{root.rstrip('/')}/{path}", limit)
 
 
+async def _review_base(root: str, branch: str, remote: str | None, head: str) -> str:
+    target = f"refs/heads/{branch}"
+    if "\0" in target or (await _git(root, "check-ref-format", target))[0]:
+        raise AgentError("git.localBranchRequired", "A valid local target branch is required")
+    code, local, _ = await _git(root, "rev-parse", "--verify", "--quiet", f"{target}^{{commit}}")
+    if code:
+        raise AgentError("git.localBranchRequired", "The local target branch has no commit")
+    commit = local.decode("ascii").strip()
+    if remote:
+        tracking = f"refs/remotes/{remote}/{branch}"
+        if "\0" not in tracking and not (await _git(root, "check-ref-format", tracking))[0]:
+            code, tracked, _ = await _git(
+                root, "rev-parse", "--verify", "--quiet", f"{tracking}^{{commit}}"
+            )
+            if not code:
+                candidate = tracked.decode("ascii").strip()
+                if not (await _git(root, "merge-base", "--is-ancestor", commit, candidate))[0]:
+                    commit = candidate
+    code, base, _ = await _git(root, "merge-base", commit, head) if head else (1, b"", b"")
+    if code:
+        raise AgentError("git.reviewBaseMissing", "No common commit for the Git review")
+    return base.decode("ascii").strip()
+
+
+def _review_revision(metadata: bytes, content: bytes) -> str:
+    return hashlib.sha256(metadata + b"\0" + content).hexdigest()
+
+
+@contextmanager
+def _file_preview(root: str, item: dict):
+    result = {"repository": root, "file": item, "before": "", "after": "", "reason": None}
+    try:
+        yield result
+        # Leave room for the response envelope within the 1 MiB transport limit.
+        if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > MAX_PREVIEW_BYTES:
+            raise AgentError("operation.tooLarge", "Git preview exceeds the transport budget")
+    except AgentError as exc:
+        reasons = {
+            "file.tooLarge": "tooLarge",
+            "operation.tooLarge": "tooLarge",
+            "file.invalidEncoding": "binary",
+            "path.notFile": "unsupported",
+            "path.symlinkUnsupported": "unsupported",
+            "path.unsupportedType": "unsupported",
+        }
+        if exc.code not in reasons:
+            raise
+        item.pop("revision", None)
+        result.update(before="", after="", reason=reasons[exc.code])
+
+
 async def changes(
     filesystem: FilesystemAdapter,
     directory: str,
     file: str | None = None,
     *,
     status_only: bool = False,
+    target_branch: str | None = None,
+    remote: str | None = None,
 ) -> dict:
     directory = (await asyncio.to_thread(filesystem.resolve_directory, directory))["path"]
     code, output, error = await _git(directory, "rev-parse", "--show-toplevel")
@@ -285,16 +351,25 @@ async def changes(
     if head_code not in {0, 1}:
         raise AgentError("path.unavailable", "Git HEAD inspection failed")
     reference = head.decode("ascii").strip()
+    review = target_branch is not None
+    if target_branch is not None:
+        reference = await _review_base(root, target_branch, remote, reference)
     paths = ("--", file) if file is not None else ("--",)
     files = {}
+    metadata = {}
     if not head_code:
-        names, stats = await _diff(filesystem, root, reference, paths)
+        names, stats = await _diff(filesystem, root, reference, paths, review=review)
         names = names.split(b"\0")
         for index in range(0, len(names) - 1, 2):
             path = _path(names[index + 1])
+            status = names[index]
+            if review:
+                before_mode, after_mode, before_oid, _, status = status[1:].split()
+                # The raw OID can be zero or the index OID; hash the working tree bytes.
+                metadata[path] = b" ".join((before_mode, after_mode, before_oid, status))
             files[path] = {
                 "path": path,
-                "status": {b"A": "added", b"D": "deleted"}.get(names[index], "modified"),
+                "status": {b"A": "added", b"D": "deleted"}.get(status, "modified"),
                 "additions": None,
                 "deletions": None,
             }
@@ -319,8 +394,9 @@ async def changes(
         if file not in files:
             raise AgentError("file.changed", "File is no longer changed")
         item = files[file]
-        result = {"repository": root, "file": item, "before": "", "after": "", "reason": None}
-        try:
+        with _file_preview(root, item) as result:
+            if review:
+                result["baseCommit"] = reference
             if not head_code and item["status"] != "added":
                 code, before, _ = await _git(
                     root, "cat-file", "blob", f"{reference}:{file}", limit=MAX_TEXT_BYTES
@@ -328,37 +404,38 @@ async def changes(
                 if code:
                     raise AgentError("path.unsupportedType", "Git object is not a regular file")
                 result["before"] = _text(before)
+            after = b""
             if item["status"] != "deleted":
-                result["after"] = _text(await _working(filesystem, root, file))
-            # Leave room for the response envelope within the 1 MiB transport limit.
-            if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > MAX_PREVIEW_BYTES:
-                raise AgentError("operation.tooLarge", "Git preview exceeds the transport budget")
-        except AgentError as exc:
-            reasons = {
-                "file.tooLarge": "tooLarge",
-                "operation.tooLarge": "tooLarge",
-                "file.invalidEncoding": "binary",
-                "path.notFile": "unsupported",
-                "path.symlinkUnsupported": "unsupported",
-                "path.unsupportedType": "unsupported",
-            }
-            if exc.code not in reasons:
-                raise
-            result.update(before="", after="", reason=reasons[exc.code])
+                after = await _working(filesystem, root, file)
+                result["after"] = _text(after)
+            if review:
+                item["revision"] = _review_revision(metadata.get(file, b"untracked"), after)
         return result
     selected = []
     budget = 0
     for path, item in sorted(files.items()):
         size = len(json.dumps(item).encode("utf-8"))
+        if review:
+            size += 80  # Allow for the optional revision field in the response budget.
         if len(selected) >= MAX_FILES or budget + size > 256 * 1024:
             break
-        if path in extra:
+        if review or path in extra:
             try:
-                text = _text(await _working(filesystem, root, path, limit=64 * 1024))
-                item.update(
-                    additions=text.count("\n") + int(bool(text) and not text.endswith("\n")),
-                    deletions=0,
+                content = (
+                    b""
+                    if item["status"] == "deleted"
+                    else await _working(
+                        filesystem, root, path, limit=MAX_TEXT_BYTES if review else 64 * 1024
+                    )
                 )
+                text = _text(content)
+                if review:
+                    item["revision"] = _review_revision(metadata.get(path, b"untracked"), content)
+                if path in extra:
+                    item.update(
+                        additions=text.count("\n") + int(bool(text) and not text.endswith("\n")),
+                        deletions=0,
+                    )
             except AgentError as exc:
                 if exc.code not in {
                     "file.tooLarge",
@@ -371,7 +448,144 @@ async def changes(
                     raise
         selected.append(item)
         budget += size
-    return {"repository": root, "files": selected, "truncated": len(selected) < len(files)}
+    result = {"repository": root, "files": selected, "truncated": len(selected) < len(files)}
+    if review:
+        result["baseCommit"] = reference
+    return result
+
+
+async def history(filesystem: FilesystemAdapter, args: GitHistoryArguments) -> dict:
+    directory = (await asyncio.to_thread(filesystem.resolve_directory, args.path))["path"]
+    code, output, error = await _git(directory, "rev-parse", "--show-toplevel")
+    if code:
+        if error.startswith(b"fatal: not a git repository") and args.commit is None:
+            return {"repository": None, "refs": [], "commits": [], "more": False}
+        raise AgentError("path.unavailable", "Git repository inspection failed")
+    root = output.decode("utf-8").rstrip("\r\n").replace("\\", "/")
+    await asyncio.to_thread(filesystem.resolve_directory, root)
+    if args.commit is not None:
+        return await _commit_changes(root, args.commit, args.file)
+
+    refs = []
+    if not args.offset:
+        output = await _checked(
+            root,
+            "for-each-ref",
+            "--count=500",
+            "--format=%(refname)%09%(symref)",
+            "refs/heads",
+            "refs/remotes",
+        )
+        refs = [
+            ref
+            for line in output.decode("utf-8", errors="replace").splitlines()
+            if (ref := line.partition("\t")[0]) and len(ref) <= 1024 and line.endswith("\t")
+        ]
+    starts = []
+    if args.ref in {"HEAD", "all"}:
+        if not (await _git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"))[0]:
+            starts.append("HEAD")
+        if args.ref == "all":
+            starts.extend(("--branches", "--remotes"))
+    elif (
+        args.ref.startswith(("refs/heads/", "refs/remotes/"))
+        and "\0" not in args.ref
+        and not (await _git(root, "check-ref-format", args.ref))[0]
+    ):
+        starts.append(f"{args.ref}^{{commit}}")
+    else:
+        raise AgentError("path.invalid", "Invalid Git history branch")
+    commits = []
+    if starts and (
+        starts != ["--branches", "--remotes"]
+        or await _checked(
+            root,
+            "for-each-ref",
+            "--count=1",
+            "refs/heads",
+            "refs/remotes",
+        )
+    ):
+        output = await _checked(
+            root,
+            "log",
+            "-z",
+            "--no-notes",
+            "--no-show-signature",
+            "--no-decorate",
+            "--no-patch",
+            "--format=%H%x00%an%x00%aI%x00%s",
+            "-n",
+            "41",
+            f"--skip={args.offset}",
+            *starts,
+            "--",
+        )
+        fields = output[:-1].decode("utf-8", errors="replace").split("\0") if output else []
+        if len(fields) % 4:
+            raise AgentError("path.unavailable", "Invalid Git history output")
+        commits = [
+            {"id": oid, "author": author[:300], "date": date, "subject": subject[:1000]}
+            for oid, author, date, subject in zip(*[iter(fields)] * 4, strict=True)
+        ]
+    return {"repository": root, "refs": refs, "commits": commits[:40], "more": len(commits) > 40}
+
+
+async def _commit_changes(root: str, commit: str, file: str | None) -> dict:
+    code, data, _ = await _git(root, "cat-file", "commit", commit)
+    if code:
+        raise AgentError("file.changed", "Commit is no longer available")
+    parent = next(
+        (
+            line[7:].decode("ascii")
+            for line in data.split(b"\n\n", 1)[0].splitlines()
+            if line.startswith(b"parent ")
+        ),
+        None,
+    )
+    if parent is not None and not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", parent):
+        raise AgentError("path.unavailable", "Invalid Git parent object")
+    revisions = (parent, commit) if parent else ("--root", commit)
+    paths = ("--", file) if file is not None else ("--",)
+    diff = ("diff-tree", "-r", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-renames")
+    output = await _checked(root, *diff, "--raw", "--no-abbrev", "-z", *revisions, *paths)
+    records = output.split(b"\0")
+    files = {}
+    budget = 0
+    for metadata, raw_path in zip(records[:-1:2], records[1::2], strict=True):
+        path = _path(raw_path)
+        old_mode, new_mode, old_oid, new_oid, status = metadata[1:].split()
+        item = {
+            "path": path,
+            "status": {b"A": "added", b"D": "deleted"}.get(status, "modified"),
+            "additions": None,
+            "deletions": None,
+        }
+        if file is not None:
+            return await _commit_file(root, item, (old_mode, old_oid), (new_mode, new_oid))
+        budget += len(json.dumps(item).encode("utf-8"))
+        if len(files) >= MAX_FILES or budget > 256 * 1024:
+            return {"repository": root, "files": list(files.values()), "truncated": True}
+        files[path] = item
+    if file is not None:
+        raise AgentError("file.changed", "File is not changed in this commit")
+    return {"repository": root, "files": list(files.values()), "truncated": False}
+
+
+async def _commit_file(root: str, item: dict, before: tuple, after: tuple) -> dict:
+    with _file_preview(root, item) as result:
+        for side, (mode, oid) in (("before", before), ("after", after)):
+            if mode == b"000000":
+                continue
+            if mode not in {b"100644", b"100755"}:
+                raise AgentError("path.unsupportedType", "Git object is not a regular file")
+            code, content, _ = await _git(
+                root, "cat-file", "blob", oid.decode("ascii"), limit=MAX_TEXT_BYTES
+            )
+            if code:
+                raise AgentError("path.unavailable", "Git blob is not available locally")
+            result[side] = _text(content)
+    return result
 
 
 async def repository(

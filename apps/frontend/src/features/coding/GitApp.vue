@@ -12,6 +12,8 @@
             </template>
           </div>
         </q-tab>
+        <q-tab name="review" label="Review" />
+        <q-tab name="commits" label="Commits" />
       </q-tabs>
       <q-btn flat dense no-caps icon="refresh" label="Aktualisieren" :loading="refreshing"
         :disable="saving || commands.managing || refreshingWorkspace || loading || gitState?.loading || (!online && !commands.workspaceUnavailable)"
@@ -43,6 +45,17 @@
             <div v-else class="app-muted" role="status">{{ waitingForSession ? 'Arbeitsbereich der Session wird geladen …' : !chat.current ? 'Die Änderungsübersicht ist nach dem Sessionstart verfügbar.' : !changesAvailable ? 'Für die Änderungsübersicht ist ein verbundener Computer mit Git-Zugriff erforderlich.' : gitState?.loaded ? noRepositoryMessage : 'Änderungen werden geladen …' }}</div>
           </div>
         </q-scroll-area>
+      </q-tab-panel>
+      <q-tab-panel name="review" class="q-pa-none">
+        <GitReview v-if="reviewContext" :key="reviewKey" :context="reviewContext"
+          :active="visible && changes.view === 'review'" :refresh-version="reviewVersion"
+          :read-only="activeRun || Boolean(chat.current?.readOnly || chat.current?.archived)" />
+        <p v-else class="app-muted q-ma-md" role="status">{{ reviewUnavailable }}</p>
+      </q-tab-panel>
+      <q-tab-panel name="commits" class="q-pa-none">
+        <GitCommits v-if="historyContext" :key="gitContextKey(historyContext)" :session-id="historyContext.sessionId"
+          :active="visible && changes.view === 'commits'" :refresh-version="reviewVersion" />
+        <p v-else class="app-muted q-ma-md" role="status">{{ historyUnavailable }}</p>
       </q-tab-panel>
       <q-tab-panel name="repository" class="q-pa-none">
         <q-scroll-area class="fit">
@@ -106,6 +119,8 @@ import { useRepositoryProbe } from './repository'
 import { useGitActionStore } from './git-actions-store'
 import { useCommandCatalog } from 'src/features/commands/catalog'
 import GitActionList from './GitActionList.vue'
+import GitReview from './GitReview.vue'
+import GitCommits from './GitCommits.vue'
 import GitWorkspacePanel from './GitWorkspacePanel.vue'
 
 defineOptions({ name: 'GitApp' })
@@ -154,6 +169,25 @@ const configuredRemote = computed(() => (boundContext.value && binding.value.rem
 const remote = computed(() => configuredRemote.value || repository.value?.defaultRemote || null)
 const targetBranch = computed(() => (boundContext.value ? binding.value.targetBranch : null) || projectDefaults.value?.gitTargetBranch || repository.value?.defaultBranch)
 const activeRun = computed(() => Boolean(chat.running || chat.runId || chat.current?.activeRun))
+const reviewVersion = ref(0)
+const historyContext = computed(() => online.value && !commands.workspaceUnavailable
+  && agents.byId(context.value?.preferredExecutionAgentId)?.operations?.includes('git.history') ? gitContext(chat.current) : null)
+const historyUnavailable = computed(() => waitingForSession.value ? 'Arbeitsbereich der Session wird geladen …'
+  : !chat.current ? 'Commits sind nach dem Sessionstart verfügbar.'
+    : !online.value ? 'Für die Commit-Historie ist ein verbundener Computer erforderlich.'
+      : 'Für die Commit-Historie ist ein aktueller MatoLoop Agent und ein Arbeitsbereich erforderlich.')
+const reviewContext = computed(() => {
+  if (!overviewContext.value || !targetBranch.value
+    || !agents.byId(overviewContext.value.executionAgentId)?.operations?.includes('git.review')) return null
+  return { ...overviewContext.value, targetBranch: targetBranch.value, remote: remote.value || null, commentOwner: chat.draftOwnerUserId }
+})
+const reviewKey = computed(() => JSON.stringify(reviewContext.value))
+const reviewUnavailable = computed(() => waitingForSession.value ? 'Arbeitsbereich der Session wird geladen …'
+  : !chat.current ? 'Der Review ist nach dem Sessionstart verfügbar.'
+    : !online.value ? 'Für den Review ist ein verbundener Computer erforderlich.'
+      : !agents.byId(context.value?.preferredExecutionAgentId)?.operations?.includes('git.review')
+        ? 'Der MatoLoop Agent auf diesem Computer unterstützt noch keinen Git-Review.'
+        : loading.value ? 'Zielbranch wird ermittelt …' : 'Für den Review ist ein Zielbranch erforderlich.')
 const busy = computed(() => saving.value || commands.busy)
 const requiredRule = value => Boolean(String(value || '').trim()) || 'Pflichtfeld'
 async function retryWorktreeRecovery() {
@@ -177,6 +211,7 @@ async function refresh() {
   }
   changes.setOverviewContext(overviewContext.value)
   await Promise.all([refreshRepository({ worktreeDetails: changes.view === 'repository' }), refreshCommands(), changes.refresh(changes.overview)])
+  reviewVersion.value += 1
 }
 function refreshAfterRemoval(action, { directory, name }) {
   const info = repository.value
@@ -199,6 +234,7 @@ watch([visible, () => gitContextKey(overviewContext.value), () => chat.running],
     await refresh()
     return
   }
+  if (runEnded) reviewVersion.value += 1
   if (!changesAvailable.value || (!runEnded && !changed && wasShown)) return
   const state = changes.overview
   await changes.refresh(state)

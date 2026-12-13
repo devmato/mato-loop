@@ -40,3 +40,9 @@ it('preserves the path, line range and original excerpt in a file comment card',
   const draft = readComposerDraft(quotedMessage([quote]))
   expect(readComposerDraft(editComposerDraft(draft, 'Please review').content).quotes).toEqual([quote])
 })
+
+it('preserves the original Git revision on a deleted-line comment after reloading the draft', () => {
+  const quote = { type: 'quote', text: 'Old code', comment: 'Keep this',
+    file: { path: '/repo/file.js', firstLine: 3, lastLine: 4, commentId: '00000000-0000-4000-8000-000000000001', originalCommit: 'a'.repeat(40) } }
+  expect(readComposerDraft(quotedMessage([quote])).quotes).toEqual([quote])
+})

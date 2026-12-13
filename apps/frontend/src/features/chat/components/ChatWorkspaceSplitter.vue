@@ -34,6 +34,7 @@
       @pointerup="finishDrag"
       @pointercancel="cancelDrag"
       @lostpointercapture="cancelDrag"
+      @dblclick="toggleMaximized"
       @keydown="resizeWithKeyboard"
     >
       <q-icon :name="position === 0 ? 'chevron_right' : 'drag_indicator'" :size="position === 0 ? '14px' : '18px'" aria-hidden="true" />
@@ -117,6 +118,10 @@ function applyPosition(ratio) {
   if (maximized !== props.maximized) emit('update:maximized', maximized)
 }
 
+function toggleMaximized() {
+  if (!drag) applyPosition(props.maximized ? props.splitRatio : 0)
+}
+
 function resizeWithKeyboard(event) {
   if (drag) return
   const ratio = position.value
@@ -125,7 +130,11 @@ function resizeWithKeyboard(event) {
   else if (event.key === 'ArrowRight') next = clampSplit(ratio + 2)
   else if (event.key === 'Home') next = 0
   else if (event.key === 'End') next = MAX_CONTROL_CENTER_SPLIT_RATIO
-  else if (event.key === 'Enter') next = props.maximized ? props.splitRatio : 0
+  else if (event.key === 'Enter') {
+    event.preventDefault()
+    toggleMaximized()
+    return
+  }
   else return
   event.preventDefault()
   applyPosition(next === 0 ? 0 : clampSplit(next))

@@ -31,6 +31,7 @@ _MESSAGES = {
     "git.remoteRequired": "The selected Git remote is unavailable.",
     "git.localRemoteUnsupported": "Fetching a worktree base requires a network remote.",
     "git.localBranchRequired": "The local target branch is missing or does not contain a commit.",
+    "git.reviewBaseMissing": "The workspace and target branch do not have a common commit for review.",
     "git.invalidBranch": "The Git target branch is invalid.",
     "git.invalidRemote": "The remote name or address is invalid. Configure credentials on the computer.",
     "git.fetchFailed": "The current target branch could not be fetched from the remote.",

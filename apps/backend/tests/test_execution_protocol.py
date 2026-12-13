@@ -160,7 +160,9 @@ def test_supported_operations_match_the_execution_agent() -> None:
     assert SUPPORTED_OPERATIONS == {
         "git.branch",
         "git.changes",
+        "git.history",
         "git.repository",
+        "git.review",
         "git.worktree",
         "git.worktree.remove",
         "filesystem.stat",

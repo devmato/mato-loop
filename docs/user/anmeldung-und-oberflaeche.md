@@ -112,7 +112,7 @@ Die Zustellung per Web Push ist nicht garantiert; die Hinweise in der App bleibe
 
 Zieh auf größeren Bildschirmen den Griff zwischen Chat und Control Center, um den Platz aufzuteilen. Ziehst du über die Mindestbreite hinaus nach links, wird die Chatfläche getönt. Lass los, um den Chat einzuklappen, oder zieh nach rechts zurück, um die Vorschau zu verlassen. Zum Einblenden ziehst du die kleine Lasche am linken Rand nach rechts.
 
-Mit **Chat einklappen** neben dem × nutzt du den gesamten Arbeitsbereich fürs Control Center. **Chat wieder einblenden** stellt die vorherige Aufteilung wieder her. Alternativ kannst du auf eine freie Stelle in der Tab-Leiste des Control Centers doppelklicken.
+Mit **Chat einklappen** neben dem × nutzt du den gesamten Arbeitsbereich fürs Control Center. **Chat wieder einblenden** stellt die vorherige Aufteilung wieder her. Per Doppelklick auf den Griff (maximiert: die Lasche links) oder auf eine freie Stelle in der Tab-Leiste wechselst du zwischen beiden Ansichten.
 
 Zur geteilten Ansicht kehrst du auch zurück, wenn du zu einer anderen Session, zu Home oder zu einer Nachricht wechselst. Das Control Center bleibt dabei offen. Beim Wechsel zwischen Werkzeugen bleibt es maximiert. Auf schmalen Geräten öffnet das Control Center als Vollbilddialog. Ist die Seitenleiste geschlossen, findest du **Navigation öffnen** in der maximierten Ansicht links in der Tab-Leiste. Außerhalb der maximierten Ansicht schwebt die Taste wie gewohnt über der Seite.
 

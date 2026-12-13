@@ -25,6 +25,7 @@ from matoloop_agent.git import (
 )
 from matoloop_agent.protocol import (
     GitBranchArguments,
+    GitHistoryArguments,
     GitWorktreeArguments,
     GitWorktreeRemoveArguments,
 )
@@ -816,6 +817,57 @@ class GitChangesTests(unittest.IsolatedAsyncioTestCase):
         diff = await changes(self.fs, str(self.root), "edit.txt")
         self.assertEqual((diff["before"], diff["after"]), ("old\n", "working\nextra\n"))
         self.assertEqual((self.root / ".git/index").read_bytes(), index)
+
+    async def test_review_uses_common_base_and_hashes_the_worktree_diff(self):
+        self.git("init", "-b", "develop")
+        file = self.root / "file.txt"
+        file.write_text("old\n")
+        self.git("add", "file.txt")
+        self.git("commit", "-m", "Base")
+        self.git("checkout", "--detach")
+        file.write_text("committed\n")
+        self.git("commit", "-am", "Task")
+        task = self.git("rev-parse", "HEAD").decode().strip()
+        self.git("checkout", "develop")
+        (self.root / "target.txt").write_text("target only\n")
+        self.git("add", "target.txt")
+        self.git("commit", "-m", "Target advanced")
+        self.git("checkout", "--detach", task)
+        path = str(self.root)
+        result = await changes(self.fs, path, target_branch="develop")
+        diff = await changes(self.fs, path, "file.txt", target_branch="develop")
+        self.assertEqual(result["files"], [diff["file"]])
+        self.assertEqual((diff["before"], diff["after"]), ("old\n", "committed\n"))
+        file.write_text("modified!\n")  # Same length and line count as the previous text.
+        updated = await changes(self.fs, path, target_branch="develop")
+        self.assertNotEqual(updated["files"][0]["revision"], diff["file"]["revision"])
+
+    async def test_history_deduplicates_branches_and_reads_immutable_diffs(self):
+        self.git("init", "-b", "develop")
+        file = self.root / "file.txt"
+        file.write_text("original\n")
+        self.git("add", "file.txt")
+        self.git("commit", "-m", "Root")
+        self.git("checkout", "-b", "task")
+        file.write_text("committed\n")
+        self.git("commit", "-am", "Task")
+        self.git("checkout", "--detach", "develop")
+        file.write_text("dirty\n")
+        path = str(self.root)
+        log = await git_module.history(self.fs, GitHistoryArguments(path=path, ref="all"))
+        task = next(item["id"] for item in log["commits"] if item["subject"] == "Task")
+        diff = await git_module.history(
+            self.fs, GitHistoryArguments(path=path, commit=task, file="file.txt")
+        )
+        self.assertEqual(len(log["commits"]), 2)
+        self.assertEqual(
+            (diff["before"], diff["after"], file.read_text()),
+            (
+                "original\n",
+                "committed\n",
+                "dirty\n",
+            ),
+        )
 
     async def test_inspection_does_not_execute_clean_or_process_filters(self):
         self.git("init")

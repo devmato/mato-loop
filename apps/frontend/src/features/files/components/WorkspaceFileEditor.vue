@@ -86,7 +86,8 @@ import { indentUnit, LanguageDescription } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
 import { openSearchPanel, search } from '@codemirror/search'
 import { oneDark } from '@codemirror/theme-one-dark'
-import { MergeView, unifiedMergeView } from '@codemirror/merge'
+import { MergeView } from '@codemirror/merge'
+import { diffOptions, unifiedDiff } from '../editor-diff'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import { apiErrorMessage } from 'src/utils/api-errors'
 import MessageContent from 'src/features/chat/components/MessageContent.vue'
@@ -379,15 +380,12 @@ async function renderDiff() {
   destroyDiff()
   if (!props.diffActive || !diffRoot.value || !props.comparison || props.comparison.loading || props.comparison.error || props.comparison.reason) return
   const configuration = (content, side) => ({ doc: content, extensions: extensions(content, undefined, side) })
-  const options = { collapseUnchanged: { margin: 3, minSize: 8 }, diffConfig: { timeout: 100 } }
   if (splitDiff.value) {
-    diffView = new MergeView({ parent: diffRoot.value, a: configuration(props.comparison.before, 'head'), b: configuration(props.comparison.after, 'working'), ...options })
+    diffView = new MergeView({ parent: diffRoot.value, a: configuration(props.comparison.before, 'head'), b: configuration(props.comparison.after, 'working'), ...diffOptions })
     diffView.dom.classList.add('full-height', 'scroll')
   } else {
     const config = configuration(props.comparison.after, 'working')
-    diffView = new EditorView({ ...config, parent: diffRoot.value, extensions: [...config.extensions,
-      unifiedMergeView({ original: props.comparison.before, mergeControls: false, ...options })
-    ] })
+    diffView = new EditorView({ ...config, parent: diffRoot.value, extensions: [...config.extensions, unifiedDiff(props.comparison.before)] })
   }
 }
 watch([() => props.diffActive, () => props.comparison, splitDiff], renderDiff, { immediate: true })

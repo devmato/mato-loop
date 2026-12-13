@@ -8,7 +8,7 @@ vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 
 import MessageQuoteSelection from '../src/features/chat/components/MessageQuoteSelection.vue'
 import ComposerQuote from '../src/features/chat/components/ComposerQuote.vue'
-import { quotePosition } from '../src/features/chat/quote-position'
+import { quotePosition, selectionActionPosition } from '../src/features/chat/quote-position'
 
 let app, root, previousMobile
 afterEach(() => {
@@ -70,7 +70,15 @@ it.each([
   await vi.waitUntil(() => document.querySelector('[aria-label="Auswahl zitieren"]'))
   const position = document.querySelector('.chat-quote-selection').style
   expect([position.left, position.top]).toEqual(['122px', cramped ? '92px' : '60px'])
-  document.querySelector('[aria-label="Auswahl zitieren"]').click()
+  const action = document.querySelector('[aria-label="Auswahl zitieren"]')
+  if (mobile) {
+    action.dispatchEvent(Object.assign(new MouseEvent('pointerdown', { bubbles: true }), { pointerType: 'touch' }))
+    window.getSelection().removeAllRanges()
+    document.dispatchEvent(new Event('selectionchange'))
+    action.dispatchEvent(new Event('pointerup', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 180))
+  }
+  action.click()
   const input = await vi.waitUntil(() => document.querySelector('[aria-label="Kommentar zum Zitat"]'))
   expect(!!document.querySelector('.q-dialog')).toBe(mobile || cramped)
   if (!mobile && !cramped) {
@@ -99,6 +107,12 @@ it.each([
     { left: 170, right: 200, top, bottom, preferAbove },
     { width: 80, height }
   )).toEqual({ left: '145px', top: expectedTop, maxHeight })
+})
+
+it('centers the comment action above the visible text rather than a trailing line break', () => {
+  expect(selectionActionPosition({ left: 30, right: 550, top: 0, bottom: 300 }, [
+    { left: 100, right: 400, top: 80, bottom: 96 }, { left: 30, right: 30, top: 100, bottom: 116 }
+  ], 28)).toMatchObject({ left: '236px', top: '44px' })
 })
 
 it.each([false, true])('edits quotes outside the card and closes the editor when the draft quote is replaced (%s)', async mobile => {

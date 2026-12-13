@@ -2501,8 +2501,9 @@ async def update_session(
     if "control_center" in fields:
         control_center = payload.control_center.model_dump(mode="json")
         previous = item.control_center or {}
-        if "todos_collapsed" in previous:
-            control_center["todos_collapsed"] = previous["todos_collapsed"]
+        for key in ("todos_collapsed", "git_review"):
+            if key in previous:
+                control_center[key] = previous[key]
         browser = next((tab for tab in previous.get("tabs", []) if tab.get("app_id") == "browser"), None)
         tabs = control_center["tabs"]
         has_browser = any(tab["app_id"] == "browser" for tab in tabs)

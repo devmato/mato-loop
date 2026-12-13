@@ -9,15 +9,15 @@
         <q-item v-for="{ comment, range } in rows" :key="comment.id" clickable @click="show(comment.id, true)">
           <q-item-section>
             <q-item-label lines="1">{{ comment.body }}</q-item-label>
-            <q-item-label caption>{{ rangeLabel(range) }}</q-item-label>
+            <q-item-label caption>{{ rangeLabel(range, comment.anchor) }}</q-item-label>
           </q-item-section>
         </q-item>
       </q-list>
     </div>
     <Teleport to="body">
       <div v-if="active && actionPosition && !open" class="chat-quote-selection fixed" :style="actionPosition">
-        <q-btn dense unelevated size="sm" color="primary" icon="add_comment" type="button" class="chat-quote-selection__button"
-          aria-label="Markierten Text kommentieren" @pointerdown.prevent @click.stop="start">
+        <q-btn dense unelevated size="sm" color="primary" icon="add_comment" type="button" class="chat-quote-selection__button" :style="{ width: `${actionSize}px`, height: `${actionSize}px` }"
+          aria-label="Markierten Text kommentieren" @pointerdown.prevent="action.hold($event, currentSelection)" @pointercancel="action.clear" @click.stop="start(action.take())">
           <q-tooltip>Auswahl kommentieren</q-tooltip>
         </q-btn>
       </div>
@@ -28,7 +28,7 @@
             @keydown.esc.stop.prevent="close(true)">
             <q-resize-observer v-if="!dialog" :debounce="0" @resize="surfaceSize = $event" />
             <div v-if="selected && !pending" class="row items-center no-wrap q-px-sm q-pt-xs">
-              <span class="col ellipsis text-caption">{{ rangeLabel(selected.range) }}</span>
+              <span class="col ellipsis text-caption">{{ rangeLabel(selected.range, selected.comment.anchor) }}</span>
               <q-btn flat round dense icon="add_comment" aria-label="Zum Chatentwurf hinzufügen" :disable="!canAttach" @click="attach(selected)">
                 <q-tooltip>Zum Chatentwurf hinzufügen</q-tooltip>
               </q-btn>
@@ -37,6 +37,7 @@
               <q-btn flat round dense icon="close" aria-label="Kommentare schließen" @click="close(true)" />
             </div>
             <template v-if="pending">
+              <div v-if="pending.anchor.originalCommit" class="text-caption app-muted q-px-sm q-pt-xs">{{ rangeLabel(null, pending.anchor) }}</div>
               <div v-if="dialog" class="text-subtitle1 q-px-sm q-pt-sm">{{ pending.id ? 'Kommentar bearbeiten' : 'Auswahl kommentieren' }}</div>
               <QuoteEditor class="q-pa-sm" :quote="{ text: pending.anchor.text, comment: pending.body }" comment-required :comment-max-length="4000"
                 cancel-label="Abbrechen" :save-label="saveLabel" :save-icon="attachOnSave ? 'add_comment' : 'check'"
@@ -55,15 +56,16 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { QDialog, useQuasar } from 'quasar'
 import { Compartment, RangeSet, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, EditorView, GutterMarker, gutter, keymap } from '@codemirror/view'
 import { unfoldEffect } from '@codemirror/language'
 import { useConfirm } from 'src/composables/confirm'
+import { useSelectionAction } from 'src/composables/selection-action'
 import AppMenu from 'src/shared/ui/AppMenu.vue'
 import QuoteEditor from 'src/features/chat/components/QuoteEditor.vue'
-import { quotePosition } from 'src/features/chat/quote-position'
+import { quotePosition, selectionActionPosition } from 'src/features/chat/quote-position'
 import { captureFileAnchor, commentDocumentKey, deleteFileComment, fileCommentQuote, mapFileAnchor, readFileComment, readFileComments, resolveFileAnchor, updateFileCommentAnchor, writeFileComment } from '../file-comments'
 
 const props = defineProps({
@@ -71,6 +73,8 @@ const props = defineProps({
   editor: { type: Object, default: null },
   canAttach: Boolean,
   savedContent: { type: String, default: null },
+  readSelection: { type: Function, default: null },
+  originalCommit: { type: String, default: null },
   active: Boolean,
   jump: { type: Object, default: null }
 })
@@ -89,6 +93,7 @@ const surface = ref(null)
 const surfaceSize = shallowRef({ height: 0 })
 const placement = shallowRef(null)
 const actionPosition = shallowRef(null)
+const actionSize = computed(() => $q.platform.has.touch ? 40 : 28)
 const popoverWidth = computed(() => placement.value ? Math.min(420, placement.value.bounds.right - placement.value.bounds.left - 16) : 420)
 const popoverPosition = computed(() => placement.value && quotePosition(placement.value.bounds, placement.value.selection, {
   width: popoverWidth.value, height: surfaceSize.value.height || (pending.value ? 100 : 138)
@@ -102,6 +107,8 @@ let docWithRanges = null
 let installedView = null
 let disposed = false
 let frame
+const action = useSelectionAction({ target: () => props.active && props.editor?.contentDOM, open,
+  hide: () => { actionPosition.value = null }, update: schedulePosition, reposition: schedulePosition, delay: 100 })
 let opening = 0
 const showMarks = StateEffect.define()
 const display = StateField.define({
@@ -139,13 +146,14 @@ class CommentMarker extends GutterMarker {
 const extension = [
   display,
   gutter({ class: 'cm-file-comment-gutter', markers: view => view.state.field(display).markers }),
-  keymap.of([{ key: 'Mod-Alt-m', run: start }]),
+  keymap.of([{ key: 'Mod-Alt-m', run: () => start() }]),
   EditorView.domEventHandlers({ click(event) {
     const id = event.target.closest?.('[data-comment-id]')?.dataset.commentId
     if (id) show(id)
   } }),
   EditorView.updateListener.of(update => {
-    if (update.selectionSet || update.focusChanged || update.geometryChanged || update.viewportChanged || update.docChanged) schedulePosition()
+    if (update.selectionSet && !open.value) action.settle()
+    else if (update.focusChanged || update.geometryChanged || update.viewportChanged || update.docChanged || update.selectionSet) schedulePosition()
     if (!update.docChanged) return
     const { doc } = update.state
     if (pending.value?.range && !pending.value.id) {
@@ -192,10 +200,10 @@ function reload(keepRanges = false) {
   if (!doc) return
   const old = keepRanges && doc === docWithRanges ? new Map(rows.value.map(row => [row.comment.id, row])) : new Map()
   try {
-    const items = readFileComments(props.scope)
+    const items = readFileComments(props.scope).filter(comment => props.originalCommit || !comment.anchor.originalCommit)
     const text = items.length ? doc.toString() : ''
     const key = commentDocumentKey(text)
-    rows.value = items.map(comment => ({ comment, range: old.has(comment.id)
+    rows.value = items.map(comment => ({ comment, range: comment.anchor.originalCommit ? null : old.has(comment.id)
       ? old.get(comment.id).range : resolveFileAnchor(comment.anchor, text, key) }))
   } catch {
     rows.value = []
@@ -220,7 +228,11 @@ function reset() {
   reload()
 }
 
-function rangeLabel(range) {
+function rangeLabel(range, anchor) {
+  if (anchor?.originalCommit) {
+    const { firstLine, lastLine, originalCommit } = anchor
+    return `Alter Stand ${originalCommit.slice(0, 7)} · ${firstLine === lastLine ? `Zeile ${firstLine}` : `Zeilen ${firstLine}–${lastLine}`}`
+  }
   if (!range) return 'Textstelle nicht mehr gefunden'
   const doc = props.editor.state.doc
   const first = doc.lineAt(range.from).number
@@ -228,17 +240,48 @@ function rangeLabel(range) {
   return first === last ? `Zeile ${first}` : `Zeilen ${first}–${last}`
 }
 
-function measure(range) {
+function visibleBounds(view) {
+  const box = view.scrollDOM.getBoundingClientRect()
+  const bounds = { top: Math.max(box.top, 0), bottom: Math.min(box.bottom, window.innerHeight),
+    left: Math.max(box.left, 0), right: Math.min(box.right, window.innerWidth) }
+  const clip = view.dom.closest('.q-scrollarea__container')?.getBoundingClientRect()
+  if (clip) {
+    bounds.top = Math.max(bounds.top, clip.top)
+    bounds.bottom = Math.min(bounds.bottom, clip.bottom)
+    bounds.left = Math.max(bounds.left, clip.left)
+    bounds.right = Math.min(bounds.right, clip.right)
+  }
+  return bounds
+}
+
+function measure(range, rect = null) {
   const view = props.editor
-  if (!props.active || !view || !range || range.to <= view.viewport.from || range.from >= view.viewport.to) return null
-  const rect = view.scrollDOM.getBoundingClientRect()
-  const bounds = { top: Math.max(rect.top, 0), bottom: Math.min(rect.bottom, window.innerHeight),
-    left: Math.max(rect.left, 0), right: Math.min(rect.right, window.innerWidth) }
-  const from = view.coordsAtPos(Math.max(range.from, view.viewport.from), 1)
-  const to = view.coordsAtPos(Math.min(range.to, view.viewport.to), -1)
-  if (!from || !to || bounds.right <= bounds.left || to.bottom <= bounds.top || from.top >= bounds.bottom) return null
+  if (!props.active || !view || (!rect && (!range || range.to <= view.viewport.from || range.from >= view.viewport.to))) return null
+  const bounds = visibleBounds(view)
+  const from = rect || view.coordsAtPos(Math.max(range.from, view.viewport.from), 1)
+  const to = rect || view.coordsAtPos(Math.min(range.to, view.viewport.to), -1)
+  if (!from || !to || bounds.right <= bounds.left || bounds.bottom <= bounds.top || to.bottom <= bounds.top || from.top >= bounds.bottom) return null
   return { bounds, selection: { top: Math.max(from.top, bounds.top), bottom: Math.min(to.bottom, bounds.bottom),
     left: Math.min(from.left, to.left), right: Math.max(from.right, to.right), preferAbove: true } }
+}
+
+// Measure only selected text, not full-width line elements or deleted diff widgets.
+function selectedTextRects(view, selection) {
+  const rects = [], range = view.dom.ownerDocument.createRange()
+  for (const visible of view.visibleRanges) {
+    const to = Math.min(visible.to, selection.to)
+    for (let from = Math.max(visible.from, selection.from); from < to;) {
+      const end = Math.min(view.state.doc.lineAt(from).to, to)
+      if (end > from) {
+        const a = view.domAtPos(from), b = view.domAtPos(end)
+        range.setStart(a.node, a.offset)
+        range.setEnd(b.node, b.offset)
+        rects.push(...range.getClientRects())
+      }
+      from = end + 1
+    }
+  }
+  return rects
 }
 
 function schedulePosition() {
@@ -250,21 +293,28 @@ function schedulePosition() {
     if (open.value) {
       if (dialog.value) return
       const range = pending.value?.id ? selected.value?.range : pending.value?.range || selected.value?.range
-      const next = measure(range)
+      const next = measure(range, pending.value?.anchor.originalCommit && currentSelection()?.range?.getBoundingClientRect())
       if (next) placement.value = next
       else if (!pending.value && range) close()
       else if (!range) placeSurface(null)
       return
     }
-    const main = view.state.selection.main
-    const next = view.hasFocus && !$q.screen.lt.sm && !main.empty && view.state.doc.sliceString(main.from, main.to).trim() ? measure(main) : null
-    const position = next && quotePosition(next.bounds, next.selection, { width: 36, height: 36 })
-    actionPosition.value = position && parseFloat(position.maxHeight) >= 36 ? position : null
+    if (action.busy()) return
+    const selection = currentSelection()
+    if (!selection || (!props.readSelection && $q.screen.lt.sm)
+      || (!selection.range && !view.hasFocus && !(props.readSelection && action.touch.value))) {
+      actionPosition.value = null
+      return
+    }
+    const rects = selection.range?.getClientRects() || selectedTextRects(view, selection)
+    const bounds = visibleBounds(view)
+    bounds.left = Math.max(bounds.left, view.contentDOM.getBoundingClientRect().left)
+    actionPosition.value = selectionActionPosition(bounds, rects, actionSize.value, selection.head === selection.from, action.touch.value)
   })
 }
 
-function placeSurface(range) {
-  placement.value = measure(range)
+function placeSurface(range, rect) {
+  placement.value = measure(range, rect)
   surfaceSize.value = { height: 0 }
   dialog.value = $q.screen.lt.sm || !placement.value || popoverWidth.value < 180
     || parseFloat(popoverPosition.value.maxHeight) < 92
@@ -288,23 +338,34 @@ function show(id, jump = false) {
   else reveal()
 }
 
-function start() {
-  if (!props.editor || !props.active) return false
-  const { doc, selection: { main } } = props.editor.state
-  if (main.empty || !doc.sliceString(main.from, main.to).trim()) return false
-  if (main.to - main.from > 8000) {
+function currentSelection() {
+  const view = props.editor
+  if (!view || !props.active) return null
+  const selected = props.readSelection ? props.readSelection(view, action.touch.value) : view.state.selection.main
+  if (!selected || selected.empty) return null
+  const { from, to, head, range } = selected
+  const source = selected.doc || view.state.doc
+  return source.sliceString(from, to).trim() ? { from, to, head, range, source, doc: view.state.doc } : null
+}
+
+function start(selection = currentSelection()) {
+  if (!selection || !props.active || selection.doc !== props.editor?.state.doc) return false
+  const { doc, from, to, source, range } = selection
+  if (to - from > 8000) {
     $q.notify({ type: 'info', message: 'Markiere höchstens 8.000 Zeichen pro Kommentar.' })
     return true
   }
   panel.value = null
   docWithRanges = doc
-  edit({ anchor: captureFileAnchor(doc, main.from, main.to), body: '' }, main)
+  const anchor = captureFileAnchor(source, from, to)
+  if (range) anchor.originalCommit = props.originalCommit
+  edit({ anchor, body: '' }, range ? null : { from, to }, range?.getBoundingClientRect())
   return true
 }
 
-function edit(comment, range) {
+function edit(comment, range, rect) {
   opening += 1
-  placeSurface(range)
+  placeSurface(range, rect)
   pending.value = { ...comment, range }
 }
 
@@ -375,7 +436,10 @@ watch([() => props.editor, () => props.scope.key, () => props.scope.owner], () =
   close()
   reset()
 }, { immediate: true })
-watch(() => props.active, active => { if (!active) close(); else schedulePosition() })
+watch(() => props.active, active => {
+  if (active) schedulePosition()
+  else { actionPosition.value = null; close() }
+})
 watch(popoverPosition, () => { void nextTick(() => surface.value?.updatePosition?.()) }, { flush: 'post' })
 watch(() => props.savedContent, () => {
   const view = props.editor
@@ -404,14 +468,8 @@ watch([() => props.jump, () => props.editor], ([jump, editor]) => {
   emit('jumped', jump)
 }, { immediate: true, flush: 'post' })
 
-onMounted(() => {
-  window.addEventListener('resize', schedulePosition)
-  document.addEventListener('scroll', schedulePosition, true)
-})
 onBeforeUnmount(() => {
   disposed = true
-  window.removeEventListener('resize', schedulePosition)
-  document.removeEventListener('scroll', schedulePosition, true)
   if (frame !== undefined) cancelAnimationFrame(frame)
   if (installedView?.dom.isConnected && compartment.get(installedView.state)) installedView.dispatch({ effects: compartment.reconfigure([]) })
 })

@@ -54,6 +54,8 @@ _AGENT_ERROR_CODES = {
     "file.renameUnavailable": (409, "file.renameUnavailable"),
     "file.storageFull": (507, "file.storageFull"),
     "file.tooLarge": (413, "file.tooLarge"),
+    "git.localBranchRequired": (409, "git.localBranchRequired"),
+    "git.reviewBaseMissing": (409, "git.reviewBaseMissing"),
     "operation.tooLarge": (413, "file.operationTooLarge"),
     "path.exists": (409, "file.pathAlreadyExists"),
     "path.accessDenied": (403, "file.accessDenied"),

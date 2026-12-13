@@ -32,6 +32,16 @@ Ein Klick auf eine Datei öffnet den schreibgeschützten Diff im normalen Dateit
 
 Die Änderungsliste aktualisiert sich beim Öffnen und nach abgeschlossenen Läufen, solange die App sichtbar ist. Dabei bleibt die gewählte Ansicht erhalten. Wenn sich zum Beispiel Branch oder Remote außerhalb der App geändert haben, wähle **Aktualisieren**. Binärdateien, Submodule und Links haben keine Textvorschau; Textvergleiche sind auf 256 KiB je Seite begrenzt. Begrenzte Listen und fehlende Zähler werden gekennzeichnet. Git-Filterprogramme laufen bei dieser Ansicht nicht, daher kann sie von einem gefilterten Git-Diff abweichen.
 
+Unter **Git > Review** scrollst du durch die Diffs gegen den Zielbranch, auch im losgelösten Worktree. Setze pro Datei **Gesichtet**. Der Fortschritt bleibt in der Session auf allen Geräten erhalten; geänderte Diffs sind wieder offen. Die Häkchen lösen keinen Push aus.
+
+Markiere Text im Diff und wähle das Kommentarsymbol. Kommentare bleiben in diesem Browser, lassen sich aber in den Chatentwurf übernehmen. Gelöschte Zeilen werden dabei als **Alter Stand** gekennzeichnet.
+
+## Commits ansehen
+
+Öffne **Git > Commits**, um ab `HEAD`, für einen einzelnen Branch oder für **Alle Branches** durch die Historie zu blättern. Bereits lokal bekannte Remote-Branches stehen ebenfalls zur Auswahl. Die Ansicht wechselt keinen Branch und ruft nichts vom Remote ab.
+
+Klicke auf einen Commit, um seine Datei-Diffs zu sehen. Bei Merge-Commits ist der erste Vorgänger die Vergleichsbasis.
+
 ## Einen getrennten Worktree starten
 
 Worktrees stehen für Projekt-Sessions mit konfiguriertem Computer, Repository und einer Vorlage mit **Worktrees verwenden** zur Verfügung. **Coding** aktiviert die Option standardmäßig.

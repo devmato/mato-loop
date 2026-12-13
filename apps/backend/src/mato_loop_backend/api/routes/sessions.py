@@ -382,7 +382,7 @@ def session_payload(
     try:
         control_center = ControlCenterState.model_validate(
             {key: value for key, value in item.control_center.items()
-             if key not in {"terminal_auto_attach", "todos_collapsed", "conversation_fork", "browser_tab_handled"}}
+             if key not in {"terminal_auto_attach", "todos_collapsed", "conversation_fork", "browser_tab_handled", "git_review"}}
             if item.control_center else default_control_center_state()
         ).model_dump(mode="json")
     except (RootFileError, ValidationError):

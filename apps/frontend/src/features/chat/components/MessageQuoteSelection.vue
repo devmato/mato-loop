@@ -4,7 +4,8 @@
   </div>
   <Teleport to="body">
     <div v-if="text && !open" class="chat-quote-selection fixed" :style="position">
-      <q-btn ref="button" dense no-caps unelevated size="sm" color="primary" icon="format_quote" label="Zitieren" type="button" class="chat-quote-selection__button" aria-label="Auswahl zitieren" @pointerdown.prevent @click.stop="openEditor" />
+      <q-btn ref="button" dense no-caps unelevated size="sm" color="primary" icon="format_quote" label="Zitieren" type="button" class="chat-quote-selection__button" aria-label="Auswahl zitieren"
+        @pointerdown.prevent="action.hold($event, updateSelection)" @pointercancel="action.clear" @click.stop="openEditor" />
     </div>
     <template v-if="open && !useDialog">
       <div class="chat-quote-selection fixed" :style="editorPosition">
@@ -24,11 +25,12 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import AppMenu from 'src/shared/ui/AppMenu.vue'
 import QuoteEditor from './QuoteEditor.vue'
-import { quotePosition } from '../quote-position'
+import { useSelectionAction } from 'src/composables/selection-action'
+import { actionPosition, quotePosition, selectionExtent } from '../quote-position'
 
 const props = defineProps({ target: { type: Object, default: null }, messageSize: { type: String, default: 'standard' } })
 const emit = defineEmits(['quote'])
@@ -39,7 +41,7 @@ const bounds = ref(null)
 const extent = ref(null)
 const buttonSize = ref({ width: 0, height: 0 })
 const editorSize = ref({ width: 0, height: 0 })
-const position = computed(() => extent.value && quotePosition(bounds.value, extent.value, buttonSize.value))
+const position = computed(() => extent.value && actionPosition(bounds.value, extent.value, buttonSize.value, action.touch.value))
 const editorWidth = computed(() => Math.min(420, bounds.value.right - bounds.value.left - 16))
 const editorPosition = computed(() => extent.value && quotePosition(bounds.value, extent.value, {
   width: editorSize.value.width || editorWidth.value,
@@ -52,12 +54,11 @@ const useDialog = ref(false)
 const button = ref(null)
 const editorMenu = ref(null)
 let backward = false
-let pointer = false
-let timer
 let frame
+const action = useSelectionAction({ target: () => props.target, open, hide: reset,
+  update: updateSelection, reposition: schedulePosition, delay: 150 })
 
 function reset() {
-  clearTimeout(timer)
   open.value = false
   text.value = ''
   range.value = null
@@ -88,16 +89,8 @@ function measureSelection() {
     left: Math.max(0, view?.left ?? target.left),
     right: Math.min(window.innerWidth, view?.right ?? target.right)
   }
-  const top = Math.min(...rects.map(rect => rect.top))
-  const bottom = Math.max(...rects.map(rect => rect.bottom))
-  if (!open.value && (bottom <= bounds.value.top || top >= bounds.value.bottom)) return false
-  extent.value = {
-    top, bottom,
-    left: Math.min(...rects.map(rect => rect.left)),
-    right: Math.max(...rects.map(rect => rect.right)),
-    preferAbove: backward || bottom - top < Math.min(...rects.map(rect => rect.height)) * 3.5
-  }
-  if (!open.value) return true
+  extent.value = selectionExtent(rects, backward)
+  if (!open.value) return extent.value.bottom > bounds.value.top && extent.value.top < bounds.value.bottom
   const parent = props.target.parentElement.getBoundingClientRect()
   highlights.value = [...new Map(rects.map(rect => [
     [rect.left, rect.top, rect.width, rect.height].join(','),
@@ -106,8 +99,8 @@ function measureSelection() {
   return true
 }
 
-async function updateSelection() {
-  if (open.value || pointer) return
+function updateSelection() {
+  if (open.value) return
   const selection = window.getSelection()
   if (!selection?.rangeCount || selection.isCollapsed || !props.target) return reset()
   const selectedRange = selection.getRangeAt(0).cloneRange()
@@ -127,29 +120,8 @@ async function updateSelection() {
   range.value = selectedRange
   if (!measureSelection()) return reset()
   text.value = selected
-  await nextTick()
-  if (!button.value || open.value) return
-  buttonSize.value = button.value.$el.getBoundingClientRect()
-}
-
-function scheduleSelection() {
-  if (open.value) return
-  clearTimeout(timer)
-  if (window.getSelection()?.isCollapsed) return reset()
-  if (!pointer) timer = setTimeout(updateSelection, 150)
-}
-
-function pointerDown(event) {
-  if (event.button !== 0 || button.value?.$el.contains(event.target)) return
-  pointer = true
-  clearTimeout(timer)
-  if (!open.value) text.value = ''
-}
-
-function releasePointer() {
-  if (!pointer) return
-  pointer = false
-  scheduleSelection()
+  void nextTick(() => { if (button.value && !open.value) buttonSize.value = button.value.$el.getBoundingClientRect() })
+  return selected
 }
 
 function schedulePosition() {
@@ -167,6 +139,8 @@ function resizeEditor(size) {
 }
 
 function openEditor() {
+  if (!text.value || open.value) return
+  action.take()
   useDialog.value = mobile.value
     || extent.value.bottom - extent.value.top >= bounds.value.bottom - bounds.value.top - 16
     || Number.parseFloat(editorPosition.value.maxHeight) < buttonSize.value.height
@@ -179,16 +153,7 @@ function confirm(quote) {
   reset()
 }
 
-onMounted(() => {
-  document.addEventListener('selectionchange', scheduleSelection)
-  document.addEventListener('pointerdown', pointerDown)
-  document.addEventListener('pointerup', releasePointer)
-  document.addEventListener('pointercancel', releasePointer)
-  document.addEventListener('scroll', schedulePosition, true)
-  window.addEventListener('blur', releasePointer)
-  window.addEventListener('resize', schedulePosition)
-})
-watch(() => props.target, (target, previous, onCleanup) => {
+watch(() => range.value && props.target, (target, previous, onCleanup) => {
   if (!target || typeof ResizeObserver === 'undefined') return
   const observer = new ResizeObserver(schedulePosition)
   observer.observe(target)
@@ -199,14 +164,6 @@ watch(() => props.target, (target, previous, onCleanup) => {
   onCleanup(() => observer.disconnect())
 }, { immediate: true, flush: 'post' })
 onBeforeUnmount(() => {
-  clearTimeout(timer)
   if (frame !== undefined) cancelAnimationFrame(frame)
-  document.removeEventListener('selectionchange', scheduleSelection)
-  document.removeEventListener('pointerdown', pointerDown)
-  document.removeEventListener('pointerup', releasePointer)
-  document.removeEventListener('pointercancel', releasePointer)
-  document.removeEventListener('scroll', schedulePosition, true)
-  window.removeEventListener('blur', releasePointer)
-  window.removeEventListener('resize', schedulePosition)
 })
 </script>

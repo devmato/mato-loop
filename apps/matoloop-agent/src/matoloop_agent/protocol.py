@@ -239,6 +239,29 @@ class GitChangesArguments(PathArguments):
         return _relative_path(value) if value is not None else None
 
 
+class GitReviewArguments(PathArguments):
+    target_branch: str = Field(alias="targetBranch", min_length=1, max_length=300)
+    remote: str | None = Field(default=None, min_length=1, max_length=200)
+    file: str | None = Field(default=None, min_length=1, max_length=4096)
+
+    @field_validator("file")
+    @classmethod
+    def relative_file(cls, value: str | None) -> str | None:
+        return _relative_path(value) if value is not None else None
+
+
+class GitHistoryArguments(PathArguments):
+    ref: str = Field(default="HEAD", min_length=1, max_length=1024)
+    offset: int = Field(default=0, ge=0)
+    commit: str | None = Field(default=None, pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+    file: str | None = Field(default=None, min_length=1, max_length=4096)
+
+    @field_validator("file")
+    @classmethod
+    def relative_file(cls, value: str | None) -> str | None:
+        return _relative_path(value) if value is not None else None
+
+
 class GitRepositoryArguments(PathArguments):
     check_removal: bool = Field(default=False, alias="checkRemoval")
     target_branch: str | None = Field(
@@ -724,6 +747,8 @@ ARGUMENT_MODELS: dict[str, type[StrictModel] | TypeAdapter] = {
         Annotated[McpSessionsArguments | McpManageCloseArguments, Field(discriminator="action")]
     ),
     "git.changes": GitChangesArguments,
+    "git.history": GitHistoryArguments,
+    "git.review": GitReviewArguments,
     "git.repository": GitRepositoryArguments,
     "git.branch": GitBranchArguments,
     "git.worktree": GitWorktreeArguments,

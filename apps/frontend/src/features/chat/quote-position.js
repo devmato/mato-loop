@@ -19,3 +19,24 @@ export function quotePosition(bounds, selection, size) {
     maxHeight: `${side.space}px`
   }
 }
+
+export function selectionExtent(rects, backward) {
+  const top = Math.min(...rects.map(r => r.top)), bottom = Math.max(...rects.map(r => r.bottom))
+  return {
+    top, bottom,
+    left: Math.min(...rects.map(r => r.left)), right: Math.max(...rects.map(r => r.right)),
+    preferAbove: backward || bottom - top < Math.min(...rects.map(r => r.bottom - r.top)) * 3.5
+  }
+}
+
+export function selectionActionPosition(bounds, rects, size, backward = false, touch = false) {
+  const visible = Array.from(rects, r => ({ left: Math.max(bounds.left, r.left), right: Math.min(bounds.right, r.right),
+    top: Math.max(bounds.top, r.top), bottom: Math.min(bounds.bottom, r.bottom) })).filter(r => r.left < r.right && r.top < r.bottom)
+  if (!visible.length || bounds.right - bounds.left < size + 16) return null
+  const position = actionPosition(bounds, selectionExtent(visible, backward), { width: size, height: size }, touch)
+  return parseFloat(position.maxHeight) >= size ? position : null
+}
+
+export function actionPosition(bounds, selection, size, touch) {
+  return quotePosition(bounds, touch ? { ...selection, preferAbove: false } : selection, size)
+}

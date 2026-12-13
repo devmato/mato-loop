@@ -5,7 +5,7 @@
   >
     <div class="col q-pa-xs">
       <div v-if="quote.file" class="composer-quote__file q-px-xs" :class="{ 'q-pr-xl': editable }">
-        <button v-if="fileLink" type="button" class="composer-quote__source ellipsis" :title="quote.file.path" @click="$emit('open-file', quote.file)">{{ fileLabel }}</button>
+        <button v-if="fileLink && !quote.file.originalCommit" type="button" class="composer-quote__source ellipsis" :title="quote.file.path" @click="$emit('open-file', quote.file)">{{ fileLabel }}</button>
         <span v-else class="app-muted">{{ fileLabel }}</span>
       </div>
       <div v-if="editable" class="q-pr-xl">

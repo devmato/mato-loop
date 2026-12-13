@@ -164,6 +164,7 @@ const messages = {
   'git.remoteRequired': () => 'Der konfigurierte Git-Remote ist nicht verfügbar.',
   'git.localRemoteUnsupported': () => 'Für den Abruf eines Worktree-Ausgangsstands ist ein Netzwerk-Remote nötig. Lokale Pfad-Remotes können über die normalen Shell-Tools verwendet werden.',
   'git.localBranchRequired': () => 'Der lokale Zielbranch fehlt oder enthält noch keinen Commit. Prüfe den Zielbranch und erstelle bei Bedarf zuerst einen Commit.',
+  'git.reviewBaseMissing': () => 'Arbeitsstand und Zielbranch haben keinen gemeinsamen Commit für den Review.',
   'git.invalidBranch': () => 'Der Name des Zielbranches ist ungültig.',
   'git.invalidRemote': () => 'Remote-Name oder Adresse ist ungültig. Verwende eine Netzwerkadresse ohne eingebettete Zugangsdaten; die Anmeldung gehört auf den Computer.',
   'git.fetchFailed': () => 'Der aktuelle Zielbranch konnte nicht vom Server abgerufen werden. Prüfe Remote und Git-Anmeldung auf dem Computer.',
