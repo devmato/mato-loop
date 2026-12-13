@@ -2134,15 +2134,11 @@ async def start_message(db: AsyncSession, item: ChatSession, content: str, profi
         Message.provider_data["_matoloop"]["source"]["noteOnly"].as_boolean().is_distinct_from(True),
     ).limit(1)) is None:
         ai = apply_session_ai(await load_effective_ai(db, item.user_id), item, profile_id)
-        resolved = runtime_options.get("resolved_directory")
-        if resolved is None:
-            directory, directory_policy = await validate_execution_preferences(
-                db, item.user_id, item.preferred_execution_agent_id, item.current_directory, defer_unavailable=True,
-            )
-        else:
-            agent = await db.get(ExecutionAgent, resolved.agent_id)
-            directory = resolved.path
-            directory_policy = execution_filesystem_policy(agent, directory) if agent is not None else None
+        # Only grant the saved selection. The run validates it before using the computer.
+        directory = item.current_directory
+        agent = await db.get(ExecutionAgent, item.preferred_execution_agent_id) if item.preferred_execution_agent_id else None
+        directory_policy = (execution_filesystem_policy(agent, directory)
+                            if directory and agent and agent.user_id == item.user_id and agent.revoked_at is None else None)
         model = model_for_session(ai, ai.default_model_id)
         provider = provider_for_session(ai, model)
         await add_directory_grant(
@@ -2150,6 +2146,62 @@ async def start_message(db: AsyncSession, item: ChatSession, content: str, profi
             profile_id, effective_model_trust(provider, model).value if provider and model else None,
         )
     return await AgentRuntime.start(db, item, content, **runtime_options)
+
+
+async def recover_project_directory(
+    db: AsyncSession, run: AgentRun, session: ChatSession, message: Message,
+    agent: ExecutionAgent, client: ExecutionClient,
+) -> Message:
+    from mato_loop_backend.sessions.message_queue import (
+        rebind_chat_entries,
+        stale_workspace_file,
+        workspace_binding,
+    )
+
+    project_id, owner_id = session.project_id, session.user_id
+    previous = [str(agent.id), run.current_directory_snapshot]
+    project_query = select(Project.default_current_directory).where(
+        Project.id == project_id, Project.user_id == owner_id, Project.default_execution_agent_id == agent.id,
+        Project.archived_at.is_(None), Project.delete_at.is_(None),
+    )
+    target = await db.scalar(project_query)
+    if not target or target == run.current_directory_snapshot:
+        raise AgentRunError("session.directoryUnavailable")
+    if execution_filesystem_policy(agent, target) == "deny":
+        raise AgentRunError("permission.denied")
+    await db.commit()
+    try:
+        directory = await client.request("filesystem.resolve", {"path": target}, DirectoryResult)
+    except ExecutionClientError as exc:
+        raise AgentRunError("session.directoryUnavailable") from exc
+
+    await AgentRuntime._ensure_user_active(db, owner_id, for_update=True)
+    if directory.path != target or await db.scalar(project_query.with_for_update(read=True)) != target:
+        raise AgentRunError("session.workspaceChanged")
+    current = await db.get(ChatSession, session.id, with_for_update=True, populate_existing=True)
+    if (current is None or current.user_id != owner_id or current.project_id != project_id
+            or current.delete_at is not None or current.archived_at is not None
+            or workspace_binding(current) != previous):
+        raise AgentRunError("session.workspaceChanged")
+
+    current.current_directory = run.current_directory_snapshot = target
+    current.workspace_mode = "local"
+    current.coding_workspace = None
+    await rebind_chat_entries(db, current, previous)
+    metadata = (message.provider_data or {}).get("_matoloop", {})
+    if stale_workspace_file(metadata.get("activeFile"), previous[1]):
+        message.provider_data = {
+            **message.provider_data, "_matoloop": {key: value for key, value in metadata.items() if key != "activeFile"},
+        }
+    notice = Message(
+        session_id=current.id, role="assistant", trust_level=run.trust_level,
+        content="Das bisherige Arbeitsverzeichnis ist nicht verfügbar. Die Session verwendet jetzt das Standardverzeichnis des Projekts.",
+        provider_data={"_matoloop": {"origin": "host", "runId": str(run.id), "projectDirectoryNotice": True}},
+        created_at=datetime.now(UTC), attachments=[],
+    )
+    db.add(notice)
+    await db.flush()
+    return notice
 
 
 async def send_message(
@@ -2200,12 +2252,6 @@ async def send_message(
         if entry is not None:
             schedule_delivery(session_id)
         return {"queued": True, "runId": str(request_id)}
-    from mato_loop_backend.sessions.coding import reattach_missing_worktree
-
-    if await reattach_missing_worktree(db, item):
-        # Save the new workspace, not the submission prepared for the old one.
-        await db.commit()
-        raise SessionServiceError(409, "git.worktreeReattached")
     if await db.scalar(
         select(AgentRun.id).where(
             AgentRun.session_id == session_id,

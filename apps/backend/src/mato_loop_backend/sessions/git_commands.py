@@ -262,6 +262,8 @@ async def prepare_git_command(db, session, command: Command, content: str | None
     name = command.name
     workspace = session.coding_workspace or {}
     worktree_path = workspace.get("path") if workspace.get("mode") == "worktree" else None
+    if session.workspace_mode == "worktree" and not worktree_path:
+        raise SessionServiceError(409, "git.worktreeRequired")
     if worktree_path and workspace.get("executionAgentId") != str(session.preferred_execution_agent_id):
         raise SessionServiceError(409, "git.worktreeOnOtherComputer")
     worktree_required = name in {"git-merge", "git-pr", "git-publish-pr"}

@@ -37,7 +37,6 @@ _MESSAGES = {
     "git.worktreeFailed": "The session worktree could not be prepared. Inspect existing state before retrying.",
     "git.worktreeChanged": "The workspace no longer matches the selected repository or computer.",
     "git.worktreeOnOtherComputer": "Switch back to the computer that hosts the assigned Git worktree before using this command.",
-    "git.worktreeReattached": "The worktree is no longer present. This session now uses the main checkout.",
     "session.queueContextChanged": "The destination settings no longer match the settings saved with this request.",
     "session.handoffPrivateTarget": "A private handoff requires a private target session and, when starting work, a private model.",
     "session.queuePredecessorFailed": "The preceding request did not complete successfully.",

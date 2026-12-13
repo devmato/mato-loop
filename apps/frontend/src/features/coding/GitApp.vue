@@ -140,14 +140,7 @@ const scopeKey = computed(() => JSON.stringify([context.value?.preferredExecutio
 const binding = computed(() => chat.current?.codingWorkspace || {})
 const { repository, loading, error, refresh: refreshRepository } = useRepositoryProbe(
   () => context.value?.preferredExecutionAgentId,
-  () => commands.workspaceUnavailable ? null : context.value?.currentDirectory, visible, null, {
-    sessionId: () => !waitingForSession.value && chat.current?.workspaceMode === 'worktree' && !chat.current.readOnly && !chat.current.archived
-      ? chat.current.id : null,
-    async onWorkspaceReattached(sessionId) {
-      $q.notify({ type: 'info', message: apiErrorMessage({ code: 'git.worktreeReattached' }) })
-      await commands.refreshWorkspace(sessionId)
-    }
-  }
+  () => commands.workspaceUnavailable ? null : context.value?.currentDirectory, visible
 )
 const missingRepository = computed(() => Boolean(repository.value && !repository.value.repository))
 const boundContext = computed(() => binding.value.executionAgentId === context.value?.preferredExecutionAgentId

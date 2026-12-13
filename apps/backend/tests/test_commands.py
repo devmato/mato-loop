@@ -295,6 +295,12 @@ async def test_commit_option_is_rejected_for_other_git_commands(name):
         await prepare_command(AsyncMock(), ChatSession(id=uuid4()), parse_command(f"/{name}"), f"/{name} --commit")
 
 
+async def test_git_command_requires_the_assigned_checkout():
+    session = ChatSession(id=uuid4(), workspace_mode="worktree", current_directory="/project")
+    with pytest.raises(SessionServiceError, match="git.worktreeRequired"):
+        await prepare_command(AsyncMock(), session, parse_command("/git-commit"))
+
+
 @pytest.mark.parametrize("mode", ["local", "worktree"])
 async def test_command_does_not_use_an_assigned_worktree_on_another_computer(monkeypatch, mode):
     agent_id = uuid4()

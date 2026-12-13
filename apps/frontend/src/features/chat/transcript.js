@@ -403,7 +403,8 @@ export function buildChatTranscript(
   }
 
   for (const message of transcriptMessages) {
-    if (message.role === 'assistant') {
+    // Informational host messages stay visible outside the assistant's work history.
+    if (message.role === 'assistant' && !(message.origin === 'host' && message.kind === 'message')) {
       const newRun = sectionRunId && message.runId && message.runId !== sectionRunId
       if (newRun || message.sourceType === 'automationRun') {
         flushAssistantSection()

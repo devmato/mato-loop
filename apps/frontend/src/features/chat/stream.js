@@ -289,6 +289,10 @@ export const streamActions = {
         if (this.eventSource !== source) return
         const payload = JSON.parse(event.data)
         promoteStreamedMessage(payload.message)
+        if (payload.workspaceChanged) {
+          void this.refreshSession(sessionId, { suppressErrorToast: true }).catch(() => {})
+          return
+        }
         this.runWarnings = []
         const tool = payload.message?.toolCalls?.[0]
         this.setActivity(tool ? 'processing_tool' : 'finalizing', tool ? {

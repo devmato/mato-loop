@@ -23,7 +23,6 @@ from mato_loop_backend.agent.projection import (
 from mato_loop_backend.agent.run_contracts import (
     AgentRunError,
     ApprovalResolution,
-    ResolvedRunDirectory,
     _VisibleResponse,
 )
 from mato_loop_backend.agent.run_support import (
@@ -236,7 +235,6 @@ class AgentRuntime:
         handoff_private: bool = False,
         expected_handoff_model: list[str] | None = None,
         command_context_snapshot: dict | None = None,
-        resolved_directory: ResolvedRunDirectory | None = None,
         shell_continuation: ShellContinuation | None = None,
         prepared_session_ai: AiSettings | None = None,
         after_acceptance: Callable[[Callable[[], Awaitable[None]]], None] | None = None,
@@ -355,52 +353,16 @@ class AgentRuntime:
             and effective_model_pseudonymization(provider, model)
         )
         execution_agent = None
-        current_directory = chat_session.current_directory
-        execution_operations: list[str] = []
+        snapshot = None
         if chat_session.preferred_execution_agent_id is not None:
-            agent_query = select(ExecutionAgent).where(
+            execution_agent = await db.scalar(select(ExecutionAgent).where(
                 ExecutionAgent.id == chat_session.preferred_execution_agent_id,
                 ExecutionAgent.user_id == chat_session.user_id,
-            )
-            if resolved_directory is not None:
-                agent_query = agent_query.execution_options(populate_existing=True)
-            execution_agent = await db.scalar(agent_query)
+            ))
             if execution_agent is None:
                 raise AgentRunError("executionAgent.unavailable")
-            snapshot = execution_agent_connections.snapshot(
-                chat_session.preferred_execution_agent_id
-            ) if execution_agent.revoked_at is None else None
-            if resolved_directory is not None:
-                from mato_loop_backend.sessions.service import execution_filesystem_policy
-
-                if (execution_agent.id != resolved_directory.agent_id
-                        or current_directory != resolved_directory.requested_path):
-                    raise AgentRunError("session.queueContextChanged")
-                if (snapshot is None or execution_agent.revision != resolved_directory.agent_revision
-                        or execution_agent_connections.generation(execution_agent.id)
-                        != resolved_directory.generation):
-                    raise AgentRunError("executionAgent.unavailable")
-                if execution_filesystem_policy(execution_agent, resolved_directory.path) == "deny":
-                    raise AgentRunError("permission.denied")
-                current_directory = resolved_directory.path
-            elif snapshot is not None and current_directory is not None:
-                try:
-                    directory = await ExecutionClient(
-                        execution_agent.id, snapshot
-                    ).request(
-                        "filesystem.resolve",
-                        {"path": current_directory},
-                        DirectoryResult,
-                    )
-                except ExecutionClientError as exc:
-                    # A queued request must not run against a disappeared worktree.
-                    if chat_session.workspace_mode == "worktree" and exc.code == "file.pathNotFound":
-                        raise AgentRunError(exc.code) from exc
-                    snapshot = None
-                else:
-                    assert isinstance(directory, DirectoryResult)
-                    current_directory = directory.path
-            execution_operations = sorted(snapshot) if snapshot is not None else []
+            if execution_agent.revoked_at is None:
+                snapshot = execution_agent_connections.snapshot(execution_agent.id)
         if agent_profile_id_override is not None and profile_id != chat_session.agent_profile_id:
             await db.execute(
                 delete(PermissionGrant).where(PermissionGrant.session_id == chat_session.id)
@@ -419,8 +381,8 @@ class AgentRuntime:
             pseudonymization_enabled=pseudonymization_enabled,
             execution_agent_id=(execution_agent.id if execution_agent else None),
             execution_agent_revision=(execution_agent.revision if execution_agent else None),
-            current_directory_snapshot=current_directory,
-            execution_operations=execution_operations,
+            current_directory_snapshot=chat_session.current_directory,
+            execution_operations=sorted(snapshot or ()),
         )
         message = shell_continuation.message(run, chat_session) if shell_continuation else Message(
             session_id=chat_session.id,
@@ -592,21 +554,6 @@ class AgentRuntime:
             raise AgentRunError("executionAgent.unavailable")
         if execution_agent is not None and execution_agent.revoked_at is not None:
             snapshot = None
-        if snapshot is not None and current_directory is not None:
-            try:
-                directory = await ExecutionClient(
-                    agent_id,
-                    snapshot,
-                ).request(
-                    "filesystem.resolve",
-                    {"path": current_directory},
-                    DirectoryResult,
-                )
-            except ExecutionClientError:
-                snapshot = None
-            else:
-                assert isinstance(directory, DirectoryResult)
-                current_directory = directory.path
         run = AgentRun(
             id=uuid4(),
             session_id=chat_session.id,
@@ -1051,8 +998,18 @@ class AgentRuntime:
             await cls._transcribe_voice_messages(db, run, message_id)
 
     @classmethod
-    async def _prepare_run(cls, db: AsyncSession, run: AgentRun, *, keep_transaction: bool = False) -> None:
+    async def _prepare_run(
+        cls, db: AsyncSession, run: AgentRun, *, keep_transaction: bool = False,
+        input_message: Message | None = None,
+    ) -> Message | None:
         """Check execution prerequisites before any model or tool work."""
+        from mato_loop_backend.sessions.command_contracts import command_context
+        from mato_loop_backend.sessions.message_queue import follows_project_directory
+        from mato_loop_backend.sessions.service import (
+            execution_filesystem_policy,
+            recover_project_directory,
+        )
+
         async def load_prerequisites(*, refresh: bool = False):
             session = await db.get(ChatSession, run.session_id, populate_existing=refresh)
             if session is None:
@@ -1060,9 +1017,6 @@ class AgentRuntime:
             if await is_session_deleted(db, session):
                 raise AgentRunError("session.inTrash")
             apply_run_session_settings(session, run)
-            # Older failed starts can still have worktree mode without an assigned checkout.
-            if session.workspace_mode == "worktree" and (session.coding_workspace or {}).get("mode") != "worktree":
-                raise AgentRunError("git.worktreeRequired")
             try:
                 profile = await load_agent_profile(db, session.user_id, run.agent_profile_id or session.agent_profile_id)
             except AgentProfileUnavailable as exc:
@@ -1076,45 +1030,69 @@ class AgentRuntime:
         if run.execution_agent_id is not None and (agent is None or agent.user_id != session.user_id or agent.revoked_at is not None):
             raise AgentRunError("executionAgent.unavailable")
         base_profile = profile.base_profile_id or profile.id
-        if base_profile in {PLAN_PROFILE_ID, BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID}:
+        needs_workspace = base_profile in {PLAN_PROFILE_ID, BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID}
+        path = run.current_directory_snapshot
+        metadata = (input_message.provider_data or {}).get("_matoloop", {}) if input_message else {}
+        allow_fallback = (
+            session.project_id is not None and session.parent_session_id is None and not run.automation_origin
+            and input_message is not None and input_message.role == "user" and input_message.source_type == "app"
+            and follows_project_directory((metadata.get("source") or {}).get("type"),
+                                          command_context(metadata.get("codingCommand") or {}))
+        )
+        # A plain chat without a computer does not need a workspace.
+        notice = None
+        if needs_workspace or (agent is not None and (allow_fallback or path and run.execution_operations)):
             if agent is None:
                 raise AgentRunError("session.computerRequired")
             agent_id = agent.id
             snapshot = execution_agent_connections.snapshot(agent_id)
             if snapshot is None:
                 raise AgentRunError("session.computerOffline")
-            required = {"filesystem.resolve", "filesystem.read", "filesystem.glob", FILESYSTEM_GREP_OPERATION}
+            required = {"filesystem.resolve"}
+            if needs_workspace:
+                required.update({"filesystem.read", "filesystem.glob", FILESYSTEM_GREP_OPERATION})
             if base_profile in {BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID}:
                 required.add("filesystem.write")
             if not required.issubset(snapshot):
                 raise AgentRunError("session.computerOperationsMissing")
-            path = run.current_directory_snapshot
-            if not path:
+            if not path and not allow_fallback:
                 raise AgentRunError("session.directoryRequired")
+            if path and execution_filesystem_policy(agent, path) == "deny":
+                raise AgentRunError("permission.denied")
             generation = execution_agent_connections.generation(agent_id)
+            revision = agent.revision
             if not keep_transaction:
                 # The startup transaction only read prerequisites. A continuation
                 # profile change instead keeps its writes and permission reset atomic.
                 await db.commit()
-            try:
-                directory = await ExecutionClient(agent_id, snapshot, expected_generation=generation).request(
-                    "filesystem.resolve", {"path": path}, DirectoryResult,
-                )
-            except ExecutionClientError as exc:
-                raise AgentRunError("session.directoryUnavailable") from exc
+            client = ExecutionClient(agent_id, snapshot, expected_generation=generation)
+            directory = None
+            if path is not None:
+                try:
+                    directory = await client.request("filesystem.resolve", {"path": path}, DirectoryResult)
+                except ExecutionClientError as exc:
+                    if not allow_fallback or exc.code not in {"file.pathNotFound", "file.directoryNotFound"}:
+                        raise AgentRunError("session.directoryUnavailable") from exc
+            if directory is None:
+                assert allow_fallback and input_message is not None
+                notice = await recover_project_directory(db, run, session, input_message, agent, client)
+                if (frozen := cls._session_settings.get(run.id)) is not None:
+                    cls._session_settings[run.id] = frozen.model_copy(update={
+                        "workspace_mode": "local", "coding_workspace": None,
+                    })
+            elif directory.path != path:
+                # Session paths are canonical. Never follow a replacement symlink.
+                raise AgentRunError("session.workspaceChanged")
             if not keep_transaction:
                 session, profile = await load_prerequisites(refresh=True)
                 if (profile.base_profile_id or profile.id) != base_profile:
                     raise AgentRunError("agentProfile.selectedUnavailable")
                 agent = await db.get(ExecutionAgent, agent_id, populate_existing=True)
-                if (agent is None or agent.user_id != session.user_id or agent.revoked_at is not None
+                if (agent is None or agent.user_id != session.user_id or agent.revoked_at is not None or agent.revision != revision
                         or execution_agent_connections.generation(agent_id) != generation):
                     raise AgentRunError("executionAgent.unavailable")
-            from mato_loop_backend.sessions.service import execution_filesystem_policy
-
-            if execution_filesystem_policy(agent, directory.path) == "deny":
+            if execution_filesystem_policy(agent, run.current_directory_snapshot) == "deny":
                 raise AgentRunError("permission.denied")
-            run.current_directory_snapshot = directory.path
             run.execution_operations = sorted(snapshot)
         ai = apply_session_ai(await load_effective_ai(db, session.user_id), session, profile.id)
         model = agent_run_support._model_for_id(ai, run.model_config_id or ai.default_model_id)
@@ -1122,6 +1100,7 @@ class AgentRuntime:
             raise AgentRunError("session.modelUnavailable")
         if not model.supports_tools:
             raise AgentRunError("session.modelToolsUnavailable")
+        return notice
 
     @classmethod
     async def _run(cls, run_id: UUID) -> None:
@@ -1210,16 +1189,22 @@ class AgentRuntime:
                     shell_continuation = is_shell_continuation(run, input_message)
                     before_execution = not shell_continuation and input_metadata.get("executionStarted") is not True
                     bound_directory = run.current_directory_snapshot
-                    await cls._prepare_run(db, run)
+                    notice = await cls._prepare_run(db, run, input_message=input_message if before_execution else None)
                     if shell_continuation and run.current_directory_snapshot != bound_directory:
                         raise AgentRunError("session.queueContextChanged")
                     before_execution = False
                     if isinstance(input_message, Message) and not shell_continuation:
                         input_message.provider_data = {
                             **(input_message.provider_data or {}),
-                            "_matoloop": {**input_metadata, "executionStarted": True},
+                            "_matoloop": {**(input_message.provider_data or {}).get("_matoloop", {}), "executionStarted": True},
                         }
                         await db.commit()
+                    if isinstance(notice, Message):
+                        from mato_loop_backend.sessions.serialization import message_payload
+
+                        await run_events.publish(run_id, {
+                            "type": "message.completed", "message": message_payload(notice), "workspaceChanged": True,
+                        })
                     if not shell_continuation:
                         await cls._transcribe_voice_messages(db, run)
                     await cls._execute_loop(db, run, visible_response)
@@ -1576,6 +1561,10 @@ class AgentRuntime:
             Message.session_id == session_id, Message.error_code.is_(None),
         ).order_by(Message.created_at, Message.id)
         if for_context:
+            # The UI notice is not an assistant reply. The user turn already carries the selected directory.
+            query = query.where(
+                Message.provider_data["_matoloop"]["projectDirectoryNotice"].as_boolean().is_distinct_from(True)
+            )
             boundary = (await db.execute(
                 select(Message.created_at, Message.id).select_from(ContextSummary)
                 .join(Message, Message.id == ContextSummary.covered_through_message_id)

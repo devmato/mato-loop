@@ -9,6 +9,15 @@ import {
 } from '../src/features/chat/transcript'
 
 describe('chat transcript', () => {
+  it('keeps a host notice between the request and the answer from the same run', () => {
+    const { messages } = buildChatTranscript([
+      { id: 'user', role: 'user', content: 'Start' },
+      { id: 'notice', role: 'assistant', origin: 'host', kind: 'message', runId: 'run', content: 'Projektverzeichnis' },
+      { id: 'reply', role: 'assistant', runId: 'run', content: 'Antwort' }
+    ])
+    expect(messages.map(chatMessageText)).toEqual(['Start', 'Projektverzeichnis', 'Antwort'])
+  })
+
   it('does not prepend background job updates to the final reply', () => {
     const { messages } = buildChatTranscript([
       { id: 'start', role: 'user', content: 'Start' },

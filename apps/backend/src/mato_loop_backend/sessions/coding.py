@@ -418,62 +418,16 @@ async def _worktree_stat(db, session, agent_id, path) -> WorkspaceStatResult:
     return result
 
 
-def bound_worktree(session) -> tuple[str, str, str] | None:
-    binding = session.coding_workspace or {}
-    agent_id = session.preferred_execution_agent_id
-    path, root, common = (binding.get(key) for key in ("path", "repository", "commonDirectory"))
-    if (session.workspace_mode != "worktree" or not agent_id or not path or not root or not common
-            or path == root or binding.get("executionAgentId") != str(agent_id)
-            or not session.current_directory or not within(session.current_directory, path)):
-        return None
-    return path, root, common
-
-
-async def reattach_missing_worktree(db, session) -> bool:
-    """Rebind a locked session only after its recorded worktree is confirmed missing."""
-    from mato_loop_backend.sessions.service import (
-        SessionServiceError,
-        validate_execution_preferences,
-    )
-
-    binding = bound_worktree(session)
-    if binding is None:
-        return False
-    path, root, common = binding
-    agent_id = session.preferred_execution_agent_id
-    if not await _worktree_path_is_missing(db, session, agent_id, path):
-        return False
-
-    info = await inspect_repository(db, session.user_id, agent_id, root)
-    if (info.repository != root or info.common_directory != common
-            or not any(entry.main and entry.path == root for entry in info.worktrees)):
-        raise SessionServiceError(409, "git.worktreeChanged")
-    await require_worktree_idle(db, session, path)
-    fallback, policy = await validate_execution_preferences(db, session.user_id, agent_id, root)
-    if fallback != root:
-        raise SessionServiceError(409, "git.worktreeChanged")
-    # Git can recreate a worktree while the main checkout is being checked.
-    if not await _worktree_path_is_missing(db, session, agent_id, path):
-        raise SessionServiceError(409, "git.worktreeChanged")
-    bind_main_checkout(session, root, common)
-    await grant_session_workspace(db, session, policy)
-    return True
-
-
-async def _worktree_path_is_missing(db, session, agent_id, path) -> bool:
+async def scheduled_worktree_is_missing(db, session, removal) -> bool:
     from mato_loop_backend.sessions.service import SessionServiceError
 
     try:
-        await _worktree_stat(db, session, agent_id, path)
+        await _worktree_stat(db, session, UUID(removal["agentId"]), removal["path"])
     except SessionServiceError as exc:
         if exc.code == "file.pathNotFound":
             return True
         raise
     return False
-
-
-async def scheduled_worktree_is_missing(db, session, removal) -> bool:
-    return await _worktree_path_is_missing(db, session, UUID(removal["agentId"]), removal["path"])
 
 
 async def worktree_registration(db, session, info: RepositoryResult) -> float:

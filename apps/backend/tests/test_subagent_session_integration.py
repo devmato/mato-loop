@@ -194,10 +194,10 @@ async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, mon
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: {
         "filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep.options",
     })
-    resolved = DirectoryResult(path=session.current_directory)
-    monkeypatch.setattr(ExecutionClient, "request", AsyncMock(side_effect=[
-        resolved, ExecutionClientError("file.pathNotFound") if blocker == "preflight" else resolved,
-    ]))
+    monkeypatch.setattr(ExecutionClient, "request", AsyncMock(
+        return_value=DirectoryResult(path=session.current_directory),
+        side_effect=ExecutionClientError("file.pathNotFound") if blocker == "preflight" else None,
+    ))
     job_count = {"workspace": 1, "preflight": 1, "active": 4}.get(blocker, 2)
     jobs = [dict(id=uuid4(), session_id=session.id, run_id=origin.id, tool_call_id=f"shell-{i}",
                  execution_agent_id=agent.id, command="printf ready", status="running",
@@ -493,11 +493,11 @@ async def test_http_repeat_retry_preserves_failed_runs_and_original_input(tree, 
         )).all())
         assert {item.id for item in runs} == set(run_ids)
         assert all(item.input_message_id == message_id for item in runs)
-        assert all(
-            (item.model_config_id, item.model_name, item.trust_level, item.pseudonymization_enabled)
-            == (model.id, "Original model", "private", False)
-            for item in runs
-        )
+        assert all((item.model_config_id, item.model_name) == (model.id, "Original model") for item in runs)
+        assert {item.id: (item.trust_level, item.pseudonymization_enabled) for item in runs} == {
+            run_ids[0]: ("private", False),
+            **{key: (provider.trust_level.value, provider.pseudonymization_enabled) for key in run_ids[1:]},
+        }
         assert {item.id: item.error for item in runs if item.status == "failed"} == failures
         assert all(item.result_message_id is None for item in runs)
         assert [tuple(row) for row in (await db.execute(

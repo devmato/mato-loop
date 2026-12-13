@@ -276,82 +276,100 @@ async def test_session_first_view_does_not_wait_for_parallel_run_preflight(one_c
             finish.set()
 
 
-@pytest.mark.parametrize("outcome", ["start", "changed", "missing", "removed"])
-async def test_queue_accepts_before_resolving_worktree_and_rechecks_before_start(one_connection, monkeypatch, outcome):
-    from mato_loop_backend.agent.runtime import AgentRuntime
-    from mato_loop_backend.api.routes.sessions import SendMessageRequest
+@pytest.mark.parametrize("outcome", ["changed", "removed"])
+async def test_queue_rechecks_selection_and_removal_before_start(one_connection, monkeypatch, outcome):
     from mato_loop_backend.models import QueuedMessage
+    from mato_loop_backend.sessions import message_queue
+
+    sessions, _, session_id, agent_id = one_connection
+    request_id = uuid4()
+    monkeypatch.setattr(message_queue, "AsyncSessionFactory", sessions)
+    async with sessions.begin() as db:
+        session = await db.get(ChatSession, session_id)
+        session.preferred_execution_agent_id = agent_id
+        session.current_directory = "/worktree/subdir"
+        entry = await message_queue.enqueue(db, session, request_id, {"content": "Continue"})
+        if outcome == "changed":
+            session.current_directory = "/other"
+        else:
+            await db.delete(entry)
+    await message_queue.deliver_next(session_id)
+    async with sessions() as db:
+        run, entry = await db.get(AgentRun, request_id), await db.get(QueuedMessage, request_id)
+        assert run is None
+        if outcome == "removed":
+            assert entry is None
+        else:
+            assert entry.paused and entry.error_code == "session.queueContextChanged"
+
+
+@pytest.mark.parametrize("mode,available", [("local", True), ("worktree", True), ("worktree", False)])
+async def test_missing_project_directory_keeps_submission_and_reports_in_chat(one_connection, monkeypatch, mode, available):
+    from mato_loop_backend.models import Project, QueuedMessage
     from mato_loop_backend.sessions import message_queue, service
 
     sessions, owner_id, session_id, agent_id = one_connection
-    request_id = uuid4()
-    entered, finish = asyncio.Event(), asyncio.Event()
-    operations = frozenset({"filesystem.resolve"})
-
-    async def resolve(_agent_id, operation, arguments, **_kwargs):
-        assert operation == "filesystem.resolve"
-        assert arguments == {"path": "/worktree/subdir"}
-        entered.set()
-        await finish.wait()
-        if outcome == "missing":
-            return ResponseMessage(type="response", id=uuid4(), ok=False, error={"code": "path.notFound"})
-        return ResponseMessage(type="response", id=uuid4(), ok=True, result=arguments)
-
-    agent_request = AsyncMock(side_effect=resolve)
-    manager = message_queue.execution_agent_connections
-    monkeypatch.setattr(manager, "request", agent_request)
-    monkeypatch.setattr(manager, "snapshot", lambda _: operations)
-    monkeypatch.setattr(manager, "generation", lambda _: 1)
-    monkeypatch.setattr(message_queue, "AsyncSessionFactory", sessions)
-    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible")
-    model = ModelConfig(provider_id=provider.id, model_id="test")
-    monkeypatch.setattr(runtime, "load_effective_ai", AsyncMock(return_value=AiSettings(
-        providers=[provider], models=[model], default_model_id=model.id,
-    )))
-    # Leave the real admission and run transaction in place, but do not call a model.
-    monkeypatch.setattr(AgentRuntime, "_schedule_run", lambda run: None)
-
+    first, second = uuid4(), uuid4()
     async with sessions.begin() as db:
+        project = Project(id=uuid4(), user_id=owner_id, name="Project", default_execution_agent_id=agent_id,
+                          default_current_directory="/project")
+        db.add(project)
+        await db.flush()
         agent = await db.get(ExecutionAgent, agent_id)
         agent.external_filesystem_policy = "ask"
         session = await db.get(ChatSession, session_id)
+        session.project_id = project.id
         session.title_generation_status = "completed"
         session.preferred_execution_agent_id = agent_id
-        session.workspace_mode = "worktree"
-        session.current_directory = "/worktree/subdir"
-        session.coding_workspace = {"path": "/worktree", "repository": "/main", "commonDirectory": "/main/.git",
-                                    "executionAgentId": str(agent_id)}
-    try:
-        async with asyncio.timeout(5):
-            async with sessions() as db:
-                user = await db.get(UserAccount, owner_id)
-                assert await service.send_message(session_id, SendMessageRequest(
-                    content="Continue", enqueue=True, run_id=request_id, expected_worktree_path="/worktree",
-                ), user, db, attachments=None, owned_session_query=service.get_owned_session,
-                    duplicate_submission=AsyncMock(return_value=None), message_serializer=lambda _: {}) == {
-                        "queued": True, "runId": str(request_id),
-                    }
-            await entered.wait()
-            async with sessions.begin() as db:
-                session = await db.scalar(select(ChatSession).where(ChatSession.id == session_id).with_for_update())
-                entry = await db.get(QueuedMessage, request_id)
-                assert entry is not None and await db.get(AgentRun, request_id) is None
-                if outcome == "changed":
-                    session.coding_workspace = {**session.coding_workspace, "commonDirectory": "/other/.git"}
-                elif outcome == "removed":
-                    await db.delete(entry)
-    finally:
-        finish.set()
-        if task := message_queue._deliveries.get(session_id):
-            await asyncio.wait_for(task, timeout=5)
+        session.current_directory = "/missing"
+        session.workspace_mode = mode
+        if mode == "worktree":
+            session.coding_workspace = {"mode": mode, "path": "/missing", "repository": "/original",
+                                        "commonDirectory": "/original/.git", "executionAgentId": str(agent_id)}
 
-    agent_request.assert_awaited_once()
+    async def resolve(_agent_id, operation, arguments, **_kwargs):
+        assert operation == "filesystem.resolve"
+        async with asyncio.timeout(2), sessions() as db:
+            assert await db.scalar(select(Message.id).where(Message.session_id == session_id, Message.role == "user"))
+        if arguments["path"] == "/project" and available:
+            return ResponseMessage(type="response", id=uuid4(), ok=True, result=arguments)
+        return ResponseMessage(type="response", id=uuid4(), ok=False, error={"code": "path.notFound"})
+
+    manager = runtime.execution_agent_connections
+    monkeypatch.setattr(manager, "request", resolve)
+    monkeypatch.setattr(manager, "snapshot", lambda _: frozenset({"filesystem.resolve"}))
+    monkeypatch.setattr(manager, "generation", lambda _: 1)
+    monkeypatch.setattr(message_queue, "AsyncSessionFactory", sessions)
+    monkeypatch.setattr(runtime, "AsyncSessionFactory", sessions)
+    monkeypatch.setattr(message_queue, "schedule_delivery", lambda _: None)
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible")
+    model = ModelConfig(provider_id=provider.id, model_id="test")
+    ai = AiSettings(providers=[provider], models=[model], default_model_id=model.id)
+    monkeypatch.setattr(runtime, "load_effective_ai", AsyncMock(return_value=ai))
+    monkeypatch.setattr(service, "load_effective_ai", AsyncMock(return_value=ai))
+    monkeypatch.setattr(runtime.AgentRuntime, "_schedule_run", lambda _: None)
+    monkeypatch.setattr(runtime.AgentRuntime, "_execute_loop", execute := AsyncMock())
+    monkeypatch.setattr(runtime.AgentRuntime, "_finalize_run_files", AsyncMock())
+    monkeypatch.setattr(runtime.run_events, "publish", publish := AsyncMock())
+
+    for request_id in (first, second):
+        async with sessions() as db:
+            user = await db.get(UserAccount, owner_id)
+            await service.send_message(session_id, session_routes.SendMessageRequest(
+                content="Continue", enqueue=True, run_id=request_id,
+            ), user, db, attachments=None, owned_session_query=service.get_owned_session,
+                duplicate_submission=AsyncMock(return_value=None), message_serializer=lambda _: {})
+    await message_queue.deliver_next(session_id)
+    await runtime.AgentRuntime._run(first)
+
     async with sessions() as db:
-        run, entry = await db.get(AgentRun, request_id), await db.get(QueuedMessage, request_id)
-        if outcome == "start":
-            assert entry is None and run is not None and run.current_directory_snapshot == "/worktree/subdir"
-        elif outcome == "removed":
-            assert run is None and entry is None
-        else:
-            assert run is None and entry.paused
-            assert entry.error_code == ("session.queueContextChanged" if outcome == "changed" else "file.pathNotFound")
+        run = await db.get(AgentRun, first)
+        user_message = await db.get(Message, run.input_message_id)
+        waiting = await db.get(QueuedMessage, second)
+        host = next(call.args[1] for call in publish.await_args_list if call.args[1]["type"] == "message.completed")
+        context = await runtime.AgentRuntime._records(db, session_id, for_context=True)
+        assert (context, host["message"]["origin"], host["message"]["state"], execute.await_count,
+                waiting.payload["_workspace"][1]) == (
+            [user_message], "host", "normal" if available else "error", int(available),
+            "/project" if available else "/missing",
+        )

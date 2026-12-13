@@ -9,12 +9,6 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import selectinload
 
 from mato_loop_backend.db.session import AsyncSessionFactory
-from mato_loop_backend.execution import (
-    DirectoryResult,
-    ExecutionClient,
-    ExecutionClientError,
-    execution_agent_connections,
-)
 from mato_loop_backend.execution.paths import within
 from mato_loop_backend.media.attachments import (
     ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES,
@@ -24,7 +18,6 @@ from mato_loop_backend.media.attachments import (
 from mato_loop_backend.models import (
     AgentRun,
     ChatSession,
-    ExecutionAgent,
     QueuedAttachment,
     QueuedMessage,
     UserAccount,
@@ -53,11 +46,30 @@ def hold_delivery_for_undo(session_id: UUID):
 
 
 def workspace_binding(session):
-    from mato_loop_backend.sessions.coding import bound_worktree
-
-    binding = bound_worktree(session)
     return [str(session.preferred_execution_agent_id) if session.preferred_execution_agent_id else None,
-            session.current_directory, list(binding) if binding else None]
+            session.current_directory]
+
+
+def follows_project_directory(source, command_context):
+    return source in {None, "followup"} and (command_context or {}).get("commandSource") != "git"
+
+
+def stale_workspace_file(active_file, directory):
+    return (directory and active_file and active_file.get("root") == "workspace"
+            and within(active_file["path"], directory))
+
+
+async def rebind_chat_entries(db, session, previous):
+    entries = await db.scalars(select(QueuedMessage).where(
+        QueuedMessage.session_id == session.id, QueuedMessage.paused.is_(False),
+    ).with_for_update())
+    for entry in entries:
+        payload = entry.payload
+        if (SHELL_RESULT not in payload and payload["_workspace"][:2] == previous
+                and follows_project_directory(payload.get("_source"), payload.get("_command_context"))):
+            entry.payload = {**payload, "_workspace": workspace_binding(session)}
+            if stale_workspace_file(payload.get("active_file"), previous[1]):
+                entry.payload.pop("active_file")
 
 
 def handoff_binding(session):
@@ -171,12 +183,8 @@ async def _lock_queue_head(db, session_id, owner_id):
 
 
 async def deliver_next(session_id):
-    from mato_loop_backend.agent.run_contracts import AgentRunError, ResolvedRunDirectory
-    from mato_loop_backend.sessions.service import (
-        SessionServiceError,
-        execution_filesystem_policy,
-        start_message,
-    )
+    from mato_loop_backend.agent.run_contracts import AgentRunError
+    from mato_loop_backend.sessions.service import SessionServiceError, start_message
 
     async with AsyncSessionFactory() as db:
         session = await db.get(ChatSession, session_id)
@@ -198,47 +206,9 @@ async def deliver_next(session_id):
             payload = entry.payload
             if payload.get("_source") == "sessionHandoff" and payload.get("_handoff_target") != handoff_binding(session):
                 raise AgentRunError("session.queueContextChanged")
-            workspace = workspace_binding(session)
-            saved = payload["_workspace"]
-            # Entries queued before the worktree snapshot only store computer and directory.
-            if saved != (workspace[:2] if len(saved) == 2 else workspace):
+            # Older entries also stored checkout metadata after the computer and path.
+            if payload["_workspace"][:2] != workspace_binding(session):
                 raise AgentRunError("session.queueContextChanged")
-            resolved_directory = None
-            binding = workspace[2]
-            if binding is not None:
-                agent_id, directory = session.preferred_execution_agent_id, session.current_directory
-                agent = await db.get(ExecutionAgent, agent_id)
-                if agent is None or agent.user_id != owner_id or agent.revoked_at is not None:
-                    raise AgentRunError("executionAgent.unavailable")
-                if execution_filesystem_policy(agent, directory) == "deny":
-                    raise AgentRunError("permission.denied")
-                generation = execution_agent_connections.generation(agent_id)
-                operations = execution_agent_connections.snapshot(agent_id)
-                if generation is None or operations is None:
-                    raise AgentRunError("executionAgent.unavailable")
-                revision = agent.revision
-                client = ExecutionClient(agent_id, operations, expected_generation=generation)
-                # The queue row is still durable. Release the pool slot and locks
-                # while the computer resolves the actual execution directory.
-                await db.commit()
-                try:
-                    resolved = await client.request("filesystem.resolve", {"path": directory}, DirectoryResult)
-                except ExecutionClientError as error:
-                    resolved = error
-                session, entry = await _lock_queue_head(db, session_id, owner_id)
-                if entry is None or entry.id != entry_id or entry.paused or entry.payload != payload:
-                    return
-                if workspace_binding(session) != workspace or (
-                    payload.get("_source") == "sessionHandoff" and payload["_handoff_target"] != handoff_binding(session)
-                ):
-                    raise AgentRunError("session.queueContextChanged")
-                if blocked := await session_work_blocked(db, session):
-                    raise AgentRunError(blocked)
-                if isinstance(resolved, ExecutionClientError):
-                    raise AgentRunError(resolved.code) from resolved
-                if not within(resolved.path, binding[0]):
-                    raise AgentRunError("permission.denied")
-                resolved_directory = ResolvedRunDirectory(agent_id, revision, generation, directory, resolved.path)
             if entry.after_run_id:
                 previous = await db.get(AgentRun, entry.after_run_id)
                 if previous is None or previous.session_id != session_id or previous.status != "completed":
@@ -255,8 +225,7 @@ async def deliver_next(session_id):
                     "expected_handoff_model": payload["_handoff_model"],
                     "handoff_source_id": UUID(payload["_handoff_source_id"]),
                     "handoff_private": payload["_handoff_private"],
-                } if payload.get("_source") == "sessionHandoff" else {}),
-                **({"resolved_directory": resolved_directory} if resolved_directory is not None else {}))
+                } if payload.get("_source") == "sessionHandoff" else {}))
         except Exception as exc:
             code = exc.code if isinstance(exc, (AgentRunError, SessionServiceError, AttachmentError)) else "agent.failed"
             if code == "agent.failed":
