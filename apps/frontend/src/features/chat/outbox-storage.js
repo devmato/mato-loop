@@ -67,9 +67,10 @@ export function saveChatOutboxEntry(entry) {
   return runTransaction('readwrite', (store) => { store.put(entry) })
 }
 
-export function saveChatOutboxEntries(entries) {
+export function saveChatOutboxEntries(entries, { removeId } = {}) {
   return runTransaction('readwrite', (store) => {
     for (const entry of entries) store.put(entry)
+    if (removeId) store.delete(removeId)
   })
 }
 

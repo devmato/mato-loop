@@ -1143,6 +1143,7 @@ describe('chat message queue', () => {
     let undone = false
     api.get.mockImplementation(async (url) => ({ data: url.startsWith('/sessions/message-submissions/')
       ? { sessionId: 'session-1', messageId }
+      : url === `/sessions/session-1/messages/${messageId}` ? { id: messageId }
       : url === '/sessions/session-1' ? { id: 'session-1', messages: undone ? [] : [
           { id: messageId, role: 'user', content: entry.content }
         ] } : { items: [] } }))
@@ -1162,22 +1163,43 @@ describe('chat message queue', () => {
       .toEqual({ undone: true, draft: 'Bearbeiten', stored: [] })
   })
 
-  it.each(['offline', 'missing'])('keeps the local message paused when removal is unconfirmed (%s)', async (state) => {
+  it.each(['offline', 'missing'])('restores a local message only after the server acknowledges removal (%s)', async (state) => {
     const chat = useChatStore()
     activeSession(chat)
+    chat.attachmentDrafts.sessionMessages['session-1'] = [attachment()]
     const entry = await chat.queueMessage('Nur lokal gespeichert')
     let failSend
     api.post.mockImplementationOnce(() => new Promise((_, reject) => { failSend = reject }))
-    api.delete.mockRejectedValue(state === 'offline' ? new Error('offline') : {
-      response: { status: 404, data: { error: { code: 'session.messageNotFound' } } }
+    api.delete.mockImplementation(async (_url, config) => {
+      if (state === 'offline') throw new Error('offline')
+      if (config?.params?.require_present) throw {
+        response: { status: 404, data: { error: { code: 'session.messageNotFound' } } }
+      }
     })
     const sending = chat.drainOutbox()
     const restoring = chat.restoreQueuedMessage(entry.id)
     failSend(new Error('offline'))
     const [, restored] = await Promise.all([sending, restoring])
-    expect([restored, await loadChatOutbox('user-1')]).toMatchObject([
-      null, [{ id: entry.id, content: entry.content, paused: true, deliveryUnconfirmed: true }]
-    ])
+    expect([restored?.id || null, chat.activeDraft, chat.activeAttachmentDraft.map(item => item.file.name), await loadChatOutbox('user-1')])
+      .toMatchObject(state === 'offline'
+        ? [null, '', [], [{ id: entry.id, content: entry.content, paused: true, deliveryUnconfirmed: true }]]
+        : [entry.id, entry.content, ['datei.txt'], []])
+  })
+
+  it('recovers a confirmed first send from the outbox without submitting it again', async () => {
+    const chat = useChatStore()
+    const first = await chat.queueMessage('Erste Nachricht')
+    const followUp = await chat.queueMessage('Zweite Nachricht')
+    first.paused = first.deliveryUnconfirmed = true
+    await saveChatOutboxEntry({ ...first })
+    api.get.mockImplementation(async (url) => ({ data: url === `/sessions/message-submissions/${first.id}`
+      ? { sessionId: 'session-1', messageId: 'first-message' } : { items: [] } }))
+
+    await chat.reconcileUnconfirmedOutbox({ refreshQueue: true })
+    chat.cancelQueueDrain()
+
+    expect([chat.createdSessionResult?.sessionId, await loadChatOutbox('user-1'), api.post.mock.calls])
+      .toMatchObject(['session-1', [{ id: followUp.id, sessionId: 'session-1' }], []])
   })
 
   it('counts an admitted attachment only once when undo moves it back to the draft', async () => {

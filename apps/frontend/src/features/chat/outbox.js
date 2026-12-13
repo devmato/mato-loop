@@ -5,8 +5,8 @@ import { useWorkspaceStore } from 'src/stores/workspace'
 import { useOneDriveStore } from 'src/stores/onedrive'
 import { buildAttachmentFormData, releaseAttachmentDrafts } from 'src/features/chat/attachments'
 import { newSessionQueueKey, queueKeyForEntry, sanitizedSessionOptions, sessionCreatePayload, sessionScopeKey, sortSessions } from 'src/features/chat/state'
-import { apiErrorMessage, errorDescriptor } from 'src/utils/api-errors'
-import { compareChatOutboxEntries, deleteChatOutboxEntry, deleteChatOutboxEntries, pauseChatOutboxEntries, saveChatOutboxEntry } from 'src/features/chat/outbox-storage'
+import { apiErrorMessage, errorDescriptor, isApiConnectionFailure } from 'src/utils/api-errors'
+import { compareChatOutboxEntries, deleteChatOutboxEntry, deleteChatOutboxEntries, pauseChatOutboxEntries, saveChatOutboxEntry, saveChatOutboxEntries } from 'src/features/chat/outbox-storage'
 import { notifyError, withProgressNotice, withRemovalNotice } from 'src/utils/notifications'
 import { randomUuid } from 'src/utils/random-id'
 import { notifyWorktreeFallback, OUTBOX_RETRY_MS } from 'src/features/chat/model'
@@ -23,7 +23,7 @@ function queueRefreshScope(store) {
   const state = store.$state
   let scope = queueRefreshScopes.get(state)
   if (!scope || scope.loadVersion !== store.outboxLoadVersion) {
-    scope = { loadVersion: store.outboxLoadVersion, sessions: new Map() }
+    scope = { loadVersion: store.outboxLoadVersion, sessions: new Map(), checking: new Set(), settling: new Map() }
     queueRefreshScopes.set(state, scope)
   }
   return scope
@@ -33,10 +33,25 @@ function invalidateQueueSession(store, sessionId) {
   queueRefreshScope(store).sessions.set(sessionId, { fullVersion: store.serverQueueVersion })
 }
 
+async function findOutboxSubmission(entry) {
+  try {
+    if (entry.continuationRunId) {
+      const { data } = await api.get(`/sessions/${entry.sessionId}/messages/${entry.id}`, { suppressErrorToast: true })
+      return { sessionId: entry.sessionId, messageId: data.id }
+    }
+    const { data } = await api.get(`/sessions/message-submissions/${entry.id}`, { suppressErrorToast: true })
+    return data
+  } catch (error) {
+    if (error?.response?.status === 404 && errorDescriptor(error)?.code === 'session.messageNotFound') return null
+    throw error
+  }
+}
+
 export const outboxActions = {
     async send(content, { preserveDraft = false, interrupt = false, activeFile, canSubmit } = {}) {
       const blocked = () => this.loading || this.sessionVerifying || this.cachedTranscript || this.current?.archived
         || this.current?.readOnly || this.historyActionPending || this.queueUndoId
+        || queueRefreshScope(this).settling.has(this.activeQueueKey)
       if (blocked() || this.outboxSaving || (canSubmit && !canSubmit())) return null
       const sessionId = this.current?.id
       const oneDrive = useOneDriveStore()
@@ -169,13 +184,13 @@ export const outboxActions = {
       if (!preserveDraft || (sessionId && entry.agentProfileId)) this.persistDrafts()
       return entry
     },
-    async removeQueuedMessage(id, key = this.activeQueueKey, { undoEntry, stillOwned = () => true } = {}) {
+    async removeQueuedMessage(id, key = this.activeQueueKey, { undoEntry, localOnly = false, stillOwned = () => true } = {}) {
       if (id === this.queueSendingEntryId || directRequests(this).has(key)) return null
       const queue = this.queuedMessages[key] || []
       const entry = queue.find((item) => item.id === id) || undoEntry
       if (!entry) return null
       const paused = entry.paused
-      const checkServer = entry.serverQueued || entry.deliveryUnconfirmed
+      const checkServer = entry.serverQueued || (entry.deliveryUnconfirmed && !localOnly)
       const ids = [...new Set([id, ...queue.filter((item) => item.afterRunId === id).map((item) => item.id)])]
       // Keep the local copy, but prevent a reload from retrying it during removal.
       entry.paused = true
@@ -183,10 +198,7 @@ export const outboxActions = {
         if (checkServer) {
           await pauseChatOutboxEntries([id])
           if (!stillOwned()) return null
-          await api.delete(`/sessions/${entry.sessionId}/queue/${entry.id}`, {
-            suppressErrorToast: true,
-            ...(entry.deliveryUnconfirmed && !entry.serverQueued ? { params: { require_present: true } } : {})
-          })
+          await api.delete(`/sessions/${entry.sessionId}/queue/${entry.id}`, { suppressErrorToast: true })
           if (stillOwned()) invalidateQueueSession(this, entry.sessionId)
         }
         if (!stillOwned()) return null
@@ -222,10 +234,12 @@ export const outboxActions = {
       return entry
     },
     async restoreQueuedMessage(id, key = this.activeQueueKey, { confirmDraftUndo, confirmSentUndo } = {}) {
-      if (this.queueUndoId || this.historyActionPending) return null
       const owner = this.draftOwnerUserId
       const version = this.outboxLoadVersion
       const stillOwned = () => owner === this.draftOwnerUserId && version === this.outboxLoadVersion
+      const settling = queueRefreshScope(this).settling.get(key)
+      if (settling) await settling.catch(() => {})
+      if (!stillOwned() || this.queueUndoId || this.historyActionPending) return null
       const direct = directRequests(this).get(key)
       const sending = direct?.id === id ? direct.request : id === this.queueSendingEntryId ? this.queueDrainPromise : null
       const saving = id === this.pendingOutboxEntry?.id ? this.pendingOutboxSave : null
@@ -274,10 +288,11 @@ export const outboxActions = {
           return result
         }
         if (entry.sentMessageId) return await restoreSent(entry.sentMessageId)
+        let localOnly = false
         if (entry.deliveryUnconfirmed && (!sessionId || entry.continuationRunId)) {
-          if (sessionId) return await restoreSent(id)
-          const { data } = await api.get(`/sessions/message-submissions/${id}`, { suppressErrorToast: true })
-          return await restoreSent(data.messageId, data.sessionId)
+          const submission = await findOutboxSubmission(entry)
+          if (submission) return await restoreSent(submission.messageId, submission.sessionId)
+          localOnly = true
         }
         if (confirmDraftUndo && !await confirmDraftUndo()) return null
         if (!stillOwned()) return null
@@ -295,7 +310,7 @@ export const outboxActions = {
           if (!stillOwned()) return null
           this.removingQueuedId = id
           try {
-            const removed = await this.removeQueuedMessage(id, sessionId || key, { undoEntry: entry, stillOwned })
+            const removed = await this.removeQueuedMessage(id, sessionId || key, { undoEntry: entry, localOnly, stillOwned })
             if (!removed) return null
           } finally {
             if (this.removingQueuedId === id) this.removingQueuedId = null
@@ -320,8 +335,8 @@ export const outboxActions = {
         return entry
       } catch (error) {
         if (stillOwned()) {
-          if (entry?.deliveryUnconfirmed && errorDescriptor(error)?.code === 'session.messageNotFound') {
-            notifyError({}, 'Der Versand konnte noch nicht geklärt werden. Die Nachricht bleibt im Postausgang pausiert.')
+          if (entry?.deliveryUnconfirmed && isApiConnectionFailure(error)) {
+            notifyError({}, 'Der Server antwortet nicht. Deine Nachricht bleibt im Postausgang gespeichert.')
           } else notifyError(error)
         }
         return null
@@ -344,7 +359,7 @@ export const outboxActions = {
       delete this.queuedSendPausedSessions[key]
     },
     async resumeQueuedSend(key = this.activeQueueKey) {
-      if (!key || this.queueUndoId) return
+      if (!key || this.queueUndoId || queueRefreshScope(this).settling.has(key)) return
       const entry = this.queuedMessages[key]?.[0]
       if (entry?.paused) {
         if (entry.serverQueued) {
@@ -500,6 +515,62 @@ export const outboxActions = {
       }
       if (reattachedCurrent && currentId === this.current?.id) {
         await this.refreshSession(currentId, { suppressErrorToast: true }).catch(() => {})
+      }
+    },
+    async reconcileUnconfirmedOutbox({ refreshQueue = false } = {}) {
+      if (!this.outboxLoaded || !this.draftOwnerUserId) return
+      const scope = queueRefreshScope(this)
+      const eligible = (key, entry) => queueRefreshScope(this) === scope
+        && entry.paused && entry.deliveryUnconfirmed && !entry.serverQueued
+        && this.queueUndoId !== entry.id && this.queueSendingEntryId !== entry.id && !directRequests(this).has(key)
+        && this.queuedMessages[key]?.includes(entry) && !scope.settling.has(key)
+      const entries = () => Object.entries(this.queuedMessages).flatMap(([key, queue]) => (
+        queue.filter(entry => eligible(key, entry) && !scope.checking.has(entry.id)).map(entry => [key, entry])
+      ))
+      if (refreshQueue && entries().length) await this.refreshServerQueue()
+      for (const [key, entry] of entries()) {
+        if (!eligible(key, entry) || scope.checking.has(entry.id)) continue
+        scope.checking.add(entry.id)
+        try {
+          const submission = await findOutboxSubmission(entry)
+          if (!submission?.messageId || !submission.sessionId || !eligible(key, entry)) continue
+          const { sessionId } = submission
+          if (entry.sessionId && entry.sessionId !== sessionId) continue
+          if (this.selectedSessionId === sessionId) await this.refreshSession(sessionId, { suppressErrorToast: true })
+          if (!eligible(key, entry) || (!entry.sessionId && this.outboxSaving)) continue
+
+          // A recovered first message owns the same follow-ups as a successful send.
+          const moved = entry.sessionId ? [] : this.queuedMessages[key].filter(item => item !== entry)
+          const canOpen = !entry.sessionId && !this.current && this.activeQueueKey === key
+          const loadVersion = this.sessionLoadVersion
+          invalidateQueueSession(this, sessionId)
+          const settling = saveChatOutboxEntries(moved.map(item => ({ ...toRaw(item), sessionId })), { removeId: entry.id })
+          scope.settling.set(key, settling)
+          try {
+            await settling
+            if (queueRefreshScope(this) !== scope) continue
+            const remaining = this.queuedMessages[key]?.filter(item => item !== entry && !moved.includes(item)) || []
+            if (remaining.length) this.queuedMessages[key] = remaining
+            else delete this.queuedMessages[key]
+            if (!remaining[0]?.paused) delete this.queuedSendPausedSessions[key]
+            if (moved.length) {
+              for (const item of moved) item.sessionId = sessionId
+              const queue = this.queuedMessages[sessionId] = [...(this.queuedMessages[sessionId] || []), ...moved].sort(compareChatOutboxEntries)
+              if (queue[0]?.paused) this.queuedSendPausedSessions[sessionId] = true
+            }
+            releaseAttachmentDrafts(entry.attachments)
+            this.scheduleQueueDrain(0)
+            if (canOpen && !this.current && this.sessionLoadVersion === loadVersion && this.activeQueueKey === key
+              && !this.activeDraft && !this.activeAttachmentDraft.length && !this.getAudioDictation(null, entry.projectId)) {
+              this.createdSessionResult = { created: true, sessionId, projectId: entry.projectId }
+            }
+            if (!entry.sessionId) void this.refreshSessions(null, entry.projectId).catch(() => {})
+          } finally {
+            scope.settling.delete(key)
+          }
+        } catch { /* Leave the local copy paused if verification or cleanup fails. */ } finally {
+          scope.checking.delete(entry.id)
+        }
       }
     },
     async submitOutboxEntry(entry, { saved = Promise.resolve() } = {}) {

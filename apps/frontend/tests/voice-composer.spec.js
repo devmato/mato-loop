@@ -1233,7 +1233,7 @@ describe('voice attachment composer', () => {
     await click('Nachricht rückgängig machen')
     expect([['sending', 'planned', 'failed', 'unconfirmed'].map((id) => [status(id).textContent, status(id).querySelector('[name]')?.getAttribute('name')]),
       undo.mock.calls[0]?.[0]]).toEqual([
-      [['Wird gesendet …', 'send'], ['Geplant', 'schedule'], ['Nicht gesendet', 'error_outline'], ['Versand unbestätigt', 'error_outline']], 'sending'
+      [['Wird gesendet …', 'send'], ['Geplant', 'schedule'], ['Nicht gesendet', 'error_outline'], ['Versand nicht bestätigt', 'error_outline']], 'sending'
     ])
   })
 

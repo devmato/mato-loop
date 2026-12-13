@@ -161,7 +161,8 @@ export const draftActions = {
         )
         this.outboxLoaded = true
         if (ownerUserId === this.draftOwnerUserId && loadVersion === this.outboxLoadVersion) this.scheduleQueueDrain(0)
-        void this.refreshServerQueue().catch(() => { /* The local offline buffer remains usable. */ })
+        void this.refreshServerQueue().then(() => this.reconcileUnconfirmedOutbox())
+          .catch(() => { /* The local offline buffer remains usable. */ })
       } catch (error) {
         if (ownerUserId === this.draftOwnerUserId && loadVersion === this.outboxLoadVersion) {
           this.outboxLoadFailed = true

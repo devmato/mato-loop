@@ -343,6 +343,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     source.onopen = () => {
       if (disposed || changeSource !== source) return
       heartbeat()
+      void chat.reconcileUnconfirmedOutbox({ refreshQueue: true }).catch(() => {})
       if (shellJobs.sessionId && shellJobs.sessionId === routeSessionId.value && route.name === 'chat') {
         queueChanges([{ resource: 'shell_jobs', sessionId: shellJobs.sessionId }])
       }
