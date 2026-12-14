@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 Change = tuple[str, UUID | None]
 SummaryMap = dict[str, dict[str, Any] | None]
-SUMMARY_RESOURCES = frozenset({"sessions", "messages", "session_read", "project_summaries"})
+SUMMARY_RESOURCES = frozenset({"sessions", "messages", "message_insert", "session_read", "project_summaries"})
 PROJECT_RESOURCES = frozenset({"project_summaries", "coding_plans", "coding_executions", "coding_files", "coding_models"})
 ChangeSummaries = tuple[SummaryMap, SummaryMap]
 MAX_BATCH_CHANGES = 128

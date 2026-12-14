@@ -170,10 +170,15 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
         providers.invalidateAccountQuota()
         profile.stale = true
       } else if (change.resource === 'provider_quota_connection') providers.invalidateAccountQuota(change.providerId)
-      // Invalidate before the debounced refresh so a tab can be opened immediately after the hint.
-      if (change.resource === 'messages' || change.resource === 'all') {
-        chat.invalidateSessionHistory(change.resource === 'messages' ? change.sessionId : undefined)
-      }
+      // Only a confirmed insert can leave the old window visible during REST verification.
+      // Never clear a prior invalidation, even when hints are batched or replayed.
+      const { resource, sessionId, summary } = change
+      if (resource === 'all') chat.invalidateSessionHistory()
+      else if (resource === 'messages') {
+        if (change.insertOnly !== true || !sessionId || summary?.id !== sessionId
+          || summary.archived !== false || summary.readOnly !== false) chat.invalidateSessionHistory(sessionId)
+      } else if (sessionId && (resource === 'sessions' || resource === 'session_read')
+        && (summary === null || summary?.archived || summary?.readOnly)) chat.invalidateSessionHistory(sessionId)
       if (pendingChanges.has('all:') && change.resource !== 'notifications') continue
       const key = `${change.resource}:${change.sessionId || change.projectId || change.providerId || ''}`
       // Keep delivery order when different resources describe the same session.

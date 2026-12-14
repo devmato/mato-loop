@@ -389,6 +389,24 @@ async def test_stream_fallback_does_not_start_another_summary_query(monkeypatch,
         load.assert_awaited_once()
 
 
+def test_only_confirmed_inserts_preserve_the_cached_preview():
+    from mato_loop_backend.api.routes import events as route
+
+    target = uuid4()
+    inserted = ("message_insert", target)
+    active = {str(target): {"id": str(target), "archived": False, "readOnly": False}}
+
+    def hint(batch, summaries):
+        hints = route._summary_hints(ChangeBatch(batch), (summaries, {}))
+        row, = sse_hints(route._event("changed", hints))
+        return row["resource"], row.get("insertOnly")
+
+    assert hint({inserted}, active) == ("messages", True)
+    assert hint({inserted, ("messages", target)}, active) == ("messages", None)
+    assert hint({inserted}, {}) == ("messages", None)
+    assert hint({inserted}, {str(target): None}) == ("messages", None)
+
+
 @pytest.mark.parametrize("role", ["user", "assistant", "tool"])
 async def test_native_session_and_bulk_message_changes(request, monkeypatch, role):
     if not request.config.getoption("--memory-db"):
@@ -463,7 +481,7 @@ async def test_native_session_and_bulk_message_changes(request, monkeypatch, rol
             await db.commit()
             assert (created, publish.call_args_list) == (
                 {("sessions", session_id), ("project_summaries", project_id)}
-                | ({("messages", session_id)} if role != "tool" else set()),
+                | ({("message_insert", session_id)} if role != "tool" else set()),
                 [call(user_id, {("messages", session_id), ("project_summaries", project_id)})] if role != "tool" else [],
             )
     finally:

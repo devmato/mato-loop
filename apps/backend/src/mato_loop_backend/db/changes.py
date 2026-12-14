@@ -130,6 +130,8 @@ def _collect_changes(session: Session, _context, _instances) -> None:
         if isinstance(item, Message) and item.role == "tool":
             continue
         resource, owner, key = source
+        if isinstance(item, Message) and item in session.new:
+            resource = "message_insert"
         changed = (
             {attr.key for attr in inspect(item).attrs if attr.history.has_changes()}
             if item in session.dirty else set()
@@ -196,7 +198,7 @@ def _collect_changes(session: Session, _context, _instances) -> None:
         for user_id, session_id in session.execute(statement):
             record_change(session, user_id, "voice_tasks", session_id)
     for (resource, owner), ids in related.items():
-        affects_project = owner is ChatSession and resource in {"messages", "questions", "permissions"}
+        affects_project = owner is ChatSession and resource in {"messages", "message_insert", "questions", "permissions"}
         for item in session.new:
             if isinstance(item, owner) and item.id in ids:
                 if resource != "voice_tasks" or item.user_id in voice_owners[item.id]:

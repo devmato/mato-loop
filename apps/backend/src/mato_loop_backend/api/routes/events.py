@@ -53,6 +53,7 @@ class ChangeStreamResponse(StreamingResponse):
 
 class ChangeHint(BaseModel):
     resource: str
+    insert_only: bool = Field(default=False, alias="insertOnly")
     session_id: UUID | None = Field(default=None, alias="sessionId")
     project_id: UUID | None = Field(default=None, alias="projectId")
     provider_id: UUID | None = Field(default=None, alias="providerId")
@@ -117,11 +118,19 @@ def _summary_hints(changes: ChangeBatch, summaries: ChangeSummaries) -> list[Cha
     for resource, resource_id in changes:
         if resource not in SUMMARY_RESOURCES:
             continue
-        hint = _hint(resource, resource_id)
+        # Coalescing and replay may combine inserts with edits, undo or compaction.
+        # A regular messages hint always wins; older clients still see messages.
+        inserted = resource == "message_insert"
+        if inserted and ("messages", resource_id) in changes:
+            continue
+        hint = _hint("messages" if inserted else resource, resource_id)
         mapping = projects if resource == "project_summaries" else sessions
         key = str(resource_id)
         if key in mapping:
             hint.summary = mapping[key]
+            if (inserted and hint.summary and hint.summary.get("id") == key
+                    and hint.summary.get("archived") is False and hint.summary.get("readOnly") is False):
+                hint.insert_only = True
         result.append(hint)
     return result
 

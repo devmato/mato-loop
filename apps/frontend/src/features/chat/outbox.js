@@ -739,6 +739,7 @@ export const outboxActions = {
     ) {
       const sessionLoadVersion = this.sessionLoadVersion
       const selectedSessionId = this.selectedSessionId
+      const historyRevision = this.sessionHistoryRevision
       const owner = this.draftOwnerUserId
       const projectId = requestedProjectId === undefined ? this.sessionsProjectId : requestedProjectId
       this.running = !this.cancelRequested
@@ -790,6 +791,10 @@ export const outboxActions = {
           const controlCenter = useControlCenterStore()
           this.current = session
           this.selectedSessionId = session.id
+          if (data.message?.id && userMessage.role === 'user') {
+            this.currentHistoryRevision = historyRevision
+            this.cacheSessionWindow(session)
+          }
           this.watchRun(session.id, data.runId, {
             status: 'queued',
             modelName: data.modelName,

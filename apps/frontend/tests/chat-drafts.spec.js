@@ -2624,6 +2624,7 @@ describe('chat drafts', () => {
     api.post.mockResolvedValue({
       data: {
         session: { id: 'new-session', projectId: null, title: 'Neu', createdAt: '2026-07-24T15:00:00Z', messages: [] },
+        message: { id: 'confirmed', role: 'user', content: 'Neue Session' },
         runId: 'run-1'
       }
     })
@@ -2638,6 +2639,12 @@ describe('chat drafts', () => {
 
     expect(chat.sessions.map((session) => session.id)).toEqual(['new-session', 'old-session'])
     expect(chat.activeSessionList.nextCursor).toBe('next-page')
+    await chat.loadSession(null)
+    api.get.mockResolvedValueOnce({ data: { id: 'new-session', messages: [{ id: 'confirmed' }, { id: 'answer' }] } })
+    const reopening = chat.loadSession('new-session')
+    expect([chat.current?.messages[0]?.id, chat.transcriptUnverified]).toEqual(['confirmed', true])
+    await reopening
+    expect(chat.current.messages.map(row => row.id)).toEqual(['confirmed', 'answer'])
   })
 
   it('scopes session lists and new-session drafts by project', async () => {

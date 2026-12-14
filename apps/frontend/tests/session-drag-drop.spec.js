@@ -421,6 +421,18 @@ it('does not refresh the visible transcript for a background message and an unre
   }
 })
 
+it('preserves a preview only for confirmed inserts and invalidates before the batched refresh', () => {
+  const summary = { id: 'standalone', archived: false, readOnly: false }
+  const insert = { resource: 'messages', sessionId: summary.id, insertOnly: true, summary }
+  const stream = EventSource.instances[0]
+  stream.emit([insert])
+  expect(chat.invalidateSessionHistory).not.toHaveBeenCalled()
+  stream.emit([{ ...insert, insertOnly: false }, insert])
+  stream.emit([{ ...insert, summary: null }])
+  stream.emit([{ ...insert, summary: { ...summary, archived: true } }])
+  expect(chat.invalidateSessionHistory.mock.calls).toEqual([[summary.id], [summary.id], [summary.id]])
+})
+
 it.each([false, true])('handles six background-session updates (status pushed=%s)', async (pushed) => {
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   const route = useRoute()
