@@ -5,13 +5,14 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Response, status
-from matoloop_teams_protocol import Identity
-from matoloop_teams_protocol.app_package import PACKAGE_VERSION_PATTERN, build_app_package
+from matoloop_relay_protocol import Identity
+from matoloop_relay_protocol.app_package import PACKAGE_VERSION_PATTERN, build_app_package
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend import relay
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.appearance import AppearanceSettings
 from mato_loop_backend.db.session import get_db_session
@@ -24,7 +25,7 @@ from mato_loop_backend.messaging.teams_client import (
     relay_url,
 )
 from mato_loop_backend.messaging.teams_package import teams_brand_icons
-from mato_loop_backend.models import MessagingEndpoint, MessagingOutbox, UserAccount
+from mato_loop_backend.models import Credential, MessagingEndpoint, MessagingOutbox, UserAccount
 from mato_loop_backend.security import (
     load_credential,
     require_admin,
@@ -70,14 +71,24 @@ class TeamsPackageRequest(BaseModel):
     termsUrl: HttpUrl
 
 
-def configuration_payload(settings: TeamsChannelSettings) -> dict:
+def configuration_payload(settings: TeamsChannelSettings, *, managed: bool = False) -> dict:
     return {
+        "managed": managed,
         "relayUrl": settings.relay_url,
         "appId": settings.app_id,
         "tenantId": settings.tenant_id,
         "hasCredential": settings.credential_id is not None,
         "streamingEnabled": settings.streaming_enabled,
     }
+
+
+async def channel_credential(db: AsyncSession, settings: TeamsChannelSettings) -> Credential | None:
+    if not settings.credential_id:
+        return None
+    credential = await load_credential(db, settings.credential_id, owner_id=None)
+    if credential is None or credential.kind not in (TEAMS_CREDENTIAL_KIND, relay.MANAGEMENT):
+        raise ApiError(409, "http.conflict")
+    return credential
 
 
 async def available(db: AsyncSession) -> TeamsChannelSettings:
@@ -110,7 +121,9 @@ async def configuration(
     _admin: Annotated[UserAccount, Depends(require_admin)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict:
-    return configuration_payload(await SettingsStore.load(db, TeamsChannelSettings))
+    settings = await SettingsStore.load(db, TeamsChannelSettings)
+    credential = await channel_credential(db, settings)
+    return configuration_payload(settings, managed=credential is not None and credential.kind == relay.MANAGEMENT)
 
 
 @router.put("/configuration")
@@ -129,18 +142,21 @@ async def update_configuration(
         raise ApiError(422, "validation.required", field="token")
     if payload.streamingEnabled is not None:
         settings.streaming_enabled = payload.streamingEnabled
-    if payload.token is None and (settings.relay_url, settings.app_id, settings.tenant_id) == (
-        url, payload.appId, payload.tenantId,
-    ):
+    same = (settings.relay_url, settings.app_id, settings.tenant_id) == (url, payload.appId, payload.tenantId)
+    credential = await channel_credential(db, settings)
+    managed = credential is not None and credential.kind == relay.MANAGEMENT
+    if same and payload.token is None:
         await SettingsStore.save(db, settings)
         await db.commit()
-        return configuration_payload(settings)
+        return configuration_payload(settings, managed=managed)
+    if managed:
+        raise ApiError(409, "http.conflict")
+    initial = settings.credential_id is None
+    settings.relay_url, settings.app_id, settings.tenant_id = url, payload.appId, payload.tenantId
+    if initial:
+        settings.revision = str(uuid4())
+        await relay.transfer_bindings(db, settings, pause=False)
     if payload.token:
-        credential = (
-            await load_credential(db, settings.credential_id, owner_id=None)
-            if settings.credential_id
-            else None
-        )
         credential = await store_credential(
             db,
             owner_id=None,
@@ -150,7 +166,10 @@ async def update_configuration(
             credential=credential,
         )
         settings.credential_id = credential.id
-    settings.relay_url, settings.app_id, settings.tenant_id = url, payload.appId, payload.tenantId
+    if initial:
+        await SettingsStore.save(db, settings)
+        await db.commit()
+        return configuration_payload(settings)
     settings.revision = str(uuid4())
     for endpoint in (
         await db.scalars(

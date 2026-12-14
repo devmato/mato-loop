@@ -96,6 +96,19 @@ def validate_oauth_url(value: str) -> str:
     return str(url)
 
 
+def resolve_client_metadata_url(redirect_uri: str, configured_url: str | None) -> str | None:
+    if not redirect_uri.startswith("https://"):
+        if configured_url:
+            raise McpClientError("mcp.callbackUrlInvalid")
+        return None
+    if not configured_url:
+        return redirect_uri.removesuffix(CALLBACK_PATH) + "/api/mcp/oauth/client-metadata"
+    url = httpx.URL(validate_oauth_url(configured_url))
+    if url.scheme != "https" or url.path == "/" or url.query:
+        raise McpClientError("mcp.oauthConfigurationInvalid")
+    return str(url)
+
+
 def _redact_callback_log(record):
     if isinstance(record.args, tuple) and len(record.args) == 5:
         address, method, path, version, status = record.args
@@ -221,6 +234,8 @@ class OAuthLoginManager:
         secret: str | None,
         redirect_uri: str,
         client_info: dict | None = None,
+        *,
+        client_metadata_url: str | None = None,
     ):
         self._cleanup()
         for key, previous in list(self.attempts.items()):
@@ -236,7 +251,9 @@ class OAuthLoginManager:
         self.attempts[attempt.id] = attempt
         attempt.timer = asyncio.get_running_loop().call_later(LOGIN_TTL, self.cancel, attempt.id)
         attempt.callback = asyncio.get_running_loop().create_future()
-        attempt.task = asyncio.create_task(self._login(attempt, secret, redirect_uri, client_info))
+        attempt.task = asyncio.create_task(
+            self._login(attempt, secret, redirect_uri, client_info, client_metadata_url)
+        )
         await attempt.ready.wait()
         if attempt.error_code:
             self.cancel(attempt.id)
@@ -298,7 +315,7 @@ class OAuthLoginManager:
             self.cancel(key)
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _login(self, attempt, secret, redirect_uri, client_info):
+    async def _login(self, attempt, secret, redirect_uri, client_info, client_metadata_url):
         from mato_loop_backend.integrations.mcp.adapter import McpConfig
 
         phase = "configuration"
@@ -341,10 +358,8 @@ class OAuthLoginManager:
                     attempt,
                     redirect,
                     receive_callback,
-                    client_metadata_url=(
-                        redirect_uri.removesuffix(CALLBACK_PATH) + "/api/mcp/oauth/client-metadata"
-                    )
-                    if not config.client_id and redirect_uri.startswith("https://")
+                    client_metadata_url=resolve_client_metadata_url(redirect_uri, client_metadata_url)
+                    if not config.client_id
                     else None,
                 )
                 provider.expected_client_id = config.client_id

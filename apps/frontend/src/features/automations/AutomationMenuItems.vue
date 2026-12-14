@@ -21,7 +21,7 @@ async function remove() {
   const automation = props.automation
   const query = route.query
   if (automations.pendingRemovals.has(automation.id)) return
-  if (!await confirm(`„${automation.name}“ mit allen Zeitplänen löschen? Die Session und ihre Nachrichten bleiben erhalten.`, 'Automation löschen?', { okLabel: 'Löschen' })
+  if (!await confirm(`„${automation.name}“ mit allen Zeitplänen und dem zugehörigen Webhook löschen? Die Session und ihre Nachrichten bleiben erhalten.`, 'Automation löschen?', { okLabel: 'Löschen' })
     || route.query !== query) return
   try {
     if (await automations.removeSelectedFromMenu?.(automation)) return

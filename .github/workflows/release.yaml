@@ -73,15 +73,17 @@ jobs:
         run: |
           export GITHUB_SHA="$RELEASE_REVISION"
           python3 scripts/check-version.py "$RELEASE_TAG"
-          KEEP_LOCAL_IMAGE=1 bash scripts/ci/publish-docker-image.sh build mato-loop . apps/backend/Dockerfile
+          KEEP_LOCAL_IMAGE=1 bash scripts/ci/publish-docker-image.sh build matoloop-server . apps/backend/Dockerfile
           KEEP_LOCAL_IMAGE=1 bash scripts/ci/publish-docker-image.sh build matoloop-agent . apps/matoloop-agent/Dockerfile
-          KEEP_LOCAL_IMAGE=1 bash scripts/ci/publish-docker-image.sh build matoloop-teams-relay . apps/matoloop-teams-relay/Dockerfile
+          KEEP_LOCAL_IMAGE=1 bash scripts/ci/publish-docker-image.sh build matoloop-relay . apps/matoloop-relay/Dockerfile
+          PUBLISH_LOCAL_ALIAS=mato-loop bash scripts/ci/publish-docker-image.sh release matoloop-server . apps/backend/Dockerfile "$RELEASE_TAG"
           bash scripts/ci/publish-docker-image.sh release mato-loop . apps/backend/Dockerfile "$RELEASE_TAG"
           bash scripts/ci/publish-docker-image.sh release matoloop-agent . apps/matoloop-agent/Dockerfile "$RELEASE_TAG"
-          bash scripts/ci/publish-docker-image.sh release matoloop-teams-relay . apps/matoloop-teams-relay/Dockerfile "$RELEASE_TAG"
+          PUBLISH_LOCAL_ALIAS=matoloop-teams-relay bash scripts/ci/publish-docker-image.sh release matoloop-relay . apps/matoloop-relay/Dockerfile "$RELEASE_TAG"
+          bash scripts/ci/publish-docker-image.sh release matoloop-teams-relay . apps/matoloop-relay/Dockerfile "$RELEASE_TAG"
           python3 scripts/ci/create-release.py "$RELEASE_TAG" "$GITHUB_SHA"
       - name: Remove local publication images
         if: always()
         run: |
-          docker image rm --force "mato-loop:ci-$CI_RUN_ID" "matoloop-agent:ci-$CI_RUN_ID" \
-            "matoloop-teams-relay:ci-$CI_RUN_ID" >/dev/null 2>&1 || true
+          docker image rm --force "matoloop-server:ci-$CI_RUN_ID" "mato-loop:ci-$CI_RUN_ID" "matoloop-agent:ci-$CI_RUN_ID" \
+            "matoloop-relay:ci-$CI_RUN_ID" "matoloop-teams-relay:ci-$CI_RUN_ID" >/dev/null 2>&1 || true

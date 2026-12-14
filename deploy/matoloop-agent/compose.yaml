@@ -1,0 +1,21 @@
+services:
+  matoloop-agent:
+    image: ghcr.io/devmato/mato-loop/matoloop-agent:${MATOLOOP_VERSION:?Set the running server's published date/SHA tag}
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    shm_size: 256mb
+    security_opt:
+      - no-new-privileges:true
+      - seccomp:unconfined
+    environment:
+      MATOLOOP_AGENT_BACKEND_URL: ${MATOLOOP_AGENT_BACKEND_URL:?Set the server WebSocket URL}
+    volumes:
+      - ./data/state:/data
+      - ./data/workspace:/workspace
+    healthcheck:
+      # The launcher supervises the worker even while it waits for initial pairing.
+      test: ["CMD-SHELL", 'kill -0 "$$(cat /opt/matoloop-agent/launcher.pid)"']
+      interval: 30s
+      timeout: 5s
+      retries: 3

@@ -1,12 +1,13 @@
 [project]
-name = "matoloop-teams-relay"
+name = "matoloop-relay"
 version = "0.1.0"
-description = "Outbound-only messaging gateway between Microsoft Teams and MatoLoop"
+description = "MatoLoop Relay for Teams, OAuth metadata and automation webhooks"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 license = "AGPL-3.0-only"
 dependencies = [
-    "matoloop-teams-protocol",
+    "cryptography>=44",
+    "matoloop-relay-protocol",
     "fastapi>=0.116,<1",
     "httpx>=0.28.1,<1",
     "microsoft-teams-apps==2.2.1",
@@ -19,7 +20,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.uv.sources]
-matoloop-teams-protocol = { path = "../../libs/python/teams-relay", editable = true }
+matoloop-relay-protocol = { path = "../../libs/python/relay", editable = true }
 
 [dependency-groups]
 dev = ["pytest>=8.4", "pytest-asyncio>=1", "ruff>=0.12"]
@@ -37,4 +38,4 @@ select = ["E", "F", "B", "I", "UP"]
 ignore = ["E501"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/matoloop_teams_relay"]
+packages = ["src/matoloop_relay"]

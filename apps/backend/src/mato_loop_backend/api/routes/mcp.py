@@ -44,6 +44,7 @@ from mato_loop_backend.integrations.mcp.stdio_service import (
 from mato_loop_backend.integrations.service import IntegrationSettingsError
 from mato_loop_backend.models import UserAccount
 from mato_loop_backend.public_url import resolve_public_base_url
+from mato_loop_backend.relay import managed_metadata_url
 from mato_loop_backend.security import (
     hash_token,
     load_credential,
@@ -704,8 +705,15 @@ async def start_mcp_oauth(
             bootstrap=delegated and target_delegated and user.is_admin,
         )
         # Do not retain a database transaction while waiting for a browser login.
+        metadata_url = None if payload.oauth.client_id else await managed_metadata_url(db, redirect_uri)
         await db.rollback()
-        await oauth_logins.start(attempt, payload.client_secret, redirect_uri, client_info)
+        await oauth_logins.start(
+            attempt,
+            payload.client_secret,
+            redirect_uri,
+            client_info,
+            client_metadata_url=metadata_url,
+        )
         return {"id": attempt.id, "authorizationUrl": attempt.authorization_url, "expiresIn": 300}
     except McpClientError as exc:
         raise _api_error(exc) from exc

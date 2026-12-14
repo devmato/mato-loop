@@ -37,8 +37,8 @@ under `models/`, with one metadata graph and the existing migrations.
 `messaging/endpoints.py`, `sessions.py`, and `outbox.py` own shared channel
 lifecycle, admission/commands, and result reconciliation. Telegram and Teams keep
 their transport workers and presentation adapters separate. The independently
-deployed `apps/matoloop-teams-relay` depends only on the small typed
-`libs/python/teams-relay` wire contract, not backend sessions, permissions, models,
+deployed `apps/matoloop-relay` depends only on the small typed
+`libs/python/relay` wire contract, not backend sessions, permissions, models,
 or provider code.
 
 ### Tool assembly

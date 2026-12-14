@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
@@ -11,13 +12,15 @@ from zipfile import ZipFile
 import httpx
 import pytest
 from fastapi import FastAPI
-from matoloop_teams_protocol import Blob, Delivery, Event, Identity
-from matoloop_teams_protocol.app_package import icon
+from matoloop_relay_protocol import Blob, Delivery, Event, Identity
+from matoloop_relay_protocol.app_package import icon
 from PIL import Image, ImageDraw
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend import relay, security
 from mato_loop_backend.api.errors import ApiError, register_error_handlers
+from mato_loop_backend.api.routes import relay as relay_routes
 from mato_loop_backend.api.routes import teams_channels
 from mato_loop_backend.appearance import AppearanceSettings, normalize_logo
 from mato_loop_backend.messaging import sessions, teams, telegram
@@ -36,6 +39,7 @@ from mato_loop_backend.messaging.teams_cards import (
 from mato_loop_backend.messaging.teams_client import TeamsRelayClient, TeamsServiceError
 from mato_loop_backend.models import (
     ChatSession,
+    Credential,
     MessagingEndpoint,
     MessagingInbox,
     MessagingOutbox,
@@ -408,6 +412,7 @@ async def test_disabling_streaming_keeps_existing_pairings(monkeypatch):
         credential_id=uuid4(), revision="existing",
     )
     db = AsyncMock(spec=AsyncSession)
+    db.get.return_value = Credential(id=settings.credential_id, kind=teams_channels.TEAMS_CREDENTIAL_KIND)
     monkeypatch.setattr(teams_channels, "lock_channel_provider", AsyncMock())
     monkeypatch.setattr(teams_channels.SettingsStore, "load", AsyncMock(return_value=settings))
     save = AsyncMock()
@@ -425,6 +430,102 @@ async def test_disabling_streaming_keeps_existing_pairings(monkeypatch):
     assert settings.revision == "existing"
     db.scalars.assert_not_awaited()
     save.assert_awaited_once_with(db, settings)
+
+
+@pytest.fixture
+def managed_relay(monkeypatch, tmp_path):
+    cipher = security.CredentialCipher(tmp_path / "credential.key")
+    monkeypatch.setattr(security, "CredentialCipher", lambda: cipher)
+    pair = Credential(
+        id=uuid4(), kind=relay.MANAGEMENT, label="Relay",
+        encrypted_payload=cipher.encrypt({"token": uuid4().hex}),
+        metadata_json={"publicUrl": "https://relay.example", "teams": None},
+    )
+    monkeypatch.setattr(relay_routes, "require_relay", AsyncMock(return_value=pair))
+    monkeypatch.setattr(relay, "browser_origin", AsyncMock(return_value=None))
+    monkeypatch.setattr(relay, "exchange", AsyncMock())
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = SimpleNamespace(data={"streaming_enabled": False})
+    db.scalars.return_value = []
+
+    db.get.return_value = pair
+    return db, pair
+
+
+async def test_managed_teams_save_rotate_and_resume_preserve_binding(managed_relay):
+    db, pair = managed_relay
+    who = identity()
+    config = relay_routes.TeamsConfig(appId=who.app_id, tenantId=who.tenant_id, clientSecret=uuid4().hex)
+    request = relay_routes.ConfigRequest(oauthEnabled=False, webhooksEnabled=False, teams=config)
+    result = await relay_routes.configure(request, db)
+    settings = await teams_channels.SettingsStore.load(db, TeamsChannelSettings)
+    token = relay.exchange.await_args.kwargs["body"]["teams"]["relayToken"]
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43,}", token)
+    assert settings.relay_url == pair.metadata_json["publicUrl"] and not settings.streaming_enabled
+    assert settings.credential_id == pair.id
+    assert (await teams_channels.configuration(UserAccount(), db))["managed"]
+    async with teams_channels.relay_client(db, settings) as client:
+        assert client.client.headers["Authorization"] == f"Bearer {token}"
+    assert result["teams"] == {"appId": str(who.app_id), "tenantId": str(who.tenant_id)}
+    assert token not in str((result, pair.metadata_json, db.scalar.return_value.data))
+
+    endpoint = MessagingEndpoint(
+        paired_chat_id=who.conversation_id, paired_user_id=str(who.user_id),
+        external_identity=f"{who.tenant_id}:{who.user_id}",
+        channel_state={"bindingId": "active", "revision": settings.revision, "identity": who.model_dump(mode="json")},
+    )
+    db.scalars.return_value = [endpoint]
+    request.teams = relay_routes.TeamsConfig(appId=who.app_id, tenantId=who.tenant_id)
+    await relay_routes.configure(request, db)
+    assert relay.exchange.await_args.kwargs["body"]["teams"]["relayToken"] == token
+    rotated = uuid4().hex * 2
+    request.teams = relay_routes.TeamsConfig(appId=who.app_id, tenantId=who.tenant_id, relayToken=rotated)
+    await relay_routes.configure(request, db)
+    assert security.read_credential(pair)["teams"]["relayToken"] == rotated
+    assert (await teams_channels.SettingsStore.load(db, TeamsChannelSettings)).revision == settings.revision
+    await relay_routes.configure(request.model_copy(update={"teams": None}), db)
+    db.delete.assert_not_awaited()
+    assert not (await teams_channels.SettingsStore.load(db, TeamsChannelSettings)).credential_id
+    with pytest.raises(ApiError, match="http.conflict"):
+        await relay_routes.configure(request.model_copy(update={
+            "teams": config.model_copy(update={"tenantId": uuid4()}),
+        }), db)
+    await relay_routes.configure(request.model_copy(update={"teams": config}), db)
+    resumed = await teams_channels.SettingsStore.load(db, TeamsChannelSettings)
+    assert resumed.revision != settings.revision and teams.bound_identity(endpoint, resumed) == who
+
+
+async def test_managed_relay_cannot_replace_or_delete_static_teams(managed_relay):
+    db, pair = managed_relay
+    who = identity()
+    static = TeamsChannelSettings(
+        relay_url="https://static.example", app_id=who.app_id, tenant_id=who.tenant_id,
+        credential_id=uuid4(), revision="existing",
+    )
+    db.scalar.return_value.data = static.model_dump(mode="json")
+    pair.metadata_json["teams"] = {"appId": str(who.app_id), "tenantId": str(who.tenant_id)}
+    with pytest.raises(ApiError, match="http.conflict"):
+        await relay.configure_managed_channel(db, pair, who.app_id, who.tenant_id)
+    await relay_routes.unpair(db, localOnly=True)
+    db.delete.assert_awaited_once_with(pair)
+    assert await teams_channels.SettingsStore.load(db, TeamsChannelSettings) == static
+
+
+async def test_only_explicit_local_disconnect_skips_remote_revocation(managed_relay):
+    db, pair = managed_relay
+    relay.exchange.side_effect = ApiError(502, "relay.unavailable")
+    with pytest.raises(ApiError, match="relay.unavailable"):
+        await relay_routes.unpair(db)
+    db.delete.assert_not_awaited()
+    app = FastAPI()
+    app.include_router(relay_routes.router)
+    app.dependency_overrides[security.require_admin] = lambda: UserAccount()
+    app.dependency_overrides[relay_routes.get_db_session] = lambda: db
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.delete("/relay/pair?localOnly=true")
+    assert response.json()["paired"] is False
+    relay.exchange.assert_awaited_once()
+    db.delete.assert_awaited_once_with(pair)
 
 
 async def test_old_card_cannot_approve_after_same_account_is_paired_again(monkeypatch):

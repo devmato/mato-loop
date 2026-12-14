@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import hmac
 import json
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
@@ -1103,3 +1105,130 @@ async def test_event_triggers_are_owner_bound_deduplicated_and_do_not_chain(tree
     rows = (await db.scalars(select(AutomationRun).where(AutomationRun.source_run_id == source.id))).all()
     assert [row.automation_id for row in rows] == [automation.id]
     assert not (await db.scalars(select(AutomationRun).where(AutomationRun.source_run_id == automated.id))).all()
+
+
+@pytest.fixture
+async def managed_hooks(tree, client, monkeypatch, tmp_path):
+    from mato_loop_backend import relay, security, webhook_events
+    from mato_loop_backend.api.routes import automations, webhooks
+    from mato_loop_backend.api.routes import relay as admin
+
+    @asynccontextmanager
+    async def session_factory():
+        yield tree.db
+
+    cipher = security.CredentialCipher(tmp_path / "key")
+    monkeypatch.setattr(security, "CredentialCipher", lambda: cipher)
+    monkeypatch.setattr(admin, "CredentialCipher", lambda: cipher)
+    monkeypatch.setattr(webhook_events, "AsyncSessionFactory", session_factory)
+    monkeypatch.setattr(relay, "AsyncSessionFactory", session_factory)
+    app = client._transport.app
+    for module in (admin, webhooks, webhook_events, automations):
+        app.include_router(module.router, prefix="/api")
+    item = await AutomationService.create(
+        tree.db, user_id=tree.user.id, session_id=tree.records[0][0].id,
+        name="Hook", task="Review the change", enabled=True, schedules=[],
+    )
+    return f"/api/automations/{item.id}/webhook"
+
+
+async def test_signed_webhook_only_enqueues_its_mapped_automation_once(client, managed_hooks):
+    saved = await client.put(managed_hooks, json={"source": "local", "auth": "hmac", "action": "agent"})
+    url = saved.json()["hook"]["url"]
+    body = b'{"action":"opened","automation_id":"ignored"}'
+    signature = hmac.digest(saved.json()["secret"].encode(), body, "sha256").hex()
+    signed = {"x-hub-signature-256": "sha256=" + signature, "x-github-delivery": str(uuid4())}
+    assert (await client.post(url, content=body)).status_code == 401
+    for _ in range(2):
+        assert (await client.post(url, content=body, headers=signed)).status_code == 202
+    row, = (await client.get(managed_hooks)).json()["history"]
+    assert row["status"] == "queued"
+
+
+async def test_local_webhook_owner_rotation_and_notification(tree, client, managed_hooks, monkeypatch):
+    from mato_loop_backend.notifications import Notification, NotificationService
+
+    deliver = AsyncMock()
+    monkeypatch.setattr(NotificationService, "deliver_after_commit", deliver)
+    path = managed_hooks
+    payload = {"source": "local", "auth": "bearer", "action": "notify", "match": {"state": "down"}}
+    saved = await client.put(path, json=payload)
+    assert saved.status_code == 200 and saved.headers["cache-control"] == "no-store"
+    url = saved.json()["hook"]["url"]
+    auth = {"Authorization": "Bearer " + saved.json()["secret"]}
+    assert "secret" not in (await client.get(path)).json()
+    sample = await client.post(path + "/test", json={"payload": {"state": "up"}})
+    assert sample.json()["test"] == {"matched": False}
+    assert (await client.post(url, json={})).status_code == 401
+    assert (await client.post(url, json={"state": "up"}, headers=auth)).status_code == 202
+    assert not (await client.get(path)).json()["history"]
+    for _ in range(2):
+        event = await client.post(url, json={"state": "down", "message": "offline"}, headers=auth)
+        assert event.status_code == 202
+    assert deliver.await_count == 2
+    notice = await tree.db.get(Notification, deliver.await_args.args[0])
+    assert notice.body == "offline" and notice.user_id == tree.user.id
+    run = await tree.db.get(AutomationRun, notice.automation_run_id)
+    assert run.status == "completed" and not run.agent_run_id
+    rotated = await client.put(path, json={**payload, "rotate": True})
+    assert rotated.json()["hook"]["url"] != url
+    assert (await client.post(url, json={}, headers=auth)).status_code == 404
+    assert (await client.post(rotated.json()["hook"]["url"], json={}, headers=auth)).status_code == 401
+    client._transport.app.dependency_overrides[require_user] = lambda: tree.foreign
+    assert (await client.delete(path)).status_code == 404
+
+
+async def test_managed_relay_pair_sync_and_revoke(tree, client, managed_hooks, monkeypatch):
+    from mato_loop_backend import relay, webhook_events
+    from mato_loop_backend.api.routes import relay as admin
+    from mato_loop_backend.security import require_admin
+
+    path = managed_hooks
+    assert (await client.get("/api/relay")).status_code == 403
+    client._transport.app.dependency_overrides[require_admin] = lambda: tree.user
+    origin = "https://relay.example.test"
+    callback = "https://private.example.test/api/mcp/oauth/callback"
+    monkeypatch.setattr(relay, "browser_origin", AsyncMock(return_value="https://private.example.test"))
+    exchange = AsyncMock(return_value="1.0")
+    monkeypatch.setattr(relay, "exchange", exchange)
+    pair = {"publicUrl": origin, "code": "test-pairing-code" * 3}
+    assert (await client.post("/api/relay/pair", json={**pair, "publicUrl": "http://test"})).status_code == 422
+    paired = await client.post("/api/relay/pair", json=pair)
+    assert paired.json()["paired"] and "token" not in paired.json()
+    assert (await client.post("/api/relay/pair", json=pair)).status_code == 409
+    configuration = {"oauthEnabled": True, "webhooksEnabled": True, "teams": None}
+    assert (await client.put("/api/relay/config", json=configuration)).status_code == 200
+    assert exchange.await_args.kwargs["body"]["callbackUrl"] == callback
+    assert await relay.managed_metadata_url(tree.db, callback) == origin + "/mcp/oauth/client-metadata"
+    saved = await client.put(path, json={"source": "relay", "auth": "hmac", "action": "agent"})
+    route = saved.json()["hook"]["url"].split("/")[-1]
+    assert exchange.await_args.kwargs["body"]["routes"][0]["route"] == route
+    status_url = path.removesuffix("/webhook") + "/status"
+    assert (await client.get(status_url)).json()["effectiveState"]["enabled"]
+    assert (await client.post(f"/api/webhooks/{route}", json={})).status_code == 404
+    assert await webhook_events.admit(route, "a" * 64, {}, pair=uuid4()) == 404
+    body = '{"action":"opened"}'
+    delivery = {"route": route, "id": "a" * 64, "digest": hashlib.sha256(body.encode()).hexdigest(), "body": body}
+    acknowledgements = []
+
+    async def handle(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=[delivery])
+        history = (await client.get(path)).json()["history"]
+        assert [row["status"] for row in history] == ["queued"]
+        acknowledgements.append(request.url.path)
+        return httpx.Response(204)
+
+    http_client = httpx.AsyncClient
+    monkeypatch.setattr(webhook_events.httpx, "AsyncClient", lambda **kw: http_client(transport=httpx.MockTransport(handle), **kw))
+    await webhook_events.poll_relay()
+    await webhook_events.poll_relay()  # A lost acknowledgement must not cause another run.
+    assert acknowledgements == [f"/webhook-relay/v1/deliveries/{route}/{delivery['id']}"] * 2
+    await relay.reconcile()
+    changed = Mock(wraps=admin.record_change)
+    monkeypatch.setattr(admin, "record_change", changed)
+    await client.put("/api/relay/config", json={**configuration, "webhooksEnabled": False})
+    changed.assert_called_once_with(tree.db, tree.user.id, "automations")
+    assert (await client.delete("/api/relay/pair")).json()["paired"] is False
+    assert (await client.get(path)).json()["hook"] is None
+    assert not (await client.get(status_url)).json()["effectiveState"]["enabled"]

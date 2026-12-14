@@ -113,8 +113,8 @@ Use a new `MATO_LOOP_COMPOSE_PROJECT_NAME` for a fresh isolated instance. To ret
 ./scripts/dev.sh test frontend
 ./scripts/dev.sh check matoloop-agent
 ./scripts/dev.sh test matoloop-agent
-./scripts/dev.sh check teams-relay
-./scripts/dev.sh test teams-relay
+./scripts/dev.sh check relay
+./scripts/dev.sh test relay
 ./scripts/dev.sh test rag
 ./scripts/dev.sh db current
 ./scripts/dev.sh db upgrade head
@@ -136,9 +136,9 @@ Inspect the session API's `Server-Timing` response header to compare equivalent 
 
 For retained request samples, see [Debug-Zugang](user/debug-zugang.md#diagnoseaufzeichnung). Compare `firstView` and `metadata` variants separately. Named request phases are wall-clock intervals and can include each other, SQL and serialization; do not sum them. `responseBytes` is the uncompressed JSON body size, not the transferred size. To instrument another route, reuse `TimedRoute` and call `capture_request_diagnostic` only after verifying ownership and active debug access. Keep variants and phase names server-defined.
 
-### Teams relay
+### Relay
 
-The `teams-relay` profile is opt-in. Its checks/tests need no Microsoft credentials,
+The `relay` profile is opt-in. Its checks/tests need no Microsoft credentials,
 running backend, or public endpoint. The running service stores its spool and
 secret files in this worktree's `app_data/teams/`, not `/tmp` or the shared cache.
 Dependency/test output stays disposable.
@@ -147,12 +147,12 @@ For an authorized live test, set `MATO_TEAMS_APP_ID` and `MATO_TEAMS_TENANT_ID`
 in `.env.dev.override`. Import this instance's secret files over standard input:
 
 ```bash
-./scripts/dev.sh compose --profile teams-relay run --rm --no-deps -T teams-relay \
+./scripts/dev.sh compose --profile relay run --rm --no-deps -T relay \
   sh -c 'umask 077; cat > /data/teams/secrets/client-secret' < /secure/client-secret
-./scripts/dev.sh compose --profile teams-relay run --rm --no-deps -T teams-relay \
+./scripts/dev.sh compose --profile relay run --rm --no-deps -T relay \
   sh -c 'umask 077; cat > /data/teams/secrets/relay-token' < /secure/relay-token
-./scripts/dev.sh compose --profile teams-relay up -d teams-relay
-./scripts/dev.sh compose --profile teams-relay port teams-relay 3978
+./scripts/dev.sh compose --profile relay up -d relay
+./scripts/dev.sh compose --profile relay port relay 3978
 ```
 
 Use the printed loopback port behind a TLS reverse proxy; do not expose the

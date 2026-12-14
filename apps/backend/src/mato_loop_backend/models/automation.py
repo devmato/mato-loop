@@ -18,7 +18,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, query_expression, relationship
 
 from mato_loop_backend.db.base import Base
 
@@ -47,6 +47,7 @@ class Automation(Base):
         Boolean, nullable=False, default=True, server_default=text("true")
     )
     triggers: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))
+    webhook_enabled: Mapped[bool | None] = query_expression()
     revision: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
     )
@@ -111,7 +112,7 @@ class AutomationRun(Base):
     __tablename__ = "automation_runs"
     __table_args__ = (
         CheckConstraint(
-            "trigger IN ('scheduled', 'manual', 'agent_response', 'agent_error')", name="trigger_valid"
+            "trigger IN ('scheduled', 'manual', 'agent_response', 'agent_error', 'webhook')", name="trigger_valid"
         ),
         UniqueConstraint("automation_id", "trigger", "source_run_id"),
         CheckConstraint(

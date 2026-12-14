@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from matoloop_teams_protocol.app_package import build_app_package
+from matoloop_relay_protocol.app_package import build_app_package
 
 
 def https_url(value: str) -> str:

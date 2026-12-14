@@ -61,7 +61,7 @@ jobs:
         working-directory: apps/backend
         run: uv run --no-sync pytest --durations=20
 
-  teams-relay:
+  relay:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -71,18 +71,18 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: "3.12"
-      - name: Check and test Teams relay
-        working-directory: apps/matoloop-teams-relay
+      - name: Check and test MatoLoop Relay
+        working-directory: apps/matoloop-relay
         run: |
           python -m pip install uv==0.10.9
           uv sync --frozen
-          uv run --no-sync ruff check src tests ../../libs/python/teams-relay/src
+          uv run --no-sync ruff check src tests ../../libs/python/relay/src
           uv run --no-sync pytest
-      - name: Build Teams relay image
+      - name: Build MatoLoop Relay image
         if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
         env:
           CI_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-        run: bash scripts/ci/publish-docker-image.sh build matoloop-teams-relay . apps/matoloop-teams-relay/Dockerfile
+        run: bash scripts/ci/publish-docker-image.sh build matoloop-relay . apps/matoloop-relay/Dockerfile
 
   frontend:
     runs-on: ubuntu-latest
@@ -254,7 +254,7 @@ jobs:
           fi
   image-mato-loop:
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-    needs: [backend, frontend, matoloop-agent, teams-relay, windows-agent, migrations, version]
+    needs: [backend, frontend, matoloop-agent, relay, windows-agent, migrations, version]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -264,11 +264,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Build production image
-        run: bash scripts/ci/publish-docker-image.sh build mato-loop . apps/backend/Dockerfile
+        run: bash scripts/ci/publish-docker-image.sh build matoloop-server . apps/backend/Dockerfile
 
   image-matoloop-agent:
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-    needs: [backend, frontend, matoloop-agent, teams-relay, windows-agent, migrations, version]
+    needs: [backend, frontend, matoloop-agent, relay, windows-agent, migrations, version]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -282,7 +282,7 @@ jobs:
 
   publish-images:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/'))
-    needs: [backend, frontend, matoloop-agent, teams-relay, windows-agent, migrations, version]
+    needs: [backend, frontend, matoloop-agent, relay, windows-agent, migrations, version]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -312,9 +312,9 @@ jobs:
         env:
           KEEP_LOCAL_IMAGE: "1"
         run: |
-          bash scripts/ci/publish-docker-image.sh build mato-loop . apps/backend/Dockerfile
+          bash scripts/ci/publish-docker-image.sh build matoloop-server . apps/backend/Dockerfile
           bash scripts/ci/publish-docker-image.sh build matoloop-agent . apps/matoloop-agent/Dockerfile
-          bash scripts/ci/publish-docker-image.sh build matoloop-teams-relay . apps/matoloop-teams-relay/Dockerfile
+          bash scripts/ci/publish-docker-image.sh build matoloop-relay . apps/matoloop-relay/Dockerfile
       - name: Check current develop revision
         id: freshness
         if: github.ref == 'refs/heads/develop' && steps.build_freshness.outputs.current == 'true'
@@ -333,14 +333,16 @@ jobs:
             mode=develop
             tag=
           fi
+          PUBLISH_LOCAL_ALIAS=mato-loop bash scripts/ci/publish-docker-image.sh "$mode" matoloop-server . apps/backend/Dockerfile "$tag"
           bash scripts/ci/publish-docker-image.sh "$mode" mato-loop . apps/backend/Dockerfile "$tag"
           bash scripts/ci/publish-docker-image.sh "$mode" matoloop-agent . apps/matoloop-agent/Dockerfile "$tag"
-          bash scripts/ci/publish-docker-image.sh "$mode" matoloop-teams-relay . apps/matoloop-teams-relay/Dockerfile "$tag"
+          PUBLISH_LOCAL_ALIAS=matoloop-teams-relay bash scripts/ci/publish-docker-image.sh "$mode" matoloop-relay . apps/matoloop-relay/Dockerfile "$tag"
+          bash scripts/ci/publish-docker-image.sh "$mode" matoloop-teams-relay . apps/matoloop-relay/Dockerfile "$tag"
       - name: Remove local publication images
         if: always()
         run: |
-          docker image rm --force "mato-loop:ci-$CI_RUN_ID" "matoloop-agent:ci-$CI_RUN_ID" \
-            "matoloop-teams-relay:ci-$CI_RUN_ID" >/dev/null 2>&1 || true
+          docker image rm --force "matoloop-server:ci-$CI_RUN_ID" "mato-loop:ci-$CI_RUN_ID" "matoloop-agent:ci-$CI_RUN_ID" \
+            "matoloop-relay:ci-$CI_RUN_ID" "matoloop-teams-relay:ci-$CI_RUN_ID" >/dev/null 2>&1 || true
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')

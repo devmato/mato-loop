@@ -7,7 +7,7 @@ from io import BytesIO
 from uuid import UUID
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from matoloop_teams_protocol.session_commands import SESSION_COMMANDS
+from matoloop_relay_protocol.session_commands import SESSION_COMMANDS
 
 DEFAULT_PACKAGE_VERSION = "1.1.0"
 PACKAGE_VERSION_PATTERN = r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"

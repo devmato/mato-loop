@@ -7,7 +7,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4, uuid5
 
-from matoloop_teams_protocol import (
+from matoloop_relay_protocol import (
     MAX_FILE_BYTES,
     Blob,
     Delivery,
@@ -17,7 +17,7 @@ from matoloop_teams_protocol import (
     Receipt,
     StreamPreview,
 )
-from matoloop_teams_protocol.onboarding import pairing_card
+from matoloop_relay_protocol.onboarding import pairing_card
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import exists, or_, select, update

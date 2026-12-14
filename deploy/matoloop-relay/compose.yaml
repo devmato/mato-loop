@@ -1,0 +1,23 @@
+services:
+  relay:
+    image: ghcr.io/devmato/mato-loop/matoloop-relay:${MATOLOOP_VERSION:?Set a published date/SHA tag}
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      MATO_RELAY_MANAGED_DIR: /data
+      MATO_RELAY_PUBLIC_URL: ${MATO_RELAY_PUBLIC_URL:?Set the public relay HTTPS origin}
+    volumes:
+      - ./data:/data
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m,uid=10001,gid=10001
+    ports:
+      - "${MATO_RELAY_HOST_ADDRESS:-127.0.0.1}:${MATO_RELAY_HOST_PORT:-3978}:3978"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3978/health', timeout=5)"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+      start_period: 20s

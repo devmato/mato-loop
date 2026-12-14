@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from matoloop_teams_protocol import MAX_BODY_BYTES, DeliveryResult, Event
+from matoloop_relay_protocol import MAX_BODY_BYTES, DeliveryResult, Event
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 

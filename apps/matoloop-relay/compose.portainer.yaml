@@ -1,3 +1,6 @@
+# Preserve the original default spool volume when used directly with Compose.
+name: matoloop-teams-relay
+
 services:
   relay:
     image: ${MATO_TEAMS_RELAY_IMAGE:?Set the imported or published relay image}
@@ -6,6 +9,8 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
+      MATO_RELAY_OAUTH_PUBLIC_ORIGIN: ${MATO_RELAY_OAUTH_PUBLIC_ORIGIN:-}
+      MATO_RELAY_OAUTH_CALLBACK_URL: ${MATO_RELAY_OAUTH_CALLBACK_URL:-}
       MATO_TEAMS_APP_ID: ${MATO_TEAMS_APP_ID:?Set the Microsoft app ID}
       MATO_TEAMS_TENANT_ID: ${MATO_TEAMS_TENANT_ID:?Set the Microsoft tenant ID}
       MATO_TEAMS_MATOLOOP_URL: ${MATO_TEAMS_MATOLOOP_URL:-}
@@ -25,7 +30,7 @@ services:
     expose: ["3978"]
     networks:
       default:
-        aliases: [matoloop-teams-relay]
+        aliases: [matoloop-relay, matoloop-teams-relay]
     healthcheck:
       test: ["CMD", ".venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3978/health', timeout=5).close()"]
       interval: 30s

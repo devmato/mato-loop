@@ -37,6 +37,7 @@ from mato_loop_backend.api.routes.project_coding import router as project_coding
 from mato_loop_backend.api.routes.projects import router as projects_router
 from mato_loop_backend.api.routes.providers import router as providers_router
 from mato_loop_backend.api.routes.questions import router as questions_router
+from mato_loop_backend.api.routes.relay import router as relay_router
 from mato_loop_backend.api.routes.search import router as search_router
 from mato_loop_backend.api.routes.session_templates import router as session_templates_router
 from mato_loop_backend.api.routes.sessions import router as sessions_router
@@ -50,7 +51,9 @@ from mato_loop_backend.api.routes.trash import router as trash_router
 from mato_loop_backend.api.routes.user_profile import router as user_profile_router
 from mato_loop_backend.api.routes.users import router as users_router
 from mato_loop_backend.api.routes.voice import router as voice_router
+from mato_loop_backend.api.routes.webhooks import router as managed_webhook_router
 from mato_loop_backend.api.routes.workspace import router as workspace_router
+from mato_loop_backend.webhook_events import router as webhook_router
 
 api_router = APIRouter()
 api_router.include_router(trash_router, tags=["trash"])
@@ -60,6 +63,9 @@ api_router.include_router(events_router, tags=["events"])
 api_router.include_router(auth_router, tags=["auth"])
 api_router.include_router(diagnostics_router, tags=["diagnostics"])
 api_router.include_router(automations_router, tags=["automations"])
+api_router.include_router(webhook_router, tags=["webhooks"])
+api_router.include_router(managed_webhook_router, tags=["webhooks"])
+api_router.include_router(relay_router, tags=["relay"])
 api_router.include_router(assistant_router, tags=["assistant"])
 api_router.include_router(channels_router, tags=["channels"])
 api_router.include_router(teams_channels_router, tags=["channels"])

@@ -29,6 +29,7 @@ from mato_loop_backend.models import (
     Message,
     UserAccount,
 )
+from mato_loop_backend.relay import webhook_state
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions.archive import active_session_clause, is_session_archived
 
@@ -134,7 +135,7 @@ class AutomationRunSummaryResponse(BaseModel):
     id: UUID
     automation_id: UUID = Field(alias="automationId")
     status: str
-    trigger: Literal["scheduled", "manual", "agent_response", "agent_error"]
+    trigger: Literal["scheduled", "manual", "agent_response", "agent_error", "webhook"]
     automation_revision: int = Field(alias="automationRevision")
     scheduled_for: datetime | None = Field(alias="scheduledFor")
     created_at: datetime | None = Field(alias="createdAt")
@@ -214,7 +215,7 @@ def _automation_status(
         triggers=item.triggers or [],
         scheduleCount=len(item.schedules),
         effectiveState=AutomationEffectiveState(
-            enabled=bool(item.enabled and not archived and (next_at is not None or item.triggers)),
+            enabled=bool(item.enabled and not archived and (next_at is not None or item.triggers or item.webhook_enabled)),
             activeRunStatus=active_run_status,
             nextRunAt=next_at,
         ),
@@ -393,7 +394,7 @@ async def list_automations(
             await db.scalars(
                 select(Automation)
                 .join(ChatSession, ChatSession.id == Automation.execution_session_id)
-                .options(selectinload(Automation.schedules))
+                .options(selectinload(Automation.schedules), webhook_state())
                 .where(
                     Automation.user_id == user.id,
                     Automation.execution_session_id == session_id

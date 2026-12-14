@@ -4,13 +4,15 @@ GitHub is the primary host at [devmato/mato-loop](https://github.com/devmato/mat
 
 ## Published Artifacts
 
-GitHub Actions publishes three OCI images:
+GitHub Actions publishes three OCI builds under these primary names:
 
 ```text
-ghcr.io/devmato/mato-loop/mato-loop
+ghcr.io/devmato/mato-loop/matoloop-server
 ghcr.io/devmato/mato-loop/matoloop-agent
-ghcr.io/devmato/mato-loop/matoloop-teams-relay
+ghcr.io/devmato/mato-loop/matoloop-relay
 ```
+
+For existing deployments, `mato-loop` and `matoloop-teams-relay` remain publication aliases of `matoloop-server` and `matoloop-relay`, respectively. Each pair uses the same build and tag policy. Historic tags are not copied to the new names.
 
 All images currently target `linux/amd64` only. Every source version uses `YYYY-MM-DD-<SHA8>`, derived from the commit date in UTC and its first eight SHA characters. The same commit has the same version on `develop` and `main`; local changes append `-dirty`. Native MatoLoop Agent installations fetch the running backend's exact commit; CI does not publish native archives.
 
@@ -26,7 +28,7 @@ The tag policy deliberately limits mutable artifact storage:
 | Manual GitHub Release | Full checks, tests, and migration round trip | All three images | Immutable date/SHA tag and `latest` |
 | Manual GitHub CI | Full checks, tests, migrations, and version validation | All three images | Never |
 
-Feature branches therefore consume runner cache only, each accepted `develop` revision retains an immutable image tag plus the moving `develop` tag, and releases retain fixed version tags. Registry retention remains an operator responsibility. The retained Forgejo workflows publish only MatoLoop and MatoLoop Agent to their configured `${CONTAINER_REGISTRY}/${CONTAINER_IMAGE_NAMESPACE}`.
+Feature branches therefore consume runner cache only, each accepted `develop` revision retains an immutable image tag plus the moving `develop` tag, and releases retain fixed version tags. Registry retention remains an operator responsibility. The retained Forgejo workflows publish `matoloop-server` (also as `mato-loop`) and `matoloop-agent` to their configured `${CONTAINER_REGISTRY}/${CONTAINER_IMAGE_NAMESPACE}`.
 
 The verification path also includes migration and source-version jobs; "checks and tests" does not mean only unit tests. Manual CI dispatch builds without publication. Use tags only from successful publication runs.
 
@@ -191,7 +193,7 @@ Use `docker compose -f docker-compose.no-agent.yaml up -d --remove-orphans` for 
 For a reproducible `develop` deployment, set the same immutable commit tag on both images and pull before recreating containers:
 
 ```env
-MATO_LOOP_IMAGE=ghcr.io/devmato/mato-loop/mato-loop:2026-10-08-a1b2c3d4
+MATO_LOOP_IMAGE=ghcr.io/devmato/mato-loop/matoloop-server:2026-10-08-a1b2c3d4
 MATOLOOP_AGENT_IMAGE=ghcr.io/devmato/mato-loop/matoloop-agent:2026-10-08-a1b2c3d4
 ```
 

@@ -1,13 +1,18 @@
+# Keep the original implicit project name and its spool volume after the directory rename.
+name: matoloop-teams-relay
+
 services:
   relay:
     build:
       context: ../..
-      dockerfile: apps/matoloop-teams-relay/Dockerfile
+      dockerfile: apps/matoloop-relay/Dockerfile
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
+      MATO_RELAY_OAUTH_PUBLIC_ORIGIN: ${MATO_RELAY_OAUTH_PUBLIC_ORIGIN:-}
+      MATO_RELAY_OAUTH_CALLBACK_URL: ${MATO_RELAY_OAUTH_CALLBACK_URL:-}
       MATO_TEAMS_APP_ID: ${MATO_TEAMS_APP_ID:?Set the Microsoft app ID}
       MATO_TEAMS_TENANT_ID: ${MATO_TEAMS_TENANT_ID:?Set the Microsoft tenant ID}
       MATO_TEAMS_MATOLOOP_URL: ${MATO_TEAMS_MATOLOOP_URL:-}

@@ -90,6 +90,9 @@
             <div v-for="trigger in triggerOptions" :key="trigger.value">
               <q-checkbox v-model="form.triggers" :val="trigger.value" :label="trigger.label" :disable="archived" dense class="q-my-xs" />
             </div>
+            <q-btn v-if="definition" flat dense no-caps color="primary" icon="webhook" label="Webhook konfigurieren" class="q-mt-xs"
+              :disable="archived || saving || conflict" @click="webhookOpen = true" />
+            <div v-else class="text-caption app-muted q-mt-xs">Nach dem Speichern kannst du einen Webhook einrichten.</div>
             <q-expansion-item v-model="optionsOpen" :duration="0" dense label="Weitere Optionen" class="q-mt-md">
               <div class="q-pa-sm q-gutter-sm">
                 <AppSelect v-model="form.modelId" outlined dense emit-value map-options label="Ausführungsmodell" :options="modelOptions" :disable="archived" hint="Aktuelles Sessionmodell wird bei jedem Start neu bestimmt. Eine feste Auswahl gilt nur für diese Automation." />
@@ -105,6 +108,7 @@
         </template>
       </div>
     </q-scroll-area>
+    <AutomationWebhookDialog v-if="webhookOpen && definition" :key="definition.id" :automation-id="definition.id" @close="webhookOpen = false" />
     <template v-if="selectedId && !loading && !loadFailed">
       <q-separator />
       <footer class="q-pa-sm" aria-label="Automationsaktionen">
@@ -126,6 +130,7 @@ import { computed, inject, nextTick, onBeforeUnmount, reactive, ref, watch } fro
 import { useQuasar } from 'quasar'
 import { isNavigationFailure, NavigationFailureType, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import AutomationScheduleEditor from 'src/features/automations/AutomationScheduleEditor.vue'
+import AutomationWebhookDialog from 'src/features/automations/AutomationWebhookDialog.vue'
 import { useConfirm } from 'src/composables/confirm'
 import { scheduleDraft, scheduleError, schedulePayload, scheduleSummary } from 'src/features/automations/schedules'
 import { automationLastRunLabel, automationRunStatus, automationStatus, automationTiming } from 'src/features/automations/status'
@@ -158,6 +163,7 @@ const starting = ref(false)
 const savedDraft = ref('')
 const validationAttempted = ref(false)
 const optionsOpen = ref(false)
+const webhookOpen = ref(false)
 const editingTask = ref(false)
 const taskExpanded = ref(false)
 const expandedSchedule = ref(null)
@@ -187,7 +193,7 @@ const requiredRule = (value) => Boolean(String(value || '').trim()) || 'Pflichtf
 let version = 0
 
 function timingLabel(item) {
-  if (!item.schedules.length) return item.triggers?.length ? item.triggers.map((id) => triggerOptions.find((option) => option.value === id)?.label).join(' · ') : 'Nur auf Knopfdruck'
+  if (!item.schedules.length) return item.triggers?.length ? item.triggers.map((id) => triggerOptions.find((option) => option.value === id)?.label).join(' · ') : 'Ohne Zeitplan'
   return scheduleSummary(scheduleDraft(item.schedules[0])) + (item.schedules.length > 1 ? ` · +${item.schedules.length - 1} weitere` : '')
 }
 
@@ -215,6 +221,7 @@ async function load() {
   expandedSchedule.value = null
   taskExpanded.value = false
   optionsOpen.value = false
+  webhookOpen.value = false
   try {
     const [values] = await Promise.all([automations.fetchForSession(sessionId.value), providers.fetchEffective()])
     if (current !== version) return
@@ -320,7 +327,7 @@ async function toggleEnabled(item = definition.value) {
 async function remove(item = definition.value) {
   const current = version
   if (!item || saving.value || starting.value || automations.pendingRemovals.has(item.id)) return
-  if (!await confirm(`„${item.name}“ mit allen Zeitplänen entfernen? Das Gespräch bleibt erhalten.`, 'Automation entfernen?', { okLabel: 'Entfernen' })
+  if (!await confirm(`„${item.name}“ mit allen Zeitplänen und dem zugehörigen Webhook entfernen? Das Gespräch bleibt erhalten.`, 'Automation entfernen?', { okLabel: 'Entfernen' })
     || current !== version) return
   await removeConfirmed(item, 'Automation entfernt')
 }

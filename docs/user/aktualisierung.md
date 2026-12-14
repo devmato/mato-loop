@@ -1,6 +1,11 @@
 # MatoLoop aktualisieren
 
-Diese Anleitung gilt für die Produktionsinstallation mit veröffentlichten Images. Arbeite im Verzeichnis deiner Produktionskonfiguration. Verwende für die Variante ohne Agent bei allen Compose-Befehlen zusätzlich `-f docker-compose.no-agent.yaml`.
+Arbeite in den bestehenden Produktionsprojekten. Die [Vorlagen unter `deploy/`](betrieb-und-datensicherung.md#erstinstallation) sind nur für neue Installationen gedacht. Ein Image-Update verschiebt keine Daten.
+
+!!! warning "Bisherige Pfade und Versionen erhalten"
+    Ersetze weder Compose-Datei noch `.env` pauschal. Behalte Projektnamen, Datenbankwerte, Profile, Hostpfade und Volumes bei. Ein anderes Projektverzeichnis ändert die Bedeutung von `./data`. Bei der bisherigen Variante ohne Agent verwendest du weiterhin `-f docker-compose.no-agent.yaml`. Ältere Tags sind nicht automatisch unter den neuen Image-Namen verfügbar. Bewahre die vollständigen bisherigen Image-Referenzen für das Rollback auf.
+
+Wenn du das statische Teams-Relay direkt aus dem Repository startest, liegen die Vorlagen jetzt unter `apps/matoloop-relay/`. Sie behalten den bisherigen Standardprojektnamen `matoloop-teams-relay`, damit das vorhandene `spool`-Volume eingebunden bleibt. Verwende bei einem abweichenden Projektnamen weiterhin denselben Namen und dieselbe `.env`.
 
 ## Update durchführen
 
@@ -12,18 +17,20 @@ Diese Anleitung gilt für die Produktionsinstallation mit veröffentlichten Imag
 Die Ansicht lädt Release Notes von GitHub und installiert kein Update. Bei unbekannten oder lokal veränderten Builds ist kein genauer Vergleich möglich.
 
 1. Prüfe den [Changelog](changelog.md) und die unten aufgeführten Upgrade-Hinweise für deinen Ausgangsstand.
-2. Erstelle und prüfe eine [gemeinsame Sicherung](betrieb-und-datensicherung.md#zu-sichernde-daten) von Datenbank, Backenddateien, Schlüsseln, Agentdaten und Konfiguration. Probe die Wiederherstellung isoliert.
-3. Setze in `.env` beide Imagevariablen auf denselben veröffentlichten festen `YYYY-MM-DD-<SHA8>`-Tag.
-4. Lade und starte die Images:
+2. Erstelle und prüfe eine [gemeinsame Sicherung](betrieb-und-datensicherung.md#zu-sichernde-daten) von Datenbank, Backenddateien, Schlüsseln, Agent- und Relay-Daten und Konfiguration. Probe die Wiederherstellung isoliert.
+3. Wähle einen veröffentlichten festen `YYYY-MM-DD-<SHA8>`-Tag für alle MatoLoop-Images. Bei den `deploy/`-Vorlagen setzt du `MATOLOOP_VERSION` in der jeweiligen `.env`. Im Serverprojekt gilt der Wert auch für den mitgelieferten Agenten. Bei älteren Vorlagen ändere nur die Tags der verwendeten Imagevariablen, etwa `MATO_LOOP_IMAGE` und `MATOLOOP_AGENT_IMAGE`. Behalte bestehende Namen wie `mato-loop` oder `matoloop-teams-relay` bei, sofern der Zieltag dort veröffentlicht ist.
+4. Prüfe die aktiven Dienste. Lade die Images und erstelle die Container im bestehenden Arcane-Projekt oder mit Compose neu. Beginne beim Server:
 
     ```bash
+    docker compose config --quiet
+    docker compose config --services
     docker compose pull
     docker compose up -d
     docker compose ps
     docker compose logs --tail=100 mato-loop
     ```
 
-5. Prüfe Anmeldung, bestehende Provider-Zugangsdaten, Sessiondateien und Versionen, Memory, Computer und Integrationen.
+5. Prüfe `/api/health`, Anmeldung, bestehende Provider-Zugangsdaten, Sessiondateien und Versionen sowie Memory. Aktualisiere separate Agent- und Relay-Stacks im jeweiligen Projekt auf denselben Stand. Verwende dort für die Logs den jeweiligen Dienstnamen statt `mato-loop`. Prüfe die gemeldete Agent-Version, die Verbindung, `/health` beim Relay und die verwendeten Integrationen.
 
 Beim Backendstart laufen Datenmigrationen automatisch. `develop` und `latest` sind veränderliche Tags, keine reproduzierbaren Update- oder Rollbackziele. CI veröffentlicht Images, aktualisiert aber deinen Server nicht.
 
@@ -140,7 +147,7 @@ Git bleibt als gewöhnlicher Shellbefehl auf dem verbundenen Computer verfügbar
 
 ## Rollback
 
-Setze beide Imagevariablen auf den vorherigen festen Tag, lade die Images und erstelle die Container neu.
+Verwende in jedem betroffenen Projekt die gesicherte Konfiguration mit den vorherigen vollständigen Image-Namen und festen Tags. Prüfe **vor dem Start**, ob der Datenstand mit den alten Images kompatibel ist. Lade die passenden Images und erstelle die Container erst mit einem kompatiblen Datenstand neu.
 
 !!! danger "Ein Imagewechsel ist kein Schema-Rollback"
     Ältere Images können mit dem bereits migrierten Schema unvereinbar sein. Stelle dann die passende gemeinsame Sicherung von Datenbank, Backenddateien und Schlüsseln nach dem [isolierten Wiederherstellungsverfahren](betrieb-und-datensicherung.md#wiederherstellung-und-probe) wieder her. Ohne Sicherung sind verworfene Einstellungen und Freigaben nicht rekonstruierbar.

@@ -1,19 +1,74 @@
-# MatoLoop Teams relay
+# MatoLoop Relay
 
-Private MatoLoop instances connect outbound over HTTPS to this standalone
-Python/FastAPI transport, using `microsoft-teams-apps` 2.2.1. The relay never runs
-models or tools. Follow the German [operator procedure](../../docs/user/kanaele.md#teams-verbinden)
-for Microsoft registration, deployment, pairing, and verification.
+MatoLoop Relay is a standalone HTTPS service. It never runs models or tools and does
+not proxy traffic to MatoLoop. Its Teams transport uses `microsoft-teams-apps` 2.2.1.
+Follow the German [operator procedure](../../docs/user/kanaele.md#teams-verbinden)
+for Microsoft registration, deployment, pairing, and verification. The published
+image is `ghcr.io/devmato/mato-loop/matoloop-relay`; existing deployments can keep
+using `ghcr.io/devmato/mato-loop/matoloop-teams-relay`.
 
 ## Deployment boundary
 
 Run one Uvicorn worker and one replica per instance. The exclusive spool lock
-rejects concurrent replicas sharing the same volume. Microsoft credentials are
-secret files; the private API has its own independent random bearer token.
+rejects concurrent replicas sharing the same volume. Terminate HTTPS at a trusted
+reverse proxy. Disable request-body and authorization-header logging, preserve
+the `Authorization` header and rate-limit ingress. Only MatoLoop needs access to
+`/manage/v1/`, `/webhook-relay/v1/` and `/relay/v1/`. No inbound connection to
+MatoLoop is needed.
+
+## Pair a managed relay
+
+One MatoLoop instance controls OAuth metadata, webhook routes and Teams over
+outbound HTTPS. Use the [standalone Compose project](../../deploy/matoloop-relay/compose.yaml)
+and its [example environment](../../deploy/matoloop-relay/.env.example). Set the
+public relay HTTPS origin and a published version as described in the
+[installation guide](../../deploy/README.md#managed-relay). No overlay is needed.
+
+1. Use a dedicated `./data` directory writable by UID 10001. Protect it and its
+   backups: it contains the relay encryption key, encrypted configuration and
+   queued events in plaintext. Setting `MATO_RELAY_MANAGED_DIR` selects
+   managed mode instead of the static feature switches and secret files.
+2. Read `/data/pairing-code` privately inside the relay container. As a MatoLoop admin,
+   submit `publicUrl` (the exact relay HTTPS origin) and `code` to MatoLoop's
+   `POST /api/relay/pair`. MatoLoop supplies the management token to the relay
+   at `POST /manage/v1/pair`. Pairing removes the file. Only an exact retry with
+   the same code and token can succeed if the reply was lost.
+3. Configure `oauthEnabled`, `webhooksEnabled` and `teams` via MatoLoop's
+   `PUT /api/relay/config`. Set `teams` to `null` to leave Teams off. MatoLoop
+   sends a complete snapshot (`callbackUrl`, `webhooksEnabled`, `routes`, `teams`)
+   to `PUT /manage/v1/config`. `POST /api/relay/test` checks `GET /manage/v1/status`
+   for `publicUrl` and `version` and resends the snapshot. Management calls after
+   pairing and webhook polling use the management bearer token.
+
+- **OAuth:** Set MatoLoop's browser-facing HTTPS base URL before enabling this
+  feature. The relay publishes its callback URL at `/mcp/oauth/client-metadata`;
+  only metadata is public, not the callback handler. No static metadata URL is needed.
+- **Webhooks:** Choose the relay as the automation's webhook source. Copy the
+  generated route URL and per-route key to the sender on creation or rotation.
+  See [sender authentication](#sender-authentication) below. Removing or changing
+  a route drops its queued deliveries; disabling webhooks drops all of them.
+- **Teams:** Supply `appId`, `tenantId` and `clientSecret`. MatoLoop generates a
+  dedicated Teams token and uses the managed credential for the Teams channel.
+  Channel permissions and user pairing are separate. Forward `/api/messages` to
+  the relay. The spool survives changes to the browser origin or secrets. Disabling
+  Teams or changing the Microsoft app or tenant discards pending transfers.
+
+**Before unpairing**, drain pending work. MatoLoop's `DELETE /api/relay/pair`
+calls `DELETE /manage/v1/pair`, revokes management access, removes public
+metadata, clears webhook deliveries and deletes the Teams spool. It also removes
+the paired webhook registrations in MatoLoop. Use the newly generated pairing
+code for a new connection. If the relay is permanently unreachable, the explicit
+`?localOnly=true` option removes only the local configuration. Block public access,
+revoke credentials and retire the remote data separately; remote ingress, stored
+credentials and queued events are not revoked by a local removal.
+
+## Static Teams deployment
+
+Without `MATO_RELAY_MANAGED_DIR`, Microsoft credentials are secret files;
+the private Teams API has its own independent random bearer token.
 The [explicit deployment template](compose.yaml) builds from this checkout,
 runs as UID/GID 10001, mounts a persistent spool, and binds only loopback.
-It is not part of either MatoLoop production stack. Put a TLS reverse proxy
-in front of it; no public endpoint or inbound connection to MatoLoop is needed.
+It is not part of either MatoLoop production stack.
 
 Set `MATO_TEAMS_APP_ID`, `MATO_TEAMS_TENANT_ID`,
 `MATO_TEAMS_SECRET_DIRECTORY` (absolute directory containing `client-secret` and
@@ -31,7 +86,7 @@ characters; generate at least 32 cryptographically random bytes.
 
 ```bash
 # Deployment only; development uses scripts/dev.sh instead.
-docker compose -f apps/matoloop-teams-relay/compose.yaml up -d --build
+docker compose -f apps/matoloop-relay/compose.yaml up -d --build
 ```
 
 Proxy HTTPS requests to the loopback port, allow 25-second long polls with a
@@ -49,9 +104,59 @@ without publishing a host port. Only trusted containers should share this
 network. The secret directory is a read-only host bind mount and must already
 exist; its default is `/opt/matoloop-teams-relay/secrets`.
 
+## MCP OAuth client metadata
+
+For a managed relay, enable OAuth in MatoLoop. For an existing static Teams
+relay, set these variables instead:
+
+- `MATO_RELAY_OAUTH_PUBLIC_ORIGIN=https://relay.example.com`
+- `MATO_RELAY_OAUTH_CALLBACK_URL=https://matoloop.example.com/api/mcp/oauth/callback`
+
+Expose `GET /mcp/oauth/client-metadata` on the relay's HTTPS origin without
+authentication. Set `MATO_LOOP_MCP_OAUTH_CLIENT_METADATA_URL` on the MatoLoop
+backend to `https://relay.example.com/mcp/oauth/client-metadata`. Set MatoLoop's
+public base URL to the browser-facing HTTPS origin that matches the callback
+exactly. The OAuth provider must reach the relay; only the browser needs to
+reach the MatoLoop callback. The relay never handles authorization codes or
+tokens. The provider must support URL-based client IDs and accept the configured
+callback, whose URL is part of the public document. If the provider requires the
+same origin for both URLs, use a browser-facing hostname with split DNS: resolve
+it externally to the relay (only the metadata path) and internally to MatoLoop.
+Explicitly registered OAuth client IDs are unaffected.
+
+## Automation webhooks
+
+Configure the webhook in the saved automation. Local senders use MatoLoop's
+`/api/webhooks/{route}` directly. For external senders, enable webhooks on the
+paired relay and forward `/webhooks/` to it. Only MatoLoop needs access to the
+private polling and acknowledgement API under `/webhook-relay/v1/`.
+
+### Sender authentication
+
+POST a UTF-8 JSON object (up to 64 KiB) to the generated URL. For HMAC routes,
+compute HMAC-SHA256 over the raw body and send `X-Hub-Signature-256` (`sha256=`
+followed by lowercase hex) or `X-Forgejo-Signature` (lowercase hex). For managed
+bearer routes, send `Authorization: Bearer <route-key>` instead.
+
+The relay holds up to 256 pending events for 24 hours and accepts only known,
+authenticated routes. Keep the spool private: it contains event bodies until MatoLoop
+acknowledges them or the next queue access removes expired entries. Use ingress
+rate limits and keep request-body and authorization logging disabled. The backend
+fetches events outbound and acknowledges only after
+admission or a deliberate filter/disabled decision.
+
+Use a unique `Idempotency-Key` per event and reuse it for retries. The first
+non-empty header in this order selects the delivery ID: `Idempotency-Key`,
+`X-GitHub-Delivery`, `X-Forgejo-Delivery`, `X-Gitea-Delivery`. Without one, each
+POST is a separate event. The relay persists the ID across polls until expiry;
+MatoLoop deduplicates per route while the run exists. The body checksum checks
+integrity, not identity. These headers are not covered by body-only HMAC and
+are not replay protection. Protect the entire request in transit and in logs.
+Payloads are untrusted data; tasks and permissions come from the saved automation.
+
 ## Wire contract
 
-`libs/python/teams-relay` contains the version-1 Pydantic contract shared with
+`libs/python/relay` contains the version-1 Pydantic contract shared with
 the backend. All `/relay/v1` routes require a bearer token over verified TLS:
 
 | Route | Meaning |
@@ -117,10 +222,11 @@ between instances. A lost spool cannot safely prove that a prior send did not
 happen; inspect Teams and use the canonical MatoLoop session. There is no
 automatic recovery by re-executing a model request.
 
-Rotate the Microsoft client secret by replacing its secret file and restarting
+For static Teams, rotate the Microsoft client secret by replacing its file and restarting
 the relay. To rotate the relay token, replace that file, restart the relay,
-and explicitly save the new token in MatoLoop. Any saved configuration change
-invalidates personal pairings and pending deliveries; users must pair again.
+and explicitly save the new token in MatoLoop. Changing the static relay
+URL, token or Microsoft IDs invalidates personal pairings and pending deliveries;
+users must pair again.
 Deleting the spool destroys receipts and pending file offers, not MatoLoop's
 canonical sessions.
 
@@ -159,13 +265,13 @@ canonical sessions.
 ## Development
 
 ```bash
-./scripts/dev.sh check teams-relay
-./scripts/dev.sh test teams-relay
+./scripts/dev.sh check relay
+./scripts/dev.sh test relay
 ./scripts/dev.sh teams-package --help
 ```
 
 The opt-in development service uses worktree-owned `app_data/teams/`, never
 the download cache, for secrets and spool data. See the
-[development guide](../../docs/development.md#teams-relay) for local setup.
+[development guide](../../docs/development.md#relay) for local setup.
 Real Microsoft acceptance still requires an authorized tenant, app installation,
 valid credentials, and publicly reachable relay TLS; unit tests do not establish it.

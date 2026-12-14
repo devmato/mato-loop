@@ -34,7 +34,7 @@ The web palette and channel help group commands as Chat & Session, Git Workflows
 and Further Git Actions. Telegram uses underscore names in its native menu and help;
 Teams uses hyphens and advertises a curated session-menu subset in the app package.
 Core session menu entries are shared with the standalone package generator in
-`matoloop_teams_protocol/session_commands.py`. Browser session commands execute UI
+`matoloop_relay_protocol/session_commands.py`. Browser session commands execute UI
 actions without submitting an agent turn. `/use` takes a full session UUID in the
 browser; channels also accept unique ID prefixes. `/fork` snapshots completed
 history without an agent turn. On Telegram or Teams it selects the copy for the

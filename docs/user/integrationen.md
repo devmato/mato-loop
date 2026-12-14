@@ -346,6 +346,19 @@ Mit einem aktuellen MatoLoop Agent bleibt der Prozess auch in Pausen erhalten. F
 2. Wähle **Anmeldung öffnen** und bestätige beim Anbieter.
 3. Beende die Anmeldung in MatoLoop.
 
+Bei einer privaten Instanz kann das MatoLoop Relay die öffentlichen Client-Metadaten für Anbieter mit URL-basierter Client-ID bereitstellen. Dein Browser muss MatoLoop für die Rückleitung erreichen; die Instanz selbst muss dafür nicht öffentlich sein. Der Anbieter muss die Kombination aus öffentlicher Client-ID und deiner Rückleitungsadresse akzeptieren. Ausdrücklich eingetragene Client-IDs haben Vorrang.
+
+#### Ein privates MatoLoop mit dem Relay verbinden
+
+1. Starte den [Relay-Stack](https://github.com/devmato/mato-loop/tree/develop/deploy/matoloop-relay) mit eigener HTTPS-Adresse. Verwende nur ein Relay unter deiner Kontrolle: Es verarbeitet die aktivierten Webhooks und gegebenenfalls Teams-Zugangsdaten.
+2. Öffne **Administration → Relay**. Gib die HTTPS-Adresse und den Einmalcode aus `data/pairing-code` auf dem Relay-Host ein. Sende den Code nicht im Chat. Nach der Kopplung verschwindet die Datei.
+3. Aktiviere die gewünschten Funktionen und speichere sie. Für OAuth braucht MatoLoop eine feste HTTPS-Adresse in den Grundeinstellungen oder in `MATO_LOOP_PUBLIC_BASE_URL`. Das Relay veröffentlicht die Rückleitungsadresse im JSON-Dokument unter `/mcp/oauth/client-metadata`, nicht die Zugangsdaten. Die OAuth-Anmeldung selbst erfolgt weiterhin im Browser.
+4. Teste die Verbindung, um auch die aktuelle Konfiguration erneut zu übertragen. Nach Änderung der MatoLoop-Adresse erfolgt der Abgleich sonst spätestens beim nächsten erfolgreichen Hintergrundabgleich.
+
+Beim Trennen wird der Zugriff des Servers widerrufen. **Alle über dieses Relay eingerichteten Webhooks und ausstehenden Zustellungen werden entfernt**, lokale Webhooks bleiben bestehen. MatoLoop pausiert die verwalteten Teams-Kopplungen. Für die nächste Kopplung erstellt das Relay einen neuen Code.
+
+Ist das Relay dauerhaft nicht erreichbar, wähle nach dem fehlgeschlagenen Verbindungsversuch **Relay nur lokal vergessen**. Damit entfernst du die Kopplung und die zugehörigen Webhooks nur in MatoLoop. **Das Relay kann weiterhin Daten empfangen.** Sperre den öffentlichen Zugang, widerrufe betroffene Zugangsdaten und entferne den alten Relay-Datenbestand auf dem Host, bevor du das Relay neu einrichtest.
+
 Administratoren können unter **OAuth-Anmeldung je Benutzer** einen Server zentral konfigurieren. Endpoint, Client-ID, Client-Secret und die Tool-Berechtigungen gehören dann zur globalen Verbindung. Die Zugangs- und Erneuerungs-Token gehören dagegen dem jeweiligen Benutzer. Nach dem Speichern führt zuerst ein Administrator **Mit Konto verbinden** aus; dabei prüft MatoLoop Endpoint und Tool-Katalog. Danach sieht jeder berechtigte Benutzer den Server in seinen MCP-Einstellungen und wählt einmal **Mit Konto verbinden**. **Abmelden** entfernt nur dessen eigenen OAuth-Zugang; der globale Server und die Anmeldungen anderer Benutzer bleiben bestehen.
 
 Diese Variante ist für Remote-Dienste mit benutzerspezifischen Rechten vorgesehen. Eine normale globale OAuth-Verbindung verwendet weiterhin ein einziges gemeinsames Konto und darf nicht für unterschiedliche Benutzerrechte eingesetzt werden.

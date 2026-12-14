@@ -7,15 +7,30 @@ from uuid import uuid4, uuid5
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import HTTPStatusError, Request, Response
-from matoloop_teams_protocol import MAX_BODY_BYTES, Blob, Delivery, Event, Identity, StreamPreview
+from matoloop_relay_protocol import MAX_BODY_BYTES, Blob, Delivery, Event, Identity, StreamPreview
 from microsoft_teams.api import InstalledActivity
 from microsoft_teams.apps import App
 
-from matoloop_teams_relay.app import create_app
-from matoloop_teams_relay.config import RelayConfig
-from matoloop_teams_relay.spool import Record, Spool, SpoolError
-from matoloop_teams_relay.transport import TeamsTransport, identity_key, trusted_url
-from matoloop_teams_relay.welcome_queue import WelcomeQueue
+from matoloop_relay.app import create_app
+from matoloop_relay.config import PublicRelayConfig, RelayConfig
+from matoloop_relay.spool import Record, Spool, SpoolError
+from matoloop_relay.transport import TeamsTransport, identity_key, trusted_url
+from matoloop_relay.welcome_queue import WelcomeQueue
+
+
+def test_oauth_only_relay_serves_public_metadata_without_teams():
+    callback = "https://matoloop.example.test/api/mcp/oauth/callback"
+    app = create_app(public=PublicRelayConfig(
+        teams_enabled=False,
+        oauth_public_origin="https://relay.example.test",
+        oauth_callback_url=callback,
+    ))
+    with TestClient(app) as client:
+        response = client.get("/mcp/oauth/client-metadata")
+        assert response.status_code == 200
+        assert response.json()["client_id"] == "https://relay.example.test/mcp/oauth/client-metadata"
+        assert response.json()["redirect_uris"] == [callback]
+        assert client.get("/relay/v1/status").status_code == 404
 
 
 @pytest.fixture
@@ -160,7 +175,7 @@ async def test_install_welcome_is_personal_and_deduplicated(spool, tmp_path, sco
 
 
 async def test_welcome_retries_throttling_but_not_ambiguous_delivery(spool, tmp_path, monkeypatch):
-    from matoloop_teams_relay import welcome_queue
+    from matoloop_relay import welcome_queue
 
     now = 0.0
     monkeypatch.setattr(welcome_queue.time, "time", lambda: now)
@@ -305,7 +320,7 @@ async def test_stream_updates_and_final_answer_share_the_teams_message(
         client_secret_file=tmp_path / "secret", relay_token_file=tmp_path / "token",
     ))
     clock = 0.0
-    monkeypatch.setattr("matoloop_teams_relay.transport.monotonic", lambda: clock)
+    monkeypatch.setattr("matoloop_relay.transport.monotonic", lambda: clock)
     assert await transport.preview(StreamPreview(
         identity=who, source_message_id="incoming", text="Datei lesen", informative=True,
     ))

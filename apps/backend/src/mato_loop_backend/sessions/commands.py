@@ -3,7 +3,7 @@
 import re
 from uuid import UUID
 
-from matoloop_teams_protocol.session_commands import SESSION_COMMANDS, SessionCommand
+from matoloop_relay_protocol.session_commands import SESSION_COMMANDS, SessionCommand
 
 from mato_loop_backend.sessions.assistant_commands import ASSISTANT_COMMAND_PROVIDER
 from mato_loop_backend.sessions.command_contracts import (

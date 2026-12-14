@@ -6,15 +6,15 @@ x-dev-volume: &dev-volume
     matoloop.dev.repository: ${MATO_LOOP_DEV_REPOSITORY:?Use ./scripts/dev.sh}
 
 services:
-  teams-relay:
+  relay:
     <<: *dev-volume
-    profiles: [teams-relay]
+    profiles: [relay]
     user: "0:0"
     build:
       context: .
-      dockerfile: apps/matoloop-teams-relay/Dockerfile
+      dockerfile: apps/matoloop-relay/Dockerfile
     environment:
-      UV_PROJECT_ENVIRONMENT: /tmp/teams-relay-venv
+      UV_PROJECT_ENVIRONMENT: /tmp/relay-venv
       UV_CACHE_DIR: /uv-cache
       UV_LINK_MODE: copy
       PYTHONPYCACHEPREFIX: /tmp/python-cache
@@ -42,8 +42,8 @@ services:
           nocopy: true
     ports:
       - "127.0.0.1:${MATO_TEAMS_HOST_PORT:-0}:3978"
-    working_dir: /workspace/apps/matoloop-teams-relay
-    command: [sh, -lc, "uv sync --frozen && exec uv run --no-sync uvicorn matoloop_teams_relay.app:create_app --factory --host 0.0.0.0 --port 3978 --no-access-log"]
+    working_dir: /workspace/apps/matoloop-relay
+    command: [sh, -lc, "uv sync --frozen && exec uv run --no-sync uvicorn matoloop_relay.app:create_app --factory --host 0.0.0.0 --port 3978 --no-access-log"]
     networks:
       - mato-loop
 

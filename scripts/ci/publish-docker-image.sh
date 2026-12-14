@@ -38,7 +38,39 @@ if [[ "${1:-}" == --self-test ]]; then
     docker() { [[ "$1" != build ]] || cmp -s "$EXPECTED_CONFIG" "$DOCKER_CONFIG/config.json"; }
     export -f docker
     EXPECTED_CONFIG="$test_config/config.json" DOCKER_CONFIG="$test_config" \
-        bash "$0" build mato-loop . apps/backend/Dockerfile
+        bash "$0" build matoloop-server . apps/backend/Dockerfile
+
+    # A retried publication must alias the already published fixed image, not the fresh build.
+    export TEST_REVISION="$(git rev-parse HEAD)" TEST_VERSION=2026-10-08-12345678
+    export TEST_LOG="$test_config/docker.log"
+    python3() { printf '%s\n' "$TEST_VERSION"; }
+    docker() {
+        case "$1 $2" in
+            'manifest inspect') return 0 ;;
+            'image inspect')
+                case "$4" in
+                    *image.revision*) printf '%s\n' "$TEST_REVISION" ;;
+                    *image.version*) printf '%s\n' "$TEST_VERSION" ;;
+                    *) return 1 ;;
+                esac ;;
+            login\ *) read -r _unused || [[ -n "$_unused" ]] ;;
+            pull\ *|tag\ *|push\ *) printf '%s\n' "$*" >> "$TEST_LOG" ;;
+            'image rm') return 0 ;;
+            *) return 1 ;;
+        esac
+    }
+    export -f docker python3
+    CONTAINER_REGISTRY=example.invalid CONTAINER_IMAGE_NAMESPACE=test/repo \
+        CONTAINER_USERNAME=synthetic CONTAINER_PASSWORD=synthetic CI_RUN_ID=self-test \
+        PUBLISH_LOCAL_ALIAS=mato-loop bash "$0" develop matoloop-server . apps/backend/Dockerfile
+    diff -u <(cat <<EOF
+pull example.invalid/test/repo/matoloop-server:$TEST_VERSION
+tag example.invalid/test/repo/matoloop-server:$TEST_VERSION matoloop-server:ci-self-test
+tag matoloop-server:ci-self-test mato-loop:ci-self-test
+tag matoloop-server:ci-self-test example.invalid/test/repo/matoloop-server:develop
+push example.invalid/test/repo/matoloop-server:develop
+EOF
+    ) "$TEST_LOG"
     printf 'Docker image tag self-test passed.\n'
     exit
 fi
@@ -47,6 +79,11 @@ fi
 MODE="$1" IMAGE="$2" CONTEXT="$3" DOCKERFILE="$4" RELEASE_TAG="${5:-}"
 [[ "$MODE" == build || "$MODE" == develop || "$MODE" == release ]] || die "Invalid mode."
 [[ "$IMAGE" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] || die "Invalid image name."
+LOCAL_IMAGE_ALIAS="${PUBLISH_LOCAL_ALIAS:-}"
+if [[ -n "$LOCAL_IMAGE_ALIAS" ]]; then
+    [[ "$MODE" != build && "$LOCAL_IMAGE_ALIAS" != "$IMAGE" && "$LOCAL_IMAGE_ALIAS" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] \
+        || die "Invalid local publication alias."
+fi
 [[ -d "$CONTEXT" && -f "$DOCKERFILE" ]] || die "Missing build context or Dockerfile."
 command -v docker >/dev/null
 SOURCE_DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}"
@@ -120,6 +157,10 @@ else
     check_image "$LOCAL_REF"
     docker tag "$LOCAL_REF" "$IMAGE_REF:$VERSION"
     docker push "$IMAGE_REF:$VERSION"
+fi
+# Export the selected image, including a reused fixed tag, for the compatibility publication.
+if [[ -n "$LOCAL_IMAGE_ALIAS" ]]; then
+    docker tag "$LOCAL_REF" "$LOCAL_IMAGE_ALIAS:ci-${CI_RUN_ID:-local}"
 fi
 ALIAS="${TAGS[1]}"
 if [[ "$ALIAS" == latest && "$(remote_state "$IMAGE_REF:latest")" == exists ]]; then

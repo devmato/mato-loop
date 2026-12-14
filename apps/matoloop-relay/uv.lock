@@ -340,9 +340,9 @@ wheels = [
 ]
 
 [[package]]
-name = "matoloop-teams-protocol"
+name = "matoloop-relay-protocol"
 version = "0.1.0"
-source = { editable = "../../libs/python/teams-relay" }
+source = { editable = "../../libs/python/relay" }
 dependencies = [
     { name = "pydantic" },
 ]
@@ -351,13 +351,14 @@ dependencies = [
 requires-dist = [{ name = "pydantic", specifier = ">=2.11,<3" }]
 
 [[package]]
-name = "matoloop-teams-relay"
+name = "matoloop-relay"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },
-    { name = "matoloop-teams-protocol" },
+    { name = "matoloop-relay-protocol" },
     { name = "microsoft-teams-apps" },
     { name = "pydantic-settings" },
     { name = "uvicorn" },
@@ -372,9 +373,10 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = ">=44" },
     { name = "fastapi", specifier = ">=0.116,<1" },
     { name = "httpx", specifier = ">=0.28.1,<1" },
-    { name = "matoloop-teams-protocol", editable = "../../libs/python/teams-relay" },
+    { name = "matoloop-relay-protocol", editable = "../../libs/python/relay" },
     { name = "microsoft-teams-apps", specifier = "==2.2.1" },
     { name = "pydantic-settings", specifier = ">=2.11,<3" },
     { name = "uvicorn", specifier = ">=0.35,<1" },

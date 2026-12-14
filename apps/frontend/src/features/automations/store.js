@@ -52,6 +52,22 @@ export const useAutomationStore = defineStore('automations', {
         : api.get(`/automations/${id}`, { params: { includeHistory: false } }))
       return data
     },
+    async fetchWebhook(id) {
+      const { data } = await api.get(`/automations/${id}/webhook`)
+      return data
+    },
+    async saveWebhook(id, payload) {
+      const { data } = await api.put(`/automations/${id}/webhook`, payload)
+      return data
+    },
+    async testWebhook(id, payload) {
+      const { data } = await api.post(`/automations/${id}/webhook/test`, { payload })
+      return data
+    },
+    async deleteWebhook(id) {
+      const { data } = await api.delete(`/automations/${id}/webhook`)
+      return data
+    },
     async createAutomation(payload) {
       const { data } = await api.post('/automations', payload)
       this.listRevision += 1

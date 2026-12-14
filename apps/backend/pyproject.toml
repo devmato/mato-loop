@@ -7,7 +7,7 @@ license = "AGPL-3.0-only"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "matoloop-version",
-    "matoloop-teams-protocol",
+    "matoloop-relay-protocol",
     "aiohttp>=3.12.0",
     "alembic>=1.16.0",
     "asyncpg>=0.30.0",
@@ -52,7 +52,7 @@ build-backend = "hatchling.build"
 
 [tool.uv.sources]
 matoloop-version = { path = "../../libs/python/version", editable = true }
-matoloop-teams-protocol = { path = "../../libs/python/teams-relay", editable = true }
+matoloop-relay-protocol = { path = "../../libs/python/relay", editable = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mato_loop_backend"]

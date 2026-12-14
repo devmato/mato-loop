@@ -84,6 +84,7 @@ def payload():
         "streaming",
         "redirected",
         "cimd",
+        "relay_cimd",
         "ha_http",
         "lan_dynamic",
         "large_catalog",
@@ -117,13 +118,13 @@ async def test_sdk_login_and_discovery(transport, mode, caplog):
                 issuer=issuer,
                 authorization_endpoint=issuer + "/authorize",
                 token_endpoint=issuer + "/token",
-                registration_endpoint=None if mode in {"cimd", "ha_http"} else issuer + "/register",
-                client_id_metadata_document_supported=mode in {"cimd", "ha_http", "lan_dynamic"},
+                registration_endpoint=None if mode in {"cimd", "relay_cimd", "ha_http"} else issuer + "/register",
+                client_id_metadata_document_supported=mode in {"cimd", "relay_cimd", "ha_http", "lan_dynamic"},
                 code_challenge_methods_supported=["S256"],
                 grant_types_supported=["authorization_code"],
             )
         elif path.endswith("/register"):
-            assert mode not in {"cimd", "ha_http"}
+            assert mode not in {"cimd", "relay_cimd", "ha_http"}
             data = {**json.loads(request.content), "client_id": "registered"}
             assert data["grant_types"] == ["authorization_code"]
         elif path.endswith("/token"):
@@ -184,7 +185,7 @@ async def test_sdk_login_and_discovery(transport, mode, caplog):
         return httpx.Response(200, json=data)
 
     transport(handle)
-    dynamic = mode in {"dynamic", "streaming", "redirected", "cimd", "lan_dynamic", "large_catalog", "invalid_catalog", "invalid_token_response"}
+    dynamic = mode in {"dynamic", "streaming", "redirected", "cimd", "relay_cimd", "lan_dynamic", "large_catalog", "invalid_catalog", "invalid_token_response"}
     config = oauth.OAuthConfig(
         client_id=None
         if dynamic
@@ -213,6 +214,8 @@ async def test_sdk_login_and_discovery(transport, mode, caplog):
             attempt,
             "secret" if mode.startswith("client_secret") else None,
             config.client_id + oauth.CALLBACK_PATH if mode == "ha_http" else callback,
+            client_metadata_url="https://relay.example.test/mcp/oauth/client-metadata"
+            if mode == "relay_cimd" else None,
         )
         authorization.update(parse_qs(urlsplit(attempt.authorization_url).query))
         if mode == "ha_http":
@@ -223,6 +226,10 @@ async def test_sdk_login_and_discovery(transport, mode, caplog):
             assert authorization["client_id"] == [
                 "https://matoloop.example.test/api/mcp/oauth/client-metadata"
             ]
+        if mode == "relay_cimd":
+            assert (authorization["client_id"], authorization["redirect_uri"]) == (
+                ["https://relay.example.test/mcp/oauth/client-metadata"], [callback],
+            )
         assert authorization["code_challenge_method"] == ["S256"] and authorization["scope"] == [
             "mcp:tools"
         ]

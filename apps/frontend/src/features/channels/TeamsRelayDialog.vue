@@ -10,16 +10,17 @@
         <q-card-section class="col scroll q-gutter-md">
           <q-banner rounded class="app-surface-tonal">
             MatoLoop verbindet sich ausgehend mit einem separat betriebenen HTTPS-Relay.
-            Microsoft und der Relay können die übertragenen Inhalte sehen.
+            Microsoft und das Relay können die übertragenen Inhalte sehen.
+            <div v-if="saved?.managed">Die Verbindungsdaten änderst du unter Administration → Relay.</div>
           </q-banner>
           <div v-if="loadFailed" class="text-body2 app-muted" role="status">
             <span v-if="!saved">Die Konfiguration konnte nicht geladen werden.</span>
             <q-btn flat dense no-caps color="primary" label="Konfiguration erneut laden" @click="load" />
           </div>
-          <q-input v-model="form.relayUrl" dense outlined label="Relay-URL" placeholder="https://teams.example.org" :rules="[required]" :disable="loading" />
-          <q-input v-model="form.tenantId" dense outlined label="Microsoft-Mandanten-ID" :rules="[uuidRule]" :disable="loading" />
-          <q-input v-model="form.appId" dense outlined label="Microsoft-App-ID" :rules="[uuidRule]" :disable="loading" />
-          <q-input
+          <q-input v-model="form.relayUrl" dense outlined label="Relay-URL" placeholder="https://teams.example.org" :rules="[required]" :disable="loading" :readonly="saved?.managed" />
+          <q-input v-model="form.tenantId" dense outlined label="Microsoft-Mandanten-ID" :rules="[uuidRule]" :disable="loading" :readonly="saved?.managed" />
+          <q-input v-model="form.appId" dense outlined label="Microsoft-App-ID" :rules="[uuidRule]" :disable="loading" :readonly="saved?.managed" />
+          <q-input v-if="!saved?.managed"
             v-model="form.token" dense outlined type="password"
             :label="saved?.hasCredential ? 'Neuer Relay-Token (optional)' : 'Relay-Token'"
             hint="Mindestens 43 Zeichen. Bei einer neuen Relay-URL ist ein neuer Token erforderlich."
@@ -32,7 +33,7 @@
           <q-banner v-if="connection" rounded class="app-surface-tonal" role="status">
             Relay erreichbar. {{ connection.receiverOnline ? 'MatoLoop-Empfänger verbunden.' : 'Noch kein MatoLoop-Empfänger verbunden. Prüfe die globale Kanal- und Teams-Freigabe.' }}
             <div v-if="!connection.pairingLinkConfigured">
-              Kopplungsbutton fehlt. Setze MATO_TEAMS_MATOLOOP_URL auf dem Relay.
+              Kopplungsbutton fehlt. {{ saved?.managed ? 'Hinterlege die HTTPS-Adresse von MatoLoop in den Grundeinstellungen.' : 'Setze MATO_TEAMS_MATOLOOP_URL auf dem Relay.' }}
             </div>
           </q-banner>
           <div>

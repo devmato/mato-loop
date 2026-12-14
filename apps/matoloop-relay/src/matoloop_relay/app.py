@@ -13,7 +13,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from matoloop_teams_protocol import (
+from matoloop_relay_protocol import (
     MAX_BODY_BYTES,
     MAX_FILE_BYTES,
     Delivery,
@@ -23,8 +23,10 @@ from matoloop_teams_protocol import (
     StreamPreview,
 )
 from microsoft_teams.apps import App, FastAPIAdapter
+from pydantic import SecretStr
 
-from .config import RelayConfig
+from .config import PublicRelayConfig, RelayConfig, TeamsRuntime
+from .managed import create_managed_app
 from .spool import Spool, SpoolError
 from .transport import TeamsTransport
 from .welcome_queue import WelcomeQueue
@@ -32,10 +34,34 @@ from .welcome_queue import WelcomeQueue
 logger = logging.getLogger(__name__)
 
 
-def create_app(config: RelayConfig | None = None) -> FastAPI:
-    config = config or RelayConfig()
-    client_secret, relay_token = config.secrets()
+def create_app(
+    config: RelayConfig | None = None, *, public: PublicRelayConfig | None = None
+) -> FastAPI:
+    public = public or PublicRelayConfig()
+    if public.managed_dir is not None:
+        return create_managed_app(public, _create_teams_app)
+    metadata = public.client_metadata()
+    if public.teams_enabled:
+        config = config or RelayConfig()
+        app = _create_teams_app(config, *config.secrets())
+    else:
+        app = FastAPI(title="MatoLoop Relay", docs_url=None, redoc_url=None, openapi_url=None)
 
+        @app.get("/health")
+        async def health():
+            return {"status": "ok"}
+
+    if metadata is not None:
+        @app.get("/mcp/oauth/client-metadata")
+        async def client_metadata():
+            return metadata
+
+    return app
+
+
+def _create_teams_app(
+    config: TeamsRuntime, client_secret: SecretStr, relay_token: SecretStr,
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         spool = Spool(
@@ -90,7 +116,7 @@ def create_app(config: RelayConfig | None = None) -> FastAPI:
             spool.close()
 
     app = FastAPI(
-        title="MatoLoop Teams relay",
+        title="MatoLoop Relay",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,

@@ -15,8 +15,8 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
 from httpx2 import HTTPStatusError, RequestError
-from matoloop_teams_protocol import MAX_FILE_BYTES, Blob, Delivery, Event, Identity, StreamPreview
-from matoloop_teams_protocol.onboarding import pairing_card
+from matoloop_relay_protocol import MAX_FILE_BYTES, Blob, Delivery, Event, Identity, StreamPreview
+from matoloop_relay_protocol.onboarding import pairing_card
 from microsoft_teams.api import (
     AdaptiveCardActionMessageResponse,
     AdaptiveCardInvokeActivity,
@@ -30,7 +30,7 @@ from microsoft_teams.api import (
 )
 from microsoft_teams.apps import ActivityContext, App
 
-from .config import RelayConfig
+from .config import TeamsRuntime
 from .spool import Record, Spool, SpoolError
 from .welcome_queue import WELCOME_TTL, WelcomeJob, WelcomeQueue
 
@@ -102,7 +102,7 @@ async def download(url: str, *, token: str | None = None) -> bytes:
 
 class TeamsTransport:
     def __init__(
-        self, bot: App, spool: Spool, config: RelayConfig, welcomes: WelcomeQueue | None = None,
+        self, bot: App, spool: Spool, config: TeamsRuntime, welcomes: WelcomeQueue | None = None,
     ) -> None:
         self.bot, self.spool, self.config = bot, spool, config
         self.welcomes = welcomes

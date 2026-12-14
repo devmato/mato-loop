@@ -4,28 +4,59 @@ MatoLoop wird selbst gehostet. Die Produktionsvorlagen verwenden veröffentlicht
 
 ## Erstinstallation
 
-Benötigt werden Docker Engine, Compose v2 und für veröffentlichte Images ein `linux/amd64`-Host. Verwende `docker-compose.yaml` und `.env.example` aus dem zu installierenden Release des [GitHub-Repositorys](https://github.com/devmato/mato-loop). Kopiere `.env.example` nach `.env` und bearbeite die Werte vor dem Start:
+Für eine neue Installation brauchst du Docker Engine und Compose v2 auf `linux/amd64`. Beginne mit dem Server. PostgreSQL ist dabei; Agent, lokale Embeddings und ein öffentliches Relay sind optional.
 
-- Zufälliges URL-sicheres `POSTGRES_PASSWORD`, beispielsweise aus Hex-Zeichen.
-- `MATO_LOOP_IMAGE` und `MATOLOOP_AGENT_IMAGE` mit demselben tatsächlich veröffentlichten festen `YYYY-MM-DD-<SHA8>`-Tag aus einem erfolgreichen Veröffentlichungsdurchlauf.
-- `MATO_LOOP_PUBLIC_BASE_URL` als deinen öffentlichen HTTP(S)-Ursprung ohne Pfad, nicht den Beispielhost. **Administration > Grundeinstellungen** überschreibt später diesen Fallback; ist beides leer, gilt der eingehende Serverursprung.
-- Hostpfade für Datenbank, Backend und Agent sowie HTTP-Adresse/Port. Die Vorlage verwendet `/opt/mato-loop` und `/opt/matoloop-agent` und veröffentlicht HTTP-Port `10020` auf `0.0.0.0`.
-- HTTPS am Reverse Proxy und `MATO_LOOP_SECURE_COOKIES=true`. Die Vorlage liefert TLS nicht selbst; ein entferntes reines HTTP-Login mit Secure-Cookie ist keine passende Produktionskonfiguration.
+!!! warning "Nur für neue Installationen"
+    Ersetze bei einem bestehenden Stack weder Projektverzeichnis noch Compose-Datei oder `.env`. Andere Bind-Pfade können eine leere Datenbank und neue Schlüssel erzeugen. Folge stattdessen der [Aktualisierung](aktualisierung.md).
 
-Bei einem Proxy auf demselben Host setze `MATO_LOOP_HOST_ADDRESS=127.0.0.1`; bei einem anderen Proxy eine geeignete private Adresse. Für ausdrücklich vertrauenswürdigen HTTP-Netzbetrieb kann Secure-Cookie deaktiviert werden. Speichere `.env` mit beschränkten Dateirechten, nicht im Repository.
+1. Kopiere aus `deploy/matoloop` des gewählten [GitHub-Releases](https://github.com/devmato/mato-loop/releases) die `compose.yaml` und die `.env.example` als `.env` in das neue private Verzeichnis `/srv/stacks/matoloop`. Beschränke `.env` auf den Eigentümer (`0600`). Speichere weder `.env` noch `data/` in Git.
+2. Setze `MATOLOOP_VERSION` auf einen tatsächlich veröffentlichten festen `YYYY-MM-DD-<SHA8>`-Tag statt des Platzhalters. Verwende denselben Tag für Server, Agent und Relay. Setze `POSTGRES_PASSWORD` vor dem ersten Start auf ein zufälliges langes Hex-Passwort. Es steht auch in der Datenbank-URL. Eine spätere Änderung in `.env` allein ändert das Datenbankpasswort nicht.
+3. Setze `MATO_LOOP_PUBLIC_BASE_URL` auf deinen HTTPS-Ursprung ohne Pfad. **Administration > Grundeinstellungen** hat später Vorrang. Richte den [Reverse Proxy](#reverse-proxy-und-monitoring) ein: Der Server erwartet sichere Cookies und stellt HTTP zunächst nur lokal auf Port `10020` bereit. Für einen externen Proxy kannst du `MATO_LOOP_HOST_ADDRESS` auf eine private Adresse setzen und `MATO_LOOP_HOST_PORT` ändern. Beschränke den Zugriff auf den Proxy.
+4. Wähle bei Bedarf die [Zusatzdienste](#zusatzdienste-auswahlen). Prüfe im Projektverzeichnis mit `docker compose config --quiet` und `docker compose config --services` die Konfiguration und die aktiven Dienste. In Arcane verwendest du pro Stack ein eigenes Projekt mit derselben Datei und denselben Umgebungswerten. Prüfe, dass `./data` auf dem Docker-Host im jeweiligen Projektverzeichnis liegt.
+5. Starte das Projekt in Arcane oder mit Compose:
+
+    ```bash
+    docker compose pull
+    docker compose up -d
+    docker compose ps
+    docker compose logs --tail=100 mato-loop
+    ```
+
+Öffne anschließend den konfigurierten HTTPS-Ursprung, lege das erste Administratorkonto an und folge dem [Schnellstart](schnellstart.md).
+
+### Zusatzdienste auswählen
+
+Setze im Serverprojekt in `.env` immer beide Werte passend zueinander. Ein Profil startet den Dienst, der zweite Wert steuert die Nutzung durch den Server.
+
+| Zusätzlich zum Server und zur Datenbank | `COMPOSE_PROFILES` | `MATO_LOOP_EMBEDDING_ENABLED` |
+| --- | --- | --- |
+| Nichts | leer | `false` |
+| Agent | `agent` | `false` |
+| Lokale Embeddings | `embeddings` | `true` |
+| Beides | `agent,embeddings` | `true` |
+
+Infinity lädt beim ersten Start sein festgelegtes Modell. Das kann Minuten dauern. Die lexikalische Suche bleibt auch ohne Embeddings verfügbar. Stoppe vor dem Abschalten eines Profils den betreffenden Dienst noch mit aktivem Profil. Wende danach die geänderte Konfiguration erneut an.
+
+### Separates Relay bereitstellen
+
+Kopiere für ein neues verwaltetes Relay das Dateipaar aus `deploy/matoloop-relay` nach `/srv/stacks/matoloop-relay` und benenne `.env.example` in `.env` um. Setze `MATOLOOP_VERSION` wie beim Server und ersetze `MATO_RELAY_PUBLIC_URL=https://relay.example.com` durch deinen HTTPS-Ursprung. Teams-Variablen sind für den Start nicht nötig.
+
+Das Relay schreibt über `MATO_RELAY_MANAGED_DIR=/data` in `./data`. Lege **vor dem ersten Start** das neue private Verzeichnis für UID/GID `10001:10001` an. Bei Benutzer-Namensräumen verwende die zugehörigen Host-IDs:
 
 ```bash
-cp .env.example .env
-# Hier .env bearbeiten und HTTPS einrichten.
-docker compose pull
-docker compose up -d
-docker compose ps
-docker compose logs --tail=100 mato-loop
+sudo install -d -m 0700 -o 10001 -g 10001 /srv/stacks/matoloop-relay/data
 ```
 
-Öffne anschließend den konfigurierten HTTPS-Ursprung, lege das erste Administratorkonto an und folge dem [Schnellstart](schnellstart.md). Infinity lädt beim ersten Start sein gepinntes Modell; das kann Minuten dauern. Lexikalische Suche bleibt ohne Embeddings verfügbar.
+Starte den Stack im Relay-Verzeichnis. Leite HTTPS an den lokalen HTTP-Port `3978` weiter und prüfe `/health`. Für einen getrennten Proxy kannst du eine geschützte private Bindung mit `MATO_RELAY_HOST_ADDRESS` und `MATO_RELAY_HOST_PORT` festlegen. Schütze die Relay-Daten und protokolliere keine Zugangsdaten oder URL-Abfragen.
 
-Für die Variante ohne Agent verwende bei allen Befehlen `docker compose -f docker-compose.no-agent.yaml`. Beim Wechsel eines bestehenden Stacks ergänzt `up -d --remove-orphans` die Entfernung des früheren Agent-Containers. Bestehende Installationen übernehmen ihre bisherigen Datenbankwerte und Hostpfade ausdrücklich; ein Umzug persistenter Daten ist eine gesonderte Migration.
+Kopple nur ein vertrauenswürdiges Relay: Es kann weitergeleitete Inhalte und Zugangsdaten einsehen. Öffne **Administration > Relay**. Gib unter **Öffentliche Relay-URL** den HTTPS-Ursprung und unter **Einmalcode** den Inhalt von `./data/pairing-code` auf dem Relay-Host ein. Speichere den Code weder in `.env` noch in Protokollen. Wähle **Relay koppeln** und anschließend **Testen und synchronisieren**. Nach der Kopplung entfernt das Relay die Codedatei.
+
+### Bestehende Produktionsvorlagen weiterverwenden
+
+Behalte bei den bisherigen Vorlagen die vorhandene `.env` und prüfe insbesondere:
+
+- `MATO_LOOP_IMAGE` (`matoloop-server`) und `MATOLOOP_AGENT_IMAGE` (`matoloop-agent`) mit demselben tatsächlich veröffentlichten festen `YYYY-MM-DD-<SHA8>`-Tag aus einem erfolgreichen Veröffentlichungsdurchlauf. Bestehende Stacks können `mato-loop` als Image-Namen beibehalten.
+- Datenbankwerte, Hostpfade, Portbindung und HTTPS-Einstellungen. Behalte bei der bisherigen Variante ohne Agent bei allen Befehlen `docker compose -f docker-compose.no-agent.yaml` bei. Ein Umzug der Daten ist eine eigene Migration.
 
 ### Anmeldung mit Microsoft 365 einrichten
 
@@ -47,6 +78,7 @@ Veröffentliche MatoLoop am Ursprung ohne URL-Unterpfad. Der Proxy muss WebSocke
 
 - `/api/health/live` zeigt Prozess-Liveness.
 - `/api/health` ist Readiness; Datenbank-/pgvector-Fehler ergeben HTTP 503.
+- `embedding: "disabled"` ist bei ausgeschalteten Embeddings der erwartete Zustand.
 - `embedding: "degraded"` bei sonst `status: "ok"` bedeutet fehlende Embeddings, nicht ausgefallenen Chat.
 
 Überwache Containerstatus, Fehlerlogs, freien Speicher, Backup-Erfolg und Embedding-Degradation getrennt. Der Produktionsdienst heißt `mato-loop`, der Entwicklungsdienst `backend`. API-Zugangsdaten und OAuth-Callback-Querywerte gehören nicht in Proxylogs.
@@ -59,7 +91,9 @@ Installation und Aktivierung pro Gerät stehen unter [App und Push verwenden](an
 
 ## Optionalen Computer einrichten
 
-Folge [Computer verbinden und Terminal verwenden](computer-und-terminal.md). Dort stehen Kopplung, Docker-, Linux- und Windows-Installation sowie die Betriebssystemrechte des Agents.
+Verwende entweder das Profil `agent` mit der internen Serveradresse oder auf einem anderen Computer den Stack aus `deploy/matoloop-agent`. Kopiere dessen `compose.yaml` und `.env.example` als `.env` nach `/srv/stacks/matoloop-agent`. Setze die Version des laufenden Servers und passe `MATOLOOP_AGENT_BACKEND_URL=wss://matoloop.example.com/api/execution-agents/connect` an. Starte diesen Stack im eigenen Verzeichnis.
+
+Der Docker-Agent läuft als root mit deaktiviertem Docker-Seccomp. Begrenze Mounts und Netzwerkzugriff. Der Healthcheck prüft nur den Startprozess, nicht die Kopplung. [Kopple den Computer](computer-und-terminal.md#mitgelieferten-docker-agenten-koppeln) interaktiv im jeweiligen Projektverzeichnis. Bestätige die vorgeschlagene URL, gib die Computer-ID und das einmalige Token ein und prüfe die Verbindung in MatoLoop. Speichere das Token nicht in `.env`.
 
 ## Zu sichernde Daten
 
@@ -68,7 +102,14 @@ Eine vollständige Wiederherstellung braucht einen gemeinsamen Stand von:
 - PostgreSQL-Datenbank und Backend-`/data`, einschließlich Dateien/Versionen und `/data/secrets/credential.key`.
 - `/data/secrets/web-push-vapid.pem`, falls Push eingerichtet ist.
 - Agent-Konfiguration und vollständigem dauerhaften Datenverzeichnis sowie benötigten Home-/Workspaces.
+- Vollständigem `data/` eines separat betriebenen Relays, einschließlich seiner vertraulichen Zugangsdaten.
 - `.env`, gewählter Compose-Konfiguration, Proxykonfiguration und tatsächlich eingesetzten Image-Tags.
+
+| Neuer Stack | Pfade im Projektverzeichnis |
+| --- | --- |
+| `matoloop` | `data/db` (PostgreSQL), `data/server` (Backend mit Schlüsseln), optional `data/agent/state` und `data/agent/workspace` sowie der wiederherstellbare Cache `data/embedding-cache` |
+| `matoloop-agent` | `data/state` und `data/workspace` |
+| `matoloop-relay` | `data` (nur für den Relay-Benutzer) |
 
 Provider-, OAuth- und persönliche Variable-Zugangsdaten liegen verschlüsselt in der Datenbank. Ohne passenden Fernet-Schlüssel sind sie nicht entschlüsselbar. Chat-Browserprofile liegen dagegen lokal im privaten Agent-Datenverzeichnis. Sie und ihre Sicherungen können sensible Website-Anmeldungen enthalten und gehören nicht in geteilte Backups.
 
@@ -76,19 +117,21 @@ Infinity-Modellcache und wegwerfbarer Agent-Sessioncache sind reproduzierbar. Ag
 
 ### Konsistente Sicherung mit PostgreSQL-Dump
 
-Dieses Beispiel verwendet **die Standardhostpfade der Vorlage**. Passe Archivquellen an deine tatsächlichen `.env`-Pfade an; der Backupordner muss außerhalb aller gesicherten Daten liegen. Stoppe außerdem andere native Agents und Prozesse, die in gesicherte Workspaces schreiben. Verwende einen neuen privaten Backupordner:
+Dieses Beispiel gilt für `/srv/stacks/matoloop` und einen Backupordner außerhalb des Projekts. **Bei älteren Vorlagen** sichere stattdessen die tatsächlich verwendete Compose-Datei und alle bisherigen Hostpfade, etwa `/opt/mato-loop/data`, `/opt/matoloop-agent/data` und `/opt/matoloop-agent/home`. Übernimm die folgenden Pfade nicht ungeprüft.
+
+Beende laufende Aufträge, schließe Browser und stoppe andere Prozesse, die in Workspaces schreiben. Stoppe separate Agent- und Relay-Stacks jeweils im eigenen Projekt und sichere dort `compose.yaml`, `.env` und das gesamte `data/` samt Eigentümern und Rechten in getrennten privaten Archiven. Lass den nächsten Befehl für `matoloop-agent` aus, wenn der Server keinen Agent betreibt.
 
 ```bash
 umask 077
 BACKUP_DIR="$HOME/matoloop-backups/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p -m 700 "$BACKUP_DIR"
 docker compose config --images > "$BACKUP_DIR/images.txt"
-cp .env docker-compose.yaml "$BACKUP_DIR/"
-# Laufende Aufträge beenden, Browser schließen und externe Workspace-Schreiber stoppen.
-docker compose stop mato-loop matoloop-agent
+cp .env compose.yaml "$BACKUP_DIR/"
+docker compose stop matoloop-agent  # nur bei aktivem Profil agent
+docker compose stop mato-loop
 docker compose exec -T db sh -c 'pg_dump --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" --format=custom' > "$BACKUP_DIR/database.dump"
-sudo tar --acls --xattrs --numeric-owner -C /opt/mato-loop -cpf "$BACKUP_DIR/backend-data.tar" data
-sudo tar --acls --xattrs --numeric-owner -C /opt/matoloop-agent -cpf "$BACKUP_DIR/agent-data.tar" data home
+sudo tar --acls --xattrs --numeric-owner --anchored --exclude=data/db --exclude=data/embedding-cache \
+  -cpf "$BACKUP_DIR/server-data.tar" data
 ```
 
 Prüfe **jeden Befehl auf Erfolg**, bevor du den Backupstand als vollständig markierst. Sichere Proxy-/native Agentkonfigurationen zusätzlich. Die Datenbank bleibt für den logischen Dump aktiv, Backend- und Agent-Schreiber dagegen gestoppt. Ein laufendes PostgreSQL-Datenverzeichnis darf nicht als gewöhnliche Dateikopie dieses Dumps behandelt werden; eine physische Kopie erfordert einen vollständig gestoppten Datenbankdienst und kompatible PostgreSQL-Version.
@@ -97,27 +140,29 @@ Liste Dump/Archive zur Prüfung auf und starte danach den vorherigen Betrieb:
 
 ```bash
 docker compose exec -T db pg_restore --list < "$BACKUP_DIR/database.dump"
-sudo tar -tf "$BACKUP_DIR/backend-data.tar"
-sudo tar -tf "$BACKUP_DIR/agent-data.tar"
+sudo tar -tf "$BACKUP_DIR/server-data.tar"
 docker compose up -d
 ```
 
-Archive und Konfiguration sind vertraulich und benötigen geschützte, möglichst getrennt gelagerte Kopien. Das erfolgreiche Auflisten ist noch kein Wiederherstellungstest.
+Prüfe auch die separaten Archive und starte die zuvor aktiven separaten Dienste wieder. Archive und Konfiguration sind vertraulich und benötigen geschützte, möglichst getrennt gelagerte Kopien. Das erfolgreiche Auflisten ist noch kein Wiederherstellungstest.
 
 ### Wiederherstellung und Probe
 
 Verwende einen frischen isolierten Zielhost bzw. leere geprüfte Zielverzeichnisse, mit gesperrten externen Integrations-/Agentverbindungen. Übernimm die gesicherten festen Image-Tags und die passende Compose-/`.env`-Konfiguration; veröffentliche den Dienst zunächst nicht. Passe Hostpfade bewusst an, ohne Browser-/Agent-Bindungsidentitäten stillschweigend umzuschreiben. Stelle mit gestopptem Backend/Agent die Dateien samt numerischen Eigentümern und Rechten wieder her, für die Standardpfade etwa:
 
 ```bash
-sudo mkdir -p /opt/mato-loop /opt/matoloop-agent
-sudo tar --acls --xattrs --numeric-owner -C /opt/mato-loop -xpf "$BACKUP_DIR/backend-data.tar"
-sudo tar --acls --xattrs --numeric-owner -C /opt/matoloop-agent -xpf "$BACKUP_DIR/agent-data.tar"
+# Im leeren Zielverzeichnis des Serverprojekts:
+cp "$BACKUP_DIR/compose.yaml" "$BACKUP_DIR/.env" .
+sudo tar --acls --xattrs --numeric-owner -xpf "$BACKUP_DIR/server-data.tar"
 docker compose pull
 docker compose up -d db
 # Auf eine gesunde, leere Ziel-Datenbank warten: docker compose ps
 docker compose exec -T db sh -c 'pg_restore --exit-on-error --no-owner --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' < "$BACKUP_DIR/database.dump"
-docker compose up -d embedding mato-loop
+docker compose up -d mato-loop
+docker compose up -d embedding  # nur bei aktivem Profil embeddings
 ```
+
+Stelle separate Agent- und Relay-Archive im jeweils eigenen leeren Projektverzeichnis wieder her. Prüfe insbesondere die Schreibrechte für UID/GID `10001:10001` beim Relay und verbinde nicht gleichzeitig eine Kopie und das Original mit der produktiven Instanz.
 
 Prüfe vor externer Freigabe: Readiness, Anmeldung, Entschlüsselung eines bestehenden Providers, Sessiondateien und historische Versionen, Memory, persönliche Variablen, Automationsdefinitionen und deren Zeitpläne. Begrenze ausgehendes Netz auch beim Backendstart, damit wiederhergestellte Aufgaben keine echten externen Änderungen auslösen. Starte und prüfe den Agenten anschließend kontrolliert; prüfe Zugang, Betriebssystemrechte, Originalbindung, Browserzustand und Workspace. Nicht entschlüsselbare Windows-Zugänge erfordern neue Kopplung.
 
@@ -125,7 +170,7 @@ Erst nach der Probe stellst du Netzwerk und öffentliche URL wieder her und prü
 
 ## Entwicklungsdaten
 
-Entwicklungsdaten liegen in benannten Compose-Volumes; Agentdaten in separaten Bindpfaden. `./scripts/dev.sh reset-storage` löscht alle benannten Entwicklungsvolumes einschließlich Datenbank, Konten, Secrets und Backenddateien. Es ist keine normale Aufräumaktion. Parallelcheckouts müssen eigene Compose-Projektnamen, Ports und Agentpfade verwenden; Standardcheckouts teilen sonst dasselbe Projekt.
+Die Entwicklung verwendet im Gegensatz zu den neuen Produktionsvorlagen eigene Compose-Volumes je Arbeitskopie. `./scripts/dev.sh reset-storage` löscht die Instanzdaten einschließlich Datenbank, Konten, Secrets, Backenddateien, Kopplung und Agent-Arbeitsordner. Es ist keine normale Aufräumaktion. Gemeinsame Download-Caches bleiben erhalten.
 
 ## Aktualisierung
 

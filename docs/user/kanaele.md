@@ -55,13 +55,15 @@ Herkunft einer Nachricht. Übertrage keine Geheimnisse als Chattext.
    Sichere sofort dessen **Wert** im Secret-Speicher; die Geheimnis-ID ist kein
    Ersatz. Für den persönlichen Botchat brauchst du weder eine
    Benutzer-OAuth-Anmeldung noch zusätzliche Microsoft-Graph-Berechtigungen.
-2. Lege auf dem Relay-Host außerhalb des Checkouts ein geschütztes Verzeichnis
+2. **Verwaltetes Relay:** [Kopple das Relay](betrieb-und-datensicherung.md#separates-relay-bereitstellen) und aktiviere **Microsoft Teams** unter **Administration > Relay**. Gib beide IDs und das Clientgeheimnis ein. MatoLoop erzeugt den Teams-Token und übernimmt die Verbindungsdaten für den Kanal. Einen bestehenden statischen Kanal überschreibt es nicht. Erlaube im Reverse Proxy Anfragen bis 20 MiB und Wartezeiten über 40 Sekunden. Fahre mit Schritt 4 fort.
+
+   **Statisches Relay als Alternative:** Lege auf dem Relay-Host außerhalb des Checkouts ein geschütztes Verzeichnis
    mit den Dateien `client-secret` und `relay-token` an. Die erste Datei enthält
    das Microsoft-Clientgeheimnis. Erzeuge für die zweite mindestens 32
    kryptografisch zufällige Bytes, beispielsweise mit `openssl rand -base64 48`.
    Beide Dateien müssen für Container-UID 10001 lesbar sein, nicht für andere
    Hostbenutzer. Gib die Werte weder in Git noch in Supportprotokollen weiter.
-3. Setze auf dem Relay-Host `MATO_TEAMS_APP_ID`, `MATO_TEAMS_TENANT_ID` und
+3. **Nur für das statische Relay:** Setze auf dem Relay-Host `MATO_TEAMS_APP_ID`, `MATO_TEAMS_TENANT_ID` und
    `MATO_TEAMS_SECRET_DIRECTORY` auf die IDs und den absoluten Verzeichnispfad.
    Setze `MATO_TEAMS_MATOLOOP_URL` auf die HTTPS-Adresse, unter der deine
    Nutzer MatoLoop im Browser öffnen (ohne Pfad, nicht die Relay-Adresse).
@@ -71,7 +73,7 @@ Herkunft einer Nachricht. Übertrage keine Geheimnisse als Chattext.
    Starte die separate Vorlage aus dem Repository:
 
    ```bash
-   docker compose -f apps/matoloop-teams-relay/compose.yaml up -d --build
+   docker compose -f apps/matoloop-relay/compose.yaml up -d --build
    ```
 
    Die Vorlage veröffentlicht nur `127.0.0.1:3978`. Leite deinen öffentlichen
@@ -90,8 +92,8 @@ Herkunft einer Nachricht. Übertrage keine Geheimnisse als Chattext.
    erreichbar ist. Veröffentliche keinen MatoLoop-Endpunkt und deaktiviere
    nicht die Microsoft-Authentifizierung.
 5. Öffne in MatoLoop **Administration > Kanäle > Verwaltung >
-   Teams-Relay konfigurieren**. Speichere Relay-URL, dieselben Microsoft-IDs und
-   den separaten Relay-Token. MatoLoop speichert ihn verschlüsselt.
+   Teams-Relay konfigurieren**. Nur beim **statischen Relay** gibst du hier die
+   Relay-URL, dieselben Microsoft-IDs und den separaten Relay-Token ein.
    **Gespeicherte Verbindung testen** prüft Relay und IDs. Aktiviere anschließend
    die globale Kanalfreigabe und den Anbieter **Microsoft Teams**.
    Nach kurzer Zeit soll der Verbindungstest auch einen verbundenen
@@ -132,7 +134,7 @@ Für einen internen Rollout brauchst du keinen öffentlichen Store-Eintrag.
 
 Für Docker Standalone mit beiden Diensten auf demselben Host verwende statt
 des Compose-Aufrufs oben die Vorlage
-[`compose.portainer.yaml`](https://github.com/devmato/mato-loop/blob/develop/apps/matoloop-teams-relay/compose.portainer.yaml).
+[`compose.portainer.yaml`](https://github.com/devmato/mato-loop/blob/develop/apps/matoloop-relay/compose.portainer.yaml).
 Sie setzt das bestehende externe Docker-Netz `npm_access` voraus und gibt keinen
 Hostport frei. Verbinde nur vertrauenswürdige Container mit diesem Netz.
 
@@ -146,7 +148,7 @@ Hostport frei. Verbinde nur vertrauenswürdige Container mit diesem Netz.
    und Dateimodus `0600` mit passendem Eigentümer. Fehlt das Verzeichnis, bricht
    die Bereitstellung ab, statt es unbemerkt anzulegen.
 3. Erstelle einen Stack mit dem Inhalt der Vorlage. Setze in Portainer
-   `MATO_TEAMS_RELAY_IMAGE` auf `ghcr.io/devmato/mato-loop/matoloop-teams-relay`
+   `MATO_TEAMS_RELAY_IMAGE` auf `ghcr.io/devmato/mato-loop/matoloop-relay`
    mit demselben festen Datum/SHA-Tag wie MatoLoop. Wenn du ein Image-Archiv
    importiert hast, verwende stattdessen dessen genauen Image-Namen samt Tag.
    Setze außerdem `MATO_TEAMS_APP_ID` und `MATO_TEAMS_TENANT_ID`. Nur bei abweichendem
@@ -155,7 +157,7 @@ Hostport frei. Verbinde nur vertrauenswürdige Container mit diesem Netz.
    Secretdateien, nicht in Stack-Variablen oder YAML. Starte den Stack mit einer
    Replik und warte auf einen gesunden Container.
 4. Erstelle in Nginx Proxy Manager einen **Proxy Host** für deine Relay-Domain:
-   Scheme `http`, Forward Hostname `matoloop-teams-relay`, Forward Port `3978`.
+   Scheme `http`, Forward Hostname `matoloop-relay`, Forward Port `3978`.
    Aktiviere ein gültiges SSL-Zertifikat und **Force SSL**. Eine zusätzliche
    NPM-Zugriffsliste oder vorgeschaltete Anmeldung würde die Bot-Anmeldung
    blockieren; der Relay prüft Microsoft-Tokens und seinen privaten Bearer-Token
@@ -259,7 +261,9 @@ Zustellbelege oder das Löschen seines Volumes dürfen keine erneute
 Agentenausführung auslösen. Temporäre Anhänge bleiben höchstens 30 Minuten,
 minimale Zustellbelege 24 Stunden und Gesprächsreferenzen 30 Tage im Relay.
 
-Nach Änderungen an Relay-URL, Microsoft-IDs oder Relay-Token müssen alle Benutzer
+**Verwaltetes Relay:** Änderungen der MatoLoop-URL oder des Clientgeheimnisses erhalten den Teams-Zwischenspeicher. Lass vor dem Deaktivieren von Teams, dem Wechsel von App oder Mandant und dem Trennen des Relays alle Übertragungen abschließen. Das Relay löscht dabei ausstehende Übertragungen. Solange persönliche Kopplungen bestehen, kannst du nicht zu einer anderen App oder einem anderen Mandanten wechseln.
+
+**Statisches Relay:** Nach Änderungen an Relay-URL, Microsoft-IDs oder Relay-Token müssen alle Benutzer
 erneut koppeln. Offene alte Zustellungen und Karten werden dadurch ungültig.
 Zum Tokenwechsel ersetze zuerst die Relay-Secretdatei und starte den Relay neu;
 speichere anschließend den neuen Token in MatoLoop. Beim Wechsel der URL ist

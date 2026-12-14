@@ -1059,7 +1059,7 @@ dependencies = [
     { name = "jsonschema" },
     { name = "markdown-it-py" },
     { name = "markdownify" },
-    { name = "matoloop-teams-protocol" },
+    { name = "matoloop-relay-protocol" },
     { name = "matoloop-version" },
     { name = "mcp" },
     { name = "openpyxl" },
@@ -1111,7 +1111,7 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.25.0,<5.0.0" },
     { name = "markdown-it-py", specifier = ">=4.0,<5.0" },
     { name = "markdownify", specifier = ">=1.2.0" },
-    { name = "matoloop-teams-protocol", editable = "../../libs/python/teams-relay" },
+    { name = "matoloop-relay-protocol", editable = "../../libs/python/relay" },
     { name = "matoloop-version", editable = "../../libs/python/version" },
     { name = "mcp", specifier = ">=1.14.0,<2.0.0" },
     { name = "openpyxl", specifier = ">=3.1.5" },
@@ -1144,9 +1144,9 @@ dev = [
 docs = [{ name = "mkdocs-material", specifier = "==9.7.7" }]
 
 [[package]]
-name = "matoloop-teams-protocol"
+name = "matoloop-relay-protocol"
 version = "0.1.0"
-source = { editable = "../../libs/python/teams-relay" }
+source = { editable = "../../libs/python/relay" }
 dependencies = [
     { name = "pydantic" },
 ]

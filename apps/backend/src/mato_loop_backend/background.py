@@ -18,10 +18,14 @@ class BackgroundProcessing:
             return
         from mato_loop_backend.automations import process_pending as automations
         from mato_loop_backend.memory.dreaming import process_pending as dreaming
+        from mato_loop_backend.relay import reconcile
         from mato_loop_backend.sessions.message_queue import process_pending as messages
+        from mato_loop_backend.webhook_events import poll_relay
 
         cls._tasks = [asyncio.create_task(cls._repeat(name, process, interval)) for name, process, interval in (
             ("messages", messages, 1), ("automations", automations, 5), ("dreaming", dreaming, 30),
+            ("webhook-relay", poll_relay, 5),
+            ("relay-config", reconcile, 60),
             *processors,
         )]
 

@@ -91,4 +91,17 @@ Hinweise zu früheren Ausführungssessions und Ausgabekopien stehen im [Upgrade-
 
 Optionale Bedingungen gehören in den Auftrag und werden vom ausgelösten Agenten beurteilt. Ereigniskontext enthält Session-/Nachrichtenverweise; Lesen folgt weiterhin den Sessionrechten. Für beschäftigte und auf Entscheidungen wartende Aufgaben gelten dieselben [Ausführungsregeln](#ausfuhren-und-interagieren) wie für Zeitpläne.
 
+### Webhook für eine gespeicherte Automation einrichten
+
+1. Öffne die gespeicherte Automation und wähle den Webhook. Verwende für interne Absender die lokale URL oder für externe Dienste ein [gekoppeltes Relay](integrationen.md#ein-privates-matoloop-mit-dem-relay-verbinden) mit aktivierten Webhooks.
+2. Wähle HMAC-SHA256 oder Bearer und entscheide, ob die Automation ihren Auftrag ausführen oder dich ohne KI benachrichtigen soll. Für die Benachrichtigung dient der Name der Automation als Titel und das JSON-Feld `message` als Text. Ein optionaler Filter wie `{"action":"opened"}` verlangt genau diesen Zeichenkettenwert auf der obersten Ebene.
+3. Speichere und übernimm URL und einmalig angezeigtes Geheimnis in den Absender. Bei Rotation oder Wechsel von Quelle oder Anmeldung musst du **beides** aktualisieren. Nutze HTTPS und sende ein JSON-Objekt per POST (maximal 64 KiB). Bei HMAC signierst du die unveränderten Bytes und sendest `X-Hub-Signature-256` mit `sha256=` und der hexadezimalen Signatur oder `X-Forgejo-Signature` nur mit der Hex-Signatur. Bei Bearer verwendest du den `Authorization`-Header.
+4. Gib unter **Testdaten (JSON-Objekt)** ein Beispiel ein und wähle **Filter testen**. Die Simulation prüft nur den gespeicherten Filter, nicht den Schlüssel oder die Zustellung. Teste danach die echte Zustellung im sendenden Dienst. Im Verlauf siehst du die letzten 20 Webhook-Läufe; abgewiesene oder herausgefilterte Anfragen erscheinen dort nicht.
+
+Sende für jedes Ereignis eine eigene Zustell-ID im Header `Idempotency-Key`. Verwende bei Wiederholungen dieselbe ID. MatoLoop erkennt auch `X-GitHub-Delivery`, `X-Forgejo-Delivery` und `X-Gitea-Delivery`. Pro Webhook wird eine ID nur einmal verarbeitet, solange der Lauf gespeichert ist. Ohne ID zählt jede Anfrage als eigenes Ereignis, auch bei identischem JSON.
+
+Der Absender bestimmt weder Auftrag noch Rechte. Sende keine Zugangsdaten im Inhalt: Die Daten können im Verlauf und bei KI-Ausführung im Modellkontext landen.
+
+### Berechtigungen
+
 Vor der Aktivierung einer Automation bereitet der Agent die absehbar benötigten Session-Freigaben vor. `request_session_permissions` prüft unterstützte Datei-, Shell-, Session- und Integrationsaktionen sowie Websuchen und Abrufe bekannter URLs, ohne sie auszuführen. Erst im Lauf ermittelte URLs prüft der Agent beim Abruf. Außerhalb der Automationseinrichtung bereitet der Agent Freigaben nur vor, wenn du ausdrücklich darum bittest. Deaktivierte Aktionen bleiben blockiert, einmalige oder nicht vorab prüfbare Rechte werden bei der tatsächlichen Ausführung angefragt. Das Speichern einer Automation erlaubt deren spätere Aktionen nicht automatisch.

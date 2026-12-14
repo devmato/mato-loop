@@ -24,7 +24,7 @@
     </q-tabs>
 
     <div class="settings-layout row no-wrap items-stretch col">
-      <nav class="settings-category-nav q-py-xs q-pr-md" :aria-label="admin ? 'Administrationsbereiche' : 'Einstellungskategorien'">
+      <nav class="settings-category-nav scroll q-py-xs q-pr-md" :aria-label="admin ? 'Administrationsbereiche' : 'Einstellungskategorien'">
         <q-list class="settings-category-list">
           <q-item
             v-for="item in navigation"

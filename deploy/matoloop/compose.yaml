@@ -1,0 +1,99 @@
+services:
+  db:
+    image: pgvector/pgvector:0.8.5-pg17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: matoloop
+      POSTGRES_USER: matoloop
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a random hexadecimal database password}
+    volumes:
+      - ./data/db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "matoloop", "-d", "matoloop"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  mato-loop:
+    image: ghcr.io/devmato/mato-loop/matoloop-server:${MATOLOOP_VERSION:?Set a published date/SHA tag}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      MATO_LOOP_ENVIRONMENT: production
+      MATO_LOOP_DATABASE_URL: postgresql+asyncpg://matoloop:${POSTGRES_PASSWORD:?Set a random hexadecimal database password}@db:5432/matoloop
+      MATO_LOOP_PUBLIC_BASE_URL: ${MATO_LOOP_PUBLIC_BASE_URL:?Set the public HTTPS origin}
+      MATO_LOOP_SECURE_COOKIES: "true"
+      MATO_LOOP_EMBEDDING_ENABLED: ${MATO_LOOP_EMBEDDING_ENABLED:-false}
+      MATO_LOOP_EMBEDDING_BASE_URL: http://embedding:7997
+    volumes:
+      - ./data/server:/data
+    ports:
+      - "${MATO_LOOP_HOST_ADDRESS:-127.0.0.1}:${MATO_LOOP_HOST_PORT:-10020}:6020"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:6020/api/health"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 20s
+
+  embedding:
+    profiles: [embeddings]
+    image: michaelf34/infinity:0.0.77-cpu
+    restart: unless-stopped
+    environment:
+      INFINITY_ANONYMOUS_USAGE_STATS: "0"
+      TOKENIZERS_PARALLELISM: "false"
+    command:
+      - v2
+      - --model-id
+      - intfloat/multilingual-e5-small
+      - --served-model-name
+      - matoloop-memory
+      - --revision
+      - 614241f622f53c4eeff9890bdc4f31cfecc418b3
+      - --engine
+      - torch
+      - --device
+      - cpu
+      - --batch-size
+      - "16"
+      - --model-warmup
+      - --no-trust-remote-code
+      - --no-vector-disk-cache
+      - --port
+      - "7997"
+    volumes:
+      - ./data/embedding-cache:/app/.cache
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:7997/health', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 30
+      start_period: 10m
+
+  matoloop-agent:
+    profiles: [agent]
+    image: ghcr.io/devmato/mato-loop/matoloop-agent:${MATOLOOP_VERSION:?Set a published date/SHA tag}
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    shm_size: 256mb
+    security_opt:
+      - no-new-privileges:true
+      - seccomp:unconfined
+    depends_on:
+      mato-loop:
+        condition: service_healthy
+    environment:
+      MATOLOOP_AGENT_BACKEND_URL: ws://mato-loop:6020/api/execution-agents/connect
+    volumes:
+      - ./data/agent/state:/data
+      - ./data/agent/workspace:/workspace
+    healthcheck:
+      # The launcher supervises the worker even while it waits for initial pairing.
+      test: ["CMD-SHELL", 'kill -0 "$$(cat /opt/matoloop-agent/launcher.pid)"']
+      interval: 30s
+      timeout: 5s
+      retries: 3

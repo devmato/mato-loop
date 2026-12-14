@@ -159,6 +159,10 @@ export const adminRoutes = [
     props: { admin: true }, meta: { settingsLabel: 'Kanäle', settingsIcon: 'forum' }
   },
   {
+    path: 'relay', name: 'admin-relay', component: () => import('./RelaySettingsPage.vue'),
+    meta: { settingsLabel: 'Relay', settingsIcon: 'sync_alt' }
+  },
+  {
     path: 'instance-limits', name: 'admin-instance-limits', component: () => import('src/features/settings/InstanceLimitsPage.vue'),
     meta: { settingsLabel: 'Instanzlimits', settingsIcon: 'tune' }
   }

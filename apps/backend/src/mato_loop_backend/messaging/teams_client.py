@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 import httpx
-from matoloop_teams_protocol import (
+from matoloop_relay_protocol import (
     MAX_BODY_BYTES,
     MAX_FILE_BYTES,
     Delivery,
@@ -14,6 +14,7 @@ from matoloop_teams_protocol import (
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend import relay
 from mato_loop_backend.security import load_credential, read_credential
 from mato_loop_backend.settings.models import TeamsChannelSettings
 
@@ -55,9 +56,15 @@ async def relay_client(db: AsyncSession, settings: TeamsChannelSettings):
     ):
         raise TeamsServiceError("channel.relayUnconfigured")
     credential = await load_credential(db, settings.credential_id, owner_id=None)
-    if credential is None or credential.kind != TEAMS_CREDENTIAL_KIND:
-        raise TeamsServiceError("channel.authenticationFailed")
-    token = read_credential(credential).get("token")
+    token = None
+    if credential is not None and credential.kind == TEAMS_CREDENTIAL_KIND:
+        token = read_credential(credential).get("token")
+    elif credential is not None and credential.kind == relay.MANAGEMENT:
+        # Never pass the management token to Teams, even for an incomplete snapshot.
+        identity = {"appId": str(settings.app_id), "tenantId": str(settings.tenant_id)}
+        metadata = credential.metadata_json
+        if metadata.get("publicUrl") == settings.relay_url and metadata.get("teams") == identity:
+            token = read_credential(credential).get("teams", {}).get("relayToken")
     if not isinstance(token, str) or not token:
         raise TeamsServiceError("channel.authenticationFailed")
     async with httpx.AsyncClient(
