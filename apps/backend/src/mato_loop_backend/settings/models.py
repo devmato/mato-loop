@@ -1226,6 +1226,7 @@ class GeneralSettings(SettingsDocument):
     public_base_url: str | None = Field(default=None, max_length=2083, alias="publicBaseUrl")
     model_trust_enabled: StrictBool = Field(default=True, alias="modelTrustEnabled")
     agent_auto_update_enabled: StrictBool = Field(default=False, alias="agentAutoUpdateEnabled")
+    background_compaction_enabled: StrictBool = Field(default=True, alias="backgroundCompactionEnabled")
     warn_chat_interactive_preview: StrictBool = Field(default=False, alias="warnChatInteractivePreview")
     warn_file_html_preview: StrictBool = Field(default=True, alias="warnFileHtmlPreview")
     debug_storage_budget_mb: int = Field(default=1_000, ge=1, strict=True, alias="debugStorageBudgetMb")
@@ -1414,6 +1415,7 @@ class AiSettings(AiProviderSettings, ModelDefaults):
     """Resolved runtime inventory and defaults; not a persisted settings document."""
     title_vision_fallback_enabled: bool = True
     _model_selection_required: bool = PrivateAttr(default=False)
+    _background_compaction_enabled: bool = PrivateAttr(default=False)
 
 
 class UserAiSettings(AiSettingsBase):

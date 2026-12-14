@@ -1,5 +1,5 @@
 <template>
-  <div v-if="todos.length || subagents.length || shellJobs.length || $slots.end" class="session-activity">
+  <div v-if="todos.length || subagents.length || shellJobs.length || backgroundCompaction || $slots.end" class="session-activity">
     <div class="row no-wrap items-center session-activity__controls">
       <div class="col row no-wrap items-center" @wheel="onChipsWheel">
         <q-resize-observer :debounce="0" @resize="updateArrows" />
@@ -55,6 +55,10 @@
                   <q-icon name="crop_square" color="negative" aria-hidden="true" />
                 </q-btn>
               </template>
+            </SessionActivityChip>
+            <SessionActivityChip v-if="backgroundCompaction" status>
+              <q-spinner size="1em" aria-hidden="true" />
+              <span class="session-activity__label">Kontext wird verdichtet</span>
             </SessionActivityChip>
           </div>
         </div>
@@ -118,6 +122,7 @@ const props = defineProps({
   todos: { type: Array, default: () => [] },
   subagents: { type: Array, default: () => [] },
   shellJobs: { type: Array, default: () => [] },
+  backgroundCompaction: Boolean,
   pendingJobs: { type: Set, default: () => new Set() },
   shellStopDisabled: Boolean
 })

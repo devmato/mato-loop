@@ -35,6 +35,16 @@
           </q-item-section>
         </q-item>
         <q-item class="q-py-md">
+          <q-item-section avatar top><q-icon name="compress" color="primary" /></q-item-section>
+          <q-item-section>
+            <q-item-label class="text-subtitle2">Gesprächskontext im Hintergrund verdichten</q-item-label>
+            <q-item-label caption>Bereitet Zusammenfassungen langer Gespräche für alle Benutzer im Hintergrund vor. Das kann Wartezeit sparen, aber zusätzliche Tokens kosten. Ausgeschaltet wird der Kontext weiterhin bei Bedarf verdichtet.</q-item-label>
+          </q-item-section>
+          <q-item-section side top>
+            <q-toggle v-model="backgroundCompactionEnabled" color="primary" aria-label="Gesprächskontext im Hintergrund verdichten" :disable="settings.loading || settings.saving || !settings.loaded" />
+          </q-item-section>
+        </q-item>
+        <q-item class="q-py-md">
           <q-item-section avatar top><q-icon name="code" color="primary" /></q-item-section>
           <q-item-section>
             <q-item-label class="text-subtitle2">Vor interaktiven Inhalten im Chat warnen</q-item-label>
@@ -88,6 +98,7 @@ const $q = useQuasar()
 const formRef = ref(null)
 const publicBaseUrl = ref(settings.publicBaseUrl || '')
 const agentAutoUpdateEnabled = ref(settings.agentAutoUpdateEnabled)
+const backgroundCompactionEnabled = ref(settings.backgroundCompactionEnabled)
 const warnChatInteractivePreview = ref(settings.warnChatInteractivePreview)
 const warnFileHtmlPreview = ref(settings.warnFileHtmlPreview)
 function originRule(value) {
@@ -107,6 +118,7 @@ async function load() {
 function syncForm() {
   publicBaseUrl.value = settings.publicBaseUrl || ''
   agentAutoUpdateEnabled.value = settings.agentAutoUpdateEnabled
+  backgroundCompactionEnabled.value = settings.backgroundCompactionEnabled
   warnChatInteractivePreview.value = settings.warnChatInteractivePreview
   warnFileHtmlPreview.value = settings.warnFileHtmlPreview
 }
@@ -116,6 +128,7 @@ async function save() {
   try {
     await settings.saveSettings({
       publicBaseUrl: publicBaseUrl.value, agentAutoUpdateEnabled: agentAutoUpdateEnabled.value,
+      backgroundCompactionEnabled: backgroundCompactionEnabled.value,
       warnChatInteractivePreview: warnChatInteractivePreview.value, warnFileHtmlPreview: warnFileHtmlPreview.value
     })
     syncForm()

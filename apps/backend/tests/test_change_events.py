@@ -67,6 +67,29 @@ def db(monkeypatch):
     engine.dispose()
 
 
+async def test_compaction_activity_snapshot_and_updates_stay_owner_scoped(monkeypatch):
+    from mato_loop_backend.agent import background_compaction
+    from mato_loop_backend.api.routes import events
+
+    broker = ChangeEventBroker()
+    registry = background_compaction.BackgroundCompactions()
+    monkeypatch.setattr(background_compaction, "change_events", broker)
+    monkeypatch.setattr(events, "change_events", broker)
+    monkeypatch.setattr(events, "background_compactions", registry)
+    scope, other = (uuid4(), uuid4()), (uuid4(), uuid4())
+    pending = asyncio.Event()
+    for key in (scope, other):
+        registry.start(key, 1, "source", pending.wait)
+    try:
+        response = await sse_response(events, scope[0])
+        async with aclosing(response.body_iterator) as stream:
+            assert sse_hints(await anext(stream))[0]["compactingSessionIds"] == [str(scope[1])]
+            registry.discard(scope)
+            assert sse_hints(await anext(stream))[0]["compactingSessionIds"] == []
+    finally:
+        await registry.shutdown()
+
+
 async def test_changes_are_coalesced_and_isolated_by_owner():
     broker = ChangeEventBroker()
     alice, bob, session_id = uuid4(), uuid4(), uuid4()
@@ -370,7 +393,7 @@ async def test_stream_fallback_does_not_start_another_summary_query(monkeypatch,
         await started.wait()
         if fallback == "reset":
             broker.publish(user_id, {("all", None)})
-            assert sse_hints(await first) == [{"resource": "all", "sessionId": None}]
+            assert sse_hints(await first) == [{"resource": "all", "sessionId": None, "compactingSessionIds": []}]
         else:
             queued = {("messages", uuid4()) for _ in range(MAX_BATCH_CHANGES)}
             broker.publish(user_id, queued)

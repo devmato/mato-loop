@@ -230,11 +230,13 @@ async def _application_lifespan(_app: FastAPI):
         await CodingScheduler.stop()
         await TelegramScheduler.stop()
         await TeamsScheduler.stop()
+        from mato_loop_backend.agent.background_compaction import background_compactions
         from mato_loop_backend.agent.session_secrets import session_secrets
         from mato_loop_backend.execution.browsers import browser_coordinator
         from mato_loop_backend.integrations.mcp.oauth import oauth_logins
 
         await shell_jobs.shutdown()
+        await background_compactions.shutdown()
         await asyncio.gather(
             terminal_coordinator.shutdown(), browser_coordinator.shutdown(), AgentRuntime.shutdown(), voice_coordinator.shutdown()
         )

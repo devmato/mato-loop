@@ -649,6 +649,8 @@ The fitted summary input and retained recent text use the same chronological tra
 
 The summary model falls back to the active model and then a marked deterministic summary. One 20-second deadline, or a shorter configured timeout, covers model attempts/retries. Expiry cancels provider work; external cancellation still propagates. Required context that still cannot fit fails safely. The transcript exposes fallback status and persisted summary generations.
 
+Interactive chats prepare one draft per session ahead of the normal trigger by default. Preparation uses the same completed boundary (including tool batches within a long turn), prefix cache eligibility, model selection and fallback rules as foreground compaction. It does not change the run phase or write a checkpoint. At the trigger, use a matching draft only if the previous checkpoint, model binding and projected inputs still match and the retained history fits. Otherwise compact normally. Drafts expire after five minutes and do not survive restart or disabling the instance setting. Unused requests still cost tokens.
+
 If the chat provider rejects a request for context size before emitting text, reasoning or a tool-call signal, the run may persist one new checkpoint and resend the fitted request. Recovery uses the same protected history boundaries and never re-executes prior tools. If there is no eligible completed prefix or the resend is also rejected, the run fails with the context limit. A successful response allows recovery again on a later request. Local fitting errors and partial responses do not trigger recovery.
 
 ## Model Context Settings

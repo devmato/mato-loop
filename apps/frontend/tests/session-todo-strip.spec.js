@@ -9,10 +9,10 @@ vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 import SessionActivityStrip from '../src/features/chat/components/SessionActivityStrip.vue'
 
 let app, root
-function mount(todos) {
+function mount(todos, backgroundCompaction = ref(false)) {
   root = document.createElement('div')
   document.body.append(root)
-  app = createApp({ render: () => h(SessionActivityStrip, { todos: todos.value }) })
+  app = createApp({ render: () => h(SessionActivityStrip, { todos: todos.value, backgroundCompaction: backgroundCompaction.value }) })
   app.use(Quasar, quasarOptions)
   app.mount(root)
   return root.querySelector('button')
@@ -21,6 +21,15 @@ function mount(todos) {
 afterEach(() => {
   app?.unmount()
   root?.remove()
+})
+
+it('shows a non-interactive activity only while background compaction is running', async () => {
+  const running = ref(true)
+  expect(mount(ref([]), running)).toBeNull()
+  expect(root.querySelector('[role="status"]').textContent).toBe('Kontext wird verdichtet')
+  running.value = false
+  await nextTick()
+  expect(root.querySelector('[role="status"]')).toBeNull()
 })
 
 it('shows every task and updates progress as tasks change', async () => {

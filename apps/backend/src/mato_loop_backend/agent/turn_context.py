@@ -45,6 +45,7 @@ from mato_loop_backend.settings.models import (
     ModelConfig,
     TrustLevel,
     effective_model_pseudonymization,
+    effective_model_trust,
 )
 
 
@@ -89,7 +90,8 @@ async def build_turn_context(
     force_checkpoint: bool = False,
     turn_metadata: dict[UUID, dict] | None = None,
 ) -> tuple[ContextProjection, int, int]:
-    prefix_attempts = 0
+    user_id, session_id, run_id = session.user_id, session.id, run.id
+    prefix_attempts = {False: 0, True: 0}  # Independent budgets for foreground and speculative work.
 
     def on_compaction(reason: str, estimated: int, threshold: int) -> None:
         schedule_diagnostic_event(session.user_id, "context.compaction.started", component="agent",
@@ -98,8 +100,9 @@ async def build_turn_context(
                                       "triggerTokens": threshold,
                                   })
 
-    async def summarize(source: str | Callable[[int], str], output_tokens: int) -> SummaryResult:
-        await run_support._publish_run_phase(run.id, "compacting_context")
+    async def summarize(source: str | Callable[[int], str], output_tokens: int, background: bool = False) -> SummaryResult:
+        if not background:
+            await run_support._publish_run_phase(run_id, "compacting_context")
         last_summary_publish_at = 0.0
 
         async def on_update(text: str, is_fallback: bool) -> None:
@@ -109,7 +112,7 @@ async def build_turn_context(
                 return
             if text:
                 last_summary_publish_at = now
-            await run_events.publish(run.id, {
+            await run_events.publish(run_id, {
                 "type": "context.summary.updated",
                 "summary": {"content": text, "isFallback": is_fallback, "status": "streaming"},
             })
@@ -117,10 +120,10 @@ async def build_turn_context(
         return await runtime._summarize(
             source, output_tokens,
             ai_settings=ai_settings, active_model=model,
-            runtime_settings=settings, on_update=on_update,
-            user_id=session.user_id, session_id=session.id, run_id=run.id,
+            runtime_settings=settings, on_update=None if background else on_update,
+            user_id=user_id, session_id=session_id, run_id=run_id,
             **({"pseudonymization_enabled": True} if pseudonymization_enabled else {}),
-            **({"max_requests": max(0, settings.max_compaction_requests - prefix_attempts)} if prefix_attempts else {}),
+            **({"max_requests": settings.max_compaction_requests - prefix_attempts[background]} if prefix_attempts[background] else {}),
         )
 
     token_ratio = 1.0
@@ -128,11 +131,10 @@ async def build_turn_context(
     if pseudonymization_enabled is None:
         pseudonymization_enabled = effective_model_pseudonymization(request_options["provider"], model)
 
-    async def prefix_summary(source, limit, prefix):
-        nonlocal prefix_attempts
+    async def prefix_summary(source, limit, prefix, background):
         if ai_settings.compaction_model_id not in (None, model.id):
             reason = "helper-model"
-        elif prefix_attempts >= settings.max_compaction_requests:
+        elif prefix_attempts[background] >= settings.max_compaction_requests:
             reason = "request-budget"
         elif any(message.get("attachments") for message in prefix):
             reason = "attachments"
@@ -145,7 +147,8 @@ async def build_turn_context(
         # This path only consumes text; it rejects tool-call results without dispatching them.
         incremental = source.startswith(INCREMENTAL_SUMMARY)
         messages = ContextManager.summary_request(prefix, incremental=incremental)
-        await run_support._publish_run_phase(run.id, "compacting_context")
+        if not background:
+            await run_support._publish_run_phase(run_id, "compacting_context")
         try:
             chat = await ProviderService.prepare_request(messages=messages, **request_options)
             estimated = (math.ceil(chat.estimated_input_tokens * token_ratio) if counting_available
@@ -153,13 +156,13 @@ async def build_turn_context(
             reserve = min(output_token_limit(model, limit) or limit, 256)
             allocate_output_tokens(model, estimated, requested=limit, reserved_output_tokens=reserve,
                                    safety_reserve_tokens=settings.safety_reserve_tokens)
-            prefix_attempts += 1
+            prefix_attempts[background] += 1
             async with asyncio.timeout(settings.request_timeout_seconds), AsyncSessionFactory() as summary_db:
                 result = await ProviderService.complete(
                     summary_db, **request_options, messages=messages, max_output_tokens=limit,
                     estimated_input_tokens=estimated, reserved_output_tokens=reserve,
                     safety_reserve_tokens=settings.safety_reserve_tokens,
-                    usage_context=UsageContext(session.user_id, "compaction", session.id, run.id),
+                    usage_context=UsageContext(user_id, "compaction", session_id, run_id),
                 )
         except Exception as exc:
             run_support.logger.info("Prefix compaction unavailable: %s", exc.code if isinstance(exc, ProviderError) else type(exc).__name__)
@@ -258,6 +261,24 @@ async def build_turn_context(
         replay_binding = ProviderService.context_destination(
             request_options["provider"], trust_level, pseudonymization_enabled,
         )
+
+    def background_binding() -> tuple:
+        def destination(model, provider):
+            if not provider:
+                return None
+            metadata = model.discovery_metadata
+            return (model.id, model.model_id, metadata.get("api_model_id"), metadata.get("service_tier"),
+                    provider.id, provider.owner_id, provider.credential_id, provider.adapter_type,
+                    provider.config.get("base_url"), provider.config.get("api_type"), metadata.get("copilot_api_type"),
+                    effective_model_trust(provider, model), effective_model_pseudonymization(provider, model))
+
+        helper = run_support._model_for_id(ai_settings, ai_settings.compaction_model_id)
+        helper_provider = run_support._provider_for_model(ai_settings, helper) if helper is not None else None
+        return replay_binding, destination(model, request_options["provider"]), destination(helper, helper_provider)
+
+    background_enabled = (ai_settings._background_compaction_enabled and session.parent_session_id is None
+                          and session.session_type == "chat" and not run.automation_origin)
+
     round_observations.update((key, (host_context.get(key, ""), replay_binding)) for key in sorted(DESTINATION_CONTEXT))
     round_observations.update((key, (text, replay_binding)) for key, text in host_context.items())
     projection_started = time.monotonic()
@@ -319,6 +340,7 @@ async def build_turn_context(
                     preview_cache=preview_cache,
                     force_checkpoint=force_checkpoint,
                     on_compaction=on_compaction if getattr(run, "_diagnostics_active", False) is True else None,
+                    background_binding=background_binding if background_enabled else None,
                 )
                 memory_count = candidate_memory_count
                 episode_count = candidate_episode_count

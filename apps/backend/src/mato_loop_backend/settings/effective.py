@@ -207,6 +207,7 @@ async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal
             instance.profile_models[profile_id] = inherited.model_copy(update=fields)
 
     general = await SettingsStore.load_optional(db, GeneralSettings) or GeneralSettings()
+    instance._background_compaction_enabled = general.background_compaction_enabled
     if not general.model_trust_enabled:
         for provider in instance.providers:
             provider.trust_level = TrustLevel.PRIVATE

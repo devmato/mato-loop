@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 from copy import deepcopy
@@ -5041,6 +5042,59 @@ async def test_compaction_preserves_history_and_records_stable_summary_boundary(
     assert not any(message.get("attachments") for message in projection.messages)
 
 
+@pytest.mark.parametrize("changed", [None, "history", "provider", "failure", "oversized", "cancelled"])
+async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(changed):
+    from mato_loop_backend.agent.background_compaction import background_compactions
+
+    session = _session()
+    session.user_id = uuid4()
+    records = [_message(session.id, "user", "Old question"), _message(session.id, "assistant", "Old answer"),
+               _message(session.id, "user", "Intermediate question"), _message(session.id, "assistant", "Intermediate answer")]
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    summary = SummaryResult("Summary", None, used_prefix=True)
+    first = {"failure": TimeoutError(), "oversized": SummaryResult("x" * 8_000, None),
+             "cancelled": asyncio.CancelledError()}.get(changed, summary)
+    summarize_prefix = AsyncMock(side_effect=[first, summary])
+    scope = (session.user_id, session.id)
+    model = _model(context_window_tokens=10_000)
+    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible")
+
+    def binding():
+        return model.id, provider.config
+
+    async def estimate(messages):
+        ids = {message.get("source_message_id") for message in messages}
+        return (8_500 if len(records) > 4 else 7_000) if str(records[0].id) in ids else 600
+
+    async def build():
+        return await ContextManager.build(
+            db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+            model=model, settings=_settings(), estimate_request=estimate,
+            summarize=AsyncMock(), summarize_prefix=summarize_prefix, background_binding=binding,
+        )
+
+    try:
+        assert not (await build()).compacted
+        db.add.assert_not_called()
+        draft = background_compactions.drafts[scope]
+        await asyncio.wait((draft.task,))
+        assert summarize_prefix.await_args.args[-1] is True
+        if changed == "history":
+            records[0].content = "Edited question"
+        elif changed == "provider":
+            provider.config["base_url"] = "https://different.example"
+        records.append(_message(session.id, "user", "Newest question"))
+        projection = await build()
+        assert projection.context_summary.covered_through_message_id == records[3 if changed else 1].id
+        assert summarize_prefix.await_count == 1 + int(changed is not None)
+        assert checkpoint_header(projection.context_summary.content)["acceptedPrefix"]
+        if not changed:
+            assert [message.get("source_message_id") for message in projection.messages].count(str(records[3].id)) == 1
+    finally:
+        background_compactions.discard(scope)
+
+
 async def test_overflow_recovery_checkpoints_even_below_soft_limit():
     from mato_loop_backend.agent.interaction_context import run_records
 
@@ -5229,7 +5283,7 @@ async def test_fitted_compaction_receives_the_decision_behind_a_short_continue()
     db.scalar.return_value = None
     inputs = []
 
-    async def summarize_fitted(fit_source, _output_tokens):
+    async def summarize_fitted(fit_source, _output_tokens, _background):
         inputs.append(fit_source(7_500))
         return SummaryResult("Continue the approved Shell job work.", None)
 
@@ -5753,6 +5807,47 @@ def test_fitted_summary_preserves_followup_when_output_does_not_fit() -> None:
     assert len(source) <= 900 and all(part in source for part in (
         reply.content, str(result.id), '"failed":2', '"value":12.75',
     )) and "Too much output. " * 50 not in source
+
+
+async def test_background_compaction_reuses_completed_batches_in_one_long_turn():
+    from mato_loop_backend.agent.background_compaction import background_compactions
+
+    session = _session()
+    session.user_id = uuid4()
+    scope = session.user_id, session.id
+    records = [_message(session.id, "user", "Keep checking")]
+    for index in range(4):
+        records.extend(_tool_segment(session.id, index))
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    fitted = AsyncMock(return_value=SummaryResult("Continue checking.", None))
+    model = _model(context_window_tokens=20_000)
+
+    async def estimate(messages):
+        if any(m.get("source_message_id") == str(records[1].id) for m in messages):
+            return 17_000 if len(records) > 13 else 14_000
+        return 2_000
+
+    async def build():
+        return await ContextManager.build(
+            db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+            model=model, settings=_settings(), estimate_request=estimate, summarize=AsyncMock(),
+            summarize_fitted=fitted, background_binding=lambda: (model.id,),
+        )
+
+    try:
+        assert not (await build()).compacted
+        records.extend(_tool_segment(session.id, 4)[:2])  # Incomplete batch.
+        projection = await build()
+        fitted.assert_awaited_once()
+        assert fitted.await_args.args[-1] is True
+        assert projection.context_summary.covered_through_message_id == records[6].id
+        assert [m.get("source_message_id") for m in projection.messages].count(str(records[0].id)) == 1
+        assert [m["tool_call_id"] for m in projection.messages if m["role"] == "tool"] == [
+            f"check-{index}-{part}" for index in (2, 3, 4) for part in range(2)
+        ]
+    finally:
+        background_compactions.discard(scope)
 
 
 async def test_long_turn_compaction_keeps_pending_call_out_of_summary() -> None:

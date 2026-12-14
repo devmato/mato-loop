@@ -8,7 +8,7 @@ import math
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 import mato_loop_backend.agent.projection as agent_projection
+from mato_loop_backend.agent.background_compaction import background_compactions
 from mato_loop_backend.agent.interaction_context import (
     is_current_user_record,
     projection_copy,
@@ -48,7 +49,7 @@ from mato_loop_backend.settings.models import AgentRuntimeSettings, ModelConfig
 logger = logging.getLogger(__name__)
 
 SummaryCallback = Callable[[str, int], Awaitable[SummaryResult]]
-PrefixSummaryCallback = Callable[[str, int, list[dict[str, Any]]], Awaitable[SummaryResult | None]]
+PrefixSummaryCallback = Callable[[str, int, list[dict[str, Any]], bool], Awaitable[SummaryResult | None]]
 
 
 EstimateCallback = Callable[[list[dict[str, Any]]], Awaitable[int]]
@@ -583,7 +584,7 @@ class ContextManager:
         settings: AgentRuntimeSettings,
         summarize: SummaryCallback,
         estimate_request: EstimateCallback,
-        summarize_fitted: Callable[[Callable[[int], str], int], Awaitable[SummaryResult]] | None = None,
+        summarize_fitted: Callable[[Callable[[int], str], int, bool], Awaitable[SummaryResult]] | None = None,
         summarize_prefix: PrefixSummaryCallback | None = None,
         memory_context: str | None = None,
         memory_contexts: dict[UUID, str] | None = None,
@@ -600,6 +601,7 @@ class ContextManager:
         preview_cache: ToolPreviewCache | None = None,
         force_checkpoint: bool = False,
         on_compaction: Callable[[str, int, int], None] | None = None,
+        background_binding: Callable[[], tuple] | None = None,
     ) -> ContextProjection:
         """Budget original projections with raw request estimates, before slack and safety."""
         provider_estimate = estimate_request
@@ -849,8 +851,6 @@ class ContextManager:
 
         messages, estimated = await project(latest, active_records)
         checkpoint_reason = "provider-overflow" if force_checkpoint else "context-limit"
-        if not force_checkpoint and estimated <= max(1, trigger_tokens):
-            return await finish(messages, estimated)
 
         async def fit_new_previews(goal: int, *, latest_only: bool = False) -> None:
             nonlocal estimated
@@ -878,21 +878,15 @@ class ContextManager:
         ) and any(
             message.get(agent_projection._HOST_FRESH_TOOL_PREVIEW) for message in messages
         )
-        if not force_checkpoint and extending_previews and estimated <= input_budget:
-            return await finish(messages, estimated)
         fit_goal = min(trigger_tokens, input_budget) - reserved_output_tokens
-        await fit_new_previews(fit_goal, latest_only=True)
-        if not force_checkpoint and (
-            estimated <= trigger_tokens or (extending_previews and estimated <= input_budget)
-        ):
-            return await finish(messages, estimated)
-        trigger_estimate = estimated
 
         first_active = canonical_positions[latest.covered_through_message_id] + 1 if latest else 0
-        def checkpoint_boundary(turns: int, *, within_turn: bool) -> int:
+        def checkpoint_boundary(turns: int, *, within_turn: bool, limit: int | None = None) -> int:
             boundary = agent_projection._compaction_boundary(
                 active_records, agent_projection._protected_start(active_records, turns), within_turn=within_turn,
             )
+            if limit is not None:
+                boundary = min(boundary, limit)
             # Only canonical completed prefixes may become shared durable summaries.
             boundary = min(boundary, next((i for i, item in enumerate(active_records)
                 if getattr(item, "_interleaved_review", False) or getattr(item, "_parallel_history", False)
@@ -908,40 +902,29 @@ class ContextManager:
                 boundary = agent_projection._compaction_boundary(active_records, boundary - 1, within_turn=False)
             return boundary
 
-        protected_start = checkpoint_boundary(settings.protected_recent_turns, within_turn=force_checkpoint or estimated > trigger_tokens)
+        target_tokens = min(trigger_tokens, max(256, int(input_budget * settings.compaction_target_ratio)))
+        summary_reserve = max(256, target_tokens // 3)
+        summary_overhead = math.ceil(2_256 / characters_per_token)
+
+        scope = (chat_session.user_id, chat_session.id) if background_binding is not None else None
+        draft = background_compactions.drafts.get(scope) if scope else None
+        limit = input_budget if extending_previews else trigger_tokens
+        if force_checkpoint or estimated > limit:
+            await fit_new_previews(fit_goal, latest_only=True)
+        background = not force_checkpoint and estimated <= limit
+        if background and (not scope or draft or estimated < trigger_tokens - min(60_000, trigger_tokens // 4)):
+            return await finish(messages, estimated)
+
+        trigger_estimate = estimated
+        protected_start = checkpoint_boundary(settings.protected_recent_turns, within_turn=True)
         if force_checkpoint and not protected_start:
             protected_start = checkpoint_boundary(1, within_turn=True)
             if not protected_start:
                 raise ContextError("agent.contextWindowExceeded")
-        # A completed turn belongs to the old prefix. Replace it at a summary boundary,
-        # rather than changing previously sent result pages in place to fit the next turn.
-        compacted = False
-        target_tokens = min(trigger_tokens, max(256, int(input_budget * settings.compaction_target_ratio)))
-        summary_reserve = max(256, target_tokens // 3)
-        summary_overhead = math.ceil(2_256 / characters_per_token)
         base_messages = messages
         base_skill_results = skill_results or {}
 
-        async def fit_retained_history(boundary: int) -> None:
-            nonlocal messages, estimated
-            messages, estimated = await project(None, active_records[boundary:])
-            await fit_new_previews(max(0, target_tokens - summary_reserve - summary_overhead))
-
-        if protected_start or latest is not None:
-            await fit_retained_history(protected_start)
-        elif estimated > input_budget:
-            await fit_new_previews(fit_goal)
-        if estimated > input_budget:
-            # Recent completed turns are a preference, not a reason to block a follow-up.
-            later = checkpoint_boundary(1, within_turn=False)
-            if later > protected_start:
-                protected_start = later
-                await fit_retained_history(protected_start)
-        if protected_start or latest is not None:
-            prefix = active_records[:protected_start]
-            suffix = active_records[protected_start:]
-            # Keep the newest completed messages as bounded text beside the summary.
-            tail_tokens = max(0, min(15_000, target_tokens - estimated - summary_reserve - summary_overhead))
+        def prepare(prefix, suffix):
             # Use projected session history. Omit inactive skill results because their
             # separate availability notice is not part of the transcript.
             wire_history = {message.get("source_message_id"): message
@@ -963,48 +946,108 @@ class ContextManager:
                     run_id = (item.provider_data or {}).get("_matoloop", {}).get("runId")
                     entry.provider_data = {"_matoloop": {"runId": run_id}} if run_id else {}
                     transcript.append(entry)
-            names, withheld = agent_projection._summary_tool_context(transcript)
-            recent = agent_projection._checkpoint_tail(
-                transcript, int(tail_tokens * characters_per_token), names, withheld,
-                keep_all=bool(latest is not None and agent_projection._CHECKPOINT_RECENT_OPEN in latest.content),
-            )
-            # First try all completed exchanges, including the last request's exact wire history.
+            tools = agent_projection._summary_tool_context(transcript)
+            # Keep the worker independent of the run's ORM objects and transaction.
+            previous = SimpleNamespace(content=latest.content, is_fallback=latest.is_fallback) if latest else None
+
+            def fit_source(limit):
+                return agent_projection._summary_source(previous, transcript, max_characters=limit, projected_tools=tools)
+
             cut = next((i for i, message in enumerate(base_messages)
                         if suffix and message.get("source_message_id") == str(suffix[0].id)), 0)
-            prefix_skip_reason = None
+            wire_prefix = []
             if not summarize_prefix or not cut:
-                prefix_skip_reason = "no-prefix"
+                reason = "no-prefix"
             elif current_user is not None and any(item.id == current_user.id for item in prefix):
-                prefix_skip_reason = "current-user"
-            elif agent_projection._PROTECTED_RESULTS.intersection(names.values()):
-                prefix_skip_reason = "reference-only-tool-result"
+                reason = "current-user"
+            elif agent_projection._PROTECTED_RESULTS.intersection(tools[0].values()):
+                reason = "reference-only-tool-result"
+            else:
+                reason = None
+                wire_prefix = [dict(message) for message in base_messages[:cut]]
+                agent_projection._strip_projection_metadata(wire_prefix)
 
-            def fit_source(limit: int) -> str:
-                return agent_projection._summary_source(latest, transcript, max_characters=limit,
-                                                        projected_tools=(names, withheld))
+            async def generate(output_tokens: int = summary_reserve) -> SummaryResult:
+                source_limit = int(max(0, input_budget - summary_overhead - reserved_output_tokens) * characters_per_token)
+                result = None
+                if wire_prefix:
+                    result = await summarize_prefix(fit_source(source_limit), output_tokens, wire_prefix, background)
+                elif summarize_prefix is not None:
+                    logger.info("Prefix compaction skipped: %s", reason)
+                if result is None:
+                    result = (await summarize_fitted(fit_source, output_tokens, background) if summarize_fitted
+                              else await summarize(fit_source(source_limit), output_tokens))
+                if (previous and not result.is_fallback and fit_source(0).startswith(agent_projection.INCREMENTAL_SUMMARY)
+                        and agent_projection.valid_compaction_summary(result.content.strip(), incremental=True)):
+                    merged = agent_projection.merge_compaction_summary(agent_projection.checkpoint_text(previous.content), result.content.strip())
+                    return replace(result, content=merged)
+                return result
 
-            source = fit_source(int(max(0, input_budget - summary_overhead - reserved_output_tokens) * characters_per_token))
-            output_tokens = max(1, input_budget - estimated - summary_overhead
-                                - agent_projection.estimate_tokens(recent, characters_per_token))
-            result = None
+            fingerprint = None
+            if (background or draft) and transcript:
+                # Bind both the fitted transcript and the extra inputs visible to prefix requests.
+                payload = (background_binding(), latest.id if latest else None, [item.id for item in prefix],
+                           fit_source(None), wire_prefix, tool_schemas if wire_prefix else None)
+                fingerprint = context_digest(json.dumps(payload, sort_keys=True, default=str, ensure_ascii=False))
+            return generate, fingerprint, reason, transcript, tools
+
+        if draft and (force_checkpoint or trigger_estimate > trigger_tokens * 1.4
+                      or checkpoint_boundary(settings.protected_recent_turns, within_turn=True, limit=draft.boundary) != draft.boundary):
+            background_compactions.discard(scope)
+            draft = None
+
+        # Try the held boundary first. A stale or oversized draft falls through to the current one.
+        boundary = draft.boundary if draft else protected_start
+        result = None
+        while True:
+            prefix, suffix = active_records[:boundary], active_records[boundary:]
+            if not background and (prefix or latest):
+                messages, estimated = await project(None, suffix)
+                await fit_new_previews(max(0, target_tokens - summary_reserve - summary_overhead))
+            elif estimated > input_budget:
+                await fit_new_previews(fit_goal)
+            if estimated > input_budget and not draft:
+                later = checkpoint_boundary(1, within_turn=False)
+                if later > boundary:
+                    boundary = later
+                    continue
+            if not prefix and (background or latest is None):
+                break
+            generate, fingerprint, reason, transcript, tools = prepare(prefix, suffix)
+            if background and fingerprint:
+                background_compactions.start(scope, boundary, fingerprint, generate)
+            if draft:
+                available = target_tokens - estimated - summary_overhead
+                result = await background_compactions.take(scope, draft, fingerprint if available > 0 else None)
+                tokens = agent_projection.estimate_tokens(result.content, characters_per_token) if result else 0
+                if not result or result.is_fallback or not result.content.strip() or tokens > available:
+                    draft = result = None
+                    if boundary != protected_start or estimated > input_budget:
+                        boundary = protected_start
+                        continue
+                else:
+                    summary_reserve = max(summary_reserve, tokens)
+            break
+
+        if background:
+            return await finish(messages, estimated)
+        compacted = bool(prefix or latest)
+        if compacted:
+            # Keep the newest completed messages as bounded text beside the summary.
+            tail_tokens = max(0, min(15_000, target_tokens - estimated - summary_reserve - summary_overhead))
+            recent = agent_projection._checkpoint_tail(
+                transcript, int(tail_tokens * characters_per_token), *tools,
+                keep_all=bool(latest is not None and agent_projection._CHECKPOINT_RECENT_OPEN in latest.content),
+            )
             if on_compaction is not None:
                 on_compaction(checkpoint_reason, trigger_estimate, trigger_tokens)
-            if prefix_skip_reason is None and summarize_prefix is not None:
-                summary_prefix = [dict(message) for message in base_messages[:cut]]
-                agent_projection._strip_projection_metadata(summary_prefix)
-                result = await summarize_prefix(source, output_tokens, summary_prefix)
-            elif summarize_prefix is not None:
-                logger.info("Prefix compaction skipped: %s", prefix_skip_reason)
             if result is None:
-                result = (await summarize_fitted(fit_source, output_tokens) if summarize_fitted is not None
-                          else await summarize(source, output_tokens))
+                output_tokens = max(1, input_budget - estimated - summary_overhead
+                                    - agent_projection.estimate_tokens(recent, characters_per_token))
+                result = await generate(output_tokens)
             content = result.content.strip()
             if not content:
                 raise ContextError("agent.compactionFailed")
-            if latest is not None and source.startswith(agent_projection.INCREMENTAL_SUMMARY) and not result.is_fallback and agent_projection.valid_compaction_summary(
-                content, incremental=True,
-            ):
-                content = agent_projection.merge_compaction_summary(agent_projection.checkpoint_text(latest.content), content)
             if prefix:
                 covered_through_message_id = max(prefix, key=lambda item: canonical_positions[item.id]).id
             else:
@@ -1017,7 +1060,7 @@ class ContextManager:
                 "acceptedPrefix": result.used_prefix,
                 "cachedInputTokens": result.cached_input_tokens,
                 **({"anchorMessageId": anchor_id} if anchor_id else {}),
-                **({"prefixSkipReason": prefix_skip_reason} if summarize_prefix and prefix_skip_reason else {}),
+                **({"prefixSkipReason": reason} if summarize_prefix and reason else {}),
             }) + "\n" + content
             pending_summary = ContextSummary(
                 id=uuid4(),
@@ -1031,7 +1074,6 @@ class ContextManager:
             )
             latest = pending_summary
             messages, estimated = await project(latest, suffix)
-            compacted = True
             await fit_new_previews(target_tokens)
 
         if estimated > input_budget and latest is not None and "skillCheckpoint" not in agent_projection.checkpoint_header(latest.content):

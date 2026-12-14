@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.agent.background_compaction import background_compactions
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.diagnostics.service import prune_diagnostic_events
@@ -30,6 +31,7 @@ def _payload(settings: GeneralSettings, request: Request) -> dict:
         "publicUrlSource": source,
         "modelTrustEnabled": settings.model_trust_enabled,
         "agentAutoUpdateEnabled": settings.agent_auto_update_enabled,
+        "backgroundCompactionEnabled": settings.background_compaction_enabled,
         "warnChatInteractivePreview": settings.warn_chat_interactive_preview,
         "warnFileHtmlPreview": settings.warn_file_html_preview,
         "debugStorageBudgetMb": settings.debug_storage_budget_mb,
@@ -61,7 +63,7 @@ async def update_general_settings(
         settings.model_trust_enabled = payload.model_trust_enabled
     if "agent_auto_update_enabled" in payload.model_fields_set:
         settings.agent_auto_update_enabled = payload.agent_auto_update_enabled
-    for field in ("warn_chat_interactive_preview", "warn_file_html_preview"):
+    for field in ("background_compaction_enabled", "warn_chat_interactive_preview", "warn_file_html_preview"):
         if field in payload.model_fields_set:
             setattr(settings, field, getattr(payload, field))
     if "debug_storage_budget_mb" in payload.model_fields_set:
@@ -71,6 +73,8 @@ async def update_general_settings(
     result = _payload(settings, request)
     await SettingsStore.save(db, settings)
     await db.commit()
+    if "background_compaction_enabled" in payload.model_fields_set:
+        background_compactions.set_enabled(settings.background_compaction_enabled)
     if auto_update_changed:
         schedule_auto_updates()
     return result

@@ -237,3 +237,17 @@ async def test_auto_update_default_triggers_connected_agents_only_on_change(monk
     await general_settings.update_general_settings(general_settings.GeneralSettingsUpdate(modelTrustEnabled=False), http_request, db)
     assert result["agentAutoUpdateEnabled"] is True
     schedule.assert_called_once_with()
+
+
+async def test_background_compaction_can_be_disabled_for_the_instance(monkeypatch, http_request):
+    settings = GeneralSettings()
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=settings))
+    save = AsyncMock()
+    monkeypatch.setattr(SettingsStore, "save", save)
+    switch = Mock()
+    monkeypatch.setattr(general_settings.background_compactions, "set_enabled", switch)
+    result = await general_settings.update_general_settings(
+        general_settings.GeneralSettingsUpdate(backgroundCompactionEnabled=False), http_request, AsyncMock(),
+    )
+    assert result["backgroundCompactionEnabled"] is save.await_args.args[1].background_compaction_enabled is False
+    switch.assert_called_once_with(False)
