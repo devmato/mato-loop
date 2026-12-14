@@ -35,9 +35,15 @@ if [[ "${1:-}" == --self-test ]]; then
     test_config="$(mktemp -d)"
     trap 'rm -rf "$test_config"' EXIT
     printf '{"auths":{"docker.io":{"auth":"synthetic"}}}\n' > "$test_config/config.json"
-    docker() { [[ "$1" != build ]] || cmp -s "$EXPECTED_CONFIG" "$DOCKER_CONFIG/config.json"; }
+    docker() {
+        if [[ "$1" == build ]]; then
+            cmp -s "$EXPECTED_CONFIG" "$DOCKER_CONFIG/config.json" || return 1
+            [[ " $* " == *' --provenance=false '* && " $* " == *' --label org.opencontainers.image.source='* ]]
+        fi
+    }
     export -f docker
-    EXPECTED_CONFIG="$test_config/config.json" DOCKER_CONFIG="$test_config" \
+    CONTAINER_REGISTRY=ghcr.io GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=test/repo \
+        EXPECTED_CONFIG="$test_config/config.json" DOCKER_CONFIG="$test_config" \
         bash "$0" build matoloop-server . apps/backend/Dockerfile
 
     # A retried publication must alias the already published fixed image, not the fresh build.
@@ -112,6 +118,11 @@ LABELS=(--label "org.opencontainers.image.created=$CREATED"
     --label "org.opencontainers.image.revision=$REVISION"
     --label "org.opencontainers.image.version=$VERSION")
 BUILD_ARGS=(--build-arg "BUILD_REVISION=$REVISION" --build-arg "MATOLOOP_VERSION=$VERSION")
+if [[ "${CONTAINER_REGISTRY:-}" == ghcr.io && ( "$IMAGE" == matoloop-server || "$IMAGE" == matoloop-relay ) ]]; then
+    # Create new GHCR packages with the repository-labelled image, not a separate
+    # untagged attestation manifest racing the image on the first push.
+    BUILD_ARGS+=(--provenance=false)
+fi
 if [[ -n "${GITHUB_SERVER_URL:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
     LABELS+=(--label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")
 fi
