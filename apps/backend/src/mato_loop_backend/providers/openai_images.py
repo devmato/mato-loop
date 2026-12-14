@@ -125,14 +125,16 @@ async def generate_image(
     steps: int | None = None,
     cfg_scale: float | None = None,
     seed: int | None = None,
+    send_response_format: bool = True,
     timeout: float = 300,
 ) -> tuple[bytes, dict[str, Any]]:
     payload: dict[str, Any] = {
         "model": model,
         "prompt": prompt,
         "n": 1,
-        "response_format": "b64_json",
     }
+    if send_response_format:
+        payload["response_format"] = "b64_json"
     for key, value in (("size", size), ("steps", steps), ("cfg_scale", cfg_scale), ("seed", seed)):
         if value is not None:
             payload[key] = value

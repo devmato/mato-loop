@@ -148,6 +148,18 @@ it('recognizes a saved Kimi connection without replacing its protocol, name, or 
   }))
 })
 
+it('saves the image response format opt-out for an OpenAI-compatible provider', async () => {
+  const { updateProvider } = await mountDialog(ProviderConfigDialog, { provider: {
+    id: 'images', name: 'Bilder', adapterType: 'openai-compatible',
+    config: { baseUrl: 'https://images.example/mai/v1' }
+  } })
+  document.querySelector('.provider-dialog .q-checkbox').click()
+  save('Änderungen speichern')
+  await vi.waitFor(() => expect(updateProvider).toHaveBeenCalledWith('images', expect.objectContaining({
+    send_image_response_format: false
+  })))
+})
+
 it.each([
   ['Azure', 'azure-openai-realtime', 'https://my-resource.openai.azure.com'],
   ['OpenAI-kompatibel', 'openai-realtime', 'https://voice.example.com/custom/v1']
