@@ -5,7 +5,7 @@
         <q-resize-observer :debounce="0" @resize="updateArrows" />
         <q-btn
           v-if="hasOverflow" dense round unelevated size="sm" icon="chevron_left"
-          class="col-auto app-surface all-pointer-events" :class="{ invisible: !canScrollLeft }"
+          class="col-auto app-surface all-pointer-events touch-hide" :class="{ invisible: !canScrollLeft }"
           :aria-controls="chipsId" aria-label="Aktivitäten nach links scrollen" @click="scrollChips(-1)"
         />
         <div :id="chipsId" ref="viewport" class="col-shrink scroll-x hide-scrollbar all-pointer-events" @scroll="updateArrows">
@@ -60,7 +60,7 @@
         </div>
         <q-btn
           v-if="hasOverflow" dense round unelevated size="sm" icon="chevron_right"
-          class="col-auto app-surface all-pointer-events" :class="{ invisible: !canScrollRight }"
+          class="col-auto app-surface all-pointer-events touch-hide" :class="{ invisible: !canScrollRight }"
           :aria-controls="chipsId" aria-label="Aktivitäten nach rechts scrollen" @click="scrollChips(1)"
         />
       </div>

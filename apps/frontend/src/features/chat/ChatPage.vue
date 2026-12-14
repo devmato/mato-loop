@@ -114,9 +114,8 @@
           :shell-stop-disabled="!canStopShellJob"
           @shell-job-action="runShellJobAction"
         >
-          <template #end>
+          <template v-if="!composerReadOnly && showScrollToBottom" #end>
             <q-btn
-              v-if="!composerReadOnly && showScrollToBottom"
               class="chat-scroll-to-bottom"
               round
               unelevated
