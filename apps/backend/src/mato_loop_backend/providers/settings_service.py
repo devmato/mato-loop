@@ -406,11 +406,17 @@ class ProviderSettingsService:
         delete_credential: CredentialDelete,
     ) -> LlmProviderConfig:
         credential_id = provider_config.credential_id if provider_config else None
-        previous_config = dict(provider_config.config) if provider_config else None
         stripped_key = api_key.strip() if api_key else ""
+        connection_changed = False
+        if provider_config is not None:
+            previous_connection = dict(provider_config.config)
+            next_connection = dict(config)
+            previous_connection.pop("send_image_response_format", None)
+            next_connection.pop("send_image_response_format", None)
+            connection_changed = previous_connection != next_connection or bool(stripped_key) or remove_api_key
         invalidated_model_ids = (
             {item.id for item in settings.models if item.provider_id == provider_config.id}
-            if provider_config is not None and (previous_config != config or stripped_key or remove_api_key)
+            if provider_config is not None and connection_changed
             else set()
         )
         private_candidates = private_models(settings, invalidated_model_ids) if invalidated_model_ids else set()
@@ -452,9 +458,7 @@ class ProviderSettingsService:
             provider_config.websocket_enabled = websocket_enabled
         provider_config.credential_id = credential_id
         provider_config.config = config
-        if previous_config is not None and (
-            previous_config != config or bool(stripped_key) or remove_api_key
-        ):
+        if connection_changed:
             provider_config.models_last_synced_at = None
             for item in settings.models:
                 if item.provider_id == provider_config.id:

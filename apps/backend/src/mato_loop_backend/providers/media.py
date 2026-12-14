@@ -266,6 +266,7 @@ async def _generate_image_with_openai(
         steps=request.steps,
         cfg_scale=request.cfg_scale,
         seed=request.seed,
+        send_response_format=resolved.provider.config.get("send_image_response_format", True),
         timeout=request.timeout,
     )
 

@@ -238,6 +238,7 @@ class OpenAIProviderRequest(ApiRequest):
     name: str = Field(min_length=1, max_length=160)
     base_url: HttpUrl
     api_type: Literal["chat_completions", "responses"] = "chat_completions"
+    send_image_response_format: bool = True
     api_key: str | None = None
     remove_api_key: bool = False
     trust_level: TrustLevel = TrustLevel.PUBLIC
@@ -360,12 +361,12 @@ def _model(settings: AiSettingsBase, model_id: UUID) -> ModelConfig:
 
 
 def _provider_config_payload(config: dict[str, Any]) -> dict[str, Any]:
-    payload = {key: value for key, value in config.items() if key not in {"base_url", "api_type"}}
-    if "base_url" in config:
-        payload["baseUrl"] = config["base_url"]
-    if "api_type" in config:
-        payload["apiType"] = config["api_type"]
-    return payload
+    aliases = {
+        "base_url": "baseUrl",
+        "api_type": "apiType",
+        "send_image_response_format": "sendImageResponseFormat",
+    }
+    return {aliases.get(key, key): value for key, value in config.items()}
 
 
 def _quota_fetcher(provider: LlmProviderConfig):
@@ -525,6 +526,16 @@ async def _save_openai_provider(
     adapter_type: str = "openai-compatible",
 ) -> dict[str, Any]:
     base_url = str(payload.base_url).rstrip("/")
+    config: dict[str, Any] = {"base_url": base_url}
+    if adapter_type == "openai-compatible":
+        config["api_type"] = payload.api_type
+        send_image_response_format = (
+            provider.config.get("send_image_response_format", True)
+            if provider is not None and "send_image_response_format" not in payload.model_fields_set
+            else payload.send_image_response_format
+        )
+        if not send_image_response_format:
+            config["send_image_response_format"] = False
     if adapter_type == "anthropic":
         if base_url != ANTHROPIC_BASE_URL:
             raise ApiError(400, "provider.configurationInvalid", field="base_url")
@@ -537,10 +548,7 @@ async def _save_openai_provider(
             adapter_type=adapter_type,
             credential_kind=f"{adapter_type}-api-key",
             name=payload.name,
-            config={
-                "base_url": base_url,
-                **({"api_type": payload.api_type} if adapter_type == "openai-compatible" else {}),
-            },
+            config=config,
             api_key=payload.api_key,
             remove_api_key=payload.remove_api_key,
             trust_level=payload.trust_level,

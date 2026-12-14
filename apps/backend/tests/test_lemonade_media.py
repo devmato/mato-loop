@@ -38,9 +38,15 @@ def _png() -> bytes:
     return buffer.getvalue()
 
 
-@pytest.mark.parametrize("options", [{}, {"size": "512x512", "steps": 4, "cfg_scale": 1.5, "seed": 0}])
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"size": "512x512", "steps": 4, "cfg_scale": 1.5, "seed": 0}, {"send_response_format": False}],
+)
 async def test_generate_image_sends_strict_payload_and_decodes_result(monkeypatch, options) -> None:
     image = b"\x89PNG\r\n\x1a\nimage"
+    expected_options = {key: value for key, value in options.items() if key != "send_response_format"}
+    if options.get("send_response_format", True):
+        expected_options["response_format"] = "b64_json"
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == "https://lemonade.test/v1/images/generations"
@@ -49,8 +55,7 @@ async def test_generate_image_sends_strict_payload_and_decodes_result(monkeypatc
             "model": "SD-Turbo",
             "prompt": "Bergsee",
             "n": 1,
-            "response_format": "b64_json",
-            **options,
+            **expected_options,
         }
         return httpx.Response(
             200,

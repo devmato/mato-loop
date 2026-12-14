@@ -105,6 +105,12 @@
             label="API-Protokoll"
             :options="apiTypes"
           />
+          <q-checkbox dense
+            v-if="providerType === 'openai-compatible'"
+            v-model="form.send_image_response_format"
+            class="provider-form-section"
+            label="Bei der Bildgenerierung response_format mitsenden"
+          />
           <q-input dense
             v-model="form.api_key"
             outlined
@@ -392,6 +398,7 @@ function defaultForm(type = null) {
     name: defaultName[type] || '',
     base_url: isKimi ? 'https://api.kimi.ai/coding/v1' : type === 'anthropic' ? 'https://api.anthropic.com/v1' : '',
     api_type: isKimi ? 'responses' : 'chat_completions',
+    send_image_response_format: true,
     api_key: '',
     remove_api_key: false,
     trust_level: isLemonade ? 'private' : 'public',
@@ -446,6 +453,7 @@ function initialize() {
     name: props.provider.name,
     base_url: baseUrl,
     api_type: props.provider.config?.apiType || props.provider.config?.api_type || 'chat_completions',
+    send_image_response_format: props.provider.config?.sendImageResponseFormat !== false,
     trust_level: props.provider.trustLevel || 'public',
     pseudonymization_enabled: props.provider.pseudonymizationEnabled === true,
     websocket_enabled: props.provider.websocketEnabled !== false,
@@ -468,6 +476,7 @@ async function saveConfiguredProvider() {
     if (!isGitHubCopilot.value) payload.base_url = form.base_url.trim()
     else payload.websocket_enabled = form.websocket_enabled
     if (isOpenAICompatible.value) payload.api_type = form.api_type
+    if (providerType.value === 'openai-compatible') payload.send_image_response_format = form.send_image_response_format
     if (isGitHubCopilot.value && payload.remove_api_key && !await confirm(
       'Gespeicherten Token entfernen? GitHub Copilot ist in MatoLoop erst wieder verfügbar, wenn du einen neuen Token hinterlegst.',
       'GitHub-Token entfernen',
