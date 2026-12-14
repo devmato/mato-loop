@@ -140,7 +140,10 @@ async def delete_session_browser_data(
         raise SessionServiceError(409, exc.code, params=exc.params) from exc
 
 
-def _latest_model_context(provider_data: Any) -> dict[str, int | str] | None:
+ModelContext = dict[str, int | str | dict[str, int]]
+
+
+def _latest_model_context(provider_data: Any) -> ModelContext | None:
     runtime_data = provider_data.get("_matoloop") if isinstance(provider_data, dict) else None
     performance = runtime_data.get("performance") if isinstance(runtime_data, dict) else None
     if not isinstance(performance, dict):
@@ -150,11 +153,15 @@ def _latest_model_context(provider_data: Any) -> dict[str, int | str] | None:
     if type(estimated) is not int or estimated < 0 or type(budget) is not int or budget <= 0:
         return None
     model_name = runtime_data.get("modelName")
-    measurement: dict[str, int | str] = {
+    measurement: ModelContext = {
         "estimatedInputTokens": estimated,
         "inputBudgetTokens": budget,
         **({"modelName": model_name} if isinstance(model_name, str) and model_name else {}),
     }
+    parts = performance.get("breakdown")
+    if (isinstance(parts, dict) and parts and all(type(value) is int and value >= 0 for value in parts.values())
+            and sum(parts.values()) == estimated):
+        measurement["breakdown"] = parts
     if isinstance(usage := provider_data.get("usage"), dict):
         input_tokens, cached_tokens = usage.get("input_tokens"), usage.get("cached_input_tokens")
         if type(input_tokens) is int and type(cached_tokens) is int and input_tokens > 0 and 0 <= cached_tokens <= input_tokens:
@@ -708,6 +715,7 @@ def _model_context_query(session_id: UUID, model: ModelConfig | None = None):
         literal("performance").cast(String), func.jsonb_build_object(
             literal("estimatedInputTokens").cast(String), estimated,
             literal("inputBudgetTokens").cast(String), budget,
+            literal("breakdown").cast(String), performance["breakdown"],
         ),
     ), *usage_fields).cast(JSONB)).where(
         message.session_id == session_id,
@@ -725,7 +733,7 @@ def _model_context_query(session_id: UUID, model: ModelConfig | None = None):
     return statement.order_by(message.created_at.desc(), message.id.desc()).limit(1)
 
 
-async def session_model_context(db: AsyncSession, session_id: UUID, model: ModelConfig) -> dict[str, int | str] | None:
+async def session_model_context(db: AsyncSession, session_id: UUID, model: ModelConfig) -> ModelContext | None:
     return _latest_model_context(await db.scalar(_model_context_query(session_id, model)))
 
 

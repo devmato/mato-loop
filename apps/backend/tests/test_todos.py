@@ -5,8 +5,8 @@ import pytest
 from pydantic import ValidationError
 
 from mato_loop_backend.agent.projection import (
+    _HOST_TOOL_PREVIEW_ID,
     _projection_messages,
-    _prune_tool_outputs_to_budget,
     _strip_projection_metadata,
 )
 from mato_loop_backend.agent.todos import session_todos
@@ -129,7 +129,7 @@ def test_checklist_checkpoint_preserves_prefix_and_chronological_updates() -> No
 
 
 @pytest.mark.parametrize("snapshot", [[], [{"content": "Remaining", "status": "pending"}]])
-async def test_compacted_checklist_is_reconstructed_and_current_results_survive_shortening(snapshot):
+def test_compacted_checklist_is_reconstructed_and_current_results_survive_shortening(snapshot):
     user = Message(id=uuid4(), session_id=uuid4(), role="user", content="Task")
     covered = _todo_exchange(snapshot)
     later = _todo_exchange([{"content": "x" * 160, "status": "pending"}] * 12)
@@ -145,10 +145,7 @@ async def test_compacted_checklist_is_reconstructed_and_current_results_survive_
     assert json.dumps({"todos": snapshot}, separators=(",", ":")) in checkpoint["content"]
     assert projected[-2]["content"] == later[-1].content
 
-    async def estimate(messages):
-        return sum(len(message["content"]) for message in messages)
-
-    await _prune_tool_outputs_to_budget(
-        projected, estimate_request=estimate, characters_per_token=4, input_budget=1,
+    tracked = _projection_messages(
+        "System", summary, [user, *later], available_records=source, track_tool_previews=True,
     )
-    assert projected[-2]["content"] == later[-1].content
+    assert tracked[-1]["content"] == later[-1].content and _HOST_TOOL_PREVIEW_ID not in tracked[-1]

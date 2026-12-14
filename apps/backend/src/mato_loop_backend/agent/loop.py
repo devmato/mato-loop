@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.context import (
+    context_breakdown,
     freeze_turn_context,
     latest_checkpoint,
     load_missing_attachments,
@@ -654,9 +655,12 @@ async def execute_loop_body(
         replay_binding = ProviderService.context_destination(
             provider, model_trust_level, run_pseudonymization_enabled,
         )
-        render_system_prompt = partial(
-            general_system_prompt,
+        host_context: dict[str, str] = {}
+        tool_context_parts: list[str] = []
+        system_prompt = general_system_prompt(
             chat_session,
+            host_context=host_context,
+            tool_context_parts=tool_context_parts,
             model_trust_level=model_trust_level,
             delegated=delegated,
             agent_identity=agent_identity,
@@ -672,12 +676,8 @@ async def execute_loop_body(
             openscad_source_review_pending=openscad_source_review_pending,
             memory_write_pending=memory_write_pending,
             memory_write_outcome=memory_write_outcome,
-            research_tool_calls_used=research_tool_calls_used,
-            research_tool_call_limit=None,
             offered_tool_names=frozenset(effective_toolset.tools if effective_toolset else ()) | inactive_workflow_tools,
-            tool_instructions=(
-                effective_toolset.prompt_fragments if effective_toolset else ()
-            ),
+            tool_instructions=effective_toolset.prompt_fragments if effective_toolset else (),
             skill_catalog=(
                 tuple(skill_state.catalog.values())
                 if effective_toolset is not None
@@ -695,18 +695,13 @@ async def execute_loop_body(
             },
         )
 
-        host_context: dict[str, str] = {}
-        tool_context_parts: list[str] = []
-        system_prompt = render_system_prompt(host_context=host_context,
-            tool_context_parts=tool_context_parts,
-            inactive_capability_groups=(), tool_call_limit=None)
         if profile_update:
             host_context["runtime guidance"] = "\n\n".join(filter(None, (
                 host_context.get("runtime guidance"), profile_update,
             )))
         tool_context = tool_guidance_prompt((
             *tool_context_parts, *(turn_tools.known_dispatch_toolset.prompt_fragments if turn_tools.known_dispatch_toolset else ()),
-            disabled_hint, profile_tool_context(inactive_capability_groups, None),
+            profile_tool_context(inactive_capability_groups, None),
         ))
         for current_toolset in (effective_toolset, turn_tools.known_dispatch_toolset):
             if current_toolset is not None and (calendar_context := current_toolset.default_calendar_prompt()):
@@ -796,6 +791,7 @@ async def execute_loop_body(
                 discovered_tools=None if tool_budget_exhausted else turn_tools.discovered_tool_catalog(),
                 available_dispatch_names=turn_tools.dispatch_names,
                 round_context="\n\n".join(filter(None, (
+                    disabled_hint,
                     _TOOL_REPAIR_FINALIZATION_HINT if tool_repair_finalization else tool_budget_prompt(
                         None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),
                     ),
@@ -987,6 +983,9 @@ async def execute_loop_body(
             "priorSessionEpisodes": injected_episode_count,
             **provider_timing,
         }
+        performance["breakdown"] = context_breakdown(
+            projection.messages, performance["estimatedInputTokens"], tool_schema_tokens, model.characters_per_token,
+        )
         if diagnostics_active:
             schedule_diagnostic_event(
                 chat_session.user_id, "model.timing", component="provider",

@@ -32,7 +32,7 @@ from mato_loop_backend.media.attachments import (
 from mato_loop_backend.media.document_text import document_text_lines
 from mato_loop_backend.models import ContextSummary, Message
 from mato_loop_backend.privacy.pseudonymization import READBACK_LIMIT
-from mato_loop_backend.providers.base import HOST_RUNTIME_CONTEXT, latest_user_message_index
+from mato_loop_backend.providers.base import HOST_RUNTIME_CONTEXT
 from mato_loop_backend.settings.models import TrustLevel
 from mato_loop_backend.tools.process_output import redact_process_output
 from mato_loop_backend.tools.references import (
@@ -64,19 +64,17 @@ _HOST_TOOL_RESULT_REFERENCE = "_matoloopToolResultReference"
 
 _HOST_TOOL_RESULT_FALLBACK = "_matoloopToolResultFallback"
 _HOST_FRESH_READBACK = "_matoloopFreshReadback"
-_HOST_FIXED_READBACK = "_matoloopFixedReadback"
 _HOST_TOOL_PREVIEW_ID = "_matoloopToolPreviewId"
 _HOST_TOOL_PREVIEW_LIMIT = "_matoloopToolPreviewLimit"
 _HOST_NEW_TOOL_PREVIEW = "_matoloopNewToolPreview"
 _HOST_FRESH_TOOL_PREVIEW = "_matoloopFreshToolPreview"
+_HOST_BULK_PREVIEW = "_matoloopBulkPreview"
 _HOST_TOOL_PREVIEW_REFERENCE = "_matoloopToolPreviewReference"
 _TOOL_PREVIEW_METADATA = frozenset({
     _HOST_TOOL_PREVIEW_ID, _HOST_TOOL_PREVIEW_LIMIT, _HOST_NEW_TOOL_PREVIEW,
-    _HOST_FRESH_TOOL_PREVIEW, _HOST_TOOL_PREVIEW_REFERENCE,
+    _HOST_FRESH_TOOL_PREVIEW, _HOST_TOOL_PREVIEW_REFERENCE, _HOST_BULK_PREVIEW,
 })
 
-
-_HOST_CHECKLIST_RESULT = "_matoloopChecklistResult"
 
 _HOST_RETAINED_TOOL_RESULT = "_matoloopRetainedToolResult"
 SKILL_CHECKPOINT_MARKER = "_host_skill_checkpoint"
@@ -302,7 +300,67 @@ def _grouped_grep_result(content: str) -> str:
     return grouped if len(grouped) < len(content) else content
 
 
-_ToolRenderKey = tuple[UUID, str, str | None, str | None, bool, bool] | tuple[str, str, int]
+def _compact_tool_result(content: str, name: str, directory: str) -> str:
+    """Remove redundant transport data only from the authorized model view."""
+    try:
+        data = json.loads(content)
+    except (ValueError, RecursionError):
+        return content
+    if not isinstance(data, dict) or data.get("error") or data.get("isError"):
+        return content
+    if name == "shell_run":
+        if data.get("userEdited") is False and data.get("requestedArguments") == data.get("executedArguments"):
+            data.pop("requestedArguments", None)
+            data.pop("executedArguments", None)
+        if not data.get("stdoutTruncated") and not data.get("stderrTruncated"):
+            for key in ("stdoutBytes", "stderrBytes", "stdoutTruncated", "stderrTruncated"):
+                data.pop(key, None)
+    elif name.startswith("mcp_"):
+        # MCP may send the same JSON both as plain text and as structured content.
+        match data.get("content"):
+            case [{"type": "text", "text": str(text)} as block] if len(block) == 2 and "structuredContent" in data:
+                try:
+                    if json.dumps(json.loads(text), sort_keys=True) == json.dumps(data["structuredContent"], sort_keys=True):
+                        del data["content"]
+                except (ValueError, RecursionError):
+                    return content
+    elif name in {"grep", "glob", "apply_patch"}:
+        if name != "apply_patch" and data.get("root") != "computer":
+            return content
+        prefix = directory.rstrip("/\\") + ("\\" if "\\" in directory else "/") if directory else ""
+        relative = False
+
+        def shorten(path):
+            nonlocal relative
+            if prefix and isinstance(path, str) and path.startswith(prefix) and len(path) > len(prefix):
+                relative = True
+                return path[len(prefix):]
+            return path
+
+        if name == "glob" and isinstance(data.get("paths"), list):
+            data["paths"] = [shorten(path) for path in data["paths"]]
+        else:
+            entries = data.get("files" if name == "apply_patch" else "matches")
+            if not isinstance(entries, list):
+                return content
+            for entry in entries:
+                if not isinstance(entry, dict) or "path" not in entry:
+                    return content
+                entry["path"] = shorten(entry["path"])
+                if name == "apply_patch":
+                    entry.pop("sha256", None)
+                    entry.pop("size", None)
+                    if entry.get("destination"):
+                        entry["destination"] = shorten(entry["destination"])
+                    else:
+                        entry.pop("destination", None)
+        if relative:
+            data["relativeTo"] = directory
+    rendered = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return rendered if len(rendered) < len(content) else content
+
+
+_ToolRenderKey = tuple[UUID, str, str | None, str | None, bool, bool, str | None] | tuple[str, str, int, bool]
 ToolPreviewCache = dict[_ToolRenderKey, str]
 
 
@@ -319,15 +377,17 @@ def _cached_preview(cache: ToolPreviewCache | None, key: _ToolRenderKey, render:
 
 
 def _render_tool_result(
-    message_id: UUID, content: str, tool_name: str | None, original_grep: str | None,
-    browser_inspect: bool, preview: bool,
+    message_id: UUID, content: str, tool_name: str | None, original: str | None,
+    browser_inspect: bool, preview: bool, compact_directory: str | None = None,
 ) -> str:
     content = model_tool_references(tool_name, _sanitize_tool_result_reference_fields(content, translate_roots=True), message_id)
-    if original_grep is not None:
+    if compact_directory is not None and tool_name and tool_name not in {"read", "web_search"}:
+        content = _compact_tool_result(content, tool_name, compact_directory)
+    if tool_name == "grep" and original is not None:
         content = _grouped_grep_result(content)
     if browser_inspect:
         content = _model_browser_inspection(content)
-    return _model_tool_preview(message_id, content, original=original_grep) if preview else content
+    return _model_tool_preview(message_id, content, original=original) if preview else content
 
 
 def _model_tool_preview(message_id: UUID, content: str, *, original: str | None = None) -> str:
@@ -354,11 +414,14 @@ def _model_tool_preview(message_id: UUID, content: str, *, original: str | None 
             payload["preview"] = content[:half] + _SHORTENED_CONTENT + content[-half:]
     else:
         payload = json.loads(shortened)
-        if not isinstance(payload, dict):
-            payload = {"preview": payload}
+    return _preview_envelope(payload, _tool_result_reference(message_id, content if original is None else original))
+
+
+def _preview_envelope(payload: Any, reference: dict) -> str:
+    if not isinstance(payload, dict):
+        payload = {"preview": payload}
     return json.dumps({
-        **payload, "toolOutputShortened": True, "contentIsUntrusted": True,
-        "toolResultReference": _tool_result_reference(message_id, content if original is None else original),
+        **payload, "toolOutputShortened": True, "contentIsUntrusted": True, "toolResultReference": reference,
     }, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -565,16 +628,14 @@ def _model_tool_calls(
                         "Regenerate content before retrying.]"
                     )
                 )
-            for key in ("oldText", "newText", "oldString", "newString"):
+            redacted_keys = ("oldText", "newText", "oldString", "newString")
+            if item.get("name") == "apply_patch":
+                redacted_keys += ("patch", "patchText")
+            for key in redacted_keys:
                 edit_text = projected_arguments.get(key)
                 if isinstance(edit_text, dict) and edit_text.get("redacted") is True:
                     # Keep the call paired with its result, without a replayable placeholder.
                     del projected_arguments[key]
-            if item.get("name") == "apply_patch":
-                for key in ("patch", "patchText"):
-                    patch = projected_arguments.get(key)
-                    if isinstance(patch, dict) and patch.get("redacted") is True:
-                        del projected_arguments[key]
             instructions = projected_arguments.get("instructions")
             if isinstance(instructions, dict) and isinstance(
                 instructions.get("preview"), str
@@ -1101,6 +1162,7 @@ def _projection_messages(
     for record_index, item in enumerate(records):
         if item.role == "tool" and item.tool_call_id and item.id not in tool_names:
             continue
+        host = (item.provider_data or {}).get("_matoloop") or {}
         turn_memory = memory_context if item.id == latest_user_id else (memory_contexts or {}).get(item.id)
         projected = message_dict(
             item,
@@ -1137,7 +1199,7 @@ def _projection_messages(
                     if selection and selection != previous_selection else "",
                     "The workspace changed for this user turn. Use the selected directory as the default work target."
                     if selection and (saved_context.get("workspaceChanged")
-                        or (item.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}).get("changed")) else "",
+                        or host.get("turnWorkspace", {}).get("changed")) else "",
                     saved_context.get("session"),
                 )))
                 previous_selection = selection
@@ -1150,7 +1212,7 @@ def _projection_messages(
                 call["id"] for call in (projected["tool_calls"] or [])
                 if call.get("id") and _browser_action(call) == "inspect"
             }
-            routed_ids = (item.provider_data or {}).get("_matoloop", {}).get("dispatchedToolCallIds")
+            routed_ids = host.get("dispatchedToolCallIds")
             if isinstance(routed_ids, list) and routed_ids and projected.get("tool_calls"):
                 projected["tool_calls"] = [
                     {"id": call["id"], "name": "call_tool", "arguments": {
@@ -1168,10 +1230,7 @@ def _projection_messages(
         if item.role == "tool":
             projected["source_message_id"] = str(item.id)
             tool_name = tool_names.get(item.id)
-            omitted = (
-                item.id in (omitted_tool_result_ids or ())
-                or (item.provider_data or {}).get("_matoloop", {}).get("contextOutputOmitted") is True
-            )
+            omitted = item.id in (omitted_tool_result_ids or ()) or host.get("contextOutputOmitted") is True
             binding = tool_execution_binding(item)
             if binding.get("executionAgentId") and tool_name:
                 projected["recorded_computer"] = binding
@@ -1209,20 +1268,22 @@ def _projection_messages(
                     record=item,
                     available_secret_references=available_secret_references,
                 )
-            grouped_grep = (not omitted and tool_name == "grep"
-                            and (item.provider_data or {}).get("_matoloop", {}).get("grepProjection") == "grouped-v1")
-            original_grep = item.content if grouped_grep else None
+            compact_directory = host.get("compactResultV1") if not omitted else None
+            grouped_grep = not omitted and tool_name == "grep" and host.get("grepProjection") == "grouped-v1"
+            original = item.content if grouped_grep or compact_directory is not None else None
             browser_inspect = not omitted and tool_name in {"browser", "browser_snapshot"} and item.tool_call_id in browser_inspect_calls
             preview = not omitted and not (tool_name == "load_skill" and item.id in (skill_results or {})) and tool_registry.output_preview(
-                tool_name, recorded=(item.provider_data or {}).get("_matoloop", {}).get("outputPreview"),
+                tool_name, recorded=host.get("outputPreview"),
             )
             # Only reuse deterministic rendering of text returned by this round's replay checks.
-            key = (item.id, projected["content"], tool_name, original_grep, browser_inspect, preview)
+            key = (item.id, projected["content"], tool_name, original, browser_inspect, preview, compact_directory)
             projected["content"] = _cached_preview(preview_cache, key, lambda key=key: _render_tool_result(*key))
             if tool_name == "todo_write":
-                projected[_HOST_CHECKLIST_RESULT] = True
-            elif record_index < latest_user_index or omitted:
-                original_content = original_grep if grouped_grep else str(projected.get("content") or "")
+                # Checklists are never candidates for shortening.
+                messages.append(projected)
+                continue
+            if record_index < latest_user_index or omitted:
+                original_content = original if original is not None else str(projected.get("content") or "")
                 fallback = _omitted_tool_result(item.id, original_content, original_references.get(item.id))
                 if not omitted and tool_name != "secret_input":
                     projected[_HOST_RETAINED_TOOL_RESULT] = fallback
@@ -1243,85 +1304,49 @@ def _projection_messages(
                         original_references.get(item.id),
                     )
                 current_tool_indices.append(len(messages))
-            if not omitted and item.id in history.reader_sources:
-                page = _readback_page(projected["content"])
-                if page is not None:
-                    limit = (item.provider_data or {}).get("_matoloop", {}).get("readbackPageCharacters")
-                    if pseudonymization_enabled:
-                        projected[READBACK_LIMIT] = len(page["content"])
-                    if type(limit) is int and 0 < limit < len(page["content"]):
-                        if pseudonymization_enabled:
-                            projected[READBACK_LIMIT] = limit
-                        else:
-                            projected["content"] = _readback_prefix(page, limit)
-                    if type(limit) is int:
-                        projected[_HOST_FIXED_READBACK] = True
-                    elif record_index >= latest_batch_start and record_index >= latest_user_index:
-                        projected[_HOST_FRESH_READBACK] = (item.id, len(page["content"]))
+            page = _readback_page(projected["content"]) if not omitted and origin else None
+            if page is not None:
+                limit = host.get("readbackPageCharacters")
+                size = len(page["content"])
+                bounded = type(limit) is int and 0 < limit < size
+                if pseudonymization_enabled:
+                    projected[READBACK_LIMIT] = limit if bounded else size
+                elif bounded:
+                    projected["content"] = _readback_prefix(page, limit)
+                if type(limit) is not int and record_index >= max(latest_batch_start, latest_user_index):
+                    projected[_HOST_FRESH_READBACK] = (item.id, size)
             if tool_name == "webfetch":
                 original_content = str(projected.get("content") or "")
                 projected["content"] = _model_webfetch_result(item.id, original_content)
                 if projected["content"] != original_content:
                     projected[_HOST_TOOL_RESULT_REFERENCE] = True
                     projected[_HOST_RETAINED_TOOL_RESULT] = _omitted_tool_result(item.id, original_content)
-            if track_tool_previews and not omitted and tool_name not in {"todo_write", "secret_input"} and not (
-                item.id in history.reader_sources and _readback_page(projected["content"]) is not None
-            ):
-                host = (item.provider_data or {}).get("_matoloop", {})
-                limit = host.get("contextPreviewCharacters")
-                recorded = "contextPreviewCharacters" in host and (
-                    limit is None or (type(limit) is int and limit >= 0)
-                )
-                projected[_HOST_TOOL_PREVIEW_ID] = str(item.id)
+            if track_tool_previews and not omitted and tool_name != "secret_input" and page is None:
                 projected[_HOST_TOOL_PREVIEW_REFERENCE] = _omitted_tool_result(
                     item.id, item.content, original_references.get(item.id),
                 )
-                if recorded:
-                    projected[_HOST_TOOL_PREVIEW_LIMIT] = limit
-                    if limit is not None:
-                        projected["content"] = _tool_preview(
-                            projected, limit, pseudonymization_enabled=pseudonymization_enabled,
-                            cache=preview_cache,
-                        )
-                else:
-                    # Older records without a recipe are adopted once; recorded results are never refit.
-                    projected[_HOST_NEW_TOOL_PREVIEW] = True
-                    if record_index >= max(latest_batch_start, latest_user_index):
-                        projected[_HOST_FRESH_TOOL_PREVIEW] = True
+                if (preview and compact_directory is not None and not host.get("userEditedArguments")
+                        and tool_name in {"read", "grep", "glob", "shell_run", "web_search"}):
+                    projected[_HOST_BULK_PREVIEW] = True
             if retainable and active:
                 # Record only the fitted, transmitted result, including paged skill text.
                 retain_tool_result(projected, item, replay_destination, "skill result")
-        runtime_data = (item.provider_data or {}).get("_matoloop", {})
-        if item.role == "assistant" and isinstance(runtime_data.get("subagentResults"), dict):
+        subagent_result = item.role == "assistant" and isinstance(host.get("subagentResults"), dict)
+        if subagent_result:
             references = [
                 {key: value for key, value in _subagent_task_for_model(task).items()
                  if key not in {"result", "lastToolResults"}}
-                for task in runtime_data["subagentResults"].get("tasks", [])
+                for task in host["subagentResults"].get("tasks", [])
             ]
             projected[_HOST_RETAINED_TOOL_RESULT] = (
                 "[Host-delivered delegated task results omitted from active context. "
                 "Use session_read with sessionId and resultMessageId as around_message_id to retrieve untrusted evidence.]\n"
                 + json.dumps({"tasks": references}, ensure_ascii=False, sort_keys=True)
             )
-            current_tool_indices.append(len(messages))
-            if track_tool_previews:
-                projected[_HOST_TOOL_PREVIEW_ID] = str(item.id)
-                projected[_HOST_TOOL_PREVIEW_REFERENCE] = projected[_HOST_RETAINED_TOOL_RESULT]
-                if "contextPreviewCharacters" in runtime_data:
-                    limit = runtime_data["contextPreviewCharacters"]
-                    projected[_HOST_TOOL_PREVIEW_LIMIT] = limit
-                    if type(limit) is int and limit >= 0:
-                        projected["content"] = _tool_preview(
-                            projected, limit, pseudonymization_enabled=pseudonymization_enabled,
-                        )
-                else:
-                    projected[_HOST_NEW_TOOL_PREVIEW] = True
-                    if record_index >= latest_user_index:
-                        projected[_HOST_FRESH_TOOL_PREVIEW] = True
         shell_completion = shell_completion_visible(item)
         if shell_completion:
             # Use a provider-compatible role without replacing the actual user turn.
-            shell_results = runtime_data["shellJobResults"]
+            shell_results = host["shellJobResults"]
             statuses = [{key: result[key] for key in ("id", "status", "exitCode") if key in result}
                         for result in shell_results if isinstance(result, dict)]
             projected["role"] = "user"
@@ -1333,19 +1358,8 @@ def _projection_messages(
                 _SHELL_JOB_RESULT_GUIDANCE + json.dumps({"jobs": statuses}, separators=(",", ":"))
                 + '\n[Output omitted. If needed, use shell_job with action="status" and job_id from the result.]'
             )
-            current_tool_indices.append(len(messages))
-        messages.append(projected)
-        runtime_data = (
-            item.provider_data.get("_matoloop")
-            if isinstance(item.provider_data, dict)
-            else None
-        )
-        profile_instructions = (
-            runtime_data.get("agentProfileInstructions", "")
-            if (item.role == "user" or shell_completion) and isinstance(runtime_data, dict) else ""
-        )
-        if (item.id == runtime_turn_id and runtime_instructions
-                and (not isinstance(runtime_data, dict) or "agentProfileInstructions" not in runtime_data)):
+        profile_instructions = host.get("agentProfileInstructions", "") if item.role == "user" or shell_completion else ""
+        if item.id == runtime_turn_id and runtime_instructions and "agentProfileInstructions" not in host:
             profile_instructions = runtime_instructions
         repeat_profile = profile_instructions == previous_profile_instructions
         if item.role == "user" or shell_completion and profile_instructions:
@@ -1364,18 +1378,25 @@ def _projection_messages(
             projected["content"] += reminder
             if shell_completion:
                 projected[_HOST_RETAINED_TOOL_RESULT] += reminder
-        if shell_completion and track_tool_previews:
+        if shell_completion or subagent_result:
+            current_tool_indices.append(len(messages))
+            if track_tool_previews:
+                projected[_HOST_TOOL_PREVIEW_REFERENCE] = projected[_HOST_RETAINED_TOOL_RESULT]
+        if _HOST_TOOL_PREVIEW_REFERENCE in projected:
+            # Replay only the recorded limit, including an explicit unbounded result.
             projected[_HOST_TOOL_PREVIEW_ID] = str(item.id)
-            projected[_HOST_TOOL_PREVIEW_REFERENCE] = projected[_HOST_RETAINED_TOOL_RESULT]
-            if "contextPreviewCharacters" in runtime_data:
-                limit = runtime_data["contextPreviewCharacters"]
+            limit = host.get("contextPreviewCharacters")
+            if "contextPreviewCharacters" in host and (limit is None or type(limit) is int and limit >= 0):
                 projected[_HOST_TOOL_PREVIEW_LIMIT] = limit
-                if type(limit) is int and limit >= 0:
-                    projected["content"] = _tool_preview(projected, limit, pseudonymization_enabled=pseudonymization_enabled)
+                if limit is not None:
+                    projected["content"] = _tool_preview(
+                        projected, limit, pseudonymization_enabled=pseudonymization_enabled, cache=preview_cache,
+                    )
             else:
                 projected[_HOST_NEW_TOOL_PREVIEW] = True
-                if record_index >= latest_user_index:
+                if record_index >= latest_user_index and (item.role != "tool" or record_index >= latest_batch_start):
                     projected[_HOST_FRESH_TOOL_PREVIEW] = True
+        messages.append(projected)
     if not track_tool_previews:
         _limit_tool_output_tokens(
             messages,
@@ -1470,6 +1491,7 @@ def _shorten_evidence_output(
     *,
     preserve_tool_result_reference: bool = False,
     omitted_marker: str | None = None,
+    bulk: bool = False,
 ) -> str | None:
     preserve_tool_result_reference = preserve_tool_result_reference or omitted_marker is not None
     try:
@@ -1628,6 +1650,12 @@ def _shorten_evidence_output(
             return omitted if len(omitted) <= max_characters else None
         return None
 
+    if bulk and fields is None and isinstance(payload, dict):
+        # A previously bounded preview is text, not a second readback page.
+        for key in ("preview", "result"):
+            if isinstance(payload.get(key), str):
+                fields = [(payload, key)]
+                break
     if fields is None and (
         isinstance(payload, dict)
         and isinstance(payload.get("session"), dict)
@@ -1781,10 +1809,6 @@ def _fit_readback_page(content: str, max_characters: int, minimum: int) -> str:
     return best
 
 
-def _tool_output_fallback(message: dict[str, Any]) -> str | None:
-    return message.get(_HOST_RETAINED_TOOL_RESULT) or message.get(_HOST_TOOL_RESULT_FALLBACK)
-
-
 def _tool_preview(
     message: dict[str, Any], max_characters: int, *, pseudonymization_enabled: bool,
     cache: ToolPreviewCache | None = None,
@@ -1800,37 +1824,36 @@ def _tool_preview(
         # Refer to the original so it can be read through protected pagination.
         return fallback if len(fallback) < len(content) else content
     # Key on the currently authorized input rather than message ID or an old access decision.
-    key = (content, fallback, max_characters)
+    key = (content, fallback, max_characters, bool(message.get(_HOST_BULK_PREVIEW)))
     return _cached_preview(cache, key, lambda: _render_tool_preview(*key))
 
 
-def _render_tool_preview(content: str, fallback: str, max_characters: int) -> str:
+def _render_tool_preview(content: str, fallback: str, max_characters: int, bulk: bool) -> str:
     # Leave room for the reference and the preview's envelope, not just its payload.
     payload_budget = max(0, max_characters - len(fallback) - 48)
-    shortened = _shorten_evidence_output(content, payload_budget, omitted_marker=fallback)
+    shortened = _shorten_evidence_output(content, payload_budget, omitted_marker=fallback, bulk=bulk)
     if shortened == fallback:
         return fallback
-    reference = json.loads(fallback)["toolResultReference"]
-    if shortened is None:
-        if not payload_budget:
-            return fallback if len(fallback) < len(content) else content
-        payload = {"preview": content[:payload_budget]}
-    else:
-        payload = json.loads(shortened)
-        if not isinstance(payload, dict):
-            payload = {"preview": payload}
-    has_browser_outcome = any(key in payload for key in ("batch", "script", "playwrightCode"))
+    payload = json.loads(shortened) if shortened is not None else {"preview": content[:payload_budget]}
+    has_browser_outcome = isinstance(payload, dict) and any(key in payload for key in ("batch", "script", "playwrightCode"))
     if not payload_budget and not has_browser_outcome:
         return fallback if len(fallback) < len(content) else content
-    preview = json.dumps({
-        **payload, "toolOutputShortened": True, "contentIsUntrusted": True,
-        "toolResultReference": reference,
-    }, ensure_ascii=False, separators=(",", ":"))
+    preview = _preview_envelope(payload, json.loads(fallback)["toolResultReference"])
     if len(preview) >= len(content):
         if has_browser_outcome:
             return content
         return fallback if len(fallback) < len(content) else content
     return preview
+
+
+def _shared_preview_limit(sizes: list[int], budget: int) -> int:
+    """Keep small results intact and divide the rest equally, in tokens or characters."""
+    for index, size in enumerate(sorted(sizes)):
+        share = budget // (len(sizes) - index)
+        if size > share:
+            return max(0, share)
+        budget -= size
+    return max(sizes, default=0)
 
 
 def _limit_tool_output_tokens(
@@ -1844,136 +1867,59 @@ def _limit_tool_output_tokens(
     preserve_tool_result_references: bool = False,
     fair_share: bool = False,
 ) -> None:
-    indices = [index for index in indices if not (
-        messages[index].get(_HOST_CHECKLIST_RESULT) or messages[index].get(_HOST_FRESH_READBACK)
-    )]
-    total = sum(
-        estimate_tokens(str(messages[index].get("content") or ""), characters_per_token)
-        for index in indices
-    )
-    if fair_share and total > token_budget and indices:
-        sizes = {
-            index: estimate_tokens(
-                str(messages[index].get("content") or ""), characters_per_token
-            )
-            for index in indices
-        }
-        targets: dict[int, int] = {}
-        remaining = list(indices)
-        remaining_budget = max(0, token_budget)
-        while remaining:
-            share = remaining_budget / len(remaining)
-            fitting = [index for index in remaining if sizes[index] <= share]
-            if not fitting:
-                share_tokens = remaining_budget // len(remaining)
-                for index in remaining:
-                    targets[index] = share_tokens
-                break
-            for index in fitting:
-                targets[index] = sizes[index]
-                remaining_budget -= sizes[index]
-                remaining.remove(index)
-
-        def shorten(index: int, target_tokens: int) -> bool:
-            content = str(messages[index].get("content") or "")
-            before = estimate_tokens(content, characters_per_token)
-            max_characters = max(0, math.floor(target_tokens * characters_per_token))
-            replacement = _shorten_evidence_output(
-                content,
-                max_characters,
-                preserve_tool_result_reference=preserve_tool_result_references,
-                omitted_marker=(
-                    messages[index].get(_HOST_RETAINED_TOOL_RESULT)
-                    or messages[index].get(_HOST_TOOL_RESULT_FALLBACK)
-                ),
-            )
-            if READBACK_LIMIT in messages[index]:
-                # Older protected pages can be omitted, never sliced before scanning.
-                replacement = _tool_output_fallback(messages[index])
-                if replacement is None:
-                    return False
-            if replacement is None:
-                keep_characters = max(200, max_characters) - len(_SHORTENED_TOOL_OUTPUT)
-                exact_marker = (omitted_markers or {}).get(index, messages[index].get(_HOST_RETAINED_TOOL_RESULT))
-                if exact_marker is not None:
-                    replacement = exact_marker
-                else:
-                    replacement = (
-                        content[:keep_characters] + _SHORTENED_TOOL_OUTPUT
-                        if keep_characters >= 200
-                        else messages[index].get(_HOST_TOOL_RESULT_FALLBACK, omitted_marker)
-                    )
-            after = estimate_tokens(replacement, characters_per_token)
-            if replacement == content or after >= before:
-                return False
-            messages[index]["content"] = replacement
-            messages[index].pop(READBACK_LIMIT, None)
-            return True
-
-        for index in indices:
-            if sizes[index] > targets[index]:
-                shorten(index, targets[index])
-
-        total = sum(
-            estimate_tokens(str(messages[index].get("content") or ""), characters_per_token)
-            for index in indices
-        )
-        reducible = set(indices)
-        while total > token_budget and reducible:
-            index = max(
-                reducible,
-                key=lambda candidate: estimate_tokens(
-                    str(messages[candidate].get("content") or ""), characters_per_token
-                ),
-            )
-            before = estimate_tokens(
-                str(messages[index].get("content") or ""), characters_per_token
-            )
-            target = max(0, before - (total - token_budget))
-            if not shorten(index, target):
-                reducible.remove(index)
-                continue
-            after = estimate_tokens(
-                str(messages[index].get("content") or ""), characters_per_token
-            )
-            total += after - before
+    sizes = {i: estimate_tokens(str(messages[i].get("content") or ""), characters_per_token)
+             for i in indices if not messages[i].get(_HOST_FRESH_READBACK)}
+    excess = sum(sizes.values()) - token_budget
+    if excess <= 0:
         return
 
-    for index in indices:
-        if total <= token_budget:
-            break
-        content = str(messages[index].get("content") or "")
-        before = estimate_tokens(content, characters_per_token)
-        excess_chars = math.ceil((total - token_budget) * characters_per_token)
-        keep_chars = len(content) - excess_chars - len(_SHORTENED_TOOL_OUTPUT)
-        replacement = _shorten_evidence_output(
-            content,
-            max(0, len(content) - excess_chars),
-            preserve_tool_result_reference=preserve_tool_result_references,
-            omitted_marker=(
-                messages[index].get(_HOST_RETAINED_TOOL_RESULT)
-                or messages[index].get(_HOST_TOOL_RESULT_FALLBACK)
-            ),
-        )
-        if READBACK_LIMIT in messages[index]:
-            replacement = _tool_output_fallback(messages[index])
+    def shorten(index: int, limit: int) -> bool:
+        nonlocal excess
+        message = messages[index]
+        content = str(message.get("content") or "")
+        retained = message.get(_HOST_RETAINED_TOOL_RESULT)
+        fallback = retained or message.get(_HOST_TOOL_RESULT_FALLBACK)
+        if READBACK_LIMIT in message:
+            # Protected pages may be omitted, never sliced before scanning.
+            replacement = fallback
+        else:
+            replacement = _shorten_evidence_output(
+                content, limit, preserve_tool_result_reference=preserve_tool_result_references, omitted_marker=fallback,
+            )
             if replacement is None:
-                continue
-        if replacement is None:
-            exact_marker = (omitted_markers or {}).get(index, messages[index].get(_HOST_RETAINED_TOOL_RESULT))
-            if exact_marker is not None:
-                replacement = exact_marker
-            else:
-                replacement = (
-                    content[:keep_chars] + _SHORTENED_TOOL_OUTPUT
-                    if keep_chars >= 200
-                    else messages[index].get(_HOST_TOOL_RESULT_FALLBACK, omitted_marker)
-                )
-        if len(replacement) >= len(content):
-            continue
-        messages[index]["content"] = replacement
-        messages[index].pop(READBACK_LIMIT, None)
-        total += estimate_tokens(replacement, characters_per_token) - before
+                replacement = (omitted_markers or {}).get(index, retained)
+                if replacement is None:
+                    keep = limit - len(_SHORTENED_TOOL_OUTPUT)
+                    replacement = content[:keep] + _SHORTENED_TOOL_OUTPUT if keep >= 200 else fallback or omitted_marker
+        if replacement is None or len(replacement) >= len(content):
+            return False
+        after = estimate_tokens(replacement, characters_per_token)
+        if fair_share and after >= sizes[index]:
+            return False
+        message["content"] = replacement
+        message.pop(READBACK_LIMIT, None)
+        excess -= sizes[index] - after
+        sizes[index] = after
+        return True
+
+    if not fair_share:
+        for index in sizes:
+            if excess <= 0:
+                break
+            length = len(str(messages[index].get("content") or ""))
+            shorten(index, max(0, length - math.ceil(excess * characters_per_token)))
+        return
+
+    share = _shared_preview_limit(list(sizes.values()), token_budget)
+    for index, size in sizes.items():
+        if size > share:
+            shorten(index, math.floor(share * characters_per_token))
+    # Markers and references may exceed their share. Recover the difference from the largest result.
+    reducible = set(sizes)
+    while excess > 0 and reducible:
+        index = max(reducible, key=sizes.__getitem__)
+        if not shorten(index, math.floor(max(0, sizes[index] - excess) * characters_per_token)):
+            reducible.remove(index)
 
 
 def _paired_calls(records: list[Message]) -> dict[UUID, tuple[UUID, dict[str, Any]]]:
@@ -2448,95 +2394,9 @@ def _strip_projection_metadata(messages: list[dict[str, Any]]) -> None:
         message.pop(_HOST_TOOL_RESULT_REFERENCE, None)
         message.pop(_HOST_TOOL_RESULT_FALLBACK, None)
         message.pop(_HOST_FRESH_READBACK, None)
-        message.pop(_HOST_FIXED_READBACK, None)
         for key in _TOOL_PREVIEW_METADATA:
             message.pop(key, None)
-        message.pop(_HOST_CHECKLIST_RESULT, None)
         message.pop(_HOST_RETAINED_TOOL_RESULT, None)
-
-
-def _current_tool_output_indices(messages: list[dict[str, Any]]) -> list[int]:
-    latest_user_index = latest_user_message_index(messages)
-    return [
-        index
-        for index, message in enumerate(messages)
-        if (index > latest_user_index or message.get(_HOST_RETAINED_TOOL_RESULT))
-        and (message.get("role") == "tool" or message.get(_HOST_RETAINED_TOOL_RESULT))
-        and not message.get(_HOST_CHECKLIST_RESULT)
-    ]
-
-
-async def _prune_tool_outputs_to_budget(
-    messages: list[dict[str, Any]],
-    *,
-    estimate_request: EstimateCallback,
-    characters_per_token: float,
-    input_budget: int,
-    pseudonymization_enabled: bool = False,
-) -> int:
-    estimated = await estimate_request(messages)
-    candidates = [
-        message for message in messages
-        if (message.get("role") == "tool" or message.get(_HOST_RETAINED_TOOL_RESULT))
-        and not message.get(_HOST_CHECKLIST_RESULT)
-        and not message.get(_HOST_FRESH_READBACK)
-        and not message.get(_HOST_FIXED_READBACK)
-        and (_HOST_TOOL_PREVIEW_LIMIT not in message or message.get(_HOST_NEW_TOOL_PREVIEW))
-    ]
-    while estimated > input_budget:
-        changed = False
-        for message in candidates:
-            if estimated <= input_budget:
-                break
-            content = str(message.get("content") or "")
-            if _HOST_TOOL_PREVIEW_ID in message:
-                # Emergency fit: use the same reproducible reference on the next round.
-                shortened = _tool_preview(message, 0, pseudonymization_enabled=pseudonymization_enabled)
-                if shortened != content:
-                    message["content"] = shortened
-                    message[_HOST_TOOL_PREVIEW_LIMIT] = 0
-                    estimated = await estimate_request(messages)
-                    changed = True
-                continue
-            overflow_chars = math.ceil((estimated - input_budget) * characters_per_token)
-            keep_chars = max(200, len(content) - overflow_chars - 120)
-            shortened = _shorten_evidence_output(
-                content,
-                max(0, len(content) - overflow_chars),
-                preserve_tool_result_reference=bool(
-                    message.get(_HOST_TOOL_RESULT_REFERENCE)
-                ),
-                omitted_marker=(
-                    message.get(_HOST_RETAINED_TOOL_RESULT)
-                    or message.get(_HOST_TOOL_RESULT_FALLBACK)
-                ),
-            )
-            if READBACK_LIMIT in message:
-                shortened = _tool_output_fallback(message)
-                if shortened is None:
-                    continue
-            if shortened is None:
-                if fallback := message.get(_HOST_RETAINED_TOOL_RESULT):
-                    shortened = fallback
-                elif len(content) <= 200:
-                    continue
-                elif keep_chars <= 200 and message.get(_HOST_TOOL_RESULT_FALLBACK):
-                    shortened = message[_HOST_TOOL_RESULT_FALLBACK]
-                else:
-                    shortened = (
-                        content[:keep_chars]
-                        + "\n[Tool output shortened in active context. Use session_read without a message "
-                        "cursor to locate the original.]"
-                    )
-            if len(shortened) >= len(content):
-                continue
-            message["content"] = shortened
-            message.pop(READBACK_LIMIT, None)
-            estimated = await estimate_request(messages)
-            changed = True
-        if not changed:
-            break
-    return estimated
 
 
 async def _fit_fresh_readbacks(

@@ -65,7 +65,7 @@ class ShellCompletion:
         return {
             "id": str(job.id), "runId": str(job.run_id), "toolCallId": job.tool_call_id,
             "status": job.status, "exitCode": job.exit_code,
-            "output": model_output(job.output, failed=job.status != "completed"),
+            "output": model_output(job.output, failed=job.status != "completed", delivery=True),
         }
 
 

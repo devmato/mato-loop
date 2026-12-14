@@ -12,6 +12,21 @@
         </div>
       </dl>
       <p v-else class="app-muted q-mb-none">Noch keine Kontextmessung verfügbar.</p>
+      <q-expansion-item
+        v-if="breakdown.length"
+        dense :duration="0" class="q-mt-sm" header-class="q-px-none text-weight-medium"
+        label="Geschätzte Tokens nach Quelle"
+      >
+        <dl class="q-ma-none text-caption">
+          <div v-for="{ key, tokens, share } in breakdown" :key="key" class="row justify-between q-mt-sm">
+            <dt class="q-mr-sm">{{ sourceLabels[key] }}</dt>
+            <dd class="q-ml-auto">{{ count(tokens) }} · {{ share < 0.001 ? '< 0,1 %' : percent.format(share) }}</dd>
+            <dd class="full-width q-ml-none" aria-hidden="true">
+              <q-linear-progress :value="share" rounded />
+            </dd>
+          </div>
+        </dl>
+      </q-expansion-item>
 
       <q-separator class="q-my-md" />
       <div class="row items-center justify-between q-gutter-x-sm q-mb-sm">
@@ -74,6 +89,30 @@ const modelLabel = computed(() => {
 const modelFilter = computed(() => allModels.value ? null : selectedModelId.value)
 const context = computed(() => chat.selectedSessionContext)
 const contextPercentage = computed(() => modelContextPercentage(context.value))
+const sourceLabels = {
+  system: 'Systemanweisungen',
+  tools: 'Tool-Definitionen',
+  guidance: 'Laufzeithinweise',
+  repository: 'Repository-Anweisungen',
+  memory: 'Memory',
+  skills: 'Skills',
+  user: 'Nutzernachrichten',
+  assistant: 'Assistentenantworten',
+  files: 'Dateien',
+  search: 'Suchergebnisse',
+  shell: 'Shell-Ausgaben',
+  otherTools: 'Weitere Tool-Ergebnisse',
+  other: 'Sonstiges'
+}
+const percent = new Intl.NumberFormat('de-DE', { style: 'percent', maximumFractionDigits: 1 })
+const breakdown = computed(() => {
+  const { estimatedInputTokens, breakdown } = context.value || {}
+  if (contextPercentage.value === null || !estimatedInputTokens || !breakdown) return []
+  return Object.keys(sourceLabels)
+    .filter(key => breakdown[key] > 0)
+    .map(key => ({ key, tokens: breakdown[key], share: breakdown[key] / estimatedInputTokens }))
+    .sort((a, b) => b.tokens - a.tokens)
+})
 const statistics = computed(() => {
   if (!allModels.value) return chat.selectedSessionModelStatistics
   const entry = chat.sessionStatistics

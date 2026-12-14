@@ -47,7 +47,9 @@ Modellvorgaben gehören zu [Standardmodellen und Sessionvorlagen](provider-und-m
 
 ## Session-Statistik ansehen
 
-Klicke unten unter **Control Center > Session** auf den Kontextbalken oder wähle **Statistik**. Der Balken zeigt das geschätzte belegte Eingabebudget der letzten verfügbaren Messung für das gewählte Modell. Die Tokenstatistik zeigt unter **Aktuelles Modell** die gemeldeten Werte für dieses Modell und seinen Anbieter. Mit **Ganze Session** siehst du die Werte über alle Modelle hinweg. Fehlende Tokenwerte erscheinen als Strich; die Anzahl erfasster Aufrufe zeigt, wie vollständig die Statistik ist.
+Klicke unten unter **Control Center > Session** auf den Kontextbalken oder wähle **Statistik**. Der Balken zeigt das geschätzte belegte Eingabebudget der letzten verfügbaren Messung für das gewählte Modell. Klappe **Geschätzte Tokens nach Quelle** auf, um zu sehen, wie viel Platz etwa Dateien, Shell-Ausgaben oder Anweisungen belegen. Die Anteile beziehen sich auf die letzte Messung, nicht auf die Kosten. Bei älteren Messungen fehlt die Aufschlüsselung.
+
+Die **Tokenstatistik** summiert die vom Anbieter gemeldeten Werte. Wähle **Aktuelles Modell** für das gewählte Modell und seinen Anbieter oder **Ganze Session** für alle Modelle. Fehlende Tokenwerte erscheinen als Strich; die Anzahl erfasster Aufrufe zeigt, wie vollständig die Statistik ist.
 
 Aktiviere unter **Einstellungen > Grundeinstellungen** die Option **Statuszeile im Composer anzeigen**. Links siehst du die letzte Kontextmessung und dieselbe abgerundete Cache-Quote wie unter **Aktuelles Modell** in der Tokenstatistik. Ohne Messwerte bleiben die Balken leer und zeigen 0 %. Zeige mit der Maus auf einen Balken oder fokussiere ihn mit der Tastatur, um Details zu sehen.
 

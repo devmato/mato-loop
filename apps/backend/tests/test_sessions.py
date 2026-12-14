@@ -1491,6 +1491,7 @@ async def test_session_detail_contains_active_run_and_aggregate_metrics(todo_sta
                 "performance": {
                     "estimatedInputTokens": 12_345,
                     "inputBudgetTokens": 32_000,
+                    "breakdown": {"files": 12_000, "user": 345},
                 }
             },
         },
@@ -1544,6 +1545,7 @@ async def test_session_detail_contains_active_run_and_aggregate_metrics(todo_sta
     assert result["latestModelContext"] == {
         "estimatedInputTokens": 12_345,
         "inputBudgetTokens": 32_000,
+        "breakdown": {"files": 12_000, "user": 345},
         "modelName": "Letztes Modell",
     }
     assert "must-not-leak" not in str(result)

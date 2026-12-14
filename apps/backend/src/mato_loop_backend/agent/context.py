@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -261,11 +262,11 @@ def _project_context_updates(
                 previous[key] = update
                 if key in DESTINATION_CONTEXT:
                     replayed = {**replay_context({}, update, current[key][1]), "role": "user", HOST_RUNTIME_CONTEXT: True,
-                                PROJECTED_CONTEXT_UPDATE: True}
+                                PROJECTED_CONTEXT_UPDATE: key}
                     latest_wire[key] = replayed
                     updates.append(replayed)
                 else:
-                    updates.append({**runtime_context_message(update["text"]), PROJECTED_CONTEXT_UPDATE: True})
+                    updates.append({**runtime_context_message(update["text"]), PROJECTED_CONTEXT_UPDATE: key})
         if updates:
             replay[source] = updates
     projected = []
@@ -301,7 +302,7 @@ def _project_context_updates(
                 message[_CONTEXT_UPDATE] = {"anchor": anchor, "key": key, "binding": binding,
                                             "digest": fingerprints[key], "replacing": replacing}
                 message["_host_context_destination"] = binding
-            projected.append({**message, PROJECTED_CONTEXT_UPDATE: True})
+            projected.append({**message, PROJECTED_CONTEXT_UPDATE: key})
             continue
         if prior is not None and content == prior["content"]:
             continue
@@ -315,15 +316,80 @@ def _project_context_updates(
             base = context_digest(before)
         else:
             text = context_update_text(key, content, replacing=prior is not None)
-        projected.append({**runtime_context_message(text), PROJECTED_CONTEXT_UPDATE: True})
+        projected.append({**runtime_context_message(text), PROJECTED_CONTEXT_UPDATE: key})
         if anchor:
             pending.append({"anchor": anchor, "key": key, "content": content, "binding": binding, "text": text,
                             **({"base": base} if base is not None else {})})
     projected.extend(
-        {**runtime_context_message(content), PROJECTED_CONTEXT_UPDATE: True}
+        {**runtime_context_message(content), PROJECTED_CONTEXT_UPDATE: key}
         for key, (content, _) in current.items() if key in REQUEST_ONLY_CONTEXT and content
     )
     return projected, pending
+
+
+def context_breakdown(
+    messages: list[dict], total: int, schema_tokens: int, characters_per_token: float,
+) -> dict[str, int]:
+    """Estimate visible source shares without serializing the request or changing its prefix."""
+    sizes: Counter[str] = Counter()
+    calls = {}
+    for message in messages:
+        role = message.get("role")
+        text = message.get("content") or ""
+        if not isinstance(text, str):
+            continue
+        if tool_calls := message.get("tool_calls"):
+            for call in tool_calls:
+                calls[call.get("id")] = call.get("name") or ""
+            sizes["assistant"] += len(json.dumps(tool_calls, ensure_ascii=False, separators=(",", ":")))
+        if role == "tool":
+            name = calls.get(message.get("tool_call_id"), "")
+            if name in {"read", "apply_patch", "write_file", "edit_file"}:
+                category = "files"
+            elif name in {"grep", "glob", "web_search", "webfetch", "search_tools"}:
+                category = "search"
+            elif name in {"shell_run", "shell_job"}:
+                category = "shell"
+            elif name in {"load_skill", "read_skill_file"}:
+                category = "skills"
+            elif name in {"context_search", "memory_browse", "memory_write"}:
+                category = "memory"
+            else:
+                category = "otherTools"
+        elif source := message.get(PROJECTED_CONTEXT_UPDATE):
+            category = {"repository": "repository", "skill catalog": "skills", "skill availability": "skills"}.get(source, "guidance")
+        elif message.get(agent_projection.SKILL_CHECKPOINT_MARKER):
+            category = "skills"
+        elif message.get(_UPLOAD_MARKER):
+            category = "files"
+        elif message.get(HOST_RUNTIME_CONTEXT):
+            category = "shell" if text.startswith(agent_projection._SHELL_JOB_RESULT_GUIDANCE) else "guidance"
+        elif role == "user":
+            category = "user"
+            start = text.find("[Host memory context begins]\n")
+            end = text.find("[Host memory context ends]\n\n", start)
+            if 0 <= start < end:
+                size = end + len("[Host memory context ends]\n\n") - start
+                sizes["memory"] += size
+                sizes[category] -= size
+            profile = text.find("\n\n<system-reminder>\nAgent profile instructions for this user turn.")
+            if profile >= 0:
+                sizes["guidance"] += len(text) - profile
+                text = text[:profile]
+        else:
+            category = role if role in {"system", "assistant"} and not message.get("_host_checkpoint") else "other"
+        sizes[category] += len(text)
+
+    # Reserve the remainder for framing, attachments and opaque provider state. With a
+    # calibrated count smaller than the text estimate, scale down instead of double counting.
+    tokens = {"tools": min(total, schema_tokens)}
+    remaining = total - tokens["tools"]
+    ratio = min(1 / characters_per_token, remaining / max(1, sizes.total()))
+    for category, size in sizes.items():
+        tokens[category] = min(remaining, max(0, round(size * ratio)))
+        remaining -= tokens[category]
+    tokens["other"] = tokens.get("other", 0) + remaining
+    return {key: count for key, count in tokens.items() if count}
 
 
 def context_digest(content: str) -> str:
@@ -669,10 +735,23 @@ class ContextManager:
                 tool_result_diagnostics=result_diagnostics,
             )
 
+        preview_inputs: dict[str, str] = {}
+
+        def apply_preview_limit(previews: list[dict[str, Any]], limit: int) -> None:
+            for message in previews:
+                # Every fit must start from the same authorized input as a later replay.
+                original = preview_inputs.setdefault(message[agent_projection._HOST_TOOL_PREVIEW_ID], message["content"])
+                message["content"] = agent_projection._tool_preview(
+                    {**message, "content": original}, limit,
+                    pseudonymization_enabled=pseudonymization_enabled, cache=preview_cache,
+                )
+                message[agent_projection._HOST_TOOL_PREVIEW_LIMIT] = limit if message["content"] != original else None
+
         async def project(
             summary: ContextSummary | None, selected: list[Message]
         ) -> tuple[list[dict[str, Any]], int]:
             nonlocal skill_results
+            preview_inputs.clear()
             # Keep the checkpoint's user anchor at the same wire position on follow-ups.
             # These messages are projection-only: they do not extend the active coverage.
             header = agent_projection.checkpoint_header(summary.content) if summary else {}
@@ -751,6 +830,14 @@ class ContextManager:
             )
             if system["content"]:
                 messages[0].update(system)
+            # A soft batch limit must not replace protected content with bare references.
+            if not pseudonymization_enabled:
+                previews = [m for m in messages if m.get(agent_projection._HOST_FRESH_TOOL_PREVIEW)
+                            and m.get(agent_projection._HOST_BULK_PREVIEW)]
+                sizes = [len(m["content"]) for m in previews]
+                budget = int(12_000 * characters_per_token)
+                if len(previews) > 1 and sum(sizes) > budget:
+                    apply_preview_limit(previews, agent_projection._shared_preview_limit(sizes, budget))
             total = await estimate_request(messages)
             if total > trigger_tokens:
                 # Leave room for the next exchange without changing context limits.
@@ -765,63 +852,30 @@ class ContextManager:
         if not force_checkpoint and estimated <= max(1, trigger_tokens):
             return await finish(messages, estimated)
 
-        def has_retained_previews() -> bool:
-            return any(
-                agent_projection._HOST_TOOL_PREVIEW_LIMIT in message
-                and not message.get(agent_projection._HOST_NEW_TOOL_PREVIEW)
-                for message in messages
-            )
-
-        preview_inputs: dict[str, str] = {}
-
-        async def fit_previews(goal: int, previews: list[dict[str, Any]]) -> None:
+        async def fit_new_previews(goal: int, *, latest_only: bool = False) -> None:
             nonlocal estimated
-            if not previews or estimated <= goal:
+            key = agent_projection._HOST_FRESH_TOOL_PREVIEW if latest_only else agent_projection._HOST_NEW_TOOL_PREVIEW
+            previews = [message for message in messages if message.get(key)]
+            if estimated <= goal or not previews:
                 return
-            originals = [preview_inputs.setdefault(message[agent_projection._HOST_TOOL_PREVIEW_ID], message["content"])
-                         for message in previews]
-            sizes = sorted((len(message["content"]) for message in previews), reverse=True)
-            limit = sizes[0]
+            sizes = [len(message["content"]) for message in previews]
+            budget = sum(sizes) - math.ceil((estimated - goal) * characters_per_token)
+            limit = agent_projection._shared_preview_limit(sizes, budget)
             for attempt in range(3):
-                overflow = math.ceil((estimated - goal) * characters_per_token)
-                # Share the reduction among the large outputs; leave short ones intact.
-                if attempt == 0:
-                    for count, size in enumerate(sizes, 1):
-                        next_size = sizes[count] if count < len(sizes) else 0
-                        reduction = (size - next_size) * count
-                        if overflow <= reduction:
-                            limit = max(0, size - (overflow + count - 1) // count)
-                            break
-                        overflow -= reduction
-                    else:
-                        limit = 0
-                else:
-                    limit = max(0, limit - (overflow + len(previews) - 1) // len(previews)) if attempt == 1 else 0
-                shortened_outputs = [
-                    agent_projection._tool_preview(
-                        {**message, "content": original}, limit,
-                        pseudonymization_enabled=pseudonymization_enabled,
-                    )
-                    for message, original in zip(previews, originals, strict=True)
-                ]
-                for message, shortened in zip(previews, shortened_outputs, strict=True):
-                    message["content"] = shortened
+                apply_preview_limit(previews, limit)
                 estimated = await estimate_request(messages)
                 if estimated <= goal or limit == 0:
                     break
-            for message, original in zip(previews, originals, strict=True):
-                message[agent_projection._HOST_TOOL_PREVIEW_LIMIT] = limit if message["content"] != original else None
-
-        async def fit_new_previews(goal: int, *, latest_only: bool = False) -> None:
-            await fit_previews(goal, [
-                message for message in messages
-                if message.get(agent_projection._HOST_NEW_TOOL_PREVIEW)
-                and (not latest_only or message.get(agent_projection._HOST_FRESH_TOOL_PREVIEW))
-            ])
+                # Correct once for measured overhead, then try references only.
+                overflow = math.ceil((estimated - goal) * characters_per_token)
+                limit = max(0, limit - math.ceil(overflow / len(previews))) if attempt == 0 else 0
 
         # Use headroom when it keeps the whole new result. If that result still
         # needs fitting, aim for the soft trigger to leave space for the next round.
-        extending_previews = has_retained_previews() and any(
+        extending_previews = any(
+            agent_projection._HOST_TOOL_PREVIEW_LIMIT in message and not message.get(agent_projection._HOST_NEW_TOOL_PREVIEW)
+            for message in messages
+        ) and any(
             message.get(agent_projection._HOST_FRESH_TOOL_PREVIEW) for message in messages
         )
         if not force_checkpoint and extending_previews and estimated <= input_budget:
@@ -871,7 +925,6 @@ class ContextManager:
         async def fit_retained_history(boundary: int) -> None:
             nonlocal messages, estimated
             messages, estimated = await project(None, active_records[boundary:])
-            preview_inputs.clear()
             await fit_new_previews(max(0, target_tokens - summary_reserve - summary_overhead))
 
         if protected_start or latest is not None:
@@ -978,7 +1031,6 @@ class ContextManager:
             )
             latest = pending_summary
             messages, estimated = await project(latest, suffix)
-            preview_inputs.clear()
             compacted = True
             await fit_new_previews(target_tokens)
 

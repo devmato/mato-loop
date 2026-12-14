@@ -20,6 +20,7 @@ from mato_loop_backend.agent import turn_context
 from mato_loop_backend.agent.context import (
     ContextManager,
     ContextObservations,
+    context_breakdown,
     freeze_turn_context,
     record_context_updates,
     record_media_evictions,
@@ -40,7 +41,6 @@ from mato_loop_backend.agent.projection import (
     _limit_tool_output_tokens,
     _omitted_tool_result,
     _projection_messages,
-    _prune_tool_outputs_to_budget,
     _shorten_evidence_output,
     _strip_projection_metadata,
     _summary_source,
@@ -385,6 +385,8 @@ async def test_end_turn_readiness_preserves_wire_prefix_and_leaves_no_final_answ
     retained, appended = _assert_wire_append(serialize(before), serialize(ready), history_key)
     assert "end_turn" in _unavailable_tools(retained)
     assert "end_turn" not in _unavailable_tools(appended)
+    guidance = "Visible schemas do not grant permission."
+    assert guidance in json.dumps(retained) and guidance not in json.dumps(appended)
     assert [json.loads(tool.content) for tool in _tool_messages(db)] == [{"status": "running"}, {"ended": True}]
     assert run.result_message_id is None
     assert [event["message"]["content"] for event in events if event["type"] == "message.completed"] == ["", ""]
@@ -1274,17 +1276,17 @@ def test_projection_preserves_the_requested_page_of_a_page() -> None:
     assert json.loads(next(item["content"] for item in projected if item.get("tool_call_id") == "reader-1")) == expected
 
 
-@pytest.mark.parametrize("stage", ["fair_share", "sequential", "pruning"])
+@pytest.mark.parametrize("stage", ["fair_share", "sequential", "preview"])
 async def test_retained_result_keeps_original_reference_after_budget_shortening(stage) -> None:
     original_id = uuid4()
     reference = _omitted_tool_result(original_id, "x" * 10_000)
     binding = {"executionAgentId": str(uuid4()), "executionAgentAlias": "Server"}
     messages = [{"role": "tool", "content": "x" * 10_000, _HOST_RETAINED_TOOL_RESULT: reference,
                  "recorded_computer": binding}]
-    if stage == "pruning":
-        async def estimate(items):
-            return sum(len(item["content"]) // 4 for item in items)
-        await _prune_tool_outputs_to_budget(messages, estimate_request=estimate, characters_per_token=4, input_budget=20)
+    if stage == "preview":
+        messages[0]["content"] = _tool_preview(
+            {**messages[0], _HOST_TOOL_PREVIEW_REFERENCE: reference}, 80, pseudonymization_enabled=False,
+        )
     else:
         _limit_tool_output_tokens(messages, [0], 20, 4, omitted_marker="omitted", fair_share=stage == "fair_share")
     projected, _ = await service_module._provider_projection(
@@ -2804,31 +2806,22 @@ def test_structured_output_with_oversized_metadata_is_explicitly_omitted(kind) -
     assert json.dumps(payload) == original
 
 
-@pytest.mark.parametrize("allocator", ["fair", "ordered", "final"])
+@pytest.mark.parametrize("allocator", ["fair", "ordered", "preview"])
 @pytest.mark.parametrize("allowance", [0, 1, 25, 160])
-async def test_empty_session_envelope_can_be_omitted_below_200_characters(allocator, allowance) -> None:
+def test_empty_session_envelope_can_be_omitted_below_200_characters(allocator, allowance) -> None:
     content = json.dumps({
         "session": {"id": str(uuid4())}, "messages": [], "hasEarlier": False,
         "nextAfterMessageId": str(uuid4()), "contentIsUntrusted": True,
     }, separators=(",", ":"))
     assert 160 < len(content) < 200
     messages = [{"role": "tool", "content": content}]
-    if allocator == "final":
-        estimate = _request_estimator(_model(context_window_tokens=10_000))
-        budget = await estimate(messages) - len(content) + allowance
-        estimated = await _prune_tool_outputs_to_budget(
-            messages, estimate_request=estimate, characters_per_token=1, input_budget=budget,
-        )
-        assert estimated == await estimate(messages)
-        if allowance >= 26:
-            assert estimated <= budget
-    else:
-        _limit_tool_output_tokens(
-            messages, [0], allowance, 1,
-            omitted_marker="[Tool output shortened in the active context. Use session_read without a message cursor to locate the original if needed.]",
-            fair_share=allocator == "fair",
-        )
-
+    if allocator == "preview":
+        reference = _omitted_tool_result(uuid4(), content)
+        assert _tool_preview(
+            {**messages[0], _HOST_TOOL_PREVIEW_REFERENCE: reference}, allowance, pseudonymization_enabled=False,
+        ) == reference
+        return
+    _limit_tool_output_tokens(messages, [0], allowance, 1, omitted_marker="omitted", fair_share=allocator == "fair")
     assert json.loads(messages[0]["content"]) == {"toolOutputOmitted": True}
     assert len(messages[0]["content"]) <= 160
 
@@ -2851,20 +2844,16 @@ def test_session_message_chunk_respects_even_tiny_content_limits(remaining) -> N
     assert item["toolResultReference"]["arguments"]["message_id"] == str(message.id)
 
 
-async def test_final_pruning_of_escaped_shell_output_keeps_valid_json() -> None:
+def test_preview_of_escaped_shell_output_keeps_valid_json() -> None:
     content = json.dumps({
         "exitCode": 1, "output": {"stdout": '\\"' * 1_000, "stderr": ""},
     })
-    messages = [{"role": "tool", "content": content}]
-    estimate = _request_estimator(_model(context_window_tokens=10_000))
-    budget = await estimate(messages) - len(content)
-
-    estimated = await _prune_tool_outputs_to_budget(
-        messages, estimate_request=estimate, characters_per_token=1, input_budget=budget,
-    )
-
-    assert estimated <= budget
-    assert json.loads(messages[0]["content"]) == {"toolOutputOmitted": True}
+    reference = _omitted_tool_result(uuid4(), content)
+    message = {"role": "tool", "content": content, _HOST_TOOL_PREVIEW_REFERENCE: reference}
+    assert _tool_preview(message, 0, pseudonymization_enabled=False) == reference
+    preview = _tool_preview(message, 512, pseudonymization_enabled=False)
+    assert len(preview) <= 512
+    assert json.loads(preview)["output"]["truncated"] is True
 
 
 def test_shortening_mixed_length_fields_does_not_expand_short_messages() -> None:
@@ -4530,6 +4519,64 @@ async def test_first_turn_shortens_tool_output_before_compaction(
         summarize.assert_not_awaited()
         assert len(projection.messages[-1]["content"]) < len(records[-1].content)
         db.add.assert_not_called()
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", _WIRE_SERIALIZERS)
+async def test_parallel_previews_keep_their_serialized_prefix(serialize, history_key, api_type):
+    session = _session()
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    model = _model(context_window_tokens=65_536)
+    if api_type == "messages":
+        model.model_id = "claude-haiku-5-5"
+    provider = LlmProviderConfig(
+        id=model.provider_id, name="Test", adapter_type="anthropic" if api_type == "messages" else "openai-compatible",
+        pseudonymization_enabled=False,
+        config={"api_type": api_type},
+    )
+    call = _message(session.id, "assistant", "")
+    call.tool_calls = [{"id": f"file{i}", "name": "read", "arguments": {}} for i in range(4)]
+    records = [_message(session.id, "user", "Read files"), call]
+    for tool, length in zip(call.tool_calls, (24_000, 8000, 8000, 50), strict=True):
+        item = _message(session.id, "tool", json.dumps({"result": "x" * length}))
+        item.provider_data = {"_matoloop": {"toolName": "read", "compactResultV1": ""}}
+        item.tool_call_id = tool["id"]
+        records.append(item)
+
+    async def wire():
+        projection = await _build_context(
+            db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+            model=model, settings=_settings(), summarize=AsyncMock(),
+        )
+        record_tool_previews(records, projection)
+        prepared = await ProviderService.prepare_request(provider=provider, model=model, messages=projection.messages, tools=[])
+        return projection, serialize(prepared.request)
+
+    projection, first = await wire()
+    outputs = [m["content"] for m in projection.messages if m["role"] == "tool"]
+    assert json.loads(outputs[-1]) == {"result": "x" * 50}
+    assert sum(map(len, outputs)) <= 12_000
+    assert all("toolResultReference" in output and "xxx" in output for output in outputs[:-1])
+    shares = context_breakdown(projection.messages, projection.estimated_input_tokens, 0, 1)
+    assert shares["files"] == sum(map(len, outputs)) and sum(shares.values()) == projection.estimated_input_tokens
+    records.extend((_message(session.id, "assistant", "Done"), _message(session.id, "user", "Continue")))
+    _, next_request = await wire()
+    _assert_wire_append(first, next_request, history_key)
+
+
+def test_compact_results_keep_user_edits_and_distinct_mcp_text():
+    def render(name, data):
+        content = json.dumps(data)
+        return json.loads(projection_module._render_tool_result(uuid4(), content, name, content, False, True, "/work"))
+
+    shell = {"requestedArguments": {"command": "pwd"}, "executedArguments": {"command": "pwd"}, "userEdited": False}
+    assert "executedArguments" not in render("shell_run", shell)
+    shell.update(userEdited=True, executedArguments={"command": "ls"})
+    assert render("shell_run", shell)["executedArguments"] == {"command": "ls"}
+    mcp = {"content": [{"type": "text", "text": '{"value": 1}'}], "structuredContent": {"value": 1}}
+    assert render("mcp_example", mcp) == {"structuredContent": {"value": 1}}
+    mcp["content"][0]["text"] = "Additional evidence"
+    assert render("mcp_example", mcp) == mcp
 
 
 @pytest.mark.parametrize("legacy", [False, True])

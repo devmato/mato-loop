@@ -13,6 +13,8 @@ vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm }) }))
 import ApprovalCard from '../src/features/approvals/ApprovalCard.vue'
 import RequestDock from '../src/features/chat/components/RequestDock.vue'
 import SessionApp from '../src/features/chat/components/SessionApp.vue'
+import SessionFooter from '../src/features/chat/components/SessionFooter.vue'
+import { useProviderStore } from '../src/features/providers/store'
 import MemorySettingsPage from '../src/features/memory/MemorySettingsPage.vue'
 import { useApprovalStore } from '../src/stores/approvals'
 import { useQuestionStore } from '../src/stores/questions'
@@ -137,6 +139,28 @@ async function selectOption(card, label, option) {
   await vi.waitFor(() => expect(field.textContent).toContain(option))
   await vi.waitFor(() => expect(document.querySelector('[role="option"]')).toBeNull())
 }
+
+it('updates the visible session statistics from a legacy measurement to the latest input shares during a run', async () => {
+  useControlCenterStore().sessionSection = 'statistics'
+  useProviderStore().models = [{ id: 'model', name: 'Test', enabled: true }]
+  const chat = useChatStore()
+  chat.current = { id: 'session-1', modelId: 'model', messages: [] }
+  chat.running = true
+  const endpoint = '/sessions/session-1/model-context'
+  responses[endpoint] = { estimatedInputTokens: 1000, inputBudgetTokens: 4000 }
+  await mountView(() => [h(SessionApp), h(SessionFooter)])
+  const panel = root.querySelector('#session-statistics-panel')
+  await vi.waitFor(() => expect(panel.textContent).toContain('1.000 / 4.000'))
+  expect(panel.textContent).not.toContain('Geschätzte Tokens nach Quelle')
+
+  responses[endpoint] = { ...responses[endpoint], breakdown: { user: 250, files: 750 } }
+  chat.current.messages.push({ id: 'reply', role: 'assistant' })
+  await vi.waitFor(() => expect(panel.textContent).toContain('Geschätzte Tokens nach Quelle'))
+  panel.querySelector('.q-expansion-item [aria-expanded="false"]').click()
+  await nextTick()
+  expect(panel.querySelector('.q-expansion-item [aria-expanded="true"]')).not.toBeNull()
+  expect(panel.textContent).toMatch(/Dateien750 · 75\s%Nutzernachrichten250 · 25\s%/)
+})
 
 describe('approval card', () => {
   it('renders structured permission details without escaped newlines or losing explicit values', async () => {

@@ -130,6 +130,9 @@ async def persist_tool_result(
     attachment_service: type[AttachmentService],
     execution_binding: dict[str, Any] | None = None,
 ) -> tuple[Message, str, dict[str, Any]]:
+    # Freeze the rendering recipe at capture, never against a later workspace.
+    compact = call.name in {"read", "grep", "glob", "apply_patch", "shell_run", "web_search"} or call.name.startswith("mcp_")
+    base = run.current_directory_snapshot if call.name in {"grep", "glob", "apply_patch"} else None
     tool_message = Message(
         session_id=session.id,
         role="tool",
@@ -141,7 +144,7 @@ async def persist_tool_result(
             "_matoloop": {
                 "runId": str(run.id),
                 "toolName": call.name,
-                **({"grepProjection": "grouped-v1"} if call.name == "grep" and not metadata.get("errorCode") else {}),
+                **({"compactResultV1": base or ""} if compact and not metadata.get("errorCode") else {}),
                 **({"outputPreview": False} if metadata.get("outputPreview") is False else {}),
                 **(execution_binding or {}),
                 **({"shellExecution": metadata["shellExecution"]}

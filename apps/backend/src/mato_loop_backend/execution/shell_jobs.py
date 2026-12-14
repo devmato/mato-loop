@@ -26,13 +26,15 @@ ACTIVE = ("running", "stopping")
 BackgroundSource = Literal["user", "auto", "agent"]
 
 
-def model_output(output: dict, *, failed: bool = False) -> dict:
+def model_output(output: dict, *, failed: bool = False, delivery: bool = False) -> dict:
     redacted = redact_process_output({
         key: text if isinstance(text := output.get(key), str) else "" for key in ("stdout", "stderr")
     })
     marker = "\n[Middle omitted by host]\n"
+    limit = 2000 if delivery and not failed else 4000
+    head = limit // 4
     preview = {
-        key: text[:1000] + marker + text[-(3000 - len(marker)):] if failed and len(text) > 4000 else text[:4000]
+        key: text[:head] + marker + text[-(limit - head - len(marker)):] if len(text) > limit else text
         for key, text in redacted.items()
     }
     return {**preview, "truncated": bool(output.get("truncated")) or preview != redacted}

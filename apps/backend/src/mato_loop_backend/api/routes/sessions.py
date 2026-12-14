@@ -916,7 +916,7 @@ async def get_session_model_context(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     model_id: Annotated[UUID, Query(alias="modelId")],
-) -> dict[str, int | str] | None:
+) -> session_service.ModelContext | None:
     if await _owned_session(db, session_id, user.id) is None:
         raise ApiError(404, "session.notFound")
     settings = await load_effective_ai(db, user.id)

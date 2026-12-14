@@ -82,6 +82,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { lastAssistantMessage } from 'src/features/chat/state'
 import { useChatStore } from 'src/features/chat/store'
 import { quotaWindowLabel, useAccountQuota } from 'src/features/providers/account-quota'
 import { useProviderStore } from 'src/features/providers/store'
@@ -168,7 +169,10 @@ function hideHint(icon) {
 }
 
 const loadedSessionId = computed(() => sessionId.value === chat.current?.id ? sessionId.value : null)
-watch([loadedSessionId, modelId, running, () => chat.current?.latestModelContext], ([id, model], _previous, onCleanup) => {
+const latestContextMessageId = computed(() => running.value && controlCenter.open
+  && controlCenter.activeContentId === 'session' && controlCenter.sessionSection === 'statistics'
+  ? lastAssistantMessage(chat.current?.messages)?.id : null)
+watch([loadedSessionId, modelId, running, () => chat.current?.latestModelContext, latestContextMessageId], ([id, model], _previous, onCleanup) => {
   if (!id || !model) return
   const controller = new AbortController()
   onCleanup(() => controller.abort())
