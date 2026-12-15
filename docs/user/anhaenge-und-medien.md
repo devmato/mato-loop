@@ -8,7 +8,9 @@ Uploads und Dokumentableitungen gehören zur jeweiligen Session. Das Original bl
 
 ## Bildverarbeitung
 
-PDF-Anhänge erhalten neben dem Textauszug eine visuelle Vorschau: bei bis zu vier Seiten vollständig, sonst zunächst die erste Seite. Ein bildfähiges Chatmodell kann gespeicherte Seitenbilder bei Rückfragen wiederverwenden. Scheitert das Speichern, stehen die Vorschauen nur im laufenden Durchgang zur Verfügung. Bei einem reinen Textmodell kann das konfigurierte Vision-Modell die Seiten auswerten, sofern es mindestens so vertraulich ist wie das Chatmodell. Weitere Seiten kann der Agent gezielt als Bilder nachladen.
+Liest ein reines Textmodell eine Bilddatei, kann das konfigurierte Vision-Modell das Bild anhand deiner aktuellen Frage beschreiben. Das gilt auch für ein öffentliches Vision-Modell in einem privaten Chat. Unter **Lese Datei** siehst du, welches Modell die Bildbeschreibung erstellt hat.
+
+PDF-Anhänge erhalten neben dem Textauszug eine visuelle Vorschau: bei bis zu vier Seiten vollständig, sonst zunächst die erste Seite. Ein bildfähiges Chatmodell kann gespeicherte Seitenbilder bei Rückfragen wiederverwenden. Scheitert das Speichern, stehen die Vorschauen nur im laufenden Durchgang zur Verfügung. Bei einem reinen Textmodell kann das konfigurierte Vision-Modell die Seiten auswerten. Weitere Seiten kann der Agent gezielt als Bilder nachladen.
 
 PDFs lassen sich im gemeinsamen Dateiviewer öffnen. Die Anzeige verwendet den PDF-Viewer deines Browsers. Wenn dieser keine eingebettete Vorschau unterstützt, stehen **PDF separat öffnen** und der Download zur Verfügung.
 
@@ -36,9 +38,15 @@ Verhindert eine Anhangsgrenze das Hinzufügen, bleibt die Aufnahme für einen we
 
 ## Audio und Video analysieren
 
-Hänge die Datei wie gewohnt an und frag im Chat nach den relevanten Stellen. GPT‑6.3 Astra kann Musik und Hintergrundgeräusche direkt analysieren. Dazu sendet MatoLoop Audioausschnitte an ChatGPT Codex. Für reine Transkription und für Sprachnachrichten bleibt das konfigurierte Transkriptionsmodell zuständig.
+Hänge die Datei an oder nenne ihren Pfad auf dem ausgewählten Computer. Frag zum Beispiel: „Wann setzt die Musik ein?“ Öffne im Chat **Lese Datei**, um Pfad, Quelle, Analysemodell und Verarbeitungsart zu sehen.
 
-Für Videos sendet MatoLoop Einzelbilder statt der Videodatei an Codex. Hat das Video eine Tonspur, brauchst du zusätzlich ein Modell unter **Standardmodelle > Transkription**.
+Für die Analyse erhält das aktive Modell oder das dafür konfigurierte Hilfsmodell die Aufnahme oder Ausschnitte davon und deine aktuelle Frage. Mit der [Modellwahl](freigaben-und-datenfreigabe.md#was-du-mit-der-modellwahl-freigibst) gibst du diese Verarbeitung auch für ein öffentliches Hilfsmodell frei. Deine Regeln für Dateizugriff und Medienanalyse gelten weiterhin.
+
+Steht für Audio nur ein Transkriptionsmodell zur Verfügung, erhält der Chat ein Transkript. Daraus lassen sich Musik und Hintergrundgeräusche nicht verlässlich bestimmen.
+
+Bei Videos ohne passende native Videounterstützung nutzt MatoLoop ausgewählte Einzelbilder. Standardmäßig erhältst du eine Übersicht. Frag zum Beispiel nach einer Schritt-für-Schritt-Anleitung oder nach Zeitstempeln, wenn du eine dichtere Bildauswahl brauchst.
+
+Kann das Videomodell die Tonspur nicht selbst auswerten, brauchst du zusätzlich ein Modell unter **Standardmodelle > Transkription**. Deine Freigaberegeln für die Transkription gelten auch dann, wenn MatoLoop sie beim Lesen einer Audio- oder Videodatei benötigt.
 
 ## Echtzeit-Sprachgespräche
 

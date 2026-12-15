@@ -5,11 +5,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from mato_loop_backend.agent import run_support
-from mato_loop_backend.agent.audio_analysis import audio_analysis_available
 from mato_loop_backend.agent.media_prompt_profiles import with_media_prompt_profiles
 from mato_loop_backend.agent.projection import estimate_tokens
 from mato_loop_backend.agent.run_contracts import AgentRunError
-from mato_loop_backend.agent.video_analysis import video_analysis_available
 from mato_loop_backend.execution import ExecutionClient
 from mato_loop_backend.integrations.openscad.adapter import OPENSCAD_TOOL
 from mato_loop_backend.integrations.registry import effective_execution_integration_settings
@@ -136,8 +134,6 @@ def select_turn_tools(
     capabilities = effective_tool_capabilities(
         tool_settings,
         available_media_capabilities(ai_settings, active_model_id=model.id),
-        video_available=video_analysis_available(ai_settings, active_model_id=model.id),
-        audio_available=audio_analysis_available(ai_settings, active_model_id=model.id),
     )
     if end_turn_available:
         capabilities.add("agent.end_turn")
@@ -210,7 +206,7 @@ def select_turn_tools(
                 toolset = toolset.without(
                     "read", "glob", "grep", "write_file", "edit_file",
                     "create_directory", "delete_path", "copy_path", "move_path",
-                    "analyze_video", "analyze_audio", "transcribe_audio", "read_qr_code",
+                    "transcribe_audio", "read_qr_code",
                 )
     if toolset is not None:
         if hide_skill_catalog_tools:

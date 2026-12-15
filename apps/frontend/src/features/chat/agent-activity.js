@@ -181,7 +181,9 @@ export function agentRunPresentation({
       ? 'Freigabe erforderlich'
       : question
         ? 'Antwort erforderlich'
-        : reasoningSummary ? 'Nachdenken' : (presentationTool ? toolActivityLabel(presentationTool) : argumentsRejected ? 'Verarbeite Anfrage' : agentActivityLabel(activity))
+        : reasoningSummary ? 'Nachdenken'
+          : presentationTool ? toolActivityLabel(presentationTool, selectedTool?.result?.resultSummary)
+            : argumentsRejected ? 'Verarbeite Anfrage' : agentActivityLabel(activity)
   const summary = activity?.phase === 'compacting_context'
     ? ''
     : approval?.title

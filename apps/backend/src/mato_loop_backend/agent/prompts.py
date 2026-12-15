@@ -487,7 +487,7 @@ def general_system_prompt(
         tool_context_parts.append(
             "Read omitted results via toolResultReference as given, not by rerunning the original call."
         )
-    if offered_tool_names & {"transcribe_audio", "edit_image", "read_qr_code", "analyze_video", "analyze_audio"}:
+    if offered_tool_names & {"transcribe_audio", "edit_image", "read_qr_code"}:
         tool_context_parts.append(
             "Media inputs use root and path, not attachment IDs. Use root=files for session files "
             "and root=computer for computer files; computer bytes are transferred on demand. "
@@ -509,15 +509,9 @@ def general_system_prompt(
         )
     if "transcribe_audio" in offered_tool_names:
         tool_context_parts.append(
-            "transcribe_audio uses the verified PCM audio derivative automatically. "
+            "Use transcribe_audio for plain transcription. It uses the verified PCM audio derivative automatically. "
             "For voice recordings with transcripts included in user text, respond to that text; "
             "do not transcribe again unless requested."
-        )
-    if offered_tool_names & {"analyze_audio", "analyze_video"}:
-        tool_context_parts.append(
-            "Media search: put approximate lyrics in focus. Transcript-only results cannot assess sounds "
-            "or music. Lyric matches do not confirm titles. Derive clock times and past stream windows "
-            "only from verified source timing."
         )
     if "memory_write" in offered_tool_names:
         tool_context_parts.append(

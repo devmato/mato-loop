@@ -30,7 +30,7 @@ DEFERRED_BUILTINS = frozenset({
     "customize_matoloop",
     "download_file", "fetch_transcript", "generate_qr_code", "read_qr_code", "render_html",
     "generate_image", "edit_image", "generate_speech", "generate_audio",
-    "transcribe_audio", "analyze_video", "analyze_audio", "session_browse",
+    "transcribe_audio", "session_browse",
     "list_automations", "get_automation", "create_automation", "edit_automation",
     "run_automation", "delete_automation", "save_skill", "edit_skill",
     "session_state", "message_metadata", "memory_browse", "memory_write", "request_session_permissions",

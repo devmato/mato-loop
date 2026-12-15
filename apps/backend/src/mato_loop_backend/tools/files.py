@@ -50,9 +50,11 @@ from mato_loop_backend.media.document_text import MAX_DOCUMENT_LINE_LENGTH, docu
 from mato_loop_backend.media.pdf import render_pdf_page
 from mato_loop_backend.media.processing import (
     AttachmentProcessingError,
+    claimed_audio_format,
     extract_pdf_pages,
     format_pdf_pages,
 )
+from mato_loop_backend.media.video_processing import claimed_video_format
 from mato_loop_backend.models import Message, MessageAttachment
 from mato_loop_backend.permissions.policy import administrator_permission
 from mato_loop_backend.providers.base import MAX_PROVIDER_IMAGE_BYTES, ProviderError
@@ -86,6 +88,7 @@ from mato_loop_backend.tools.contracts import ToolAttachment as ToolAttachment
 from mato_loop_backend.tools.contracts import ToolDefinition as ToolDefinition
 from mato_loop_backend.tools.contracts import ToolFileAction as ToolFileAction
 from mato_loop_backend.tools.contracts import ToolResult as ToolResult
+from mato_loop_backend.tools.media import read_audio_video
 from mato_loop_backend.tools.secrets import resolve_protected_text
 from mato_loop_backend.tools.validation import argument_error
 from mato_loop_backend.web.fetch import WebFetchError
@@ -186,12 +189,16 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
                     result.next_offset + 1 if result.next_offset is not None else None
                 ),
                 "limit": arguments.limit,
-            }
+            },
+            metadata={"readKind": "directory"},
         )
     if kind == "symlink":
         return ToolResult.error("file.symlinkForbidden")
     if kind != "file":
         return ToolResult.error("file.unsupportedType")
+    suffix = posixpath.splitext(normalized_path)[1].lower()
+    if claimed_video_format("", suffix) or claimed_audio_format("", suffix):
+        return await read_audio_video(arguments, context, root_files, normalized_path)
     is_pdf = normalized_path.lower().endswith(".pdf")
     if is_pdf and arguments.pdf_pages:
         return await _read_pdf(arguments, context, root_files, normalized_path, target_session_id)
@@ -220,7 +227,7 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
                     MessageAttachment.file_root_id == target_session_id,
                     MessageAttachment.file_id == selected_revision.file_id,
                     MessageAttachment.file_revision == selected_revision.revision,
-                    or_(upload_document, MessageAttachment.kind == "image"),
+                    or_(upload_document, MessageAttachment.kind.in_(("image", "audio", "video"))),
                 )
             )
             if attachment is not None and attachment.kind == "document":
@@ -233,6 +240,8 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
             attachment = await AttachmentService(run_id=root_files.run_id).resolve_path(context.db, root_files, normalized_path)
         if attachment is not None and (attachment.metadata_json or {}).get("protectedInput"):
             return ToolResult.error("permission.denied")
+        if attachment is not None and attachment.kind in {"audio", "video"}:
+            return await read_audio_video(arguments, context, root_files, normalized_path)
     if is_pdf:
         return await _read_pdf(arguments, context, root_files, normalized_path, target_session_id)
     if (attachment is not None and attachment.kind == "image") or normalized_path.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
@@ -247,12 +256,21 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
         ):
             return ToolResult.error("attachment.storageInvalid")
         image, mime_type = normalize_provider_image(data, validated)
-        result = ToolResult.json({
+        payload = {
             "root": arguments.root,
             "path": normalized_path,
             "image": {"filename": posixpath.basename(normalized_path), "mimeType": mime_type},
             "contentIsUntrusted": True,
-        })
+        }
+        if context.image_vision_handler is not None:
+            description, model = await context.image_vision_handler(image, context.media_question)
+            if not description:
+                return ToolResult.error("agent.emptyResponse")
+            return ToolResult.json(
+                {**payload, "visualDescription": description},
+                metadata={"readKind": "image", "mediaModel": model, "processingMode": "vision"},
+            )
+        result = ToolResult.json(payload)
         result.attachments = (ToolAttachment(
             image, mime_type, posixpath.basename(normalized_path),
             presentation="internal", ephemeral=True,
@@ -394,7 +412,9 @@ async def _read_pdf(
         visual_status = "failed" if failed_pages else "available" if images else "unavailable"
         if images and not context.pdf_images_enabled:
             try:
-                descriptions = await context.pdf_vision_handler(images, context.model_trust_level.value == "private")
+                descriptions = await context.pdf_vision_handler(
+                    images, context.model_trust_level.value == "private", focus=context.media_question,
+                )
             except (WebFetchError, ProviderError):
                 visual_status = "failed"
         result = ToolResult.json({
@@ -1337,10 +1357,9 @@ async def _move_path(arguments: MovePathArguments, context: ToolContext) -> Tool
 
 READ = ToolDefinition(
             "read",
-            "Read directories, UTF-8 text, document text (PDFs and supported uploads), or images. "
-            "Use offset/limit for text and directories. PDFs are text-only unless pdf_pages selects visual pages. "
-            "Text is not visual evidence. elevated=true: UTF-8 computer files; optional "
-            "sudo_password_ref, else reuse/request authentication.",
+            "Read files or directories, not URLs. Supports text, documents, images, audio and video. "
+            "Use offset/limit for text and directories, pdf_pages for visual PDF evidence. "
+            "elevated=true: UTF-8 computer files only.",
             ReadArguments,
             _read,
             tool_type="shared",

@@ -8,6 +8,7 @@ from mato_loop_backend.agent.video_analysis import (
     analyze_video,
     resolve_native_video_target,
     resolve_video_vision_targets,
+    video_analysis_mode,
 )
 from mato_loop_backend.media.audio_processing import AudioSegment
 from mato_loop_backend.media.video_processing import (
@@ -83,9 +84,18 @@ def test_video_model_priority_uses_general_vision_as_last_fallback() -> None:
     assert [target.model.id for target in targets] == [vision.id]
 
 
+@pytest.mark.parametrize("question, expected", [
+    (None, "overview"),
+    ("Fass das Video kurz zusammen.", "overview"),
+    ("Beschreibe die Einrichtung Schritt für Schritt.", "fine_grained"),
+    ("Give me timestamps for each scene.", "fine_grained"),
+])
+def test_video_sampling_matches_requested_detail(question, expected):
+    assert video_analysis_mode(question) == expected
+
+
 async def test_native_video_analysis_includes_audio(monkeypatch) -> None:
-    monkeypatch.setattr(video_analysis, "probe_video", lambda _data: media_info())
-    monkeypatch.setattr(video_analysis, "extract_video_audio", lambda _data: b"wav")
+    monkeypatch.setattr(video_analysis, "extract_video_audio", lambda _data, *, info: b"wav")
 
     async def native(video, mime_type, audio, trust, analysis_mode, focus):
         assert (video, mime_type, audio, trust, analysis_mode, focus) == (
@@ -99,7 +109,7 @@ async def test_native_video_analysis_includes_audio(monkeypatch) -> None:
         return NativeVideoResult("Chronological analysis", True)
 
     result = await analyze_video(
-        b"video",
+        b"video", info=media_info(),
         source_trust=TrustLevel.PRIVATE,
         language="de",
         native_handler=native,
@@ -115,16 +125,14 @@ async def test_native_video_analysis_includes_audio(monkeypatch) -> None:
 
 
 async def test_audio_extraction_failure_returns_specific_error(monkeypatch) -> None:
-    monkeypatch.setattr(video_analysis, "probe_video", lambda _data: media_info())
-
-    def fail_audio(_data):
+    def fail_audio(_data, *, info):
         raise VideoProcessingError
 
     monkeypatch.setattr(video_analysis, "extract_video_audio", fail_audio)
 
     with pytest.raises(VideoAnalysisError, match="video.audioExtractionFailed"):
         await analyze_video(
-            b"video",
+            b"video", info=media_info(),
             source_trust=TrustLevel.PRIVATE,
             language=None,
             native_handler=None,
@@ -134,8 +142,6 @@ async def test_audio_extraction_failure_returns_specific_error(monkeypatch) -> N
 
 
 async def test_frame_extraction_timeout_returns_timeout_error(monkeypatch) -> None:
-    monkeypatch.setattr(video_analysis, "probe_video", lambda _data: media_info(audio=False))
-
     def timeout(_data, **_kwargs):
         raise VideoProcessingTimeout
 
@@ -143,7 +149,7 @@ async def test_frame_extraction_timeout_returns_timeout_error(monkeypatch) -> No
 
     with pytest.raises(VideoAnalysisError, match="video.analysisTimeout"):
         await analyze_video(
-            b"video",
+            b"video", info=media_info(audio=False),
             source_trust=TrustLevel.PRIVATE,
             language=None,
             native_handler=None,
@@ -154,8 +160,7 @@ async def test_frame_extraction_timeout_returns_timeout_error(monkeypatch) -> No
 
 async def test_frame_fallback_combines_timestamps_and_transcript(monkeypatch) -> None:
     frames = [VideoFrame(0, b"first"), VideoFrame(1_000, b"second")]
-    monkeypatch.setattr(video_analysis, "probe_video", lambda _data: media_info())
-    monkeypatch.setattr(video_analysis, "extract_video_audio", lambda _data: b"wav")
+    monkeypatch.setattr(video_analysis, "extract_video_audio", lambda _data, *, info: b"wav")
     monkeypatch.setattr(video_analysis, "extract_video_frames", lambda _data, **_kwargs: frames)
     monkeypatch.setattr(
         media_analysis,
@@ -178,7 +183,7 @@ async def test_frame_fallback_combines_timestamps_and_transcript(monkeypatch) ->
         return "Gesprochener Text\nGesprochener Text"
 
     result = await analyze_video(
-        b"video",
+        b"video", info=media_info(),
         source_trust=TrustLevel.PUBLIC,
         language="de",
         native_handler=None,
@@ -205,8 +210,7 @@ async def test_frame_fallback_combines_timestamps_and_transcript(monkeypatch) ->
 
 
 async def test_speech_analysis_skips_frames_and_native_video(monkeypatch) -> None:
-    monkeypatch.setattr(video_analysis, "probe_video", lambda _data: media_info())
-    monkeypatch.setattr(video_analysis, "extract_video_audio", lambda _data: b"wav")
+    monkeypatch.setattr(video_analysis, "extract_video_audio", lambda _data, *, info: b"wav")
 
     def unexpected_frames(*_args, **_kwargs):
         raise AssertionError("speech analysis must not extract frames")
@@ -226,7 +230,7 @@ async def test_speech_analysis_skips_frames_and_native_video(monkeypatch) -> Non
         return "Gesprochener Text"
 
     result = await analyze_video(
-        b"video",
+        b"video", info=media_info(),
         source_trust=TrustLevel.PUBLIC,
         language="de",
         native_handler=unexpected_native,
@@ -244,13 +248,9 @@ async def test_speech_analysis_skips_frames_and_native_video(monkeypatch) -> Non
     assert result["sampledFrameTimestampsMs"] == []
 
 
-async def test_speech_analysis_reports_absent_audio_without_model_calls(monkeypatch) -> None:
-    monkeypatch.setattr(
-        video_analysis, "probe_video", lambda _data: media_info(audio=False)
-    )
-
+async def test_speech_analysis_reports_absent_audio_without_model_calls() -> None:
     result = await analyze_video(
-        b"video",
+        b"video", info=media_info(audio=False),
         source_trust=TrustLevel.PUBLIC,
         language=None,
         native_handler=None,

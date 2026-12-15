@@ -1,10 +1,11 @@
 import { technicalDetailsDisplay } from 'src/features/approvals/display'
+import { attachmentIcon } from 'src/features/files/attachments'
 import { cleanUrlForDisplay } from 'src/shared/url-display'
 
 const TOOL_DISPLAY = {
   task: { label: 'Subagent starten', icon: 'account_tree' },
   question: { label: 'Rückfrage stellen', icon: 'help_outline' },
-  read: { label: 'Datei lesen', icon: 'description' },
+  read: { label: 'Lese Datei', icon: 'description' },
   glob: { label: 'Dateien suchen', icon: 'folder_open' },
   grep: { label: 'Dateiinhalte durchsuchen', icon: 'manage_search' },
   list_directory: { label: 'Ordner auflisten', icon: 'folder_open' },
@@ -146,8 +147,32 @@ function validToolDisplay(value) {
   )
 }
 
-export function toolIdentity(tool) {
+function readPath(tool) {
+  return displayText(tool?.arguments?.path) || (validToolDisplay(tool?.toolDisplay) ? displayText(tool.toolDisplay.summary) : '')
+}
+
+function readsDirectory(tool, resultSummary) {
+  if (resultSummary?.readKind) return resultSummary.readKind === 'directory'
+  const path = readPath(tool)
+  return path === '.' || path === '..' || /[\\/]$/.test(path)
+}
+
+export function toolGroupIdentity(items) {
+  if (items[0].tool.name !== 'read') return toolIdentity(items[0].tool)
+  const directories = items.filter(({ tool, result }) => readsDirectory(tool, result?.resultSummary)).length
+  if (!directories) return { label: 'Lese Dateien', icon: 'description' }
+  return { label: directories === items.length ? 'Lese Verzeichnisse' : 'Lese Dateien und Verzeichnisse', icon: 'folder_open' }
+}
+
+export function toolIdentity(tool, resultSummary) {
   const name = typeof tool === 'string' ? tool : tool?.name
+  if (name === 'read') {
+    if (readsDirectory(tool, resultSummary)) return { label: 'Lese Verzeichnis', icon: 'folder_open' }
+    const filename = readPath(tool)
+    const icon = filename || resultSummary?.readKind
+      ? attachmentIcon({ filename, kind: resultSummary?.readKind }) : TOOL_DISPLAY.read.icon
+    return { label: TOOL_DISPLAY.read.label, icon }
+  }
   const supplied = validToolDisplay(tool?.toolDisplay) ? tool.toolDisplay : null
   const group = supplied?.group || (name === 'browser' || name?.startsWith('browser_') ? 'web' : '')
   const fallback = TOOL_DISPLAY[name]
@@ -157,8 +182,8 @@ export function toolIdentity(tool) {
   }
 }
 
-export function toolActivityLabel(tool) {
-  return toolIdentity(tool).label
+export function toolActivityLabel(tool, resultSummary) {
+  return toolIdentity(tool, resultSummary).label
 }
 
 export function memoryWriteContent(tool) {
@@ -295,9 +320,34 @@ function normalizeDisplayItems(items) {
   })
 }
 
-export function toolPresentation(tool, displayItems = []) {
+const READ_PROCESSING = {
+  vision: 'Bildbeschreibung',
+  native_audio: 'Direkte Audioanalyse',
+  native_video: 'Direkte Videoanalyse',
+  native_audio_video: 'Direkte Audio- und Videoanalyse',
+  transcript_only: 'Nur Transkription',
+  sampled_frames: 'Ausgewählte Einzelbilder'
+}
+
+export function toolPresentation(tool, displayItems = [], resultSummary) {
   const suppliedItems = normalizeDisplayItems(displayItems)
     .filter((item) => item.label !== 'Für diese Session')
+  if (tool?.name === 'read') {
+    const { path, root } = tool.arguments || {}
+    const source = ['computer', 'workspace'].includes(root) ? 'Computer'
+      : ['files', 'session'].includes(root) ? 'Session-Dateien' : root
+    const mode = resultSummary?.processingMode
+    const items = normalizeDisplayItems([
+      { label: 'Pfad', value: path, format: 'text' },
+      { label: 'Quelle', value: source, format: 'text' },
+      { label: 'Modell', value: resultSummary?.mediaModel, format: 'text' },
+      { label: 'Verarbeitung', value: READ_PROCESSING[mode] || mode, format: 'text' }
+    ])
+    return {
+      summary: toolSummary(tool),
+      items: [...suppliedItems, ...items.filter(item => !suppliedItems.some(other => other.label === item.label))]
+    }
+  }
   const memory = memoryWriteContent(tool)
   if (memory && suppliedItems.every((item) => item.label === 'Berücksichtigung')) {
     return {
@@ -360,6 +410,10 @@ export function toolPresentation(tool, displayItems = []) {
 }
 
 export function toolSummary(tool) {
+  if (tool?.name === 'read') {
+    const path = readPath(tool)
+    return path.split(/[\\/]/).filter(Boolean).pop() || path
+  }
   const suppliedDisplay = validToolDisplay(tool?.toolDisplay)
   if (suppliedDisplay && tool.toolDisplay.summary !== undefined) return displayText(tool.toolDisplay.summary)
   const argumentsValue = tool?.arguments
@@ -453,7 +507,7 @@ export function toolSummary(tool) {
     if (typeof argumentsValue.summary === 'string') return truncate(argumentsValue.summary)
     return truncate([argumentsValue.timing?.start, argumentsValue.timing?.end].filter(Boolean).join(' – '))
   }
-  if (['read', 'glob', 'grep'].includes(tool?.name)) {
+  if (['glob', 'grep'].includes(tool?.name)) {
     const location = [argumentsValue.root, argumentsValue.path]
       .filter((value) => typeof value === 'string' && value)
       .join(':')

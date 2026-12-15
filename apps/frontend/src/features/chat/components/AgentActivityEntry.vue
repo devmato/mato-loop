@@ -47,7 +47,7 @@
       <AgentActivityEntry
         v-for="item in entry.items"
         :key="item.key"
-        :entry="{ ...item, detailOnly: true }"
+        :entry="item.tool.name === 'read' ? item : { ...item, detailOnly: true }"
         :output-only="!detailsOpen"
         :expanded-details="expandedDetails"
         :trusted-image-origins="trustedImageOrigins"
@@ -207,7 +207,7 @@ import MessageContent from 'src/features/chat/components/MessageContent.vue'
 import ShellToolOutput from 'src/features/chat/components/ShellToolOutput.vue'
 import SubagentRows from 'src/features/subagents/SubagentRows.vue'
 import { emptyShellJobOutput, shellJobContextKey, shellJobHasAction, shellJobStatus } from 'src/features/chat/shell-jobs'
-import { groupToolStatus, parseToolResult, shellCommand, toolIdentity, toolPresentation, toolStatus } from 'src/features/chat/tool-display'
+import { groupToolStatus, parseToolResult, shellCommand, toolGroupIdentity, toolIdentity, toolPresentation, toolStatus } from 'src/features/chat/tool-display'
 import { chatMessageText } from 'src/features/chat/transcript'
 
 defineOptions({ name: 'AgentActivityEntry' })
@@ -229,14 +229,6 @@ const isReasoning = computed(() => props.entry.type === 'reasoning')
 const reasoningSummary = computed(() => isReasoning.value
   && ['Nachdenken', 'Nachdenken unterbrochen'].includes(props.entry.presentation?.title)
   ? props.entry.presentation?.summary?.trim() || '' : '')
-const identity = computed(() => isTool.value || isGroup.value
-  ? toolIdentity(props.entry.tool)
-  : {
-      label: reasoningSummary.value
-        ? `${reasoningSummary.value}${props.entry.reasoning?.status === 'interrupted' ? ' (unterbrochen)' : ''}`
-        : props.entry.presentation?.title,
-      icon: props.entry.presentation?.icon
-    })
 const hydratedResult = ref(null)
 const hydratedCarrier = ref(null)
 watch(() => props.entry.tool, () => { hydratedCarrier.value = null }, { flush: 'sync' })
@@ -248,8 +240,19 @@ const resultLoading = ref(false)
 const resultLoadError = ref('')
 const resultMessage = computed(() => hydratedResult.value && hydratedResult.value.id === props.entry.result?.id
   ? hydratedResult.value : props.entry.result)
+const identity = computed(() => {
+  if (isGroup.value) return toolGroupIdentity(props.entry.items)
+  if (isTool.value) return toolIdentity(tool.value, resultMessage.value?.resultSummary)
+  return {
+    label: reasoningSummary.value
+      ? `${reasoningSummary.value}${props.entry.reasoning?.status === 'interrupted' ? ' (unterbrochen)' : ''}`
+      : props.entry.presentation?.title,
+    icon: props.entry.presentation?.icon
+  }
+})
 const result = computed(() => isTool.value ? parseToolResult(resultMessage.value?.content, props.entry.tool.name, resultMessage.value) : {})
-const toolInfo = computed(() => isTool.value ? toolPresentation(tool.value, props.entry.approval?.details?.displayItems) : null)
+const toolInfo = computed(() => isTool.value
+  ? toolPresentation(tool.value, props.entry.approval?.details?.displayItems, resultMessage.value?.resultSummary) : null)
 const shellCommandText = computed(() => isTool.value ? shellCommand(tool.value) : '')
 const shellJobContext = inject(shellJobContextKey, null)
 const linkedShellJob = computed(() => {
@@ -281,13 +284,15 @@ const summary = computed(() => {
   if (linkedShellJob.value?.status) {
     return [toolInfo.value.summary, shellJobStatus(linkedShellJob.value)].filter(Boolean).join(' · ')
   }
+  if (tool.value.name === 'read') return toolInfo.value.summary
   return result.value.summary || toolInfo.value.summary
 })
 const errorDetails = computed(() => {
   const error = resultMessage.value?.resultSummary?.error
   return error ? apiErrorMessage(error, 'Die Tool-Aktion ist fehlgeschlagen.') : ''
 })
-const toolDetails = computed(() => (toolInfo.value?.items || []).filter((item) => item.value.length && item.value !== summary.value && item.value !== shellCommandText.value))
+const toolDetails = computed(() => (toolInfo.value?.items || []).filter((item) => item.value.length
+  && (tool.value.name === 'read' || item.value !== summary.value) && item.value !== shellCommandText.value))
 const hasDetails = computed(() => {
   if (isGroup.value) return true
   if (isReasoning.value) {
@@ -299,7 +304,10 @@ const hasDetails = computed(() => {
 })
 const detailKey = computed(() => isTool.value ? `${props.entry.runId || ''}:${props.entry.tool.id || props.entry.key}` : props.entry.key)
 const detailsOpen = computed(() => props.expandedDetails.has(detailKey.value))
-const detailsLabel = computed(() => `${identity.value.label}: Details ${detailsOpen.value ? 'ausblenden' : 'anzeigen'}`)
+const detailsLabel = computed(() => {
+  const name = isTool.value && tool.value.name === 'read' && summary.value ? ` ${summary.value}` : ''
+  return `${identity.value.label}${name}: Details ${detailsOpen.value ? 'ausblenden' : 'anzeigen'}`
+})
 watch([detailsOpen, () => props.entry.result, () => props.entry.tool, () => props.entry.batchId], ([open]) => {
   resultLoadError.value = ''
   if (open) loadFullResult()

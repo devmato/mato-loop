@@ -380,6 +380,11 @@ async def run_tasks(
     paths = {path for task in arguments.tasks for path in task.input_files}
     if paths and (error := await validate_input_files(runtime, db, parent, session, paths, tool_names)) is not None:
         return error
+    # Freeze the media switches with read before rechecking them at admission.
+    if "read" in tool_names:
+        tool_names = tool_names | {
+            name for name in ("analyze_audio", "analyze_video") if tool_settings.tool_availability.get(name, True)
+        }
     offered_snapshot = permission_snapshot(tool_settings, tool_names, integration_settings)
     input_message = await db.get(Message, parent.input_message_id) if parent.input_message_id else None
     input_metadata = (input_message.provider_data or {}).get("_matoloop", {}) if input_message else {}

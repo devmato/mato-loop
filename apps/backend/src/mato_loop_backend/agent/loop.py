@@ -750,23 +750,23 @@ async def execute_loop_body(
         )
         pdf_started = time.monotonic()
         await load_missing_attachments(db, records)
-        # A shell wakeup or another run's latest user message is not a new upload.
-        pdf_user = current_user if (
+        # A shell wakeup or another run's user message is not a new media request.
+        media_user = current_user if (
             current_user is not None and not preserve_user_turn and (
                 current_user.id == run.input_message_id
                 or (current_user.provider_data or {}).get("_matoloop", {}).get("continuationRunId") == str(run.id)
             )
         ) else None
-        if pdf_user is not None and not pdf_prepared:
+        if media_user is not None and not pdf_prepared:
             pdf_context, reload_pdf_attachments = await prepare_pdf_attachments(
-                pdf_user, AttachmentService(settings=instance_limits),
+                media_user, AttachmentService(settings=instance_limits),
                 ephemeral_images=ephemeral_images,
                 supports_images=model.supports_image_input,
                 trust=model_trust_level, handler=pdf_handler,
             )
             pdf_prepared = True
             if reload_pdf_attachments:
-                await db.refresh(pdf_user, attribute_names=["attachments"])
+                await db.refresh(media_user, attribute_names=["attachments"])
         context_timings["pdfMs"] = round((time.monotonic() - pdf_started) * 1000)
         try:
             projection, injected_memory_count, injected_episode_count = await build_turn_context(
@@ -1174,6 +1174,7 @@ async def execute_loop_body(
                 rejected_dispatches=rejected_dispatches,
                 discoverable_dispatch_names=turn_tools.discoverable_dispatch_names,
                 delegation_tool_names=turn_tools.available_names,
+                media_question=(media_user.content or "")[:8_000] if media_user else None,
                 root_files=root_files, memory_state=memory_state,
                 model=model, provider=provider, ai_settings=ai_settings,
                 runtime_settings=runtime_settings, tool_settings=tool_settings,

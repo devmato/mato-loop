@@ -102,7 +102,7 @@ describe('tool display', () => {
 
   it('uses readable labels and concise resource summaries', () => {
     expect(toolIdentity('read_file')).toEqual({ label: 'Datei lesen', icon: 'description' })
-    expect(toolIdentity('read')).toEqual({ label: 'Datei lesen', icon: 'description' })
+    expect(toolIdentity('read')).toEqual({ label: 'Lese Datei', icon: 'description' })
     expect(toolIdentity('glob')).toEqual({ label: 'Dateien suchen', icon: 'folder_open' })
     expect(toolIdentity('grep')).toEqual({ label: 'Dateiinhalte durchsuchen', icon: 'manage_search' })
     expect(toolIdentity('list_directory')).toEqual({ label: 'Ordner auflisten', icon: 'folder_open' })
@@ -111,7 +111,7 @@ describe('tool display', () => {
     expect(toolSummary({ name: 'read_file', arguments: { path: 'Projekte/plan.md' } })).toBe('Projekte/plan.md')
     expect(toolSummary({ name: 'read_file', arguments: {} })).toBe('')
     expect(toolSummary({ name: 'read', arguments: { root: 'workspace', path: 'Projekte/plan.md' } }))
-      .toBe('workspace:Projekte/plan.md')
+      .toBe('plan.md')
     expect(toolSummary({
       name: 'glob',
       arguments: { root: 'workspace', path: 'src', pattern: '**/*.vue' }

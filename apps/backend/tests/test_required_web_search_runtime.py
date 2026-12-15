@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from PIL import Image
 from runtime_helpers import (
     SOURCE_CITATION,
     SOURCE_ID,
@@ -2929,10 +2930,10 @@ async def test_oversized_tool_batch_executes_nothing(monkeypatch) -> None:
 
 @pytest.mark.parametrize(
     ("active_supports_image_input", "expected_model", "private_active"),
-    [(True, "local-model", False), (False, "vision-model", False), (False, None, True)],
+    [(True, "local-model", False), (False, "vision-model", False), (False, "vision-model", True)],
 )
 async def test_pdf_vision_prefers_active_model_then_configured_fallback(
-    monkeypatch, active_supports_image_input: bool, expected_model: str | None, private_active: bool,
+    monkeypatch, active_supports_image_input: bool, expected_model: str, private_active: bool,
 ) -> None:
     db, run, requests, _, _ = await _runtime_setup(
         monkeypatch,
@@ -2947,7 +2948,7 @@ async def test_pdf_vision_prefers_active_model_then_configured_fallback(
                 ],
                 finish_reason="tool_calls",
             ),
-            *([ProviderResult(content='[{"page":1,"text":"Scan text"}]')] if expected_model else []),
+            ProviderResult(content='[{"page":1,"text":"Scan text"}]'),
             ProviderResult(content="Fertige Antwort", finish_reason="stop"),
         ],
         search_policy=WebSearchPolicy.AVAILABLE,
@@ -2959,9 +2960,6 @@ async def test_pdf_vision_prefers_active_model_then_configured_fallback(
         ai.models[0].trust_level = TrustLevel.PRIVATE
 
     async def execute(_call, context, _tool):
-        if expected_model is None:
-            assert context.pdf_vision_handler is None
-            return ToolResult.error("webfetch.pdfVisionUnavailable")
         assert context.pdf_vision_handler is not None
         extracted = await context.pdf_vision_handler([(1, b"jpeg")], False)
         return ToolResult.json({"content": extracted[1]})
@@ -2970,10 +2968,7 @@ async def test_pdf_vision_prefers_active_model_then_configured_fallback(
 
     await AgentRuntime._execute_loop(db, run)
 
-    assert len(requests) == (3 if expected_model else 2)
-    if expected_model is None:
-        assert not any(request.get("image_inputs") for request in requests)
-        return
+    assert len(requests) == 3
     assert requests[1]["model"].model_id == expected_model
     assert requests[1]["tool_choice"] == "none"
     assert requests[1]["image_inputs"][0].message_index == 1
@@ -3017,18 +3012,43 @@ async def test_private_pdf_pages_use_public_active_vision_model(monkeypatch) -> 
     assert requests[1]["image_inputs"][0].trust_level == TrustLevel.PRIVATE.value
 
 
+async def test_text_only_read_uses_configured_vision_for_image(monkeypatch, tmp_path):
+    call = ToolCall("picture", "read", {"root": "files", "path": "diagram.png"})
+    db, run, requests, _, _ = await _runtime_setup(
+        monkeypatch, [ProviderResult(tool_calls=[call]), ProviderResult(content="Zwei Kreise"),
+                      ProviderResult(content="Fertig")], vision_fallback=True,
+    )
+    storage = SessionStorage(tmp_path / "sessions")
+    storage.provision(run.session_id)
+    files = RootFileService(run.session_id, session_storage=storage)
+    image = BytesIO()
+    Image.new("RGB", (2, 2)).save(image, format="PNG")
+    image.seek(0)
+    files.create_file("session", "diagram.png", image, max_bytes=1024)
+
+    async def execute(call, context, tool):
+        context.root_files = files
+        context.ask_handler = AsyncMock(return_value=PermissionDecision.ALLOW)
+        with monkeypatch.context() as local:
+            local.setattr(context.db, "scalar", AsyncMock(return_value=None))
+            return await tool.definition.handler(tool.definition.validate_arguments(call.arguments), context)
+
+    tool_registry._execute_definition.side_effect = execute
+    await AgentRuntime._execute_loop(db, run)
+    assert requests[1]["model"].model_id == "vision-model"
+    assert requests[1]["image_inputs"][0].mime_type == "image/png"
+    assert requests[1]["messages"][1]["content"] == "Aktuelle Frage"
+    assert json.loads(_tool_messages(db)[0].content)["visualDescription"] == "Zwei Kreise"
+
+
 @pytest.mark.parametrize("kind", ["video", "audio"])
 async def test_native_media_uses_loaded_runtime_safety(monkeypatch, kind) -> None:
-    monkeypatch.setattr(
-        video_analysis, "probe_video",
-        lambda _data: MediaInfo("mp4", "video/mp4", 8_000, 640, 360, 0, None),
-    )
     db, run, requests, _, _ = await _runtime_setup(
         monkeypatch,
         [
             ProviderResult(tool_calls=[ToolCall(
-                id="media", name="call_tool",
-                arguments={"name": f"analyze_{kind}", "arguments": {"root": "session", "path": "video.mp4"}},
+                id="media", name="read",
+                arguments={"root": "files", "path": "video.mp4" if kind == "video" else "audio.wav"},
             )]),
             ProviderResult(content="Video description" if kind == "video" else
                            '{"segments":[{"startMs":0,"endMs":10,"text":"Quiet audio"}]}'),
@@ -3049,10 +3069,11 @@ async def test_native_media_uses_loaded_runtime_safety(monkeypatch, kind) -> Non
                 audio.writeframes(b"\x00\x00" * 80)
             return ToolResult.json(await context.audio_analysis_handler(
                 buffer.getvalue(), "audio/wav", "audio.wav", TrustLevel.PUBLIC,
-                None, "overview", "Describe audible content",
+                None, "overview", context.media_question,
             ))
         return ToolResult.json(await context.video_analysis_handler(
-            b"video", TrustLevel.PUBLIC, None, "overview", None,
+            b"video", TrustLevel.PUBLIC, MediaInfo("mp4", "video/mp4", 8_000, 640, 360, 0, None),
+            "overview", context.media_question,
         ))
 
     tool_registry._execute_definition.side_effect = execute
@@ -3060,16 +3081,13 @@ async def test_native_media_uses_loaded_runtime_safety(monkeypatch, kind) -> Non
 
     assert len(requests) == 3
     assert requests[1]["media_inputs"][0].modality == kind
+    assert "Aktuelle Frage" in requests[1]["messages"][1]["content"]
     assert requests[1]["safety_reserve_tokens"] == 128
 
 
 async def test_video_frames_are_analyzed_in_provider_sized_batches(monkeypatch) -> None:
     frames = [VideoFrame(index * 1_000, f"frame-{index}".encode()) for index in range(8)]
-    monkeypatch.setattr(
-        video_analysis,
-        "probe_video",
-        lambda _data: MediaInfo("mp4", "video/mp4", 8_000, 640, 360, 0, None),
-    )
+    info = MediaInfo("mp4", "video/mp4", 8_000, 640, 360, 0, None)
     monkeypatch.setattr(
         video_analysis, "extract_video_frames", lambda _data, **_kwargs: frames
     )
@@ -3080,8 +3098,8 @@ async def test_video_frames_are_analyzed_in_provider_sized_batches(monkeypatch) 
                 tool_calls=[
                     ToolCall(
                         id="analyze-video",
-                        name="call_tool",
-                        arguments={"name": "analyze_video", "arguments": {"root": "session", "path": "attachments/video.mp4"}},
+                        name="read",
+                        arguments={"root": "files", "path": "attachments/video.mp4"},
                     )
                 ],
                 finish_reason="tool_calls",
@@ -3098,7 +3116,7 @@ async def test_video_frames_are_analyzed_in_provider_sized_batches(monkeypatch) 
     async def execute(_call, context, _tool):
         assert context.video_analysis_handler is not None
         result = await context.video_analysis_handler(
-            b"video", TrustLevel.PUBLIC, None, "overview", None
+            b"video", TrustLevel.PUBLIC, info, "overview", None
         )
         assert [
             (segment["startMs"], segment["endMs"])

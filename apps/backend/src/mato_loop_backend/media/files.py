@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import mato_loop_backend.files.access as files_access
 import mato_loop_backend.tools.access as tools_access
+from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.media.attachments import (
     AttachmentService,
     image_mime_type,
@@ -42,16 +43,25 @@ async def read_media_file(
     )
     if not await tools_access.allow(context, request):
         return ToolResult.error("permission.denied")
+    return await load_authorized_media(
+        context, context.root_files, reference.root, path, kinds={kind}, limit=limit,
+    )
+
+
+async def load_authorized_media(
+    context: ToolContext, root_files: RootFileService, root: str, path: str, *, kinds: set[str], limit: int,
+) -> MediaFile | ToolResult:
+    """Validate media after the caller has authorized this exact root and path."""
     attachment = (
-        await AttachmentService(run_id=context.run_id).resolve_path(context.db, context.root_files, path)
-        if reference.root == "session" else None
+        await AttachmentService(run_id=context.run_id).resolve_path(context.db, root_files, path)
+        if root == "session" else None
     )
     if attachment is not None:
         if (attachment.metadata_json or {}).get("protectedInput") is True:
             return ToolResult.error("permission.denied")
-        if attachment.processing_status != "ready" or attachment.kind not in {kind, "file"}:
+        if attachment.processing_status != "ready" or attachment.kind not in kinds | {"file"}:
             return ToolResult.error("attachment.unsupportedType")
-    data = await files_access.read_bytes(context, reference.root, path, limit=limit)
+    data = await files_access.read_bytes(context, root, path, limit=limit, root_files=root_files)
     digest = hashlib.sha256(data).hexdigest()
     if attachment is not None and (attachment.sha256 != digest or attachment.size_bytes != len(data)):
         return ToolResult.error("attachment.storageInvalid")
@@ -59,7 +69,7 @@ async def read_media_file(
         attachment.mime_type if attachment is not None
         else mimetypes.guess_type(path)[0] or "application/octet-stream"
     )
-    if kind == "image":
+    if kinds == {"image"}:
         validated = await asyncio.to_thread(validate_image, data, image_mime_type(data) or "", max_bytes=limit)
         mime_type = validated.mime_type
     return MediaFile(

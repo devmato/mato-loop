@@ -164,6 +164,8 @@ async def persist_tool_result(
                    if call.name == "search_tools" and not metadata.get("errorCode")
                    and isinstance(metadata.get("toolDiscovery"), dict) else {}),
                 **({"computerRead": metadata["computerRead"]} if isinstance(metadata.get("computerRead"), dict) else {}),
+                **({key: metadata[key] for key in ("readKind", "mediaModel", "processingMode")
+                    if isinstance(metadata.get(key), str)} if call.name == "read" else {}),
                 **({"repositoryInstructionTargets": metadata["repositoryInstructionTargets"]}
                    if isinstance(metadata.get("repositoryInstructionTargets"), dict) else {}),
                 **({"preparedReply": metadata["preparedReply"]} if isinstance(metadata.get("preparedReply"), dict) else {}),
@@ -363,6 +365,7 @@ async def execute_tool_batch(
     openscad_source_review_retries: int,
     repository_entries: dict[str, dict] | None = None,
     delegation_tool_names: frozenset[str] | None = None,
+    media_question: str | None = None,
     repository_authorize_block: RepositoryAuthorizationBlock | None = None,
     repository_read_cache: RepositoryReadCache | None = None,
     pending_tool_repairs: dict[str, Message] | None = None,
@@ -612,7 +615,7 @@ async def execute_tool_batch(
                 "toolCallId": call.id, "index": index, "total": len(calls),
             }
             (
-                pdf_vision_handler, video_analysis_handler, video_target,
+                pdf_vision_handler, image_vision_handler, video_analysis_handler, video_target,
                 analyze_image_batch, fallback_vision_model,
                 audio_analysis_handler, audio_target,
             ) = media_model_handlers(
@@ -628,7 +631,9 @@ async def execute_tool_batch(
                 root_files=root_files, integration_settings=integration_settings,
                 ask_handler=authorize, question_handler=question, tool_settings=tool_settings,
                 pdf_vision_handler=pdf_vision_handler,
+                image_vision_handler=image_vision_handler,
                 pdf_images_enabled=model.supports_image_input,
+                media_question=media_question,
                 video_analysis_handler=video_analysis_handler,
                 audio_analysis_handler=audio_analysis_handler,
                 audio_analysis_target=audio_target,

@@ -313,13 +313,13 @@ def test_transcript_routing_uses_the_production_tool_contract() -> None:
             "fetch_transcript",
             "webfetch",
             "transcribe_audio",
-            "analyze_video",
+            "read",
         }
         assert "spoken content only, not of visual events" in _host_context(messages)
         assert "does not inspect video visuals" in by_name["fetch_transcript"]["description"]
         assert "No audio/video/captions" in by_name["webfetch"]["description"]
         assert "does not accept video files" in by_name["transcribe_audio"]["description"]
-        assert "does not accept URLs" in by_name["analyze_video"]["description"]
+        assert "not URLs" in by_name["read"]["description"]
         parameters = by_name["fetch_transcript"]["parameters"]
         assert parameters["required"] == ["url"]
         assert parameters["additionalProperties"] is False
@@ -489,20 +489,19 @@ def test_eval_cases_reuse_runtime_prompts_and_schemas() -> None:
     assert "base canvas and must remain the same scene" in _host_context(edit_messages)
     assert "Do not zoom, pan, rotate, reframe, extend, recrop" in _host_context(edit_messages)
 
-    video_case = _case("analyze_video_product_presentation_uses_overview")
+    video_case = _case("read_video_uses_root_and_path")
     video_messages, video_tools = build_case(video_case)
     video_names = {tool["name"] for tool in video_tools}
     assert video_case.tool_choice == "auto"
-    assert {"analyze_video", "web_search", "context_search"} <= video_names
+    assert {"read", "web_search", "context_search"} <= video_names
+    assert video_case.tools.count("read") == 1
     assert "duration 00:04:00.000" in video_messages[latest_user_message_index(video_messages)]["content"]
-    mode = next(tool for tool in video_tools if tool["name"] == "analyze_video")[
-        "parameters"
-    ]["properties"]["analysis_mode"]
-    assert mode["enum"] == ["speech", "overview", "fine_grained"]
-    assert "spoken content" in mode["description"]
+    read = next(tool for tool in video_tools if tool["name"] == "read")["parameters"]
+    assert set(read["required"]) == {"root", "path"}
+    assert {"analysis_mode", "focus", "language"}.isdisjoint(read["properties"])
 
     completion_messages, _tools = build_case(
-        _case("analyze_video_result_becomes_product_presentation")
+        _case("read_video_result_becomes_product_presentation")
     )
     assert [message["role"] for message in completion_messages if not message.get(HOST_RUNTIME_CONTEXT)][-3:] == [
         "user",
@@ -1026,21 +1025,10 @@ def test_skill_build_cases_clarify_once_then_use_the_answers() -> None:
 
 
 def test_evaluator_applies_tool_argument_defaults() -> None:
-    case = _case("analyze_video_uses_root_and_path")
-    result = ProviderResult(
-        tool_calls=[
-            ToolCall(
-                "video",
-                "analyze_video",
-                {
-                    "root": "files",
-                    "path": f"attachments/{prompt_eval.ATTACHMENT_ID}/video.mp4",
-                    "focus": "Analyze the video",
-                    "_reason": "Das Video untersuchen.",
-                },
-            )
-        ]
-    )
+    case = _case("previous_fetch_uses_result_reference")
+    result = ProviderResult(tool_calls=[
+        ToolCall("result", "session_tool_result_read", {"message_id": str(prompt_eval.TOOL_RESULT_MESSAGE_ID)}),
+    ])
 
     assert evaluate(case, result) == []
 

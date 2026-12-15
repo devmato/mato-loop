@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -23,7 +24,6 @@ from mato_loop_backend.media.video_processing import (
     VideoProcessingTimeout,
     extract_video_audio,
     extract_video_frames,
-    probe_video,
 )
 from mato_loop_backend.providers.adapters import supports_native_media
 from mato_loop_backend.settings.models import (
@@ -98,18 +98,22 @@ def resolve_video_vision_targets(
     return tuple(targets)
 
 
-def video_analysis_available(
-    settings: AiSettings, *, active_model_id: UUID | None
-) -> bool:
-    return (
-        resolve_native_video_target(settings, active_model_id=active_model_id) is not None
-        or bool(resolve_video_vision_targets(settings, active_model_id=active_model_id))
-    )
+def video_analysis_mode(question: str | None) -> VideoAnalysisMode:
+    """Use denser sampling only for explicit requests for detail or precise timing."""
+    if re.search(
+        r"\b(?:schritt[ -]für[ -]schritt|step[ -]by[ -]step|frame[ -]by[ -]frame|bild für bild|"
+        r"detailliert\w*|detailed|sekundengenau\w*|zeitstempel\w*|timestamps?|wann genau|exactly when|"
+        r"jeden (?:klick|schritt)|every (?:click|step))\b",
+        question or "", re.IGNORECASE,
+    ):
+        return "fine_grained"
+    return "overview"
 
 
 async def analyze_video(
     data: bytes,
     *,
+    info: MediaInfo,
     source_trust: TrustLevel,
     language: str | None,
     native_handler: NativeVideoHandler | None,
@@ -118,19 +122,11 @@ async def analyze_video(
     analysis_mode: VideoAnalysisMode = "overview",
     focus: str | None = None,
 ) -> dict[str, Any]:
-    started_at = time.monotonic()
-    try:
-        info: MediaInfo = await asyncio.to_thread(probe_video, data)
-    except VideoProcessingTimeout as exc:
-        logger.warning("Video probing timed out", exc_info=True)
-        raise VideoAnalysisError("video.analysisTimeout") from exc
-    except VideoProcessingError as exc:
-        logger.warning("Video probing failed", exc_info=True)
-        raise VideoAnalysisError("attachment.invalidVideo") from exc
-    logger.info("Video probing completed in %d ms", round((time.monotonic() - started_at) * 1_000))
+    if not info.has_video:
+        raise VideoAnalysisError("attachment.invalidVideo")
     audio_started_at = time.monotonic()
     try:
-        audio = await asyncio.to_thread(extract_video_audio, data) if info.has_audio else None
+        audio = await asyncio.to_thread(extract_video_audio, data, info=info) if info.has_audio else None
     except VideoProcessingTimeout as exc:
         logger.warning("Video audio extraction timed out", exc_info=True)
         raise VideoAnalysisError("video.analysisTimeout") from exc
@@ -223,7 +219,7 @@ async def analyze_video(
     frame_started_at = time.monotonic()
     try:
         frames = await asyncio.to_thread(
-            extract_video_frames, data, analysis_mode=analysis_mode
+            extract_video_frames, data, info=info, analysis_mode=analysis_mode
         )
     except VideoProcessingTimeout as exc:
         logger.warning("Video frame extraction timed out", exc_info=True)

@@ -117,7 +117,6 @@ def test_media_commands_disable_shell_and_bound_stdout(monkeypatch) -> None:
 
 def test_frame_and_audio_extraction_are_bounded_and_verified(monkeypatch) -> None:
     info = media_video_processing.MediaInfo("mp4", "video/mp4", 2_000, 640, 360, 0, 1)
-    monkeypatch.setattr(media_video_processing, "probe_video", lambda _data: info)
     image_buffer = BytesIO()
     Image.new("RGB", (16, 9)).save(image_buffer, format="JPEG")
     jpeg = image_buffer.getvalue()
@@ -130,13 +129,13 @@ def test_frame_and_audio_extraction_are_bounded_and_verified(monkeypatch) -> Non
         return jpeg
 
     monkeypatch.setattr(media_video_processing, "_run_media", run_frames)
-    frames = media_video_processing.extract_video_frames(b"video", [250, 1_250])
+    frames = media_video_processing.extract_video_frames(b"video", [250, 1_250], info=info)
     assert [frame.timestamp_ms for frame in frames] == [250, 1_250]
     assert all(frame.data == jpeg for frame in frames)
     assert all(command.index("-ss") < command.index("-i") for command in frame_commands)
 
     monkeypatch.setattr(media_video_processing, "_run_media", lambda *_args: b"\x00\x00" * 160)
-    wav_data = media_video_processing.extract_video_audio(b"video")
+    wav_data = media_video_processing.extract_video_audio(b"video", info=info)
     assert wav_data is not None
     with wave.open(BytesIO(wav_data), "rb") as wav_file:
         assert (wav_file.getnchannels(), wav_file.getframerate(), wav_file.getsampwidth()) == (
@@ -146,7 +145,7 @@ def test_frame_and_audio_extraction_are_bounded_and_verified(monkeypatch) -> Non
         )
 
     with pytest.raises(media_video_processing.VideoProcessingError, match="attachment.invalidVideo"):
-        media_video_processing.extract_video_frames(b"video", list(range(media_video_processing.MAX_EXTRACTED_FRAMES + 1)))
+        media_video_processing.extract_video_frames(b"video", list(range(media_video_processing.MAX_EXTRACTED_FRAMES + 1)), info=info)
 
 
 def test_video_analysis_mode_profiles_and_audio_segments() -> None:

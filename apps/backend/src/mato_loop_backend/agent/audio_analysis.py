@@ -72,13 +72,6 @@ def resolve_audio_target(
     return None
 
 
-def audio_analysis_available(settings: AiSettings, *, active_model_id: UUID | None) -> bool:
-    return any(
-        resolve_audio_target(settings, active_model_id=active_model_id, speech=speech)
-        is not None for speech in (False, True)
-    )
-
-
 async def analyze_audio(
     data: bytes, *, mime_type: str, filename: str, source_trust: TrustLevel,
     language: str | None, analysis_mode: VideoAnalysisMode, focus: str | None,

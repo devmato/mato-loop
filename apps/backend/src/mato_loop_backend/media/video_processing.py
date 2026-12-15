@@ -279,11 +279,11 @@ def extract_video_frames(
     data: bytes,
     timestamps_ms: Sequence[int] | None = None,
     *,
+    info: MediaInfo,
     max_frames: int | None = None,
     analysis_mode: VideoAnalysisMode = "overview",
 ) -> list[VideoFrame]:
     """Extract timestamped JPEGs in memory for an analyzer, never for persistence."""
-    info = probe_video(data)
     timestamps = (
         list(timestamps_ms)
         if timestamps_ms is not None
@@ -361,9 +361,8 @@ def extract_video_frames(
     return frames
 
 
-def extract_video_audio(data: bytes) -> bytes | None:
+def extract_video_audio(data: bytes, *, info: MediaInfo) -> bytes | None:
     """Return a verified mono 16 kHz PCM WAV, or None when the video has no audio."""
-    info = probe_video(data)
     if not info.has_audio:
         return None
     pcm = _run_media(

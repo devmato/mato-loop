@@ -442,7 +442,14 @@ def _tool_result_summary(content: str, host: dict[str, Any]) -> dict[str, Any]:
         status = "partial"
     else:
         status = "noMatches" if host.get("noMatches") else "completed"
-    return {"status": status, "error": error, **({"summary": title[:140]} if isinstance(title, str) else {})}
+    summary = {"status": status, "error": error}
+    if isinstance(title, str):
+        summary["summary"] = title[:140]
+    if host.get("toolName") == "read":
+        for key in ("readKind", "mediaModel", "processingMode"):
+            if isinstance(host.get(key), str):
+                summary[key] = host[key][:200]
+    return summary
 
 
 def tool_calls_payload(item: Message, *, compact: bool) -> dict[str, Any]:

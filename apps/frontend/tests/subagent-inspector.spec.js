@@ -97,6 +97,33 @@ describe('subagent inspector navigation and presentation', () => {
     expect(root.textContent).toContain('Authoritative update')
   })
 
+  it('distinguishes grouped directory and media reads and keeps full paths in details', async () => {
+    const read = (id, path, resultSummary) => ({
+      key: id, type: 'tool', result: { resultSummary },
+      tool: { id, name: 'read', arguments: { root: 'computer', path },
+        toolDisplay: { group: 'filesystem', icon: 'folder', label: 'Pfad lesen', summary: path } }
+    })
+    root = document.createElement('div')
+    document.body.append(root)
+    app = createApp({ render: () => h(AgentActivityPanel, { expanded: true, history: { entries: [
+      read('dir', 'Projekt/Medien', { readKind: 'directory' }),
+      read('clip', 'Projekt\\Medien\\Clip.mov', { readKind: 'video', mediaModel: 'Vision', processingMode: 'sampled_frames' })
+    ] } }) })
+    app.use(createPinia()).use(Quasar, { components })
+    mountApp()
+    root.querySelector('.work-history__tool-group-header').click()
+    await nextTick()
+    const rows = [...root.querySelectorAll('.tool-call__header')]
+    rows[1].click()
+    await nextTick()
+    expect(rows.map(row => ['.work-history__activity-icon', '.tool-call__title', '.tool-call__summary']
+      .map(selector => row.querySelector(selector)?.textContent))).toEqual([
+      ['folder_open', 'Lese Verzeichnis', 'Medien'], ['video_file', 'Lese Datei', 'Clip.mov']
+    ])
+    expect([...root.querySelector('.work-history__reasoning-detail').children].map(item => item.lastElementChild.textContent))
+      .toEqual(['Projekt\\Medien\\Clip.mov', 'Computer', 'Vision', 'Ausgewählte Einzelbilder'])
+  })
+
   it.each([false, true])('hides rejected arguments from live activity and history (expanded: %s)', async (expanded) => {
     root = document.createElement('div')
     document.body.append(root)

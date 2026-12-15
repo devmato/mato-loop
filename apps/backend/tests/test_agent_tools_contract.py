@@ -5432,59 +5432,11 @@ async def test_memory_write_rejects_invisible_or_changed_target(
     delete_memory.assert_not_awaited()
 
 
-def test_video_analysis_schema_uses_semantic_modes() -> None:
-    definition = tool_registry._definitions["analyze_video"]
-    schema = definition.schema()
-    mode = schema["parameters"]["properties"]["analysis_mode"]
-
-    assert mode["enum"] == ["speech", "overview", "fine_grained"]
-    assert mode["default"] == "overview"
-    assert "visual summaries" in mode["description"]
-    assert "spoken content" in mode["description"]
-    assert "focus" not in schema["parameters"]["required"]
-    assert "Reuse successful results" in schema["description"]
-    assert "timeout does not indicate video length" in schema["description"].lower()
-    legacy = definition.arguments_model.model_validate(
-        {
-            "root": "session",
-            "path": "attachments/video.mp4",
-            "detail": "detailed",
-            "focus": "Reconstruct the setup steps",
-        }
-    )
-    assert legacy.analysis_mode == "fine_grained"
-
-
-@pytest.mark.parametrize("path", ["video.mp4", "/home/user/project/video.mp4"])
-@pytest.mark.parametrize("kind", ["audio", "video"])
-async def test_workspace_media_uses_execution_client_bytes(tmp_path, path, kind) -> None:
-    call = ToolCall(
-        id="video",
-        name=f"analyze_{kind}",
-        arguments={"root": "computer", "path": path},
-    )
-    context = _context(tmp_path, call)
-    context.session.current_directory = "/home/user/project"
-    context.execution_client = SimpleNamespace(
-        agent_id=uuid4(),
-        current_directory="/home/user/project",
-        read_bytes=AsyncMock(return_value=b"video"),
-    )
-    setattr(context, f"{kind}_analysis_target", Mock(return_value="media-model"))
-    setattr(context, f"{kind}_analysis_handler", AsyncMock(return_value={"summary": "ok"}))
-    context.tool_settings.permissions.policies[f"media.analyze.{kind}"] = (
-        ToolExecutionPolicy.AUTO
-    )
-    context.root_files.open_file = Mock(side_effect=AssertionError("must not read locally"))
-    arguments = tool_registry._definitions[call.name].validate_arguments(call.arguments)
-
-    result = await tool_registry._definitions[call.name].handler(arguments, context)
-
-    assert not result.is_error
-    context.execution_client.read_bytes.assert_awaited_once_with(
-        "/home/user/project/video.mp4", limit=mock_tools_media.MAX_VIDEO_BYTES
-    )
-    context.root_files.open_file.assert_not_called()
+def test_media_settings_are_not_executable_tools() -> None:
+    names = {"analyze_audio", "analyze_video"}
+    assert names.isdisjoint(tool_registry._definitions)
+    catalog = tool_registry.catalog(ToolSettings(), IntegrationSettings())
+    assert names <= {tool["name"] for group in catalog for tool in group["tools"]}
 
 
 def test_model_facing_fields_preserve_search_scope_and_persona_text() -> None:

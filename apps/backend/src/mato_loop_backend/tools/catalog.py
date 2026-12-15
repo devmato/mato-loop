@@ -24,7 +24,12 @@ import mato_loop_backend.tools.web as tools_web
 from mato_loop_backend.integrations.registry import (
     effective_integration_contributions as effective_integration_contributions,
 )
-from mato_loop_backend.settings import ModelCapability, ToolExecutionPolicy, ToolSettings
+from mato_loop_backend.settings import (
+    IntegrationSettings,
+    ModelCapability,
+    ToolExecutionPolicy,
+    ToolSettings,
+)
 from mato_loop_backend.tools.actions import (
     _SENSITIVE_DATA_ACCESS,
     _SESSION_READ_SENSITIVE,
@@ -33,17 +38,6 @@ from mato_loop_backend.tools.actions import (
 )
 from mato_loop_backend.tools.contracts import ToolDefinition as ToolDefinition
 from mato_loop_backend.tools.registry import ToolRegistry as _BaseToolRegistry
-
-_MEDIA_SETTINGS_FIELDS = {
-    "media.generate.image": "generate_image",
-    "media.edit.image": "edit_image",
-    "media.generate.speech": "generate_speech",
-    "media.generate.audio": "generate_audio",
-    "media.transcribe.audio": "transcribe_audio",
-    "media.analyze.video": "analyze_video",
-    "media.analyze.audio": "analyze_audio",
-}
-
 
 _MEDIA_MODEL_CAPABILITIES = {
     "media.generate.image": ModelCapability.IMAGE_GENERATION,
@@ -57,35 +51,13 @@ _MEDIA_MODEL_CAPABILITIES = {
 def effective_tool_capabilities(
     settings: ToolSettings,
     media_capabilities: set[ModelCapability] | None = None,
-    *,
-    video_available: bool | None = None,
-    audio_available: bool | None = None,
 ) -> set[str]:
-    capabilities = {
+    return {
         capability
-        for capability, field_name in _MEDIA_SETTINGS_FIELDS.items()
-        if capability not in {"media.analyze.video", "media.analyze.audio"}
-        if permissions_resolution.tool_execution_policy(
-            settings,
-            capability,
-        )
-        != ToolExecutionPolicy.DISABLED
-        and (
-            media_capabilities is None
-            or _MEDIA_MODEL_CAPABILITIES[capability] in media_capabilities
-        )
+        for capability, model_capability in _MEDIA_MODEL_CAPABILITIES.items()
+        if permissions_resolution.tool_execution_policy(settings, capability) != ToolExecutionPolicy.DISABLED
+        and (media_capabilities is None or model_capability in media_capabilities)
     }
-    for capability, available in (
-        ("media.analyze.video", video_available), ("media.analyze.audio", audio_available),
-    ):
-        if (
-            permissions_resolution.tool_execution_policy(
-                settings, capability,
-            ) != ToolExecutionPolicy.DISABLED
-            and (available is True or (available is None and media_capabilities is None))
-        ):
-            capabilities.add(capability)
-    return capabilities
 
 
 class ToolRegistry(_BaseToolRegistry):
@@ -111,6 +83,23 @@ class ToolRegistry(_BaseToolRegistry):
             ),
             allow_handler=tools_access.allow,
         )
+
+    def catalog(self, tool_settings: ToolSettings, integration_settings: IntegrationSettings) -> list[dict]:
+        # Preserve switches and timeouts in settings without registering executable tools.
+        groups = super().catalog(tool_settings, integration_settings)
+        for group in groups:
+            if group["id"] != "media":
+                continue
+            for action in group["actions"]:
+                kind = action["capability"].rsplit(".", 1)[-1]
+                name = f"analyze_{kind}"
+                group["tools"].append({
+                    "name": name, "label": action["label"], "icon": f"{kind}_file", "toolType": "shared",
+                    "source": {"type": "builtin", "id": None, "ids": []}, "actions": [action],
+                    "available": tool_settings.tool_availability.get(name, True),
+                })
+            group["actions"] = []
+        return groups
 
 
 PROJECT_CODING_TOOL_NAMES = (
@@ -159,8 +148,6 @@ tool_registry = ToolRegistry(
         tools_media.GENERATE_SPEECH,
         tools_media.GENERATE_AUDIO,
         tools_media.TRANSCRIBE_AUDIO,
-        tools_media.ANALYZE_VIDEO,
-        tools_media.ANALYZE_AUDIO,
         tools_sessions.SESSION_READ,
         tools_sessions.SESSION_TOOL_RESULT_READ,
         tools_shell_job.SHELL_JOB,
@@ -196,6 +183,10 @@ tool_registry = ToolRegistry(
         tools_computer.SHELL_RUN,
     ],
     group_actions={
+        "media": (
+            ToolAction("media.analyze.video", "Video analysieren", category="read"),
+            ToolAction("media.analyze.audio", "Audio analysieren", category="read"),
+        ),
         "sessions": (_SESSION_READ_SENSITIVE,),
         "working_directory": (_WORKING_DIRECTORY_EXTERNAL,),
         "filesystem": (_SENSITIVE_DATA_ACCESS,),

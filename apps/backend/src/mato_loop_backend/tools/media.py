@@ -12,33 +12,48 @@ from pydantic import ValidationError
 import mato_loop_backend.files.access as files_access
 import mato_loop_backend.permissions.resolution as permissions_resolution
 import mato_loop_backend.tools.access as tools_access
-from mato_loop_backend.agent.audio_analysis import MAX_AUDIO_ANALYSIS_BYTES, AudioAnalysisError
+from mato_loop_backend.agent.audio_analysis import (
+    MAX_AUDIO_ANALYSIS_BYTES,
+    AudioAnalysisError,
+    resolve_audio_target,
+)
 from mato_loop_backend.agent.media_analysis import ResolvedAnalysisModel
-from mato_loop_backend.agent.video_analysis import VideoAnalysisError
+from mato_loop_backend.agent.video_analysis import (
+    VideoAnalysisError,
+    resolve_native_video_target,
+    resolve_video_vision_targets,
+    video_analysis_mode,
+)
+from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.media.attachments import (
     ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES,
     MAX_IMAGE_ATTACHMENT_BYTES,
 )
-from mato_loop_backend.media.files import read_media_file
+from mato_loop_backend.media.files import load_authorized_media, read_media_file
 from mato_loop_backend.media.processing import (
     AttachmentProcessingError,
     AttachmentProcessingLimits,
     process_attachment,
 )
-from mato_loop_backend.media.video_processing import MAX_VIDEO_BYTES
+from mato_loop_backend.media.video_processing import (
+    MAX_VIDEO_BYTES,
+    VideoProcessingError,
+    VideoProcessingTimeout,
+    probe_media,
+    video_container_candidate,
+)
 from mato_loop_backend.permissions.policy import media_permission
-from mato_loop_backend.providers.base import MAX_PROVIDER_IMAGE_BYTES
+from mato_loop_backend.providers.base import MAX_PROVIDER_IMAGE_BYTES, MAX_PROVIDER_VIDEO_BYTES
 from mato_loop_backend.providers.media import MediaService, ResolvedMediaModel
-from mato_loop_backend.settings import ModelCapability, ToolExecutionPolicy
+from mato_loop_backend.settings import ModelCapability, ToolExecutionPolicy, load_effective_ai
 from mato_loop_backend.tools.actions import ToolAction
 from mato_loop_backend.tools.arguments import (
-    AnalyzeAudioArguments,
-    AnalyzeVideoArguments,
     EditImageArguments,
     GenerateAudioArguments,
     GenerateImageArguments,
     GenerateQrCodeArguments,
     GenerateSpeechArguments,
+    ReadArguments,
     ReadQrCodeArguments,
     TranscribeAudioArguments,
 )
@@ -459,91 +474,112 @@ async def _transcribe_audio(
     )
 
 
-async def _analyze_video(
-    arguments: AnalyzeVideoArguments, context: ToolContext
+async def read_audio_video(
+    arguments: ReadArguments, context: ToolContext, root_files: RootFileService, path: str,
 ) -> ToolResult:
-    if context.video_analysis_handler is None or context.video_analysis_target is None:
-        return ToolResult.error("tool.unavailable")
-    source = await read_media_file(arguments, context, kind="video", limit=MAX_VIDEO_BYTES)
-    if isinstance(source, ToolResult):
-        return source
-    data, normalized_path, digest = source.data, source.path, source.sha256
-    attachment, source_trust = source.attachment, source.trust_level
-    target = context.video_analysis_target(len(data))
-    if target is None:
-        return ToolResult.error("video.analysisUnavailable")
-    if error := await _authorize_media(
-        context,
-        "media.analyze.video",
-        target,
-        (attachment.id,) if attachment is not None else (),
-    ):
-        return error
-    try:
-        result = await context.video_analysis_handler(
-            data,
-            source_trust,
-            arguments.language,
-            arguments.analysis_mode,
-            arguments.focus,
-        )
-    except TimeoutError:
-        return ToolResult.error("video.analysisTimeout")
-    except VideoAnalysisError as exc:
-        return ToolResult.error(exc.code)
-    return ToolResult.json(
-        {
-            "root": arguments.root,
-            "path": normalized_path,
-            "sha256": digest,
-            **result,
-        },
-        metadata={
-            "sourceRoot": arguments.root,
-            "sourcePath": normalized_path,
-            "sourceSha256": digest,
-            **(
-                {"sourceAttachmentId": str(attachment.id)}
-                if attachment is not None
-                else {}
-            ),
-        },
-        trust_level=source_trust,
+    """The read handler has authorized the path, not the model request."""
+    source = await load_authorized_media(
+        context, root_files, arguments.root, path, kinds={"audio", "video"},
+        limit=max(MAX_AUDIO_ANALYSIS_BYTES, MAX_VIDEO_BYTES),
     )
-
-
-async def _analyze_audio(
-    arguments: AnalyzeAudioArguments, context: ToolContext,
-) -> ToolResult:
-    if context.audio_analysis_handler is None or context.audio_analysis_target is None:
-        return ToolResult.error("tool.unavailable")
-    target = context.audio_analysis_target(arguments.analysis_mode)
-    if target is None:
-        return ToolResult.error(
-            "audio.transcriptionUnavailable" if arguments.analysis_mode == "speech"
-            else "audio.analysisUnavailable"
-        )
-    source = await read_media_file(arguments, context, kind="audio", limit=MAX_AUDIO_ANALYSIS_BYTES)
     if isinstance(source, ToolResult):
         return source
-    if error := await _authorize_media(
-        context, "media.analyze.audio", target,
-        (source.attachment.id,) if source.attachment is not None else (),
-        ({"root": arguments.root, "path": source.path, "sha256": source.sha256},),
-    ):
-        return error
-    try:
-        result = await context.audio_analysis_handler(
-            source.data, source.mime_type, source.path, source.trust_level,
-            arguments.language, arguments.analysis_mode, arguments.focus,
+    kind = source.attachment.kind if source.attachment else None
+    info = None
+    if kind == "video" or (kind != "audio" and video_container_candidate(source.data, source.mime_type, "")):
+        # Probe the authorized bytes once. MP4 and WebM can contain only audio.
+        try:
+            info = await asyncio.to_thread(probe_media, source.data)
+        except VideoProcessingTimeout:
+            return ToolResult.error("video.analysisTimeout")
+        except VideoProcessingError as exc:
+            return ToolResult.error(exc.code)
+        if kind == "video" and not info.has_video:
+            return ToolResult.error("attachment.invalidVideo")
+    kind = "video" if info and info.has_video else "audio"
+    mode = "overview"
+    transcription = None
+    if kind == "audio":
+        if context.audio_analysis_handler is None or context.audio_analysis_target is None:
+            return ToolResult.error("tool.unavailable")
+        target = context.audio_analysis_target(mode)
+        if target is None:
+            mode = "speech"
+            target = transcription = context.audio_analysis_target(mode)
+        if target is None:
+            return ToolResult.error("audio.analysisUnavailable")
+    else:
+        if context.video_analysis_handler is None or context.video_analysis_target is None:
+            return ToolResult.error("tool.unavailable")
+        mode = video_analysis_mode(context.media_question)
+        target, native_audio = context.video_analysis_target(len(source.data))
+        if target is None:
+            return ToolResult.error("video.analysisUnavailable")
+        if info.has_audio and not native_audio:
+            transcription = context.audio_analysis_target("speech") if context.audio_analysis_target else None
+            if transcription is None:
+                return ToolResult.error("video.audioAnalysisUnavailable")
+
+    actions = [(f"analyze_{kind}", f"media.analyze.{kind}", target)]
+    if transcription is not None:
+        actions.append(("transcribe_audio", "media.transcribe.audio", transcription))
+
+    def enabled() -> bool:
+        settings = context.tool_settings
+        ceiling = settings._delegation_ceiling
+        return not settings._agent_profile_unavailable and settings.tool_availability.get("read", True) and all(
+            settings.tool_availability.get(name, True)
+            and (ceiling is None or name in ceiling["toolNames"])
+            and permissions_resolution.tool_execution_policy(settings, capability) != ToolExecutionPolicy.DISABLED
+            for name, capability, _ in actions
         )
+
+    if not enabled():
+        return ToolResult.error("tool.unavailable")
+    context.tool_settings = await tools_access.profile_tool_settings(context)
+    for _, capability, destination in actions:
+        if not enabled():
+            return ToolResult.error("tool.unavailable")
+        if error := await _authorize_media(
+            context, capability, destination,
+            (source.attachment.id,) if source.attachment is not None else (),
+            ({"root": arguments.root, "path": source.path, "sha256": source.sha256},),
+        ):
+            return error
+    # A model or profile may have changed while waiting for either approval.
+    if not enabled():
+        return ToolResult.error("tool.unavailable")
+    ai = await load_effective_ai(context.db, context.session.user_id)
+    if kind == "audio":
+        current = resolve_audio_target(ai, active_model_id=context.model_id, speech=mode == "speech")
+    else:
+        current = (resolve_native_video_target(ai, active_model_id=context.model_id)
+                   if len(source.data) <= MAX_PROVIDER_VIDEO_BYTES else None)
+        if current is None:
+            current = next(iter(resolve_video_vision_targets(ai, active_model_id=context.model_id)), None)
+        if transcription and resolve_audio_target(ai, active_model_id=context.model_id, speech=True) != transcription:
+            return ToolResult.error("tool.unavailable")
+    if current != target:
+        return ToolResult.error("tool.unavailable")
+    try:
+        if kind == "audio":
+            result = await context.audio_analysis_handler(
+                source.data, source.mime_type, source.path, source.trust_level,
+                None, mode, context.media_question,
+            )
+        else:
+            result = await context.video_analysis_handler(
+                source.data, source.trust_level, info, mode, context.media_question,
+            )
     except TimeoutError:
-        return ToolResult.error("audio.analysisTimeout")
-    except (AudioAnalysisError, AttachmentProcessingError) as exc:
+        return ToolResult.error(f"{kind}.analysisTimeout")
+    except (AudioAnalysisError, AttachmentProcessingError, VideoAnalysisError) as exc:
         return ToolResult.error(exc.code)
     return ToolResult.json(
         {"root": arguments.root, "path": source.path, "sha256": source.sha256, **result},
         metadata={
+            "readKind": kind, "mediaModel": target.model.name or target.model.model_id,
+            "processingMode": result["mode"],
             "sourceRoot": arguments.root, "sourcePath": source.path, "sourceSha256": source.sha256,
             **({"sourceAttachmentId": str(source.attachment.id)} if source.attachment else {}),
         },
@@ -679,46 +715,3 @@ TRANSCRIBE_AUDIO = ToolDefinition(
                 ),
             ),
         )
-
-ANALYZE_VIDEO = ToolDefinition(
-            "analyze_video",
-            "Analyze one MP4/WebM from files or computer. It does not accept URLs or published captions. "
-            "Choose speech for spoken content, overview "
-            "for visual summaries, or fine_grained for detailed events or passage search. Put the "
-            "objective and approximate lyrics in focus. Reuse successful results; only analyze a "
-            "narrower excerpt again when needed to locate a passage more precisely. "
-            "Timeout does not indicate video length.",
-            AnalyzeVideoArguments,
-            _analyze_video,
-            required_capability="media.analyze.video",
-            group="media",
-            label="Video analysieren",
-            icon="video_file",
-            actions=(
-                ToolAction(
-                    "media.analyze.video",
-                    "Videos analysieren",
-                    category="read",
-                ),
-            ),
-        )
-
-ANALYZE_AUDIO = ToolDefinition(
-    "analyze_audio",
-    "Analyze one audio file from files or computer using root and path, never a URL. "
-    "Use speech for transcript segments, overview for a summary, fine_grained for audible events "
-    "or finding approximate sung lyrics with estimated timestamps. Put the search objective in focus. "
-    "Native analysis requires an audio chat model; transcription alone cannot assess sounds or music. "
-    "Use transcribe_audio for plain transcription. Reuse results; analyze a narrower excerpt only "
-    "when more precise localization is needed. Do not wrap audio in a video.",
-    AnalyzeAudioArguments,
-    _analyze_audio,
-    required_capability="media.analyze.audio",
-    group="media",
-    label="Audio analysieren",
-    icon="audio_file",
-    actions=(ToolAction(
-        "media.analyze.audio", "Audio analysieren",
-        category="read",
-    ),),
-)

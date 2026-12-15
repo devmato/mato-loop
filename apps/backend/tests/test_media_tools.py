@@ -8,6 +8,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.agent.audio_analysis import resolve_audio_target
+from mato_loop_backend.agent.media_analysis import ResolvedAnalysisModel
 from mato_loop_backend.agent.media_prompt_profiles import (
     GPT_IMAGE_2_EDIT_INSTRUCTIONS,
     GPT_IMAGE_2_GENERATE_INSTRUCTIONS,
@@ -18,6 +20,7 @@ from mato_loop_backend.agent.media_prompt_profiles import (
 )
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
+from mato_loop_backend.media.video_processing import MediaInfo
 from mato_loop_backend.models import ChatSession, Message, MessageAttachment
 from mato_loop_backend.permissions.policy import PermissionDecision, media_permission
 from mato_loop_backend.providers.base import ProviderError, ToolCall
@@ -241,24 +244,82 @@ async def test_media_dispatch_retains_private_spawn_ceiling_after_capability_rel
     generate.assert_not_awaited()
 
 
-async def test_video_tool_revalidation_keeps_frame_analysis_available(
-    tmp_path, monkeypatch
-) -> None:
-    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
-    model = ModelConfig(
-        provider_id=provider.id,
-        model_id="vision",
-        supports_image_input=True,
-    )
-    ai = AiSettings(providers=[provider], models=[model], video_model_id=model.id)
-    call = ToolCall(id="video", name="analyze_video", arguments={})
-    tool_context = context(tmp_path, call)
-    tool_context.model_id = model.id
+@pytest.mark.parametrize("location", ["files", "computer_relative", "computer_absolute"])
+@pytest.mark.parametrize("kind", ["audio", "video"])
+async def test_read_media_uses_authorized_source_and_fallback(tmp_path, monkeypatch, location, kind):
+    filename = "note.wav" if kind == "audio" else "video.mp4"
+    path = f"/work/{filename}" if location == "computer_absolute" else filename
+    call = ToolCall("media", "read", {"root": "files" if location == "files" else "computer", "path": path})
+    ctx = context(tmp_path, call)
+    ctx.media_question = "Wann beginnt die Musik?"
+    ctx.db.scalar.return_value = None
+    if kind == "audio":
+        ai = media_settings(ModelCapability.AUDIO_TRANSCRIPTION)
+        data, mode = wav_bytes(), "transcript_only"
+        ctx.audio_analysis_target = lambda mode: resolve_audio_target(ai, active_model_id=None, speech=mode == "speech")
+    else:
+        provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
+        model = ModelConfig(provider_id=provider.id, model_id="vision", supports_image_input=True)
+        ai = AiSettings(providers=[provider], models=[model], video_model_id=model.id)
+        ctx.video_analysis_target = lambda size: (ResolvedAnalysisModel(provider, model), False)
+        data, mode = b"video", "sampled_frames"
+        info = MediaInfo("mp4", "video/mp4", 240_000, 640, 360, 0, None)
+        probe = MagicMock(return_value=info)
+        monkeypatch.setattr("mato_loop_backend.tools.media.probe_media", probe)
     mock_settings_load(monkeypatch, ToolSettings(), ai)
+    handler = AsyncMock(return_value={"mode": mode})
+    setattr(ctx, f"{kind}_analysis_handler", handler)
+    if location == "files":
+        ctx.root_files.create_file("session", filename, BytesIO(data), max_bytes=len(data))
+    else:
+        ctx.execution_client = SimpleNamespace(
+            agent_id=uuid4(), current_directory="/work", read_bytes=AsyncMock(return_value=data),
+            request=AsyncMock(return_value=SimpleNamespace(kind="file", path=f"/work/{filename}")),
+        )
+    result = await tool_registry.execute(call, ctx)
+    assert result.metadata.get("processingMode") == mode, result.content
+    assert handler.await_args.args[0] == data and handler.await_args.args[-1] == ctx.media_question
+    if kind == "video":
+        probe.assert_called_once_with(data)
+        assert handler.await_args.args[2:4] == (info, "overview")
+    if location != "files":
+        ctx.execution_client.read_bytes.assert_awaited_once_with(f"/work/{filename}", limit=64 * 1024 * 1024)
 
-    result = await tool_registry.execute(call, tool_context)
 
-    assert result.metadata == {"errorCode": "tool.invalidArguments", "argumentsRejected": True}
+@pytest.mark.parametrize("kind, switch, capability, policy", [
+    ("audio", "analyze_audio", "media.analyze.audio", "auto"),
+    ("audio", None, "media.analyze.audio", "ask"),
+    ("audio", "transcribe_audio", "media.transcribe.audio", "auto"),
+    ("audio", None, "media.transcribe.audio", "disabled"),
+    ("audio", None, "media.transcribe.audio", "ask"),
+    ("video", None, "media.transcribe.audio", "disabled"),
+    ("video", None, "media.transcribe.audio", "ask"),
+])
+async def test_read_respects_media_switches_and_approvals(tmp_path, monkeypatch, kind, switch, capability, policy):
+    settings = ToolSettings(tool_availability={switch: False} if switch else {},
+                            public_permissions={"policies": {capability: policy}})
+    ai = media_settings(ModelCapability.AUDIO_TRANSCRIPTION)
+    mock_settings_load(monkeypatch, settings, ai)
+    tools = tool_registry.effective(IntegrationSettings(), tool_settings=settings)
+    filename = "note.wav" if kind == "audio" else "video.mp4"
+    call = ToolCall("media", "read", {"root": "files", "path": filename})
+    ctx = context(tmp_path, call)
+    ctx.tool_settings = settings
+    ctx.db.scalar.return_value = None
+    ctx.audio_analysis_target = lambda mode: resolve_audio_target(ai, active_model_id=None, speech=mode == "speech")
+    handler = AsyncMock()
+    setattr(ctx, f"{kind}_analysis_handler", handler)
+    if kind == "video":
+        info = MediaInfo("mp4", "video/mp4", 8_000, 640, 360, 0, 1)
+        monkeypatch.setattr("mato_loop_backend.tools.media.probe_media", lambda data: info)
+        ctx.video_analysis_target = lambda size: (ResolvedAnalysisModel(ai.providers[0], ai.models[0]), False)
+    ctx.ask_handler.side_effect = [PermissionDecision.ALLOW, PermissionDecision.DENY]
+    ctx.root_files.create_file("session", filename, BytesIO(wav_bytes() if kind == "audio" else b"video"), max_bytes=1024)
+    result = await tools.execute(call, ctx)
+    assert result.metadata.get("errorCode") == ("permission.denied" if policy == "ask" else "tool.unavailable")
+    if policy == "ask":
+        assert ctx.ask_handler.await_args.args[0].capability == capability
+    handler.assert_not_awaited()
 
 
 async def test_ask_denial_stops_before_media_service(tmp_path, monkeypatch) -> None:
