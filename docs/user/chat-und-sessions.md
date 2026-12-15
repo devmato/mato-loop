@@ -51,6 +51,8 @@ Klicke unten unter **Control Center > Session** auf den Kontextbalken oder wähl
 
 Bei langen Chats bereitet MatoLoop eine Zusammenfassung im Hintergrund vor. Klicke über dem Eingabefeld auf **Kontext wird verdichtet**, um die Vorschau zu öffnen. Sobald Text vorliegt, ersetzt er **Warte auf Zusammenfassung …**. Unter **Kontext verdichtet** kannst du den fertigen Entwurf lesen, bis MatoLoop ihn übernimmt oder verwirft. Der Chatverlauf bleibt unverändert.
 
+Während der Vorbereitung arbeitet der Agent weiter. Braucht er die Zusammenfassung, bevor sie fertig ist, wartet er auf sie. Eine längere Chatpause allein macht einen fertigen Entwurf nicht ungültig. Nach einem Neustart von MatoLoop muss der Agent ihn bei Bedarf neu erstellen.
+
 Unter **Administration > Grundeinstellungen > Gesprächskontext im Hintergrund verdichten** lässt sich die standardmäßig aktive Vorbereitung für alle Benutzer ausschalten, um zusätzliche Modellaufrufe zu vermeiden. Die Verdichtung bei Bedarf bleibt aktiv.
 
 Die **Tokenstatistik** summiert die vom Anbieter gemeldeten Werte. Wähle **Aktuelles Modell** für das gewählte Modell und seinen Anbieter oder **Ganze Session** für alle Modelle. Fehlende Tokenwerte erscheinen als Strich; die Anzahl erfasster Aufrufe zeigt, wie vollständig die Statistik ist.

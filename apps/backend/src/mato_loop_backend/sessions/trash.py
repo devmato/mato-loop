@@ -18,7 +18,7 @@ from mato_loop_backend.models import (
     QueuedMessage,
 )
 
-from .cleanup import descendant_sessions
+from .cleanup import clear_session_state, descendant_sessions
 from .state import require_session_available
 
 ACTIVE = ("queued", "running", "waiting_approval", "waiting_input")
@@ -75,7 +75,6 @@ async def _trash_scope(db, item):
 
 async def move_to_trash(db, item, *, worktree_impact=None):
     from mato_loop_backend.agent.runtime import AgentRuntime
-    from mato_loop_backend.agent.session_secrets import session_secrets
 
     from .coding import remove_session_worktree
     from .service import SessionServiceError
@@ -106,7 +105,7 @@ async def move_to_trash(db, item, *, worktree_impact=None):
     item.delete_at = now + timedelta(days=preferences.trash_retention_days)
     # Publish the barrier before joining tasks which need their own transactions.
     await db.commit()
-    session_secrets.clear_sessions(ids)
+    clear_session_state(ids)
     for run_id in runs:
         await AgentRuntime.cancel_and_wait(run_id)
     for session_id in ids:

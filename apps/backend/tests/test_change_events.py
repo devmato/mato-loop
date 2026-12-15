@@ -85,7 +85,7 @@ async def test_compaction_activity_snapshot_and_updates_stay_owner_scoped(monkey
         return SummaryResult("Merged summary", None)
 
     for key in (scope, other):
-        registry.start(key, 1, "source", summarize)
+        registry.start(key, 1, "source", summarize, cycle="first")
     try:
         response = await sse_response(events, scope[0])
         async with aclosing(response.body_iterator) as stream:
@@ -98,7 +98,7 @@ async def test_compaction_activity_snapshot_and_updates_stay_owner_scoped(monkey
             assert await previews() == {session: {"content": "Partial", "ready": False}}
             pending.set()
             assert await previews() == {session: {"content": "Merged summary", "ready": True}}
-            registry.discard(scope)
+            registry.discard_sessions({scope[1]})
             assert await previews() == {session: None}
     finally:
         await registry.shutdown()

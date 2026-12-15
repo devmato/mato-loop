@@ -14,7 +14,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent.runtime import AgentRuntime
-from mato_loop_backend.agent.session_secrets import session_secrets
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.execution import shell_jobs
@@ -37,6 +36,7 @@ from mato_loop_backend.security import (
     revoke_login_sessions,
     verify_password,
 )
+from mato_loop_backend.sessions.cleanup import clear_session_state
 from mato_loop_backend.sessions.state import deleted_session_clause
 from mato_loop_backend.settings import SettingsStore, UserPreferences
 from mato_loop_backend.settings.models import (
@@ -591,12 +591,12 @@ async def delete_user(
             await db.rollback()
             await restore_storage()
         else:
-            session_secrets.clear_sessions([session_id for session_id, _ in sessions])
+            clear_session_state([session_id for session_id, _ in sessions])
             await purge_storage()
         raise
     except BaseException:
         await db.rollback()
         await restore_storage()
         raise
-    session_secrets.clear_sessions([session_id for session_id, _ in sessions])
+    clear_session_state([session_id for session_id, _ in sessions])
     await purge_storage()

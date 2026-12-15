@@ -31,7 +31,6 @@ from sqlalchemy.orm import aliased, load_only, selectinload
 from mato_loop_backend.agent.run_contracts import AgentRunError
 from mato_loop_backend.agent.run_timing import run_timing_payload
 from mato_loop_backend.agent.runtime import AgentRuntime
-from mato_loop_backend.agent.session_secrets import session_secrets
 from mato_loop_backend.agent.session_settings import RunSessionSettings
 from mato_loop_backend.agent.todos import todo_snapshot
 from mato_loop_backend.automations import automation_impact_token
@@ -95,7 +94,7 @@ from mato_loop_backend.settings.models import (
 )
 from mato_loop_backend.settings.session_profiles import SessionProfileSnapshot
 
-from .cleanup import descendant_sessions
+from .cleanup import clear_session_state, descendant_sessions
 from .trust import handoff_model_binding
 
 logger = logging.getLogger(__name__)
@@ -3185,12 +3184,12 @@ async def delete_session(
             await db.rollback()
             await restore_tree()
         else:
-            session_secrets.clear_sessions(storage_session_ids)
+            clear_session_state(storage_session_ids)
             await purge_tree()
         raise
     except BaseException:
         await db.rollback()
         await restore_tree()
         raise
-    session_secrets.clear_sessions(storage_session_ids)
+    clear_session_state(storage_session_ids)
     await purge_tree()

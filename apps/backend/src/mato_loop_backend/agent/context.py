@@ -18,7 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 import mato_loop_backend.agent.projection as agent_projection
-from mato_loop_backend.agent.background_compaction import background_compactions
+from mato_loop_backend.agent.background_compaction import (
+    MAX_FAILURES,
+    background_compactions,
+    preparation_skip,
+)
 from mato_loop_backend.agent.interaction_context import (
     is_current_user_record,
     projection_copy,
@@ -656,6 +660,7 @@ class ContextManager:
 
         characters_per_token = model.characters_per_token
         pending_summary: ContextSummary | None = None
+        background_metrics: dict[str, int | str] = {}
         await load_missing_attachments(db, records)
         await load_context_bodies(db, active_records)
         # Only the projection view crosses the thread boundary; originals stay
@@ -729,7 +734,7 @@ class ContextManager:
             agent_projection._strip_projection_metadata(messages)
             return ContextProjection(
                 messages, estimated, input_budget, compacted=compacted, context_summary=latest,
-                preparation={"projectionSnapshotMs": snapshot_ms, "activeRecordCount": len(active_records)},
+                preparation={"projectionSnapshotMs": snapshot_ms, "activeRecordCount": len(active_records), **background_metrics},
                 checkpoint_reason=checkpoint_reason if compacted else None,
                 reserved_output_tokens=reserved_output_tokens,
                 tool_preview_limits=preview_limits,
@@ -907,16 +912,61 @@ class ContextManager:
         summary_overhead = math.ceil(2_256 / characters_per_token)
 
         scope = (chat_session.user_id, chat_session.id) if background_binding is not None else None
-        draft = background_compactions.drafts.get(scope) if scope else None
         limit = input_budget if extending_previews else trigger_tokens
         if force_checkpoint or estimated > limit:
             await fit_new_previews(fit_goal, latest_only=True)
         background = not force_checkpoint and estimated <= limit
-        if background and (not scope or draft or estimated < trigger_tokens - min(60_000, trigger_tokens // 4)):
+        if background and not scope:
             return await finish(messages, estimated)
+
+        draft = background_compactions.drafts.get(scope) if scope else None
+        cycle = ""
+        failures = 0
+        if scope:
+            identity = (background_binding(), latest.id if latest else None, active_records[0].id if active_records else None)
+            cycle = context_digest(json.dumps(identity, sort_keys=True, default=str))
+        if draft and (force_checkpoint or draft.cycle != cycle):
+            background_metrics["backgroundDiscardReason"] = "provider-overflow" if force_checkpoint else "cycle-changed"
+            background_compactions.discard(scope)
+            draft = None
+
+        def tail_too_long(boundary: int) -> bool:
+            # Count projected conversation, not fixed instructions, tool schemas or hidden preview metadata.
+            ids = {str(item.id) for item in active_records[boundary:]}
+            size = sum(agent_projection.estimate_tokens(value, characters_per_token)
+                       for message in messages if message.get("source_message_id") in ids
+                       for value in (message.get("content"), message.get("tool_calls")) if value)
+            return size > trigger_tokens * 0.4
+
+        if background:
+            if draft and not draft.failed and not tail_too_long(draft.boundary):
+                return await finish(messages, estimated)
+            skip = preparation_skip(active_records, model, latest.created_at if latest else None, estimated, trigger_tokens)
+            if skip:
+                if skip != "below-lead":
+                    background_metrics["backgroundSkipReason"] = skip
+                return await finish(messages, estimated)
 
         trigger_estimate = estimated
         protected_start = checkpoint_boundary(settings.protected_recent_turns, within_turn=True)
+        if background:
+            if draft:
+                failures = draft.failures
+                if failures >= MAX_FAILURES or protected_start <= draft.boundary:
+                    background_metrics["backgroundSkipReason"] = "failure-limit" if failures >= MAX_FAILURES else "same-prefix"
+                    return await finish(messages, estimated)
+            if not protected_start or tail_too_long(protected_start):
+                return await finish(messages, estimated)
+            if draft:
+                background_metrics["backgroundDiscardReason"] = "failed" if draft.failed else "tail-too-long"
+                background_compactions.discard(scope)
+                draft = None
+        elif draft:
+            safe = checkpoint_boundary(settings.protected_recent_turns, within_turn=True, limit=draft.boundary)
+            if safe != draft.boundary or tail_too_long(draft.boundary):
+                background_metrics["backgroundDiscardReason"] = "boundary-changed" if safe != draft.boundary else "tail-too-long"
+                background_compactions.discard(scope)
+                draft = None
         if force_checkpoint and not protected_start:
             protected_start = checkpoint_boundary(1, within_turn=True)
             if not protected_start:
@@ -986,18 +1036,15 @@ class ContextManager:
             fingerprint = None
             if (background or draft) and transcript:
                 # Bind both the fitted transcript and the extra inputs visible to prefix requests.
-                payload = (background_binding(), latest.id if latest else None, [item.id for item in prefix],
+                payload = (cycle, [item.id for item in prefix],
                            fit_source(None), wire_prefix, tool_schemas if wire_prefix else None)
                 fingerprint = context_digest(json.dumps(payload, sort_keys=True, default=str, ensure_ascii=False))
             return generate, fingerprint, reason, transcript, tools
 
-        if draft and (force_checkpoint or trigger_estimate > trigger_tokens * 1.4
-                      or checkpoint_boundary(settings.protected_recent_turns, within_turn=True, limit=draft.boundary) != draft.boundary):
-            background_compactions.discard(scope)
-            draft = None
-
         # Try the held boundary first. A stale or oversized draft falls through to the current one.
         boundary = draft.boundary if draft else protected_start
+        if not background and (boundary or latest) and on_compaction is not None:
+            on_compaction(checkpoint_reason, trigger_estimate, trigger_tokens)
         result = None
         while True:
             prefix, suffix = active_records[:boundary], active_records[boundary:]
@@ -1014,18 +1061,23 @@ class ContextManager:
             if not prefix and (background or latest is None):
                 break
             generate, fingerprint, reason, transcript, tools = prepare(prefix, suffix)
-            if background and fingerprint:
-                background_compactions.start(scope, boundary, fingerprint, generate)
+            if background and fingerprint and background_compactions.start(
+                scope, boundary, fingerprint, generate, cycle=cycle, failures=failures,
+            ):
+                background_metrics["backgroundCompaction"] = "started"
             if draft:
                 available = target_tokens - estimated - summary_overhead
-                result = await background_compactions.take(scope, draft, fingerprint if available > 0 else None)
+                result = await background_compactions.take(scope, draft, fingerprint if available > 0 else None, background_metrics)
                 tokens = agent_projection.estimate_tokens(result.content, characters_per_token) if result else 0
-                if not result or result.is_fallback or not result.content.strip() or tokens > available:
+                if not result or tokens > available:
+                    if result:
+                        background_metrics["backgroundDiscardReason"] = "oversized"
                     draft = result = None
                     if boundary != protected_start or estimated > input_budget:
                         boundary = protected_start
                         continue
                 else:
+                    background_metrics["backgroundCompaction"] = "reused"
                     summary_reserve = max(summary_reserve, tokens)
             break
 
@@ -1039,8 +1091,6 @@ class ContextManager:
                 transcript, int(tail_tokens * characters_per_token), *tools,
                 keep_all=bool(latest is not None and agent_projection._CHECKPOINT_RECENT_OPEN in latest.content),
             )
-            if on_compaction is not None:
-                on_compaction(checkpoint_reason, trigger_estimate, trigger_tokens)
             if result is None:
                 output_tokens = max(1, input_budget - estimated - summary_overhead
                                     - agent_projection.estimate_tokens(recent, characters_per_token))

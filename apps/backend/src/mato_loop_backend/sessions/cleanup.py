@@ -16,6 +16,13 @@ from mato_loop_backend.models import AgentRun, ChatSession, Message
 logger = logging.getLogger(__name__)
 
 
+def clear_session_state(session_ids: list[UUID]) -> None:
+    from mato_loop_backend.agent.background_compaction import background_compactions
+
+    session_secrets.clear_sessions(session_ids)
+    background_compactions.discard_sessions(set(session_ids))
+
+
 async def descendant_sessions(
     db: AsyncSession,
     session_ids: Sequence[UUID],
@@ -109,6 +116,10 @@ async def deleting_child_sessions(
                     logger.exception("Could not restore child session storage")
         raise
     else:
+        # Undo and retry also invalidate the parent preview, but not its session secrets.
+        from mato_loop_backend.agent.background_compaction import background_compactions
+
+        background_compactions.discard_sessions({session_id})
         session_secrets.clear_sessions([child_id for child_id, _ in children])
         await asyncio.to_thread(storage.forget_sessions, [child_id for child_id, _ in children])
         for _, _, tree in trashed:

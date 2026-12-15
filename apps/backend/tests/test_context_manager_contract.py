@@ -2,7 +2,7 @@ import asyncio
 import json
 import re
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from io import BytesIO
 from types import SimpleNamespace
@@ -5069,6 +5069,13 @@ async def test_compaction_preserves_history_and_records_stable_summary_boundary(
     assert not any(message.get("attachments") for message in projection.messages)
 
 
+def _record_prompt(reply, model, tokens=1_000):
+    reply.created_at = datetime.now(UTC)
+    reply.provider_data = {"usage": {"input_tokens": tokens}, "_matoloop": {"performance": {
+        "providerId": str(model.provider_id), "modelId": model.model_id,
+    }}}
+
+
 @pytest.mark.parametrize("changed", [None, "history", "provider", "failure", "oversized", "cancelled"])
 async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(changed):
     from mato_loop_backend.agent.background_compaction import background_compactions
@@ -5085,6 +5092,7 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
     summarize_prefix = AsyncMock(side_effect=[first, summary])
     scope = (session.user_id, session.id)
     model = _model(context_window_tokens=10_000)
+    _record_prompt(records[-1], model)
     provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible")
 
     def binding():
@@ -5107,6 +5115,7 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
         draft = background_compactions.drafts[scope]
         await asyncio.wait((draft.task,))
         assert summarize_prefix.await_args.args[-1] is True
+        records[-1].created_at -= timedelta(minutes=10)  # A cold prompt cache does not invalidate a draft.
         if changed == "history":
             records[0].content = "Edited question"
         elif changed == "provider":
@@ -5118,6 +5127,47 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
         assert checkpoint_header(projection.context_summary.content)["acceptedPrefix"]
         if not changed:
             assert [message.get("source_message_id") for message in projection.messages].count(str(records[3].id)) == 1
+    finally:
+        background_compactions.discard(scope)
+
+
+@pytest.mark.parametrize("failure", [False, True])
+async def test_background_compaction_refreshes_on_new_prefix_and_limits_failures(failure):
+    from mato_loop_backend.agent.background_compaction import background_compactions
+
+    session = _session()
+    session.user_id = uuid4()
+    scope = session.user_id, session.id
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    model = _model(context_window_tokens=20_000)
+    records = [_message(session.id, "user", "First"), _message(session.id, "assistant", "Answer")]
+    _record_prompt(records[-1], model, 2_000)
+    summarize = AsyncMock(side_effect=TimeoutError() if failure else None, return_value=SummaryResult("Summary", None))
+
+    async def build():
+        return await ContextManager.build(
+            db, chat_session=session, records=records, system_prompt="System", tool_schemas=[], model=model,
+            settings=_settings(), estimate_request=AsyncMock(return_value=10_000), summarize=AsyncMock(),
+            summarize_prefix=summarize, background_binding=lambda: (model.id,),
+        )
+
+    try:
+        for index in range(3):
+            text = "x" * 6_500 if index == 1 and not failure else "Next"
+            records.extend([_message(session.id, "user", text), _message(session.id, "assistant", "Answer")])
+            _record_prompt(records[-1], model)
+            if not index:
+                records[-1].created_at -= timedelta(minutes=5)
+                assert (await build()).preparation["backgroundSkipReason"] == "cold-cache"
+                _record_prompt(records[-1], model)
+            projection = await build()
+            if task := background_compactions.drafts[scope].task:
+                await asyncio.wait((task,))
+        assert projection.preparation.get("backgroundSkipReason" if failure else "backgroundDiscardReason") == (
+            "failure-limit" if failure else "tail-too-long"
+        )
+        assert summarize.await_count == 2
     finally:
         background_compactions.discard(scope)
 
@@ -5849,6 +5899,8 @@ async def test_background_compaction_reuses_completed_batches_in_one_long_turn()
     db.scalar.return_value = None
     fitted = AsyncMock(return_value=SummaryResult("Continue checking.", None))
     model = _model(context_window_tokens=20_000)
+    model.characters_per_token = 4  # The retained batches must fit the 40% tail budget.
+    _record_prompt(records[-3], model)
 
     async def estimate(messages):
         if any(m.get("source_message_id") == str(records[1].id) for m in messages):
@@ -5867,6 +5919,7 @@ async def test_background_compaction_reuses_completed_batches_in_one_long_turn()
         records.extend(_tool_segment(session.id, 4)[:2])  # Incomplete batch.
         projection = await build()
         fitted.assert_awaited_once()
+        assert projection.preparation["backgroundCompaction"] == "reused"
         assert fitted.await_args.args[-1] is True
         assert projection.context_summary.covered_through_message_id == records[6].id
         assert [m.get("source_message_id") for m in projection.messages].count(str(records[0].id)) == 1
