@@ -289,12 +289,18 @@ def _grouped_grep_result(content: str) -> str:
         return content
     groups: list[dict[str, Any]] = []
     for match in matches:
-        if not isinstance(match, dict) or set(match) != {"path", "line", "text"}:
+        if not isinstance(match, dict):
+            return content
+        is_context = match.get("context") is True
+        if set(match) != ({"path", "line", "text", "context"} if is_context else {"path", "line", "text"}):
             return content
         path = match["path"]
         if not groups or groups[-1]["path"] != path:
             groups.append({"path": path, "lines": []})
-        groups[-1]["lines"].append([match["line"], match["text"]])
+        row = [match["line"], match["text"]]
+        if is_context:
+            row.append("context")
+        groups[-1]["lines"].append(row)
     del payload["matches"]
     payload["matchesByFile"] = groups
     grouped = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -338,10 +344,10 @@ def _compact_tool_result(content: str, name: str, directory: str) -> str:
                 return path[len(prefix):]
             return path
 
-        if name == "glob" and isinstance(data.get("paths"), list):
+        if name in {"glob", "grep"} and isinstance(data.get("paths"), list):
             data["paths"] = [shorten(path) for path in data["paths"]]
         else:
-            entries = data.get("files" if name == "apply_patch" else "matches")
+            entries = data.get("files") if name == "apply_patch" else data.get("matches", data.get("counts"))
             if not isinstance(entries, list):
                 return content
             for entry in entries:

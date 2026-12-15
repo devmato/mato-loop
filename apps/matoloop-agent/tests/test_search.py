@@ -48,7 +48,7 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
                             {
                                 "type": "request",
                                 "id": REQUEST_ID,
-                                "operation": "filesystem.grep.options",
+                                "operation": "filesystem.grep.extended",
                                 "arguments": {
                                     "path": str(target),
                                     "pattern": "needle",
@@ -137,7 +137,7 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
             (root / ".git" / "secret.py").write_text("git needle\n")
             agent = MatoLoopAgent(configuration(root), "secret")
             self.assertIn("filesystem.glob", agent.operations)
-            self.assertIn("filesystem.grep.options", agent.operations)
+            self.assertIn("filesystem.grep.extended", agent.operations)
 
             glob = await agent.dispatch(
                 Request.model_validate(
@@ -165,7 +165,7 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
                     {
                         "type": "request",
                         "id": "15cd7b96-411a-42a5-9247-768890e99118",
-                        "operation": "filesystem.grep.options",
+                        "operation": "filesystem.grep.extended",
                         "arguments": {
                             "path": str(root),
                             "pattern": "needle",
@@ -179,6 +179,37 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
                 [(str(root / "src/app.py"), 1)],
             )
             self.assertFalse(grep["truncated"])
+
+    async def test_grep_modes_share_dispatch_and_merge_context(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            agent = MatoLoopAgent(configuration(root), "secret")
+            target = root / "a.txt"
+            target.write_text("a\nhit hit\nb\nhit\nc\nd\ne\nhit\n")
+            (root / ".hidden.txt").write_text("hit\n")
+            (root / "binary.txt").write_bytes(b"\0hit\n")
+
+            async def grep(**options):
+                return await agent.dispatch(
+                    Request(
+                        type="request",
+                        id=REQUEST_ID,
+                        operation="filesystem.grep.extended",
+                        arguments={"path": str(root), "pattern": "hit", **options},
+                    )
+                )
+
+            self.assertEqual((await grep(outputMode="files_with_matches"))["paths"], [str(target)])
+            self.assertEqual(
+                await grep(outputMode="count", limit=1),
+                {"counts": [{"path": str(target), "count": 3}], "truncated": False},
+            )
+            result = await grep(limit=2, context=1)
+            self.assertEqual([m["line"] for m in result["matches"]], [1, 2, 3, 4, 5])
+            self.assertEqual([m["line"] for m in result["matches"] if m.get("context")], [1, 3, 5])
+            self.assertTrue(result["truncated"])
+            target.write_bytes(b"before\nhit\xff\nafter\n")
+            self.assertEqual(await grep(context=1), {"matches": [], "truncated": True})
 
     async def test_rejects_invalid_regex_and_truncates_match_text(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -293,7 +324,7 @@ class SearchCapabilityTests(unittest.TestCase):
             ):
                 agent = MatoLoopAgent(configuration(root), "secret")
             self.assertNotIn("filesystem.glob", agent.operations)
-            self.assertNotIn("filesystem.grep.options", agent.operations)
+            self.assertNotIn("filesystem.grep.extended", agent.operations)
 
 
 if __name__ == "__main__":

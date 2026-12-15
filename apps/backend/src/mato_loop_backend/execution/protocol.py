@@ -14,7 +14,7 @@ MAX_EVENT_BYTES = 65_536
 MAX_OUTPUT_BYTES = 1_048_576
 MCP_MANAGE_OPERATION = "integration.mcp.manage"
 INTERACTIVE_SHELL_RUN_OPERATION = "shell.run.interactive"
-FILESYSTEM_GREP_OPERATION = "filesystem.grep.options"
+FILESYSTEM_GREP_OPERATION = "filesystem.grep.extended"
 SUPPORTED_OPERATIONS = frozenset(
     {
         "cache.clear",

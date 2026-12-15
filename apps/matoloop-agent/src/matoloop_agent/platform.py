@@ -78,6 +78,8 @@ class SearchAdapter(Protocol):
         literal: bool = False,
         case_sensitive: bool = True,
         limit: int = 100,
+        output_mode: str = "content",
+        context: int = 0,
     ) -> dict: ...
 
 

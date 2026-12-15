@@ -88,10 +88,10 @@ async def test_coding_preflight_requires_usable_owned_computer(monkeypatch, prof
     db = AsyncMock(spec=AsyncSession)
     db.get.side_effect = lambda model, _id, **kwargs: session if model is ChatSession else agent
     monkeypatch.setattr("mato_loop_backend.agent.runtime.load_agent_profile", AsyncMock(return_value=profile))
-    operations = {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep.options", "filesystem.write"}
+    operations = {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep.extended", "filesystem.write"}
     if problem == "old_grep":
-        operations.remove("filesystem.grep.options")
-        operations.add("filesystem.grep")
+        operations.remove("filesystem.grep.extended")
+        operations.add("filesystem.grep.options")
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: None if problem == "offline" else operations)
     monkeypatch.setattr(ExecutionClient, "request", AsyncMock(side_effect=ExecutionClientError("file.pathNotFound")))
     with pytest.raises(AgentRunError, match=code):
@@ -111,7 +111,7 @@ async def test_preflight_allows_general_without_computer_and_coding_with_compute
     db.get.side_effect = lambda model, _id, **kwargs: session if model is ChatSession else agent
     monkeypatch.setattr("mato_loop_backend.agent.runtime.load_agent_profile", AsyncMock(return_value=profile))
     monkeypatch.setattr("mato_loop_backend.agent.runtime.load_effective_ai", AsyncMock(return_value=AiSettings(providers=[provider], models=[model])))
-    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep.options", "filesystem.write"})
+    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep.extended", "filesystem.write"})
     monkeypatch.setattr(ExecutionClient, "request", AsyncMock(return_value=DirectoryResult(path="/home/user")))
     await AgentRuntime._prepare_run(db, run)
 

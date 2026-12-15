@@ -456,6 +456,14 @@ class GrepArguments(GlobArguments):
     literal: bool = Field(default=False, strict=True)
     case_sensitive: bool = Field(default=True, alias="caseSensitive", strict=True)
     limit: int = Field(default=100, ge=1, le=100, strict=True)
+    output_mode: Literal["content", "files_with_matches", "count"] = "content"
+    context: int = Field(default=0, ge=0, le=10, strict=True)
+
+    @model_validator(mode="after")
+    def context_requires_content(self) -> GrepArguments:
+        if self.context and self.output_mode != "content":
+            raise invalid_argument("Use context only with output_mode=content.", field="context")
+        return self
 
 
 class ProvideFileArguments(SessionFileReadArguments):

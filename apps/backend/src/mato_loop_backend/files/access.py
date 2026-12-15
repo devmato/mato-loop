@@ -16,6 +16,7 @@ from mato_loop_backend.execution import (
     ExecutionClientError,
     WorkspaceDeleteResult,
     WorkspaceGlobResult,
+    WorkspaceGrepCounts,
     WorkspaceGrepResult,
     WorkspaceListResult,
     WorkspacePatchResult,
@@ -238,6 +239,7 @@ async def workspace_request(
     arguments: dict[str, Any],
     result_model: type[WorkspaceDeleteResult]
     | type[WorkspaceGlobResult]
+    | type[WorkspaceGrepCounts]
     | type[WorkspaceGrepResult]
     | type[WorkspaceListResult]
     | type[WorkspacePatchResult]

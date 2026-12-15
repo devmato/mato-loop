@@ -329,6 +329,16 @@ class GrepArguments(PathArguments):
     literal: bool = False
     case_sensitive: bool = Field(default=True, alias="caseSensitive")
     limit: int = Field(default=100, ge=1, le=100)
+    output_mode: Literal["content", "files_with_matches", "count"] = Field(
+        default="content", alias="outputMode"
+    )
+    context: int = Field(default=0, ge=0, le=10)
+
+    @model_validator(mode="after")
+    def context_requires_content(self) -> GrepArguments:
+        if self.context and self.output_mode != "content":
+            raise ValueError("context requires content output")
+        return self
 
 
 class WriteArguments(PathArguments):
@@ -762,7 +772,7 @@ ARGUMENT_MODELS: dict[str, type[StrictModel] | TypeAdapter] = {
     "filesystem.list": ListArguments,
     "filesystem.read": ReadArguments,
     "filesystem.glob": GlobArguments,
-    "filesystem.grep.options": GrepArguments,
+    "filesystem.grep.extended": GrepArguments,
     "filesystem.write": WriteArguments,
     "filesystem.upsert": UpsertArguments,
     "filesystem.edit": EditArguments,

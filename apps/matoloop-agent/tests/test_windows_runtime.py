@@ -30,6 +30,25 @@ class WindowsRuntimeTests(unittest.TestCase):
         self.process = WindowsProcess(config, self.filesystem)
         self.wire = self.home.as_posix()
 
+    def test_grep_context_and_summary_modes(self) -> None:
+        from matoloop_agent.search_windows import WindowsSearch
+
+        search = WindowsSearch(self.filesystem)
+        path = self.wire + "/note.txt"
+        self.filesystem.write(path, "a\nhit hit\nb\nhit\nc\n", None)
+        result = asyncio.run(search.grep(path, "hit", None, context=1))
+        self.assertEqual([m["line"] for m in result["matches"]], [1, 2, 3, 4, 5])
+        self.assertEqual([m["line"] for m in result["matches"] if m.get("context")], [1, 3, 5])
+        counts = asyncio.run(search.grep(path, "hit", None, output_mode="count"))
+        self.assertEqual(counts["counts"], [{"path": path, "count": 2}])
+        files = asyncio.run(search.grep(path, "hit", None, output_mode="files_with_matches"))
+        self.assertEqual(files["paths"], [path])
+        self.filesystem.mkdir(self.wire + "/.GiT", False)
+        hidden = self.wire + "/.GiT/note.txt"
+        self.filesystem.write(hidden, "hit", None)
+        excluded = asyncio.run(search.grep(hidden, "hit", None, output_mode="count"))
+        self.assertEqual(excluded["counts"], [])
+
     def test_file_operations_and_no_follow(self) -> None:
         from matoloop_agent.errors import AgentError
 

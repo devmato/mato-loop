@@ -20,6 +20,7 @@ from mato_loop_backend.execution import (
     ExecutionClientError,
     WorkspaceDeleteResult,
     WorkspaceGlobResult,
+    WorkspaceGrepCounts,
     WorkspaceGrepResult,
     WorkspaceListResult,
     WorkspacePatchResult,
@@ -511,6 +512,11 @@ async def _grep(arguments: GrepArguments, context: ToolContext) -> ToolResult:
     if target_session_id != context.session.id and await files_access.project_read_files(arguments, context) is None:
         return ToolResult.error("permission.denied")
     if arguments.root == "workspace":
+        result_type = {
+            "content": WorkspaceGrepResult,
+            "files_with_matches": WorkspaceGlobResult,
+            "count": WorkspaceGrepCounts,
+        }[arguments.output_mode]
         result = await files_access.workspace_request(
             context,
             FILESYSTEM_GREP_OPERATION,
@@ -521,15 +527,18 @@ async def _grep(arguments: GrepArguments, context: ToolContext) -> ToolResult:
                 "literal": arguments.literal,
                 "caseSensitive": arguments.case_sensitive,
                 "limit": arguments.limit,
+                "outputMode": arguments.output_mode,
+                "context": arguments.context,
             },
-            WorkspaceGrepResult,
+            result_type,
             timeout=35,
         )
-        payload = result.model_dump(mode="json", by_alias=True)
+        payload = result.model_dump(mode="json", by_alias=True, exclude_defaults=True)
     else:
         payload = await RootFileSearch(root_files).grep(
             arguments.root, arguments.path, arguments.pattern, arguments.include,
             literal=arguments.literal, case_sensitive=arguments.case_sensitive, limit=arguments.limit,
+            output_mode=arguments.output_mode, context=arguments.context,
         )
     return ToolResult.json(
         {
@@ -1368,13 +1377,10 @@ GLOB = ToolDefinition(
 
 GREP = ToolDefinition(
             "grep",
-            "Regex search in one file or recursively; literal=true for text, caseSensitive=false "
-            "to ignore case. Narrow with path or include glob (directories only). Returns paths, "
-            "line numbers and previews (2000 characters, 50 KiB total). Limit: 100 lines by default. "
-            "Explicit files bypass hidden/ignore filters. Skip .git/binary/symlinks. "
-            "Directory root=computer skips hidden/ignored; "
-            "root=files includes hidden; include overrides ignores. "
-            "truncated=true: partial results or clipped previews.",
+            "Regex or literal=true. content: hits, context lines per side. files_with_matches: paths. "
+            "count: matched lines/file. Max 100 rows, 2000 characters/line, 50 KiB. Skip .git/binary/symlinks. "
+            "Dirs: root=computer skips hidden/ignored; root=files includes hidden, include glob overrides ignores. "
+            "truncated=true: partial.",
             GrepArguments,
             _grep,
             tool_type="shared",

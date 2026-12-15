@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 
 from .errors import AgentError
 from .filesystem import Filesystem, _parts, _path
-from .grep_result import GREP_TIMEOUT_SECONDS, MAX_GREP_BYTES, MAX_MATCH_TEXT, match_preview
+from .grep_result import GREP_TIMEOUT_SECONDS, MAX_MATCH_TEXT, GrepResult
 from .posix_process import descriptor_argv, descriptor_cwd
 
 MAX_RESULTS = 100
@@ -136,72 +136,64 @@ class FilesystemSearch:
         literal: bool = False,
         case_sensitive: bool = True,
         limit: int = MAX_RESULTS,
+        output_mode: str = "content",
+        context: int = 0,
     ) -> dict:
         base = _parts(path)
+        results = GrepResult(output_mode, limit, context, self.filesystem.max_response_bytes)
         if ".git" in base:
-            return {"matches": [], "truncated": False}
+            return results.finish()
         kind = self.filesystem.stat(path)["kind"]
         if kind not in {"file", "directory"}:
             raise AgentError("path.unsupportedType", "Search requires a regular file or directory")
         is_file = kind == "file"
-        matches: list[dict[str, str | int]] = []
-        response_bytes = 32
-        response_limit = min(MAX_GREP_BYTES, self.filesystem.max_response_bytes)
-        text_clipped = False
         binary = False
         file_ended = False
 
         def mark_clipped() -> None:
-            nonlocal text_clipped
-            text_clipped = True
+            results.clipped = True
 
         def consume(record: bytes) -> bool:
-            nonlocal response_bytes, text_clipped, binary, file_ended
+            nonlocal binary, file_ended
             try:
                 message = json.loads(record)
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise AgentError("operation.failed", "Invalid ripgrep output") from exc
             data = message.get("data", {})
-            if is_file and message.get("type") == "end":
-                file_ended = True
-                binary |= data.get("binary_offset") is not None
-            if message.get("type") != "match":
+            kind = message.get("type")
+            if kind == "end":
+                if is_file:
+                    file_ended = True
+                    binary |= data.get("binary_offset") is not None
+                if output_mode == "content" or data.get("binary_offset") is not None:
+                    return False
+            elif output_mode != "content" or kind not in {"match", "context"}:
                 return False
             path_data = data.get("path", {})
-            lines_data = data.get("lines", {})
             result_path = self._path(path_data.get("text", ""))
-            text = lines_data.get("text")
-            line = data.get("line_number")
-            if not isinstance(text, str) or not isinstance(line, int) or line < 1:
-                return False
             result = (
                 path if is_file else self._result_path(base, result_path) if result_path else None
             )
             if result is None:
                 return False
+            if kind == "end":
+                count = data["stats"]["matched_lines"]
+                return count > 0 and results.add_file(result, count)
+            text = data.get("lines", {}).get("text")
+            line = data.get("line_number")
+            if not isinstance(text, str) or not isinstance(line, int) or line < 1:
+                mark_clipped()
+                return False
             if "\0" in text:
                 if is_file:
                     binary = True
                 return False
-            if len(matches) >= limit:
-                return True
             text = text.rstrip("\r\n")
             offset = 0
             if len(text) > MAX_MATCH_TEXT and (submatches := data.get("submatches")):
                 # Ripgrep offsets count UTF-8 bytes, not Python characters.
                 offset = len(text.encode()[: submatches[0]["start"]].decode(errors="ignore"))
-            match = {
-                "path": result,
-                "line": line,
-                "text": match_preview(text, offset),
-            }
-            size = len(json.dumps(match, ensure_ascii=False).encode("utf-8")) + 1
-            if response_bytes + size > response_limit:
-                return True
-            matches.append(match)
-            response_bytes += size
-            text_clipped |= len(text) > MAX_MATCH_TEXT
-            return False
+            return results.add_line(result, line, text, offset if kind == "match" else None)
 
         arguments = [
             "--no-config",
@@ -216,6 +208,8 @@ class FilesystemSearch:
             "--glob",
             "!**/.*/**",
         ]
+        if context:
+            arguments.append(f"--context={context}")
         if literal:
             arguments.append("--fixed-strings")
         if not case_sensitive:
@@ -255,7 +249,7 @@ class FilesystemSearch:
                     deadline=deadline,
                 )
                 # If output stopped early, check for binary data without emitting matches.
-                if truncated and not file_ended and matches and not binary:
+                if truncated and not file_ended and results.rows and not binary:
                     os.lseek(fd, 0, os.SEEK_SET)
                     code, _ = await self._run(
                         parent,
@@ -283,9 +277,8 @@ class FilesystemSearch:
         if return_code not in {0, 1} and not truncated:
             raise AgentError("operation.failed", "Grep search failed")
         if binary:
-            return {"matches": [], "truncated": False}
-        matches.sort(key=lambda match: (match["path"], match["line"]))
-        return {"matches": matches, "truncated": truncated or text_clipped}
+            return {results.key: [], "truncated": False}
+        return results.finish(truncated)
 
     async def _run(
         self,

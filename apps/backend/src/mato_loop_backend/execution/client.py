@@ -96,12 +96,25 @@ class WorkspaceGrepMatch(ExecutionResult):
     path: str
     line: int = Field(ge=1)
     text: str = Field(max_length=2_000)
+    context: bool = False
 
     _validate_path = field_validator("path")(_absolute_path)
 
 
 class WorkspaceGrepResult(ExecutionResult):
     matches: list[WorkspaceGrepMatch] = Field(max_length=100)
+    truncated: bool
+
+
+class WorkspaceGrepCount(ExecutionResult):
+    path: str
+    count: int = Field(ge=1)
+
+    _validate_path = field_validator("path")(_absolute_path)
+
+
+class WorkspaceGrepCounts(ExecutionResult):
+    counts: list[WorkspaceGrepCount] = Field(max_length=100)
     truncated: bool
 
 
@@ -626,6 +639,7 @@ __all__ = [
     "WorkspaceExportResult",
     "WorkspaceGlobResult",
     "WorkspaceGrepResult",
+    "WorkspaceGrepCounts",
     "WorkspaceListResult",
     "WorkspacePatchResult",
     "WorkspacePathResult",

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
-import json
 import re
 import stat
 import time
@@ -13,7 +12,7 @@ from pathlib import Path
 from . import windows_handles as handles
 from .errors import AgentError
 from .filesystem_windows import WindowsFilesystem
-from .grep_result import GREP_TIMEOUT_SECONDS, MAX_GREP_BYTES, match_preview
+from .grep_result import GREP_TIMEOUT_SECONDS, GrepResult
 from .windows_paths import absolute, native
 
 
@@ -78,9 +77,11 @@ class WindowsSearch:
         literal: bool = False,
         case_sensitive: bool = True,
         limit: int = 100,
+        output_mode: str = "content",
+        context: int = 0,
     ) -> dict:
         return await asyncio.to_thread(
-            self._grep, path, pattern, include, literal, case_sensitive, limit
+            self._grep, path, pattern, include, literal, case_sensitive, limit, output_mode, context
         )
 
     def _grep(
@@ -91,6 +92,8 @@ class WindowsSearch:
         literal: bool,
         case_sensitive: bool,
         limit: int,
+        output_mode: str,
+        context: int,
     ) -> dict:
         deadline = time.monotonic() + GREP_TIMEOUT_SECONDS
         try:
@@ -101,10 +104,10 @@ class WindowsSearch:
             raise AgentError.invalid_arguments(
                 "Use a valid regular expression.", field="pattern", reason="invalid_format"
             ) from exc
-        matches = []
+        results = GrepResult(output_mode, limit, context, self.filesystem.max_response_bytes)
+        if ".git" in path.casefold().split("/"):
+            return results.finish()
         truncated = False
-        response_bytes = 32
-        response_limit = min(MAX_GREP_BYTES, self.filesystem.max_response_bytes)
         try:
             for candidate, wire, size in self._files(path, deadline=deadline):
                 if include and wire != path and not fnmatch.fnmatchcase(candidate.name, include):
@@ -119,22 +122,31 @@ class WindowsSearch:
                     lines = data.decode("utf-8").splitlines()
                 except (UnicodeError, AgentError):
                     continue
+                count = last_hit = emitted = 0
                 for number, line in enumerate(lines, 1):
                     if time.monotonic() >= deadline:
                         raise AgentError("operation.timedOut", "Search timed out")
-                    if match := matcher.search(line):
-                        hit = {
-                            "path": wire,
-                            "line": number,
-                            "text": match_preview(line, match.start()),
-                        }
-                        response_bytes += len(json.dumps(hit, ensure_ascii=False).encode()) + 1
-                        if len(matches) >= limit or response_bytes > response_limit:
-                            return {"matches": matches, "truncated": True}
-                        matches.append(hit)
-                        truncated |= hit["text"] != line
+                    match = matcher.search(line)
+                    if output_mode != "content":
+                        if match:
+                            count += 1
+                            if output_mode == "files_with_matches":
+                                break
+                        continue
+                    if match:
+                        for n in range(max(emitted + 1, number - context), number):
+                            if results.add_line(wire, n, lines[n - 1], None):
+                                return results.finish(True)
+                        last_hit = number
+                    elif not last_hit or number > last_hit + context:
+                        continue
+                    if results.add_line(wire, number, line, match.start() if match else None):
+                        return results.finish(True)
+                    emitted = number
+                if count and results.add_file(wire, count):
+                    return results.finish(True)
         except AgentError as exc:
             if exc.code != "operation.tooLarge":
                 raise
             truncated = True
-        return {"matches": matches, "truncated": truncated}
+        return results.finish(truncated)

@@ -179,6 +179,29 @@ async def test_grep_explicit_file_preserves_path_filters_and_limits(tmp_path: Pa
     assert (await search.grep(FileRoot.SESSION, ".git/config", "needle", None))["matches"] == []
 
 
+async def test_grep_summary_and_context_limits(tmp_path):
+    service, root = make_service(tmp_path)
+    target = root / "files" / "sample.txt"
+    target.write_text("a\nhit hit\nb\nhit\nc\n" + "hit\n" * 100)
+    search = RootFileSearch(service)
+    args = (FileRoot.SESSION, ".", "hit", "*.txt")
+    assert await search.grep(*args, output_mode="count", limit=1) == {
+        "counts": [{"path": "sample.txt", "count": 102}], "truncated": False,
+    }
+    assert await search.grep(*args, output_mode="files_with_matches") == {
+        "paths": ["sample.txt"], "truncated": False,
+    }
+    result = await search.grep(*args, context=1, limit=2)
+    assert [(m["line"], m.get("context", False)) for m in result["matches"]] == [
+        (1, True), (2, False), (3, True), (4, False), (5, True),
+    ]
+    assert result["truncated"]
+    target.write_bytes(b"before\nhit\xff\nafter\n")
+    assert await search.grep(*args, context=1) == {"matches": [], "truncated": True}
+    target.write_bytes(b"hit\n\0\n")
+    assert not (await search.grep(FileRoot.SESSION, target.name, "hit", None, output_mode="count"))["counts"]
+
+
 @pytest.mark.parametrize("replacement", ["symlink", "directory", "fifo"])
 async def test_grep_file_replacement_cannot_widen_access(tmp_path, monkeypatch, replacement):
     service, root = make_service(tmp_path)

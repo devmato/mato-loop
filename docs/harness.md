@@ -629,7 +629,13 @@ An Agent's session scratch subtree is readable by default; `temporaryFilesEnable
 
 Each live round queries session membership and order again. The loader skips retransmission of large fields already populated on the same database session's message instances. The latest stored checkpoint lets it defer covered `grep`, `glob`, `shell_run`, `read` and `webfetch` bodies, except skill references. It retains rows and metadata for pairing and readback and reloads any deferred body needed in the active history. The canonical transcript and the provider projection remain unchanged.
 
-`grep` accepts regular expressions by default. Set `literal` to search for plain text, set `caseSensitive` to false to ignore case, or set `limit` to return fewer than 100 matching lines. Search returns paths, line numbers and previews around the first match, capped at 2,000 characters per line and 50 KiB for the search response. The search deadline is 30 seconds; the Windows adapter checks it between filesystem and regex operations. `truncated` marks clipped previews, skipped oversized records, or incomplete results. Narrow the path or pattern for more focused results. Computer searches and coding profiles require an Agent that advertises `filesystem.grep.options`. File permission and path checks are unchanged.
+`grep` accepts regular expressions by default. Use `literal` for plain text or `caseSensitive: false` to ignore case. Choose `output_mode`:
+
+- `content` (default): numbered matching lines with previews up to 2,000 characters. `context` adds 0–10 lines on either side. Overlaps appear once; `context: true` marks non-matching lines.
+- `files_with_matches`: one path per matching file, without text.
+- `count`: matching lines per file, not occurrences. Both summary modes require `context: 0`.
+
+`limit` caps hits or files (default 100). Responses include at most 100 rows including context and 50 KiB of search results. `truncated` marks clipped previews, skipped oversized records or incomplete results. The deadline is 30 seconds; Windows checks between filesystem and regex operations. Computer searches and coding profiles require an updated Agent advertising `filesystem.grep.extended`. The two optional fields change the native schema prefix once on upgrade; choosing a mode does not change it.
 
 The model projection groups `grep` matches by file. A per-result recipe fixes the directory for shortening computer paths in `glob`, `grep` and patch receipts. It removes redundant command echoes for unedited shell calls and duplicate plain-text JSON in MCP results. It never rewrites older receipts or changes the stored evidence used for paginated readback.
 

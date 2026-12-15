@@ -4592,6 +4592,21 @@ def test_compact_results_keep_user_edits_and_distinct_mcp_text():
     assert render("mcp_example", mcp) == mcp
 
 
+def test_grep_projection_keeps_context_distinct_and_shortens_summary_paths():
+    base = "/workspace/project/checkout"
+    paths = [f"{base}/src/{i}.py" for i in range(3)]
+
+    def render(**payload):
+        raw = json.dumps({"root": "computer", **payload})
+        return json.loads(projection_module._render_tool_result(uuid4(), raw, "grep", raw, False, True, base))
+
+    assert render(paths=paths)["paths"] == ["src/0.py", "src/1.py", "src/2.py"]
+    assert render(counts=[{"path": p, "count": 2} for p in paths])["counts"][0] == {"path": "src/0.py", "count": 2}
+    result = render(matches=[{"path": paths[0], "line": 1, "text": "a", "context": True},
+                             {"path": paths[0], "line": 2, "text": "hit"}])
+    assert result["matchesByFile"][0]["lines"] == [[1, "a", "context"], [2, "hit"]]
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize(("serialize", "history_key", "api_type"), [
     (service_module._chat_body, "messages", "chat_completions"),

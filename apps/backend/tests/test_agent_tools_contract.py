@@ -1609,6 +1609,38 @@ def test_search_descriptions_explain_root_specific_exclusions_and_limits() -> No
     assert "2000 characters" in schemas["grep"]["description"]
 
 
+@pytest.mark.parametrize("options", [{"context": -1}, {"context": 11}, {"context": True},
+                                    {"output_mode": "count", "context": 1}, {"output_mode": "other"}])
+def test_grep_rejects_invalid_modes_and_context(options):
+    from mato_loop_backend.tools.arguments import GrepArguments
+
+    with pytest.raises(ValidationError):
+        GrepArguments(root="session", pattern="x", **options)
+
+
+@pytest.mark.parametrize("options,payload", [
+    ({}, {"matches": [{"path": "/repo/f", "line": 1, "text": "x"}]}),
+    ({"context": 1}, {"matches": [{"path": "/repo/f", "line": 1, "text": "a", "context": True},
+                                  {"path": "/repo/f", "line": 2, "text": "x"}]}),
+    ({"output_mode": "files_with_matches"}, {"paths": ["/repo/f"]}),
+    ({"output_mode": "count"}, {"counts": [{"path": "/repo/f", "count": 2}]}),
+])
+async def test_workspace_grep_uses_one_operation(monkeypatch, tmp_path, options, payload):
+    call = ToolCall("search", "grep", {"root": "computer", "pattern": "x", **options})
+    context = _context(tmp_path, call)
+
+    async def request(operation, arguments, result_type, **kwargs):
+        assert operation == "filesystem.grep.extended"
+        assert arguments["outputMode"] == options.get("output_mode", "content")
+        assert arguments["context"] == options.get("context", 0)
+        return result_type.model_validate({**payload, "truncated": False})
+
+    context.execution_client = SimpleNamespace(agent_id=uuid4(), current_directory="/repo", request=request)
+    monkeypatch.setattr(mock_tools_access, "allow", AsyncMock(return_value=True))
+    result = await tool_registry.execute(call, context)
+    assert payload.items() <= json.loads(result.content).items()
+
+
 def test_shell_schema_requires_the_selected_computers_shell_syntax() -> None:
     from mato_loop_backend.tools.computer import SHELL_RUN
 

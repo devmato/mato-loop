@@ -91,12 +91,16 @@ class RootFileSearch:
         literal: bool = False,
         case_sensitive: bool = True,
         limit: int = MAX_SEARCH_RESULTS,
+        output_mode: str = "content",
+        context: int = 0,
     ) -> dict:
         base = self.root_files.path_parts(path)
+        key = {"content": "matches", "files_with_matches": "paths", "count": "counts"}[output_mode]
         if ".git" in base:
-            return {"matches": [], "truncated": False}
+            return {key: [], "truncated": False}
         is_file = self.root_files.path_kind(root, path) == "file"
-        matches: list[dict[str, str | int]] = []
+        matches = []
+        hits = 0
         response_bytes = 32
         text_clipped = False
         binary = False
@@ -107,27 +111,43 @@ class RootFileSearch:
             text_clipped = True
 
         def consume(record: bytes) -> bool:
-            nonlocal response_bytes, text_clipped, binary, file_ended
+            nonlocal response_bytes, text_clipped, binary, file_ended, hits
             try:
                 message = json.loads(record)
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise RootFileError("tool.executionFailed", "Invalid ripgrep output") from exc
             data = message.get("data", {})
-            if is_file and message.get("type") == "end":
-                file_ended = True
-                binary |= data.get("binary_offset") is not None
-            if message.get("type") != "match":
+            kind = message.get("type")
+            if kind == "end":
+                if is_file:
+                    file_ended = True
+                    binary |= data.get("binary_offset") is not None
+                if output_mode == "content" or data.get("binary_offset") is not None:
+                    return False
+                # Count completed files, not submatches or a clipped page of matching lines.
+                count = data["stats"]["matched_lines"]
+                result = path if is_file else self._path(base, data.get("path", {}).get("text", ""))
+                if result is None or not count:
+                    return False
+                row = result if key == "paths" else {"path": result, "count": count}
+                response_bytes += len(json.dumps(row, ensure_ascii=False).encode()) + 1
+                if len(matches) >= limit or response_bytes > _MAX_GREP_BYTES:
+                    return True
+                matches.append(row)
+                return False
+            if output_mode != "content" or kind not in {"match", "context"}:
                 return False
             result = path if is_file else self._path(base, data.get("path", {}).get("text", ""))
             text = data.get("lines", {}).get("text")
             line = data.get("line_number")
             if result is None or not isinstance(text, str) or not isinstance(line, int) or line < 1:
+                text_clipped = True
                 return False
             if "\0" in text:
                 if is_file:
                     binary = True
                 return False
-            if len(matches) >= limit:
+            if len(matches) >= MAX_SEARCH_RESULTS or (kind == "match" and hits >= limit):
                 return True
             text = text.rstrip("\r\n")
             offset = 0
@@ -135,6 +155,10 @@ class RootFileSearch:
                 offset = len(text.encode()[:submatches[0]["start"]].decode(errors="ignore"))
             start = max(0, min(offset - MAX_MATCH_TEXT // 2, len(text) - MAX_MATCH_TEXT))
             match = {"path": result, "line": line, "text": text[start : start + MAX_MATCH_TEXT]}
+            if kind == "context":
+                match["context"] = True
+            else:
+                hits += 1
             size = len(json.dumps(match, ensure_ascii=False).encode()) + 1
             if response_bytes + size > _MAX_GREP_BYTES:
                 return True
@@ -151,6 +175,8 @@ class RootFileSearch:
             "--no-follow",
             "--no-binary",
         ]
+        if context:
+            arguments.append(f"--context={context}")
         if literal:
             arguments.append("--fixed-strings")
         if not case_sensitive:
@@ -187,9 +213,17 @@ class RootFileSearch:
         if return_code not in {0, 1} and not truncated:
             raise RootFileError("tool.executionFailed", "Grep search failed")
         if binary:
-            return {"matches": [], "truncated": False}
-        matches.sort(key=lambda match: (match["path"], match["line"]))
-        return {"matches": matches, "truncated": truncated or text_clipped}
+            return {key: [], "truncated": False}
+        if context and (truncated or text_clipped):
+            # A limit can cut off a match after its leading context has already arrived.
+            nearby = {(m["path"], n) for m in matches if not m.get("context")
+                      for n in range(m["line"] - context, m["line"] + context + 1)}
+            matches = [m for m in matches if (m["path"], m["line"]) in nearby]
+        if key == "paths":
+            matches.sort()
+        else:
+            matches.sort(key=lambda match: (match["path"], match.get("line", 0)))
+        return {key: matches, "truncated": truncated or text_clipped}
 
     async def _run(
         self,
