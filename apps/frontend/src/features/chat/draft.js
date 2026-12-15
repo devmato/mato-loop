@@ -90,7 +90,7 @@ export const draftActions = {
       this.sessionModelStatistics.clear()
       this.sessionStatistics = null
       this.current = null
-      this.compactingSessionIds.clear()
+      this.backgroundCompactions.clear()
       this.selectedSessionId = null
       this.loading = false
       this.sessionVerifying = false

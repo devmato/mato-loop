@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Send
 
-from mato_loop_backend.agent.background_compaction import background_compactions
+from mato_loop_backend.agent.background_compaction import CompactionPreview, background_compactions
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.change_events import (
     MAX_BATCH_CHANGES,
@@ -58,7 +58,7 @@ class ChangeHint(BaseModel):
     session_id: UUID | None = Field(default=None, alias="sessionId")
     project_id: UUID | None = Field(default=None, alias="projectId")
     provider_id: UUID | None = Field(default=None, alias="providerId")
-    compacting_session_ids: list[UUID] = Field(default_factory=list, alias="compactingSessionIds")
+    background_compactions: dict[UUID, CompactionPreview | None] = Field(default_factory=dict, alias="backgroundCompactions")
     summary: dict | None = None
 
 
@@ -71,7 +71,7 @@ def _event(kind: str, hints: list[ChangeHint], cursor: str | None = None) -> str
 def _hint(resource: str, resource_id: UUID | None, user_id: UUID | None = None) -> ChangeHint:
     if user_id is not None and resource in {"all", "background_compaction"}:
         return ChangeHint(resource=resource, sessionId=resource_id,
-                          compactingSessionIds=background_compactions.running_sessions(user_id))
+                          backgroundCompactions=background_compactions.previews(user_id, resource_id))
     if resource.removeprefix("shared_") in {"provider_quota", "provider_quota_connection"}:
         return ChangeHint(resource=resource.removeprefix("shared_"), providerId=resource_id)
     if resource in PROJECT_RESOURCES:

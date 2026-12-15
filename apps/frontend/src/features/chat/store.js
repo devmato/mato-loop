@@ -32,7 +32,7 @@ export const useChatStore = defineStore('chat', {
     sessionCatalogVersion: 0,
     sessionsProjectId: null,
     current: null,
-    compactingSessionIds: new Set(),
+    backgroundCompactions: new Map(),
     sessionStatistics: null,
     sessionModelStatistics: new Map(),
     sessionModelContexts: new Map(),

@@ -56,9 +56,15 @@
                 </q-btn>
               </template>
             </SessionActivityChip>
-            <SessionActivityChip v-if="backgroundCompaction" status>
-              <q-spinner size="1em" aria-hidden="true" />
-              <span class="session-activity__label">Kontext wird verdichtet</span>
+            <SessionActivityChip
+              v-if="backgroundCompaction"
+              icon="compress"
+              :aria-label="compactionLabel"
+              :expanded="selected === 'compaction'"
+              :aria-controls="selected === 'compaction' ? detailsId : undefined"
+              @click="toggle('compaction')"
+            >
+              <span class="session-activity__label">{{ compactionLabel }}</span>
             </SessionActivityChip>
           </div>
         </div>
@@ -102,6 +108,9 @@
           </div>
         </div>
       </template>
+      <div v-else-if="selected === 'compaction'" class="session-activity__list scroll work-history__reasoning-detail" role="region" aria-label="Kontextzusammenfassung" tabindex="0">
+        <p class="work-history__reasoning-block">{{ contextSummaryText(backgroundCompaction) }}</p>
+      </div>
       <div v-else class="session-activity__list scroll q-pa-xs">
         <SubagentRows :children="subagents" />
       </div>
@@ -111,6 +120,7 @@
 
 <script setup>
 import { computed, ref, useId, watch } from 'vue'
+import { contextSummaryText } from 'src/features/chat/agent-activity'
 import SessionActivityChip from 'src/features/chat/components/SessionActivityChip.vue'
 import ShellToolOutput from 'src/features/chat/components/ShellToolOutput.vue'
 import SubagentRows from 'src/features/subagents/SubagentRows.vue'
@@ -122,7 +132,7 @@ const props = defineProps({
   todos: { type: Array, default: () => [] },
   subagents: { type: Array, default: () => [] },
   shellJobs: { type: Array, default: () => [] },
-  backgroundCompaction: Boolean,
+  backgroundCompaction: { type: Object, default: null },
   pendingJobs: { type: Set, default: () => new Set() },
   shellStopDisabled: Boolean
 })
@@ -157,12 +167,18 @@ function onChipsWheel(event) {
 }
 
 const selected = ref(null)
+const compactionLabel = computed(() => props.backgroundCompaction?.ready ? 'Kontext verdichtet' : 'Kontext wird verdichtet')
 const selectedJob = computed(() => props.shellJobs.find(job => job.id === selected.value))
 function toggle(section) {
   selected.value = selected.value === section ? null : section
 }
-watch(() => [props.todos.length, props.subagents.length, selectedJob.value], ([todos, subagents, job]) => {
-  if (!(selected.value === 'todos' ? todos : selected.value === 'subagents' ? subagents : job)) selected.value = null
+watch(() => {
+  if (selected.value === 'todos') return props.todos.length > 0
+  if (selected.value === 'subagents') return props.subagents.length > 0
+  if (selected.value === 'compaction') return !!props.backgroundCompaction
+  return !!selectedJob.value
+}, available => {
+  if (!available) selected.value = null
 })
 
 const statusIcon = {

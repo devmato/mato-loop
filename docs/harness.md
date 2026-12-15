@@ -651,6 +651,8 @@ The summary model falls back to the active model and then a marked deterministic
 
 Interactive chats prepare one draft per session ahead of the normal trigger by default. Preparation uses the same completed boundary (including tool batches within a long turn), prefix cache eligibility, model selection and fallback rules as foreground compaction. It does not change the run phase or write a checkpoint. At the trigger, use a matching draft only if the previous checkpoint, model binding and projected inputs still match and the retained history fits. Otherwise compact normally. Drafts expire after five minutes and do not survive restart or disabling the instance setting. Unused requests still cost tokens.
 
+The owner change stream carries a snapshot of background previews on reset and updates only the affected session thereafter. The activity chip shows partial text when available, then the merged draft until it is consumed or discarded. Failed, cancelled and fallback drafts do not produce a ready preview.
+
 If the chat provider rejects a request for context size before emitting text, reasoning or a tool-call signal, the run may persist one new checkpoint and resend the fitted request. Recovery uses the same protected history boundaries and never re-executes prior tools. If there is no eligible completed prefix or the resend is also rejected, the run fails with the context limit. A successful response allows recovery again on a later request. Local fitting errors and partial responses do not trigger recovery.
 
 ## Model Context Settings

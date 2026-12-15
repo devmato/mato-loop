@@ -69,6 +69,7 @@ def db(monkeypatch):
 
 async def test_compaction_activity_snapshot_and_updates_stay_owner_scoped(monkeypatch):
     from mato_loop_backend.agent import background_compaction
+    from mato_loop_backend.agent.projection import SummaryResult
     from mato_loop_backend.api.routes import events
 
     broker = ChangeEventBroker()
@@ -78,14 +79,27 @@ async def test_compaction_activity_snapshot_and_updates_stay_owner_scoped(monkey
     monkeypatch.setattr(events, "background_compactions", registry)
     scope, other = (uuid4(), uuid4()), (uuid4(), uuid4())
     pending = asyncio.Event()
+
+    async def summarize():
+        await pending.wait()
+        return SummaryResult("Merged summary", None)
+
     for key in (scope, other):
-        registry.start(key, 1, "source", pending.wait)
+        registry.start(key, 1, "source", summarize)
     try:
         response = await sse_response(events, scope[0])
         async with aclosing(response.body_iterator) as stream:
-            assert sse_hints(await anext(stream))[0]["compactingSessionIds"] == [str(scope[1])]
+            async def previews():
+                return sse_hints(await asyncio.wait_for(anext(stream), 2))[0]["backgroundCompactions"]
+
+            session = str(scope[1])
+            assert await previews() == {session: {"content": "", "ready": False}}
+            registry.update(scope, registry.drafts[scope].task, "Partial")
+            assert await previews() == {session: {"content": "Partial", "ready": False}}
+            pending.set()
+            assert await previews() == {session: {"content": "Merged summary", "ready": True}}
             registry.discard(scope)
-            assert sse_hints(await anext(stream))[0]["compactingSessionIds"] == []
+            assert await previews() == {session: None}
     finally:
         await registry.shutdown()
 
@@ -393,7 +407,7 @@ async def test_stream_fallback_does_not_start_another_summary_query(monkeypatch,
         await started.wait()
         if fallback == "reset":
             broker.publish(user_id, {("all", None)})
-            assert sse_hints(await first) == [{"resource": "all", "sessionId": None, "compactingSessionIds": []}]
+            assert sse_hints(await first) == [{"resource": "all", "sessionId": None, "backgroundCompactions": {}}]
         else:
             queued = {("messages", uuid4()) for _ in range(MAX_BATCH_CHANGES)}
             broker.publish(user_id, queued)

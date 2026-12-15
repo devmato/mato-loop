@@ -40,7 +40,7 @@
       :message-props="transcriptMessageProps"
       :message-actions="transcriptMessageActions"
       :show-messages="showTranscript"
-      :reserve-overlay="showActivityChips || showShellJobs || showBackgroundCompaction"
+      :reserve-overlay="showActivityChips || showShellJobs || !!backgroundCompaction"
       :load-error="Boolean(chat.loadError)"
       :history-paused="chat.transcriptUnverified"
       :git-agent-id="currentGitContext?.executionAgentId"
@@ -104,13 +104,13 @@
       </template>
       <template #overlay>
         <SessionActivityStrip
-          v-if="showActivityChips || showShellJobs || showBackgroundCompaction || (!composerReadOnly && showScrollToBottom)"
+          v-if="showActivityChips || showShellJobs || backgroundCompaction || (!composerReadOnly && showScrollToBottom)"
           :key="composerScopeKey"
           :todos="showActivityChips ? chat.current.todos || emptyItems : emptyItems"
           :subagents="showActivityChips ? activeSubagents : emptyItems"
           :session-id="shellJobSessionId"
           :shell-jobs="showShellJobs ? shellJobs.activeJobs : emptyItems"
-          :background-compaction="showBackgroundCompaction"
+          :background-compaction="backgroundCompaction"
           :pending-jobs="shellJobs.pending"
           :shell-stop-disabled="!canStopShellJob"
           @shell-job-action="runShellJobAction"
@@ -460,7 +460,7 @@ const shellJobSessionId = computed(() => chat.draftOwnerUserId && !chat.loadErro
 watch([shellJobSessionId, () => chat.draftOwnerUserId], ([id, owner]) => {
   shellJobs.setSession(id, owner)
 }, { immediate: true, flush: 'sync' })
-const showBackgroundCompaction = computed(() => !routeSubagentId.value && chat.compactingSessionIds.has(shellJobSessionId.value))
+const backgroundCompaction = computed(() => routeSubagentId.value ? null : chat.backgroundCompactions.get(shellJobSessionId.value))
 let loadedShellJobSessionId = null
 watch(() => transcriptPositioned.value && !routeSubagentId.value ? shellJobSessionId.value : null, id => {
   if (!id || id === loadedShellJobSessionId) return

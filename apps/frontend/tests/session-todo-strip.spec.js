@@ -9,7 +9,7 @@ vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 import SessionActivityStrip from '../src/features/chat/components/SessionActivityStrip.vue'
 
 let app, root
-function mount(todos, backgroundCompaction = ref(false)) {
+function mount(todos, backgroundCompaction = ref(null)) {
   root = document.createElement('div')
   document.body.append(root)
   app = createApp({ render: () => h(SessionActivityStrip, { todos: todos.value, backgroundCompaction: backgroundCompaction.value }) })
@@ -23,13 +23,23 @@ afterEach(() => {
   root?.remove()
 })
 
-it('shows a non-interactive activity only while background compaction is running', async () => {
-  const running = ref(true)
-  expect(mount(ref([]), running)).toBeNull()
-  expect(root.querySelector('[role="status"]').textContent).toBe('Kontext wird verdichtet')
-  running.value = false
+it('keeps the open compaction preview updated until the draft is removed', async () => {
+  const preview = ref({ content: '', ready: false })
+  const chip = mount(ref([]), preview)
+  chip.click()
   await nextTick()
-  expect(root.querySelector('[role="status"]')).toBeNull()
+  const panel = document.getElementById(chip.getAttribute('aria-controls'))
+  expect(panel.textContent).toBe('Warte auf Zusammenfassung …')
+  preview.value = { content: 'Zwischenstand', ready: false }
+  await nextTick()
+  expect(panel.textContent).toBe('Zwischenstand')
+  preview.value = { content: 'Zusammenfassung', ready: true }
+  await nextTick()
+  expect(chip.getAttribute('aria-label')).toBe('Kontext verdichtet')
+  expect(panel.textContent).toBe('Zusammenfassung')
+  preview.value = null
+  await nextTick()
+  expect(root.querySelector('.session-activity')).toBeNull()
 })
 
 it('shows every task and updates progress as tasks change', async () => {

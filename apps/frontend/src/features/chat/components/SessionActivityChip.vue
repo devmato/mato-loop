@@ -1,9 +1,6 @@
 <template>
   <div class="session-activity__chip-frame row no-wrap items-center" :class="{ 'session-activity__chip-frame--expanded': expanded }">
-    <span v-if="status" v-bind="$attrs" role="status" class="session-activity__chip row no-wrap items-center q-gutter-x-xs text-caption">
-      <slot />
-    </span>
-    <q-btn v-else v-bind="$attrs" type="button" dense no-caps no-wrap flat rounded class="session-activity__chip text-caption" :aria-expanded="expanded">
+    <q-btn v-bind="$attrs" type="button" dense no-caps no-wrap flat rounded class="session-activity__chip text-caption" :aria-expanded="expanded">
       <slot />
     </q-btn>
     <slot name="action" />
@@ -12,7 +9,7 @@
 
 <script setup>
 defineOptions({ inheritAttrs: false })
-defineProps({ expanded: Boolean, status: Boolean })
+defineProps({ expanded: Boolean })
 </script>
 
 <style scoped>

@@ -38,6 +38,10 @@ const ACTIVITY_ICONS = {
   reconnecting: 'sync'
 }
 
+export function contextSummaryText(summary) {
+  return summary?.content?.trim() ? summary.content : 'Warte auf Zusammenfassung …'
+}
+
 export function runWarningEntries(warnings = [], keyPrefix = 'warning', live = false) {
   return warnings.flatMap((warning, index) => {
     const code = typeof warning === 'string' ? warning : warning?.code
@@ -205,7 +209,7 @@ export function agentRunPresentation({
     }
     else if (activity?.phase === 'compacting_context' && !approval && !question) entry = {
       key: `live-context-summary-${activity.startedAt ?? 0}`, type: 'context-summary',
-      text: streamContextSummary?.content?.trim() ? streamContextSummary.content : 'Warte auf Zusammenfassung …',
+      text: contextSummaryText(streamContextSummary),
       warning: streamContextSummary?.isFallback,
       presentation: { title: label, icon: ACTIVITY_ICONS.compacting_context }
     }

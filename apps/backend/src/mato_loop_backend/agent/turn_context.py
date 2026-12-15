@@ -11,6 +11,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent import run_support
+from mato_loop_backend.agent.background_compaction import background_compactions
 from mato_loop_backend.agent.context import (
     DESTINATION_CONTEXT,
     DISCOVERED_TOOLS_CONTEXT,
@@ -104,6 +105,7 @@ async def build_turn_context(
         if not background:
             await run_support._publish_run_phase(run_id, "compacting_context")
         last_summary_publish_at = 0.0
+        worker = asyncio.current_task() if background else None
 
         async def on_update(text: str, is_fallback: bool) -> None:
             nonlocal last_summary_publish_at
@@ -112,6 +114,10 @@ async def build_turn_context(
                 return
             if text:
                 last_summary_publish_at = now
+            if background:
+                if not is_fallback:
+                    background_compactions.update((user_id, session_id), worker, text)
+                return
             await run_events.publish(run_id, {
                 "type": "context.summary.updated",
                 "summary": {"content": text, "isFallback": is_fallback, "status": "streaming"},
@@ -120,7 +126,7 @@ async def build_turn_context(
         return await runtime._summarize(
             source, output_tokens,
             ai_settings=ai_settings, active_model=model,
-            runtime_settings=settings, on_update=None if background else on_update,
+            runtime_settings=settings, on_update=on_update,
             user_id=user_id, session_id=session_id, run_id=run_id,
             **({"pseudonymization_enabled": True} if pseudonymization_enabled else {}),
             **({"max_requests": settings.max_compaction_requests - prefix_attempts[background]} if prefix_attempts[background] else {}),

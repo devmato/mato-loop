@@ -166,7 +166,13 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     if (disposed) return
     if (!changes.length) return
     for (const change of changes) {
-      if (Array.isArray(change.compactingSessionIds)) chat.compactingSessionIds = new Set(change.compactingSessionIds)
+      if (change.backgroundCompactions) {
+        if (change.resource === 'all') chat.backgroundCompactions.clear()
+        for (const [id, preview] of Object.entries(change.backgroundCompactions)) {
+          if (preview) chat.backgroundCompactions.set(id, preview)
+          else chat.backgroundCompactions.delete(id)
+        }
+      }
       if (change.resource === 'background_compaction') continue
       if (change.resource === 'all') {
         providers.invalidateAccountQuota()
