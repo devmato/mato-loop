@@ -565,7 +565,7 @@ async def read_audio_video(
         if kind == "audio":
             result = await context.audio_analysis_handler(
                 source.data, source.mime_type, source.path, source.trust_level,
-                None, mode, context.media_question,
+                mode, context.media_question,
             )
         else:
             result = await context.video_analysis_handler(

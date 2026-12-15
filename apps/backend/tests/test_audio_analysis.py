@@ -37,7 +37,7 @@ def wav_bytes(seconds=1, channels=2, rate=8_000):
 async def analyze(data, **kwargs):
     return await analyze_audio(
         data, mime_type="audio/wav", filename="recording.wav", source_trust=TrustLevel.PRIVATE,
-        language="en", focus="Find approximate sung lyrics: only you",
+        focus="Find approximate sung lyrics: only you",
         **kwargs,
     )
 
@@ -65,7 +65,7 @@ async def test_native_audio_keeps_pcm_and_adds_segment_offsets():
     native = AsyncMock(return_value=json.dumps({
         "segments": [{"startMs": 100, "endMs": 500, "text": "Possible lyric match"}],
     }))
-    result = await analyze(data, analysis_mode="fine_grained", native_handler=native, transcription_handler=None)
+    result = await analyze(data, analysis_mode="overview", native_handler=native, transcription_handler=None)
     assert [(event["startMs"], event["endMs"]) for event in result["audioSegments"]] == [
         (100, 500), (120_100, 120_500),
     ]

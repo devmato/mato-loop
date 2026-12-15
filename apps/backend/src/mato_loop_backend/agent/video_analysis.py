@@ -55,7 +55,7 @@ class VisualSegment:
 
 
 NativeVideoHandler = Callable[
-    [bytes, str, bytes | None, TrustLevel, VideoAnalysisMode, str | None],
+    [bytes, str, bytes | None, TrustLevel, str | None],
     Awaitable[NativeVideoResult],
 ]
 FrameVisionHandler = Callable[
@@ -115,7 +115,6 @@ async def analyze_video(
     *,
     info: MediaInfo,
     source_trust: TrustLevel,
-    language: str | None,
     native_handler: NativeVideoHandler | None,
     frame_handler: FrameVisionHandler | None,
     transcription_handler: TranscriptionHandler | None,
@@ -139,52 +138,15 @@ async def analyze_video(
     )
     transcript_segments: list[TranscriptSegment] = []
 
-    if analysis_mode == "speech":
-        if audio is not None:
-            if transcription_handler is None:
-                raise VideoAnalysisError("video.audioAnalysisUnavailable")
-            transcription_started_at = time.monotonic()
-            transcript_segments = await transcribe_segments(
-                audio,
-                language=language,
-                source_trust=source_trust,
-                handler=transcription_handler,
-            )
-            logger.info(
-                "Video transcription completed in %d ms",
-                round((time.monotonic() - transcription_started_at) * 1_000),
-            )
-        return {
-            "mode": "transcript_only",
-            "durationMs": info.duration_ms,
-            "width": info.width,
-            "height": info.height,
-            "audioStatus": "transcribed" if audio is not None else "absent",
-            "audioQuality": "not_assessed",
-            "visualSegments": [],
-            "transcriptSegments": [
-                _segment_dict(segment) for segment in transcript_segments
-            ],
-            "sampledFrameTimestampsMs": [],
-            "analysisMode": analysis_mode,
-        }
-
     if native_handler is not None:
-        native = await native_handler(
-            data, info.mime_type, audio, source_trust, analysis_mode, focus
-        )
+        native = await native_handler(data, info.mime_type, audio, source_trust, focus)
         if not native.analysis.strip():
             logger.warning("Native video analysis returned empty content")
             raise VideoAnalysisError("video.emptyAnalysis")
         if audio is not None and not native.audio_analyzed:
             if transcription_handler is None:
                 raise VideoAnalysisError("video.audioAnalysisUnavailable")
-            transcript_segments = await transcribe_segments(
-                audio,
-                language=language,
-                source_trust=source_trust,
-                handler=transcription_handler,
-            )
+            transcript_segments = await transcribe_segments(audio, transcription_handler)
         return {
             "mode": (
                 "native_audio_video" if native.audio_analyzed else "native_video"
@@ -235,12 +197,7 @@ async def analyze_video(
         if transcription_handler is None:
             raise VideoAnalysisError("video.audioAnalysisUnavailable")
         transcription_started_at = time.monotonic()
-        transcript_segments = await transcribe_segments(
-            audio,
-            language=language,
-            source_trust=source_trust,
-            handler=transcription_handler,
-        )
+        transcript_segments = await transcribe_segments(audio, transcription_handler)
         logger.info(
             "Video transcription completed in %d ms",
             round((time.monotonic() - transcription_started_at) * 1_000),

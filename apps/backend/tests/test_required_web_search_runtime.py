@@ -3069,7 +3069,7 @@ async def test_native_media_uses_loaded_runtime_safety(monkeypatch, kind) -> Non
                 audio.writeframes(b"\x00\x00" * 80)
             return ToolResult.json(await context.audio_analysis_handler(
                 buffer.getvalue(), "audio/wav", "audio.wav", TrustLevel.PUBLIC,
-                None, "overview", context.media_question,
+                "overview", context.media_question,
             ))
         return ToolResult.json(await context.video_analysis_handler(
             b"video", TrustLevel.PUBLIC, MediaInfo("mp4", "video/mp4", 8_000, 640, 360, 0, None),

@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from itertools import groupby
+from typing import Literal
 from uuid import UUID
 
 from mato_loop_backend.media.audio_processing import split_wav_audio
@@ -15,7 +16,6 @@ from mato_loop_backend.settings.models import (
     ModelAvailability,
     ModelCapability,
     ModelConfig,
-    TrustLevel,
 )
 
 AUDIO_EVIDENCE_INSTRUCTIONS = (
@@ -40,7 +40,8 @@ class TranscriptSegment:
     text: str
 
 
-TranscriptionHandler = Callable[[bytes, str | None, TrustLevel], Awaitable[str]]
+AudioAnalysisMode = Literal["overview", "speech"]
+TranscriptionHandler = Callable[[bytes], Awaitable[str]]
 
 
 def resolve_chat_target(
@@ -61,14 +62,11 @@ def resolve_chat_target(
     return ResolvedAnalysisModel(provider, model)
 
 
-async def transcribe_segments(
-    audio: bytes, *, language: str | None, source_trust: TrustLevel,
-    handler: TranscriptionHandler,
-) -> list[TranscriptSegment]:
+async def transcribe_segments(audio: bytes, handler: TranscriptionHandler) -> list[TranscriptSegment]:
     segments = await asyncio.to_thread(split_wav_audio, audio)
     result = []
     for segment in segments:
-        raw = await handler(segment.data, language, source_trust)
+        raw = await handler(segment.data)
         lines = [line for line, _ in groupby(map(str.strip, raw.splitlines())) if line]
         if lines:
             result.append(TranscriptSegment(segment.start_ms, segment.end_ms, "\n".join(lines)))

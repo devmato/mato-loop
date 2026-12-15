@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, ValidationError
 
 from mato_loop_backend.agent.media_analysis import (
+    AudioAnalysisMode,
     ResolvedAnalysisModel,
     TranscriptionHandler,
     resolve_chat_target,
@@ -19,7 +20,6 @@ from mato_loop_backend.media.processing import (
     AttachmentProcessingLimits,
     process_attachment,
 )
-from mato_loop_backend.media.video_processing import VideoAnalysisMode
 from mato_loop_backend.providers.adapters import supports_native_media
 from mato_loop_backend.providers.base import MAX_PROVIDER_AUDIO_BYTES
 from mato_loop_backend.providers.media import resolve_media_target
@@ -50,9 +50,7 @@ class NativeAudioResult(BaseModel):
     segments: list[AudioEvent] = Field(min_length=1, max_length=100)
 
 
-NativeAudioHandler = Callable[
-    [bytes, str, int, TrustLevel, VideoAnalysisMode, str | None, str | None], Awaitable[str]
-]
+NativeAudioHandler = Callable[[bytes, str, int, TrustLevel, str | None], Awaitable[str]]
 
 
 def resolve_audio_target(
@@ -74,7 +72,7 @@ def resolve_audio_target(
 
 async def analyze_audio(
     data: bytes, *, mime_type: str, filename: str, source_trust: TrustLevel,
-    language: str | None, analysis_mode: VideoAnalysisMode, focus: str | None,
+    analysis_mode: AudioAnalysisMode, focus: str | None,
     native_handler: NativeAudioHandler | None,
     transcription_handler: TranscriptionHandler | None,
     prefer_original_mp3: bool = True,
@@ -100,9 +98,7 @@ async def analyze_audio(
     }
     if speech:
         assert transcription_handler is not None
-        segments = await transcribe_segments(
-            wav, language=language, source_trust=source_trust, handler=transcription_handler,
-        )
+        segments = await transcribe_segments(wav, transcription_handler)
         result["transcriptSegments"] = [
             {"startMs": item.start_ms, "endMs": item.end_ms, "text": item.text}
             for item in segments
@@ -119,7 +115,7 @@ async def analyze_audio(
     for chunk in chunks:
         duration = chunk.end_ms - chunk.start_ms
         content = (await native_handler(
-            chunk.data, native_mime, duration, source_trust, analysis_mode, focus, language,
+            chunk.data, native_mime, duration, source_trust, focus,
         )).strip()
         if content.startswith("```") and content.endswith("```"):
             content = content.split("\n", 1)[-1].rsplit("```", 1)[0].strip()

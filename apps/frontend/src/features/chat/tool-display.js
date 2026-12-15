@@ -486,10 +486,6 @@ export function toolSummary(tool) {
   if (tool?.name === 'transcribe_audio' && typeof argumentsValue.attachment_id === 'string') {
     return `Audioanhang ${truncate(argumentsValue.attachment_id, 36)}`
   }
-  if (tool?.name === 'analyze_video' && typeof argumentsValue.path === 'string') {
-    const root = argumentsValue.root ? `${argumentsValue.root}:` : ''
-    return truncate(`${root}${argumentsValue.path}`)
-  }
   if (tool?.name === 'session_tool_result_read' && typeof argumentsValue.message_id === 'string') {
     const offset = Number(argumentsValue.offset) || 0
     const suffix = offset > 0 ? `, ab Zeichen ${offset}` : ''

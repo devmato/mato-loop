@@ -14,6 +14,7 @@ from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.audio_analysis import analyze_audio, resolve_audio_target
 from mato_loop_backend.agent.media_analysis import (
     AUDIO_EVIDENCE_INSTRUCTIONS,
+    AudioAnalysisMode,
     TranscriptSegment,
 )
 from mato_loop_backend.agent.run_support import VIDEO_FRAME_BATCH_IMAGES, logger
@@ -195,15 +196,13 @@ def media_model_handlers(
     native_audio_target = resolve_audio_target(ai_settings, active_model_id=model.id)
     speech_target = resolve_audio_target(ai_settings, active_model_id=model.id, speech=True)
 
-    def audio_target(analysis_mode: VideoAnalysisMode):
+    def audio_target(analysis_mode: AudioAnalysisMode):
         return speech_target if analysis_mode == "speech" else native_audio_target
 
-    async def transcribe_media_audio(
-        audio: bytes, language: str | None, _trust: TrustLevel, *, timeout: int,
-    ) -> str:
+    async def transcribe_media_audio(audio: bytes, *, timeout: int) -> str:
         assert speech_target is not None
         result = await MediaService.transcribe_audio(
-            db, audio=audio, language=language, timeout=timeout,
+            db, audio=audio, language=None, timeout=timeout,
             active_model_id=model.id, user_id=session.user_id,
             expected_model_id=speech_target.model.id,
             expected_trust_level=effective_model_trust(speech_target.provider, speech_target.model),
@@ -213,7 +212,7 @@ def media_model_handlers(
 
     async def analyze_native_audio(
         audio: bytes, mime_type: str, duration_ms: int, trust: TrustLevel,
-        analysis_mode: VideoAnalysisMode, focus: str | None, language: str | None,
+        focus: str | None,
     ) -> str:
         assert native_audio_target is not None
         await run_support._publish_run_phase(
@@ -247,12 +246,12 @@ def media_model_handlers(
 
     async def analyze_audio_with_models(
         data: bytes, mime_type: str, filename: str, source_trust: TrustLevel,
-        language: str | None, analysis_mode: VideoAnalysisMode, focus: str | None,
+        analysis_mode: AudioAnalysisMode, focus: str | None,
     ) -> dict[str, Any]:
         async with asyncio.timeout(tool_settings.analyze_audio.timeout_seconds):
             return await analyze_audio(
                 data, mime_type=mime_type, filename=filename, source_trust=source_trust,
-                language=language, analysis_mode=analysis_mode, focus=focus,
+                analysis_mode=analysis_mode, focus=focus,
                 native_handler=analyze_native_audio if native_audio_target else None,
                 # Bound decoded audio on Codex using the existing PCM segmentation.
                 prefer_original_mp3=(
@@ -280,8 +279,7 @@ def media_model_handlers(
 
         async def analyze_native(
             video: bytes, mime_type: str, audio: bytes | None,
-            trust: TrustLevel, requested_analysis_mode: VideoAnalysisMode,
-            requested_focus: str | None,
+            trust: TrustLevel, requested_focus: str | None,
         ) -> NativeVideoResult:
             assert selected_native is not None
             accepts_audio = audio is not None and native_audio
@@ -384,7 +382,6 @@ def media_model_handlers(
             return await analyze_video(
                 data, info=info,
                 source_trust=source_trust,
-                language=None,
                 native_handler=analyze_native if selected_native is not None else None,
                 frame_handler=analyze_frames if not selected_native and frame_targets else None,
                 transcription_handler=(partial(

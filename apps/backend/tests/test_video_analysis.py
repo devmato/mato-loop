@@ -97,13 +97,12 @@ def test_video_sampling_matches_requested_detail(question, expected):
 async def test_native_video_analysis_includes_audio(monkeypatch) -> None:
     monkeypatch.setattr(video_analysis, "extract_video_audio", lambda _data, *, info: b"wav")
 
-    async def native(video, mime_type, audio, trust, analysis_mode, focus):
-        assert (video, mime_type, audio, trust, analysis_mode, focus) == (
+    async def native(video, mime_type, audio, trust, focus):
+        assert (video, mime_type, audio, trust, focus) == (
             b"video",
             "video/mp4",
             b"wav",
             TrustLevel.PRIVATE,
-            "overview",
             None,
         )
         return NativeVideoResult("Chronological analysis", True)
@@ -111,7 +110,6 @@ async def test_native_video_analysis_includes_audio(monkeypatch) -> None:
     result = await analyze_video(
         b"video", info=media_info(),
         source_trust=TrustLevel.PRIVATE,
-        language="de",
         native_handler=native,
         frame_handler=None,
         transcription_handler=None,
@@ -134,7 +132,6 @@ async def test_audio_extraction_failure_returns_specific_error(monkeypatch) -> N
         await analyze_video(
             b"video", info=media_info(),
             source_trust=TrustLevel.PRIVATE,
-            language=None,
             native_handler=None,
             frame_handler=None,
             transcription_handler=None,
@@ -151,7 +148,6 @@ async def test_frame_extraction_timeout_returns_timeout_error(monkeypatch) -> No
         await analyze_video(
             b"video", info=media_info(audio=False),
             source_trust=TrustLevel.PRIVATE,
-            language=None,
             native_handler=None,
             frame_handler=lambda *_args: None,
             transcription_handler=None,
@@ -178,14 +174,13 @@ async def test_frame_fallback_combines_timestamps_and_transcript(monkeypatch) ->
             VisualSegment(0, 1_000, "At 0 ms the sequence starts. At 1000 ms it ends.")
         ]
 
-    async def transcribe(audio, language, trust):
-        assert (audio, language, trust) == (b"wav", "de", TrustLevel.PUBLIC)
+    async def transcribe(audio):
+        assert audio == b"wav"
         return "Gesprochener Text\nGesprochener Text"
 
     result = await analyze_video(
         b"video", info=media_info(),
         source_trust=TrustLevel.PUBLIC,
-        language="de",
         native_handler=None,
         frame_handler=describe,
         transcription_handler=transcribe,
@@ -207,58 +202,3 @@ async def test_frame_fallback_combines_timestamps_and_transcript(monkeypatch) ->
     ]
     assert result["sampledFrameTimestampsMs"] == [0, 1_000]
     assert result["analysisMode"] == "fine_grained"
-
-
-async def test_speech_analysis_skips_frames_and_native_video(monkeypatch) -> None:
-    monkeypatch.setattr(video_analysis, "extract_video_audio", lambda _data, *, info: b"wav")
-
-    def unexpected_frames(*_args, **_kwargs):
-        raise AssertionError("speech analysis must not extract frames")
-
-    monkeypatch.setattr(video_analysis, "extract_video_frames", unexpected_frames)
-    monkeypatch.setattr(
-        media_analysis,
-        "split_wav_audio",
-        lambda _data: [AudioSegment(0, 2_000, b"wav")],
-    )
-
-    async def unexpected_native(*_args):
-        raise AssertionError("speech analysis must not send native video")
-
-    async def transcribe(audio, language, trust):
-        assert (audio, language, trust) == (b"wav", "de", TrustLevel.PUBLIC)
-        return "Gesprochener Text"
-
-    result = await analyze_video(
-        b"video", info=media_info(),
-        source_trust=TrustLevel.PUBLIC,
-        language="de",
-        native_handler=unexpected_native,
-        frame_handler=None,
-        transcription_handler=transcribe,
-        analysis_mode="speech",
-    )
-
-    assert result["mode"] == "transcript_only"
-    assert result["audioStatus"] == "transcribed"
-    assert result["visualSegments"] == []
-    assert result["transcriptSegments"] == [
-        {"startMs": 0, "endMs": 2_000, "text": "Gesprochener Text"}
-    ]
-    assert result["sampledFrameTimestampsMs"] == []
-
-
-async def test_speech_analysis_reports_absent_audio_without_model_calls() -> None:
-    result = await analyze_video(
-        b"video", info=media_info(audio=False),
-        source_trust=TrustLevel.PUBLIC,
-        language=None,
-        native_handler=None,
-        frame_handler=None,
-        transcription_handler=None,
-        analysis_mode="speech",
-    )
-
-    assert result["mode"] == "transcript_only"
-    assert result["audioStatus"] == "absent"
-    assert result["transcriptSegments"] == []
