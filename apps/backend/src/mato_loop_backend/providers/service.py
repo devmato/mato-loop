@@ -34,6 +34,7 @@ from mato_loop_backend.privacy import (
     PseudonymizationError,
     RequestPseudonymizer,
     StreamingPseudonymRestorer,
+    UnresolvedPrivacyPlaceholder,
 )
 from mato_loop_backend.providers import anthropic, lemonade, openai_compatible
 from mato_loop_backend.providers.adapters import (
@@ -139,8 +140,9 @@ def _pseudonymization_provider_error(exc: PseudonymizationError) -> ProviderErro
 
 
 class UnresolvedToolPlaceholder(ProviderError):
-    def __init__(self) -> None:
+    def __init__(self, *, call_number: int, reason: str) -> None:
         super().__init__("A tool argument has an unresolved privacy placeholder", code="privacy.pseudonymizationFailed")
+        self.provider_error_diagnostic.update(toolCallNumber=call_number, placeholderReason=reason)
 
 
 def _temperature_option(config: dict[str, Any]) -> float | None:
@@ -1127,11 +1129,11 @@ class ProviderService:
                         unknown_marker_replacement=_UNKNOWN_MARKER_REPLACEMENT,
                         on_unknown_marker=note_unknown_marker,
                     )
-                    for call in result.tool_calls:
+                    for call_number, call in enumerate(result.tool_calls, start=1):
                         try:
                             call.arguments = pseudonymizer.restore_value(call.arguments)
-                        except PseudonymizationError as exc:
-                            raise UnresolvedToolPlaceholder() from exc
+                        except UnresolvedPrivacyPlaceholder as exc:
+                            raise UnresolvedToolPlaceholder(call_number=call_number, reason=exc.reason) from exc
                     if result.reasoning is not None:
                         result.reasoning.text = pseudonymizer.restore_text(
                             result.reasoning.text,

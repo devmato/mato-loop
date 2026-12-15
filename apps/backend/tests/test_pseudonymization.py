@@ -11,6 +11,11 @@ from mato_loop_backend.privacy import (
 from mato_loop_backend.privacy import pseudonymization as pseudonymization_module
 
 
+def test_pseudonymizer_preserves_unquoted_nil_in_swift_url_comparisons() -> None:
+    code = "8:         && url.user == nil && url.password == nil"
+    assert RequestPseudonymizer().protect_text(code) == code
+
+
 def test_pseudonymizer_reuses_markers_and_restores_nested_values() -> None:
     pseudonymizer = RequestPseudonymizer()
     protected = pseudonymizer.protect_value(

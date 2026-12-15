@@ -76,6 +76,7 @@ def shared_protection_cache() -> ProtectionCache:
 _SECRET_SCAN_LOCK = Lock()
 _MARKER_PATTERN = re.compile(r"\[\[MLP_.*?(?:\]\]|$)", re.DOTALL)
 _TRANSMITTED_MARKER_PATTERN = re.compile(r"\[\[MLP_[A-F0-9]{32}\]\]")
+_NIL_COMPARISON = re.compile(r"(?:==|!=)[ \t]+(?P<literal>nil)(?=[ \t]*(?:$|&&|\|\||[),}]))")
 _PHONE_LABEL = r"(?:tel\.?|telephone|telefon(?:nummer)?|phone(?:[ _-]?number)?|mobile?|rufnummer)"
 _PHONE_SPACE = r"[ \t\u00a0]"
 _PHONE_GROUP = (
@@ -129,6 +130,12 @@ class PseudonymizationError(RuntimeError):
     pass
 
 
+class UnresolvedPrivacyPlaceholder(PseudonymizationError):
+    def __init__(self, *, malformed: bool) -> None:
+        super().__init__("privacy.pseudonymizationFailed")
+        self.reason = "malformed" if malformed else "unknownToRequest"
+
+
 @lru_cache(maxsize=1)
 def _recognizers() -> tuple[EntityRecognizer, ...]:
     try:
@@ -173,19 +180,21 @@ def _secret_results(text: str) -> list[RecognizerResult]:
         for line_with_ending in text.splitlines(keepends=True):
             line = line_with_ending.rstrip("\r\n")
             potentials = list(scan_line(line))
-            potentials.extend(
-                keyword_detector.analyze_line(
-                    filename="message.yaml",
-                    line=line,
-                )
-            )
+            potentials.extend(keyword_detector.analyze_line(filename="message.yaml", line=line))
             for potential in potentials:
                 secret = potential.secret_value
                 if not secret:
                     continue
+                # Exempt only bare nil comparisons, not assignments on the same line.
+                skip = ()
+                if secret == "nil" and potential.type == keyword_detector.secret_type:
+                    skip = {offset + match.start("literal") for match in _NIL_COMPARISON.finditer(line)}
                 position = 0
                 while (position := line.find(secret, position)) >= 0:
                     start = offset + position
+                    position += len(secret)
+                    if start in skip:
+                        continue
                     end = start + len(secret)
                     if potential.type == "Private Key":
                         start, end = _expand_private_key_span(text, start, end)
@@ -197,7 +206,6 @@ def _secret_results(text: str) -> list[RecognizerResult]:
                             score=1.0,
                         )
                     )
-                    position += len(secret)
             offset += len(line_with_ending)
     return results
 
@@ -465,7 +473,7 @@ class RequestPseudonymizer:
             if marker in self._originals:
                 return self._originals[marker]
             if unknown_marker_replacement is None:
-                raise PseudonymizationError("privacy.pseudonymizationFailed")
+                raise UnresolvedPrivacyPlaceholder(malformed=_TRANSMITTED_MARKER_PATTERN.fullmatch(marker) is None)
             if on_unknown_marker is not None:
                 on_unknown_marker()
             return unknown_marker_replacement

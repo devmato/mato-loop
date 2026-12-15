@@ -1118,6 +1118,7 @@ async def execute_loop_body(
             await discard_model_response(retry_hint=_SIMULATED_TOOL_CALL_REPAIR_HINT)
             continue
         rejected_final_response = tool_execution_stopped and simulated_tool_call
+        privacy_repair_used = False
         if privacy_repair_notice_pending:
             visible_response.warnings.append(_PRIVACY_TOOL_REPAIR_NOTICE)
             privacy_repair_notice_pending = False

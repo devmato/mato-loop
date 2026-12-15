@@ -3,6 +3,7 @@ from mato_loop_backend.privacy.pseudonymization import (
     PseudonymizationError,
     RequestPseudonymizer,
     StreamingPseudonymRestorer,
+    UnresolvedPrivacyPlaceholder,
     shared_protection_cache,
 )
 
@@ -11,5 +12,6 @@ __all__ = [
     "PseudonymizationError",
     "RequestPseudonymizer",
     "StreamingPseudonymRestorer",
+    "UnresolvedPrivacyPlaceholder",
     "shared_protection_cache",
 ]

@@ -716,6 +716,7 @@ async def test_public_complete_rejects_unknown_pseudonym_marker(monkeypatch) -> 
         )
 
     assert exc_info.value.code == "privacy.pseudonymizationFailed"
+    assert exc_info.value.provider_error_diagnostic == {"toolCallNumber": 1, "placeholderReason": "malformed"}
 
 
 async def test_public_complete_warns_and_continues_for_unknown_visible_marker(

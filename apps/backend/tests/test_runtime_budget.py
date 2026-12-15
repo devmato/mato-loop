@@ -79,36 +79,38 @@ async def test_context_rejection_only_retries_once_before_response_output(monkey
             )
 
 
-@pytest.mark.parametrize("repair_fails", [False, True])
-async def test_unresolved_tool_placeholder_repair(monkeypatch, repair_fails) -> None:
-    corrected = ToolCall("corrected", "read", {"root": "files", "path": "facts.txt"})
-    db, run, requests, projections, events = await _runtime_setup(
-        monkeypatch, [ProviderResult(tool_calls=[corrected]), ProviderResult(content="Done.")],
+@pytest.mark.parametrize("rejected_attempts, calls", [
+    ((1,), ["corrected"]), ((1, 3), ["corrected", "followup"]), ((1, 2), []),
+])
+async def test_unresolved_tool_placeholder_repair(monkeypatch, rejected_attempts, calls) -> None:
+    responses = [
+        ProviderResult(tool_calls=[ToolCall(name, "read", {"root": "files", "path": f"{name}.txt"})])
+        for name in calls
+    ]
+    db, run, _, _, events = await _runtime_setup(
+        monkeypatch, [*responses, ProviderResult(content="Done.")],
         search_policy=WebSearchPolicy.DISABLED, input_budget_tokens=100_000,
     )
     complete = ProviderService.complete
-    attempts = 0
     attempted_requests = []
 
     async def complete_with_rejection(db, **kwargs):
-        nonlocal attempts
-        attempts += 1
         attempted_requests.append(kwargs)
-        if attempts == 1 or repair_fails:
+        if len(attempted_requests) in rejected_attempts:
             await kwargs["on_delta"]("Rejected draft")
-            raise UnresolvedToolPlaceholder()
+            raise UnresolvedToolPlaceholder(call_number=1, reason="malformed")
         return await complete(db, **kwargs)
 
     monkeypatch.setattr(ProviderService, "complete", staticmethod(complete_with_rejection))
     visible = _VisibleResponse()
-    if repair_fails:
+    if not calls:
         with pytest.raises(AgentRunError, match="privacy.toolCallPlaceholderUnresolved"):
             await AgentRuntime._execute_loop(db, run, visible)
     else:
         await AgentRuntime._execute_loop(db, run, visible)
 
+    repairs = len(calls) or 1
     assert (
-        attempts,
         [any("Regenerate the needed calls" in (message.get("content") or "") for message in item["messages"])
          for item in attempted_requests],
         [event["code"] for event in events if event["type"] == "run.warning"],
@@ -117,12 +119,11 @@ async def test_unresolved_tool_placeholder_repair(monkeypatch, repair_fails) -> 
         [(message.content, message_payload(message)["warnings"]) for message in _assistant_messages(db)],
         visible.content,
     ) == (
-        2 if repair_fails else 3,
-        [False, True] if repair_fails else [False, True, False],
-        ["privacy.toolCallRepairing"],
-        ["message.continued"] * (2 if repair_fails else 1),
-        [] if repair_fails else ["corrected"],
-        [] if repair_fails else [("", ["privacy.toolCallRepairing"]), ("Done.", [])],
+        [False, True] * repairs + ([False] if calls else []),
+        ["privacy.toolCallRepairing"] * repairs,
+        ["message.continued"] * len(rejected_attempts),
+        calls,
+        [("", ["privacy.toolCallRepairing"])] * repairs + [("Done.", [])] if calls else [],
         "",
     )
 
