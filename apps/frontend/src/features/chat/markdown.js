@@ -32,6 +32,8 @@ const SAFE_FRAGMENT = /^#[A-Za-z0-9_-]+$/
 const LANGUAGE_NAME = /^[A-Za-z0-9_+-]+$/
 const STREAMING_MARKDOWN_ENVELOPE = /^ {0,3}(`{3,}|~{3,})[\t ]*(?:markdown|md)[\t ]*\r?\n/i
 const MAX_MERMAID_BLOCKS = 12
+const MAX_CACHED_FORMULAS = 64
+const mathCache = new Map()
 
 function currentOrigin() {
   return typeof window !== 'undefined' && window.location?.origin
@@ -65,18 +67,15 @@ function highlightedCode(source, languageName) {
   return `<pre class="chat-markdown__code"><code>${escapeHtml(source)}</code></pre>`
 }
 
-function isClosedStreamingFence(token, source) {
-  const endLine = token.map?.[1]
-  const marker = token.markup
-  if (!endLine || !marker) return false
-  const line = String(source || '').split(/\r?\n/)[endLine - 1]
-  if (line === undefined) return false
-  const candidate = line.trimStart()
-  let markerLength = 0
-  while (candidate[markerLength] === marker[0]) markerLength += 1
-  return markerLength >= marker.length
-    && candidate.slice(markerLength).trim() === ''
-    && line.length - candidate.length <= 3
+function isClosedStreamingFence(token, env) {
+  const [start, end] = token.map
+  const lines = token.content.split('\n')
+  const bodyLength = lines.length - Number(lines.at(-1) === '')
+  // Markdown-it includes a consumed closing line in the range, but not in the body.
+  if (end - start !== bodyLength + 2) return false
+  // An empty final body line without a newline can also be absent from the body.
+  env.sourceLines ??= env.source.split(/\r\n?|\n/)
+  return env.sourceLines[end - 1]?.includes(token.markup) === true
 }
 
 function streamingMarkdownSource(content) {
@@ -92,8 +91,10 @@ function streamingMarkdownSource(content) {
 }
 
 function renderedMath(content, displayMode) {
+  const key = content.length <= 512 ? `${displayMode}\0${content}` : null
+  if (key !== null && mathCache.has(key)) return mathCache.get(key)
   try {
-    return katex.renderToString(content, {
+    const html = katex.renderToString(content, {
       displayMode,
       macros: {},
       maxExpand: 1000,
@@ -103,6 +104,11 @@ function renderedMath(content, displayMode) {
       throwOnError: true,
       trust: false
     })
+    if (key !== null) {
+      mathCache.set(key, html)
+      if (mathCache.size > MAX_CACHED_FORMULAS) mathCache.delete(mathCache.keys().next().value)
+    }
+    return html
   } catch {
     const delimiter = displayMode ? '$$' : '$'
     return `<span class="chat-markdown__math-error">${delimiter}${escapeHtml(content)}${delimiter}</span>`
@@ -253,7 +259,7 @@ function configureRenderRules() {
     ) {
       const mermaidIndex = String(env.mermaidBlocks.length)
       env.mermaidBlocks.push(token.content)
-      if (env.streaming && !isClosedStreamingFence(token, env.source)) {
+      if (env.streaming && !isClosedStreamingFence(token, env)) {
         return `<div class="chat-markdown__mermaid-block chat-markdown__mermaid-block--streaming">
           <div class="chat-markdown__mermaid-output" role="status" aria-live="polite">
             <span class="chat-markdown__mermaid-status">Diagramm wird erstellt …</span>
@@ -385,6 +391,7 @@ export function renderMarkdown(
     imageStates = {},
     interactive = true,
     researchSources = [],
+    returnFragment = false,
     streaming = false,
     trustedImageOrigins = []
   } = {}
@@ -411,10 +418,11 @@ export function renderMarkdown(
     trustedOrigins: new Set(trustedImageOrigins)
   }
   const rendered = markdown.render(source, env)
-  const html = DOMPurify.sanitize(rendered, {
+  const sanitized = DOMPurify.sanitize(rendered, {
     ALLOWED_ATTR,
     ALLOWED_TAGS,
     ALLOW_DATA_ATTR: false,
+    RETURN_DOM_FRAGMENT: returnFragment,
     RETURN_TRUSTED_TYPE: false,
     SANITIZE_NAMED_PROPS: true
   })
@@ -422,7 +430,7 @@ export function renderMarkdown(
   for (const [key, value] of env.nextCodeCache) codeCache.set(key, value)
   return {
     codeBlocks: env.codeBlocks,
-    html,
+    [returnFragment ? 'fragment' : 'html']: sanitized,
     externalImages: env.externalImages,
     mermaidBlocks: env.mermaidBlocks
   }

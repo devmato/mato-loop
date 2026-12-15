@@ -6,7 +6,6 @@
       @click="handleClick"
       @error.capture="handleImageError"
       @pointerdown="handlePointerDown"
-      v-html="rendered.html"
     />
     <MessageQuoteSelection v-if="quotable && !streaming" :target="contentRoot" :message-size="messageSize" @quote="$emit('quote', $event)" />
 
@@ -27,7 +26,7 @@
 import 'katex/dist/katex.min.css'
 
 import { copyToClipboard, useQuasar } from 'quasar'
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import ImageViewerPanel from 'src/features/files/components/ImageViewerPanel.vue'
 import MessageQuoteSelection from './MessageQuoteSelection.vue'
@@ -75,7 +74,10 @@ const props = defineProps({
 const emit = defineEmits(['open-file', 'prepared-reply', 'quote', 'rendered', 'trust-image-origin'])
 const $q = useQuasar()
 const contentRoot = ref(null)
-const rendered = ref({ codeBlocks: [], html: '', externalImages: [], mermaidBlocks: [] })
+const MERMAID_OUTPUT = '[data-markdown-mermaid]'
+const diagramRenders = new WeakMap()
+const originalBlocks = new WeakMap()
+let rendered
 const imageStates = ref({})
 const verificationTasks = new Map()
 const codeCache = new Map()
@@ -90,59 +92,125 @@ let renderVersion = 0
 let mermaidObjectUrl = ''
 
 function renderContent() {
+  if (!contentRoot.value) return
   if (mermaidDialog.value) mermaidDialog.value = false
   renderTimer = null
   const version = ++renderVersion
   const started = startRenderTiming('markdown')
-  rendered.value = renderMarkdown(props.content, {
+  rendered = renderMarkdown(props.content, {
     codeCache,
     allowImages: props.allowImages,
     fileActions: props.fileActions,
     imageStates: imageStates.value,
     interactive: props.interactive,
     researchSources: props.researchSources,
+    returnFragment: true,
     streaming: props.streaming,
     trustedImageOrigins: props.trustedImageOrigins
   })
+  const dark = !props.forceLight && $q.dark.isActive
+  updateBlocks(rendered.fragment, dark)
   finishRenderTiming('markdown', started)
   syncImageVerifications()
+  if (version !== renderVersion) return
+  const diagrams = rendered.mermaidBlocks.length
+    ? [...contentRoot.value.querySelectorAll(MERMAID_OUTPUT)].map((output) => hydrateDiagram(output, dark))
+    : []
   if (props.streaming) {
-    void nextTick(() => {
-      if (version === renderVersion && contentRoot.value) emit('rendered')
-    })
-  } else hydrateMermaid(version)
+    void nextTick(() => emitRendered(version))
+  } else {
+    void Promise.all(diagrams).then(() => emitRendered(version))
+  }
 }
 
-async function hydrateMermaid(version) {
-  await nextTick()
-  if (version !== renderVersion || !contentRoot.value) return
-  const blocks = rendered.value.mermaidBlocks
-  for (const placeholder of contentRoot.value.querySelectorAll('[data-markdown-mermaid]')) {
-    const blockIndex = Number(placeholder.dataset.markdownMermaid)
-    const source = blocks[blockIndex]
-    if (typeof source !== 'string') continue
-    const dark = !props.forceLight && $q.dark.isActive
-    try {
-      const svg = await renderMermaid(source, { dark })
-      if (version !== renderVersion || !placeholder.isConnected) return
-      placeholder.innerHTML = svg
-      placeholder.removeAttribute('aria-live')
-      placeholder.removeAttribute('role')
-      const diagram = placeholder.querySelector('svg')
-      if (diagram && !diagram.hasAttribute('aria-label') && !diagram.hasAttribute('aria-labelledby')) {
-        diagram.setAttribute('aria-label', 'Mermaid-Diagramm')
-      }
-    } catch (reason) {
-      if (version !== renderVersion || !placeholder.isConnected) return
-      const error = document.createElement('div')
-      error.className = 'chat-markdown__mermaid-error'
-      error.textContent = mermaidErrorMessage(reason)
-      placeholder.replaceChildren(error)
-      placeholder.removeAttribute('aria-live')
-      placeholder.setAttribute('role', 'alert')
+function emitRendered(version) {
+  if (version === renderVersion && contentRoot.value) emit('rendered')
+}
+
+function updateBlocks(fragment, dark) {
+  let current = contentRoot.value.firstChild
+  for (const block of [...fragment.childNodes]) {
+    if (!current) {
+      contentRoot.value.append(fragment)
+      return
     }
+    const next = current.nextSibling
+    if (!(originalBlocks.get(current) ?? current).isEqualNode(block)) {
+      if (current.nodeType === Node.ELEMENT_NODE && block.nodeType === Node.ELEMENT_NODE) {
+        retainDiagrams(current, block, dark)
+      }
+      current.replaceWith(block)
+    } else {
+      block.remove()
+    }
+    current = next
   }
-  if (version === renderVersion) emit('rendered')
+  while (current) {
+    const next = current.nextSibling
+    current.remove()
+    current = next
+  }
+}
+
+function retainDiagrams(current, block, dark) {
+  const outputs = block.querySelectorAll(MERMAID_OUTPUT)
+  if (!outputs.length) return
+  const previous = new Map([...current.querySelectorAll(MERMAID_OUTPUT)]
+    .map((output) => [output.dataset.markdownMermaid, output]))
+  for (const output of outputs) {
+    const oldOutput = previous.get(output.dataset.markdownMermaid)
+    const oldRender = diagramRenders.get(oldOutput)
+    if (oldRender?.dark !== dark || oldRender.source !== rendered.mermaidBlocks[output.dataset.markdownMermaid]) continue
+    if (!originalBlocks.has(block)) originalBlocks.set(block, block.cloneNode(true))
+    output.replaceWith(oldOutput)
+  }
+}
+
+function hydrateDiagram(output, dark) {
+  const source = rendered.mermaidBlocks[output.dataset.markdownMermaid]
+  if (typeof source !== 'string') return
+  const existing = diagramRenders.get(output)
+  if (existing?.source === source && existing.dark === dark) return existing.task
+  if (existing && existing.source !== source) {
+    const fresh = document.createElement('span')
+    fresh.className = 'chat-markdown__mermaid-status'
+    fresh.textContent = 'Diagramm wird erstellt …'
+    output.replaceChildren(fresh)
+    output.setAttribute('role', 'status')
+    output.setAttribute('aria-live', 'polite')
+  }
+  const state = { source, dark }
+  diagramRenders.set(output, state)
+  state.task = renderMermaid(source, { dark }).then(
+    (svg) => showDiagram(output, state, svg),
+    (reason) => showDiagram(output, state, null, reason)
+  )
+  return state.task
+}
+
+function showDiagram(output, state, svg, reason) {
+  const root = contentRoot.value
+  if (diagramRenders.get(output) !== state || !root?.contains(output)) return
+  // Compare subsequent Markdown against the block before Mermaid modified its DOM.
+  let block = output
+  while (block.parentNode !== root) block = block.parentNode
+  if (!originalBlocks.has(block)) originalBlocks.set(block, block.cloneNode(true))
+  output.removeAttribute('aria-live')
+  if (svg) {
+    output.innerHTML = svg
+    output.removeAttribute('role')
+    const diagram = output.querySelector('svg')
+    if (diagram && !diagram.hasAttribute('aria-label') && !diagram.hasAttribute('aria-labelledby')) {
+      diagram.setAttribute('aria-label', 'Mermaid-Diagramm')
+    }
+  } else {
+    const error = document.createElement('div')
+    error.className = 'chat-markdown__mermaid-error'
+    error.textContent = mermaidErrorMessage(reason)
+    output.replaceChildren(error)
+    output.setAttribute('role', 'alert')
+  }
+  if (props.streaming) emit('rendered')
 }
 
 function scheduleRender() {
@@ -202,7 +270,7 @@ function verifyImage(image) {
 }
 
 function syncImageVerifications() {
-  const currentUrls = new Set(rendered.value.externalImages.map((image) => image.url))
+  const currentUrls = new Set(rendered.externalImages.map((image) => image.url))
   let nextStates = imageStates.value
   for (const [url, task] of verificationTasks) {
     if (currentUrls.has(url)) continue
@@ -215,7 +283,7 @@ function syncImageVerifications() {
   }
   if (nextStates !== imageStates.value) imageStates.value = nextStates
   if (props.streaming) return
-  for (const image of rendered.value.externalImages) {
+  for (const image of rendered.externalImages) {
     const trusted = props.trustedImageOrigins.includes(image.origin)
     if (trusted && !imageStates.value[image.url]) verifyImage(image)
   }
@@ -259,14 +327,14 @@ async function handleClick(event) {
 
   const sourceDownload = event.target.closest?.('.chat-markdown__source-download')
   if (sourceDownload && event.currentTarget.contains(sourceDownload)) {
-    const code = rendered.value.codeBlocks[Number(sourceDownload.dataset.markdownCode)]
+    const code = rendered.codeBlocks[Number(sourceDownload.dataset.markdownCode)]
     if (typeof code === 'string') downloadFile(code, 'text/plain;charset=utf-8', 'Codeblock.txt')
     return
   }
 
   const copyButton = event.target.closest?.('.chat-markdown__source-copy')
   if (copyButton && event.currentTarget.contains(copyButton)) {
-    const code = rendered.value.codeBlocks[Number(copyButton.dataset.markdownCode)]
+    const code = rendered.codeBlocks[Number(copyButton.dataset.markdownCode)]
     if (typeof code !== 'string') return
     const mermaid = Boolean(copyButton.closest('.chat-markdown__mermaid-block'))
     try {
@@ -283,7 +351,7 @@ async function handleClick(event) {
 
   const button = event.target.closest?.('[data-markdown-image]')
   if (!button || !event.currentTarget.contains(button)) return
-  const image = rendered.value.externalImages[Number(button.dataset.markdownImage)]
+  const image = rendered.externalImages[Number(button.dataset.markdownImage)]
   if (!image?.origin) return
   if (!props.trustedImageOrigins.includes(image.origin)) emit('trust-image-origin', image.origin)
   verifyImage(image)
@@ -316,7 +384,7 @@ function clearMermaidImage() {
 function handleImageError(event) {
   const target = event.target
   if (!target.matches?.('img[data-markdown-image]')) return
-  const image = rendered.value.externalImages[Number(target.dataset.markdownImage)]
+  const image = rendered.externalImages[Number(target.dataset.markdownImage)]
   if (image?.url) setImageState(image.url, 'failed')
 }
 
@@ -333,9 +401,9 @@ watch(
     () => props.trustedImageOrigins,
     () => $q.dark.isActive
   ],
-  scheduleRender,
-  { immediate: true }
+  scheduleRender
 )
+onMounted(scheduleRender)
 
 onBeforeUnmount(() => {
   renderVersion += 1

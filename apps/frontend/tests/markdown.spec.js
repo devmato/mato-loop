@@ -184,6 +184,14 @@ describe('assistant markdown rendering', () => {
     expect(streaming.root.querySelector('.chat-markdown__mermaid-block button')).toBeNull()
     expect(streaming.mermaidBlocks).toEqual([source])
 
+    const markdown = ['```mermaid', 'flowchart LR', '  A --> B', '```']
+    const quote = markdown.map((line) => `> ${line}`).join('\n')
+    const list = `123. ${markdown.join('\n     ')}`
+    const unclosedQuote = `${quote.slice(0, quote.lastIndexOf('\n'))}\n>`
+    expect([quote, list, unclosedQuote].map((content) => Boolean(
+      renderedDom(content, { streaming: true }).root.querySelector('[data-markdown-mermaid]')
+    ))).toEqual([true, true, false])
+
     const preview = renderedDom(`\`\`\`mermaid\n${source}\`\`\``, { interactive: false })
     expect(preview.root.querySelector('[data-markdown-mermaid]')).not.toBeNull()
     expect(preview.root.querySelector('[data-markdown-code]')).toBeNull()

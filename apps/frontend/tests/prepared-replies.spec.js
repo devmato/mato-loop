@@ -4,6 +4,10 @@ import { Quasar, QCard, QDialog } from 'quasar'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
+vi.mock('src/features/chat/mermaid', async (importOriginal) => ({
+  ...(await importOriginal()),
+  renderMermaid: async () => '<svg xmlns="http://www.w3.org/2000/svg" />'
+}))
 
 import MessageContent from '../src/features/chat/components/MessageContent.vue'
 
@@ -24,6 +28,32 @@ describe('prepared Markdown replies', () => {
     app.mount(root)
     content.value += '\n\nSecond paragraph'
     await vi.waitFor(() => expect(rendered).toHaveLastReturnedWith('Second paragraph'))
+  })
+
+  it('keeps a diagram rendered before the streaming answer finishes', async () => {
+    const content = ref('First paragraph\n\n```mermaid\nflowchart LR\nA-->B\n```\n')
+    const streaming = ref(true)
+    root = document.createElement('div')
+    app = createApp({ render: () => h(MessageContent, { content: content.value, streaming: streaming.value }) })
+    app.use(Quasar, { components: { QCard, QDialog } })
+    app.mount(root)
+    const selector = '[data-markdown-mermaid] svg'
+    const diagram = await vi.waitFor(() => {
+      const svg = root.querySelector(selector)
+      if (!svg) throw new Error('The diagram has not rendered during streaming')
+      return svg
+    })
+    content.value += '\nSecond paragraph'
+    await vi.waitFor(() => {
+      if (!root.querySelector('p:last-child')?.textContent.includes('Second paragraph')) {
+        throw new Error('The next chunk has not rendered')
+      }
+    })
+    const sameDiagram = () => [...root.querySelectorAll(selector)].map((svg) => svg === diagram)
+    const whileStreaming = sameDiagram()
+    streaming.value = false
+    await nextTick()
+    expect([whileStreaming, sameDiagram()]).toEqual([[true], [true]])
   })
 
   it('ignores equivalent file actions but renders changed filenames', async () => {
