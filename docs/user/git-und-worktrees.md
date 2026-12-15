@@ -54,7 +54,11 @@ Worktrees stehen für Projekt-Sessions mit konfiguriertem Computer, Repository u
 
 Mit einem aktuellen MatoLoop Agent bekommen neue Worktrees Ordnernamen wie `silent-otter`. Das übergeordnete Projektverzeichnis und die Namen bestehender Worktrees bleiben unverändert.
 
-Kann MatoLoop den Worktree nicht anlegen, startet eine normale Session im regulären Arbeitsverzeichnis. Eine Warnung nennt den Pfad: Änderungen dort sind nicht vom ursprünglichen Checkout getrennt. Du musst die erste Nachricht nicht erneut senden.
+Kann MatoLoop den neuen Worktree nicht anlegen, wartet die Session vor der ersten Modellanfrage auf deine Entscheidung. Deine Nachricht und Anhänge bleiben erhalten. Bei einer leeren Session erscheint die Frage mit der ersten Nachricht.
+
+- **Erneut versuchen** startet die Anlage noch einmal. Scheitert der Versuch, siehst du die Frage mit dem aktuellen Grund erneut.
+- **Ohne Worktree fortfahren** verwendet das angezeigte Verzeichnis. **Änderungen dort sind nicht isoliert.** Diese Option erscheint nur, wenn ein Verzeichnis bekannt ist.
+- **Abbrechen**, **Ablehnen** oder eine leere Antwort stoppt die Ausführung. Die Session bleibt erhalten. Eine neue Chatnachricht ersetzt keine Zustimmung zur Arbeit ohne Worktree.
 
 Beim Anlegen bleiben der ursprüngliche Checkout und der lokale Zielbranch unverändert, auch bei uncommitteten Änderungen oder einem anderswo ausgecheckten Zielbranch. Ist der Abruf nicht möglich, fehlt der Remote-Branch oder sind die Stände auseinander gelaufen, verwendet MatoLoop den lokalen Commit und speichert einen Host-Hinweis im Chat. Ohne ausgewählten Remote oder bei ausgeschaltetem Abruf wird direkt der lokale Stand verwendet. Bereits erstellte Worktrees und eingefrorene Vorbereitungsstände werden nicht erneut aktualisiert.
 

@@ -1,6 +1,5 @@
 import 'fake-indexeddb/auto'
 import { createPinia, setActivePinia } from 'pinia'
-import { Notify } from 'quasar'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { api } = vi.hoisted(() => ({
@@ -14,7 +13,6 @@ const { api } = vi.hoisted(() => ({
 
 vi.mock('src/boot/axios', () => ({ api }))
 vi.mock('src/utils/notifications', async (importOriginal) => ({ ...await importOriginal(), notifyError: vi.fn() }))
-vi.mock('quasar', async (importOriginal) => ({ ...await importOriginal(), Notify: { create: vi.fn() } }))
 
 import { useChatStore } from '../src/features/chat/store'
 import { buildChatTranscript, chatMessageText } from '../src/features/chat/transcript'
@@ -811,7 +809,6 @@ describe('chat drafts', () => {
     api.post.mockResolvedValue({ data: {} })
       .mockImplementationOnce(() => new Promise(resolve => { resolveDefaults = resolve }))
       .mockResolvedValueOnce({ data: {
-        worktreeCreated: false,
         session: { id: 'created', projectId: 'project-1', currentDirectory: '/repo', workspaceMode: 'local' },
         message: { id: 'message', role: 'user', content: 'Work' }, runId: 'run'
       } })
@@ -825,7 +822,6 @@ describe('chat drafts', () => {
     expect([earlyCreations, api.post.mock.calls.find(([url]) => url === '/sessions')?.[1]]).toEqual([
       0, expect.objectContaining({ session_template_id: 'coding', preferred_execution_agent_id: 'computer', current_directory: '/repo', memory_mode: 'disabled' })
     ])
-    expect(Notify.create).toHaveBeenCalledWith({ type: 'warning', message: expect.stringContaining('/repo') })
   })
 
   it('waits for saved session settings before sending', async () => {

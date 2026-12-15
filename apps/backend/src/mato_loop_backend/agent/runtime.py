@@ -1007,6 +1007,7 @@ class AgentRuntime:
         from mato_loop_backend.sessions.service import (
             execution_filesystem_policy,
             recover_project_directory,
+            resolve_initial_worktree,
         )
 
         async def load_prerequisites(*, refresh: bool = False):
@@ -1025,6 +1026,19 @@ class AgentRuntime:
             return session, profile
 
         session, profile = await load_prerequisites()
+        notice = None
+        if (session.coding_workspace or {}).get("pendingWorktree"):
+            if keep_transaction or run.automation_origin or session.parent_session_id is not None:
+                raise AgentRunError("git.worktreeRequired")
+            notice = await resolve_initial_worktree(db, run, session)
+            if notice is None:
+                cls._user_cancelled_runs.add(run.id)
+                raise asyncio.CancelledError
+            if (frozen := cls._session_settings.get(run.id)) is not None:
+                cls._session_settings[run.id] = frozen.model_copy(update={
+                    "workspace_mode": session.workspace_mode, "coding_workspace": session.coding_workspace,
+                })
+            session, profile = await load_prerequisites(refresh=True)
         agent = await db.get(ExecutionAgent, run.execution_agent_id) if run.execution_agent_id is not None else None
         if run.execution_agent_id is not None and (agent is None or agent.user_id != session.user_id or agent.revoked_at is not None):
             raise AgentRunError("executionAgent.unavailable")
@@ -1033,13 +1047,12 @@ class AgentRuntime:
         path = run.current_directory_snapshot
         metadata = (input_message.provider_data or {}).get("_matoloop", {}) if input_message else {}
         allow_fallback = (
-            session.project_id is not None and session.parent_session_id is None and not run.automation_origin
+            notice is None and session.project_id is not None and session.parent_session_id is None and not run.automation_origin
             and input_message is not None and input_message.role == "user" and input_message.source_type == "app"
             and follows_project_directory((metadata.get("source") or {}).get("type"),
                                           command_context(metadata.get("codingCommand") or {}))
         )
         # A plain chat without a computer does not need a workspace.
-        notice = None
         if needs_workspace or (agent is not None and (allow_fallback or path and run.execution_operations)):
             if agent is None:
                 raise AgentRunError("session.computerRequired")

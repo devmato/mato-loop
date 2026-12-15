@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from typing import Literal
+from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,9 +25,27 @@ from mato_loop_backend.providers.base import ToolCall
 from mato_loop_backend.tools.arguments import (
     ProtectedQuestionResolution,
     QuestionArguments,
+    QuestionItem,
+    QuestionOption,
     QuestionRequestArguments,
 )
 from mato_loop_backend.tools.contracts import ToolCallSuperseded
+
+
+async def request_host_choice(
+    cls, db: AsyncSession, run: AgentRun, session: ChatSession, *,
+    key: str, header: str, question: str, options: dict[str, QuestionOption],
+) -> str | None:
+    """Return a host action only for an explicit choice on this request."""
+    item = QuestionItem(id=key, type="single_choice", header=header, question=question,
+                        options=list(options.values()), allow_custom=False)
+    try:
+        answers = await request_question(cls, db, run, session, None, QuestionArguments(questions=[item]))
+    except ToolCallSuperseded:
+        return None
+    if isinstance(answers, dict):
+        return next((action for action, option in options.items() if answers.get(key) == [option.label]), None)
+    return None
 
 
 async def request_question(
@@ -34,7 +53,7 @@ async def request_question(
     db: AsyncSession,
     run: AgentRun,
     chat_session: ChatSession,
-    call: ToolCall,
+    call: ToolCall | None,
     questions: QuestionRequestArguments,
 ) -> (
     dict[str, list[str]]
@@ -73,7 +92,7 @@ async def request_question(
     request = QuestionRequest(
         session_id=origin.id,
         run_id=run.id,
-        tool_call_id=call.id,
+        tool_call_id=call.id if call is not None else f"host:{uuid4()}",
         questions=questions.model_dump(mode="json")["questions"],
     )
     db.add(request)

@@ -1,4 +1,3 @@
-import { Notify } from 'quasar'
 import { api } from 'src/boot/axios'
 import { absoluteComputerPath } from 'src/features/files/state'
 
@@ -13,16 +12,6 @@ const FILESYSTEM_MUTATION_TOOLS = new Set([
   'move_path'
 ])
 const OUTBOX_RETRY_MS = 4000
-
-export function notifyWorktreeFallback({ worktreeCreated, session }) {
-  if (worktreeCreated !== false) return
-  Notify.create({
-    type: 'warning',
-    message: session.currentDirectory
-      ? `Worktree konnte nicht erstellt werden. Die Session startet in „${session.currentDirectory}“. Änderungen dort sind nicht isoliert.`
-      : 'Worktree konnte nicht erstellt werden. Die Session startet ohne Arbeitsverzeichnis.'
-  })
-}
 
 function absoluteToolPath(path, currentDirectory) {
   if (absoluteComputerPath(path)) return path

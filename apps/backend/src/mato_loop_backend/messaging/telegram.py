@@ -82,6 +82,7 @@ from mato_loop_backend.models import (
 from mato_loop_backend.permissions.decisions import ApprovalDecisionError
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.security import load_credential, read_credential
+from mato_loop_backend.sessions.coding import WORKSPACE_ERROR_MESSAGES
 from mato_loop_backend.sessions.commands import (
     FORK_COMMAND,
     channel_command_name,
@@ -128,18 +129,13 @@ def command_error(code: str, params: dict | None = None) -> str:
         return (f"Auftrag kann noch nicht starten: {session} {status} und benötigt dasselbe Arbeitsverzeichnis "
                 "oder gemeinsame Git-Einstellungen. Beende oder stoppe den dortigen Lauf und starte den Auftrag erneut.")
     return {
+        **WORKSPACE_ERROR_MESSAGES,
         "git.sessionRequired": "Wähle zuerst mit /sessions und /use <ID> eine Coding-Session aus.",
-        "git.notRepository": "Im Arbeitsverzeichnis der Session wurde kein Git-Repository erkannt.",
-        "git.configurationRequired": "Prüfe die Git-Konfiguration: Worktrees benötigen einen Zielbranch, Veröffentlichung und Synchronisierung zusätzlich einen Remote.",
-        "git.localBranchRequired": "Der lokale Zielbranch fehlt oder enthält noch keinen Commit. Prüfe den Zielbranch und erstelle bei Bedarf zuerst einen Commit.",
         "git.worktreeRequired": "Wähle für diese Aktion einen Projekt-Worktree in der Git-App.",
         "git.invalidRemote": "Remote-Name oder Netzwerkadresse ist ungültig. Die Anmeldung gehört auf den Computer, nicht in die Adresse.",
-        "git.worktreeChanged": "Der Worktree passt nicht mehr zur gespeicherten Session-Zuordnung.",
         "git.branchRequired": "Der Arbeitsbereich steht auf Detached HEAD. Erstelle zuerst einen Branch und wähle ihn aus.",
         "git.targetRequired": "Arbeitsbranch und lokaler Zielbranch müssen unterschiedlich sein.",
         "session.runAlreadyActive": "In dieser Session läuft bereits ein Auftrag. Warte oder verwende /stop.",
-        "executionAgent.unavailable": "Der Computer der Session ist offline.",
-        "file.workspaceNotSelected": "Für diese Session ist kein Arbeitsverzeichnis ausgewählt.",
     }.get(code, "Der Coding-Befehl konnte nicht gestartet werden. Prüfe die Session in MatoLoop.")
 
 

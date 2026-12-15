@@ -1666,6 +1666,117 @@ def resolve_new_handoff_model(
     return binding, model.name or model.model_id
 
 
+def _worktree_failure_reason(session: ChatSession, exc: SessionServiceError) -> str:
+    from mato_loop_backend.sessions.coding import WORKSPACE_ERROR_MESSAGES
+
+    # Never include raw Git output or agent exception text in a channel prompt.
+    cause = exc.__cause__
+    params = (cause.params or {}) if isinstance(cause, ExecutionClientError) else {}
+    step, exit_code, reason = (params.get(key) for key in ("step", "exitCode", "reason"))
+    logger.info(
+        "Awaiting worktree decision for session %s: %s computer=%s step=%s exit=%s reason=%s",
+        session.id, exc.code, session.preferred_execution_agent_id,
+        step if step in ("worktree_add", "read_tree") else "-",
+        exit_code if type(exit_code) is int else "-",
+        reason if reason in ("index_locked", "permission_denied", "timeout", "unknown") else "-",
+    )
+    if exc.code == "git.worktreeFailed":
+        return {
+            "index_locked": "Der Git-Index ist gesperrt.",
+            "permission_denied": "Git fehlen die nötigen Zugriffsrechte.",
+            "timeout": "Die Git-Operation hat zu lange gedauert.",
+        }.get(reason, "Git konnte den Worktree nicht vorbereiten. Weitere Details sind nicht verfügbar.")
+    return {
+        **WORKSPACE_ERROR_MESSAGES,
+        "executionAgent.revoked": "Der Computer ist nicht mehr verbunden.",
+        "git.projectWorkspaceRequired": "Computer oder Verzeichnis passen nicht zum Projekt.",
+        "git.repositoryCheckFailed": "Das Git-Repository konnte nicht geprüft werden.",
+        "git.repositoryRootRequired": "Das Projektverzeichnis ist kein Repository-Stammverzeichnis.",
+        "git.worktreePermissionDenied": "Die Zugriffsrechte für den Worktree fehlen.",
+        "permission.denied": "Der Zugriff auf das Verzeichnis ist nicht erlaubt.",
+        "session.invalidWorkingDirectory": "Das Arbeitsverzeichnis ist nicht verfügbar.",
+    }.get(exc.code, "Die Vorbereitung ist fehlgeschlagen. Weitere Details sind nicht verfügbar.")
+
+
+def _local_project_binding(session: ChatSession, project: Project | None) -> dict | None:
+    path = session.current_directory
+    agent_id = session.preferred_execution_agent_id
+    if not project or not path or project.default_current_directory != path or project.default_execution_agent_id != agent_id:
+        return None
+    return {"mode": "local", "repository": path, "path": path, "targetBranch": project.git_target_branch,
+            "executionAgentId": str(agent_id)}
+
+
+async def resolve_initial_worktree(db: AsyncSession, run: AgentRun, session: ChatSession) -> Message | None:
+    from mato_loop_backend.agent.questions import request_host_choice
+    from mato_loop_backend.sessions.coding import persist_worktree_warning, select_session_workspace
+    from mato_loop_backend.sessions.message_queue import rebind_chat_entries, workspace_binding
+    from mato_loop_backend.tools.arguments import QuestionOption
+
+    pending = session.coding_workspace["pendingWorktree"]
+    directory = pending["directory"]
+    owner, project_id = session.user_id, session.project_id
+    options = {"retry": QuestionOption(label="Erneut versuchen", description="Worktree erneut erstellen.")}
+    warning = ""
+    if directory:
+        path = directory if len(directory) <= 1500 else f"{directory[:700]}…{directory[-700:]}"
+        warning = f" Ohne Worktree arbeitest du direkt in „{path}“. Änderungen dort sind nicht isoliert."
+        options["local"] = QuestionOption(label="Ohne Worktree fortfahren")
+    options["cancel"] = QuestionOption(label="Abbrechen", description="Session behalten, Ausführung stoppen.")
+    while True:
+        choice = await request_host_choice(
+            AgentRuntime, db, run, session, key="worktree", header="Worktree nicht erstellt",
+            question=f"Worktree konnte nicht erstellt werden. Grund: {pending['reason']}{warning} Wie möchtest du fortfahren?",
+            options=options,
+        )
+        if choice not in ("retry", "local"):
+            return None
+
+        # Reacquire the original binding after the wait, not a changed project default.
+        await AgentRuntime._ensure_user_active(db, owner, for_update=True)
+        project = await db.get(Project, project_id, with_for_update=True, populate_existing=True) if project_id else None
+        await db.refresh(session, with_for_update=True)
+        if (session.user_id != owner or session.project_id != project_id or session.delete_at or session.archived_at
+                or session.preferred_execution_agent_id != run.execution_agent_id or session.current_directory is not None
+                or (session.coding_workspace or {}).get("pendingWorktree") != pending
+                or (project_id and (not project or project.user_id != owner or project.archived_at or project.delete_at))):
+            raise AgentRunError("session.workspaceChanged")
+        previous = workspace_binding(session)
+        try:
+            if choice == "retry":
+                if project is None or project.default_current_directory != directory:
+                    raise SessionServiceError(409, "git.projectWorkspaceRequired")
+                policy = await select_session_workspace(db, session, project, create=True, preparing_run_id=run.id)
+            else:
+                path, policy = await validate_execution_preferences(db, owner, run.execution_agent_id, directory)
+                if not path or path != directory:
+                    raise AgentRunError("session.workspaceChanged")
+                session.current_directory = path
+                session.coding_workspace = _local_project_binding(session, project)
+        except SessionServiceError as exc:
+            pending = {**pending, "reason": _worktree_failure_reason(session, exc)}
+            session.coding_workspace = {"pendingWorktree": pending}
+            continue
+        break
+
+    run.current_directory_snapshot = session.current_directory
+    await add_directory_grant(db, session.id, run.execution_agent_id, session.current_directory, policy,
+                              run.agent_profile_id, run.trust_level)
+    await rebind_chat_entries(db, session, previous)
+    notice = await persist_worktree_warning(db, session)
+    if notice is None:
+        notice = Message(
+            session_id=session.id, role="assistant", trust_level=run.trust_level, attachments=[],
+            content=("Der Worktree wurde erstellt." if choice == "retry" else
+                     "Die Session läuft ohne Worktree weiter. Änderungen sind nicht isoliert."),
+            provider_data={"_matoloop": {"origin": "host", "runId": str(run.id), "projectDirectoryNotice": True}},
+        )
+        db.add(notice)
+        await db.flush()
+    await db.commit()
+    return notice
+
+
 async def create_session(
     payload,
     user,
@@ -1747,7 +1858,6 @@ async def create_session(
         db, user.id, agent_id, requested_directory, defer_unavailable=content is not None,
     )
     item.current_directory = current_directory
-    worktree_warning = {}
     if item.workspace_mode == "worktree":
         from mato_loop_backend.sessions.coding import (
             prepare_initial_worktree,
@@ -1764,27 +1874,14 @@ async def create_session(
         except SessionServiceError as exc:
             if command is not None or not create_worktree:
                 raise
-            # Keep agent diagnostics out of the public session error and log only known values.
-            cause = exc.__cause__
-            params = (cause.params or {}) if isinstance(cause, ExecutionClientError) else {}
-            step, exit_code, reason = (params.get(key) for key in ("step", "exitCode", "reason"))
-            logger.info(
-                "Starting session %s without a worktree: %s computer=%s step=%s exit=%s reason=%s",
-                item.id, exc.code, agent_id,
-                step if step in ("worktree_add", "read_tree") else "-",
-                exit_code if type(exit_code) is int else "-",
-                reason if reason in ("index_locked", "permission_denied", "timeout", "unknown") else "-",
-            )
+            # Empty sessions and cancelled runs must also wait for an explicit decision on the next turn.
+            item.coding_workspace = {"pendingWorktree": {
+                "directory": current_directory, "reason": _worktree_failure_reason(item, exc),
+            }}
+            item.current_directory = current_directory = None
             item.workspace_mode = "local"
-            worktree_warning = {"worktreeCreated": False}
-    if (item.workspace_mode == "local" and not item.coding_workspace and project and current_directory
-          and agent_id == project.default_execution_agent_id
-          and current_directory == project.default_current_directory):
-        item.coding_workspace = {
-            "mode": "local", "repository": current_directory, "path": current_directory,
-            "targetBranch": project.git_target_branch,
-            "executionAgentId": str(agent_id),
-        }
+    if item.workspace_mode == "local" and not item.coding_workspace and project:
+        item.coding_workspace = _local_project_binding(item, project)
     try:
         db.add(item)
         await db.flush()
@@ -1893,10 +1990,9 @@ async def create_session(
     try:
         await db.refresh(item)
         if content is None:
-            return {"session": await session_serializer(db, item, last_message_at=None), **worktree_warning}
+            return {"session": await session_serializer(db, item, last_message_at=None)}
         user_message = await latest_user_message(db, item.id)
         result = {
-            **worktree_warning,
             "session": await session_serializer(
                 db, item, last_message_at=user_message.created_at,
                 **({"session_ai": ai} if ordinary_first_turn else {}),
@@ -2637,11 +2733,10 @@ async def update_session(
         item.preferred_execution_agent_id = agent_id
         if switch_workspace:
             item.workspace_mode = "local"
-            item.coding_workspace = {
-                "mode": "local", "repository": item.current_directory, "path": item.current_directory,
-                "targetBranch": target_project.git_target_branch,
-                "executionAgentId": str(agent_id),
-            } if item.current_directory else None
+            item.coding_workspace = _local_project_binding(item, target_project)
+        elif (item.coding_workspace or {}).get("pendingWorktree") and (selected_new_agent or item.current_directory):
+            # An explicit workspace change supersedes the pending choice, never reuse the old path on another computer.
+            item.coding_workspace = None
         # A remembered path is not consent to recreate a navigation grant.
         if not restored_directory:
             await add_directory_grant(

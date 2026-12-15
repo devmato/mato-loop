@@ -22,6 +22,14 @@ inline at its tool call, with unmatched requests below the transcript. The compo
 available and mounting a card does not move focus away from an existing draft. Backend restarts expire pending requests and fail their active runs
 through the normal recovery path.
 
+The host can use `request_host_choice` for a fixed single choice without a model turn.
+It uses the same pending request, notifications, channel delivery and validation, with a unique
+`host:` correlation ID instead of a model tool call. Only an explicit selection maps to a host
+action. Rejection, empty answers and superseding messages never select a default.
+When initial worktree creation fails, the session keeps the proposed directory unbound until
+the run retries successfully or the user explicitly selects local execution. Cancellation keeps
+the pending decision for the next run. Successful worktrees with Git warnings do not prompt.
+
 A direct message supersedes a pending question in the same run, just like an approval. The
 request expires without submitting its draft, the waiting call returns `tool.superseded`, and
 the run continues with the new instruction. This also applies to protected input: a chat

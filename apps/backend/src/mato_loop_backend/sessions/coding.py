@@ -24,6 +24,15 @@ from mato_loop_backend.execution.manager import execution_agent_connections
 from mato_loop_backend.execution.paths import absolute_path, within
 from mato_loop_backend.models import AgentRun, ChatSession, ExecutionAgent, Message, Project
 
+WORKSPACE_ERROR_MESSAGES = {
+    "executionAgent.unavailable": "Der Computer ist nicht erreichbar.",
+    "file.workspaceNotSelected": "Für diese Session ist kein Arbeitsverzeichnis ausgewählt.",
+    "git.notRepository": "Im Arbeitsverzeichnis der Session wurde kein Git-Repository erkannt.",
+    "git.configurationRequired": "Prüfe die Git-Konfiguration: Worktrees benötigen einen Zielbranch, Veröffentlichung und Synchronisierung zusätzlich einen Remote.",
+    "git.localBranchRequired": "Der lokale Zielbranch fehlt oder enthält noch keinen Commit. Prüfe den Zielbranch und erstelle bei Bedarf zuerst einen Commit.",
+    "git.worktreeChanged": "Der Worktree passt nicht mehr zur gespeicherten Session-Zuordnung.",
+}
+
 _WORKTREE_ADJECTIVES = (
     "amber bold bright brisk calm clever cool cozy curious eager gentle glad happy lively "
     "lucky mellow merry misty nimble quiet rapid rosy shy silent sleepy sunny swift warm"
@@ -164,7 +173,7 @@ def effective_git_fetch(project: Project | None) -> bool:
     return configured if configured is not None else True
 
 
-async def persist_worktree_warning(db: AsyncSession, session: ChatSession) -> None:
+async def persist_worktree_warning(db: AsyncSession, session: ChatSession) -> Message | None:
     binding = session.coding_workspace or {}
     explanations = {
         "git.fetchFailed": "Die Remote-Aktualisierung ist fehlgeschlagen.",
@@ -178,15 +187,17 @@ async def persist_worktree_warning(db: AsyncSession, session: ChatSession) -> No
     message_id = uuid5(session.id, f"worktree-warning:{binding.get('executionAgentId')}:{binding.get('path')}")
     if await db.scalar(select(Message.id).where(Message.id == message_id)) is not None:
         return
-    db.add(Message(
-        id=message_id, session_id=session.id, role="assistant",
+    message = Message(
+        id=message_id, session_id=session.id, role="assistant", attachments=[],
         content=f"Hinweis zum Worktree: {explanation} Der Worktree wurde trotzdem mit dem festgelegten Basis-Commit erstellt. Der lokale Zielbranch wurde nicht verändert.",
         provider_data={"_matoloop": {"origin": "host", "worktreeWarning": {
             "code": binding["warningCode"], "path": binding["path"],
             "executionAgentId": binding["executionAgentId"], "baseCommit": binding.get("baseCommit"),
         }}},
-    ))
+    )
+    db.add(message)
     await db.flush()
+    return message
 
 
 async def coding_client(db: AsyncSession, user_id: UUID, agent_id: UUID | None) -> ExecutionClient:
@@ -270,7 +281,8 @@ async def prepare_initial_worktree(db, session, project):
     return await select_session_workspace(db, session, project, create=True)
 
 
-async def select_session_workspace(db, session, project, directory=None, *, create=False, worktree_id=None, restore=False):
+async def select_session_workspace(db, session, project, directory=None, *, create=False, worktree_id=None,
+                                   restore=False, preparing_run_id: UUID | None = None):
     from mato_loop_backend.sessions.service import (
         SessionServiceError,
         execution_filesystem_policy,
@@ -284,9 +296,12 @@ async def select_session_workspace(db, session, project, directory=None, *, crea
         raise SessionServiceError(409, "git.worktreeChanged")
     if project is None or project.user_id != session.user_id or (create and project.default_execution_agent_id != agent_id):
         raise SessionServiceError(409, "git.projectWorkspaceRequired")
-    if await db.scalar(select(AgentRun.id).where(
+    active_runs = select(AgentRun.id).where(
         AgentRun.session_id == session.id, AgentRun.status.in_(("queued", "running", "waiting_approval", "waiting_input")),
-    )):
+    )
+    if preparing_run_id is not None:
+        active_runs = active_runs.where(AgentRun.id != preparing_run_id)
+    if await db.scalar(active_runs):
         raise SessionServiceError(409, "session.runAlreadyActive")
     original = await inspect_repository(db, session.user_id, agent_id,
         project.default_current_directory if create else session.current_directory, **({"project": project} if create else {}))

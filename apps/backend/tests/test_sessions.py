@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
@@ -6,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs, urlparse
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -1162,7 +1163,7 @@ async def test_initial_worktree_persists_warning_before_run(monkeypatch):
     ("Erste Nachricht", "git.projectWorkspaceRequired", "/agent-home"),
     (None, "git.configurationRequired", "/project"),
 ])
-async def test_initial_worktree_failure_starts_locally(monkeypatch, caplog, content, code, path):
+async def test_initial_worktree_failure_waits_for_host_choice(monkeypatch, caplog, content, code, path):
     from mato_loop_backend.api.routes import sessions as sessions_route
     from mato_loop_backend.execution import ExecutionClientError, execution_agent_connections
     from mato_loop_backend.memory.episode_indexing import EpisodeIndexService
@@ -1229,13 +1230,99 @@ async def test_initial_worktree_failure_starts_locally(monkeypatch, caplog, cont
 
     if code == "git.worktreeFailed":
         assert f"computer={agent.id} step=read_tree exit=128 reason=index_locked" in caplog.text
-    assert (result["worktreeCreated"], result["session"]["workspaceMode"], result["session"]["currentDirectory"]) == (
-        False, "local", path,
-    )
+    assert result["session"]["currentDirectory"] is None
+    assert result["session"]["codingWorkspace"]["pendingWorktree"]["directory"] == path
     if content:
         run = next(item for item in added if isinstance(item, AgentRun))
-        assert (run.status, run.current_directory_snapshot) == ("queued", path)
+        assert (run.status, run.current_directory_snapshot) == ("queued", None)
         schedule_run.assert_called_once_with(run)
+
+
+@pytest.mark.parametrize("answer", [[], ["Abbrechen"], "rejected", "superseded", ["Ohne Worktree fortfahren"], ["Erneut versuchen"]])
+async def test_worktree_decision_before_execution(monkeypatch, answer):
+    from mato_loop_backend.agent import questions
+    from mato_loop_backend.execution import (
+        DirectoryResult,
+        ExecutionClient,
+        execution_agent_connections,
+    )
+    from mato_loop_backend.models import MessagingEndpoint, MessagingOutbox, QuestionRequest
+    from mato_loop_backend.settings.models import plan_profile
+
+    agent = ExecutionAgent(id=uuid4(), user_id=uuid4(), external_filesystem_policy="auto")
+    project = Project(id=uuid4(), user_id=agent.user_id, default_execution_agent_id=agent.id,
+                      default_current_directory="/repo")
+    session = ChatSession(id=uuid4(), user_id=agent.user_id, project_id=project.id, preferred_execution_agent_id=agent.id,
+                          coding_workspace={"pendingWorktree": {"directory": "/repo", "reason": "Git-Index gesperrt."}})
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
+    model = ModelConfig(provider_id=provider.id, model_id="local")
+    endpoint = MessagingEndpoint(id=uuid4(), user_id=agent.user_id, provider="telegram", enabled=True,
+                                 paired_user_id="user", paired_chat_id="chat")
+    message = Message(id=uuid4(), session_id=session.id, role="user", source_type="endpoint",
+                      source_provider=endpoint.provider, source_endpoint_id=endpoint.id)
+    run = AgentRun(id=uuid4(), session_id=session.id, agent_profile_id=PLAN_PROFILE_ID, execution_agent_id=agent.id,
+                   model_config_id=model.id, status="running", input_message_id=message.id)
+    db = AsyncMock(spec=AsyncSession)
+    rows = (session, project, agent, run, message, endpoint)
+    db.get.side_effect = lambda cls, *_args, **_kwargs: next(row for row in rows if isinstance(row, cls))
+    db.scalars.return_value = []
+    db.scalar.return_value = agent
+    monkeypatch.setattr("mato_loop_backend.agent.runtime.load_agent_profile", AsyncMock(return_value=plan_profile()))
+    monkeypatch.setattr("mato_loop_backend.agent.runtime.load_effective_ai", AsyncMock(return_value=AiSettings(providers=[provider], models=[model])))
+    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep.extended"})
+    monkeypatch.setattr(ExecutionClient, "request", AsyncMock(side_effect=lambda op, args, _: DirectoryResult(path=args["path"])))
+    retry = 0
+
+    async def select_workspace(_db, item, _project, *, create, preparing_run_id):
+        nonlocal retry
+        retry += 1
+        if retry == 1:
+            raise SessionServiceError(409, "executionAgent.unavailable")
+        item.current_directory = "/tree"
+        item.workspace_mode = "worktree"
+        item.coding_workspace = {"mode": "worktree", "path": "/tree"}
+        return "auto"
+
+    outbox = []
+
+    def add(row):
+        if isinstance(row, QuestionRequest):
+            row.id, row.status = uuid4(), "pending"
+        if isinstance(row, MessagingOutbox):
+            outbox.append(row.payload)
+
+    async def publish(_run_id, event):
+        if event["type"] != "question.created":
+            return
+        assert run.status == "waiting_input"
+        question, = outbox.pop()["questions"]
+        assert not question["allow_custom"] and not question["default_answers"]
+        assert ("nicht erreichbar" if retry else "Git-Index gesperrt") in question["question"]
+        assert retry < 2
+        if answer == "superseded":
+            AgentRuntime.finish_continuation(run.id, asyncio.Event(), accepted=True)
+            return
+        request_id = UUID(event["question"]["id"])
+        assert AgentRuntime.claim_question_resolution(request_id)
+        assert AgentRuntime.resolve_question(request_id, {question["id"]: answer} if isinstance(answer, list) else answer)
+
+    db.add.side_effect = add
+    monkeypatch.setattr(questions.NotificationService, "create_for_question", AsyncMock(return_value=None))
+    monkeypatch.setattr(questions.run_events, "publish", publish)
+    monkeypatch.setattr("mato_loop_backend.sessions.coding.select_session_workspace", select_workspace)
+    if answer in ([], ["Abbrechen"], "rejected", "superseded"):
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await AgentRuntime._prepare_run(db, run)
+            assert session.current_directory is None and "pendingWorktree" in session.coding_workspace
+        finally:
+            AgentRuntime._user_cancelled_runs.discard(run.id)
+            AgentRuntime._pending_continuations.discard(run.id)
+            AgentRuntime._continuation_wakeups.pop(run.id, None)
+    else:
+        await AgentRuntime._prepare_run(db, run)
+        expected = "/tree" if answer == ["Erneut versuchen"] else "/repo"
+        assert session.current_directory == run.current_directory_snapshot == expected
 
 
 async def test_first_session_retry_returns_canonical_session_and_attachment() -> None:
