@@ -2014,14 +2014,22 @@ fallback; a remote alone does not establish that the server is Forgejo. Do not c
 push, commit, or switch branches as a prerequisite. This skill grants no permissions.
 
 Authenticate before the first REST repository request, including issue and PR lists, reviews,
-merge status and CI checks. Never probe anonymously first. For REST access or token setup,
-look up the exact saved name with `variable_read(name=...)` if known.
-Otherwise search once by verified host, e.g. `variable_read(query="git.example.org")`. Use only a secret
-whose description has a `URL:` line matching the exact verified base URL, including any port and subpath.
-Check account, repo, and purpose. If no entry fits or several fit, ask for the exact saved name.
-Never list all secrets or switch tokens after a failed or denied call.
+merge status and CI checks. Never probe anonymously first.
 
-For new tokens, use `FORGEJO_TOKEN_<HOST>`: uppercase the hostname and replace dots and hyphens
+## Select a saved token
+
+1. For REST access or setup, search once by verified host: `variable_read(query="git.example.org")`.
+   Use `variable_read(name=...)` instead only if the user explicitly named the saved entry.
+   Never guess a name from the host or list all secrets.
+2. Require a `URL:` line in the secret description matching the exact verified HTTPS base URL,
+   including any port and subpath. Check account, repo, and purpose even for a single match.
+3. If no entry fits or several fit, explain what is missing and ask which saved name to use,
+   not for a token value. Do not call `secret_input` to resolve a missing or ambiguous match.
+   Never switch tokens after a failed or denied call.
+
+## Set up a new token
+
+Only for new tokens, use `FORGEJO_TOKEN_<HOST>`: uppercase the hostname and replace dots and hyphens
 with underscores. For `https://git.example.org`, use `FORGEJO_TOKEN_GIT_EXAMPLE_ORG` and
 `URL: https://git.example.org` in the description. The name does not verify the destination.
 

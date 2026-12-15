@@ -207,6 +207,11 @@ target, a single base-name secret without a description can still be used. If th
 unclear, ask which saved entry to use by name, not for its value. Do not give the base name
 priority, fall back after a failed attempt, or use a secret outside its described scope.
 
+For Forgejo, search once by verified host, e.g. `variable_read(query="git.example.org")`.
+Use an exact name instead only if the user explicitly named the saved entry. Never derive
+an existing name from the host. A missing or ambiguous match calls for clarification, not
+`secret_input`. The exact `URL:` check still applies to an explicitly named entry.
+
 For new Forgejo tokens, use `FORGEJO_TOKEN_<HOST>` with an uppercase host and underscores
 in place of dots and hyphens, for example `FORGEJO_TOKEN_GIT_EXAMPLE_ORG`. For GitHub.com,
 keep `GITHUB_TOKEN` or add an account or purpose suffix, such as `GITHUB_TOKEN_WORK`.
