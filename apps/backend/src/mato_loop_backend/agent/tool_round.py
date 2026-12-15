@@ -151,6 +151,8 @@ async def persist_tool_result(
                    if call.name == "shell_run" and isinstance(metadata.get("shellExecution"), dict) else {}),
                 **({"userEditedArguments": True} if metadata.get("userEdited") is True else {}),
                 **({"errorCode": metadata["errorCode"]} if isinstance(metadata.get("errorCode"), str) else {}),
+                **({"noMatches": True} if metadata.get("noMatches") or metadata.get("resultCount") == 0 else {}),
+                **({"partial": True} if metadata.get("partial") else {}),
                 **({"argumentsRejected": True} if metadata.get("argumentsRejected") is True else {}),
                 **({"repositoryInstructionsDeferred": True} if metadata.get("repositoryInstructionsDeferred") is True else {}),
                 **({"toolRepair": metadata["toolRepair"]} if "toolRepair" in metadata else {}),
@@ -510,16 +512,15 @@ async def execute_tool_batch(
             content = json.dumps(error_payload("tool.superseded"), ensure_ascii=False)
             metadata = {"errorCode": "tool.superseded"}
         elif rejected_batch_code is not None:
-            rejected = error_payload(rejected_batch_code)
-            if truncated_batch and not tool_batch_exceeds_budget:
-                rejected["repair"] = (
-                    "No calls in this output-truncated batch were executed. Return the complete batch "
-                    "again with full schema-valid arguments; keep the response concise."
-                )
-            content = json.dumps(rejected, ensure_ascii=False)
+            params = None
             metadata = {"errorCode": rejected_batch_code}
             if truncated_batch and not tool_batch_exceeds_budget:
+                params = {"reason": "truncated_batch", "executed": False, "hint": (
+                    "No calls in this output-truncated batch were executed. Return the complete batch "
+                    "again with full schema-valid arguments; keep the response concise."
+                )}
                 metadata["toolRepair"] = "pending"
+            content = json.dumps(error_payload(rejected_batch_code, params=params), ensure_ascii=False)
         elif state.repeated_tool_call_limit_reached:
             content = json.dumps(error_payload("agent.repeatedToolCall"), ensure_ascii=False)
             metadata = {"errorCode": "agent.repeatedToolCall"}
@@ -584,18 +585,17 @@ async def execute_tool_batch(
             or (not memory_available_now and call.name != "context_search")
             or (call.name == "memory_write" and not memory_write_available_now)
         ):
-            unavailable = error_payload("tool.unavailable")
+            params = {"executed": False}
             if unoffered_direct and CALL_TOOL in offered_names and call.name in discoverable_dispatch_names:
-                repair = (
+                params["reason"] = "use_dispatch"
+                params["hint"] = (
                     f'This tool was not executed. Call {CALL_TOOL} with name "{call.name}" '
                     "and arguments matching its schema. Use search_tools if you need the parameters."
                     if dispatch_toolset is not None and call.name in dispatch_toolset.tools else
                     f'This tool was not executed. Use search_tools with query "{call.name}", '
                     f'then use {CALL_TOOL} with the returned name and schema.'
                 )
-                content = json.dumps({**unavailable, "repair": repair}, ensure_ascii=False)
-            else:
-                content = json.dumps(unavailable, ensure_ascii=False)
+            content = json.dumps(error_payload("tool.unavailable", params=params), ensure_ascii=False)
             metadata = {"errorCode": "tool.unavailable"}
         else:
             if call_signature in failed_tool_call_signatures:

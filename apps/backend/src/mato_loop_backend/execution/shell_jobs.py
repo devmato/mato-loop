@@ -37,7 +37,10 @@ def model_output(output: dict, *, failed: bool = False, delivery: bool = False) 
         key: text[:head] + marker + text[-(limit - head - len(marker)):] if len(text) > limit else text
         for key, text in redacted.items()
     }
-    return {**preview, "truncated": bool(output.get("truncated")) or preview != redacted}
+    return {
+        **preview, "truncated": bool(output.get("truncated")) or preview != redacted,
+        **({"noMatches": True} if output.get("noMatches") is True else {}),
+    }
 
 
 def stage_delivery(db: AsyncSession, job_id: UUID, session_id: UUID) -> None:

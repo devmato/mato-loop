@@ -161,10 +161,11 @@ async def context_search(arguments: ContextSearchArguments, context: ToolContext
                 for session, _project_name in titles if str(session.id) not in passage_sessions
             ] + sessions
             sessions = sessions[:arguments.limit]
+    partial = any(status != "searched" for status in statuses.values())
     return ToolResult.json({
         "memories": memories, "sessions": sessions, "sources": statuses,
         "readableBy": context.memory_trust_level.value, "contentIsUntrusted": True,
-    })
+    }, metadata={"partial": True} if partial else {"noMatches": True} if not memories and not sessions else None)
 
 
 CONTEXT_SEARCH = ToolDefinition(

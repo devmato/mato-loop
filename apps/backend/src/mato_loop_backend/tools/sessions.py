@@ -596,7 +596,7 @@ async def _session_search(
                 for session, message_id, role, content, message_at in rows
             ],
             "contentIsUntrusted": True,
-        }
+        }, metadata={"noMatches": True} if not rows else None,
     )
 
 

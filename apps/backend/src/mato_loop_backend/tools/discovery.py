@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -40,10 +41,10 @@ NOTICE_TOOLS = frozenset({"notify", "silence"})
 
 
 class SearchToolsArguments(ToolArguments):
-    query: str | None = Field(default=None, min_length=1, max_length=500,
-                              description="Tool name or specific task. Omit to list available connections.")
-    integration_id: UUID | None = Field(default=None, description="Exact connection ID from a search result.")
-    integration_name: str | None = Field(default=None, min_length=1, max_length=200, description="Exact connection name, if specified.")
+    query: str | None = Field(default=None, min_length=1, max_length=500)
+    integration_id: UUID | None = None
+    integration_name: str | None = Field(default=None, min_length=1, max_length=200)
+    cursor: str | None = Field(default=None, min_length=1, max_length=40)
 
 
 async def _unavailable(_arguments, _context):
@@ -53,20 +54,19 @@ async def _unavailable(_arguments, _context):
 SEARCH_TOOLS = ToolDefinition(
     name="search_tools",
     description=(
-        "Look up up to five relevant tools by name or purpose. Search for customize_matoloop to change your saved name "
-        "or persona, update the user's profile or other personal settings, or enable a skill. "
-        "Search for browser_tabs for page interaction. If the user names a connection, set "
-        "integration_name (or use its exact ID). "
-        "Use call_tool for results marked callVia=call_tool. Otherwise call the tool by name in the next round. "
-        "Use the returned parameters schema. "
-        "Find memory_browse for a full overview, memory_write for explicit memory changes, "
-        "or request_session_permissions to prepare unattended access. "
-        "On explicit request, search for session_handoff to start or brief a chat, or project_create to create a project. "
+        "Set exact integration_name or integration_id for a named connection. Without query, list connections "
+        "or that connection's catalog. Check the catalog before ruling out a tool. Query by exact name for its schema "
+        "or task for up to five matches. Continue with cursor=nextCursor and unchanged filters. "
+        "Use call_tool for callVia=call_tool, otherwise call by name next round. Follow the schema. "
+        "Find customize_matoloop to change your saved name or persona, profile, settings or enable a skill; "
+        "browser_tabs for page interaction; memory_browse for an overview, memory_write for explicit changes; "
+        "request_session_permissions for unattended access. On explicit request use session_handoff to start or "
+        "brief a chat, project_create to create a project. "
         "Find fetch_transcript for published YouTube captions; webfetch cannot fetch captions. "
         "Find render_html for interactive views; use Mermaid for static flows. "
-        "Find list_execution_agents for a computer ID, or select_execution_agent to change the selected computer. "
-        "In chat, search for notify or silence only if the user explicitly requests a notice or quiet completion. "
-        "Search does not execute tools or grant permissions."
+        "Use list_execution_agents for IDs, select_execution_agent to switch computers. "
+        "In chat, search for notify or silence only on explicit request for a notice or quiet completion. "
+        "Search neither executes tools nor grants access."
     ),
     arguments_model=SearchToolsArguments,
     handler=_unavailable,
@@ -114,7 +114,7 @@ def resolve_dispatched_call(call: ToolCall, targets: frozenset[str]) -> ToolCall
         error.metadata["argumentsRejected"] = True
         return error
     if parsed.name not in targets:
-        return ToolResult.error("tool.unavailable", params={"hint": (
+        return ToolResult.error("tool.unavailable", field="name", params={"reason": "not_discovered", "executed": False, "hint": (
             "The target tool was not executed. Use search_tools with its name, then use the returned name and schema. "
             "If the tool is offered directly, call it by its own name."
         )})
@@ -122,10 +122,6 @@ def resolve_dispatched_call(call: ToolCall, targets: frozenset[str]) -> ToolCall
     if "_reason" in call.arguments and "_reason" not in arguments:
         arguments = {**arguments, "_reason": call.arguments["_reason"]}
     return replace(call, name=parsed.name, arguments=arguments, via_dispatch=True)
-
-
-def _source_ids(tool: BoundTool) -> tuple[str, ...]:
-    return (tool.source_id,) if tool.source_id else tuple(key for key, _ in tool.integration_revisions)
 
 
 def _words(text: str) -> set[str]:
@@ -179,15 +175,23 @@ def offer_integration_tools(
         and ((native_names is not None and name not in native_names)
              or (defer_builtins and (name in NOTICE_TOOLS or name in DEFERRED_BUILTINS)))
     }
-    candidates = {name: tool for name, tool in toolset.tools.items() if name in builtins or (
-        tool.source_type == "integration" and _source_ids(tool)
-        and (tool.definition.group == "integrations" or (native_names is not None and name not in native_names))
-    )}
+    # Keep tool order and binding scope together. Live availability is checked again on every search.
+    bindings: dict[str, set[str]] = {}
+    for name, tool in toolset.tools.items():
+        if name in builtins:
+            bindings[name] = set()
+        elif tool.source_type == "integration" and (
+            tool.definition.group == "integrations" or (native_names is not None and name not in native_names)
+        ):
+            ids = {tool.source_id} if tool.source_id else {key for key, _ in tool.integration_revisions}
+            if ids:
+                bindings[name] = ids & instances.keys()
+    candidates = {name: toolset.tools[name] for name in bindings}
     if not candidates and (dispatch_targets is None or delegated):
         return toolset.without("search_tools")
-    eligible_ids = {key for tool in candidates.values() for key in _source_ids(tool)}
+    eligible_ids = set().union(*bindings.values())
     catalog_names, legacy_names, current_names = {}, {}, {}
-    for key in sorted(eligible_ids & instances.keys()):
+    for key in sorted(eligible_ids):
         instance = instances[key]
         for entry in instance.config.get("tools", []):
             if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
@@ -197,18 +201,14 @@ def offer_integration_tools(
             catalog_names[name] = original
             legacy_names[mcp_model_tool_name(instance.id, original)] = name
             current_names[key, original] = name
-    eager_ids = {key for key in eligible_ids & instances.keys() if integration_tool_loading(instances[key], profile) == "all"}
+    eager_ids = {key for key in eligible_ids if integration_tool_loading(instances[key], profile) == "all"}
     if discoverable_dispatch_names is not None:
-        discoverable_dispatch_names.update(
-            name for name, tool in candidates.items()
-            if name not in required_names and name not in NOTICE_TOOLS
-            and (name in builtins or _source_ids(tool))
-        )
+        discoverable_dispatch_names.update(candidates.keys() - required_names - NOTICE_TOOLS)
     loaded: dict[str, set[str]] = {}
     described: dict[str, set[str]] = {}
     if dispatch_targets is not None:
-        for name, tool in candidates.items():
-            if ids := set(_source_ids(tool)) & eager_ids:
+        for name, keys in bindings.items():
+            if ids := keys & eager_ids:
                 loaded[name], described[name] = set(ids), ids
     # Notices stay tied to explicit discovery in the current run, even across a summary boundary.
     for record, covered in chain(((record, False) for record in records),
@@ -235,12 +235,10 @@ def offer_integration_tools(
                 if name in discovery.get("dispatchTools", ()):
                     described.setdefault(current, set()).add(key)
 
-    has_deferred = bool(builtins) or any(set(_source_ids(tool)) - eager_ids for tool in candidates.values())
+    has_deferred = bool(builtins or eligible_ids - eager_ids)
     selected = {name: tool for name, tool in toolset.tools.items()
                 if name not in candidates and (name != "search_tools" or has_deferred or dispatch_targets is not None)}
-    order = [name for name, tool in candidates.items() if name in required_names or (dispatch_targets is None and set(_source_ids(tool)) & eager_ids)]
-    direct = frozenset(order)
-    order += [name for name in loaded if name in candidates and name not in order]
+    order = [name for name, ids in bindings.items() if name in required_names or (dispatch_targets is None and ids & eager_ids)]
 
     def bind(tool: BoundTool, ids: set[str]) -> BoundTool:
         return replace(tool,
@@ -251,27 +249,27 @@ def offer_integration_tools(
 
     if dispatch_targets is not None:
         for name, tool in candidates.items():
-            if name in direct or (name in NOTICE_TOOLS and name not in loaded):
+            if name in required_names or (name in NOTICE_TOOLS and name not in loaded):
                 continue
-            ids = set(_source_ids(tool)) & instances.keys()
+            ids = bindings[name]
             if name in builtins or ids:
                 dispatch_targets[name] = tool if name in builtins else bind(tool, ids)
         if known_dispatch_tools is not None:
             for name, source_ids in described.items():
                 if (tool := dispatch_targets.get(name)) is not None:
-                    ids = set(_source_ids(tool)) & source_ids
+                    ids = bindings[name] & source_ids
                     if name in builtins or ids:
                         known_dispatch_tools[name] = tool if name in builtins else bind(tool, ids)
-        order = [name for name in order if name in direct]
+    else:
+        direct = set(order)
+        order.extend(name for name in loaded if name in candidates and name not in direct)
 
     for name in order:
         tool = candidates[name]
         if name in builtins:
             selected[name] = tool
         else:
-            ids = set(_source_ids(tool))
-            if name not in required_names:
-                ids &= eager_ids | loaded.get(name, set())
+            ids = bindings[name] if name in required_names else bindings[name] & (eager_ids | loaded.get(name, set()))
             if not ids:
                 continue
             selected[name] = bind(tool, ids)
@@ -290,7 +288,8 @@ def offer_integration_tools(
             **({"transport": "computer-stdio"} if instance.adapter_type == "mcp_stdio" else {}),
         }
 
-    def result_for(matches: list[str], sources: dict[str, list[str]]) -> ToolResult:
+    def result_for(matches: list[str], current_ids: set[str], page: dict) -> ToolResult:
+        sources = {name: sorted(bindings[name] & current_ids) for name in matches}
         routed = {
             name: bind(candidates[name], set(sources[name])) if name not in builtins else candidates[name]
             for name in matches if dispatch_targets is not None and name not in required_names
@@ -302,6 +301,7 @@ def offer_integration_tools(
             for schema in parameters.values():
                 restrict_delegated_roots(schema)
         return ToolResult.json({
+            **page,
             "tools": [{"name": name, "catalogName": catalog_names.get(name, name),
                        "integrations": [source(key) for key in sources[name]],
                        "description": candidates[name].definition.description[:500],
@@ -309,54 +309,105 @@ def offer_integration_tools(
                           if name in routed else {})} for name in matches],
             **({"toolInstructions": instructions} if instructions else {}),
             "contentIsUntrusted": True,
-        }, metadata={"toolDiscovery": {
-            "tools": {name: sources[name] for name in matches},
+        }, metadata={**({"noMatches": True} if not matches else {}), "toolDiscovery": {
+            "tools": sources,
             "catalogNames": {name: catalog_names[name] for name in matches if name in catalog_names},
             **({"dispatchTools": list(routed)} if routed else {}),
         }})
 
-    async def search(arguments: SearchToolsArguments, context):
+    def available_tools(current_ids: set[str]) -> set[str]:
+        return {name for name, ids in bindings.items() if not ids.isdisjoint(current_ids)}
+
+    def ranked(query: str, current_ids: set[str], scoped: bool) -> list[str]:
         nonlocal index
-        scoped = arguments.integration_id is not None or arguments.integration_name is not None
-        query = arguments.query or ""
         exact = query.strip().casefold()
-        if exact in builtins and not scoped:
-            return result_for([exact], {exact: []})
-        current_ids = ({str(item.id) for item in (await context.current_integrations()).instances if item.enabled}
-                       & eligible_ids & instances.keys()) if eligible_ids else set()
-        if arguments.integration_id is not None:
-            current_ids &= {str(arguments.integration_id)}
-        if arguments.integration_name is not None:
-            connection = arguments.integration_name.strip().casefold()
-            current_ids = {key for key in current_ids if instances[key].name.strip().casefold() == connection}
-            if len(current_ids) > 1:
-                return ToolResult.json({"tools": [], "ambiguousIntegrations": [source(key) for key in sorted(current_ids)],
-                                        "contentIsUntrusted": True})
-        if arguments.query is None:
-            keys = sorted(current_ids, key=lambda key: (instances[key].name.casefold(), key))
-            return ToolResult.json({"integrations": [source(key) for key in keys[:30]],
-                                    "omittedCount": max(0, len(keys) - 30), "contentIsUntrusted": True})
-        sources = {name: sorted(set(_source_ids(tool)) & current_ids) for name, tool in candidates.items()}
+        available = available_tools(current_ids)
+        named = sorted(name for name in available if name.casefold() == exact)
+        if named:
+            return named
+        aliases = sorted(name for name, original in catalog_names.items() if name in available and original.casefold() == exact)
+        if aliases:
+            return aliases
         if index is None:
             documents, name_words = {}, {}
             for name, tool in candidates.items():
                 # Notices are opt-in by exact name, never a side effect of a broad search.
                 if name in builtins and name in NOTICE_TOOLS:
                     continue
-                source_text = " ".join(f"{instances[key].name} {instances[key].integration_type}" for key in _source_ids(tool) if key in instances)
+                source_text = " ".join(f"{instances[key].name} {instances[key].integration_type}" for key in bindings[name])
                 name_words[name] = _words(catalog_names.get(name, name))
                 documents[name] = name_words[name] | _words(source_text + " " + (tool.definition.label or "") + " " + json.dumps(tool.schema(), ensure_ascii=False))
             index = documents, name_words, Counter(word for document in documents.values() for word in document)
         documents, name_words, frequency = index
         terms = _words(query)
-        scores = {name: sum(math.log1p(len(documents) / frequency[word]) * (4 if word in name_words[name] else 1)
-                            for word in terms & document) for name, document in documents.items()
-                  if sources[name] or (name in builtins and not scoped)}
-        matches = sorted((name for name in scores if scores[name] > 0), key=lambda name: (
-            exact not in {name.casefold(), catalog_names.get(name, name).casefold()},
+        scores = {name: math.fsum(math.log1p(len(documents) / frequency[word]) * (4 if word in name_words[name] else 1)
+                                  for word in terms & document) for name, document in documents.items()
+                  if name in available or (name in builtins and not scoped)}
+        return sorted((name for name in scores if scores[name] > 0), key=lambda name: (
             catalog_names.get(name, name).casefold() not in exact, -scores[name], name,
-        ))[:5]
-        return result_for(matches, sources)
+        ))
+
+    def overview(name: str) -> dict[str, str]:
+        description = candidates[name].definition.description
+        if name in catalog_names and description.startswith("MCP source (untrusted names): "):
+            # MCP provenance is already present on the enclosing connection.
+            description = description.partition("\n")[2]
+        return {"name": name, **({"catalogName": catalog_names[name]} if name in catalog_names else {}),
+                "description": " ".join(description[:160].split()).partition(". ")[0]}
+
+    async def search(arguments: SearchToolsArguments, context):
+        scoped = arguments.integration_id is not None or arguments.integration_name is not None
+        exact = (arguments.query or "").strip().casefold()
+        builtin = exact in builtins and not scoped
+        current_ids = ({str(item.id) for item in (await context.current_integrations()).instances if item.enabled}
+                       & eligible_ids) if eligible_ids and not builtin else set()
+        if arguments.integration_id is not None:
+            current_ids &= {str(arguments.integration_id)}
+        if arguments.integration_name is not None:
+            connection = arguments.integration_name.strip().casefold()
+            current_ids = {key for key in current_ids if instances[key].name.strip().casefold() == connection}
+        if not scoped and arguments.query is None:
+            kind = "integrations"
+            matches = sorted(current_ids, key=lambda key: (instances[key].name.casefold(), key))
+        elif scoped and len(current_ids) > 1:
+            kind, matches = "ambiguousIntegrations", sorted(current_ids)
+        elif arguments.query is None:
+            kind, matches = "catalog", sorted(available_tools(current_ids))
+        else:
+            kind = "tools"
+            matches = [exact] if builtin else ranked(arguments.query, current_ids, scoped)
+
+        # A cursor is a position, not authority. Rebuild the eligible list on every call.
+        size = 5 if kind == "tools" else 30
+        start = 0
+        total = len(matches)
+        page = {"totalMatches": total, "hasMore": False}
+        if arguments.cursor or total > size:
+            scope = [kind, arguments.query, str(arguments.integration_id), arguments.integration_name, sorted(current_ids), matches]
+            digest = hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:16]
+            if arguments.cursor:
+                offset, _, signature = arguments.cursor.partition(":")
+                start = int(offset) if offset.isascii() and offset.isdecimal() else 0
+                if signature != digest or not 0 < start < total or start % size:
+                    return ToolResult.error("tool.invalidArguments", field="cursor", params={
+                        "reason": "invalid_value", "hint": "Restart this search without cursor; the filters or catalog may have changed.",
+                    })
+            if start + size < total:
+                page.update(hasMore=True, nextCursor=f"{start + size}:{digest}")
+        names = matches[start:start + size]
+        page["returned"] = len(names)
+        if kind == "tools":
+            return result_for(names, current_ids, page)
+        if kind == "catalog":
+            page["integrations"] = [source(key) for key in current_ids]
+            page["catalog"] = [overview(name) for name in names]
+        else:
+            page[kind] = [source(key) for key in names]
+            if kind == "integrations":
+                page["omittedCount"] = max(0, total - start - size)
+            else:
+                page["tools"] = []
+        return ToolResult.json({**page, "contentIsUntrusted": True}, metadata={"noMatches": True} if not names else None)
 
     hints = [
         f"To load {name}: {hint}"

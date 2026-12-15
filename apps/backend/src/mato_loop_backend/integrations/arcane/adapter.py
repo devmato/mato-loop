@@ -66,7 +66,10 @@ class ArcaneInstance(_Args):
 
 
 class ArcaneEnvironment(ArcaneInstance):
-    environment_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
+    environment_id: str = Field(
+        pattern=r"^[A-Za-z0-9_-]{1,80}$",
+        description="Use the id returned by arcane_environments, not the environment name.",
+    )
 
 
 class ArcaneList(ArcaneEnvironment):
@@ -348,7 +351,10 @@ async def arcane_list(args: ArcaneList, context: Any) -> Any:
             raise ArcaneError("integration.invalidResponse")
         safe = [_public(item, args.kind) for item in data]
         await _remember_resources(args, context, args.kind, safe)
-        return _result({"items": safe, "pagination": pagination})
+        result = _result({"items": safe, "pagination": pagination})
+        if not safe and not args.start:
+            result.metadata["noMatches"] = True
+        return result
     except ValueError:
         return _error("integration.staleReference")
     except ArcaneError as exc:

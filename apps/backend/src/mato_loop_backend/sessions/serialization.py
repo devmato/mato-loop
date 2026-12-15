@@ -36,7 +36,6 @@ from mato_loop_backend.web.fetch import WebFetchError, canonicalize_url
 
 LAST_MESSAGE_AT_UNSET = object()
 _TOOL_PREVIEW_BYTES = 2_000
-_TOOL_RESULT_SUMMARY_KEYS = {"error", "isError", "code", "session"}
 _PUBLIC_WARNING_CODES = {
     "privacy.placeholderRestorationIncomplete", "privacy.toolCallRepairing", "agent.toolCallLimitReached",
 }
@@ -393,44 +392,37 @@ def _control_center_file_view_payload(
     }
 
 
-def _tool_result_summary(content: str) -> dict[str, Any]:
-    """Keep display metadata independent of a potentially incomplete JSON preview."""
-    # Only JSON objects can carry summary metadata.
-    if not content or content[0] not in "{ \t\r\n":
-        return {"error": None}
-    # Skip a canonical one-string object only when its sole key is unescaped and
-    # unrelated to the summary. Ambiguous shapes still use the full JSON parser.
-    if content.startswith('{"') and content.endswith('"}'):
-        key_end = content.find('"', 2, 32)
-        if key_end != -1 and content.startswith(': "', key_end + 1):
-            key = content[2:key_end]
-            if (
-                "\\" not in key and key not in _TOOL_RESULT_SUMMARY_KEYS
-                and content.find('"', key_end + 4) == len(content) - 2
-            ):
-                return {"error": None}
-    try:
-        value = json.loads(content)
-    except (ValueError, RecursionError):
-        return {"error": None}
-    if not isinstance(value, dict):
-        return {"error": None}
-    raw_error = value.get("error", value)
-    code = "mcp.callFailed" if value.get("isError") is True else (
-        raw_error.get("code") if isinstance(raw_error, dict) else None
-    )
+def _tool_result_summary(content: str, host: dict[str, Any]) -> dict[str, Any]:
+    """Use the recorded outcome for both previews and full results, never a data field named code."""
+    code = host.get("errorCode")
+    legacy = not host.get("toolName") and not code
+    value = {}
+    if legacy or host.get("toolName") == "session_read" or (code and code != "mcp.callFailed"):
+        try:
+            parsed = json.loads(content)
+            if isinstance(parsed, dict):
+                value = parsed
+        except (ValueError, RecursionError):
+            pass
+    raw_error = value.get("error")
+    if not isinstance(raw_error, dict):
+        raw_error = {}
+    if legacy:
+        code = "mcp.callFailed" if value.get("isError") is True else raw_error.get("code")
+    if raw_error.get("code") != code or code == "mcp.callFailed":
+        raw_error = {}
     error = None
     if isinstance(code, str):
         # Error parameters can themselves contain the entire tool output. Never
         # copy arbitrary containers or unbounded strings into a compact response.
-        params = raw_error.get("params") if isinstance(raw_error, dict) else None
+        params = raw_error.get("params")
         bounded_params = {
             key: parameter[:128] if isinstance(parameter, str) else parameter
             for key, parameter in islice(params.items(), 8)
             if isinstance(key, str) and len(key) <= 80
             and (parameter is None or isinstance(parameter, (str, bool, int, float)))
         } if isinstance(params, dict) else None
-        field = raw_error.get("field") if isinstance(raw_error, dict) else None
+        field = raw_error.get("field")
         error = describe_error(
             code if len(code) <= 160 else None,
             field=field[:200] if isinstance(field, str) else None,
@@ -438,7 +430,19 @@ def _tool_result_summary(content: str) -> dict[str, Any]:
         ).payload()
     session = value.get("session")
     title = session.get("title") if isinstance(session, dict) else None
-    return {"error": error, **({"summary": title[:140]} if isinstance(title, str) else {})}
+    if code in ("permission.denied", "permission.userDenied"):
+        status = "denied"
+    elif code == "tool.executionInterrupted":
+        status = "interrupted"
+    elif code in ("tool.superseded", "tool.skippedAfterUserDenial", "agent.repeatedToolCall"):
+        status = "skipped"
+    elif error:
+        status = "failed"
+    elif host.get("partial"):
+        status = "partial"
+    else:
+        status = "noMatches" if host.get("noMatches") else "completed"
+    return {"status": status, "error": error, **({"summary": title[:140]} if isinstance(title, str) else {})}
 
 
 def tool_calls_payload(item: Message, *, compact: bool) -> dict[str, Any]:
@@ -521,14 +525,13 @@ def message_payload(
         else canonical_assistant_content(item.content) if item.role == "assistant"
         else item.content
     )
-    compact_fields = {}
+    compact_fields = {"resultSummary": _tool_result_summary(content, runtime_data)} if item.role == "tool" else {}
     if compact and item.role == "tool":
         preview = content[:_TOOL_PREVIEW_BYTES].encode("utf-8")[:_TOOL_PREVIEW_BYTES].decode("utf-8", errors="ignore")
         if len(preview) < len(content):
             compact_fields.update({
                 "contentTruncated": True,
                 "sessionId": str(item.session_id),
-                "resultSummary": _tool_result_summary(content),
             })
             content = preview
     return {

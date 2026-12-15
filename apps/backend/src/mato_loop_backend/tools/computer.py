@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import re
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -11,6 +11,7 @@ from sqlalchemy import select
 import mato_loop_backend.files.access as files_access
 import mato_loop_backend.tools.access as tools_access
 import mato_loop_backend.tools.administrator as administrator
+from mato_loop_backend.error_contract import error_payload
 from mato_loop_backend.events import run_events
 from mato_loop_backend.execution import (
     DirectoryResult,
@@ -238,6 +239,28 @@ async def _change_directory(
     return ToolResult.json({"currentDirectory": result.path})
 
 
+def _standalone_search(command: str, inspection: ShellInspectResult | None) -> bool:
+    if not inspection or not inspection.analysis_complete or not inspection.read_only or len(inspection.commands) != 1:
+        return False
+    # Inspection tokens omit shell operators such as negation and redirection.
+    tokens = inspection.commands[0].tokens
+    if command.split(maxsplit=1)[:1] != tokens[:1] or any(c in command for c in "\r\n;|&!<>()$`#*?[]{}~"):
+        return False
+    # Only ordinary search options, never quiet modes or external helpers.
+    match tokens:
+        case ["grep", *args]:
+            short_flags = r"-[niFwHErR]+"
+        case ["rg", *args] | ["git", "grep", *args]:
+            short_flags = r"-[niFwH]+"
+        case _:
+            return False
+    return any(not arg.startswith("-") for arg in args) and all(
+        not arg.startswith("-") or re.fullmatch(short_flags, arg)
+        or arg in {"--", "-e", "--fixed-strings", "--ignore-case", "--line-number"}
+        for arg in args
+    )
+
+
 async def _capture_process(
     context: ToolContext,
     operation: str,
@@ -301,35 +324,38 @@ async def _capture_process(
         finally:
             truncated = (result.stdout_truncated or result.stderr_truncated) if result else bool(redacted_values)
             safe_output = redact_process_output(output, redacted_values, truncated=truncated)
+            no_matches = result is not None and (
+                result.exit_code == 1 and not result.timed_out
+                and not (result.stdout_bytes or result.stderr_bytes or truncated)
+                and not any(output.values()) and not redacted_values and operation != "administrator.run"
+                and _standalone_search(command, inspection)
+            )
+            search_outcome = {"noMatches": True} if no_matches else {}
             if job:
-                job.set_output({**safe_output, "truncated": truncated})
+                job.set_output({**safe_output, "truncated": truncated, **search_outcome})
             for channel, text in safe_output.items():
                 if delta := text[len(published_output[channel]):]:
                     await emit(channel, delta)
+    failed = result.exit_code != 0 and not no_matches
     if job:
-        await job.finish(
-            "timed_out" if result.timed_out else "failed" if result.exit_code != 0 else "completed",
-            result.exit_code,
-        )
-    error = (ToolResult.error("process.timedOut" if result.timed_out else "process.commandFailed")
-             if result.timed_out or result.exit_code != 0 else None)
+        await job.finish("timed_out" if result.timed_out else "failed" if failed else "completed", result.exit_code)
+    error = "process.timedOut" if result.timed_out else "process.commandFailed" if failed else None
+    metadata = {"shellExecution": {"id": execution.id, "startedAt": execution.started_at.isoformat()}, **search_outcome}
+    if error:
+        metadata["errorCode"] = error
     tool_result = ToolResult.json(
         {
             **result.model_dump(by_alias=True),
+            **search_outcome,
             "requestedArguments": requested_arguments,
             "executedArguments": executed_arguments,
             "userEdited": requested_arguments != executed_arguments,
-            "output": {
-                **safe_output,
-                "truncated": truncated,
-            },
-            **(json.loads(error.content) if error is not None else {}),
+            "output": {**safe_output, "truncated": truncated},
+            **(error_payload(error) if error else {}),
         },
-        metadata={"shellExecution": {"id": execution.id, "startedAt": execution.started_at.isoformat()}},
+        metadata=metadata,
     )
-    if error is not None:
-        tool_result.is_error = True
-        tool_result.metadata.update(error.metadata)
+    tool_result.is_error = error is not None
     return tool_result
 
 
@@ -651,11 +677,10 @@ SHELL_RUN = ToolDefinition(
              "mutation; side effects remain possible. Incomplete analysis is separate. Normal consent binds computer and category. "
              "Users may edit commands; results identify edits. Without timeout, ordinary interactive commands "
              "on compatible agents have no default time limit; other commands and older agents keep their default. "
-             "Nonzero exits/timeouts return errors with bounded output. In interactive chat use background=true "
-             "on request or for long commands when independent work can continue or the chat should stay free. "
-             "Keep short commands needed immediately in the foreground. Users or their preferences can also "
-             "background a waiting command. A job ID is not success. Continue only independent work until the "
-             "host delivers the result; do not poll or rerun it. "
+             "Nonzero exits/timeouts return errors with bounded output unless noMatches=true (search exit 1). "
+             "In chat use background=true on request or for long commands to allow parallel work or keep chat free. "
+             "Keep short blocking commands in the foreground. Users or preferences may background a pending command. "
+             "A job ID is not success. Until the host delivers results, work independently; never poll or rerun. "
              "elevated=true runs as administrator with the same category checks. Use environment references; "
              "sudo preserves only explicitly named variables. Omit sudo_password_ref to reuse authentication "
              "or request missing administrator input directly. Pass an existing matching reference explicitly; "

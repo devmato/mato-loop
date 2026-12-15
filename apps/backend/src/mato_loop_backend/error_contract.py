@@ -375,6 +375,10 @@ _MESSAGES = {
     "integration.resourceDiscoveryFailed": "The integration resources could not be loaded.",
     "integration.resourcePoliciesUnsupported": "The integration has no configurable resources.",
     "integration.responseTooLarge": "The integration response is too large.",
+    "integration.resourceUnavailable": (
+        "The selected resource could not be used for this action. The action was not executed. "
+        "Check the reference against the accessible resources for this connection."
+    ),
     "integration.staleReference": (
         "The item reference is outdated or does not belong to the named container. List or "
         "search the items again to obtain a current reference, then retry. Do not reuse a "

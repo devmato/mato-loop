@@ -51,8 +51,9 @@ describe('API error messages', () => {
     } } })).toBe('Der Patch ist ungültig (Patch-Zeile 5). Prüfe die Dateimarker und die mit Leerzeichen, + oder - beginnenden Änderungszeilen.')
   })
   it.each([
-    ['tool.invalidArguments', 'invalid_type', 'Ein Tool-Argument hat den falschen Datentyp.'],
-    ['tool.invalidArguments', 'too_long', 'Ein Tool-Argument ist länger als erlaubt oder enthält zu viele Einträge.'],
+    ['tool.invalidArguments', 'invalid_type', 'Ein Tool-Argument hat den falschen Datentyp. Feld: patchText.'],
+    ['tool.invalidArguments', 'too_long', 'Ein Tool-Argument ist länger als erlaubt oder enthält zu viele Einträge. Feld: patchText.'],
+    ['tool.unavailable', 'project_required', 'Dieses Tool benötigt eine Sitzung in einem Projekt.'],
     ['integration.requestFailed', 'remote_rejected', 'Die Integration hat die Anfrage abgelehnt. Prüfe die Eingaben und die Anforderungen des Dienstes.']
   ])('explains %s with reason %s without exposing external details', (code, reason, expected) => {
     expect(apiErrorMessage({ error: { code, field: 'patchText', params: { reason, hint: 'private detail' } } })).toBe(expected)

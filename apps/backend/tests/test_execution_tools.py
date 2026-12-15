@@ -2814,6 +2814,30 @@ async def test_managed_delete_preparation_keeps_the_delete_category(tmp_path):
     assert requests[0].effective_session_grants[0].capability == "category.delete"
 
 
+@pytest.mark.parametrize("command,empty", [
+    ("rg -n missing src", True), ("grep -rE missing src", True), ("git grep missing", True),
+    ("rg -n missing src && false", False), ("grep -q missing src", False),
+])
+async def test_shell_search_no_matches_preserves_exit_code(tmp_path, command, empty) -> None:
+    call = ToolCall("shell", "shell_run", {"command": command})
+    client = FakeExecutionClient({
+        "shell.inspect": ShellInspectResult(
+            required_categories=["read"], targets=[], analysis_complete=True, classification="read", read_only=True,
+            commands=[{"tokens": command.partition(" &&")[0].split(), "classification": "read"}],
+            inspection_revision="a" * 64,
+        ),
+        "shell.run": ProcessResult(
+            exit_code=1, timed_out=False, duration_ms=1, stdout_bytes=0, stderr_bytes=0,
+            stdout_truncated=False, stderr_truncated=False,
+        ),
+    }, {"shell.inspect", "shell.run"})
+    result = await _tools(client.operations).execute(call, _context(tmp_path, call, client))
+    payload = json.loads(result.content)
+    assert (result.is_error, result.metadata.get("noMatches", False), payload.get("noMatches", False), payload["exitCode"]) == (
+        not empty, empty, empty, 1,
+    )
+
+
 @pytest.mark.parametrize("timeout,interactive_wire", [(None, False), (None, True), (0.25, True), (3600, True)])
 @pytest.mark.parametrize(
     ("exit_code", "timed_out", "error_code"),

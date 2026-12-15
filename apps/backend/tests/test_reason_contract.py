@@ -151,8 +151,8 @@ async def test_unroutable_dispatch_calls_keep_distinct_repeat_signatures(monkeyp
 
     errors = [json.loads(message.content)["error"] for message in _tool_messages(db)]
     assert [(error["code"], error.get("field")) for error in errors] == [
-        ("tool.invalidArguments", "name"), ("tool.invalidArguments", None), ("tool.unavailable", None),
-        ("tool.unavailable", None), ("agent.repeatedToolCall", None),
+        ("tool.invalidArguments", "name"), ("tool.invalidArguments", None), ("tool.unavailable", "name"),
+        ("tool.unavailable", "name"), ("agent.repeatedToolCall", None),
     ]
     for serialize, history_key in ((_chat_body, "messages"), (_responses_body, "input")):
         bodies = [serialize(ProviderRequest(

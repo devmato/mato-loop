@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { apiErrorMessage } from '../src/utils/api-errors'
 
 import {
   approvalPresentationKind,
+  groupToolStatus,
   memoryWriteContent,
   parseToolResult,
   shellCommand,
@@ -17,7 +19,7 @@ describe('tool display', () => {
   it('preserves error status without parsing incomplete compact JSON', () => {
     const result = {
       content: '{"output":"incomplete', contentTruncated: true,
-      resultSummary: { error: { code: 'permission.denied' } }
+      resultSummary: { status: 'denied', error: { code: 'permission.denied' } }
     }
     expect(toolStatus({ result }).name).toBe('denied')
   })
@@ -462,14 +464,15 @@ describe('tool display', () => {
 
   it('translates structured tool errors and derives their status', () => {
     const result = {
-      content: JSON.stringify({
+      resultSummary: {
+        status: 'failed',
         error: {
           code: 'provider.timeout',
           params: { timeoutSeconds: 300, retryable: true }
         }
-      })
+      }
     }
-    expect(parseToolResult(result.content).errorMessage)
+    expect(apiErrorMessage(result.resultSummary.error))
       .toBe('Der Provider hat nicht innerhalb von 300 Sekunden geantwortet.')
     expect(toolStatus({ result })).toMatchObject({ name: 'failed', color: 'negative' })
   })
@@ -481,8 +484,14 @@ describe('tool display', () => {
   })
 
   it('recognizes MCP tool failures without relying on their untrusted error text', () => {
-    const result = { content: JSON.stringify({ isError: true, content: [{ type: 'text', text: 'private remote detail' }] }) }
-    expect(parseToolResult(result.content).errorMessage).toBe('Der Aufruf des MCP-Tools ist fehlgeschlagen.')
+    const result = { resultSummary: { status: 'failed', error: { code: 'mcp.callFailed' } }, content: 'private remote detail' }
+    expect(apiErrorMessage(result.resultSummary.error)).toBe('Der Aufruf des MCP-Tools ist fehlgeschlagen.')
     expect(toolStatus({ result }).name).toBe('failed')
+  })
+
+  it('counts an empty search as success even when the data includes a code', () => {
+    const empty = { result: { content: '{"code":"OK"}', resultSummary: { status: 'noMatches' } } }
+    const failed = { result: { resultSummary: { status: 'failed' } } }
+    expect([toolStatus(empty).label, groupToolStatus([empty, failed]).label]).toEqual(['Keine Treffer', 'Teilweise erfolgreich'])
   })
 })

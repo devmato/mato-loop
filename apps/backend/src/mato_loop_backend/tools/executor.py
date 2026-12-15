@@ -88,6 +88,10 @@ def _rejected_arguments(*, field: str | None = None, params: dict[str, Any] | No
     return result
 
 
+def _unavailable(reason: str) -> ToolResult:
+    return ToolResult.error("tool.unavailable", params={"reason": reason, "executed": False})
+
+
 async def execute_definition(
     self, call: ToolCall, context: ToolContext, tool: BoundTool, *, permissions_only: bool = False,
 ) -> ToolResult:
@@ -96,46 +100,42 @@ async def execute_definition(
     context.bound_options = dict(tool.selected_options)
     browser_requests: tuple[PermissionRequest, ...] = ()
     diagnostic_owner = None
+    revisions = dict(tool.integration_revisions)
+
+    def binding_unavailable() -> ToolResult:
+        return ToolResult.error("tool.unavailable", field=definition.instance_argument, params={
+            "reason": "connection_unavailable", "executed": False,
+            "hint": "Use search_tools to check the currently offered connection and its exact ID.",
+        })
 
     if not _tool_available(definition.name, context.tool_settings):
-        return ToolResult.error("tool.unavailable")
+        return _unavailable("tool_disabled")
 
-    async def integration_is_current(selected_id: str | None) -> bool:
-        if selected_id is None:
-            return True
+    async def refresh_access() -> ToolResult | None:
+        from mato_loop_backend.tools.access import profile_tool_settings
+
+        context.tool_settings = await profile_tool_settings(context)
+        if context.tool_settings._agent_profile_unavailable:
+            return _unavailable("profile_unavailable")
+        if not _tool_available(definition.name, context.tool_settings):
+            return _unavailable("tool_disabled")
+        return None
+
+    async def integrations_current(ids: tuple[str, ...]) -> bool:
         current_integrations = await context.current_integrations()
-        current_instance = next(
-            (
-                instance
-                for instance in current_integrations.instances
-                if str(instance.id) == selected_id
-            ),
-            None,
-        )
-        current_revision = (
-            _model_revision(current_instance)
-            if current_instance is not None
-            else None
-        )
-        expected_revision = (
-            dict(tool.integration_revisions).get(selected_id)
-            if tool.integration_revisions
-            else tool.source_revision
-        )
-        return current_revision == expected_revision and any(
-            contribution.name == definition.name
-            and (
-                contribution.integration_id == selected_id
-                or selected_id in contribution.integration_ids
-            )
-            for contribution in self._contributions_resolver(
-                current_integrations
-            ).tools
-        )
+        instances = {str(item.id): item for item in current_integrations.instances if item.enabled}
+        for key in ids:
+            expected = revisions.get(key) if revisions else tool.source_revision
+            if key not in instances or _model_revision(instances[key]) != expected:
+                return False
+        for item in self._contributions_resolver(current_integrations).tools:
+            if item.name == definition.name:
+                return set(ids).issubset((*item.integration_ids, item.integration_id))
+        return False
 
     async def resolve_resource(
         selected_id: str, resource_key: str, capabilities: set[str]
-    ) -> IntegrationResource | None:
+    ) -> IntegrationResource | ToolResult:
         current_integrations = await context.current_integrations()
         instance = next(
             (
@@ -150,12 +150,12 @@ async def execute_definition(
             or instance.owner_id not in (None, context.session.user_id)
             or _model_revision(instance) != context.bound_options["binding_revision"]
         ):
-            return None
+            return binding_unavailable()
         adapter = integration_adapter(
             instance.integration_type, instance.adapter_type
         )
         if adapter is None or adapter.resource_loader is None:
-            return None
+            return binding_unavailable()
         credential = None
         if instance.credential_id is not None:
             record = await load_credential(
@@ -164,17 +164,17 @@ async def execute_definition(
                 owner_id=instance.owner_id,
             )
             if record is None:
-                return None
+                return binding_unavailable()
             credential = read_credential(record)
         try:
             resources = await adapter.resources(instance, credential)
-        except Exception:
+        except Exception as exc:
             logger.warning(
-                "Resource discovery for integration %s failed",
-                selected_id,
-                exc_info=True,
+                "Resource discovery for integration %s failed: %s", selected_id, type(exc).__name__,
             )
-            return None
+            return ToolResult.error("integration.resourceDiscoveryFailed", params={
+                "executed": False, "hint": "Check resource discovery before changing the reference.",
+            })
         resource = next((item for item in resources if item.key == resource_key), None)
         if (
             resource is None
@@ -184,18 +184,23 @@ async def execute_definition(
             )
             or capabilities & resource.hard_unavailable_capabilities
         ):
-            return None
+            # Do not distinguish a hidden resource from a missing one or enumerate keys.
+            field = definition.resource_argument
+            spec = definition.arguments_model.model_fields.get(field) if definition.arguments_model and field else None
+            return ToolResult.error("integration.resourceUnavailable", field=field, params={
+                "executed": False, **({"hint": spec.description} if spec and spec.description else {}),
+            })
         return resource
 
-    if tool.source_id is not None and not await integration_is_current(tool.source_id):
-        return ToolResult.error("tool.unavailable")
+    if tool.source_id is not None and not await integrations_current((tool.source_id,)):
+        return binding_unavailable()
     if definition.requires_memory and not context.memory_read_enabled:
-        return ToolResult.error("tool.unavailable")
+        return _unavailable("memory_read_unavailable")
     if definition.requires_memory_write and not context.memory_write_enabled:
-        return ToolResult.error("tool.unavailable")
+        return _unavailable("memory_write_unavailable")
     if definition.required_capability == "project.coding":
         if context.session.project_id is None:
-            return ToolResult.error("tool.unavailable")
+            return _unavailable("project_required")
     elif definition.required_capability is not None:
         try:
             current_settings, _profile = await load_agent_profile_tools(
@@ -205,7 +210,7 @@ async def execute_definition(
                 context.model_trust_level,
             )
         except AgentProfileUnavailable:
-            return ToolResult.error("tool.unavailable")
+            return _unavailable("profile_unavailable")
         from mato_loop_backend.agent.subagents import apply_delegation_ceiling
 
         context.tool_settings = apply_delegation_ceiling(
@@ -226,7 +231,7 @@ async def execute_definition(
                 ai_settings, active_model_id=context.model_id
             ),
         ):
-            return ToolResult.error("tool.unavailable")
+            return _unavailable("capability_unavailable")
     raw_arguments = call.arguments
     omitted_field = _omitted_file_argument(call.name, raw_arguments)
     if omitted_field is not None:
@@ -251,7 +256,7 @@ async def execute_definition(
     except DynamicToolArgumentsError as exc:
         return _rejected_arguments(field=exc.field, params=exc.params)
     except (SchemaError, Unresolvable):
-        return ToolResult.error("tool.unavailable")
+        return _unavailable("invalid_schema")
     except (ValidationError, JsonSchemaValidationError) as exc:
         for error in exc.errors(include_url=False, include_input=False) if isinstance(exc, ValidationError) else ():
             if error["type"] == "question_placeholder_not_allowed":
@@ -263,7 +268,6 @@ async def execute_definition(
         result.metadata["argumentsRejected"] = True
         return result
     selected_integration_id = tool.source_id
-    aggregate_integration_ids: tuple[str, ...] = ()
     if definition.instance_argument is not None:
         try:
             selected_integration_id = str(
@@ -271,31 +275,16 @@ async def execute_definition(
             )
         except (AttributeError, TypeError, ValueError):
             return _rejected_arguments(field=definition.instance_argument, params={"reason": "invalid_uuid"})
-        if selected_integration_id not in dict(tool.integration_revisions):
-            return ToolResult.error("tool.unavailable")
-    elif tool.integration_revisions:
-        aggregate_integration_ids = tuple(
-            integration_id for integration_id, _revision in tool.integration_revisions
-        )
-        if not all(
-            [
-                await integration_is_current(integration_id)
-                for integration_id in aggregate_integration_ids
-            ]
-        ):
-            return ToolResult.error("tool.unavailable")
-        context.bound_options["integration_ids"] = aggregate_integration_ids
-    if definition.instance_argument is not None and not await integration_is_current(
-        selected_integration_id
-    ):
-        return ToolResult.error("tool.unavailable")
+        if selected_integration_id not in revisions:
+            return binding_unavailable()
+    bound_ids = (selected_integration_id,) if selected_integration_id is not None else tuple(revisions)
+    if revisions and not await integrations_current(bound_ids):
+        return binding_unavailable()
     if selected_integration_id is not None:
         context.bound_options["integration_id"] = selected_integration_id
-        context.bound_options["binding_revision"] = (
-            dict(tool.integration_revisions).get(selected_integration_id)
-            if tool.integration_revisions
-            else tool.source_revision
-        )
+        context.bound_options["binding_revision"] = revisions.get(selected_integration_id) if revisions else tool.source_revision
+    elif bound_ids:
+        context.bound_options["integration_ids"] = bound_ids
     try:
         if permissions_only and definition.authorization_factory is None:
             from mato_loop_backend.tools.permissions import (
@@ -304,24 +293,16 @@ async def execute_definition(
             )
 
             return await authorize_session_requests(context, await builtin_permissions(arguments, context, call.name))
-        if definition.actions and (
-            selected_integration_id is not None or aggregate_integration_ids
-        ):
+        if definition.actions and bound_ids:
             if definition.authorization_factory is None:
-                return ToolResult.error("tool.unavailable")
+                return _unavailable("authorization_unavailable")
             resource_key = None
             if definition.resource_argument is not None:
                 resource_key = getattr(arguments, definition.resource_argument, None)
                 if not isinstance(resource_key, str) or not resource_key:
                     return _rejected_arguments(field=definition.resource_argument, params={"reason": "invalid_choice"})
-            from mato_loop_backend.tools.access import profile_tool_settings
-
-            context.tool_settings = await profile_tool_settings(context)
-            if (
-                context.tool_settings._agent_profile_unavailable
-                or not _tool_available(definition.name, context.tool_settings)
-            ):
-                return ToolResult.error("tool.unavailable")
+            if blocked := await refresh_access():
+                return blocked
             requests = definition.authorization_factory(arguments, context)
             if inspect.isawaitable(requests):
                 requests = await requests
@@ -348,7 +329,7 @@ async def execute_definition(
             if not definition.actions_satisfied(
                 {request.capability for request in requests}
             ):
-                return ToolResult.error("tool.unavailable")
+                return _unavailable("authorization_unavailable")
             if resource_key is not None:
                 if self._policy_resolver is not None and any(
                     self._policy_resolver(
@@ -369,8 +350,8 @@ async def execute_definition(
                 resource = await resolve_resource(
                     selected_integration_id, resource_key, declared
                 )
-                if resource is None:
-                    return ToolResult.error("tool.unavailable")
+                if isinstance(resource, ToolResult):
+                    return resource
                 requests = tuple(
                     replace(
                         request,
@@ -398,42 +379,27 @@ async def execute_definition(
                 for request in requests:
                     if not await self.allow(context, request):
                         return ToolResult.error("permission.denied")
-            if selected_integration_id is not None:
-                if not await integration_is_current(selected_integration_id):
-                    return ToolResult.error("tool.unavailable")
-            elif not all(
-                [
-                    await integration_is_current(integration_id)
-                    for integration_id in aggregate_integration_ids
-                ]
-            ):
-                return ToolResult.error("tool.unavailable")
+            if not await integrations_current(bound_ids):
+                return binding_unavailable()
             if resource_key is not None:
                 resource = await resolve_resource(
                     selected_integration_id, resource_key, declared
                 )
-                if resource is None:
-                    return ToolResult.error("tool.unavailable")
+                if isinstance(resource, ToolResult):
+                    return resource
                 context.bound_resource = resource
         if tool.source_type == "integration":
-            from mato_loop_backend.tools.access import profile_tool_settings
-
             # Aggregate handlers filter resource data using these policies after approval.
-            context.tool_settings = await profile_tool_settings(context)
-            if not _tool_available(definition.name, context.tool_settings):
-                return ToolResult.error("tool.unavailable")
+            if blocked := await refresh_access():
+                return blocked
             if (definition.policy_resource_key is not None and selected_integration_id is not None
                     and not self._actions_enabled(definition, context.tool_settings, selected_integration_id)):
                 return ToolResult.error("permission.denied")
-            context.integration_settings = await context.current_integrations()
-            bound_ids = set(aggregate_integration_ids)
-            if selected_integration_id is not None:
-                bound_ids.add(selected_integration_id)
             context.integration_settings = filter_agent_profile_integrations(
-                context.integration_settings, None, allowed_ids=bound_ids
+                await context.current_integrations(), None, allowed_ids=bound_ids
             )
-            if bound_ids != {str(item.id) for item in context.integration_settings.instances}:
-                return ToolResult.error("tool.unavailable")
+            if set(bound_ids) != {str(item.id) for item in context.integration_settings.instances}:
+                return binding_unavailable()
         if browser_requests and any(
             key.startswith("browser_approved:") for key in context.approval_resolution
         ):
@@ -442,9 +408,9 @@ async def execute_definition(
                 if await context.ask_handler(request, check_only=True) != PermissionDecision.ALLOW:
                     return ToolResult.error("permission.denied")
         if permissions_only:
-            return ToolResult.json({"permissionsReady": True, "executed": False}) if (
-                selected_integration_id is not None or aggregate_integration_ids
-            ) else ToolResult.error("permission.preflightUnavailable")
+            if not bound_ids:
+                return ToolResult.error("permission.preflightUnavailable")
+            return ToolResult.json({"permissionsReady": True, "executed": False})
         if handler_started := getattr(context, "handler_started", None):
             # Serial preparation may refresh the shared ORM session during handler I/O.
             diagnostic_owner = (context.session.user_id, context.session.id)
@@ -468,12 +434,13 @@ async def execute_definition(
     ) as exc:
         if isinstance(exc, ExecutionClientError) and exc.code == "tool.invalidArguments":
             return _rejected_arguments(field=exc.field, params=exc.params)
+        if isinstance(exc, (ArcaneError, TbsDeskError)):
+            params = exc.params if isinstance(exc, ArcaneError) else None
+            return ToolResult.error(exc.code, params=params or remote_error_params(exc.status_code))
         return ToolResult.error(
             exc.code,
             field=exc.field if isinstance(exc, (ExecutionClientError, RootFileError, MailError)) else None,
-            params=exc.params if isinstance(exc, (WebFetchError, ExecutionClientError, RootFileError, MailError)) else (
-                remote_error_params(exc.status_code) if isinstance(exc, (ArcaneError, TbsDeskError)) else None
-            ),
+            params=exc.params if isinstance(exc, (WebFetchError, ExecutionClientError, RootFileError, MailError)) else None,
         )
     except ProviderError as exc:
         return ToolResult.error(exc.public_code, params=exc.params)

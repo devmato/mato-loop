@@ -1379,6 +1379,7 @@
 }
 
 .tool-call__status--approval,
+.tool-call__status--partial,
 .tool-call__status--interrupted {
   color: var(--q-warning);
 }

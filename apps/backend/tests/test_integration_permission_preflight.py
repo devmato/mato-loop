@@ -1,10 +1,11 @@
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import mato_loop_backend.tools.access as mock_tools_access
 import mato_loop_backend.tools.catalog as mock_tools_catalog
@@ -34,7 +35,7 @@ from mato_loop_backend.tools.contracts import ToolResult
 
 class _Arguments(BaseModel):
     integration_id: UUID
-    resource_key: str
+    resource_key: str = Field(description="Use the key from the resource list.")
 
 
 class _Config(BaseModel):
@@ -191,7 +192,12 @@ async def test_unavailable_resource_never_executes(preflight, failure, while_wai
     result = await case.effective.execute(case.call, case.context)
 
     assert result.is_error
-    assert result.metadata == {"errorCode": "tool.unavailable"}
+    error = json.loads(result.content)["error"]
+    discovery = failure == "discovery_error"
+    assert result.metadata == {"errorCode": "integration.resourceDiscoveryFailed" if discovery else "integration.resourceUnavailable"}
+    assert error["params"]["executed"] is False
+    if not discovery:
+        assert error["field"] == "resource_key" and error["params"]["hint"] == "Use the key from the resource list."
     assert "host-only" not in repr(result)
     assert case.context.ask_handler.await_count == int(while_waiting)
     assert case.loader.await_count == 1 + int(while_waiting)

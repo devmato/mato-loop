@@ -106,7 +106,7 @@ describe('subagent inspector navigation and presentation', () => {
       activity: { phase: 'waiting_model', tool: 'write_file', toolCallId: 'rejected' },
       history: { entries: [
         { key: 'saved', type: 'tool', tool: { id: 'saved', name: 'write_file', arguments: { path: 'saved.txt' } }, result: { content: '{}' } },
-        { key: 'denied', type: 'tool', tool: { id: 'denied', name: 'write_file', arguments: { path: 'denied.txt' } }, result: { content: '{"error":{"code":"permission.denied"}}' } },
+        { key: 'denied', type: 'tool', tool: { id: 'denied', name: 'write_file', arguments: { path: 'denied.txt' } }, result: { resultSummary: { status: 'denied', error: { code: 'permission.denied' } } } },
         { key: 'rejected', type: 'tool', tool: { id: 'rejected', name: 'write_file', arguments: { path: 'invalid.txt' } }, result: { argumentsRejected: true, content: '{"error":{"code":"tool.invalidArguments"}}' } }
       ] }
     }) })
@@ -121,7 +121,7 @@ describe('subagent inspector navigation and presentation', () => {
       tools: [...root.querySelectorAll('.tool-call__header .work-history__activity-summary')].map((element) => element.textContent),
       activity: root.querySelector('.activity-shimmer')?.textContent,
       count: root.querySelector('.work-history__tool-group-header .work-history__activity-summary')?.textContent
-    }).toEqual({ tools: expanded ? ['saved.txt', 'denied.txt'] : [], activity: 'Verarbeite Anfrage', count: expanded ? '· 2' : undefined })
+    }).toEqual({ tools: expanded ? ['saved.txt', 'denied.txt'] : [], activity: 'Verarbeite Anfrage', count: expanded ? '· 2 · Teilweise erfolgreich' : undefined })
   })
 
   it.each([
@@ -307,7 +307,7 @@ describe('subagent inspector navigation and presentation', () => {
 
     output.value = { stdout: 'first\n\x1b[31mdone\x1b[0m\n', stderr: 'warning\n' }
     await nextTick()
-    interrupted.value = { content: JSON.stringify({ error: { code: 'tool.executionInterrupted' } }) }
+    interrupted.value = { resultSummary: { status: 'interrupted', error: { code: 'tool.executionInterrupted' } } }
     await nextTick()
     await new Promise((resolve) => terminal.write('', resolve))
     expect(Array.from({ length: 5 }, (_, index) => terminal.buffer.active.getLine(index).translateToString(true)))
@@ -632,10 +632,10 @@ describe('subagent inspector navigation and presentation', () => {
           activeDurationMs: 296_000,
           entries: [{
             key: 'failed', type: 'tool', tool: { id: 'failed', name: 'build_skill' },
-            result: { content: '{"error":{"code":"tool.executionFailed"}}' }
+            result: { resultSummary: { status: 'failed', error: { code: 'tool.executionFailed' } } }
           }, {
             key: 'interrupted', type: 'tool', tool: { id: 'interrupted', name: 'edit_skill' },
-            result: { content: '{"error":{"code":"tool.executionInterrupted"}}' }
+            result: { resultSummary: { status: 'interrupted', error: { code: 'tool.executionInterrupted' } } }
           }]
         }
       })
@@ -1084,7 +1084,9 @@ describe('subagent inspector navigation and presentation', () => {
         history: { entries: ['https://example.com/first', 'https://example.com/second'].map((url, index) => ({
           key: `fetch-${index}`, type: 'tool',
           tool: { id: `fetch-${index}`, name: 'webfetch', arguments: { url } },
-          result: { content: `{"error":{"code":"${index ? 'tool.executionInterrupted' : 'tool.executionFailed'}"}}` }
+          result: { resultSummary: index
+            ? { status: 'interrupted', error: { code: 'tool.executionInterrupted' } }
+            : { status: 'failed', error: { code: 'tool.executionFailed' } } }
         })) }
       })
     })
@@ -1137,7 +1139,9 @@ describe('subagent inspector navigation and presentation', () => {
     expect(root.querySelector('.tool-call__title').classList).toContain('activity-shimmer')
     entry.value = {
       ...entry.value,
-      result: { content: '{"error":{"code":"tool.executionFailed"}}' }
+      result: { content: 'private detail', resultSummary: { status: 'failed', error: {
+        code: 'integration.resourceUnavailable', field: 'environment_id', params: { hint: 'private detail' }
+      } } }
     }
     await nextTick()
     expect(root.textContent).not.toContain('Technische Argumente')
@@ -1145,14 +1149,14 @@ describe('subagent inspector navigation and presentation', () => {
     expect(root.textContent).not.toContain('Fehlgeschlagen')
     expect(root.querySelector('.tool-call__status .q-icon').textContent).toBe('error')
     expect(root.querySelector('.tool-call__status .q-icon').getAttribute('aria-label')).toBe('Fehlgeschlagen')
-    expect(root.textContent).not.toContain('Die Tool-Aktion ist fehlgeschlagen.')
+    expect(root.textContent).not.toContain('Arcane-Umgebungsliste')
     root.querySelector('.tool-call__header').click()
     await nextTick()
-    expect(root.textContent).toContain('Die Tool-Aktion ist fehlgeschlagen.')
-    expect(root.textContent).not.toContain('tool.executionFailed')
+    expect(root.textContent).toContain('ID aus der Arcane-Umgebungsliste')
+    expect(root.textContent).not.toContain('private detail')
     entry.value = {
       ...entry.value,
-      result: { content: '{"error":{"code":"tool.executionInterrupted"}}' }
+      result: { resultSummary: { status: 'interrupted', error: { code: 'tool.executionInterrupted' } } }
     }
     await nextTick()
     expect(root.textContent).not.toContain('Unterbrochen')

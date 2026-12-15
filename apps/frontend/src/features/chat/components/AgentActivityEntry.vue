@@ -30,7 +30,7 @@
           <span
             class="work-history__activity-summary"
             :aria-label="`${entry.items.length} Aufrufe`"
-          >· {{ entry.items.length }}</span>
+          >· {{ entry.items.length }}{{ resultLabel }}</span>
           <q-icon
             :name="detailsOpen ? 'expand_more' : 'chevron_right'"
             size="17px"
@@ -100,7 +100,7 @@
         class="work-history__activity-title"
         :class="{ 'tool-call__title': isTool, 'activity-shimmer': entry.active, 'work-history__activity-title--past': !entry.active }"
       >{{ identity.label }}<span v-if="entry.presentation?.duration" class="work-history__reasoning-duration text-no-wrap"> · {{ entry.presentation.duration }}</span></span>
-      <span v-if="summary" class="work-history__activity-summary" :class="{ 'tool-call__summary': isTool }">{{ summary }}</span>
+      <span v-if="summary || resultLabel" class="work-history__activity-summary" :class="{ 'tool-call__summary': isTool }">{{ summary }}{{ resultLabel }}</span>
       <q-icon
         v-if="hasDetails"
         :name="detailsOpen ? 'expand_more' : 'chevron_right'"
@@ -207,7 +207,7 @@ import MessageContent from 'src/features/chat/components/MessageContent.vue'
 import ShellToolOutput from 'src/features/chat/components/ShellToolOutput.vue'
 import SubagentRows from 'src/features/subagents/SubagentRows.vue'
 import { emptyShellJobOutput, shellJobContextKey, shellJobHasAction, shellJobStatus } from 'src/features/chat/shell-jobs'
-import { parseToolResult, shellCommand, toolIdentity, toolPresentation, toolStatus } from 'src/features/chat/tool-display'
+import { groupToolStatus, parseToolResult, shellCommand, toolIdentity, toolPresentation, toolStatus } from 'src/features/chat/tool-display'
 import { chatMessageText } from 'src/features/chat/transcript'
 
 defineOptions({ name: 'AgentActivityEntry' })
@@ -270,18 +270,12 @@ const showLiveGroupedShell = computed(() => props.entry.detailOnly && props.entr
 const shellOutput = computed(() => typeof result.value.stdout === 'string' ? result.value
   : props.entry.readProcessOutput?.(props.entry.tool.id) || props.entry.processOutput || emptyShellJobOutput)
 const status = computed(() => {
-  if (isGroup.value) {
-    const statuses = props.entry.items.map(toolStatus)
-    return statuses.find((item) => ['failed', 'denied'].includes(item.name))
-      || statuses.find((item) => item.name === 'interrupted')
-      || statuses.find((item) => ['approval', 'question'].includes(item.name))
-      || { name: '', label: '' }
-  }
-  return isTool.value ? toolStatus({ ...props.entry, result: resultMessage.value }) : { name: props.entry.warning ? 'interrupted' : '', label: 'Warnung' }
+  if (isGroup.value) return groupToolStatus(props.entry.items)
+  return isTool.value ? toolStatus({ ...props.entry, result: resultMessage.value })
+    : { name: props.entry.warning ? 'interrupted' : '', label: 'Warnung', icon: props.entry.warning ? 'warning' : null }
 })
-const statusIcon = computed(() => ({
-  failed: 'error', denied: 'error', interrupted: 'warning', approval: 'pending_actions', question: 'help_outline'
-})[status.value.name])
+const statusIcon = computed(() => status.value.icon)
+const resultLabel = computed(() => ['noMatches', 'partial', 'skipped'].includes(status.value.name) ? ` · ${status.value.label}` : '')
 const summary = computed(() => {
   if (!isTool.value) return reasoningSummary.value ? '' : props.entry.presentation?.summary
   if (linkedShellJob.value?.status) {
@@ -289,7 +283,10 @@ const summary = computed(() => {
   }
   return result.value.summary || toolInfo.value.summary
 })
-const errorDetails = computed(() => result.value.errorMessage || '')
+const errorDetails = computed(() => {
+  const error = resultMessage.value?.resultSummary?.error
+  return error ? apiErrorMessage(error, 'Die Tool-Aktion ist fehlgeschlagen.') : ''
+})
 const toolDetails = computed(() => (toolInfo.value?.items || []).filter((item) => item.value.length && item.value !== summary.value && item.value !== shellCommandText.value))
 const hasDetails = computed(() => {
   if (isGroup.value) return true

@@ -145,8 +145,10 @@ const messages = {
   'agent.requiredWebSearchMissing': () => 'Das Modell hat die verpflichtende Websuche auch nach mehreren Versuchen nicht ausgeführt.',
   'agent.requiredWebSearchUnsupported': () => 'Das ausgewählte Modell kann die verpflichtende Websuche nicht ausführen.',
   'agent.researchSourcesInvalid': () => 'Die recherchierte Antwort konnte nicht ausreichend mit aktuellen Quellen belegt werden.',
-  'agent.repeatedToolCall': () => 'Der Agent hat einen fehlgeschlagenen Tool-Aufruf unverändert wiederholt.',
-  'agent.outputLimitReached': () => 'Die Modellantwort wurde am Ausgabelimit abgebrochen.',
+  'agent.repeatedToolCall': () => 'Der unveränderte Aufruf wurde nach einem Fehler nicht erneut ausgeführt.',
+  'agent.outputLimitReached': ({ params }) => params?.reason === 'truncated_batch'
+    ? 'Die Modellantwort wurde abgeschnitten. Die unvollständige Gruppe von Aufrufen wurde nicht ausgeführt.'
+    : 'Die Modellantwort wurde am Ausgabelimit abgebrochen.',
   'agent.stepLimitReached': () => 'Der Agent hat die maximale Anzahl an Arbeitsschritten erreicht.',
   'agent.toolCallLimitReached': () => 'Der Agent hat die maximale Anzahl an Tool-Aufrufen erreicht.',
   'agent.subagentLimitReached': ({ params }) => `Freie Subagent-Plätze: ${params?.available ?? 0} von ${params?.maximum ?? 4}. Es wurden keine Aufträge gestartet.`,
@@ -436,7 +438,9 @@ const messages = {
   'integration.outcomeUnknown': () => 'Der Ausgang der Aktion ist unklar. Prüfe den entfernten Dienst und wiederhole die Aktion nicht blind.',
   'integration.permissionDenied': () => 'Der verbundene Dienst erlaubt diese Aktion nicht.',
   'integration.rateLimited': () => 'Das Nutzungslimit der Integration wurde erreicht.',
-  'integration.resourceDiscoveryFailed': () => 'Die Ressourcen der Integration konnten nicht geladen werden.',
+  'integration.resourceDiscoveryFailed': ({ params }) => params?.executed === false
+    ? 'Die Ressourcenliste konnte nicht geladen werden. Die Aktion wurde nicht ausgeführt. Prüfe zuerst den Abruf der Liste.'
+    : 'Die Ressourcen der Integration konnten nicht geladen werden.',
   'integration.resourcePoliciesUnsupported': () => 'Diese Integration besitzt keine konfigurierbaren Ressourcen.',
   'integration.requestFailed': ({ params }) => params?.reason === 'remote_rejected'
     ? 'Die Integration hat die Anfrage abgelehnt. Prüfe die Eingaben und die Anforderungen des Dienstes.'
@@ -448,6 +452,16 @@ const messages = {
   'integration.responseTooLarge': () => 'Die Antwort der Integration ist zu groß.',
   'integration.searchUnavailable': () => 'Richte zuerst eine aktive Websuche mit Standardanbieter ein.',
   'integration.unavailable': () => 'Die Integration ist derzeit nicht erreichbar.',
+  'integration.resourceUnavailable': ({ field }) => {
+    const hints = {
+      environment_id: 'Die Docker-Umgebung konnte nicht verwendet werden. Prüfe, ob die ID aus der Arcane-Umgebungsliste statt des Namens angegeben wurde.',
+      book_key: 'Das Buch konnte nicht verwendet werden. Prüfe den Buchschlüssel in der aktuellen Bücherliste.',
+      calendar_key: 'Der Kalender konnte nicht verwendet werden. Prüfe den Kalenderschlüssel in der aktuellen Kalenderliste.',
+      task_list_key: 'Die Aufgabenliste konnte nicht verwendet werden. Prüfe ihren Schlüssel in der aktuellen Übersicht.'
+    }
+    const hint = Object.hasOwn(hints, field) ? hints[field] : 'Prüfe die Referenz in der Liste der verfügbaren Ressourcen dieser Verbindung.'
+    return `${hint} Die Aktion wurde nicht ausgeführt.`
+  },
   'arcane.environmentOffline': ({ params }) =>
     `Arcane ist erreichbar, aber die Docker-Umgebung „${params?.environmentName || params?.environmentId || 'Unbekannt'}“ ist offline.`,
   'arcane.environmentRequestFailed': ({ params }) =>
@@ -694,29 +708,55 @@ const messages = {
   'terminal.sessionAttached': () => 'Eine andere Terminalverbindung steuert bereits diese Chat-Session.',
   'terminal.unavailable': () => 'Das Terminal ist derzeit nicht verfügbar.',
   'permission.denied': () => 'Die Tool-Aktion wurde nicht erlaubt.',
+  'permission.userDenied': () => 'Du hast diese Aktion abgelehnt.',
+  'tool.skippedAfterUserDenial': () => 'Die Aktion wurde übersprungen, weil du einen anderen Aufruf in derselben Gruppe abgelehnt hast.',
   'tool.cursorInvalid': () => 'Der referenzierte Nachrichtenabschnitt ist nicht mehr verfügbar.',
   'tool.executionFailed': () => 'Die Tool-Aktion ist fehlgeschlagen.',
   'tool.executionInterrupted': () => 'Die Tool-Aktion wurde unterbrochen.',
   'tool.superseded': () => 'Die ausstehende Aktion wurde wegen deiner neuen Nachricht übersprungen.',
-  'tool.invalidArguments': ({ field, params }) => field === 'patchText' && params?.reason === 'invalid_format'
-    ? `Der Patch ist ungültig${Number.isInteger(params?.line) && params.line > 0 ? ` (Patch-Zeile ${params.line})` : ''}. Prüfe die Dateimarker und die mit Leerzeichen, + oder - beginnenden Änderungszeilen.`
-    : ({
-    missing: 'Das Modell hat ein erforderliches Tool-Argument ausgelassen.',
-    invalid_uuid: 'Das Modell hat eine ungültige ID als Tool-Argument verwendet.',
-    invalid_choice: 'Das Modell hat einen nicht erlaubten Wert als Tool-Argument verwendet.',
-    invalid_type: 'Ein Tool-Argument hat den falschen Datentyp.',
-    too_short: 'Ein Tool-Argument ist kürzer als erlaubt oder enthält zu wenige Einträge.',
-    too_long: 'Ein Tool-Argument ist länger als erlaubt oder enthält zu viele Einträge.',
-    below_minimum: 'Ein Tool-Argument unterschreitet den erlaubten Wertebereich.',
-    above_maximum: 'Ein Tool-Argument überschreitet den erlaubten Wertebereich.',
-    extra_field: 'Das Modell hat ein nicht erlaubtes Tool-Argument übergeben.',
-    invalid_format: 'Ein Tool-Argument hat ein ungültiges Format.',
-    invalid_json: 'Die Tool-Argumente enthalten ungültige JSON-Daten.',
-    too_large: 'Die Tool-Argumente überschreiten das Größenlimit.',
-    too_deep: 'Die Tool-Argumente sind zu tief verschachtelt.'
-  }[params?.reason] || 'Das Modell hat ungültige Tool-Argumente erzeugt.'),
+  'tool.invalidArguments': ({ field, params }) => {
+    if (field === 'patchText' && params?.reason === 'invalid_format') {
+      return `Der Patch ist ungültig${Number.isInteger(params?.line) && params.line > 0 ? ` (Patch-Zeile ${params.line})` : ''}. Prüfe die Dateimarker und die mit Leerzeichen, + oder - beginnenden Änderungszeilen.`
+    }
+    const reasons = {
+      missing: 'Das Modell hat ein erforderliches Tool-Argument ausgelassen.',
+      invalid_uuid: 'Das Modell hat eine ungültige ID als Tool-Argument verwendet.',
+      invalid_choice: 'Das Modell hat einen nicht erlaubten Wert als Tool-Argument verwendet.',
+      invalid_type: 'Ein Tool-Argument hat den falschen Datentyp.',
+      too_short: 'Ein Tool-Argument ist kürzer als erlaubt oder enthält zu wenige Einträge.',
+      too_long: 'Ein Tool-Argument ist länger als erlaubt oder enthält zu viele Einträge.',
+      below_minimum: 'Ein Tool-Argument unterschreitet den erlaubten Wertebereich.',
+      above_maximum: 'Ein Tool-Argument überschreitet den erlaubten Wertebereich.',
+      extra_field: 'Das Modell hat ein nicht erlaubtes Tool-Argument übergeben.',
+      invalid_format: 'Ein Tool-Argument hat ein ungültiges Format.',
+      invalid_json: 'Die Tool-Argumente enthalten ungültige JSON-Daten.',
+      too_large: 'Die Tool-Argumente überschreiten das Größenlimit.',
+      too_deep: 'Die Tool-Argumente sind zu tief verschachtelt.'
+    }
+    const text = Object.hasOwn(reasons, params?.reason) ? reasons[params.reason] : 'Das Modell hat ungültige Tool-Argumente erzeugt.'
+    const target = params?.reason !== 'extra_field' && typeof field === 'string' && /^[a-zA-Z_][\w.[\]-]{0,119}$/.test(field)
+      ? ` Feld: ${field}.` : ''
+    const limit = Number.isFinite(params?.maximum) ? ` Höchstens ${params.maximum}.`
+      : Number.isFinite(params?.minimum) ? ` Mindestens ${params.minimum}.` : ''
+    return text + target + limit
+  },
   'tool.unknown': () => 'Das angeforderte Tool ist nicht bekannt.',
-  'tool.unavailable': () => 'Dieses Tool ist für das ausgewählte Modell nicht verfügbar.',
+  'tool.unavailable': ({ params }) => {
+    switch (params?.reason) {
+      case 'tool_disabled': return 'Dieses Tool ist für die aktuelle Sitzung deaktiviert.'
+      case 'profile_unavailable': return 'Das ausgewählte Agentenprofil ist nicht mehr verfügbar.'
+      case 'memory_read_unavailable': return 'In dieser Sitzung kann das Tool nicht auf gespeicherte Erinnerungen zugreifen.'
+      case 'memory_write_unavailable': return 'In dieser Sitzung kann das Tool keine Erinnerungen speichern oder ändern.'
+      case 'project_required': return 'Dieses Tool benötigt eine Sitzung in einem Projekt.'
+      case 'capability_unavailable': return 'Die für dieses Tool benötigte Funktion ist mit den aktuellen Einstellungen nicht verfügbar.'
+      case 'authorization_unavailable': return 'Die benötigten Berechtigungen konnten nicht geprüft werden. Das Tool wurde nicht ausgeführt.'
+      case 'connection_unavailable': return 'Die ausgewählte Verbindung ist für diesen Aufruf nicht verfügbar. Prüfe die aktuell angebotene Verbindungs-ID.'
+      case 'invalid_schema': return 'Die Eingaberegeln des Tools konnten nicht geladen werden.'
+      case 'not_discovered': return 'Das Tool wurde nicht ausgeführt. Es muss zuerst über die Tool-Suche geladen oder direkt aufgerufen werden.'
+      case 'use_dispatch': return 'Der direkte Aufruf wurde nicht ausgeführt. Das Modell muss das Tool über call_tool aufrufen.'
+      default: return 'Dieses Tool ist derzeit nicht verfügbar.'
+    }
+  },
   'tool.personalSettingsDisabled': () => 'Persönliche Tool-Einstellungen sind für diese Instanz deaktiviert.',
   'transcript.requestFailed': () => 'Die veröffentlichten Untertitel konnten nicht abgerufen werden.',
   'transcript.responseInvalid': () => 'Der Untertiteldienst hat eine ungültige Antwort geliefert.',

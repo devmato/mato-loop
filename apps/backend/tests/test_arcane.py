@@ -66,7 +66,7 @@ async def test_arcane_nullable_list_data_is_empty_but_missing_data_is_invalid(mo
                 ArcaneList(integration_id=uuid4(), environment_id="0", kind="containers"),
                 SimpleNamespace(),
             )
-            assert json.loads(result.content)["data"]["items"] == []
+            assert json.loads(result.content)["data"]["items"] == [] and result.metadata["noMatches"]
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(
         lambda _: httpx.Response(200, json={"success": True, "pagination": {"total": 0}})

@@ -1319,7 +1319,7 @@ async def test_shared_tool_rejects_action_irrelevant_to_selected_resource(
 
     result = await effective.execute(call, _context(tmp_path, call))
 
-    assert result.metadata == {"errorCode": "tool.unavailable"}
+    assert result.metadata == {"errorCode": "integration.resourceUnavailable"}
     handler.assert_not_awaited()
 
 

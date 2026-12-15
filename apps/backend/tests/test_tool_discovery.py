@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+from itertools import pairwise
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -112,6 +113,8 @@ async def test_search_reloads_persisted_tools_without_changing_initial_prefix(mo
     assert "read" in initial.tools and "tasks_create" not in initial.tools
     context = SimpleNamespace(current_integrations=AsyncMock(return_value=IntegrationSettings(instances=[instance])))
     result = await initial.tools["search_tools"].definition.handler(SearchToolsArguments(query="tasks_create"), context)
+    words.assert_not_called()
+    await initial.tools["search_tools"].definition.handler(SearchToolsArguments(query="task list"), context)
     words.reset_mock()
     await initial.tools["search_tools"].definition.handler(SearchToolsArguments(query="calendar"), context)
     assert words.call_count == 1
@@ -282,6 +285,21 @@ async def test_chat_notice_discovery_only_loads_for_its_run(name):
     assert offer_for(uuid4(), record).schemas() == initial.schemas()
 
 
+async def test_arcane_catalog_lists_project_creation_without_loading_schemas():
+    instance = IntegrationInstance(name="Arcane", integration_type="infrastructure", adapter_type="arcane",
+                                   config={"base_url": "https://arcane.example.test"}, credential_id=uuid4())
+    context = SimpleNamespace(current_integrations=AsyncMock(return_value=IntegrationSettings(instances=[instance])))
+    search = offer([instance], general_profile(), dispatch_targets={}).tools["search_tools"].definition.handler
+    result = await search(SearchToolsArguments(integration_name="Arcane"), context)
+    page = json.loads(result.content)
+    catalog = {item["name"]: item["description"] for item in page["catalog"]}
+    assert (len(catalog), page["totalMatches"], page["hasMore"], "toolDiscovery" in result.metadata) == (9, 9, False, False)
+    assert "Create" in catalog["arcane_project_save"] and "parameters" not in result.content
+    lookup = await search(SearchToolsArguments(integration_id=instance.id, query="arcane_project_save"), context)
+    tool, = json.loads(lookup.content)["tools"]
+    assert "compose_content" in tool["parameters"]["properties"]
+
+
 async def test_named_connection_disambiguates_without_loading_tools():
     first, second = calendar("Calendar"), calendar("Calendar")
     initial = offer([first, second], general_profile(), defer_builtins=True)
@@ -356,14 +374,24 @@ async def test_search_prioritizes_original_mcp_names_over_verbose_neighbor_descr
         "endpoint": "https://mcp.example.test/", "tools": [
             {"name": name, "title": "Entity tool", "description": description, "input_schema": {"type": "object"}}
             for name, description in [("ha_get_state", "Read current state."),
-                *[(f"ha_other_{index}", "Home Assistant entity state attributes metadata search registry read get status") for index in range(6)]]
+                *[(f"ha_other_{index}", "Home Assistant entity state attributes metadata search registry read get status") for index in range(30)]]
         ],
     })
     profile = AgentProfile(name="Agent", instructions="Task")
     offered = offer([instance], profile)
     context = SimpleNamespace(current_integrations=AsyncMock(return_value=IntegrationSettings(instances=[instance])))
-    result = await offered.tools["search_tools"].definition.handler(SearchToolsArguments(query="ha_get_state read entity state"), context)
-    assert json.loads(result.content)["tools"][0]["name"] == mcp_model_tool_name(instance.id, "ha_get_state", instance.name)
+    search = offered.tools["search_tools"].definition.handler
+    for query, key, size in [("ha_get_state read entity state", "tools", 5), (None, "catalog", 30)]:
+        args = SearchToolsArguments(query=query, integration_id=instance.id)
+        first = json.loads((await search(args, context)).content)
+        assert (first["totalMatches"], first["returned"], first["hasMore"]) == (31, size, True)
+        assert first[key][0]["name"] == mcp_model_tool_name(instance.id, "ha_get_state", instance.name)
+        more = args.model_copy(update={"cursor": first["nextCursor"]})
+        second = json.loads((await search(more, context)).content)
+        assert not {t["name"] for t in first[key]} & {t["name"] for t in second[key]}
+    assert second["returned"] == 1 and not second["hasMore"] and "nextCursor" not in second
+    context.current_integrations.return_value = IntegrationSettings()
+    assert json.loads((await search(more, context)).content)["error"]["field"] == "cursor"
 
 
 async def test_search_scopes_diagnostics_to_the_requested_integration():
@@ -417,10 +445,13 @@ async def test_runtime_persists_search_results_before_offering_discovered_tools(
     })
     name = mcp_model_tool_name(instance.id, "get_ticket", instance.name)
     execute = tool_registry._execute_definition
+    build = ContextManager.build
     db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[ToolCall("catalog", "search_tools", {"integration_name": "Desk"})]),
         ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "get_ticket"})]),
         ProviderResult(tool_calls=[ToolCall("read", "call_tool", {"name": name, "arguments": {"ticket_id": 4711}})]),
         ProviderResult(content="Done", finish_reason="stop"),
+        ProviderResult(content="Ready."),
     ], integration_settings=IntegrationSettings(instances=[instance]), integration_tool_loading="on_demand", search_policy=WebSearchPolicy.AVAILABLE)
     records = await AgentRuntime._records(db, run.session_id)
 
@@ -444,7 +475,18 @@ async def test_runtime_persists_search_results_before_offering_discovered_tools(
         else True
     )
     monkeypatch.setattr(tool_registry, "_execute_definition", execute_call)
+    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
     await AgentRuntime._execute_loop(db, run)
+    for record in records:
+        record.provider_data = json.loads(json.dumps(record.provider_data, sort_keys=True))
+    add(Message(session_id=run.session_id, role="user", content="Continue."))
+    await AgentRuntime._execute_loop(db, AgentRun(id=uuid4(), session_id=run.session_id, status="running",
+                                                 agent_profile_id=run.agent_profile_id))
+    for serialize, key in ((_chat_body, "messages"), (_responses_body, "input")):
+        bodies = [serialize(request["prepared_request"].request) for request in requests]
+        for before, after in pairwise(bodies):
+            assert json.dumps({**after, key: after[key][:len(before[key])]}) == json.dumps(before)
+    assert "Read ticket details" in json.dumps(requests[1]["messages"]) and "ticket_id" not in json.dumps(requests[1]["messages"])
     assert all(request["tools"] == requests[0]["tools"] for request in requests)
     assert name not in {tool["name"] for tool in requests[0]["tools"]}
     assert any(item.role == "tool" and item.tool_call_id == "read" and json.loads(item.content) == {"ticket": 4711}
@@ -619,7 +661,7 @@ async def test_youtube_research_discovers_transcript_tool(monkeypatch, skill_lib
         for request in requests
     ] == [False, False, False, True, True]
     rejected = next(msg for msg in requests[2]["messages"] if msg.get("tool_call_id") == "stale")
-    assert 'Call call_tool with name "fetch_transcript"' in json.loads(rejected["content"])["repair"]
+    assert 'Call call_tool with name "fetch_transcript"' in json.loads(rejected["content"])["error"]["params"]["hint"]
     assert "Erlenpfad" in requests[-1]["messages"][-1]["content"]
     assert any(call["name"] == "fetch_transcript" for item in records for call in item.tool_calls or [])
     replay = _projection_messages("System", None, records)

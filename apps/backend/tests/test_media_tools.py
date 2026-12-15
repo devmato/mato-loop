@@ -208,7 +208,8 @@ async def test_disabled_media_tool_is_rejected_before_provider(
     assert json.loads(result.content) == {
         "error": {
             "code": "tool.unavailable",
-                "message": "The tool is unavailable.",
+            "message": "The tool is unavailable.",
+            "params": {"reason": "capability_unavailable", "executed": False},
         }
     }
     generate.assert_not_awaited()

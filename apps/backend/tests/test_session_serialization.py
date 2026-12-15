@@ -35,13 +35,24 @@ def test_compact_tool_preview_is_bounded_and_preserves_display_status(result) ->
         len(json.dumps(summary)) < 2_000,
         (summary["error"] or {}).get("code"), summary.get("summary"),
         {key: value for key, value in preview.items()
-         if key not in {"content", "contentTruncated", "sessionId", "resultSummary"}},
+         if key not in {"content", "contentTruncated", "sessionId"}},
         full["content"],
     ) == (
         True, str(message.session_id), True, True, expected_code,
         "Child session" if isinstance(result, dict) and "session" in result else None,
         {key: value for key, value in full.items() if key != "content"}, content,
     )
+
+
+def test_successful_tool_data_does_not_override_recorded_outcome() -> None:
+    message = Message(
+        id=uuid4(), session_id=uuid4(), role="tool", attachments=[],
+        provider_data={"_matoloop": {"toolName": "grep", "noMatches": True}},
+        content=json.dumps({"code": "OK", "isError": True, "error": {"code": "permission.denied"}, "output": "x" * 3000}),
+    )
+    assert message_payload(message, compact=True)["resultSummary"] == message_payload(message)["resultSummary"] == {
+        "status": "noMatches", "error": None,
+    }
 
 
 def test_compact_tool_arguments_keep_display_and_full_message_unchanged() -> None:

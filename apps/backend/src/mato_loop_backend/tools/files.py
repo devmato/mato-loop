@@ -480,14 +480,7 @@ async def _glob(arguments: GlobArguments, context: ToolContext) -> ToolResult:
         payload = await RootFileSearch(root_files).glob(
             arguments.root, arguments.path, arguments.pattern
         )
-    return ToolResult.json(
-        {
-            "root": arguments.root,
-            "sessionId": str(target_session_id),
-            "path": arguments.path,
-            **payload,
-        }
-    )
+    return _search_result(arguments, target_session_id, payload)
 
 
 async def _grep(arguments: GrepArguments, context: ToolContext) -> ToolResult:
@@ -540,13 +533,14 @@ async def _grep(arguments: GrepArguments, context: ToolContext) -> ToolResult:
             literal=arguments.literal, case_sensitive=arguments.case_sensitive, limit=arguments.limit,
             output_mode=arguments.output_mode, context=arguments.context,
         )
+    return _search_result(arguments, target_session_id, payload)
+
+
+def _search_result(arguments: GlobArguments | GrepArguments, target_session_id: UUID, payload: dict) -> ToolResult:
+    empty = not payload.get("truncated") and any(payload.get(k) == [] for k in ("matches", "paths", "counts"))
     return ToolResult.json(
-        {
-            "root": arguments.root,
-            "sessionId": str(target_session_id),
-            "path": arguments.path,
-            **payload,
-        }
+        {"root": arguments.root, "sessionId": str(target_session_id), "path": arguments.path, **payload},
+        metadata={"noMatches": True} if empty else None,
     )
 
 

@@ -1,5 +1,4 @@
 import { technicalDetailsDisplay } from 'src/features/approvals/display'
-import { apiErrorMessage, errorDescriptor } from 'src/utils/api-errors'
 import { cleanUrlForDisplay } from 'src/shared/url-display'
 
 const TOOL_DISPLAY = {
@@ -522,21 +521,17 @@ function localizePlainToolResult(content, toolName) {
 }
 
 export function parseToolResult(content, toolName = null, message = null) {
-  if (typeof content !== 'string') return { text: '', error: null }
+  if (typeof content !== 'string') return { text: '' }
   if (message?.contentTruncated) {
-    const error = errorDescriptor(message.resultSummary?.error)
     return {
       text: content,
       fullText: content,
       textTruncated: true,
-      error,
-      errorMessage: error ? apiErrorMessage(error, 'Die Tool-Aktion ist fehlgeschlagen.') : null,
       summary: message.resultSummary?.summary || ''
     }
   }
   try {
     const value = JSON.parse(content)
-    const error = value?.isError === true ? { code: 'mcp.callFailed' } : errorDescriptor(value)
     const processValue = value?.output && typeof value.output === 'object' ? value.output : value
     const hasProcessOutput = typeof processValue?.stdout === 'string'
       || typeof processValue?.stderr === 'string'
@@ -579,8 +574,6 @@ export function parseToolResult(content, toolName = null, message = null) {
       text: display.text,
       fullText: display.fullText,
       textTruncated: display.truncated,
-      error,
-      errorMessage: error ? apiErrorMessage(error, 'Die Tool-Aktion ist fehlgeschlagen.') : null,
       ...(summary ? { summary: truncate(summary) } : {}),
       ...(['shell_run', 'shell.run'].includes(toolName) && typeof value?.jobId === 'string'
         ? { jobId: value.jobId } : {}),
@@ -598,31 +591,40 @@ export function parseToolResult(content, toolName = null, message = null) {
     return {
       text,
       fullText: localized,
-      textTruncated: text !== localized,
-      error: null,
-      errorMessage: null
+      textTruncated: text !== localized
     }
   }
 }
 
+const outcomes = {
+  denied: { name: 'denied', label: 'Abgelehnt', icon: 'error', color: 'negative' },
+  interrupted: { name: 'interrupted', label: 'Unterbrochen', icon: 'warning', color: 'warning' },
+  failed: { name: 'failed', label: 'Fehlgeschlagen', icon: 'error', color: 'negative' },
+  partial: { name: 'partial', label: 'Teilweise erfolgreich', icon: 'warning', color: 'warning' },
+  noMatches: { name: 'noMatches', label: 'Keine Treffer', icon: 'search_off' },
+  skipped: { name: 'skipped', label: 'Übersprungen', icon: 'skip_next' },
+  completed: { name: 'completed', label: 'Erledigt', color: 'positive' },
+  approval: { name: 'approval', label: 'Freigabe erforderlich', icon: 'pending_actions', color: 'warning' },
+  question: { name: 'question', label: 'Antwort erforderlich', icon: 'help_outline', color: 'primary' },
+  running: { name: 'running', label: 'Wird ausgeführt' },
+  pending: { name: 'pending', label: 'Ausstehend' }
+}
+
 export function toolStatus({ result, approval, question, active }) {
-  if (approval) {
-    return { name: 'approval', label: 'Freigabe erforderlich', icon: 'pending_actions', color: 'warning' }
-  }
-  if (question) {
-    return { name: 'question', label: 'Antwort erforderlich', icon: 'help_outline', color: 'primary' }
-  }
-  if (result) {
-    const { error } = parseToolResult(result.content, null, result)
-    if (['permission.denied', 'permission.userDenied'].includes(error?.code)) {
-      return { name: 'denied', label: 'Abgelehnt', icon: 'block', color: 'negative' }
-    }
-    if (error?.code === 'tool.executionInterrupted') {
-      return { name: 'interrupted', label: 'Unterbrochen', icon: 'stop_circle', color: 'warning' }
-    }
-    if (error) return { name: 'failed', label: 'Fehlgeschlagen', icon: 'error', color: 'negative' }
-    return { name: 'completed', label: 'Erledigt', icon: 'check_circle', color: 'positive' }
-  }
-  if (active) return { name: 'running', label: 'Wird ausgeführt', icon: null, color: 'primary' }
-  return { name: 'pending', label: 'Ausstehend', icon: 'schedule', color: 'grey-7' }
+  if (approval) return outcomes.approval
+  if (question) return outcomes.question
+  if (!result) return active ? outcomes.running : outcomes.pending
+  const status = result.resultSummary?.status
+  return Object.hasOwn(outcomes, status) ? outcomes[status] : outcomes.completed
+}
+
+export function groupToolStatus(items) {
+  const statuses = new Set(items.map(item => toolStatus(item).name))
+  if (statuses.has('approval')) return outcomes.approval
+  if (statuses.has('question')) return outcomes.question
+  const success = statuses.has('completed') || statuses.has('noMatches')
+  const issue = ['failed', 'denied', 'interrupted', 'skipped'].find(name => statuses.has(name))
+  if (statuses.has('partial') || (success && issue)) return outcomes.partial
+  if (issue) return outcomes[issue]
+  return statuses.size === 1 && statuses.has('noMatches') ? outcomes.noMatches : outcomes.completed
 }
