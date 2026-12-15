@@ -239,15 +239,18 @@ class GitChangesArguments(PathArguments):
         return _relative_path(value) if value is not None else None
 
 
-class GitReviewArguments(PathArguments):
-    target_branch: str = Field(alias="targetBranch", min_length=1, max_length=300)
-    remote: str | None = Field(default=None, min_length=1, max_length=200)
+class GitReviewHeadArguments(PathArguments):
     file: str | None = Field(default=None, min_length=1, max_length=4096)
 
     @field_validator("file")
     @classmethod
     def relative_file(cls, value: str | None) -> str | None:
         return _relative_path(value) if value is not None else None
+
+
+class GitReviewArguments(GitReviewHeadArguments):
+    target_branch: str = Field(alias="targetBranch", min_length=1, max_length=300)
+    remote: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class GitHistoryArguments(PathArguments):
@@ -756,6 +759,7 @@ ARGUMENT_MODELS: dict[str, type[StrictModel] | TypeAdapter] = {
     "git.changes": GitChangesArguments,
     "git.history": GitHistoryArguments,
     "git.review": GitReviewArguments,
+    "git.review.head": GitReviewHeadArguments,
     "git.repository": GitRepositoryArguments,
     "git.branch": GitBranchArguments,
     "git.worktree": GitWorktreeArguments,

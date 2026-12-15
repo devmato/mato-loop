@@ -32,7 +32,9 @@ Ein Klick auf eine Datei öffnet den schreibgeschützten Diff im normalen Dateit
 
 Die Änderungsliste aktualisiert sich beim Öffnen und nach abgeschlossenen Läufen, solange die App sichtbar ist. Dabei bleibt die gewählte Ansicht erhalten. Wenn sich zum Beispiel Branch oder Remote außerhalb der App geändert haben, wähle **Aktualisieren**. Binärdateien, Submodule und Links haben keine Textvorschau; Textvergleiche sind auf 256 KiB je Seite begrenzt. Begrenzte Listen und fehlende Zähler werden gekennzeichnet. Git-Filterprogramme laufen bei dieser Ansicht nicht, daher kann sie von einem gefilterten Git-Diff abweichen.
 
-Unter **Git > Review** scrollst du durch die Diffs gegen den Zielbranch, auch im losgelösten Worktree. Setze pro Datei **Gesichtet**. Der Fortschritt bleibt in der Session auf allen Geräten erhalten; geänderte Diffs sind wieder offen. Die Häkchen lösen keinen Push aus.
+Unter **Git > Review** prüfst du standardmäßig dieselben nicht committeten Änderungen wie unter **Änderungen**. Wähle im Menü statt **Gegen HEAD** den Zielbranch, um auch bereits committete Änderungen seit dem gemeinsamen Ausgangspunkt zu prüfen. Das funktioniert auch im losgelösten Worktree. Dein Browser merkt sich die Auswahl pro Session. Ältere MatoLoop Agents bieten weiterhin nur den Zielbranch-Vergleich an.
+
+Setze pro Datei **Gesichtet**. Der Fortschritt bleibt in der Session für jeden Vergleich getrennt und auf allen Geräten erhalten. Geänderte Diffs sind wieder offen. Die Häkchen lösen keinen Push aus.
 
 Markiere Text im Diff und wähle das Kommentarsymbol. Kommentare bleiben in diesem Browser, lassen sich aber in den Chatentwurf übernehmen. Gelöschte Zeilen werden dabei als **Alter Stand** gekennzeichnet.
 

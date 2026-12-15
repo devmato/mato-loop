@@ -153,8 +153,12 @@ async def test_git_review_restores_only_marks_for_matching_diffs(monkeypatch) ->
         await workspace_route.set_git_review_mark(workspace_route.GitReviewMark(
             target_branch="develop", scope=scope, file=path, revision="a" * 64, viewed=True,
         ), user, db, session_id)
+    head_scope = workspace_route._review_scope(agent_id, "/repo", None, None)
+    await workspace_route.set_git_review_mark(workspace_route.GitReviewMark(
+        scope=head_scope, file="changed.txt", revision="b" * 64, viewed=True,
+    ), user, db, session_id)
     context = workspace_route._FileContext(
-        agent_id=agent_id, current_directory="/repo", agent_operations=frozenset({"git.review"}),
+        agent_id=agent_id, current_directory="/repo", agent_operations=frozenset({"git.review", "git.review.head"}),
     )
     monkeypatch.setattr(workspace_route, "_file_context", AsyncMock(return_value=context))
     monkeypatch.setattr(workspace_route, "_agent_request", AsyncMock(return_value={
@@ -163,8 +167,9 @@ async def test_git_review_restores_only_marks_for_matching_diffs(monkeypatch) ->
                   for path, revision in [("current.txt", "a"), ("changed.txt", "b")]],
     }))
     db.scalar.return_value = session.control_center
-    result = await workspace_route.get_git_review(user, db, session_id, "develop")
-    assert result["viewed"] == ["current.txt"]
+    target = await workspace_route.get_git_review(user, db, session_id, "develop")
+    head = await workspace_route.get_git_review(user, db, session_id)
+    assert (target["viewed"], head["viewed"]) == (["current.txt"], ["changed.txt"])
 
 
 async def test_file_context_resolves_explicit_same_project_session_root() -> None:

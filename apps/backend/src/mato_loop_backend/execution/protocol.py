@@ -29,6 +29,7 @@ SUPPORTED_OPERATIONS = frozenset(
         "git.history",
         "git.repository",
         "git.review",
+        "git.review.head",
         "git.worktree",
         "git.worktree.remove",
         "integration.openscad.discover",

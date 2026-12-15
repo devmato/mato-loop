@@ -203,6 +203,7 @@ class WindowsPlatform:
                     "git.changes",
                     "git.history",
                     "git.review",
+                    "git.review.head",
                     "git.repository",
                     "git.branch",
                     "git.worktree",

@@ -30,6 +30,7 @@ from .protocol import (
     GitChangesArguments,
     GitHistoryArguments,
     GitReviewArguments,
+    GitReviewHeadArguments,
     GlobArguments,
     GrepArguments,
     Hello,
@@ -295,7 +296,7 @@ class MatoLoopAgent:
 
         if isinstance(arguments, StatArguments):
             return await asyncio.to_thread(self.filesystem.stat, arguments.path)
-        if isinstance(arguments, (GitChangesArguments, GitReviewArguments)):
+        if isinstance(arguments, (GitChangesArguments, GitReviewHeadArguments)):
             from .git import changes
 
             if isinstance(arguments, GitReviewArguments):
@@ -306,6 +307,8 @@ class MatoLoopAgent:
                     target_branch=arguments.target_branch,
                     remote=arguments.remote,
                 )
+            if isinstance(arguments, GitReviewHeadArguments):
+                return await changes(self.filesystem, arguments.path, arguments.file, review=True)
             return await changes(
                 self.filesystem, arguments.path, arguments.file, status_only=arguments.status_only
             )

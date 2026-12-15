@@ -46,14 +46,18 @@ it('restores a viewed file and updates the review progress after sighting the ne
   const file = { path: 'open.txt', revision: 'r' }
   const version = ref(0)
   const scope = { repository: '/repo', baseCommit: '1234567' }
+  api.get.mockResolvedValueOnce({ data: { ...scope, scope: 'head', files: [], viewed: [] } })
   api.get.mockImplementation(async (_url, { params }) => ({ data: params.file
     ? { ...scope, file, before: '', after: scope.baseCommit }
     : { ...scope, scope: 'review', files: [{ path: 'seen.txt', revision: 's' }, file], viewed: ['seen.txt'] } }))
   api.patch.mockResolvedValue({})
   root = document.createElement('div')
-  const context = { sessionId: 'session', targetBranch: 'develop', remote: null }
+  const context = { sessionId: 'review-session', headReview: true, targetBranch: 'develop', remote: null }
   app = createApp({ render: () => h(GitReview, { context, active: true, refreshVersion: version.value }) })
   app.use(Quasar, quasarOptions).mount(root)
+  const branchReview = () => [...root.querySelectorAll('button')].find(button => button.textContent.includes('Gesamten Branch prüfen'))
+  await vi.waitFor(() => expect(branchReview()).toBeDefined())
+  branchReview().click()
   const checkbox = () => root.querySelector('[aria-label="open.txt: Gesichtet"]')
   await vi.waitFor(() => expect(checkbox()?.hasAttribute('aria-disabled')).toBe(false))
   expect(root.querySelector('[role="progressbar"]').getAttribute('aria-label')).toBe('1 von 2 gesichtet · 1 offen')

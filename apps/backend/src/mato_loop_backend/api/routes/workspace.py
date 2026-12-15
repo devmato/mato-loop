@@ -343,18 +343,18 @@ class GitReviewFile(GitChangedFile):
 
 class GitReviewResponse(GitChangesResponse):
     files: list[GitReviewFile] = Field(max_length=500)
-    baseCommit: GitCommitId
+    baseCommit: GitCommitId | None
 
 
 class GitReviewDiffResponse(GitFileDiffResponse):
     file: GitReviewFile
-    baseCommit: GitCommitId
+    baseCommit: GitCommitId | None
 
 
 class GitReviewMark(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    target_branch: str = Field(min_length=1, max_length=300)
+    target_branch: str | None = Field(default=None, min_length=1, max_length=300)
     remote: str | None = Field(default=None, min_length=1, max_length=200)
     scope: GitReviewRevision
     file: str = Field(min_length=1, max_length=4096)
@@ -362,12 +362,12 @@ class GitReviewMark(BaseModel):
     viewed: bool
 
 
-def _review_scope(agent_id: UUID | None, directory: str | None, branch: str, remote: str | None) -> str:
-    return hashlib.sha256(json.dumps([str(agent_id), directory, branch, remote]).encode()).hexdigest()
+def _review_scope(agent_id: UUID | None, directory: str | None, branch: str | None, remote: str | None) -> str:
+    scope = [str(agent_id), directory, branch, remote if branch is not None else None]
+    return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
 
 
-def _review_marks(state: dict, scope: str) -> dict[str, str]:
-    review = state.get("git_review") or {}
+def _review_marks(review: dict, scope: str) -> dict[str, str]:
     return review.get("marks", {}) if review.get("scope") == scope else {}
 
 
@@ -380,20 +380,24 @@ async def get_git_review(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     session_id: Annotated[UUID, Query()],
-    target_branch: Annotated[str, Query(min_length=1, max_length=300)],
+    target_branch: Annotated[str | None, Query(min_length=1, max_length=300)] = None,
     remote: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
     file: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
 ):
     if file is not None:
         _validate_git_file(file)
     context = await _file_context(FileScope.FILESYSTEM, session_id, user, db)
-    _require_agent_operations(context, "git.review")
+    head = target_branch is None
+    operation = "git.review.head" if head else "git.review"
+    _require_agent_operations(context, operation)
     if not context.current_directory:
         raise ApiError(400, "file.workspaceNotSelected")
     scope = _review_scope(context.agent_id, context.current_directory, target_branch, remote)
-    arguments = {"path": _normalize_agent_path(context.current_directory), "targetBranch": target_branch}
-    if remote is not None:
-        arguments["remote"] = remote
+    arguments = {"path": _normalize_agent_path(context.current_directory)}
+    if target_branch is not None:
+        arguments["targetBranch"] = target_branch
+        if remote is not None:
+            arguments["remote"] = remote
     if file is not None:
         arguments["file"] = file
         marks = {}
@@ -401,9 +405,10 @@ async def get_git_review(
         state = await db.scalar(select(ChatSession.control_center).where(
             ChatSession.id == session_id, ChatSession.user_id == user.id,
         ))
-        marks = _review_marks(state or {}, scope)
+        review = (state or {}).get("git_review") or {}
+        marks = _review_marks(review.get("head", {}) if head else review, scope)
     await db.rollback()
-    result = await _agent_request(context, "git.review", arguments, timeout=60)
+    result = await _agent_request(context, operation, arguments, timeout=60)
     try:
         if file is not None:
             diff = GitReviewDiffResponse.model_validate(result)
@@ -442,7 +447,9 @@ async def set_git_review_mark(
     if not session.current_directory or not session.preferred_execution_agent_id or mark.scope != scope:
         raise ApiError(409, "file.changed")
     state = session.control_center or {}
-    marks = dict(_review_marks(state, scope))
+    review = state.get("git_review") or {}
+    head = mark.target_branch is None
+    marks = dict(_review_marks(review.get("head", {}) if head else review, scope))
     key = _review_file_key(mark.file)
     if mark.viewed:
         if key not in marks and len(marks) >= 1_000:
@@ -452,7 +459,8 @@ async def set_git_review_mark(
         del marks[key]
     else:
         return
-    session.control_center = {**state, "git_review": {"scope": scope, "marks": marks}}
+    updated = {"scope": scope, "marks": marks}
+    session.control_center = {**state, "git_review": {**review, **({"head": updated} if head else updated)}}
     await db.commit()
 
 

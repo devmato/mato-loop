@@ -1,11 +1,17 @@
 <template>
   <div class="column fit no-wrap">
-    <div v-if="overview?.files.length" class="q-px-md q-py-sm">
-      <div class="row justify-between q-gutter-x-sm text-caption">
-        <span class="app-muted">Gegen {{ context.targetBranch }} · {{ overview.baseCommit.slice(0, 7) }}</span>
-        <span role="status">{{ progressLabel }}</span>
+    <div class="q-px-md q-py-sm">
+      <div class="row items-center justify-between q-gutter-x-sm text-caption">
+        <div class="row items-center q-gutter-x-sm">
+          <AppSelect v-if="options.length > 1" :model-value="comparison" :options="options" outlined emit-value map-options
+            aria-label="Vergleichsbasis" @update:model-value="selectComparison" />
+          <span v-else class="app-muted">{{ options[0]?.label }}</span>
+          <span v-if="overview?.baseCommit" class="app-muted">{{ overview.baseCommit.slice(0, 7) }}</span>
+        </div>
+        <span v-if="overview?.files.length" role="status">{{ progressLabel }}</span>
       </div>
-      <q-linear-progress :value="viewed.size / overview.files.length" size="4px" rounded :aria-label="progressLabel" />
+      <q-linear-progress v-if="overview?.files.length" class="q-mt-xs" :value="viewed.size / overview.files.length"
+        size="4px" rounded :aria-label="progressLabel" />
     </div>
     <q-scroll-area class="col" :content-style="scrollContentStyle" :content-active-style="scrollContentStyle">
       <div class="q-pa-md q-gutter-y-sm">
@@ -13,7 +19,11 @@
         <div v-if="error" class="text-negative" role="alert">{{ apiErrorMessage(error) }}</div>
         <template v-else-if="overview">
           <div v-if="overview.truncated" class="app-muted text-caption">Dateiliste begrenzt. Der Fortschritt zählt nur die angezeigten Dateien.</div>
-          <div v-if="!overview.files.length" class="app-muted">{{ overview.repository ? 'Keine Änderungen gegen den Zielbranch.' : 'Kein Git-Repository im Arbeitsbereich.' }}</div>
+          <div v-if="!overview.files.length" class="app-muted">
+            {{ !overview.repository ? 'Kein Git-Repository im Arbeitsbereich.' : comparison === 'head' ? 'Keine nicht committeten Änderungen.' : 'Keine Änderungen gegen den Zielbranch.' }}
+            <q-btn v-if="overview.repository && comparison === 'head' && context.targetBranch" flat dense no-caps
+              label="Gesamten Branch prüfen" @click="selectComparison('target')" />
+          </div>
           <q-card v-for="file in overview.files" :key="file.path" flat bordered class="app-surface overflow-hidden">
             <header class="row items-center no-wrap q-gutter-x-sm q-px-sm q-py-xs">
               <q-btn flat dense round :icon="isOpen(file.path) ? 'expand_more' : 'chevron_right'"
@@ -41,11 +51,18 @@ import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue
 import { useDiffPreviews } from './diff-previews'
 import { api } from 'src/boot/axios'
 import { apiErrorMessage } from 'src/utils/api-errors'
+import AppSelect from 'src/shared/ui/AppSelect.vue'
 import GitReviewDiff from './GitReviewDiff.vue'
 
 const props = defineProps({
   context: { type: Object, required: true }, active: Boolean, readOnly: Boolean, refreshVersion: Number
 })
+const options = computed(() => [
+  ...(props.context.headReview ? [{ value: 'head', label: 'Gegen HEAD', caption: 'Nicht committete Änderungen' }] : []),
+  ...(props.context.targetBranch ? [{ value: 'target', label: `Gegen ${props.context.targetBranch}`, caption: 'Gesamter Branch und lokale Änderungen' }] : [])
+])
+const preferenceKey = `matoloop.git-review.comparison.${props.context.sessionId}`
+const comparison = ref(defaultComparison())
 const scrollContentStyle = { width: '100%' }
 const overview = shallowRef(null), error = shallowRef(null), loading = ref(false)
 const viewed = ref(new Set()), open = reactive(new Map()), pending = reactive(new Set())
@@ -54,14 +71,33 @@ const previewEpoch = ref(0)
 const progressLabel = computed(() => `${viewed.value.size} von ${overview.value?.files.length || 0} gesichtet · ${(overview.value?.files.length || 0) - viewed.value.size} offen`)
 let controller, disposed = false
 
+function defaultComparison() {
+  let saved
+  try { saved = localStorage.getItem(preferenceKey) } catch { /* Storage is optional. */ }
+  return options.value.find(option => option.value === saved)?.value || options.value[0]?.value
+}
+function selectComparison(next) {
+  if (next === comparison.value) return
+  controller?.abort()
+  overview.value = null
+  viewed.value = new Set()
+  open.clear()
+  previews.clear()
+  comparison.value = next
+  try { localStorage.setItem(preferenceKey, next) } catch { /* Storage is optional. */ }
+}
+function comparisonParams() {
+  const { targetBranch, remote } = props.context
+  return comparison.value === 'target' ? { target_branch: targetBranch, ...(remote ? { remote } : {}) } : {}
+}
 function params(file) {
-  const { sessionId, targetBranch, remote } = props.context
-  return { session_id: sessionId, target_branch: targetBranch, ...(remote ? { remote } : {}), ...(file ? { file } : {}) }
+  return { session_id: props.context.sessionId, ...comparisonParams(), ...(file ? { file } : {}) }
 }
 function isOpen(path) { return open.get(path) ?? !viewed.value.has(path) }
 function toggleOpen(path) { open.set(path, !isOpen(path)) }
+function markKey(path) { return `${comparison.value}:${path}` }
 function canMark(file) {
-  return !props.readOnly && !loading.value && !pending.has(file.path) && Boolean(file.revision)
+  return !props.readOnly && !loading.value && !pending.has(markKey(file.path)) && Boolean(file.revision)
     && (viewed.value.has(file.path) || previews.get(file.path)?.data?.file.revision === file.revision)
 }
 
@@ -104,13 +140,15 @@ async function requestDiff(file, signal) {
 async function mark(file, checked) {
   if (!canMark(file)) return
   const snapshot = overview.value
-  pending.add(file.path)
+  const selected = comparison.value
+  const key = markKey(file.path)
+  pending.add(key)
   try {
     await api.patch('/workspace/git-review', {
-      target_branch: props.context.targetBranch, remote: props.context.remote,
+      ...comparisonParams(),
       scope: snapshot.scope, file: file.path, revision: file.revision, viewed: checked
     }, { params: { session_id: props.context.sessionId } })
-    if (disposed) return
+    if (disposed || selected !== comparison.value) return
     if (loading.value || overview.value !== snapshot) {
       if (props.active) await refresh()
       return
@@ -119,10 +157,10 @@ async function mark(file, checked) {
     else viewed.value.delete(file.path)
     open.set(file.path, !checked)
   } catch { /* Central API toast. */ }
-  finally { pending.delete(file.path) }
+  finally { pending.delete(key) }
 }
 
-watch([() => props.active, () => props.refreshVersion], ([active]) => {
+watch([() => props.active, () => props.refreshVersion, comparison], ([active]) => {
   if (active) void refresh()
   else controller?.abort()
 }, { immediate: true })

@@ -177,15 +177,18 @@ const historyUnavailable = computed(() => waitingForSession.value ? 'Arbeitsbere
     : !online.value ? 'Für die Commit-Historie ist ein verbundener Computer erforderlich.'
       : 'Für die Commit-Historie ist ein aktueller MatoLoop Agent und ein Arbeitsbereich erforderlich.')
 const reviewContext = computed(() => {
-  if (!overviewContext.value || !targetBranch.value
-    || !agents.byId(overviewContext.value.executionAgentId)?.operations?.includes('git.review')) return null
-  return { ...overviewContext.value, targetBranch: targetBranch.value, remote: remote.value || null, commentOwner: chat.draftOwnerUserId }
+  if (!overviewContext.value) return null
+  const operations = agents.byId(overviewContext.value.executionAgentId)?.operations || []
+  const headReview = operations.includes('git.review.head')
+  const branch = operations.includes('git.review') ? targetBranch.value : null
+  if (!headReview && !branch) return null
+  return { ...overviewContext.value, headReview, targetBranch: branch, remote: remote.value || null, commentOwner: chat.draftOwnerUserId }
 })
 const reviewKey = computed(() => JSON.stringify(reviewContext.value))
 const reviewUnavailable = computed(() => waitingForSession.value ? 'Arbeitsbereich der Session wird geladen …'
   : !chat.current ? 'Der Review ist nach dem Sessionstart verfügbar.'
     : !online.value ? 'Für den Review ist ein verbundener Computer erforderlich.'
-      : !agents.byId(context.value?.preferredExecutionAgentId)?.operations?.includes('git.review')
+      : !agents.byId(context.value?.preferredExecutionAgentId)?.operations?.some(op => op === 'git.review' || op === 'git.review.head')
         ? 'Der MatoLoop Agent auf diesem Computer unterstützt noch keinen Git-Review.'
         : loading.value ? 'Zielbranch wird ermittelt …' : 'Für den Review ist ein Zielbranch erforderlich.')
 const busy = computed(() => saving.value || commands.busy)

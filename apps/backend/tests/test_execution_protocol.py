@@ -163,6 +163,7 @@ def test_supported_operations_match_the_execution_agent() -> None:
         "git.history",
         "git.repository",
         "git.review",
+        "git.review.head",
         "git.worktree",
         "git.worktree.remove",
         "filesystem.stat",

@@ -838,6 +838,7 @@ class GitChangesTests(unittest.IsolatedAsyncioTestCase):
         diff = await changes(self.fs, path, "file.txt", target_branch="develop")
         self.assertEqual(result["files"], [diff["file"]])
         self.assertEqual((diff["before"], diff["after"]), ("old\n", "committed\n"))
+        self.assertEqual((await changes(self.fs, path, review=True))["files"], [])
         file.write_text("modified!\n")  # Same length and line count as the previous text.
         updated = await changes(self.fs, path, target_branch="develop")
         self.assertNotEqual(updated["files"][0]["revision"], diff["file"]["revision"])

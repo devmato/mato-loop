@@ -35,7 +35,7 @@ const root = ref(null)
 const $q = useQuasar()
 const editor = shallowRef(null), comments = ref(null), commentCount = ref(0)
 const composer = inject(fileCommentComposerKey, null)
-const commentScope = computed(() => props.context && diff.value?.baseCommit && fileCommentScope(props.context.commentOwner, {
+const commentScope = computed(() => props.context && diff.value && fileCommentScope(props.context.commentOwner, {
   scope: 'filesystem', path: `${diff.value.repository.replace(/\/$/u, '')}/${diff.value.file.path}`,
   name: diff.value.file.path.split('/').at(-1), executionAgentId: props.context.executionAgentId,
   currentDirectory: diff.value.repository

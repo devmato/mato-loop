@@ -322,6 +322,7 @@ async def changes(
     status_only: bool = False,
     target_branch: str | None = None,
     remote: str | None = None,
+    review: bool = False,
 ) -> dict:
     directory = (await asyncio.to_thread(filesystem.resolve_directory, directory))["path"]
     code, output, error = await _git(directory, "rev-parse", "--show-toplevel")
@@ -352,8 +353,8 @@ async def changes(
     if head_code not in {0, 1}:
         raise AgentError("path.unavailable", "Git HEAD inspection failed")
     reference = head.decode("ascii").strip()
-    review = target_branch is not None
     if target_branch is not None:
+        review = True
         reference = await _review_base(root, target_branch, remote, reference)
     paths = ("--", file) if file is not None else ("--",)
     files = {}
@@ -397,7 +398,7 @@ async def changes(
         item = files[file]
         with _file_preview(root, item) as result:
             if review:
-                result["baseCommit"] = reference
+                result["baseCommit"] = reference or None
             if not head_code and item["status"] != "added":
                 code, before, _ = await _git(
                     root, "cat-file", "blob", f"{reference}:{file}", limit=MAX_TEXT_BYTES
@@ -451,7 +452,7 @@ async def changes(
         budget += size
     result = {"repository": root, "files": selected, "truncated": len(selected) < len(files)}
     if review:
-        result["baseCommit"] = reference
+        result["baseCommit"] = reference or None
     return result
 
 
