@@ -24,6 +24,7 @@ from mato_loop_backend.tools.process_output import redact_process_output
 logger = logging.getLogger(__name__)
 ACTIVE = ("running", "stopping")
 BackgroundSource = Literal["user", "auto", "agent"]
+CommandKey = tuple[str, str, bytes]
 
 
 def model_output(output: dict, *, failed: bool = False, delivery: bool = False) -> dict:
@@ -67,7 +68,7 @@ def job_payload(job: ShellJob, *, background: bool = True, controllable: bool = 
 class LiveShellJob:
     row: ShellJob
     user_id: UUID
-    command_key: tuple[str, str] | None = None
+    command_key: CommandKey | None = field(default=None, repr=False)
     background_source: BackgroundSource | None = None
     task: asyncio.Task | None = None
     ready: asyncio.Event = field(default_factory=asyncio.Event)
@@ -197,7 +198,7 @@ def live_job(session_id: UUID, job_id: UUID) -> LiveShellJob | None:
 
 
 def matching_background_job(
-    session_id: UUID, run_id: UUID, agent_id: UUID, command_key: tuple[str, str],
+    session_id: UUID, run_id: UUID, agent_id: UUID, command_key: CommandKey,
 ) -> LiveShellJob | None:
     return next((job for job in _live.values()
                  if job.detached.is_set() and job.row.status in ACTIVE and job.row.session_id == session_id

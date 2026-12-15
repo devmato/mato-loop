@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
+import json
 import re
+import secrets
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -67,6 +70,8 @@ from mato_loop_backend.tools.secrets import (
     effective_sudo_reference,
     resolve_secret_refs,
 )
+
+_JOB_ENV_KEY = secrets.token_bytes(32)
 
 
 async def _get_system_info(
@@ -316,7 +321,7 @@ async def _capture_process(
         try:
             result = await client.request(
                 operation, arguments, ProcessResult,
-                timeout=None if operation == INTERACTIVE_SHELL_RUN_OPERATION else 3_610,
+                timeout=None if operation == INTERACTIVE_SHELL_RUN_OPERATION and arguments.get("timeoutSeconds") is None else 3_610,
                 on_event=publish,
                 **({"request_id": job.row.id, "on_dispatched": job.ready.set} if job else {}),
             )
@@ -386,10 +391,7 @@ async def _run_process(
     from mato_loop_backend.settings.models import UserPreferences
     from mato_loop_backend.settings.store import SettingsStore
 
-    eligible = (
-        context.shell_background_allowed and operation == "shell.run"
-        and not redacted_values and not arguments.get("environment")
-    )
+    eligible = operation == INTERACTIVE_SHELL_RUN_OPERATION
     if background and not eligible:
         return ToolResult.error("process.backgroundUnavailable")
     preferences = await SettingsStore.load(context.db, UserPreferences, user_id=context.session.user_id) if eligible else None
@@ -402,13 +404,16 @@ async def _run_process(
         return await _capture_process(context, operation, arguments, **options)
 
     client = files_access.workspace_client(context)
-    command_key = (arguments["currentDirectory"], arguments["command"])
+    environment = arguments.get("environment")
+    # A saved variable can change under the same reference. Keep only a process-local tag for matching.
+    env_tag = b""
+    if environment:
+        binding = json.dumps([executed_arguments.get("environment"), environment], sort_keys=True).encode()
+        env_tag = hmac.digest(_JOB_ENV_KEY, binding, "sha256")
+    command_key = (arguments["currentDirectory"], arguments["command"], env_tag)
     if existing := matching_background_job(context.session.id, context.run_id, client.agent_id, command_key):
         return _pending_shell_result(str(existing.row.id), existing.row.status, existing.background_source)
-    if arguments.get("timeoutSeconds") is None and client.supports(INTERACTIVE_SHELL_RUN_OPERATION):
-        operation = INTERACTIVE_SHELL_RUN_OPERATION
-        arguments = {key: value for key, value in arguments.items() if key != "timeoutSeconds"}
-    command = redact_process_output({"command": arguments["command"]})["command"].replace("\x00", "")
+    command = redact_process_output({"command": arguments["command"]}, redacted_values)["command"].replace("\x00", "")
     job = LiveShellJob(ShellJob(
         id=job_id, session_id=context.session.id, run_id=context.run_id, tool_call_id=context.tool_call.id,
         execution_agent_id=client.agent_id, command=command, status="running", started_at=execution.started_at,
@@ -503,7 +508,7 @@ async def _authorize_shell(context: ToolContext, requests, reference=None) -> bo
 
 
 async def _shell_run(arguments: ShellRunArguments, context: ToolContext) -> ToolResult:
-    if arguments.background and (not context.shell_background_allowed or arguments.elevated or arguments.environment):
+    if arguments.background and (not context.shell_background_allowed or arguments.elevated):
         return ToolResult.error("process.backgroundUnavailable")
     client = files_access.workspace_client(context)
     if client.current_directory is None:
@@ -559,6 +564,9 @@ async def _shell_run(arguments: ShellRunArguments, context: ToolContext) -> Tool
             if exc.code in {"process.sudoAuthFailed", "process.sudoAuthRequired"}:
                 discard_sudo_reference(context, reference)
             raise
+    operation = INTERACTIVE_SHELL_RUN_OPERATION if context.shell_background_allowed else "shell.run"
+    if context.shell_background_allowed and not client.supports(operation):
+        return ToolResult.error("executionAgent.updateRequired")
     requested = arguments.model_dump(
         mode="json", exclude_none=True, exclude_defaults=True
     )
@@ -599,13 +607,13 @@ async def _shell_run(arguments: ShellRunArguments, context: ToolContext) -> Tool
             if agent is not None and execution_filesystem_policy(agent, info.temporary_directory) != "deny":
                 process_arguments["temporarySessionId"] = str(context.session.id)
     request = RequestMessage(
-        id=uuid4(), operation="shell.run", arguments=process_arguments
+        id=uuid4(), operation=operation, arguments=process_arguments
     )
     if len(request.model_dump_json(by_alias=True).encode()) > MAX_REQUEST_BYTES:
         return ToolResult.error("executionAgent.requestTooLarge")
     return await _run_process(
         context,
-        "shell.run",
+        operation,
         process_arguments,
         requested_arguments=requested,
         executed_arguments=executed,
@@ -675,8 +683,8 @@ SHELL_RUN = ToolDefinition(
              "when supported without a terminal, otherwise real milestones, not estimated percentages. "
              "Preflight checks read/write/delete permissions. This is not an OS sandbox. Read means no recognized "
              "mutation; side effects remain possible. Incomplete analysis is separate. Normal consent binds computer and category. "
-             "Users may edit commands; results identify edits. Without timeout, ordinary interactive commands "
-             "on compatible agents have no default time limit; other commands and older agents keep their default. "
+             "Users may edit commands; results identify edits. Without timeout, ordinary chat commands "
+             "have no default time limit, even with environment references. Other commands keep their default. "
              "Nonzero exits/timeouts return errors with bounded output unless noMatches=true (search exit 1). "
              "In chat use background=true on request or for long commands to allow parallel work or keep chat free. "
              "Keep short blocking commands in the foreground. Users or preferences may background a pending command. "

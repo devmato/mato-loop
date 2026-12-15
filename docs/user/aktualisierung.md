@@ -42,7 +42,7 @@ Nach einem Server-Update kann die installierte Web-App oben mittig melden: **Ein
 
 ## Computer-Agents aktualisieren
 
-Aktualisiere nach dem Server-Update auch die Computer-Agents, bevor du die Codesuche oder ein Coding-Profil verwendest. Ältere Agents unterstützen die neuen Suchoptionen nicht.
+Aktualisiere nach dem Server-Update auch die Computer-Agents, bevor du die Codesuche, ein Coding-Profil oder reguläre Shell-Befehle direkt im Chat verwendest. Ältere Agents unterstützen die neuen Suchoptionen nicht. Bei Shell-Befehlen weist MatoLoop vor dem Start auf das nötige Update hin, auch bei kurzen Befehlen ohne geschützte Umgebungsvariablen.
 
 Öffne **Einstellungen > Computer > Geräte > Verwalten > Aktionen > Agent aktualisieren**. **Agents aktualisieren (N)** neben **Computer hinzufügen** startet mehrere verbundene, updatefähige Computer nach einer gemeinsamen Bestätigung. Eine gemeinsame Meldung zeigt den Fortschritt und fasst die bestätigten Ergebnisse zusammen. Erwartete Verbindungsfehler der betroffenen Computer erscheinen währenddessen nicht als separate rote Meldungen. Details findest du im Wartungsstatus des jeweiligen Computers.
 

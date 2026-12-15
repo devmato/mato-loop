@@ -210,7 +210,7 @@ async def test_stopping_shell_job_keeps_worktree_in_use(monkeypatch):
     session = ChatSession(id=uuid4(), user_id=uuid4(), preferred_execution_agent_id=uuid4())
     row = ShellJob(id=uuid4(), session_id=session.id, execution_agent_id=session.preferred_execution_agent_id,
                    status="stopping")
-    job = shell_jobs.LiveShellJob(row, session.user_id, command_key=("/work/tree/src", "sleep 10"))
+    job = shell_jobs.LiveShellJob(row, session.user_id, command_key=("/work/tree/src", "sleep 10", b""))
     job.detached.set()
     monkeypatch.setitem(shell_jobs._live, row.id, job)
 
@@ -227,7 +227,7 @@ async def test_repeated_shell_call_returns_the_existing_background_job(tmp_path,
     live = shell_jobs.LiveShellJob(ShellJob(
         id=job_id, session_id=context.session.id, run_id=context.run_id,
         execution_agent_id=agent_id, status="running", started_at=datetime.now(UTC), output={},
-    ), context.session.user_id, command_key=("/work", "sleep 10"))
+    ), context.session.user_id, command_key=("/work", "sleep 10", b""))
     live.ready.set()
     context.db.add = Mock()
     context.db.scalar.side_effect = [context.session.user_id, context.session, False]
@@ -238,7 +238,7 @@ async def test_repeated_shell_call_returns_the_existing_background_job(tmp_path,
     monkeypatch.setattr("mato_loop_backend.settings.store.SettingsStore.load", AsyncMock(return_value=None))
     capture = AsyncMock(side_effect=AssertionError("The existing process must not be started again"))
     monkeypatch.setattr("mato_loop_backend.tools.computer._capture_process", capture)
-    result = await _run_process(context, "shell.run", process_args, requested_arguments={}, executed_arguments={})
+    result = await _run_process(context, "shell.run.chat", process_args, requested_arguments={}, executed_arguments={})
     payload = json.loads(result.content)
     assert (payload["jobId"], payload["backgroundSource"]) == (str(job_id), "user")
     assert payload["message"].startswith("The user moved the running command to the background.")
@@ -1596,11 +1596,15 @@ async def test_elevated_shell_reprompts_only_for_rejected_passwords(tmp_path, re
         session_secrets.clear_session(context.session.id)
 
 
-async def test_elevated_shell_requires_a_capable_agent_before_approval(tmp_path) -> None:
-    client = FakeExecutionClient({}, {"shell.run", "shell.inspect"})
-    context = _context(tmp_path, ToolCall("admin", "shell_run", {}), client)
-    result = await _shell_run(ShellRunArguments(command="id", elevated=True), context)
-    assert json.loads(result.content)["error"]["code"] == "executionAgent.operationUnavailable"
+@pytest.mark.parametrize("elevated, code", [
+    (True, "executionAgent.operationUnavailable"), (False, "executionAgent.updateRequired"),
+])
+async def test_shell_requires_a_capable_agent_before_approval(tmp_path, elevated, code) -> None:
+    client = FakeExecutionClient({}, {"shell.run", "shell.inspect", "shell.run.interactive"})
+    context = _context(tmp_path, ToolCall("shell", "shell_run", {}), client)
+    context.shell_background_allowed = True
+    result = await _shell_run(ShellRunArguments(command="id", elevated=elevated), context)
+    assert json.loads(result.content)["error"]["code"] == code
     context.ask_handler.assert_not_awaited()
 
 
@@ -2461,16 +2465,17 @@ async def test_shell_dispatches_with_inspection_classification(
     assert PermissionPolicy.grant_matches(grant, request, context.root_files)
 
 
-@pytest.mark.parametrize("classification", ["read", "write"])
+@pytest.mark.parametrize("classification, background", [("read", False), ("write", False), ("read", True)])
 async def test_shell_resolves_variable_reference_only_for_process_transport(
-    tmp_path, monkeypatch, classification
+    tmp_path, monkeypatch, classification, background
 ) -> None:
     reference = uuid4()
     tokens = ["env"] if classification == "read" else ["touch", "output"]
+    run_operation = "shell.run.chat" if background else "shell.run"
     call = ToolCall(
         "shell",
         "shell_run",
-        {"command": " ".join(tokens), "environment": {"API_TOKEN": str(reference)}},
+        {"command": " ".join(tokens), "environment": {"API_TOKEN": str(reference)}, "background": background},
     )
     client = FakeExecutionClient(
         {
@@ -2489,7 +2494,7 @@ async def test_shell_resolves_variable_reference_only_for_process_transport(
                 ],
                 inspection_revision="a" * 64,
             ),
-            "shell.run": ProcessResult(
+            run_operation: ProcessResult(
                 exit_code=0,
                 timed_out=False,
                 duration_ms=1,
@@ -2499,19 +2504,27 @@ async def test_shell_resolves_variable_reference_only_for_process_transport(
                 stderr_truncated=False,
             ),
         },
-        {"shell.inspect", "shell.run"},
+        {"shell.inspect", "shell.run", "shell.run.chat"},
     )
     request = client.request
+    release = asyncio.Event()
 
     async def request_with_output(operation, arguments, result_model, **kwargs):
-        if operation == "shell.run":
-            await kwargs["on_event"](
-                SimpleNamespace(event="stdout", data="token=host-secret\n")
-            )
+        if operation == run_operation and arguments["environment"]["API_TOKEN"] == "host-secret":
+            await kwargs["on_event"](SimpleNamespace(event="stdout", data="token=host-secret\n"))
+            if background:
+                kwargs["on_dispatched"]()
+                await asyncio.wait_for(release.wait(), timeout=5)
         return await request(operation, arguments, result_model, **kwargs)
 
     client.request = request_with_output
     context = _context(tmp_path, call, client)
+    if background:
+        context.shell_background_allowed = True
+        context.db.add = Mock()
+        context.db.scalar.side_effect = [context.session.user_id, context.session, False, None]
+        monkeypatch.setattr(shell_jobs, "AsyncSessionFactory", lambda: nullcontext(context.db))
+        monkeypatch.setattr("mato_loop_backend.settings.store.SettingsStore.load", AsyncMock(return_value=None))
     variable = Credential(
         id=reference,
         user_id=context.session.user_id,
@@ -2534,6 +2547,16 @@ async def test_shell_resolves_variable_reference_only_for_process_transport(
     result = await _tools(client.operations).execute(call, context)
 
     assert not result.is_error
+    if background:
+        job = shell_jobs.live_job(context.session.id, UUID(json.loads(result.content)["jobId"]))
+        try:
+            assert context.db.add.call_args.args[0].output["stdout"] == "token=[redacted]\n"
+            monkeypatch.setattr(tool_secrets, "personal_variable_value", lambda _: "rotated")
+            retry = await _tools(client.operations).execute(call, context)
+            assert json.loads(retry.content)["exitCode"] == 0
+        finally:
+            release.set()
+            result = await job.task
     assert client.requests[-1][1]["environment"] == {"API_TOKEN": "host-secret"}
     assert "host-secret" not in result.content
     assert "token=[redacted]" in result.content
@@ -2838,20 +2861,17 @@ async def test_shell_search_no_matches_preserves_exit_code(tmp_path, command, em
     )
 
 
-@pytest.mark.parametrize("timeout,interactive_wire", [(None, False), (None, True), (0.25, True), (3600, True)])
+@pytest.mark.parametrize("timeout", [None, 0.25, 3600])
 @pytest.mark.parametrize(
     ("exit_code", "timed_out", "error_code"),
     [(0, False, None), (7, False, "process.commandFailed"), (-15, True, "process.timedOut"),
      (0, True, "process.timedOut")],
 )
 async def test_shell_timeout_and_process_evidence(
-    tmp_path, monkeypatch, timeout, interactive_wire, exit_code, timed_out, error_code,
+    tmp_path, monkeypatch, timeout, exit_code, timed_out, error_code,
 ) -> None:
     call = ToolCall("shell", "shell_run", {"command": "printf evidence", "timeout": timeout})
-    operations = {"shell.inspect", "shell.run", "terminal.run"}
-    if interactive_wire:
-        operations.add("shell.run.interactive")
-    client = FakeExecutionClient({}, operations)
+    client = FakeExecutionClient({}, {"shell.inspect", "shell.run", "shell.run.chat"})
     process = ProcessResult(
         exit_code=exit_code, timed_out=timed_out, duration_ms=123, stdout_bytes=8,
         stderr_bytes=10, stdout_truncated=True, stderr_truncated=False,
@@ -2872,12 +2892,9 @@ async def test_shell_timeout_and_process_evidence(
         if operation == "shell.inspect":
             assert arguments == {"command": "printf evidence", "currentDirectory": client.current_directory}
             return inspection
-        if interactive_wire and timeout is None:
-            assert (operation, "timeoutSeconds" in arguments, kwargs["timeout"]) == (
-                "shell.run.interactive", False, None,
-            )
-        else:
-            assert (operation, arguments["timeoutSeconds"], kwargs["timeout"]) == ("shell.run", timeout, 3610)
+        assert (operation, arguments["timeoutSeconds"], kwargs["timeout"]) == (
+            "shell.run.chat", timeout, None if timeout is None else 3610,
+        )
         assert arguments["expectedInspectionRevision"] == "a" * 64
         return await execute(**kwargs)
 

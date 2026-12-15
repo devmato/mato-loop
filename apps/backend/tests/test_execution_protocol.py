@@ -182,7 +182,7 @@ def test_supported_operations_match_the_execution_agent() -> None:
         "filesystem.export",
         "filesystem.upsert",
         "shell.run",
-        "shell.run.interactive",
+        "shell.run.chat",
         "administrator.run",
         "cache.ensure",
         "cache.skills.prepare",

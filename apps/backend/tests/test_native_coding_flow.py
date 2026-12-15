@@ -33,7 +33,7 @@ async def test_native_coding_replays_patch_repairs_checks_and_diff(tmp_path, mon
     directory = "/home/test/project"
     revision = "a" * 64
     operations = (
-        "filesystem.stat", "filesystem.read", "filesystem.patch", "shell.inspect", "shell.run",
+        "filesystem.stat", "filesystem.read", "filesystem.patch", "shell.inspect", "shell.run", "shell.run.chat",
     )
     execute_definition = tool_registry._execute_definition
     db, run, _, _, events = await _runtime_setup(
@@ -44,6 +44,7 @@ async def test_native_coding_replays_patch_repairs_checks_and_diff(tmp_path, mon
         user_content="Fix check.sh, preserve my changes, run it and review git diff.",
     )
     run.current_directory_snapshot = directory
+    db.get.return_value.session_type = "chat"
     db.get.return_value.current_directory = directory
     records = await AgentRuntime._records(db, run.session_id)
 
@@ -132,7 +133,7 @@ async def test_native_coding_replays_patch_repairs_checks_and_diff(tmp_path, mon
                 "readOnly": False, "requiredCategories": ["write"], "commands": [], "inspectionRevision": "c" * 64,
             }
         else:
-            assert operation == "shell.run"
+            assert operation == "shell.run.chat"
             assert arguments["currentDirectory"] == directory
             assert arguments["expectedInspectionRevision"] == "c" * 64
             output = diff if step == 6 else ""
@@ -195,9 +196,9 @@ async def test_native_coding_replays_patch_repairs_checks_and_diff(tmp_path, mon
         for event in events
     )
     assert [operation for operation, _ in dispatched] == [
-        "filesystem.stat", "filesystem.read", "shell.inspect", "shell.run",
-        "filesystem.patch", "filesystem.patch", "shell.inspect", "shell.run",
-        "shell.inspect", "shell.run",
+        "filesystem.stat", "filesystem.read", "shell.inspect", "shell.run.chat",
+        "filesystem.patch", "filesystem.patch", "shell.inspect", "shell.run.chat",
+        "shell.inspect", "shell.run.chat",
     ]
     stored = next(call for row in _assistant_messages(db) for call in row.tool_calls or [] if call["id"] == "patch")
     assert stored["arguments"]["patchText"] == patch

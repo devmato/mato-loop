@@ -649,11 +649,11 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                 {"CUSTOM_VALUE": "explicit"},
             )
 
-    async def test_interactive_shell_uses_only_an_explicit_machine_cap(self) -> None:
+    async def test_interactive_shell_respects_explicit_limits_with_environment(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary).resolve()
-            for cap in ({}, {"maxTimeoutSeconds": 0.05}):
-                with self.subTest(cap=cap):
+            for cap, timeout in [({}, None), ({"maxTimeoutSeconds": 0.05}, None), ({}, 0.05)]:
+                with self.subTest(cap=cap, timeout=timeout):
                     config = configuration(
                         directory,
                         shellExecutable=Path("/bin/sh"),
@@ -661,21 +661,23 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                         **cap,
                     )
                     agent = MatoLoopAgent(config, "test-key")
-                    command = "sleep 0.2"
+                    command = 'test "$CUSTOM_VALUE" = explicit && sleep 0.2'
                     inspection = agent.process.inspect_shell(command, str(directory))
                     result = await agent.dispatch(
                         Request(
                             type="request",
                             id=REQUEST_ID,
-                            operation="shell.run.interactive",
+                            operation="shell.run.chat",
                             arguments={
                                 "command": command,
+                                "environment": {"CUSTOM_VALUE": "explicit"},
+                                "timeoutSeconds": timeout,
                                 "currentDirectory": str(directory),
                                 "expectedInspectionRevision": inspection["inspectionRevision"],
                             },
                         )
                     )
-                    self.assertEqual(result["timedOut"], bool(cap))
+                    self.assertEqual(result["timedOut"], bool(cap) or timeout is not None)
 
     async def test_connection_retry_reloads_rotated_access_key(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

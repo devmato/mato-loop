@@ -259,7 +259,7 @@ class ExecutionAgentConnectionManager:
                     await connection.websocket.send_text(payload)
                     if on_dispatched is not None:
                         on_dispatched()
-                if operation == INTERACTIVE_SHELL_RUN_OPERATION:
+                if operation == INTERACTIVE_SHELL_RUN_OPERATION and timeout is None:
                     # Bound dispatch, but let the Agent enforce any configured process cap.
                     deadline.reschedule(None)
                 return await asyncio.shield(pending.future)

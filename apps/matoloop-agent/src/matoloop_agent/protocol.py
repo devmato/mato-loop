@@ -12,7 +12,7 @@ from pydantic_core import PydanticCustomError
 from .windows_paths import absolute
 
 PROTOCOL_VERSION = 1
-INTERACTIVE_SHELL_RUN_OPERATION = "shell.run.interactive"
+INTERACTIVE_SHELL_RUN_OPERATION = "shell.run.chat"
 UUID_PATTERN = (
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
 )
@@ -436,7 +436,7 @@ class HostDirectoryArguments(StrictModel):
     _cwd_is_absolute = field_validator("current_directory")(_absolute_path)
 
 
-class ShellCommandArguments(HostDirectoryArguments):
+class ShellArguments(HostDirectoryArguments):
     temporary_session_id: str | None = Field(
         default=None, alias="temporarySessionId", pattern=UUID_PATTERN
     )
@@ -444,16 +444,13 @@ class ShellCommandArguments(HostDirectoryArguments):
     expected_inspection_revision: str | None = Field(
         default=None, alias="expectedInspectionRevision", pattern=r"^[0-9a-f]{64}$"
     )
-
-
-class ShellArguments(ShellCommandArguments):
     timeout_seconds: float | None = Field(default=None, alias="timeoutSeconds", gt=0, le=3600)
     environment: dict[EnvironmentName, EnvironmentValue] | None = Field(default=None, max_length=32)
 
     _environment_is_bounded = field_validator("environment")(_bounded_unprotected_environment)
 
 
-class InteractiveShellArguments(ShellCommandArguments):
+class InteractiveShellArguments(ShellArguments):
     expected_inspection_revision: str = Field(
         alias="expectedInspectionRevision", pattern=r"^[0-9a-f]{64}$"
     )

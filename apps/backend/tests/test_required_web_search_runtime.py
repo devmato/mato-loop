@@ -150,7 +150,8 @@ async def test_repository_rules_arrive_before_model_and_follow_successful_reads(
     db, run, requests, _projections, _events = await _runtime_setup(
         monkeypatch, results,
         search_policy=WebSearchPolicy.DISABLED, execution_agent_id=uuid4(),
-        execution_operations=("filesystem.stat", "filesystem.read", "filesystem.write", "filesystem.patch", "filesystem.move", "shell.inspect", "shell.run"),
+        execution_operations=("filesystem.stat", "filesystem.read", "filesystem.write", "filesystem.patch", "filesystem.move",
+                              "shell.inspect", "shell.run", "shell.run.chat"),
         input_budget_tokens=100_000,
     )
     load_settings = SettingsStore.load
@@ -163,6 +164,7 @@ async def test_repository_rules_arrive_before_model_and_follow_successful_reads(
 
     monkeypatch.setattr(SettingsStore, "load", load)
     session = db.get.return_value
+    session.session_type = "chat"
     session.agent_profile_id = run.agent_profile_id = profile_id
     session.current_directory = run.current_directory_snapshot = "/work"
     agent = ExecutionAgent(id=run.execution_agent_id, user_id=session.user_id, alias="Computer")
@@ -195,7 +197,7 @@ async def test_repository_rules_arrive_before_model_and_follow_successful_reads(
                     {"operation": "add", "path": "/work/src/new.py", "sha256": "b" * 64, "size": 4},
                     {"operation": "move", "path": "/work/src/main.py", "destination": "/work/dst/main.py", "sha256": "b" * 64, "size": 12},
                 ]})
-            if operation == "shell.run":
+            if operation == "shell.run.chat":
                 if creates_rules:
                     files["/work/src/AGENTS.md"] = "Use backend conventions."
                 return result_model.model_validate({"exitCode": 0, "timedOut": False, "durationMs": 1, "stdoutBytes": 0, "stderrBytes": 0,
