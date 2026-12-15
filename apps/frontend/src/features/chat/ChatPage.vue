@@ -40,7 +40,7 @@
       :message-props="transcriptMessageProps"
       :message-actions="transcriptMessageActions"
       :show-messages="showTranscript"
-      :reserve-overlay="showActivityChips || showShellJobs || !!backgroundCompaction"
+      :reserve-overlay="showActivityChips || showShellJobs || showBackgroundCompaction"
       :load-error="Boolean(chat.loadError)"
       :history-paused="chat.transcriptUnverified"
       :git-agent-id="currentGitContext?.executionAgentId"
@@ -104,7 +104,7 @@
       </template>
       <template #overlay>
         <SessionActivityStrip
-          v-if="showActivityChips || showShellJobs || backgroundCompaction || (!composerReadOnly && showScrollToBottom)"
+          v-if="showActivityChips || showShellJobs || showBackgroundCompaction || (!composerReadOnly && showScrollToBottom)"
           :key="composerScopeKey"
           :todos="showActivityChips ? chat.current.todos || emptyItems : emptyItems"
           :subagents="showActivityChips ? activeSubagents : emptyItems"
@@ -461,6 +461,7 @@ watch([shellJobSessionId, () => chat.draftOwnerUserId], ([id, owner]) => {
   shellJobs.setSession(id, owner)
 }, { immediate: true, flush: 'sync' })
 const backgroundCompaction = computed(() => routeSubagentId.value ? null : chat.backgroundCompactions.get(shellJobSessionId.value))
+const showBackgroundCompaction = computed(() => backgroundCompaction.value?.ready === false)
 let loadedShellJobSessionId = null
 watch(() => transcriptPositioned.value && !routeSubagentId.value ? shellJobSessionId.value : null, id => {
   if (!id || id === loadedShellJobSessionId) return

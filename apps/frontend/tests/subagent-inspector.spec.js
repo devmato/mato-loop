@@ -1344,7 +1344,7 @@ describe('subagent inspector navigation and presentation', () => {
           reasoning: { kind: 'summary', text: '**Ergebnisse prüfen**\nÖffentliche Überlegung', observedDurationMs: 3_000 }
         }, {
           key: 'summary', type: 'context-summary', text: 'Goal\nVollständiger Kontext',
-          presentation: { title: 'Gesprächskontext verdichtet', summary: null, duration: null }
+          presentation: { title: 'Kontextverdichtung', summary: null, duration: null }
         }] },
         activity: { phase: 'waiting_model', modelRequest: 2 },
         presentation: agentRunPresentation({
@@ -1362,7 +1362,7 @@ describe('subagent inspector navigation and presentation', () => {
     const detailRows = root.querySelectorAll('.work-history__reasoning .q-item')
     expect(detailRows).toHaveLength(2)
     expect([...root.querySelectorAll('.work-history__activity-title')].map((node) => node.textContent.trim()))
-      .toEqual(['Ergebnisse prüfen · 3 s', 'Gesprächskontext verdichtet', 'Verarbeite Anfrage'])
+      .toEqual(['Ergebnisse prüfen · 3 s', 'Kontextverdichtung', 'Verarbeite Anfrage'])
     detailRows[0].click()
     await nextTick()
     expect(root.textContent).toContain('Öffentliche Überlegung')

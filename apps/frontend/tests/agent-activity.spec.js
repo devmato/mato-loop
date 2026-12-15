@@ -255,7 +255,7 @@ describe('agent activity', () => {
   it('keeps completed compaction in history instead of selecting it during later model waits', () => {
     const completedSummary = {
       key: 'summary', type: 'context-summary', current: true,
-      text: 'Completed summary', presentation: { title: 'Gesprächskontext verdichtet', icon: 'compress' }
+      text: 'Completed summary', presentation: { title: 'Kontextverdichtung', icon: 'compress' }
     }
     const transcript = { messages: [{ workHistory: { entries: [completedSummary] } }] }
     for (const modelRequest of [2, 3]) {

@@ -1,5 +1,5 @@
 <template>
-  <div v-if="todos.length || subagents.length || shellJobs.length || backgroundCompaction || $slots.end" class="session-activity">
+  <div v-if="todos.length || subagents.length || shellJobs.length || compacting || $slots.end" class="session-activity">
     <div class="row no-wrap items-center session-activity__controls">
       <div class="col row no-wrap items-center" @wheel="onChipsWheel">
         <q-resize-observer :debounce="0" @resize="updateArrows" />
@@ -57,14 +57,14 @@
               </template>
             </SessionActivityChip>
             <SessionActivityChip
-              v-if="backgroundCompaction"
-              icon="compress"
-              :aria-label="compactionLabel"
+              v-if="compacting"
+              aria-label="Kontextverdichtung läuft"
               :expanded="selected === 'compaction'"
               :aria-controls="selected === 'compaction' ? detailsId : undefined"
               @click="toggle('compaction')"
             >
-              <span class="session-activity__label">{{ compactionLabel }}</span>
+              <q-spinner size="16px" aria-hidden="true" />
+              <span class="session-activity__label">Kontextverdichtung</span>
             </SessionActivityChip>
           </div>
         </div>
@@ -167,7 +167,7 @@ function onChipsWheel(event) {
 }
 
 const selected = ref(null)
-const compactionLabel = computed(() => props.backgroundCompaction?.ready ? 'Kontext verdichtet' : 'Kontext wird verdichtet')
+const compacting = computed(() => props.backgroundCompaction?.ready === false)
 const selectedJob = computed(() => props.shellJobs.find(job => job.id === selected.value))
 function toggle(section) {
   selected.value = selected.value === section ? null : section
@@ -175,7 +175,7 @@ function toggle(section) {
 watch(() => {
   if (selected.value === 'todos') return props.todos.length > 0
   if (selected.value === 'subagents') return props.subagents.length > 0
-  if (selected.value === 'compaction') return !!props.backgroundCompaction
+  if (selected.value === 'compaction') return compacting.value
   return !!selectedJob.value
 }, available => {
   if (!available) selected.value = null

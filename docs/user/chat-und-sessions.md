@@ -49,7 +49,7 @@ Modellvorgaben gehören zu [Standardmodellen und Sessionvorlagen](provider-und-m
 
 Klicke unten unter **Control Center > Session** auf den Kontextbalken oder wähle **Statistik**. Der Balken zeigt das geschätzte belegte Eingabebudget der letzten verfügbaren Messung für das gewählte Modell. Klappe **Geschätzte Tokens nach Quelle** auf, um zu sehen, wie viel Platz etwa Dateien, Shell-Ausgaben oder Anweisungen belegen. Die Anteile beziehen sich auf die letzte Messung, nicht auf die Kosten. Bei älteren Messungen fehlt die Aufschlüsselung.
 
-Bei langen Chats bereitet MatoLoop eine Zusammenfassung im Hintergrund vor. Klicke über dem Eingabefeld auf **Kontext wird verdichtet**, um die Vorschau zu öffnen. Sobald Text vorliegt, ersetzt er **Warte auf Zusammenfassung …**. Unter **Kontext verdichtet** kannst du den fertigen Entwurf lesen, bis MatoLoop ihn übernimmt oder verwirft. Der Chatverlauf bleibt unverändert.
+Bei langen Chats bereitet MatoLoop eine Zusammenfassung im Hintergrund vor. Klicke währenddessen über dem Eingabefeld auf **Kontextverdichtung**, um die Live-Vorschau zu öffnen. Ist die Vorbereitung beendet, verschwindet die Anzeige. Erst wenn MatoLoop eine Zusammenfassung für den Modellkontext übernimmt, kannst du sie im Arbeitsverlauf unter **Kontextverdichtung** aufklappen. Deine bisherigen Nachrichten bleiben erhalten.
 
 Während der Vorbereitung arbeitet der Agent weiter. Braucht er die Zusammenfassung, bevor sie fertig ist, wartet er auf sie. Eine längere Chatpause allein macht einen fertigen Entwurf nicht ungültig. Nach einem Neustart von MatoLoop muss der Agent ihn bei Bedarf neu erstellen.
 

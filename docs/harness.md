@@ -669,7 +669,7 @@ Preparation uses the same completed boundaries (including tool batches within a 
 
 When compaction is due, wait for an unfinished matching draft. Reuse it only if the previous checkpoint, model binding and projected inputs still match and the retained history fits. Otherwise compact normally. With diagnostics enabled, `context.compaction.started` precedes any wait. Check `model.timing` → `contextPreparation` for `backgroundCompaction` (`started` or `reused`), `backgroundWaitMs` (zero for a ready draft), `backgroundSkipReason` and `backgroundDiscardReason` when applicable.
 
-The owner change stream carries a snapshot of background previews on reset and updates only the affected session thereafter. The activity chip shows partial text when available, then the merged draft until it is consumed or discarded. Failed, cancelled and fallback drafts do not produce a ready preview.
+The owner change stream carries a snapshot of background previews on reset and updates only the affected session thereafter. The activity chip shows the partial preview only while preparation is running. Ready and discarded drafts do not appear in the activity strip; an applied checkpoint appears in work history.
 
 If the chat provider rejects a request for context size before emitting text, reasoning or a tool-call signal, the run may persist one new checkpoint and resend the fitted request. Recovery uses the same protected history boundaries and never re-executes prior tools. If there is no eligible completed prefix or the resend is also rejected, the run fails with the context limit. A successful response allows recovery again on a later request. Local fitting errors and partial responses do not trigger recovery.
 

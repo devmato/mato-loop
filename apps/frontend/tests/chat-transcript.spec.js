@@ -683,7 +683,7 @@ describe('chat transcript', () => {
       warning: true,
       text: 'Goal\nWeiterarbeiten',
       presentation: {
-        title: 'Gesprächskontext verdichtet',
+        title: 'Kontextverdichtung',
         summary: 'Vereinfachte Ersatzfassung'
       }
     })

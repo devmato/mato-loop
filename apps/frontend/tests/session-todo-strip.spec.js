@@ -23,9 +23,10 @@ afterEach(() => {
   root?.remove()
 })
 
-it('keeps the open compaction preview updated until the draft is removed', async () => {
+it('keeps the live compaction preview updated and hides it when the draft is ready', async () => {
   const preview = ref({ content: '', ready: false })
-  const chip = mount(ref([]), preview)
+  const taskChip = mount(ref([{ content: 'Prüfen', status: 'pending' }]), preview)
+  const chip = root.querySelector('[aria-label="Kontextverdichtung läuft"]')
   chip.click()
   await nextTick()
   const panel = document.getElementById(chip.getAttribute('aria-controls'))
@@ -35,11 +36,7 @@ it('keeps the open compaction preview updated until the draft is removed', async
   expect(panel.textContent).toBe('Zwischenstand')
   preview.value = { content: 'Zusammenfassung', ready: true }
   await nextTick()
-  expect(chip.getAttribute('aria-label')).toBe('Kontext verdichtet')
-  expect(panel.textContent).toBe('Zusammenfassung')
-  preview.value = null
-  await nextTick()
-  expect(root.querySelector('.session-activity')).toBeNull()
+  expect([...root.querySelectorAll('button, [role="region"]')]).toEqual([taskChip])
 })
 
 it('shows every task and updates progress as tasks change', async () => {

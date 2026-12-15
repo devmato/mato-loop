@@ -226,7 +226,7 @@ export function buildChatTranscript(
           && summaryTime >= latestUserTime,
         presentation: {
           icon: 'compress',
-          title: 'Gesprächskontext verdichtet',
+          title: 'Kontextverdichtung',
           summary: summary.isFallback ? 'Vereinfachte Ersatzfassung' : null,
           duration: null
         }
