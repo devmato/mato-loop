@@ -92,6 +92,7 @@
 </template>
 
 <script setup>
+import { serverOrigin } from 'src/mobile/client'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { computed, onMounted, ref } from 'vue'
 import { useConfirm } from 'src/composables/confirm'
@@ -110,7 +111,7 @@ const budgetMb = ref(null)
 const budgetReady = computed(() => settings.loaded && !settings.loading && !settings.loadFailed)
 const token = ref('')
 const tokenDialogOpen = ref(false)
-const endpoint = computed(() => `${window.location.origin}/api/debug/mcp`)
+const endpoint = computed(() => `${serverOrigin()}/api/debug/mcp`)
 
 async function showNewToken() {
   const result = await access.createToken()

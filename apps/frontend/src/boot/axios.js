@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { connectMobileRouter, mobile, prepareMobileRequest } from 'src/mobile/client'
 import { getActivePinia } from 'pinia'
 import { boot } from 'quasar/wrappers'
 import { decodeBlobApiError, errorDescriptor, isApiConnectionFailure } from 'src/utils/api-errors'
@@ -49,6 +50,7 @@ export async function recoverControlledAuth(error) {
 }
 
 api.interceptors.request.use(startDiagnosticsRequest, undefined, { synchronous: true })
+if (mobile) api.interceptors.request.use(prepareMobileRequest)
 api.interceptors.response.use(
   (response) => {
     if (response.config?.frontendDiagnostics) return response
@@ -76,7 +78,15 @@ async function probeBackend(signal) {
   return data?.status === 'ok'
 }
 
-export default boot(({ app }) => {
+export default boot(async ({ app, router }) => {
+  if (mobile) {
+    const { installMobileStreams } = await import('src/mobile/streams')
+    installMobileStreams()
+    // Quasar installs the router after boot. Don't block that installation here.
+    void connectMobileRouter(router).catch(() => {
+      // Initial navigation can fail offline; the native retry reloads the document.
+    })
+  }
   app.config.globalProperties.$axios = axios
   app.config.globalProperties.$api = api
 })

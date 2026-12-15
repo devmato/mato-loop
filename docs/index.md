@@ -6,6 +6,7 @@ Choose the document for your task. The German [user and administrator handbook](
 
 - [First chat](user/schnellstart.md), [installation and backup/recovery](user/betrieb-und-datensicherung.md), and [updates/upgrade notes](user/aktualisierung.md) (German)
 - [Development setup, checks and documentation maintenance](development.md)
+- [Install the native iPhone/iPad development build](../apps/ios/README.md)
 - [Computer installation/update lifecycle](computer-maintenance.md) and [Windows acceptance procedure](windows-agent-acceptance.md)
 - [CI and releases](ci-and-releases.md)
 

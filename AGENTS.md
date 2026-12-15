@@ -81,6 +81,7 @@ This file defines the mandatory working rules for coding agents in MatoLoop.
 - Adjust generated migrations manually for renames, data migrations, extensions, and other operations Alembic cannot detect safely; do not create fully handwritten revision files.
 - Additive settings fields require Pydantic defaults.
 - Do not bind the agent core to provider-specific SDK types.
+- Keep MatoLoop private. If an integration requires inbound public Internet access, expose only its specific endpoint on MatoLoop Relay and let MatoLoop connect outbound. Do not require a public backend, open a generic tunnel, or route outbound-only services such as APNs through the relay. Client access over a private network or VPN is not public ingress.
 - Model product integrations as normal product/service adapters; keep protocols such as MCP as reusable transport details. Generic connectors remain separate fallbacks and must not expose product profiles.
 - Put every integration adapter in its own package under `apps/backend/src/mato_loop_backend/integrations/<product>/`, even when it needs only `adapter.py`. Keep its client and product-specific service in that package. Keep only shared contracts, registry, execution, and cross-integration coordination at the `integrations/` root. Do not add root-level adapter files or compatibility re-exports for moved internal modules.
 - Log technical errors server-side without exposing secrets or tokens.

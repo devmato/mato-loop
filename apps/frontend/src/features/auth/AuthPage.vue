@@ -59,6 +59,9 @@
           <q-banner v-if="authError" rounded dense class="q-ma-md bg-negative text-white">
             {{ authError }}
           </q-banner>
+          <q-card-actions v-if="device" align="center">
+            <q-btn flat no-caps icon="dns" label="Serververbindung" @click="device.open({ screen: 'settings' })" />
+          </q-card-actions>
         </q-card>
       </q-page>
     </q-page-container>
@@ -66,6 +69,7 @@
 </template>
 
 <script setup>
+import { device } from 'src/mobile/client'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppLogo from 'src/shared/ui/AppLogo.vue'

@@ -10,13 +10,20 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
+from mato_loop_backend.apns import (
+    ApnsEnvironment,
+    NativePushService,
+    NativePushSubscriptionInput,
+    load_apns_configuration,
+)
+from mato_loop_backend.auth.sessions import require_login_session
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.memory.service import MemoryService
-from mato_loop_backend.models import ChatSession, Notification, UserAccount
+from mato_loop_backend.models import ChatSession, LoginSession, Notification, UserAccount
 from mato_loop_backend.notification_content import (
     NotificationPriority,
     notification_body_preview,
@@ -29,6 +36,7 @@ from mato_loop_backend.settings import SettingsStore, WebPushSettings
 from mato_loop_backend.web_push import (
     VapidKeyStore,
     WebPushConfigurationError,
+    WebPushNotificationCenterTarget,
     WebPushRegistrationError,
     WebPushService,
     WebPushSubscriptionInput,
@@ -305,6 +313,85 @@ async def delete_web_push_subscription(
 ) -> Response:
     await WebPushService.delete(db, user_id=user.id, device_id=device_id)
     await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class NativePushStatusResponse(BaseModel):
+    enabled: bool
+    configured: bool
+    invalid: bool
+    environment: ApnsEnvironment | None
+    topic: str | None
+    registered_devices: int = Field(alias="registeredDevices")
+
+
+class NativePushTestResponse(BaseModel):
+    attempted: int
+    accepted: int
+
+
+@router.get("/native-push/status", response_model=NativePushStatusResponse)
+async def get_native_push_status(
+    admin: Annotated[UserAccount, Depends(require_admin)],
+) -> NativePushStatusResponse:
+    config = load_apns_configuration()
+    delivery = await NativePushService.prepare_delivery(admin.id, config)
+    return NativePushStatusResponse(
+        enabled=config.settings.enabled if config.settings else False,
+        configured=config.key is not None,
+        invalid=config.invalid,
+        environment=config.settings.environment if config.settings else None,
+        topic=config.settings.topic if config.settings else None,
+        registeredDevices=len(delivery.subscription_ids) if delivery else 0,
+    )
+
+
+@router.post("/native-push/test", response_model=NativePushTestResponse)
+async def send_native_push_test(
+    admin: Annotated[UserAccount, Depends(require_admin)],
+) -> NativePushTestResponse:
+    config = load_apns_configuration()
+    if not config.available:
+        raise ApiError(503, "nativePush.unavailable")
+    delivery = await NativePushService.prepare_delivery(admin.id, config)
+    if delivery is None:
+        raise ApiError(409, "nativePush.noDevices")
+    result = await NativePushService.send(delivery, WebPushNotificationCenterTarget(type="actions"), test=True)
+    if result.accepted == 0:
+        raise ApiError(502, "nativePush.testFailed")
+    return NativePushTestResponse(attempted=result.attempted, accepted=result.accepted)
+
+
+@router.put("/native-push/subscriptions", status_code=status.HTTP_204_NO_CONTENT)
+async def put_native_push_subscription(
+    payload: NativePushSubscriptionInput,
+    login: Annotated[LoginSession, Depends(require_login_session)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    config = load_apns_configuration()
+    if not config.available or config.settings is None or config.settings.environment != payload.environment:
+        raise ApiError(503, "nativePush.unavailable")
+    try:
+        subscription_id = await NativePushService.register(db, login=login, subscription=payload, settings=config.settings)
+        await db.commit()
+    except (OSError, ValueError, SQLAlchemyError):
+        await db.rollback()
+        raise ApiError(503, "nativePush.unavailable") from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers={"X-MatoLoop-Push-Subscription": str(subscription_id)})
+
+
+@router.delete("/native-push/subscriptions", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_native_push_subscription(
+    payload: NativePushSubscriptionInput,
+    login: Annotated[LoginSession, Depends(require_login_session)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    try:
+        await NativePushService.remove(db, login=login, subscription=payload)
+        await db.commit()
+    except (OSError, ValueError, SQLAlchemyError):
+        await db.rollback()
+        raise ApiError(503, "nativePush.unavailable") from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

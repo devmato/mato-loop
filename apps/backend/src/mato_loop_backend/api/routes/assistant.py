@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.api.errors import ApiError
+from mato_loop_backend.api.assistant_errors import assistant_api_error
 from mato_loop_backend.assistant import AssistantService, ensure_personal_chat
 from mato_loop_backend.automations import AutomationError
 from mato_loop_backend.db.session import get_db_session
@@ -15,14 +15,6 @@ from mato_loop_backend.sessions.service import SessionServiceError
 from mato_loop_backend.skills import SkillError
 
 router = APIRouter(prefix="/assistant", dependencies=[Depends(require_user)])
-
-
-def assistant_api_error(exc: AutomationError | SessionServiceError | SkillError) -> ApiError:
-    statuses = {"http.conflict": 409, "session.archived": 409, "session.readOnly": 403,
-                "automation.executionSessionMissing": 409, "automation.notFound": 409,
-                "skill.notFound": 404}
-    return ApiError(getattr(exc, "status_code", statuses.get(exc.code, 422)), exc.code,
-                    field=getattr(exc, "field", None), params=getattr(exc, "params", None))
 
 
 @router.get("")

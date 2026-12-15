@@ -1,0 +1,8 @@
+{
+  "appName": "MatoLoop",
+  "webDir": "public",
+  "loggingBehavior": "none",
+  "server": { "hostname": "localhost", "iosScheme": "capacitor" },
+  "ios": { "contentInset": "never", "allowsLinkPreview": false },
+  "packageClassList": []
+}

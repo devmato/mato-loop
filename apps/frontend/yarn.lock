@@ -1193,6 +1193,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@capacitor/core@npm:8.5.0":
+  version: 8.5.0
+  resolution: "@capacitor/core@npm:8.5.0"
+  dependencies:
+    tslib: "npm:^2.1.0"
+  checksum: 10c0/0b8e81d7a6d57b5707ff12903bf4a28b73f58ad53ee9a4b8dac97555d9f9c0c44cf165528ce1a0fff99941097b2ca56a8c325d127ffefd21349480d32179a4c5
+  languageName: node
+  linkType: hard
+
 "@chevrotain/types@npm:~11.1.2":
   version: 11.1.2
   resolution: "@chevrotain/types@npm:11.1.2"
@@ -7732,6 +7741,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "mato-loop-frontend@workspace:."
   dependencies:
+    "@capacitor/core": "npm:8.5.0"
     "@codemirror/commands": "npm:6.11.0"
     "@codemirror/language": "npm:6.12.4"
     "@codemirror/language-data": "npm:6.5.2"

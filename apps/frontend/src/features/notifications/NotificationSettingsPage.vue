@@ -4,7 +4,7 @@
       <div>
         <h2 class="text-h6 text-weight-bold q-my-none">Benachrichtigungen</h2>
         <p class="text-body2 app-muted q-mb-none q-mt-xs">
-          Web Push einmalig für diese MatoLoop-Instanz einrichten.
+          Push-Benachrichtigungen für Browser und die iOS-App verwalten.
         </p>
       </div>
       <q-btn
@@ -12,7 +12,7 @@
         no-caps
         color="primary"
         icon="save"
-        label="Speichern"
+        label="Web Push speichern"
         :loading="settings.saving"
         :disable="settings.loading || !settings.loaded"
         @click="save"
@@ -62,6 +62,8 @@
         <q-inner-loading :showing="settings.loading" />
       </q-card>
     </q-form>
+
+    <NativePushAdminCard class="q-mt-md" />
   </section>
 </template>
 
@@ -69,6 +71,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import { useWebPushSettingsStore } from 'stores/web-push-settings'
+import NativePushAdminCard from './NativePushAdminCard.vue'
 
 defineOptions({ name: 'NotificationSettingsPage' })
 

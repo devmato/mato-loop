@@ -101,12 +101,22 @@ Session-Freigaben verwaltest du unter **Session > Session-Freigaben**. Computer 
 
 Die Produktionsanwendung lässt sich über deinen Browser als Web-App installieren. Verwende vertrauenswürdiges HTTPS. Für Push muss ein Administrator zuerst [die Instanz einrichten](betrieb-und-datensicherung.md#app-und-push-benachrichtigungen). Aktiviere anschließend Push pro Browser oder installierter App im Benachrichtigungsbereich. Auf iOS/iPadOS benötigst du mindestens Version 16.4 und die Installation über **Zum Home-Bildschirm**.
 
-Antworten und Agentenhinweise erscheinen sofort in der App. Für Web Push bündelt MatoLoop sie pro Konto 30 Sekunden lang ab dem ersten Hinweis. Neue Hinweise verlängern das Fenster nicht. Solange MatoLoop auf einem deiner Geräte im Fokus ist, wartet der Push weiter. Zugestellt werden nur noch ungelesene Hinweise. Freigaben und Rückfragen haben keine zusätzliche Wartezeit.
+Antworten und Agentenhinweise erscheinen sofort in der App. Für Web Push und Apple Push bündelt MatoLoop sie pro Konto 30 Sekunden lang ab dem ersten Hinweis. Neue Hinweise verlängern das Fenster nicht. Solange MatoLoop auf einem deiner Geräte im Fokus ist, wartet der Push weiter. Zugestellt werden nur noch ungelesene Hinweise. Freigaben und Rückfragen haben keine zusätzliche Wartezeit.
 
 Die Zustellung per Web Push ist nicht garantiert; die Hinweise in der App bleiben maßgeblich. Offline steht nur die Anwendungshülle bereit, keine Chats, Dateien oder Anmeldedaten.
 
+In der separat über Xcode installierten iOS-App gibst du beim ersten Start die HTTPS-Adresse deiner Instanz ein. Du kannst sie im App-Menü unter **Serververbindung** ändern. Wenn der Server nicht erreichbar ist, kannst du dort die Adresse ändern oder die Verbindung erneut versuchen. Aktiviere unter **Serververbindung** auch **Apple Push auf diesem Gerät**, wenn [deine Instanz Apple Push anbietet](betrieb-und-datensicherung.md#apple-push-fur-die-native-ios-app). Auf dem Sperrbildschirm stehen keine Session-Titel oder Chat-Inhalte. Ein Tipp führt zum zugehörigen Hinweis, sofern du noch an derselben Instanz angemeldet bist.
+
 !!! warning "Vor einem App-Update speichern"
     Ein von dir bestätigtes App-Update lädt offene Appfenster neu. Ungespeicherte Editorzustände und andere Eingaben im Arbeitsspeicher können verloren gehen.
+
+### CarPlay einrichten
+
+Melde dich vor der Fahrt in der iPhone-App an und aktiviere im Benutzermenü unter **Serververbindung** die Option **CarPlay erlauben**. Erlaube Mikrofon und Spracherkennung. Du brauchst iOS 26.4 oder neuer, die deutsche Spracherkennung auf dem Gerät und unterwegs eine Verbindung zur Instanz, etwa per VPN.
+
+**Auch Mitfahrende können bei gesperrtem iPhone Aufgaben in deinem persönlichen Chat auslösen und Antworten hören.** Der gesonderte Zugang endet spätestens nach sieben Tagen oder bei abgelaufener Anmeldung. Du kannst ihn unter **Serververbindung** ausschalten. Ohne Netz wird der Zugang lokal entfernt; der Server kann den Widerruf dann nicht sofort bestätigen.
+
+Wähle in CarPlay **MatoLoop > Gespräch starten**. Stelle deine Frage und warte nach der gesprochenen Antwort auf **Ich höre zu**. Sag „Stopp“ oder wähle **Beenden**. Damit beendest du das Gespräch, nicht bereits angenommene Aufträge. Freigaben und persönliche Eingaben bleiben außerhalb von CarPlay.
 
 ## Desktop und Mobilgeräte
 

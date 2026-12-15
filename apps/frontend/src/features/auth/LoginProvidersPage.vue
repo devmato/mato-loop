@@ -54,6 +54,7 @@
 </template>
 
 <script setup>
+import { serverOrigin } from 'src/mobile/client'
 import { onMounted, reactive, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import { useRoute, useRouter } from 'vue-router'
@@ -81,7 +82,7 @@ const providerForms = {
     ]
   }
 }
-const callbackUrl = (provider) => `${general.effectivePublicBaseUrl || window.location.origin}${providerForms[provider.type].callbackPath}`
+const callbackUrl = (provider) => `${general.effectivePublicBaseUrl || serverOrigin()}${providerForms[provider.type].callbackPath}`
 
 function apply(provider) {
   if (!providerForms[provider.type]) return

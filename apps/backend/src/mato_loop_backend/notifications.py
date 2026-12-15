@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from mato_loop_backend.apns import NativePushService
 from mato_loop_backend.db.changes import record_change
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.message_content import canonical_assistant_content
@@ -40,6 +41,7 @@ from mato_loop_backend.web_push import (
     WebPushPayload,
     WebPushService,
     WebPushSessionTarget,
+    WebPushTarget,
     web_push_payload,
 )
 
@@ -61,16 +63,21 @@ class _PushBatch:
 _push_batches: dict[UUID, _PushBatch] = {}
 
 
+def _notification_push_target(item: Notification) -> WebPushTarget | None:
+    if item.kind == "memory.approval" and item.approval_id is not None:
+        return WebPushMemoryApprovalTarget(
+            type="memoryApproval", approvalId=item.approval_id, sessionId=item.session_id,
+        )
+    if item.session_id:
+        return WebPushSessionTarget(type="session", sessionId=item.session_id)
+    return None
+
+
 def _notification_push_payload(item: Notification, *, silent: bool = False) -> WebPushPayload:
     return web_push_payload(
         title=notification_title(item.title, item.priority), body=item.body, tag=f"notification:{item.id}",
         notification_id=item.id, silent=silent,
-        target=WebPushMemoryApprovalTarget(
-            type="memoryApproval", approvalId=item.approval_id, sessionId=item.session_id,
-        )
-        if item.kind == "memory.approval" and item.approval_id is not None
-        else WebPushSessionTarget(type="session", sessionId=item.session_id)
-        if item.session_id else None,
+        target=_notification_push_target(item),
     )
 
 
@@ -85,10 +92,13 @@ async def _send_pending_push(
     user_id: UUID, notices: dict[UUID, bool], *, batch: _PushBatch | None = None,
 ) -> float | None:
     """Return a deferral in seconds, or None if this set of notices is finished."""
-    delivery = await WebPushService.prepare_delivery(user_id)
     pending = notices.copy()
+    web, native = await asyncio.gather(
+        WebPushService.prepare_delivery(user_id), NativePushService.prepare_delivery(user_id),
+    )
+    has_delivery = web is not None or native is not None
     items = []
-    if delivery is not None:
+    if has_delivery:
         async with AsyncSessionFactory() as db:
             items = (await db.scalars(select(Notification).outerjoin(ChatSession).where(
                 Notification.user_id == user_id, Notification.id.in_(pending),
@@ -98,21 +108,28 @@ async def _send_pending_push(
 
     if batch is not None and (batch.block_changed.is_set() or pending != notices):
         return 0.0
-    delay = presence_remaining(user_id) if delivery is not None else 0.0
+    delay = presence_remaining(user_id) if has_delivery else 0.0
     if delay > 0:
         return delay
 
     # Retire the validated window at handoff, not after network I/O: new arrivals
     # during the send get their own window, including corrections to existing IDs.
     notices.clear()
-    if delivery is not None and items:
+    if items:
         silent = all(pending[item.id] for item in items)
-        payload = _notification_push_payload(items[0], silent=silent) if len(items) == 1 else web_push_payload(
-            title=f"{len(items)} neue Session-Hinweise",
-            body="Öffne die Benachrichtigungen, um die ungelesenen Hinweise zu sehen.",
-            tag="session-responses", target=WebPushNotificationCenterTarget(type="actions"), silent=silent,
-        )
-        await WebPushService.send(delivery, payload)
+        center_target = WebPushNotificationCenterTarget(type="actions")
+        sends = []
+        if web is not None:
+            payload = _notification_push_payload(items[0], silent=silent) if len(items) == 1 else web_push_payload(
+                title=f"{len(items)} neue Session-Hinweise",
+                body="Öffne die Benachrichtigungen, um die ungelesenen Hinweise zu sehen.",
+                tag="session-responses", target=center_target, silent=silent,
+            )
+            sends.append(WebPushService.send(web, payload))
+        if native is not None:
+            target = _notification_push_target(items[0]) if len(items) == 1 else center_target
+            sends.append(NativePushService.send(native, target or center_target, silent=silent))
+        await asyncio.gather(*sends)
     return None
 
 

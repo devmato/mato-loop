@@ -14,6 +14,10 @@ apps/frontend/dist/
 apps/frontend/node_modules/
 apps/frontend/.pnp.*
 apps/frontend/.yarn/*
+apps/ios/Signing.local.xcconfig
+apps/ios/MatoLoop/public/
+apps/ios/DerivedData/
+apps/ios/**/xcuserdata/
 coverage/
 htmlcov/
 data/

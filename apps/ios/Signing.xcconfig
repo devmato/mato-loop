@@ -1,0 +1,6 @@
+// Xcode can override DEVELOPMENT_TEAM for both targets. Keep local overrides untracked.
+MATOLOOP_BUNDLE_ID = net.matoloop.client
+MATOLOOP_APP_GROUP = group.$(MATOLOOP_BUNDLE_ID)
+MATOLOOP_APS_ENTITLEMENT = development
+MATOLOOP_APNS_ENVIRONMENT = sandbox
+#include? "Signing.local.xcconfig"

@@ -172,6 +172,7 @@
 </template>
 
 <script setup>
+import { serverOrigin } from 'src/mobile/client'
 import { fabApple, fabLinux, fabWindows } from '@quasar/extras/fontawesome-v6'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { agentDisplayName } from 'src/features/computers/display'
@@ -203,8 +204,8 @@ const installationPlatforms = [
   { label: 'macOS (Apple Silicon)', value: 'darwin', icon: fabApple }
 ]
 const installationCommand = computed(() => installationPlatform.value === 'windows'
-  ? `$installer = Join-Path $env:TEMP 'install-matoloop-agent.ps1'; Invoke-WebRequest -UseBasicParsing -Uri '${window.location.origin}/api/execution-agents/install.ps1' -OutFile $installer; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -InstanceUrl '${window.location.origin}'`
-  : `curl -fsSL ${window.location.origin}/api/execution-agents/install.sh | sh -s -- --instance-url ${window.location.origin}`)
+  ? `$installer = Join-Path $env:TEMP 'install-matoloop-agent.ps1'; Invoke-WebRequest -UseBasicParsing -Uri '${serverOrigin()}/api/execution-agents/install.ps1' -OutFile $installer; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -InstanceUrl '${serverOrigin()}'`
+  : `curl -fsSL ${serverOrigin()}/api/execution-agents/install.sh | sh -s -- --instance-url ${serverOrigin()}`)
 const alias = ref('')
 const autoUpdateEnabled = ref(null)
 const sudoCredentialId = ref(null)

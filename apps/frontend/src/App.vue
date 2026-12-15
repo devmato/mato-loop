@@ -27,12 +27,14 @@
       class="q-mt-md"
       @click="reload"
     />
+    <q-btn v-if="startupSlow && device" flat no-caps label="Serveradresse ändern" @click="device.open({ screen: 'settings' })" />
   </div>
   <router-view v-else />
   <ChangelogDialog v-if="auth.authenticated && changelog.open" />
 </template>
 
 <script setup>
+import { device } from 'src/mobile/client'
 import { defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Notify } from 'quasar'

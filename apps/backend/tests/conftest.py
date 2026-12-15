@@ -41,6 +41,7 @@ def pytest_addoption(parser):
         help="Run the agent profile migration against a temporary PostgreSQL database",
     )
     parser.addoption("--debug-db", action="store_true", help="Run debug MCP PostgreSQL integration tests")
+    parser.addoption("--native-push-db", action="store_true", help="Run native push PostgreSQL integration tests")
 
 
 @pytest.fixture

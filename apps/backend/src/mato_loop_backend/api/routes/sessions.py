@@ -93,6 +93,7 @@ from mato_loop_backend.sessions.archive import ArchiveRequest, is_session_archiv
 from mato_loop_backend.sessions.contracts import (
     ActiveFileContext,
     ControlCenterState,
+    SendMessageRequest,
     SessionCreateRequest,
     SessionOptionsRequest,
     default_control_center_state,
@@ -213,25 +214,6 @@ class SessionUpdateRequest(BaseModel):
     current_directory: str | None = Field(default=None, max_length=4_096)
     control_center: ControlCenterState = Field(default=None)
     browser_tab_action: Literal["add", "remove"] | None = None
-
-
-class SendMessageRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    content: str = Field(max_length=200_000)
-    enqueue: StrictBool = False
-    after_run_id: UUID | None = None
-    expected_worktree_path: str | None = Field(default=None, min_length=1, max_length=4096)
-    voice_attachment_indices: list[StrictInt] = Field(
-        default_factory=list, alias="voiceAttachmentIndices"
-    )
-    run_id: UUID | None = None
-    agent_profile_id: UUID | None = Field(
-        default=None, validation_alias=AliasChoices("agentProfileId", "agent_profile_id")
-    )
-    active_file: ActiveFileContext | None = Field(
-        default=None, validation_alias=AliasChoices("active_file", "activeFile")
-    )
 
 
 class ContinueRunRequest(BaseModel):

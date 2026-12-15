@@ -31,12 +31,12 @@ async def create_login_session(db: AsyncSession, user: UserAccount) -> tuple[str
     return token, expires_at
 
 
-async def require_user(
+async def require_login_session(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     session_token: Annotated[
         str | None, Cookie(alias=get_runtime_config().session_cookie_name)
     ] = None,
-) -> UserAccount:
+) -> LoginSession:
     if not session_token:
         raise ApiError(status.HTTP_401_UNAUTHORIZED, "auth.notAuthenticated")
     login = await db.scalar(
@@ -47,6 +47,16 @@ async def require_user(
     )
     if login is None:
         raise ApiError(status.HTTP_401_UNAUTHORIZED, "auth.sessionExpired")
+    return login
+
+
+async def require_user(
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    session_token: Annotated[
+        str | None, Cookie(alias=get_runtime_config().session_cookie_name)
+    ] = None,
+) -> UserAccount:
+    login = await require_login_session(db, session_token)
     user = await db.get(UserAccount, login.user_id)
     if user is None:
         raise ApiError(status.HTTP_401_UNAUTHORIZED, "auth.userMissing")

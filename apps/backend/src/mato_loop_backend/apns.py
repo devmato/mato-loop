@@ -1,0 +1,328 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import re
+import stat
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
+
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+from curl_cffi import AsyncSession as CurlSession
+from curl_cffi import CurlHttpVersion, CurlOpt, CurlSslVersion
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mato_loop_backend.config import get_runtime_config
+from mato_loop_backend.db.session import AsyncSessionFactory
+from mato_loop_backend.models import LoginSession, NativePushSubscription, UserAccount
+from mato_loop_backend.security import CredentialCipher
+from mato_loop_backend.web_push import WebPushTarget
+
+logger = logging.getLogger(__name__)
+ApnsEnvironment = Literal["sandbox", "production"]
+_ENDPOINTS = {
+    "sandbox": "https://api.sandbox.push.apple.com",
+    "production": "https://api.push.apple.com",
+}
+_TOKEN_PATTERN = re.compile(r"(?:[0-9a-fA-F]{2}){1,256}")
+
+
+class NativePushSubscriptionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    token: SecretStr
+    environment: ApnsEnvironment
+
+    @field_validator("token")
+    @classmethod
+    def normalize_token(cls, token: SecretStr) -> SecretStr:
+        value = token.get_secret_value()
+        if not _TOKEN_PATTERN.fullmatch(value):
+            raise ValueError("expected a hexadecimal APNs device token")
+        return SecretStr(value.lower())
+
+
+class ApnsSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True, frozen=True)
+
+    enabled: bool = False
+    environment: ApnsEnvironment = "sandbox"
+    team_id: Annotated[str, Field(pattern=r"^[A-Z0-9]{10}$")]
+    key_id: Annotated[str, Field(pattern=r"^[A-Z0-9]{10}$")]
+    topic: Annotated[str, Field(max_length=255, pattern=r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")]
+
+
+@dataclass(frozen=True)
+class ApnsConfiguration:
+    settings: ApnsSettings | None = None
+    key: ec.EllipticCurvePrivateKey | None = field(default=None, repr=False)
+    invalid: bool = False
+
+    @property
+    def available(self) -> bool:
+        return bool(self.settings and self.settings.enabled and self.key is not None)
+
+
+def load_apns_configuration() -> ApnsConfiguration:
+    """Read operator-owned files from the backend-only secrets directory."""
+    secrets_dir = get_runtime_config().secrets_dir
+    try:
+        settings = ApnsSettings.model_validate_json((secrets_dir / "apns.json").read_bytes())
+    except FileNotFoundError:
+        return ApnsConfiguration()
+    except (ValueError, OSError):
+        return ApnsConfiguration(invalid=True)
+    try:
+        path = secrets_dir / "apns.p8"
+        details = path.lstat()
+        if not stat.S_ISREG(details.st_mode) or details.st_mode & 0o077 or details.st_size > 4096:
+            raise ValueError("APNs signing key must be a private regular file")
+        key = serialization.load_pem_private_key(path.read_bytes(), None)
+        if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
+            raise ValueError("APNs requires a P-256 signing key")
+    except (ValueError, OSError, TypeError, UnsupportedAlgorithm):
+        return ApnsConfiguration(settings=settings, invalid=True)
+    return ApnsConfiguration(settings, key)
+
+
+def _b64url(data: bytes) -> bytes:
+    return base64.urlsafe_b64encode(data).rstrip(b"=")
+
+
+@dataclass(frozen=True)
+class _ProviderToken:
+    identity: tuple[str, str, bytes]
+    issued_at: int
+    value: str = field(repr=False)
+
+
+_provider_token: _ProviderToken | None = None
+
+
+def _signed_provider_token(settings: ApnsSettings, key: ec.EllipticCurvePrivateKey) -> str:
+    global _provider_token
+    now = int(time.time())
+    identity = (settings.team_id, settings.key_id, key.public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint,
+    ))
+    cached = _provider_token
+    if cached is not None and cached.identity == identity and 0 <= now - cached.issued_at < 50 * 60:
+        return cached.value
+    header = _b64url(json.dumps({"alg": "ES256", "kid": settings.key_id}).encode())
+    claims = _b64url(json.dumps({"iss": settings.team_id, "iat": now}).encode())
+    message = header + b"." + claims
+    r, s = decode_dss_signature(key.sign(message, ec.ECDSA(hashes.SHA256())))
+    value = (message + b"." + _b64url(r.to_bytes(32, "big") + s.to_bytes(32, "big"))).decode()
+    _provider_token = _ProviderToken(identity, now, value)
+    return value
+
+
+def _token_hash(cipher: CredentialCipher, token: str) -> str:
+    return cipher.derive_key(b"apns-device-token:" + token.encode("ascii")).hex()
+
+
+def _active_subscriptions(user_id: UUID, settings: ApnsSettings):
+    return (
+        select(NativePushSubscription)
+        .join(LoginSession, LoginSession.id == NativePushSubscription.login_session_id)
+        .join(UserAccount, UserAccount.id == LoginSession.user_id)
+        .where(
+            UserAccount.id == user_id,
+            UserAccount.is_active.is_(True),
+            LoginSession.expires_at > func.now(),
+            NativePushSubscription.environment == settings.environment,
+            NativePushSubscription.topic == settings.topic,
+        )
+    )
+
+
+def _payload(target: WebPushTarget | None, *, subscription_id: UUID, silent: bool, test: bool) -> dict:
+    aps: dict = {
+        "alert": {
+            "title": "MatoLoop",
+            "body": "Dies ist eine Testbenachrichtigung." if test else "Du hast eine neue Benachrichtigung.",
+        },
+    }
+    if not silent:
+        aps["sound"] = "default"
+    return {
+        "aps": aps,
+        "subscriptionId": str(subscription_id),
+        **({"target": target.model_dump(mode="json", by_alias=True, exclude_none=True)} if target else {}),
+    }
+
+
+@dataclass(frozen=True)
+class PreparedNativePush:
+    user_id: UUID
+    settings: ApnsSettings
+    key: ec.EllipticCurvePrivateKey = field(repr=False)
+    subscription_ids: tuple[UUID, ...]
+
+
+@dataclass(frozen=True)
+class NativePushResult:
+    attempted: int = 0
+    accepted: int = 0
+
+
+class NativePushService:
+    @staticmethod
+    async def register(
+        db: AsyncSession, *, login: LoginSession, subscription: NativePushSubscriptionInput,
+        settings: ApnsSettings,
+    ) -> UUID:
+        # Serialize registrations, including a device moving between accounts. This lock
+        # covers database work only; it is never held across Apple network requests.
+        await db.execute(select(func.pg_advisory_xact_lock(0x41504E53, 1)))
+        cipher = CredentialCipher()
+        token = subscription.token.get_secret_value()
+        token_hash = _token_hash(cipher, token)
+        # Keep the stable device ID, but invalidate responses to earlier sends.
+        registered_at = datetime.now(UTC)
+        existing = await db.scalar(update(NativePushSubscription).where(
+            NativePushSubscription.login_session_id == login.id,
+            NativePushSubscription.environment == subscription.environment,
+            NativePushSubscription.topic == settings.topic,
+            NativePushSubscription.token_hash == token_hash,
+        ).values(registered_at=registered_at).returning(NativePushSubscription.id))
+        if existing is not None:
+            return existing
+        await db.execute(delete(NativePushSubscription).where(
+            NativePushSubscription.login_session_id == login.id,
+            NativePushSubscription.environment == subscription.environment,
+        ))
+        values = dict(
+            id=uuid4(), login_session_id=login.id, topic=settings.topic,
+            environment=subscription.environment, token_hash=token_hash,
+            encrypted_token=cipher.encrypt({"token": token}), registered_at=registered_at,
+        )
+        result = await db.execute(insert(NativePushSubscription).values(**values).on_conflict_do_update(
+            constraint="uq_native_push_token",
+            set_=values,
+        ).returning(NativePushSubscription.id))
+        return result.scalar_one()
+
+    @staticmethod
+    async def remove(
+        db: AsyncSession, *, login: LoginSession, subscription: NativePushSubscriptionInput,
+    ) -> None:
+        token_hash = _token_hash(CredentialCipher(), subscription.token.get_secret_value())
+        await db.execute(delete(NativePushSubscription).where(
+            NativePushSubscription.login_session_id == login.id,
+            NativePushSubscription.environment == subscription.environment,
+            NativePushSubscription.token_hash == token_hash,
+        ))
+
+    @staticmethod
+    async def prepare_delivery(
+        user_id: UUID, config: ApnsConfiguration | None = None,
+    ) -> PreparedNativePush | None:
+        config = load_apns_configuration() if config is None else config
+        if not config.available or config.settings is None or config.key is None:
+            return None
+        try:
+            async with AsyncSessionFactory() as db:
+                ids = tuple(await db.scalars(_active_subscriptions(user_id, config.settings).with_only_columns(
+                    NativePushSubscription.id,
+                )))
+            if ids:
+                return PreparedNativePush(user_id, config.settings, config.key, ids)
+        except Exception:
+            logger.warning("Native Push delivery could not be prepared")
+        return None
+
+    @staticmethod
+    async def send(
+        delivery: PreparedNativePush, target: WebPushTarget | None, *, silent: bool = False,
+        test: bool = False,
+    ) -> NativePushResult:
+        try:
+            cipher = CredentialCipher()
+            jwt = _signed_provider_token(delivery.settings, delivery.key)
+            headers = {
+                "authorization": f"bearer {jwt}",
+                "apns-topic": delivery.settings.topic,
+                "apns-push-type": "alert",
+                "apns-priority": "10",
+                "apns-expiration": "0",
+            }
+            async with CurlSession(
+                http_version=CurlHttpVersion.V2_PRIOR_KNOWLEDGE, allow_redirects=False,
+                trust_env=False, verify=True, timeout=10, max_clients=4, discard_cookies=True,
+                curl_options={CurlOpt.PROXY: b"", CurlOpt.SSLVERSION: CurlSslVersion.TLSv1_2},
+            ) as client:
+                slots = asyncio.Semaphore(4)
+
+                async def send_one(item_id: UUID) -> NativePushResult:
+                    async with slots:
+                        return await NativePushService._deliver_one(
+                            client, delivery, item_id, cipher, headers,
+                            _payload(target, subscription_id=item_id, silent=silent, test=test),
+                        )
+
+                results = await asyncio.gather(*(send_one(item_id) for item_id in delivery.subscription_ids))
+            return NativePushResult(sum(item.attempted for item in results), sum(item.accepted for item in results))
+        except Exception:
+            # Transport exception strings may contain a device token in the URL.
+            logger.warning("Native Push delivery failed")
+            return NativePushResult()
+
+    @staticmethod
+    async def _deliver_one(
+        client: CurlSession, delivery: PreparedNativePush, item_id: UUID, cipher: CredentialCipher,
+        headers: dict, payload: dict,
+    ) -> NativePushResult:
+        attempted = 0
+        try:
+            # Re-read ownership and registration generation at send time, not at batch creation.
+            async with AsyncSessionFactory() as db:
+                subscription = await db.scalar(_active_subscriptions(delivery.user_id, delivery.settings).where(
+                    NativePushSubscription.id == item_id,
+                ))
+            if subscription is None:
+                return NativePushResult()
+            token = cipher.decrypt(subscription.encrypted_token).get("token")
+            if not isinstance(token, str) or not _TOKEN_PATTERN.fullmatch(token):
+                raise ValueError("invalid stored APNs device token")
+            attempted = 1
+            response = await client.post(
+                f"{_ENDPOINTS[delivery.settings.environment]}/3/device/{token}", headers=headers, json=payload,
+            )
+            if response.http_version != CurlHttpVersion.V2_0:
+                raise ValueError("APNs did not negotiate HTTP/2")
+            if response.status_code == 200:
+                return NativePushResult(attempted=1, accepted=1)
+            if response.status_code in (400, 410):
+                _error = response.json()
+                if isinstance(_error, dict):
+                    reason = _error.get("reason")
+                    timestamp = _error.get("timestamp")
+                    invalid = response.status_code == 400 and reason == "BadDeviceToken"
+                    unregistered = (
+                        response.status_code == 410 and reason in ("Unregistered", "ExpiredToken")
+                        and type(timestamp) is int
+                        and timestamp >= int(subscription.registered_at.timestamp() * 1000)
+                    )
+                    if invalid or unregistered:
+                        async with AsyncSessionFactory() as db:
+                            await db.execute(delete(NativePushSubscription).where(
+                                NativePushSubscription.id == item_id,
+                                NativePushSubscription.registered_at == subscription.registered_at,
+                            ))
+                            await db.commit()
+            logger.warning("APNs request not accepted (HTTP %d)", response.status_code)
+        except Exception:
+            logger.warning("Native Push device delivery failed")
+        return NativePushResult(attempted=attempted)

@@ -20,6 +20,11 @@ async def liveness() -> dict[str, str]:
     return {"status": "ok", "version": __version__}
 
 
+@router.get("/ios-client")
+async def ios_client() -> dict[str, str | int]:
+    return {"service": "matoloop", "protocol": 1, "sessionCookieName": get_runtime_config().session_cookie_name}
+
+
 @router.get("", response_model=None)
 async def readiness(
     session: Annotated[AsyncSession, Depends(get_db_session)],

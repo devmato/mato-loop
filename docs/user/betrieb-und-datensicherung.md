@@ -98,6 +98,14 @@ Ein Administrator richtet Web Push unter **Administration > Benachrichtigungen**
 
 Installation und Aktivierung pro Gerät stehen unter [App und Push verwenden](anmeldung-und-oberflaeche.md#app-und-push-verwenden).
 
+### Apple Push für die native iOS-App
+
+Die eigene Instanz sendet direkt an Apple. Für einen über Xcode installierten Entwicklungsbuild verwende einen APNs-Schlüssel für die Sandbox und dieselbe Bundle-ID wie im signierten Build.
+
+1. Lege `/data/secrets/apns.json` mit `enabled: true`, `environment: "sandbox"`, `team_id`, `key_id` und `topic` (Bundle-ID) als JSON-Objekt ab.
+2. Lege den privaten APNs-Schlüssel serverseitig als `/data/secrets/apns.p8` ab. Setze die Rechte auf `0600` oder `0400`; nur der Backend-Benutzer soll ihn lesen können. Lade den Schlüssel nicht in die App oder in Git hoch. Der Server braucht ausgehenden HTTPS-Zugriff auf Apples APNs-Sandbox.
+3. Melde dich mit deinem Administratorkonto in der App an, aktiviere Apple Push unter **Serververbindung** und sende unter **Administration > Benachrichtigungen > Apple Push für iOS** eine Testbenachrichtigung. Die Erfolgsmeldung bestätigt die Annahme bei Apple; prüfe die Anzeige auf dem iPhone separat.
+
 ## Optionalen Computer einrichten
 
 Verwende entweder das Profil `agent` mit der internen Serveradresse oder auf einem anderen Computer den Stack aus `deploy/matoloop-agent`. Kopiere dessen `compose.yaml` und `.env.example` als `.env` nach `/srv/stacks/matoloop-agent`. Setze die Version des laufenden Servers und passe `MATOLOOP_AGENT_BACKEND_URL=wss://matoloop.example.com/api/execution-agents/connect` an. Starte diesen Stack im eigenen Verzeichnis.
@@ -110,6 +118,7 @@ Eine vollständige Wiederherstellung braucht einen gemeinsamen Stand von:
 
 - PostgreSQL-Datenbank und Backend-`/data`, einschließlich Dateien/Versionen und `/data/secrets/credential.key`.
 - `/data/secrets/web-push-vapid.pem`, falls Push eingerichtet ist.
+- `/data/secrets/apns.json` und `/data/secrets/apns.p8`, falls Apple Push eingerichtet ist. Schütze die Sicherung des privaten Schlüssels.
 - Agent-Konfiguration und vollständigem dauerhaften Datenverzeichnis sowie benötigten Home-/Workspaces.
 - Vollständigem `data/` eines separat betriebenen Relays, einschließlich seiner vertraulichen Zugangsdaten.
 - `.env`, gewählter Compose-Konfiguration, Proxykonfiguration und tatsächlich eingesetzten Image-Tags.

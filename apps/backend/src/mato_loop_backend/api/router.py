@@ -9,6 +9,7 @@ from mato_loop_backend.api.routes.auth import router as auth_router
 from mato_loop_backend.api.routes.automations import router as automations_router
 from mato_loop_backend.api.routes.browser_integrations import router as browser_integrations_router
 from mato_loop_backend.api.routes.browsers import router as browsers_router
+from mato_loop_backend.api.routes.carplay import router as carplay_router
 from mato_loop_backend.api.routes.changelog import router as changelog_router
 from mato_loop_backend.api.routes.channels import router as channels_router
 from mato_loop_backend.api.routes.commands import router as commands_router
@@ -67,6 +68,7 @@ api_router.include_router(webhook_router, tags=["webhooks"])
 api_router.include_router(managed_webhook_router, tags=["webhooks"])
 api_router.include_router(relay_router, tags=["relay"])
 api_router.include_router(assistant_router, tags=["assistant"])
+api_router.include_router(carplay_router, tags=["carplay"])
 api_router.include_router(channels_router, tags=["channels"])
 api_router.include_router(teams_channels_router, tags=["channels"])
 api_router.include_router(commands_router, tags=["commands"])
