@@ -41,18 +41,21 @@ function input(field, value) {
 const button = label => [...document.querySelectorAll('button')].find(item => item.textContent.trim().endsWith(label))
 const submit = () => document.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
 
-it('sends the one-time code only for an HTTPS relay origin', async () => {
+it('pairs only over HTTPS and sends the selected features in the initial request', async () => {
   await mount(RelaySettingsPage, { ...relay, paired: false, publicUrl: null })
   const [url, code] = root.querySelectorAll('input')
   input(url, 'http://relay.example.org')
-  input(code, 'example')
+  input(code, 'ABCD-EFGH-JKLM')
+  root.querySelectorAll('.q-toggle')[1].click()
   submit()
   await vi.waitFor(() => expect(root.textContent).toContain('HTTPS-Basisadresse'))
   expect(api.post).not.toHaveBeenCalled()
-  api.post.mockResolvedValueOnce({ data: relay })
+  api.post.mockResolvedValueOnce({ data: { ...relay, webhooksEnabled: true } })
   input(url, relay.publicUrl + '/')
   submit()
-  await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/relay/pair', { publicUrl: relay.publicUrl, code: 'example' }))
+  await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/relay/pair', {
+    publicUrl: relay.publicUrl, code: 'ABCD-EFGH-JKLM', config: { oauthEnabled: false, webhooksEnabled: true, teams: null }
+  }))
   expect(root.querySelector('input[type=password]')).toBeNull()
 })
 

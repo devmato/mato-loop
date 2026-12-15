@@ -351,11 +351,11 @@ Bei einer privaten Instanz kann das MatoLoop Relay die öffentlichen Client-Meta
 #### Ein privates MatoLoop mit dem Relay verbinden
 
 1. Starte den [Relay-Stack](https://github.com/devmato/mato-loop/tree/develop/deploy/matoloop-relay) mit eigener HTTPS-Adresse. Verwende nur ein Relay unter deiner Kontrolle: Es verarbeitet die aktivierten Webhooks und gegebenenfalls Teams-Zugangsdaten.
-2. Öffne **Administration → Relay**. Gib die HTTPS-Adresse und den Einmalcode aus `data/pairing-code` auf dem Relay-Host ein. Sende den Code nicht im Chat. Nach der Kopplung verschwindet die Datei.
-3. Aktiviere die gewünschten Funktionen und speichere sie. Für OAuth braucht MatoLoop eine feste HTTPS-Adresse in den Grundeinstellungen oder in `MATO_LOOP_PUBLIC_BASE_URL`. Das Relay veröffentlicht die Rückleitungsadresse im JSON-Dokument unter `/mcp/oauth/client-metadata`, nicht die Zugangsdaten. Die OAuth-Anmeldung selbst erfolgt weiterhin im Browser.
-4. Teste die Verbindung, um auch die aktuelle Konfiguration erneut zu übertragen. Nach Änderung der MatoLoop-Adresse erfolgt der Abgleich sonst spätestens beim nächsten erfolgreichen Hintergrundabgleich.
+2. Lege für OAuth die HTTPS-Adresse von MatoLoop in den Grundeinstellungen oder in `MATO_LOOP_PUBLIC_BASE_URL` fest. Starte in der [Relay-Konsole](betrieb-und-datensicherung.md#separates-relay-bereitstellen) `matoloop-relay pair` und lass sie geöffnet.
+3. Öffne **Administration → Relay**, gib die angezeigte HTTPS-Adresse des Relays und den Einmalcode ein und aktiviere **OAuth-Clientmetadaten für MCP**. Wähle **Relay koppeln**. MatoLoop testet die Verbindung und synchronisiert die Einstellungen automatisch.
+4. Das Relay veröffentlicht die Rückleitungsadresse unter `/mcp/oauth/client-metadata`, nicht die Zugangsdaten. Die OAuth-Anmeldung erfolgt weiterhin im Browser. Nach einer Änderung der MatoLoop-Adresse kannst du mit **Testen und synchronisieren** den nächsten automatischen Abgleich vorziehen.
 
-Beim Trennen wird der Zugriff des Servers widerrufen. **Alle über dieses Relay eingerichteten Webhooks und ausstehenden Zustellungen werden entfernt**, lokale Webhooks bleiben bestehen. MatoLoop pausiert die verwalteten Teams-Kopplungen. Für die nächste Kopplung erstellt das Relay einen neuen Code.
+Beim Trennen wird der Zugriff des Servers widerrufen. **Alle über dieses Relay eingerichteten Webhooks und ausstehenden Zustellungen werden entfernt**, lokale Webhooks bleiben bestehen. MatoLoop pausiert die verwalteten Teams-Kopplungen. Starte für die nächste Kopplung erneut `matoloop-relay pair`.
 
 Ist das Relay dauerhaft nicht erreichbar, wähle nach dem fehlgeschlagenen Verbindungsversuch **Relay nur lokal vergessen**. Damit entfernst du die Kopplung und die zugehörigen Webhooks nur in MatoLoop. **Das Relay kann weiterhin Daten empfangen.** Sperre den öffentlichen Zugang, widerrufe betroffene Zugangsdaten und entferne den alten Relay-Datenbestand auf dem Host, bevor du das Relay neu einrichtest.
 

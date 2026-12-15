@@ -45,4 +45,4 @@ sudo install -d -m 0700 -o 10001 -g 10001 /srv/stacks/matoloop-relay/data
 
 The relay writes to `/data` inside a read-only container. Protect this directory and its backups as secrets. Proxy HTTPS to HTTP on host loopback port `3978` by default (`MATO_RELAY_HOST_ADDRESS`, `MATO_RELAY_HOST_PORT` for a restricted private binding). Check `/health` locally. Keep proxy logs free of credentials and query strings.
 
-Pair only a trusted relay. Enter the HTTPS origin and the one-time code from `./data/pairing-code` under **Administration > Relay** in MatoLoop. Never put this code in `.env` or logs. See the [relay setup instructions](../docs/user/betrieb-und-datensicherung.md#separates-relay-bereitstellen).
+In the running relay's interactive container console, run `matoloop-relay pair` (from the host: `docker compose exec relay matoloop-relay pair`). Keep the terminal open. Enter the HTTPS origin and code under **Administration > Relay**, select the features and connect. Never put the code in `.env`, chat or logs. See the [relay setup instructions](../docs/user/betrieb-und-datensicherung.md#separates-relay-bereitstellen).

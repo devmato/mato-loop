@@ -49,7 +49,16 @@ sudo install -d -m 0700 -o 10001 -g 10001 /srv/stacks/matoloop-relay/data
 
 Starte den Stack im Relay-Verzeichnis. Leite HTTPS an den lokalen HTTP-Port `3978` weiter und prüfe `/health`. Für einen getrennten Proxy kannst du eine geschützte private Bindung mit `MATO_RELAY_HOST_ADDRESS` und `MATO_RELAY_HOST_PORT` festlegen. Schütze die Relay-Daten und protokolliere keine Zugangsdaten oder URL-Abfragen.
 
-Kopple nur ein vertrauenswürdiges Relay: Es kann weitergeleitete Inhalte und Zugangsdaten einsehen. Öffne **Administration > Relay**. Gib unter **Öffentliche Relay-URL** den HTTPS-Ursprung und unter **Einmalcode** den Inhalt von `./data/pairing-code` auf dem Relay-Host ein. Speichere den Code weder in `.env` noch in Protokollen. Wähle **Relay koppeln** und anschließend **Testen und synchronisieren**. Nach der Kopplung entfernt das Relay die Codedatei.
+Kopple nur ein vertrauenswürdiges Relay: Es kann weitergeleitete Inhalte und Zugangsdaten einsehen.
+
+1. Öffne in Arcane die interaktive Konsole des laufenden Relay-Containers und starte `matoloop-relay pair`. Alternativ führe auf dem Host im Relay-Verzeichnis `docker compose exec relay matoloop-relay pair` aus.
+2. Lass die Konsole geöffnet. Der Einmalcode gilt **10 Minuten** und wird nach **5 Fehlversuchen**, beim Abbruch, beim Neustart oder durch einen neuen Code ungültig. Gib ihn nicht im Chat weiter und speichere ihn weder in `.env` noch in Protokollen.
+3. Öffne **Administration > Relay** in MatoLoop. Übernimm **Öffentliche Relay-URL** und **Einmalcode**, aktiviere die gewünschten Weiterleitungen und wähle **Relay koppeln**. **Code angenommen** heißt, dass das Relay für diese Instanz reserviert ist. Die Konsole meldet den Erfolg erst, wenn MatoLoop die Verbindung geprüft, die Konfiguration übertragen und die Kopplung gespeichert hat.
+4. Mit `matoloop-relay status` siehst du die lokale Kopplung und die aktiven Funktionen. Für einen erneuten Verbindungstest wähle in MatoLoop **Testen und synchronisieren**.
+
+Bleibt die Bestätigung aus, prüfe zuerst **Administration > Relay**. Ist das Relay dort gekoppelt, wähle **Testen und synchronisieren**. Andernfalls wiederhole die Kopplung in derselben Instanz mit demselben Code. Nach der Codeannahme gibt auch ein Abbruch der Konsole das Relay nicht für andere Instanzen frei.
+
+Trenne das Relay normalerweise in MatoLoop. **Nur zur Wiederherstellung**, wenn die bisherige Instanz oder der für die Wiederholung benötigte Code nicht mehr verfügbar ist, führe `matoloop-relay unpair` in der Container-Konsole aus und bestätige mit `TRENNEN`. Das Relay löscht seine Kopplung, Konfiguration und ausstehende Zustellungen. Die alte MatoLoop-Instanz wird dabei nicht geändert. Für eine neue Kopplung starte wieder `matoloop-relay pair`.
 
 ### Bestehende Produktionsvorlagen weiterverwenden
 

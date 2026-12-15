@@ -1178,6 +1178,24 @@ async def test_local_webhook_owner_rotation_and_notification(tree, client, manag
     assert (await client.delete(path)).status_code == 404
 
 
+@pytest.mark.parametrize("failure", ["sync", "commit"])
+async def test_pairing_never_confirms_a_failed_setup(tree, managed_hooks, monkeypatch, failure):
+    from mato_loop_backend import relay
+    from mato_loop_backend.api.errors import ApiError
+    from mato_loop_backend.api.routes import relay as admin
+
+    request = admin.PairRequest(publicUrl="https://relay.example.test", code="ABCD-EFGH-JKLM")
+    exchange = AsyncMock(return_value="1.0")
+    monkeypatch.setattr(relay, "exchange", exchange)
+    if failure == "sync":
+        monkeypatch.setattr(relay, "sync", AsyncMock(side_effect=ApiError(502, "relay.unavailable")))
+    else:
+        monkeypatch.setattr(tree.db, "commit", AsyncMock(side_effect=RuntimeError("Commit failed")))
+    with pytest.raises(ApiError if failure == "sync" else RuntimeError):
+        await admin.pair(request, tree.db)
+    assert not any(c.args[2] == "pair/confirm" for c in exchange.await_args_list)
+
+
 async def test_managed_relay_pair_sync_and_revoke(tree, client, managed_hooks, monkeypatch):
     from mato_loop_backend import relay, webhook_events
     from mato_loop_backend.api.routes import relay as admin
@@ -1191,14 +1209,21 @@ async def test_managed_relay_pair_sync_and_revoke(tree, client, managed_hooks, m
     monkeypatch.setattr(relay, "browser_origin", AsyncMock(return_value="https://private.example.test"))
     exchange = AsyncMock(return_value="1.0")
     monkeypatch.setattr(relay, "exchange", exchange)
-    pair = {"publicUrl": origin, "code": "test-pairing-code" * 3}
-    assert (await client.post("/api/relay/pair", json={**pair, "publicUrl": "http://test"})).status_code == 422
-    paired = await client.post("/api/relay/pair", json=pair)
-    assert paired.json()["paired"] and "token" not in paired.json()
-    assert (await client.post("/api/relay/pair", json=pair)).status_code == 409
     configuration = {"oauthEnabled": True, "webhooksEnabled": True, "teams": None}
-    assert (await client.put("/api/relay/config", json=configuration)).status_code == 200
-    assert exchange.await_args.kwargs["body"]["callbackUrl"] == callback
+    pair = {"publicUrl": origin, "code": "abcdefghjklm", "config": configuration}
+    assert (await client.post("/api/relay/pair", json={**pair, "publicUrl": "http://test"})).status_code == 422
+    saved_credentials = AsyncMock(wraps=admin.store_credential)
+    monkeypatch.setattr(admin, "store_credential", saved_credentials)
+    paired = await client.post("/api/relay/pair", json=pair)
+    saved_credentials.assert_awaited_once()
+    assert paired.json()["paired"] and "token" not in paired.json()
+    assert paired.json()["oauthEnabled"] and paired.json()["webhooksEnabled"]
+    assert [entry.args[1:] for entry in exchange.await_args_list] == [
+        ("POST", "pair"), ("GET", "status"), ("PUT", "config"), ("PUT", "pair/confirm"),
+    ]
+    assert exchange.await_args_list[0].kwargs["body"]["code"] == "ABCD-EFGH-JKLM"
+    assert (await client.post("/api/relay/pair", json=pair)).status_code == 409
+    assert exchange.await_args_list[2].kwargs["body"]["callbackUrl"] == callback
     assert await relay.managed_metadata_url(tree.db, callback) == origin + "/mcp/oauth/client-metadata"
     saved = await client.put(path, json={"source": "relay", "auth": "hmac", "action": "agent"})
     route = saved.json()["hook"]["url"].split("/")[-1]

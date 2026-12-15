@@ -28,17 +28,27 @@ public relay HTTPS origin and a published version as described in the
    backups: it contains the relay encryption key, encrypted configuration and
    queued events in plaintext. Setting `MATO_RELAY_MANAGED_DIR` selects
    managed mode instead of the static feature switches and secret files.
-2. Read `/data/pairing-code` privately inside the relay container. As a MatoLoop admin,
-   submit `publicUrl` (the exact relay HTTPS origin) and `code` to MatoLoop's
-   `POST /api/relay/pair`. MatoLoop supplies the management token to the relay
-   at `POST /manage/v1/pair`. Pairing removes the file. Only an exact retry with
-   the same code and token can succeed if the reply was lost.
-3. Configure `oauthEnabled`, `webhooksEnabled` and `teams` via MatoLoop's
-   `PUT /api/relay/config`. Set `teams` to `null` to leave Teams off. MatoLoop
-   sends a complete snapshot (`callbackUrl`, `webhooksEnabled`, `routes`, `teams`)
-   to `PUT /manage/v1/config`. `POST /api/relay/test` checks `GET /manage/v1/status`
-   for `publicUrl` and `version` and resends the snapshot. Management calls after
-   pairing and webhook polling use the management bearer token.
+2. Run `matoloop-relay pair` in the running container's interactive console, or
+   `docker compose exec relay matoloop-relay pair` on the host. Keep it open.
+   Only the latest code works, for ten minutes or five failed attempts. Closing
+   the command or restarting the relay invalidates a pending code. No code is
+   issued at startup. Existing owners remain paired across upgrades.
+3. In **Administration > Relay**, enter the HTTPS origin and code and select
+   the features. `POST /api/relay/pair` accepts `publicUrl`, `code` and an optional
+   `config` matching `PUT /api/relay/config` (`oauthEnabled`, `webhooksEnabled`,
+   `teams`). MatoLoop calls `POST /manage/v1/pair` and then performs the same
+   authenticated `GET /manage/v1/status` and `PUT /manage/v1/config` as the manual
+   connection test. The relay reserves ownership when it accepts the code. Only
+   after the local transaction commits does MatoLoop acknowledge terminal pairing
+   with an authenticated `PUT /manage/v1/pair/confirm`. This only completes the
+   waiting terminal; losing the acknowledgement does not undo the connection.
+   Check MatoLoop first. If it has no saved connection, retry with the same code
+   from the same instance. Only the matching management token can resume setup.
+   Keep the terminal output private.
+
+`matoloop-relay status` reports the local pairing and enabled features, not
+network connectivity. The CLI uses a private Unix socket in `relay-state/`;
+never proxy it or include it in a live file copy.
 
 - **OAuth:** Set MatoLoop's browser-facing HTTPS base URL before enabling this
   feature. The relay publishes its callback URL at `/mcp/oauth/client-metadata`;
@@ -56,8 +66,10 @@ public relay HTTPS origin and a published version as described in the
 **Before unpairing**, drain pending work. MatoLoop's `DELETE /api/relay/pair`
 calls `DELETE /manage/v1/pair`, revokes management access, removes public
 metadata, clears webhook deliveries and deletes the Teams spool. It also removes
-the paired webhook registrations in MatoLoop. Use the newly generated pairing
-code for a new connection. If the relay is permanently unreachable, the explicit
+the paired webhook registrations in MatoLoop. If the owner is lost, run
+`matoloop-relay unpair` and confirm `TRENNEN` to revoke access and discard queued
+work on the relay only. Use `matoloop-relay pair` to issue a fresh code.
+If the relay is permanently unreachable, the explicit
 `?localOnly=true` option removes only the local configuration. Block public access,
 revoke credentials and retire the remote data separately; remote ingress, stored
 credentials and queued events are not revoked by a local removal.

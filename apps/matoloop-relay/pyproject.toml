@@ -15,6 +15,9 @@ dependencies = [
     "uvicorn>=0.35,<1",
 ]
 
+[project.scripts]
+matoloop-relay = "matoloop_relay.cli:main"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

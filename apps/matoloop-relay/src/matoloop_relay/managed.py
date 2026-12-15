@@ -15,6 +15,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, closing
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import monotonic
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -25,6 +26,7 @@ from matoloop_relay_protocol.webhooks import ROUTE
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, field_validator
 from pydantic.alias_generators import to_camel
 
+from .cli import ATTEMPTS, SOCKET, TTL, reply
 from .config import PublicRelayConfig, TeamsRuntime
 from .webhooks import initialize_queue, install_queue
 
@@ -133,32 +135,84 @@ class TeamsInstance:
 class Managed:
     def __init__(self, root: Path, origin: HttpUrl, factory: TeamsFactory):
         self.root, self.origin, self.factory = root, origin, factory
-        self.code = root / "pairing-code"
         self.private = root / "relay-state"
         self.database = self.private / "relay.sqlite3"
         self.lock = asyncio.Lock()
+        self.pending: asyncio.StreamWriter | None = None
+        self.code_hash = b""
+        self.deadline = 0.0
+        self.attempts = 0
         self.token_hash: bytes | None = None
         self.snapshot = EMPTY
         self.routes: dict[str, Route] = {}
         self.teams: TeamsInstance | None = None
 
-    def rotate(self) -> bytes:
-        value = secrets.token_urlsafe(32)
-        with NamedTemporaryFile(dir=self.root, delete=False) as file:
-            try:
-                file.write((value + "\n").encode())
-                file.flush()
-                os.fsync(file.fileno())
-                os.replace(file.name, self.code)
-            finally:
-                Path(file.name).unlink(missing_ok=True)
-        return digest(value)
+    def finish_pairing(self, message: str, *, ok: bool = False):
+        writer, self.pending = self.pending, None
+        if writer is not None:
+            reply(writer, message, ok=ok)
+            writer.close()
+        if self.token_hash is None:
+            self.code_hash = b""
+
+    def start_pairing(self, writer: asyncio.StreamWriter):
+        self.finish_pairing("Code durch einen neuen Code ersetzt.")
+        code = "-".join("".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
+                                for _ in range(4)) for _ in range(3))
+        self.pending = writer
+        self.code_hash = digest(code)
+        self.deadline = monotonic() + TTL
+        self.attempts = ATTEMPTS
+        reply(writer, f"MatoLoop Relay: {str(self.origin).rstrip('/')}\nEinmalcode: {code}\n"
+              f"{TTL // 60} Minuten gültig, maximal {ATTEMPTS} Fehlversuche.\n"
+              "Warte auf Kopplung … (Strg+C zum Abbrechen)")
+
+    async def control(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        # Only the owner of the private state directory can connect to this socket.
+        try:
+            command = await asyncio.wait_for(reader.readline(), timeout=5)
+            async with self.lock:
+                if command == b"status\n":
+                    active = [name for name, enabled in (
+                        ("OAuth", self.snapshot.callback_url), ("Webhooks", self.snapshot.webhooks_enabled),
+                        ("Microsoft Teams", self.snapshot.teams),
+                    ) if enabled]
+                    state = "Lokal gekoppelt" if self.token_hash else "Nicht gekoppelt"
+                    if self.token_hash and self.pending:
+                        state = "Bestätigung von MatoLoop ausstehend"
+                    reply(writer, f"{str(self.origin).rstrip('/')}\n{state}\n"
+                          f"Aktiv: {', '.join(active) or 'keine Weiterleitungen'}", ok=True)
+                elif command == b"unpair\n":
+                    await self.apply(EMPTY, revoke=True)
+                    reply(writer, "Relay lokal getrennt.", ok=True)
+                elif command == b"pair\n" and self.token_hash is None:
+                    self.start_pairing(writer)
+                else:
+                    reply(writer, "Relay bereits gekoppelt oder Befehl ungültig.", ok=False)
+            if self.pending is writer:
+                # EOF cancels a pending code; a result closes the socket from our side.
+                try:
+                    await asyncio.wait_for(reader.read(1), timeout=TTL)
+                except TimeoutError:
+                    if self.pending is writer:
+                        self.finish_pairing("Keine Bestätigung. Prüfe den Status in MatoLoop."
+                                            if self.token_hash else "Code abgelaufen.")
+        except (OSError, ValueError, HTTPException):
+            logger.warning("Local relay control request failed")
+        finally:
+            if self.pending is writer:
+                self.pending = None
+                if self.token_hash is None:
+                    self.code_hash = b""
+            writer.close()
 
     def restore(self):
         self.private.mkdir(mode=0o700, exist_ok=True)
-        if self.private.is_symlink() or self.database.is_symlink() or self.code.is_symlink():
+        if self.private.is_symlink() or self.database.is_symlink():
             raise ValueError("Use a private relay volume without symlinks")
         self.private.chmod(0o700)
+        # Retire unbounded pre-CLI codes without affecting an existing owner.
+        (self.root / "pairing-code").unlink(missing_ok=True)
         self.database.touch(mode=0o600, exist_ok=True)
         self.database.chmod(0o600)
         key_path = self.private / "credential.key"
@@ -180,18 +234,12 @@ class Managed:
                 snapshot BLOB, spool TEXT)""")
             row = db.execute("SELECT code, token, snapshot, spool FROM pairing").fetchone()
             if row is None:
-                self.code_hash = self.rotate()
-                db.execute("INSERT INTO pairing(id, code) VALUES(1, ?)", (self.code_hash,))
+                db.execute("INSERT INTO pairing(id, code) VALUES(1, X'')")
                 db.execute("DELETE FROM deliveries")
                 return None
             self.code_hash, self.token_hash, raw, spool = row
             if self.token_hash is None:
-                if not self.code.exists() or digest(self.code.read_text().strip()) != self.code_hash:
-                    self.code_hash = self.rotate()
-                    db.execute("UPDATE pairing SET code=?", (self.code_hash,))
-                self.code.chmod(0o600)
-            else:
-                self.code.unlink(missing_ok=True)
+                self.code_hash = b""
             self.snapshot = Snapshot.model_validate_json(self.cipher.decrypt(raw)) if raw else EMPTY
             self.routes = self.snapshot.active_routes()
             return UUID(spool) if spool else None
@@ -206,7 +254,14 @@ class Managed:
             if self.snapshot.teams:
                 self.teams = await self.start_teams(self.snapshot.teams, spool)
             self.prune_spools()
-            yield
+            path = self.private / SOCKET
+            async with await asyncio.start_unix_server(self.control, path=path, limit=64):
+                path.chmod(0o600)
+                try:
+                    yield
+                finally:
+                    self.finish_pairing("Relay wird beendet.")
+                    path.unlink(missing_ok=True)
         finally:
             try:
                 if self.teams:
@@ -240,17 +295,24 @@ class Managed:
 
     def pair(self, value: Pair):
         token = digest(value.token)
-        if not hmac.compare_digest(self.code_hash, digest(value.code)) or token == self.code_hash:
-            raise HTTPException(401)
+        matches = hmac.compare_digest(self.code_hash, digest(value.code))
         if self.token_hash is not None:
-            if not hmac.compare_digest(self.token_hash, token):
+            # Only the established owner may retry a lost response, even after restart.
+            if not matches or not hmac.compare_digest(self.token_hash, token):
                 raise HTTPException(401)
-        else:
-            with closing(sqlite3.connect(self.database)) as db, db:
-                db.execute("UPDATE pairing SET token=?", (token,))
-            self.token_hash = token
-        # A crash after commit leaves an inert file. Restore or an exact retry removes it.
-        self.code.unlink(missing_ok=True)
+            return
+        if self.pending is None or monotonic() >= self.deadline:
+            self.finish_pairing("Code abgelaufen.")
+            raise HTTPException(401)
+        if not matches or token == self.code_hash:
+            self.attempts -= 1
+            if not self.attempts:
+                self.finish_pairing("Zu viele Fehlversuche. Erzeuge einen neuen Code.")
+            raise HTTPException(401)
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE pairing SET code=?, token=?", (self.code_hash, token))
+        self.token_hash = token
+        reply(self.pending, "Code angenommen. Warte auf Bestätigung von MatoLoop …")
 
     def lookup(self, route: str):
         item = self.routes.get(route)
@@ -279,8 +341,7 @@ class Managed:
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("PRAGMA secure_delete=ON")
                 if revoke:
-                    code = self.rotate()
-                    db.execute("UPDATE pairing SET code=?, token=NULL, snapshot=NULL, spool=NULL", (code,))
+                    db.execute("UPDATE pairing SET code=X'', token=NULL, snapshot=NULL, spool=NULL")
                     db.execute("DELETE FROM deliveries")
                 else:
                     db.execute("UPDATE pairing SET snapshot=?, spool=?", (
@@ -299,7 +360,8 @@ class Managed:
             logger.error("Failed to apply managed relay configuration")
             raise HTTPException(503) from None
         if revoke:
-            self.code_hash, self.token_hash = code, None
+            self.code_hash, self.token_hash = b"", None
+            self.finish_pairing("Kopplung abgebrochen.")
         if candidate:
             candidate.config.matoloop_url = new.matoloop_url
         self.snapshot, self.routes, self.teams = desired, routes, candidate
@@ -334,6 +396,13 @@ def create_managed_app(public: PublicRelayConfig, factory: TeamsFactory) -> Fast
         async with state.lock:
             state.pair(value)
         return status
+
+    @app.put("/manage/v1/pair/confirm", status_code=204)
+    async def confirm(request: Request):
+        async with state.lock:
+            state.check(request)
+            state.finish_pairing("Relay erfolgreich gekoppelt und synchronisiert.", ok=True)
+        return Response(status_code=204)
 
     @app.get("/manage/v1/status")
     async def get_status(request: Request):

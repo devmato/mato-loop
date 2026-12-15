@@ -7,8 +7,8 @@ export const useRelayStore = defineStore('relay', {
       const { data } = await api.get('/relay')
       return data
     },
-    async pair(publicUrl, code) {
-      const { data } = await api.post('/relay/pair', { publicUrl, code })
+    async pair(publicUrl, code, config) {
+      const { data } = await api.post('/relay/pair', { publicUrl, code, config })
       return data
     },
     async saveConfig(config) {
