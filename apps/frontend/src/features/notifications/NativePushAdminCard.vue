@@ -18,6 +18,10 @@
         Der Apple-Push-Status konnte nicht geladen werden.
       </q-banner>
       <dl v-if="admin.status" class="q-mt-none q-mb-md">
+        <div v-if="admin.status.source === 'web' || admin.status.source === 'file'" class="row q-col-gutter-sm">
+          <dt class="text-weight-medium">Konfiguration:</dt>
+          <dd class="q-ml-none">{{ admin.status.source === 'web' ? 'Weboberfläche' : 'Serverdateien' }}</dd>
+        </div>
         <div v-if="admin.status.environment" class="row q-col-gutter-sm">
           <dt class="text-weight-medium">Umgebung:</dt>
           <dd class="q-ml-none">{{ admin.status.environment === 'sandbox' ? 'Sandbox (Entwicklung)' : 'Produktion' }}</dd>
@@ -31,31 +35,37 @@
           <dd class="q-ml-none">{{ admin.status.registeredDevices }}</dd>
         </div>
       </dl>
-      <q-banner v-if="admin.status && !ready" rounded class="app-surface-tonal">
-        Die Einrichtung erfolgt auf dem Server. Die Konfiguration und der private Schlüssel gehören in dessen geschützten Geheimnisordner (<code>apns.json</code> und <code>apns.p8</code>).
+      <q-banner v-if="admin.status && !admin.status.configured" rounded class="app-surface-tonal">
+        Für Apple Push brauchst du die Team-ID, die Bundle-ID deiner iOS-App und einen APNs-Schlüssel (.p8) mit Key-ID aus deinem Apple-Developer-Konto.
       </q-banner>
       <p v-else-if="ready && !admin.status.registeredDevices" class="text-body2 app-muted q-mb-none">
         Melde dich mit diesem Konto in der iOS-App an und erlaube Mitteilungen, um ein Gerät für den Test zu registrieren.
       </p>
     </q-card-section>
     <q-card-actions class="q-px-md q-pb-md q-gutter-sm">
-      <q-btn flat no-caps icon="refresh" label="Status aktualisieren" :loading="admin.loading" :disable="admin.testing" @click="admin.load" />
+      <q-btn v-if="admin.status" no-caps outline color="primary" icon="settings"
+        :label="admin.status.source === 'web' ? 'Apple Push bearbeiten' : 'Apple Push einrichten'"
+        :disable="admin.loading || admin.testing || admin.saving" @click="editing = true" />
+      <q-btn flat no-caps icon="refresh" label="Status aktualisieren" :loading="admin.loading" :disable="admin.testing || admin.saving" @click="admin.load" />
       <q-btn
         unelevated no-caps color="primary" icon="send" label="Testbenachrichtigung senden"
-        :disable="!ready || !admin.status.registeredDevices || admin.loading"
+        :disable="!ready || !admin.status.registeredDevices || admin.loading || admin.saving"
         :loading="admin.testing" @click="testPush"
       />
     </q-card-actions>
+    <NativePushSettingsDialog v-if="editing" @close="editing = false" />
   </q-card>
 </template>
 
 <script setup>
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useQuasar } from 'quasar'
+import NativePushSettingsDialog from './NativePushSettingsDialog.vue'
 import { useNativePushAdminStore } from './native-push-admin-store'
 
 const $q = useQuasar()
 const admin = useNativePushAdminStore()
+const editing = ref(false)
 const ready = computed(() => Boolean(admin.status?.enabled && admin.status?.configured))
 const statusColor = computed(() => ready.value ? 'positive' : admin.status?.invalid ? 'negative' : 'grey-7')
 const statusLabel = computed(() => {

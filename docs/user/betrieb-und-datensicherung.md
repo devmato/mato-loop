@@ -100,11 +100,17 @@ Installation und Aktivierung pro Gerät stehen unter [App und Push verwenden](an
 
 ### Apple Push für die native iOS-App
 
-Die eigene Instanz sendet direkt an Apple. Für einen über Xcode installierten Entwicklungsbuild verwende einen APNs-Schlüssel für die Sandbox und dieselbe Bundle-ID wie im signierten Build.
+Deine Instanz sendet direkt an Apple. Der Server braucht dafür nur ausgehenden HTTPS-Zugriff auf APNs. Ein Neustart ist nach dem Speichern nicht nötig.
 
-1. Lege `/data/secrets/apns.json` mit `enabled: true`, `environment: "sandbox"`, `team_id`, `key_id` und `topic` (Bundle-ID) als JSON-Objekt ab.
-2. Lege den privaten APNs-Schlüssel serverseitig als `/data/secrets/apns.p8` ab. Setze die Rechte auf `0600` oder `0400`; nur der Backend-Benutzer soll ihn lesen können. Lade den Schlüssel nicht in die App oder in Git hoch. Der Server braucht ausgehenden HTTPS-Zugriff auf Apples APNs-Sandbox.
-3. Melde dich mit deinem Administratorkonto in der App an, aktiviere Apple Push unter **Serververbindung** und sende unter **Administration > Benachrichtigungen > Apple Push für iOS** eine Testbenachrichtigung. Die Erfolgsmeldung bestätigt die Annahme bei Apple; prüfe die Anzeige auf dem iPhone separat.
+1. Erstelle im [Apple-Developer-Konto](https://developer.apple.com/account/resources/authkeys/list) einen Schlüssel für den Apple Push Notification service (APNs). Sichere die `.p8`-Datei außerhalb von Git. Notiere die Key-ID und die Team-ID.
+2. Öffne deine Instanz über HTTPS und wähle als Administrator **Administration > Benachrichtigungen > Apple Push für iOS > Apple Push einrichten**.
+3. Wähle für einen über Xcode installierten Entwicklungsbuild **Sandbox (Entwicklung)**, für einen Produktionsbuild **Produktion**. Schlüssel und signierte App müssen zur Umgebung passen. Gib die Bundle-ID der Haupt-App und die Team-ID ein.
+4. Wähle die `.p8`-Datei aus oder ziehe sie in das Dateifeld. Prüfe die aus `AuthKey_<Key-ID>.p8` übernommene Key-ID oder trage sie ein. Aktiviere **Apple Push aktivieren** und wähle **Speichern**. MatoLoop speichert den Schlüssel verschlüsselt und gibt ihn nicht wieder aus.
+5. Melde dich mit demselben Administratorkonto in der iOS-App an, aktiviere Apple Push unter **Serververbindung** und erlaube Mitteilungen. Wähle in der Weboberfläche **Status aktualisieren** und dann **Testbenachrichtigung senden**. Erst der Test prüft die Annahme bei Apple. Prüfe die Anzeige auf dem iPhone separat.
+
+Unter **Apple Push bearbeiten** kannst du den Versand deaktivieren oder eine neue Schlüsseldatei hochladen. Ohne neue Datei bleibt der gespeicherte Schlüssel erhalten. Widerrufe den alten Schlüssel bei Apple erst nach einem erfolgreichen Wechsel, wenn ihn keine weitere App benötigt.
+
+**Alternative für automatisierte Installationen:** Solange du nichts in der Weboberfläche gespeichert hast, liest das Backend `/data/secrets/apns.json` mit `enabled: true`, `environment` (`sandbox` oder `production`), `team_id`, `key_id` und `topic` (Bundle-ID) als JSON-Objekt. Lege den privaten Schlüssel als `/data/secrets/apns.p8` mit den Rechten `0600` oder `0400` nur für den Backend-Benutzer ab. Die Karte zeigt die Quelle an. Sobald du in der Weboberfläche speicherst, bleiben die Serverdateien unverändert, werden aber auch bei deaktivierter oder fehlerhafter Konfiguration nicht mehr verwendet.
 
 ## Optionalen Computer einrichten
 
@@ -118,7 +124,7 @@ Eine vollständige Wiederherstellung braucht einen gemeinsamen Stand von:
 
 - PostgreSQL-Datenbank und Backend-`/data`, einschließlich Dateien/Versionen und `/data/secrets/credential.key`.
 - `/data/secrets/web-push-vapid.pem`, falls Push eingerichtet ist.
-- `/data/secrets/apns.json` und `/data/secrets/apns.p8`, falls Apple Push eingerichtet ist. Schütze die Sicherung des privaten Schlüssels.
+- `/data/secrets/apns.json` und `/data/secrets/apns.p8`, falls du Apple Push über Serverdateien betreibst. Bei Einrichtung über die Weboberfläche brauchst du die Datenbank und die zugehörige `credential.key`. Schütze die Sicherung der Schlüssel.
 - Agent-Konfiguration und vollständigem dauerhaften Datenverzeichnis sowie benötigten Home-/Workspaces.
 - Vollständigem `data/` eines separat betriebenen Relays, einschließlich seiner vertraulichen Zugangsdaten.
 - `.env`, gewählter Compose-Konfiguration, Proxykonfiguration und tatsächlich eingesetzten Image-Tags.

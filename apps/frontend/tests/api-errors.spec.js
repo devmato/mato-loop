@@ -3,6 +3,10 @@ import { describe, expect, it } from 'vitest'
 import { apiErrorMessage, decodeBlobApiError, errorDescriptor } from '../src/utils/api-errors'
 
 describe('API error messages', () => {
+  it('explains how to correct Apple Push uploads and settings', () => {
+    expect(apiErrorMessage({ error: { code: 'nativePush.invalidKey' } })).toContain('.p8-Datei')
+    expect(apiErrorMessage({ error: { code: 'nativePush.invalidSettings' } })).toContain('Team-ID')
+  })
   it('explains a disabled Microsoft 365 connection feature', () => {
     expect(apiErrorMessage({ error: { code: 'microsoft365.featureDisabled', message: 'private detail' } })).toBe(
       'Aktiviere die benötigte Option in deiner Microsoft-365-Verbindung, speichere und melde dich erneut bei Microsoft an.'

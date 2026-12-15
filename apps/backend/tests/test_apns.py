@@ -19,11 +19,19 @@ from sqlalchemy.pool import NullPool
 from mato_loop_backend import apns, notifications
 from mato_loop_backend.api.errors import register_error_handlers
 from mato_loop_backend.api.routes import notifications as routes
+from mato_loop_backend.auth import credentials
 from mato_loop_backend.auth.sessions import create_login_session, remove_login_session
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
-from mato_loop_backend.models import LoginSession, NativePushSubscription, Notification, UserAccount
+from mato_loop_backend.models import (
+    Credential,
+    LoginSession,
+    NativePushSubscription,
+    Notification,
+    UserAccount,
+)
 from mato_loop_backend.security import CredentialCipher
+from mato_loop_backend.settings import SettingsStore
 from mato_loop_backend.web_push import WebPushSessionTarget
 
 _TOKEN = "01ab" * 16
@@ -122,7 +130,8 @@ async def test_cookie_api_registration_replacement_rotation_and_logout(request, 
     cipher = CredentialCipher(tmp_path / "cipher.key")
     monkeypatch.setattr(apns, "CredentialCipher", lambda: cipher)
     monkeypatch.setattr(apns, "AsyncSessionFactory", factory)
-    monkeypatch.setattr(routes, "load_apns_configuration", lambda: configured)
+    monkeypatch.setattr(credentials, "CredentialCipher", lambda: cipher)
+    monkeypatch.setattr(apns.StoredApnsSettings, "settings_key", f"apns-test-{uuid4()}")
 
     async def db_override():
         async with factory() as db:
@@ -148,14 +157,46 @@ async def test_cookie_api_registration_replacement_rotation_and_logout(request, 
                 client.cookies.set(config.session_cookie_name, logins[index])
 
             assert (await client.put(f"{base}/subscriptions", json=payload)).status_code == 401
+            settings = configured.settings.model_dump()
+            url = f"{base}/settings"
+
+            async def save(key=None, **changes):
+                files = {"file": ("AuthKey.p8", key)} if key is not None else None
+                return await client.put(url, data={"settings": json.dumps({**settings, **changes})}, files=files)
+
+            use_login(1)
+            assert (await save()).status_code == 403
             use_login(0)
+            assert (await client.get(f"{base}/status")).json()["source"] == "file"
+            assert (await save()).status_code == 422
+            assert (await save(team_id="invalid")).json()["error"]["code"] == "nativePush.invalidSettings"
+            for bad_key in (b"invalid-input", b"x" * 4097, ec.generate_private_key(ec.SECP384R1()).private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+            )):
+                rejected = await save(bad_key)
+                assert rejected.json()["error"]["code"] == "nativePush.invalidKey"
+                assert bad_key.splitlines()[0] not in rejected.content
+            pem = (tmp_path / "apns.p8").read_bytes()
+            response = await save(pem, enabled=False)
+            assert response.json()["source"] == "web" and not response.json()["enabled"]
+            assert pem.splitlines()[1] not in response.content
+            assert (await client.put(f"{base}/subscriptions", json=payload)).status_code == 503
+            assert (await save()).json()["enabled"]
+            assert (await save(key_id="C" * 10)).status_code == 422
+            replacement = ec.generate_private_key(ec.SECP256R1())
+            response = await save(replacement.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+            ), key_id="C" * 10)
+            assert response.json()["keyId"] == "C" * 10
+            assert (await save(b"bad-replacement")).status_code == 422
             bad = {**payload, "token": "01/another-endpoint"}
             response = await client.put(f"{base}/subscriptions", json=bad)
             assert response.status_code == 422 and bad["token"] not in response.text
             response = await client.put(f"{base}/subscriptions", json=payload)
             assert response.status_code == 204
             registration_id = UUID(response.headers["X-MatoLoop-Push-Subscription"])
-            delivery = await apns.NativePushService.prepare_delivery(users[0].id, configured)
+            delivery = await apns.NativePushService.prepare_delivery(users[0].id)
+            assert delivery.key.public_key() == replacement.public_key()
             repeated = None
 
             async def stale_rejection(*args, **kwargs):
@@ -200,8 +241,19 @@ async def test_cookie_api_registration_replacement_rotation_and_logout(request, 
                 await remove_login_session(db, logins[1])
                 await db.commit()
                 assert await db.get(NativePushSubscription, rows[0].id) is None
+                stored = await SettingsStore.load_optional(db, apns.StoredApnsSettings)
+                credential = await db.get(Credential, stored.credential_id)
+                credential.encrypted_payload = b"damaged"
+                await db.commit()
+            use_login(0)
+            status = (await client.get(f"{base}/status")).json()
+            assert status["invalid"] and not status["configured"] and status["source"] == "web"
     finally:
         async with factory() as db:
+            stored = await SettingsStore.load_optional(db, apns.StoredApnsSettings)
+            if stored:
+                await SettingsStore.delete(db, apns.StoredApnsSettings)
+                await db.execute(delete(Credential).where(Credential.id == stored.credential_id))
             await db.execute(delete(UserAccount).where(UserAccount.id.in_([user.id for user in users])))
             await db.commit()
         await engine.dispose()

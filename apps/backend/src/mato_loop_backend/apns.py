@@ -13,20 +13,24 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.fernet import InvalidToken
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from curl_cffi import AsyncSession as CurlSession
 from curl_cffi import CurlHttpVersion, CurlOpt, CurlSslVersion
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.auth.credentials import load_credential, read_credential, store_credential
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory
-from mato_loop_backend.models import LoginSession, NativePushSubscription, UserAccount
+from mato_loop_backend.models import Credential, LoginSession, NativePushSubscription, UserAccount
 from mato_loop_backend.security import CredentialCipher
+from mato_loop_backend.settings import SettingsStore
+from mato_loop_backend.settings.models import SettingsDocument
 from mato_loop_backend.web_push import WebPushTarget
 
 logger = logging.getLogger(__name__)
@@ -63,15 +67,36 @@ class ApnsSettings(BaseModel):
     topic: Annotated[str, Field(max_length=255, pattern=r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")]
 
 
+class StoredApnsSettings(SettingsDocument):
+    settings_key = "native-push"
+    settings: ApnsSettings
+    credential_id: UUID
+
+
+ApnsSource = Literal["web", "file", "none"]
+_KEY_KIND = "apns_signing_key"
+MAX_APNS_KEY_BYTES = 4096
+
+
 @dataclass(frozen=True)
 class ApnsConfiguration:
     settings: ApnsSettings | None = None
     key: ec.EllipticCurvePrivateKey | None = field(default=None, repr=False)
     invalid: bool = False
+    source: ApnsSource = "none"
 
     @property
     def available(self) -> bool:
         return bool(self.settings and self.settings.enabled and self.key is not None)
+
+
+def _parse_key(data: bytes) -> ec.EllipticCurvePrivateKey:
+    if len(data) > MAX_APNS_KEY_BYTES:
+        raise ValueError("Oversized APNs signing key")
+    key = serialization.load_pem_private_key(data, None)
+    if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
+        raise ValueError("APNs requires a P-256 signing key")
+    return key
 
 
 def load_apns_configuration() -> ApnsConfiguration:
@@ -82,18 +107,78 @@ def load_apns_configuration() -> ApnsConfiguration:
     except FileNotFoundError:
         return ApnsConfiguration()
     except (ValueError, OSError):
-        return ApnsConfiguration(invalid=True)
+        return ApnsConfiguration(invalid=True, source="file")
     try:
         path = secrets_dir / "apns.p8"
         details = path.lstat()
-        if not stat.S_ISREG(details.st_mode) or details.st_mode & 0o077 or details.st_size > 4096:
+        if not stat.S_ISREG(details.st_mode) or details.st_mode & 0o077 or details.st_size > MAX_APNS_KEY_BYTES:
             raise ValueError("APNs signing key must be a private regular file")
-        key = serialization.load_pem_private_key(path.read_bytes(), None)
-        if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
-            raise ValueError("APNs requires a P-256 signing key")
+        key = _parse_key(path.read_bytes())
     except (ValueError, OSError, TypeError, UnsupportedAlgorithm):
-        return ApnsConfiguration(settings=settings, invalid=True)
-    return ApnsConfiguration(settings, key)
+        return ApnsConfiguration(settings=settings, invalid=True, source="file")
+    return ApnsConfiguration(settings, key, source="file")
+
+
+async def _signing_credential(db: AsyncSession, stored: StoredApnsSettings) -> Credential | None:
+    credential = await load_credential(db, stored.credential_id, owner_id=None, populate_existing=True)
+    return credential if credential and credential.kind == _KEY_KIND else None
+
+
+def _read_key(credential: Credential | None, key_id: str) -> ec.EllipticCurvePrivateKey | None:
+    if credential is None:
+        return None
+    try:
+        payload = read_credential(credential)
+        if payload.get("key_id") == key_id and isinstance(payload.get("pem"), str):
+            return _parse_key(payload["pem"].encode("ascii"))
+    except (InvalidToken, ValueError, OSError, TypeError, UnsupportedAlgorithm):
+        logger.warning("Cannot read the stored APNs signing key")
+    return None
+
+
+async def effective_apns_configuration(db: AsyncSession) -> ApnsConfiguration:
+    # Only absence permits fallback. Disabled or broken overrides must never reactivate files.
+    try:
+        stored = await SettingsStore.load_optional(db, StoredApnsSettings)
+    except ValidationError:
+        return ApnsConfiguration(invalid=True, source="web")
+    if stored is None:
+        return load_apns_configuration()
+    key = _read_key(await _signing_credential(db, stored), stored.settings.key_id)
+    return ApnsConfiguration(stored.settings, key, invalid=key is None, source="web")
+
+
+class InvalidApnsKey(ValueError):
+    pass
+
+
+async def save_apns_configuration(db: AsyncSession, settings: ApnsSettings, upload: bytes | None) -> None:
+    try:
+        stored = await SettingsStore.load_optional(db, StoredApnsSettings, for_update=True)
+    except ValidationError:
+        stored = None
+    credential = await _signing_credential(db, stored) if stored else None
+    if upload is None:
+        if credential is None or _read_key(credential, settings.key_id) is None:
+            raise InvalidApnsKey
+    else:
+        try:
+            key = _parse_key(upload)
+        except (ValueError, TypeError, UnsupportedAlgorithm):
+            raise InvalidApnsKey from None
+        pem = key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+        )
+        header, *body, footer = upload.strip().splitlines()
+        if not (pem.startswith(header + b"\n") and pem.endswith(b"\n" + footer + b"\n")) or any(
+            line.startswith(b"-----") for line in body
+        ):
+            raise InvalidApnsKey
+        credential = await store_credential(
+            db, owner_id=None, kind=_KEY_KIND, label="APNs", credential=credential,
+            payload={"key_id": settings.key_id, "pem": pem.decode("ascii")},
+        )
+    await SettingsStore.save(db, StoredApnsSettings(settings=settings, credential_id=credential.id))
 
 
 def _b64url(data: bytes) -> bytes:
@@ -229,11 +314,12 @@ class NativePushService:
     async def prepare_delivery(
         user_id: UUID, config: ApnsConfiguration | None = None,
     ) -> PreparedNativePush | None:
-        config = load_apns_configuration() if config is None else config
-        if not config.available or config.settings is None or config.key is None:
-            return None
         try:
             async with AsyncSessionFactory() as db:
+                if config is None:
+                    config = await effective_apns_configuration(db)
+                if not config.available or config.settings is None or config.key is None:
+                    return None
                 ids = tuple(await db.scalars(_active_subscriptions(user_id, config.settings).with_only_columns(
                     NativePushSubscription.id,
                 )))

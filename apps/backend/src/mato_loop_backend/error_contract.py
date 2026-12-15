@@ -340,6 +340,8 @@ _MESSAGES = {
     "webPush.subscriptionConflict": "The push subscription is already registered.",
     "webPush.unavailable": "Web Push is temporarily unavailable.",
     "nativePush.unavailable": "Apple Push is unavailable for this environment.",
+    "nativePush.invalidKey": "Upload a valid APNs P-256 signing key in a .p8 file.",
+    "nativePush.invalidSettings": "Check the Apple Push identifiers and environment.",
     "nativePush.noDevices": "No devices are registered for your account in this environment.",
     "nativePush.testFailed": "Apple Push did not accept the test notification.",
     "integration.authenticationFailed": "The integration credentials were rejected.",

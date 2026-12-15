@@ -7,18 +7,23 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, Depends, Form, Query, Response, UploadFile, status
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.apns import (
+    MAX_APNS_KEY_BYTES,
     ApnsEnvironment,
+    ApnsSettings,
+    ApnsSource,
+    InvalidApnsKey,
     NativePushService,
     NativePushSubscriptionInput,
-    load_apns_configuration,
+    effective_apns_configuration,
+    save_apns_configuration,
 )
 from mato_loop_backend.auth.sessions import require_login_session
 from mato_loop_backend.db.session import get_db_session
@@ -317,6 +322,9 @@ async def delete_web_push_subscription(
 
 
 class NativePushStatusResponse(BaseModel):
+    source: ApnsSource
+    team_id: str | None = Field(alias="teamId")
+    key_id: str | None = Field(alias="keyId")
     enabled: bool
     configured: bool
     invalid: bool
@@ -333,10 +341,14 @@ class NativePushTestResponse(BaseModel):
 @router.get("/native-push/status", response_model=NativePushStatusResponse)
 async def get_native_push_status(
     admin: Annotated[UserAccount, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> NativePushStatusResponse:
-    config = load_apns_configuration()
+    config = await effective_apns_configuration(db)
     delivery = await NativePushService.prepare_delivery(admin.id, config)
     return NativePushStatusResponse(
+        source=config.source,
+        teamId=config.settings.team_id if config.settings else None,
+        keyId=config.settings.key_id if config.settings else None,
         enabled=config.settings.enabled if config.settings else False,
         configured=config.key is not None,
         invalid=config.invalid,
@@ -346,11 +358,37 @@ async def get_native_push_status(
     )
 
 
+@router.put("/native-push/settings", response_model=NativePushStatusResponse)
+async def put_native_push_settings(
+    admin: Annotated[UserAccount, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[str, Form()],
+    file: UploadFile | None = None,
+) -> NativePushStatusResponse:
+    try:
+        parsed = ApnsSettings.model_validate_json(settings)
+    except ValidationError:
+        raise ApiError(422, "nativePush.invalidSettings") from None
+    try:
+        if file and not (file.filename or "").lower().endswith(".p8"):
+            raise InvalidApnsKey
+        upload = await file.read(MAX_APNS_KEY_BYTES + 1) if file else None
+        await save_apns_configuration(db, parsed, upload)
+        await db.commit()
+    except InvalidApnsKey:
+        raise ApiError(422, "nativePush.invalidKey") from None
+    except (OSError, ValueError, SQLAlchemyError):
+        await db.rollback()
+        raise ApiError(503, "nativePush.unavailable") from None
+    return await get_native_push_status(admin, db)
+
+
 @router.post("/native-push/test", response_model=NativePushTestResponse)
 async def send_native_push_test(
     admin: Annotated[UserAccount, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> NativePushTestResponse:
-    config = load_apns_configuration()
+    config = await effective_apns_configuration(db)
     if not config.available:
         raise ApiError(503, "nativePush.unavailable")
     delivery = await NativePushService.prepare_delivery(admin.id, config)
@@ -368,7 +406,7 @@ async def put_native_push_subscription(
     login: Annotated[LoginSession, Depends(require_login_session)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> Response:
-    config = load_apns_configuration()
+    config = await effective_apns_configuration(db)
     if not config.available or config.settings is None or config.settings.environment != payload.environment:
         raise ApiError(503, "nativePush.unavailable")
     try:
