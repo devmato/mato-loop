@@ -18,17 +18,18 @@ from mato_loop_backend.integrations.arcane.adapter import (
     ArcaneDelete,
     ArcaneGet,
     ArcaneList,
-    ArcaneProjectConfig,
+    ArcaneProject,
     ArcaneProjectSave,
     _binding,
     _delete_permission,
     _environments,
     _public,
     arcane_action,
-    arcane_get,
     arcane_list,
     arcane_project_config,
+    arcane_project_deploy,
     arcane_project_save,
+    arcane_project_status,
 )
 from mato_loop_backend.integrations.arcane.client import ArcaneClient, ArcaneError, segment
 from mato_loop_backend.integrations.arcane.project_config import read_snapshot
@@ -92,8 +93,7 @@ async def test_arcane_runtime_503_identifies_the_offline_environment(monkeypatch
         monkeypatch.setattr(arcane_module, "load_credential", AsyncMock())
         monkeypatch.setattr(arcane_module, "_credential", lambda _: "test-key")
         monkeypatch.setattr(arcane_module, "ArcaneClient", lambda url, key: ArcaneClient(url, key, client=transport))
-        result = await arcane_get(ArcaneGet(integration_id=instance.id, environment_id="compute", kind="projects",
-                                           resource_id="moss", view="runtime"), context)
+        result = await arcane_project_status(ArcaneProject(integration_id=instance.id, environment_id="compute", project_id="moss"), context)
 
     assert json.loads(result.content)["error"] == {
         "code": "arcane.environmentOffline",
@@ -159,13 +159,20 @@ def test_arcane_actions_and_permissions_are_target_bound():
     assert (named.resource_scope, named.session_grants[0].resource_scope) == (
         permission.resource_scope, permission.session_grants[0].resource_scope,
     )
-    deploy = ArcaneAction(integration_id=instance.id, environment_id="0", action="up", resource_id="project")
-    assert [request.capability for request in arcane_module._manage_permission(deploy, context)] == ["arcane.manage", "arcane.read"]
+    tools = {item.name: item for item in arcane_module.ARCANE_ADAPTER.shared_tools}
+    project = ArcaneProject(integration_id=instance.id, environment_id="0", project_id="project")
+    deploy, verify = tools["arcane_project_deploy"].authorization_factory(project, context)
+    status, = tools["arcane_project_status"].authorization_factory(project, context)
+    config, = tools["arcane_project_config"].authorization_factory(project, context)
+    assert deploy.capability == "arcane.manage" and verify == status and status.capability == "arcane.read"
+    assert status.resource_scope != config.resource_scope and config.sensitive_access
     context.bound_options["binding_revision"] = "stale"
     with pytest.raises(ValueError):
         _binding(context, instance.id)
     with pytest.raises(ValidationError):
-        ArcaneAction(integration_id=instance.id, environment_id="0", action="up", name="other")
+        ArcaneAction(integration_id=instance.id, environment_id="0", action="up", resource_id="project")
+    with pytest.raises(ValidationError):
+        ArcaneGet(integration_id=instance.id, environment_id="0", kind="projects", resource_id="project", view="runtime")
     with pytest.raises(ValidationError):
         ArcaneList(integration_id=instance.id, environment_id="../other", kind="containers")
     with pytest.raises(ValidationError):
@@ -209,7 +216,7 @@ async def test_arcane_permissions_display_observed_environment_and_project_names
     context.db.scalar.return_value = context.db.add.call_args.args[0]
     await arcane_list(ArcaneList(integration_id=instance.id, environment_id="0", kind="projects"), context)
     request = arcane_module._project_config_permission(
-        ArcaneProjectConfig(integration_id=instance.id, environment_id="0", project_id="project-id"), context,
+        ArcaneProject(integration_id=instance.id, environment_id="0", project_id="project-id"), context,
     )[0]
     assert (request.resource_display, request.display_items[0].value) == (
         'Arcane "Host" · Docker host (0)', "searxng (project-id)",
@@ -302,7 +309,7 @@ def test_sysadmin_arcane_uses_existing_profile_selection_and_resource_rules(trus
         "binding_revision": json.dumps(instance.binding_data(), ensure_ascii=True, separators=(",", ":"), sort_keys=True),
     })
     request = arcane_module._project_config_permission(
-        ArcaneProjectConfig(integration_id=instance.id, environment_id="0", project_id="app"), context,
+        ArcaneProject(integration_id=instance.id, environment_id="0", project_id="app"), context,
     )[0]
     inherited = _tool_policy(tools, integrations, request)
     branch = getattr(instance.profile_permissions[profile.id], f"{trust.value}_permissions")
@@ -354,7 +361,10 @@ async def test_arcane_project_configuration_round_trip_and_update_guards(monkeyp
             monkeypatch.setattr(arcane_module, "_client", selected_client)
             scope = {"integration_id": instance.id, "environment_id": "0"}
             created = await arcane_project_save(ArcaneProjectSave(**scope, name="app", compose_content="services: {}"), context)
-            assert json.loads(created.content)["data"]["project"]["id"] == "project"
+            saved = json.loads(created.content)["data"]
+            assert saved["project"]["id"] == saved["project_id"] == "project" and not saved["deployed"]
+            assert saved["nextStep"]["tool"] == "arcane_project_deploy"
+            assert ArcaneProject(**saved["nextStep"]["arguments"]) == ArcaneProject(**scope, project_id="project")
             assert writes[0].headers["content-type"].startswith("multipart/form-data;")
             assert b'"fileChanges": []' in writes[0].content
             secret_id = uuid4()
@@ -363,7 +373,7 @@ async def test_arcane_project_configuration_round_trip_and_update_guards(monkeyp
                                           env_content={"parts": ["PASSWORD=", {"value_ref": f"run-secret:{secret_id}"}]})
             assert not (await arcane_project_save(protected, context)).is_error
             assert b"PASSWORD=new-secret" in writes[-1].content
-            result = await arcane_project_config(ArcaneProjectConfig(**scope, project_id="project"), context)
+            result = await arcane_project_config(ArcaneProject(**scope, project_id="project"), context)
             visible = json.loads(result.content)["data"]
             assert visible["envContent"] == config["envContent"]
             snapshot = cipher.decrypt(visible["snapshotToken"].encode("ascii"))
@@ -423,14 +433,44 @@ async def test_arcane_deploy_reports_runtime_without_retrying_confirmed_mutation
         yield SimpleNamespace(request=request)
 
     monkeypatch.setattr(arcane_module, "_client", selected_client)
-    result = await arcane_action(ArcaneAction(integration_id=uuid4(), environment_id="0", action="up", resource_id="project"), SimpleNamespace())
+    project = ArcaneProject(integration_id=uuid4(), environment_id="0", project_id="project")
+    result = await arcane_project_deploy(project, SimpleNamespace())
     data = json.loads(result.content)["data"]
+    assert data["deployed"] and data["nextStep"]["tool"] == "arcane_project_status"
     assert not result.is_error and data["completed"] is True and calls == [
         ("POST", "/agents/0/projects/project/deploy", {"action": "up"}), ("GET", "/agents/0/projects/project/runtime", None),
     ]
     assert data.get("runtimeError") == ("integration.unavailable" if read_fails else None)
+    assert data["health"] == ("unknown" if read_fails else "starting")
     if not read_fails:
         assert data["runtime"] == {"runtimeServices": [{"name": "app", "status": "running", "health": "starting"}]}
+
+
+@pytest.mark.parametrize("health,expected", [("healthy", "healthy"), ("unhealthy", "unhealthy"), (None, "unknown")])
+async def test_arcane_project_status_is_read_only(monkeypatch, health, expected):
+    service = {"name": "web", "status": "running", "health": health}
+    request = AsyncMock(return_value=({"runtimeServices": [service]}, None))
+
+    @asynccontextmanager
+    async def client(*_):
+        yield SimpleNamespace(request=request)
+
+    monkeypatch.setattr(arcane_module, "_client", client)
+    project = ArcaneProject(integration_id=uuid4(), environment_id="0", project_id="web/1")
+    result = await arcane_project_status(project, SimpleNamespace())
+    request.assert_awaited_once_with("GET", "/agents/0/projects/web%2F1/runtime")
+    assert json.loads(result.content)["data"]["health"] == expected
+
+
+def test_arcane_project_tools_preserve_existing_restrictions():
+    instance = IntegrationInstance(name="Host", integration_type="infrastructure", adapter_type="arcane",
+                                   config={"base_url": "https://arcane.example.test"}, credential_id=uuid4())
+    integrations = IntegrationSettings(instances=[instance])
+    tools = ToolSettings().select_trust(TrustLevel.PRIVATE)
+    projects = {"arcane_project_status", "arcane_project_deploy"}
+    assert projects <= tool_registry.effective(integrations, tool_settings=tools).tools.keys()
+    tools.tool_availability.update(arcane_action=False, arcane_get=False)
+    assert projects.isdisjoint(tool_registry.effective(integrations, tool_settings=tools).tools)
 
 
 @pytest.mark.parametrize("mode", ["large", "redirect", "deadline", "oversized"])

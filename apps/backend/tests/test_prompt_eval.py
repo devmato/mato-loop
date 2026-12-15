@@ -333,6 +333,16 @@ def test_transcript_routing_uses_the_production_tool_contract() -> None:
     assert {tool["name"] for tool in webfetch_tools} == {"web_search", "webfetch"}
 
 
+def test_arcane_cases_offer_real_schemas_and_reject_repeat_deployment() -> None:
+    for case in prompt_eval.ARCANE_CASES:
+        _, tools = build_case(case)
+        assert {case.expected_tool, "shell_run", "arcane_action"} <= {tool["name"] for tool in tools}
+    verify = next(case for case in prompt_eval.ARCANE_CASES if case.id == "arcane_verify")
+    call = ToolCall("check", "arcane_project_status", verify.expected_arguments)
+    assert not evaluate(verify, ProviderResult(tool_calls=[call]))
+    assert evaluate(verify, ProviderResult(tool_calls=[ToolCall("retry", "arcane_project_deploy", verify.expected_arguments)]))
+
+
 def test_agent_web_routing_production_prompt_is_conditional() -> None:
     case = _case("paginated_web_extraction_uses_shell")
     messages, tools = build_case(case)

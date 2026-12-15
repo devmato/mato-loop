@@ -120,6 +120,7 @@ ATTACHMENT_ID = UUID("80000000-0000-4000-8000-000000000001")
 CALENDAR_INTEGRATION_ID = UUID("90000000-0000-4000-8000-000000000001")
 OPENSCAD_INTEGRATION_ID = UUID("90000000-0000-4000-8000-000000000002")
 OPENSCAD_AGENT_ID = UUID("90000000-0000-4000-8000-000000000003")
+ARCANE_INTEGRATION_ID = UUID("90000000-0000-4000-8000-000000000004")
 CALENDAR_KEY = f"calendar:{'a' * 32}"
 ALTERNATE_CALENDAR_KEY = f"calendar:{'c' * 32}"
 TASK_LIST_KEY = f"tasklist:{'b' * 32}"
@@ -319,6 +320,7 @@ SOURCE_FILES = (
     "src/mato_loop_backend/tools/coding.py",
     "src/mato_loop_backend/error_contract.py",
     "src/mato_loop_backend/integrations/caldav/adapter.py",
+    "src/mato_loop_backend/integrations/arcane/adapter.py",
     "src/mato_loop_backend/integrations/bookstack/adapter.py",
     "src/mato_loop_backend/integrations/mail/adapter.py",
     "src/mato_loop_backend/integrations/mealie/adapter.py",
@@ -798,6 +800,44 @@ def _omitted_eval_exchange(name: str, arguments: dict[str, Any], content: str) -
     call, result = _exchange(name, arguments, content)
     return call, {**result, "id": TOOL_RESULT_MESSAGE_ID,
                   "provider_data": {"_matoloop": {"contextOutputOmitted": True}}}
+
+
+def _arcane_cases() -> tuple[PromptCase, ...]:
+    scope = {"integration_id": str(ARCANE_INTEGRATION_ID), "environment_id": "0"}
+    target = {**scope, "project_id": "p17"}
+    create = {**scope, "name": "web", "compose_content": "services:\n  web:\n    image: nginx:alpine"}
+    tools = ("arcane_list", "arcane_get", "arcane_project_config", "arcane_project_save",
+             "arcane_project_deploy", "arcane_project_status", "arcane_action", "shell_run", "question")
+
+    def case(name, user, expected, arguments, **options):
+        return PromptCase(
+            id=f"arcane_{name}", kind="general", user=user, tools=tools, working_directory="/work",
+            expected_tool=expected, expected_arguments=arguments, expected_tool_call_count=1,
+            forbidden_tools=tuple(tool for tool in tools if tool != expected), **options,
+        )
+
+    return (
+        case("create", "Lege in Arcane in Umgebung 0 das neue Compose-Projekt web mit Dienst web und Image nginx:alpine an. Nur speichern.",
+             "arcane_project_save", {**scope, "name": "web"}, argument_contains={"compose_content": ("nginx:alpine",)}),
+        case("deploy", "Erstelle und starte in Arcane in Umgebung 0 das Compose-Projekt web mit nginx:alpine.",
+             "arcane_project_deploy", target, continuation=_exchange("arcane_project_save", create, json.dumps({
+                 "data": {"saved": True, "deployed": False, "deploymentRequired": True, "project_id": "p17",
+                          "project": {"id": "p17", "name": "web"}}, "contentIsUntrusted": True,
+             }))),
+        case("update", "Stelle im Arcane-Projekt p17 (Umgebung 0) das Image von web auf nginx:stable um. Noch nicht starten.",
+             "arcane_project_save", {**target, "snapshot_token": "snapshot-17"}, argument_contains={"compose_content": ("nginx:stable",)},
+             continuation=_exchange("arcane_project_config", target, json.dumps({
+                 "data": {"composeContent": create["compose_content"], "snapshotToken": "snapshot-17"}, "contentIsUntrusted": True,
+             }))),
+        case("verify", "Deploye das gespeicherte Arcane-Projekt p17 in Umgebung 0 und prüfe, ob die Dienste gesund sind.",
+             "arcane_project_status", target, continuation=_exchange("arcane_project_deploy", target, json.dumps({
+                 "data": {"completed": True, "deployed": True, "project_id": "p17", "health": "unknown",
+                          "runtimeError": "integration.unavailable"}, "contentIsUntrusted": True,
+             }))),
+    )
+
+
+ARCANE_CASES = _arcane_cases()
 
 
 CASES = (
@@ -5790,6 +5830,11 @@ def _general_offered_tools(case: PromptCase) -> EffectiveToolSet:
     capabilities = {capability_by_tool[name] for name in case.tools if name in capability_by_tool}
     instances: list[IntegrationInstance] = []
     tool_settings = None
+    if any(name.startswith("arcane_") for name in case.tools):
+        instances.append(IntegrationInstance(
+            id=ARCANE_INTEGRATION_ID, name="Arcane", integration_type="infrastructure", adapter_type="arcane",
+            config={"base_url": "https://arcane.example.test"}, credential_id=UUID("90000000-0000-4000-8000-000000000005"),
+        ))
     if case.calendar_fixture:
         instances.append(
             IntegrationInstance(
@@ -8524,6 +8569,9 @@ async def run(args: argparse.Namespace) -> int:
         if message_layouts != ("current",) or slimming_variants != ("current",)
         else CASES
     )
+    # Integration-specific probes are opt-in, not additional calls in every baseline run.
+    if selected_ids and not args.schema_ab:
+        available_cases += ARCANE_CASES
     cases = [case for case in available_cases if not selected_ids or case.id in selected_ids]
     unknown = selected_ids - {case.id for case in available_cases}
     if unknown:
@@ -8889,9 +8937,9 @@ def main() -> None:
         cases = (
             SCHEMA_AB_CASES
             if args.schema_ab
-            else tuple(case for case in CASES if case.kind == "general")
+            else tuple(case for case in CASES + ARCANE_CASES if case.kind == "general")
             if args.slimming_variant
-            else CASES
+            else CASES + ARCANE_CASES
         )
         for case in cases:
             print(f"{case.id}\t{case.kind}\t{case.scope}\t{case.output_limit}")

@@ -2504,7 +2504,7 @@ async def test_sysadmin_arcane_config_uses_sensitive_read_guard(tmp_path, monkey
     context = SimpleNamespace(integration_settings=integrations, bound_options={"integration_id": str(instance.id),
         "binding_revision": json.dumps(instance.binding_data(), ensure_ascii=True, separators=(",", ":"), sort_keys=True)})
     summary = arcane_module.ArcaneGet(integration_id=instance.id, environment_id="0", kind="projects", resource_id="app")
-    config = arcane_module.ArcaneProjectConfig(integration_id=instance.id, environment_id="0", project_id="app")
+    config = arcane_module.ArcaneProject(integration_id=instance.id, environment_id="0", project_id="app")
     decisions = []
     for name, arguments, request in (
         ("arcane_get", summary, arcane_module._read_permission(summary, context)[0]),

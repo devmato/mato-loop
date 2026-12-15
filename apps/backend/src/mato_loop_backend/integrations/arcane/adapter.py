@@ -82,12 +82,12 @@ class ArcaneList(ArcaneEnvironment):
 class ArcaneGet(ArcaneEnvironment):
     kind: Kind
     resource_id: str = Field(min_length=1, max_length=256)
-    view: Literal["summary", "runtime", "updates"] = "summary"
+    view: Literal["summary", "updates"] = "summary"
 
     @model_validator(mode="after")
     def validate_view(self) -> ArcaneGet:
         if self.kind != "projects" and self.view != "summary":
-            raise invalid_argument("Use runtime and updates views only with kind=projects.", field="view")
+            raise invalid_argument("Use view=updates only with kind=projects.", field="view")
         return self
 
 
@@ -96,13 +96,22 @@ class ArcaneLogs(ArcaneEnvironment):
     tail: int = Field(default=200, ge=1, le=500)
 
 
-class ArcaneProjectConfig(ArcaneEnvironment):
-    project_id: str = Field(min_length=1, max_length=256)
+ProjectId = Annotated[str, Field(min_length=1, max_length=256,
+                                 description="Project id from arcane_list (kind=projects) or arcane_project_save, not the name.")]
+
+
+class ArcaneProject(ArcaneEnvironment):
+    project_id: ProjectId
+
+    @property
+    def path(self) -> str:
+        return f"/agents/{self.environment_id}/projects/{segment(self.project_id)}"
 
 
 class ArcaneProjectSave(ArcaneEnvironment):
-    project_id: str | None = Field(default=None, min_length=1, max_length=256)
-    snapshot_token: str | None = Field(default=None, min_length=1, max_length=4_096)
+    project_id: ProjectId | None = None
+    snapshot_token: str | None = Field(default=None, min_length=1, max_length=4_096,
+                                       description="Updates only: copy snapshotToken from arcane_project_config.")
     name: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,79}$")
     compose_content: Annotated[str, Field(min_length=1, max_length=MAX_CONFIG_CHARACTERS)] | ProtectedText | None = None
     env_content: Annotated[str, Field(max_length=MAX_CONFIG_CHARACTERS)] | ProtectedText | None = None
@@ -121,7 +130,7 @@ class ArcaneProjectSave(ArcaneEnvironment):
 class ArcaneAction(ArcaneEnvironment):
     action: Literal[
         "start", "stop", "restart", "pause", "unpause", "redeploy",
-        "up", "down", "archive", "unarchive", "pull", "build", "update_services",
+        "down", "archive", "unarchive", "pull", "build", "update_services",
         "create_container", "create_volume", "create_network", "pull_image", "tag_image",
         "rename_volume", "connect_network", "disconnect_network", "auto_update",
     ]
@@ -183,7 +192,7 @@ async def _client(arguments: ArcaneInstance, context: Any):
         try:
             yield client
         except ArcaneError as exc:
-            if not isinstance(arguments, ArcaneList | ArcaneGet | ArcaneProjectConfig) or (
+            if not isinstance(arguments, ArcaneList | ArcaneGet | ArcaneProject) or (
                 exc.code != "integration.unavailable" or exc.status_code != 503
             ):
                 raise
@@ -298,7 +307,7 @@ def _target_display(args: ArcaneInstance, context: Any, target: str) -> str:
         resource_id = args.resource_id
     elif isinstance(args, ArcaneLogs):
         kind, resource_id = "containers", args.container_id
-    elif isinstance(args, ArcaneProjectConfig | ArcaneProjectSave):
+    elif isinstance(args, ArcaneProject | ArcaneProjectSave):
         kind, resource_id = "projects", args.project_id
     else:
         kind, resource_id = getattr(args, "kind", None), getattr(args, "resource_id", None)
@@ -396,11 +405,11 @@ def _project_snapshot_context(args: ArcaneEnvironment, context: Any, project_id:
             "project_id": project_id, "session_id": str(context.session.id), "binding_revision": revision}
 
 
-async def arcane_project_config(args: ArcaneProjectConfig, context: Any) -> Any:
+async def arcane_project_config(args: ArcaneProject, context: Any) -> Any:
     try:
         binding = _project_snapshot_context(args, context, args.project_id)
         async with _client(args, context) as client:
-            data, _ = await client.request("GET", f"/agents/{args.environment_id}/projects/{segment(args.project_id)}/compose", max_bytes=MAX_CONFIG_RESPONSE_BYTES)
+            data, _ = await client.request("GET", args.path + "/compose", max_bytes=MAX_CONFIG_RESPONSE_BYTES)
         snapshot = configuration(data)
         await _remember_resources(args, context, "projects", [{"id": args.project_id, "name": snapshot.get("name")}])
         return _result(project_snapshot(snapshot, **binding))
@@ -449,9 +458,21 @@ async def arcane_project_save(args: ArcaneProjectSave, context: Any) -> Any:
                 data, _ = await client.request("PATCH", path, body=body, max_bytes=MAX_CONFIG_RESPONSE_BYTES)
             else:
                 data, _ = await client.request("POST", path, multipart={"project": body, "manifest": {"fileChanges": []}})
-        project = _public(data, "projects")
+        project = _public(data, "projects") if data is not None else {}
         await _remember_resources(args, context, "projects", [project])
-        return _result({"saved": True, "project": project, "deploymentRequired": True})
+        project_id = args.project_id or project.get("id")
+        if isinstance(project_id, int) and not isinstance(project_id, bool):
+            project_id = str(project_id)
+        result = {"saved": True, "project": project, "deployed": False, "deploymentRequired": True}
+        if isinstance(project_id, str) and project_id.strip() and len(project_id) <= 256:
+            result["project_id"] = project_id
+            result["nextStep"] = {
+                "tool": "arcane_project_deploy", "description": "Only deploy if requested.",
+                "arguments": {"integration_id": str(args.integration_id), "environment_id": args.environment_id, "project_id": project_id},
+            }
+        else:
+            result["nextStep"] = {"tool": "arcane_list", "description": "Find the saved project id with kind=projects. Do not create it again."}
+        return _result(result)
     except ValueError:
         return _error("integration.staleReference")
     except ArcaneError as exc:
@@ -463,13 +484,71 @@ _ACTION_ROUTES = {
     "start": ("containers", "", "start", False), "stop": ("containers", "", "stop", False),
     "restart": ("containers", "", "restart", False), "pause": ("containers", "", "pause", False),
     "unpause": ("containers", "", "unpause", False), "redeploy": ("containers", "/redeploy", None, False),
-    "up": ("projects", "/deploy", "up", True), "down": ("projects", "", "down", False),
+    "down": ("projects", "", "down", False),
     "archive": ("projects", "", "archive", False), "unarchive": ("projects", "", "unarchive", False),
     "pull": ("projects", "/deploy", "pull", True), "build": ("projects", "/build", None, True),
     "update_services": ("projects", "", "updateservices", False),
 }
 
-_VERIFY_PROJECT_ACTIONS = frozenset({"up", "update_services"})
+
+async def _project_runtime(client: ArcaneClient, path: str, project_id: str) -> dict[str, Any]:
+    data, _ = await client.request("GET", path + "/runtime")
+    runtime = _public(data, "projects")
+    services = runtime.get("runtimeServices")
+    health = "unknown"
+    if isinstance(services, list) and services:
+        checks = [item.get("health") if isinstance(item, dict) else None for item in services]
+        if "unhealthy" in checks:
+            health = "unhealthy"
+        elif "starting" in checks:
+            health = "starting"
+        elif (
+            len(services) == len(data["runtimeServices"]) == runtime.get("serviceCount", len(services))
+            and runtime.get("runningCount", len(services)) == len(services)
+            and all(check == "healthy" for check in checks)
+            and all(item.get("status") == "running" for item in services)
+        ):
+            health = "healthy"
+    return {"project_id": project_id, "health": health, "runtime": runtime}
+
+
+async def _verify_project(client: ArcaneClient, path: str, project_id: str) -> dict[str, Any]:
+    # A failed read must not turn a confirmed change into a retryable mutation failure.
+    try:
+        result = await _project_runtime(client, path, project_id)
+    except ArcaneError as exc:
+        result = {"project_id": project_id, "health": "unknown", "runtimeError": exc.code}
+    if result["health"] == "starting" or "runtimeError" in result:
+        result["nextStep"] = {"tool": "arcane_project_status", "description": "Check status only. Do not repeat the completed action."}
+    return result
+
+
+async def arcane_project_status(args: ArcaneProject, context: Any) -> ToolResult:
+    try:
+        async with _client(args, context) as client:
+            return _result(await _project_runtime(client, args.path, args.project_id))
+    except ValueError:
+        return _error("integration.staleReference")
+    except ArcaneError as exc:
+        return _error(exc)
+
+
+async def arcane_project_deploy(args: ArcaneProject, context: Any) -> ToolResult:
+    try:
+        async with _client(args, context) as client:
+            path = args.path
+            result = await client.request("POST", path + "/deploy", params={"action": "up"}, streamed=True)
+            status = await _verify_project(client, path, args.project_id)
+        return _result({**result, "deployed": True, **status})
+    except ValueError:
+        return _error("integration.staleReference")
+    except ArcaneError as exc:
+        if exc.code in {"integration.outcomeUnknown", "arcane.operationFailed", "arcane.composeFileUnreadable"}:
+            return ToolResult.error(exc.code, params={
+                **(exc.params or remote_error_params(exc.status_code) or {}),
+                "hint": "Check arcane_project_status for this project_id before retrying. Do not assume rollback.",
+            })
+        return _error(exc)
 
 
 async def arcane_action(args: ArcaneAction, context: Any) -> Any:
@@ -504,13 +583,8 @@ async def arcane_action(args: ArcaneAction, context: Any) -> Any:
         async with _client(args, context) as client:
             response = await client.request("PUT" if args.action == "auto_update" else "POST", path, params=params, body=body, streamed=streamed)
             result = response if streamed else {"completed": True, "activityId": (response[0] or {}).get("activityId") if isinstance(response[0], dict) else None}
-            if args.action in _VERIFY_PROJECT_ACTIONS:
-                try:
-                    runtime, _ = await client.request("GET", f"{env}/projects/{segment(args.resource_id or '')}/runtime")
-                    result["runtime"] = _public(runtime, "projects")
-                except ArcaneError as exc:
-                    # A failed read must not turn a confirmed deployment into a retryable mutation failure.
-                    result["runtimeError"] = exc.code
+            if args.action == "update_services":
+                result.update(await _verify_project(client, path, args.resource_id))
         return _result(result)
     except ValueError:
         return _error("integration.staleReference")
@@ -546,13 +620,16 @@ def _permission(args: ArcaneInstance, context: Any, capability: str, operation: 
 
     instance, revision = _binding(context, args.integration_id)
     material = args.model_dump_json(exclude_unset=True)
+    # Project tools share their arguments, not approval for reading sensitive configuration.
+    if isinstance(args, ArcaneProject) and not sensitive_access:
+        material = f"{capability}:runtime:{material}"
     target_key = hashlib.sha256(target.encode()).hexdigest()[:24]
     target_display = _target_display(args, context, target)
     environment = _resource_label(args, context, "environments", args.environment_id) if isinstance(args, ArcaneEnvironment) else "Instanz"
     label = {
         "start": "Container starten", "stop": "Container stoppen", "restart": "Container neu starten",
         "pause": "Container pausieren", "unpause": "Container fortsetzen", "redeploy": "Container erneut bereitstellen",
-        "up": "Projekt starten", "down": "Projekt stoppen", "archive": "Projekt archivieren",
+        "down": "Projekt stoppen", "archive": "Projekt archivieren",
         "unarchive": "Projekt wiederherstellen", "pull": "Projektabbilder laden", "build": "Projektabbilder bauen",
         "update_services": "Projektdienste aktualisieren", "create_container": "Container erstellen",
         "create_volume": "Volume erstellen", "create_network": "Netzwerk erstellen",
@@ -594,12 +671,20 @@ def _manage_permission(args: ArcaneAction, context: Any) -> tuple[Any, ...]:
     if args.enabled is not None:
         target += f" · {'einschalten' if args.enabled else 'ausschalten'}"
     requests = _permission(args, context, _MANAGE.capability, args.action, target)
-    if args.action in _VERIFY_PROJECT_ACTIONS:
+    if args.action == "update_services":
         requests += _permission(args, context, _READ.capability, "Projektzustand prüfen", target)
     return requests
 
 
-def _project_config_permission(args: ArcaneProjectConfig, context: Any) -> tuple[Any, ...]:
+def _project_status_permission(args: ArcaneProject, context: Any) -> tuple[Any, ...]:
+    return _permission(args, context, _READ.capability, "Projektzustand prüfen", f"projects: {args.project_id}")
+
+
+def _project_deploy_permission(args: ArcaneProject, context: Any) -> tuple[Any, ...]:
+    return _permission(args, context, _MANAGE.capability, "Projekt bereitstellen", args.project_id) + _project_status_permission(args, context)
+
+
+def _project_config_permission(args: ArcaneProject, context: Any) -> tuple[Any, ...]:
     return _permission(args, context, _READ.capability, "Projektkonfiguration lesen", args.project_id, sensitive_access=True)
 
 
@@ -645,24 +730,32 @@ ARCANE_ADAPTER = IntegrationAdapterDefinition(
                          arguments_model=ArcaneList, handler=arcane_list, label="Docker-Ressourcen auflisten", icon="list",
                          actions=(_READ,), instance_argument="integration_id", resource_argument="environment_id",
                          authorization_factory=_read_permission, releases_private_data=True),
-        ToolContribution(name="arcane_get", description="Read one Docker resource. Projects also support runtime and image-update views.",
+        ToolContribution(name="arcane_get", description="Read a Docker resource summary or check a project's image updates. For service health use arcane_project_status.",
                          arguments_model=ArcaneGet, handler=arcane_get, label="Docker-Ressource lesen", icon="info",
                          actions=(_READ,), instance_argument="integration_id", resource_argument="environment_id",
                           authorization_factory=_read_permission, releases_private_data=True),
         ToolContribution(name="arcane_project_config", description="Read Compose, environment and override content plus included Compose files. Requires sensitive read access. Pass snapshotToken to arcane_project_save for updates.",
-                         arguments_model=ArcaneProjectConfig, handler=arcane_project_config, label="Compose-Projektkonfiguration lesen", icon="description",
+                         arguments_model=ArcaneProject, handler=arcane_project_config, label="Compose-Projektkonfiguration lesen", icon="description",
                          actions=(_READ,), instance_argument="integration_id", resource_argument="environment_id",
                          authorization_factory=_project_config_permission, releases_private_data=True),
-        ToolContribution(name="arcane_project_save", description="Create or patch a Compose project; deploy separately with arcane_action up. Create: name and compose_content. Update: project_id and snapshot_token from arcane_project_config; omitted fields stay unchanged. Use protected text value_ref from secret_input or variable_read for new secrets. Explicit empty env_content/override_content clears/removes the file and also requires delete permission for updates. Protected text cannot clear an existing file. Included files are read-only.",
+        ToolContribution(name="arcane_project_save", description="Create or update a Docker Compose project without deploying it. Create: name and compose_content. Update: project_id and snapshot_token from arcane_project_config; omitted fields stay unchanged. Use protected text value_ref from secret_input or variable_read for new secrets. Empty env_content/override_content clears the file and requires delete access on updates. Protected text cannot clear files. Included files are read-only. Deploy separately with arcane_project_deploy.",
                          arguments_model=ArcaneProjectSave, handler=arcane_project_save, label="Compose-Projektkonfiguration speichern", icon="save",
                          actions=(_MANAGE, _READ, _DELETE), alternative_action_groups=(frozenset({_MANAGE.capability, _READ.capability, _DELETE.capability}),),
                          instance_argument="integration_id", resource_argument="environment_id",
                          authorization_factory=_project_save_permission, releases_private_data=True),
+        ToolContribution(name="arcane_project_deploy", description="Deploy or redeploy a saved Docker Compose project in Arcane. Use the project_id from save or list. A completed deployment does not guarantee healthy services. If health is starting or runtimeError is present, check arcane_project_status instead of deploying again.",
+                         arguments_model=ArcaneProject, handler=arcane_project_deploy, label="Compose-Projekt bereitstellen", icon="rocket_launch",
+                         actions=(_MANAGE, _READ), instance_argument="integration_id", resource_argument="environment_id",
+                         authorization_factory=_project_deploy_permission, releases_private_data=True),
+        ToolContribution(name="arcane_project_status", description="Check a Docker Compose project's running services and health without changing it. Unknown health is not proof of failure. Use containerId from runtimeServices with arcane_logs for diagnosis.",
+                         arguments_model=ArcaneProject, handler=arcane_project_status, label="Compose-Projektstatus prüfen", icon="monitor_heart",
+                         actions=(_READ,), instance_argument="integration_id", resource_argument="environment_id",
+                         authorization_factory=_project_status_permission, releases_private_data=True),
         ToolContribution(name="arcane_logs", description="Read a snapshot of the last tail container log lines, bounded to 32 KiB. A finished Arcane stream has no end marker; captureComplete=false means capture stopped after an idle or time bound, not proof of complete logs.",
                          arguments_model=ArcaneLogs, handler=arcane_logs, label="Containerprotokoll lesen", icon="article",
                          actions=(_READ,), instance_argument="integration_id", resource_argument="environment_id",
                          authorization_factory=_logs_permission, releases_private_data=True),
-        ToolContribution(name="arcane_action", description="Run one named Docker lifecycle action or create a basic container, volume, or network. Project up and update_services include an authorized runtime status/health snapshot. Completed deployment does not imply healthy services; reread arcane_get runtime when health is still starting or runtimeError is present. Never repeat a confirmed mutation just because its status check failed.",
+        ToolContribution(name="arcane_action", description="Manage Docker resources; start, restart and redeploy apply to containers only. Use arcane_project_deploy for Compose projects. Project update_services checks runtime; use arcane_project_status if verification fails. Never repeat a confirmed change just to check status.",
                          arguments_model=ArcaneAction, handler=arcane_action, label="Docker-Ressource verwalten", icon="settings",
                          actions=(_MANAGE, _READ), alternative_action_groups=(frozenset({_MANAGE.capability, _READ.capability}),), instance_argument="integration_id", resource_argument="environment_id",
                          authorization_factory=_manage_permission, releases_private_data=True),

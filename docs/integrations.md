@@ -210,11 +210,20 @@ One backend instance uses a configured Arcane 3.x manager origin/path and encryp
 
 Tools expose allowlisted resource summaries, bounded logs, lifecycle operations and project configuration. Compose/environment reads can contain secrets: they use sensitive-data policy plus central provider/model pseudonymization, not integration-specific masking. Original authorized content may persist in conversation; disabling pseudonymization permits unchanged model transmission. Detection is not complete.
 
+### Compose projects
+
+1. Select the connection and environment. Use `arcane_list` with `kind=projects` to resolve an existing project ID. Use `project_id` for project tools, not the display name.
+2. Use `arcane_project_save` with `name` and `compose_content` to create a project. For updates, read `arcane_project_config` and pass its `snapshotToken` as `snapshot_token` with the changed fields. Saving does not deploy. `deployed: false` describes this call, not the previous runtime. `nextStep` is a suggestion, not authorization.
+3. If deployment is requested, call `arcane_project_deploy` with `integration_id`, `environment_id` and `project_id`. This requires manage and read access and includes one runtime check. A saved project can be deployed without reading or rewriting its configuration.
+4. Use `arcane_project_status` with the same IDs for a read-only check. `health` distinguishes `healthy`, `starting`, `unhealthy` and `unknown`. Missing checks or incomplete results do not prove health. If the deployment completed but `runtimeError` is present, check status, not deployment.
+
+Only `arcane_project_deploy` deploys a project. Container `redeploy` is not a project deployment. Disabling `arcane_action` also disables project deployment; disabling `arcane_get` also disables standalone project status. On-demand chat loads schemas only when requested; native offers that include Arcane change once.
+
 Project save updates only supplied fields and supports protected value references. The encrypted snapshot carries a digest and scope, not a secret/content copy. Changed configuration is rejected before save, but Arcane PATCH is not conditional and retains a final race. Included files are read-only. Clearing an existing environment or removing an override additionally requires delete; a secret resolving to empty text cannot silently authorize clearing.
 
 If listing or reading a Docker resource or project configuration returns HTTP 503, MatoLoop checks the targeted environment's status on the Arcane manager. It reports the environment as offline only if the manager confirms it; otherwise it reports the failed request with the target and HTTP status.
 
-Saving does not deploy. Arcane's NDJSON `done` event confirms success; an explicit `error` reports failure without implying that changes were rolled back. MatoLoop reports known Compose file permission errors without exposing raw output or file paths. A missing terminal event leaves the outcome unknown. Verification failure is separate from a confirmed mutation and never triggers blind redeploy. Container logs are bounded, may be truncated/incomplete and may contain private data. Unknown mutation outcomes require inspection, not automatic retry. Key/endpoint rebinding invalidates stale bindings and rules.
+Arcane's NDJSON `done` event confirms success; an explicit `error` reports failure without implying that changes were rolled back. MatoLoop reports known Compose file permission errors without exposing raw output or file paths. A missing terminal event leaves the outcome unknown. Container logs are bounded, may be truncated/incomplete and may contain private data. Unknown mutation outcomes require inspection, not automatic retry. Key/endpoint rebinding invalidates stale bindings and rules.
 
 ## OpenCode
 

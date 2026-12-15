@@ -68,8 +68,17 @@ def _provider_revision(value: str | None, settings: IntegrationSettings) -> str 
     return _model_revision(instance) if instance is not None else None
 
 
+# Splitting a tool must not re-enable operations disabled by an existing profile.
+_AVAILABILITY_PARENTS = {
+    "memory_browse": "memory_retrieve",
+    "arcane_project_deploy": "arcane_action",
+    "arcane_project_status": "arcane_get",
+}
+
+
 def _tool_available(name: str, settings: ToolSettings) -> bool:
-    if name == "memory_browse" and not settings.tool_availability.get("memory_retrieve", True):
+    parent = _AVAILABILITY_PARENTS.get(name)
+    if parent and not settings.tool_availability.get(parent, True):
         return False
     if name == "todo_write" and not (
         settings._agent_profile and settings._agent_profile.todo_enabled

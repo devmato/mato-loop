@@ -293,11 +293,20 @@ async def test_arcane_catalog_lists_project_creation_without_loading_schemas():
     result = await search(SearchToolsArguments(integration_name="Arcane"), context)
     page = json.loads(result.content)
     catalog = {item["name"]: item["description"] for item in page["catalog"]}
-    assert (len(catalog), page["totalMatches"], page["hasMore"], "toolDiscovery" in result.metadata) == (9, 9, False, False)
+    assert (len(catalog), page["totalMatches"], page["hasMore"], "toolDiscovery" in result.metadata) == (11, 11, False, False)
+    assert "Deploy" in catalog["arcane_project_deploy"] and "health" in catalog["arcane_project_status"]
     assert "Create" in catalog["arcane_project_save"] and "parameters" not in result.content
     lookup = await search(SearchToolsArguments(integration_id=instance.id, query="arcane_project_save"), context)
     tool, = json.loads(lookup.content)["tools"]
     assert "compose_content" in tool["parameters"]["properties"]
+    for name in ("arcane_project_deploy", "arcane_project_status", "arcane_action", "arcane_get"):
+        lookup = await search(SearchToolsArguments(integration_id=instance.id, query=name), context)
+        tool, = json.loads(lookup.content)["tools"]
+        schema = tool["parameters"]
+        if name.startswith("arcane_project_"):
+            assert set(schema["required"]) == {"integration_id", "environment_id", "project_id"}
+        else:
+            assert '"up"' not in json.dumps(schema) and '"runtime"' not in json.dumps(schema)
 
 
 async def test_named_connection_disambiguates_without_loading_tools():

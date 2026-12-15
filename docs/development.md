@@ -177,6 +177,8 @@ Evaluator arguments are forwarded unchanged. Some targets use the running backen
 
 `./scripts/eval.sh prompts` uses the harness prompt builders for general cases. The default layout keeps tool guidance in a host update after the user message, not in the system prompt. Explicit A/B variants still change the tested layout or wording. The evaluator sends synthetic Chat Completions requests; it does not exercise Codex transport or end-to-end harness permissions.
 
+To check Arcane tool selection against an OpenAI-compatible test model, run `./scripts/eval.sh prompts --base-url <test-endpoint> --model <model-id> --case arcane_create --case arcane_deploy --case arcane_update --case arcane_verify`. These cases offer the project schemas alongside generic Docker actions and shell access. They evaluate the next call from synthetic inputs, not discovery or a live deployment. Only the model is contacted.
+
 `./scripts/eval.sh tool-latency --confirm-provider-charges` makes paid requests
 to the isolated instance's default tool-capable text model. It compares simulated
 inbox summaries with hypothetical enriched summaries, scores a synthetic answer,
