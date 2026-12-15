@@ -282,21 +282,19 @@ class WindowsRuntimeTests(unittest.TestCase):
     def test_detached_child_does_not_hold_shell_output_open(self) -> None:
         async def execute():
             pid_file = self.home / "child.pid"
-            launcher = self.home / "launch.py"
-            launcher.write_text(
-                "import os, subprocess, sys\n"
-                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], "
-                "stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr, close_fds=False)\n"
-                "with open(sys.argv[1], 'w') as output: output.write(str(child.pid))\n"
-                "os._exit(0)\n",
-                encoding="utf-8",
-            )
+            executable = sys.executable.replace("'", "''")
             try:
-                # Keep this test about the real process and its inherited output pipes.
+                # Inherit the shell's pipes without making PowerShell wait on a native pipeline.
                 with patch.object(self.process, "inspect_shell"):
                     result = await self.process.exec(
                         current_directory=self.wire,
-                        command=f"& '{sys.executable}' '{launcher}' '{pid_file}'",
+                        command=(
+                            f"$child = Start-Process -FilePath '{executable}' "
+                            "-ArgumentList '-c \"import time; time.sleep(30)\"' "
+                            "-NoNewWindow -PassThru -ErrorAction Stop; "
+                            "Set-Content -LiteralPath child.pid -Value $child.Id "
+                            "-Encoding Ascii -NoNewline -ErrorAction Stop"
+                        ),
                         timeout=10,
                         stream=AsyncMock(),
                     )
