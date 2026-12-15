@@ -390,6 +390,15 @@ def _chat_body(
     return body
 
 
+def _ordered_replay(value: Any) -> Any:
+    # JSONB can reorder object keys at any depth. Preserve arrays and opaque strings verbatim.
+    if isinstance(value, dict):
+        return {key: _ordered_replay(value[key]) for key in sorted(value)}
+    if isinstance(value, list):
+        return [_ordered_replay(item) for item in value]
+    return value
+
+
 def _responses_input(
     messages: list[dict[str, Any]],
     continuation_scope: dict[str, str | None] | None = None,
@@ -455,14 +464,9 @@ def _responses_input(
             replay_items = provider_data.get("responses_output_items") if scope_matches else None
             if isinstance(replay_items, list):
                 replay_items = [
-                    {
-                        **item,
-                        "summary": (
-                            item["summary"] if isinstance(item.get("summary"), list) else []
-                        ),
-                    }
-                    if isinstance(item, dict) and item.get("type") == "reasoning"
-                    else item
+                    _ordered_replay({**item, "summary": []})
+                    if isinstance(item, dict) and item.get("type") == "reasoning" and not isinstance(item.get("summary"), list)
+                    else _ordered_replay(item)
                     for item in replay_items
                     if not (omit_reasoning and isinstance(item, dict) and item.get("type") == "reasoning")
                 ]

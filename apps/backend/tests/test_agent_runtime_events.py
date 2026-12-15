@@ -318,6 +318,12 @@ def delegated_runtime(monkeypatch):
     monkeypatch.setattr(mock_agent_runtime.NotificationService, "deliver_message_after_commit", AsyncMock())
     current_tools = ToolSettings().select_trust(TrustLevel.PUBLIC)
     current_tools._agent_profile = profile
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible", trust_level=TrustLevel.PUBLIC,
+                                 pseudonymization_enabled=True)
+    model = ModelConfig(id=parent.model_config_id, provider_id=provider.id, model_id="test")
+    monkeypatch.setattr("mato_loop_backend.settings.load_effective_ai", AsyncMock(
+        return_value=AiSettings(providers=[provider], models=[model], default_model_id=model.id),
+    ))
     monkeypatch.setattr(
         subagents, "load_agent_profile_tools",
         AsyncMock(return_value=(current_tools, profile)),
@@ -479,6 +485,19 @@ async def test_reused_child_rejects_input_files_if_its_ceiling_excludes_read(mon
     assert result.metadata.get("errorCode") == "tool.unavailable"
 
 
+@pytest.mark.parametrize("parent_trust", ["public", "private"])
+async def test_private_child_cannot_resume_on_public_model_or_parent(monkeypatch, delegated_runtime, parent_trust):
+    _, parent, objects, _, delegate = delegated_runtime
+    monkeypatch.setattr(AgentRuntime, "_execute_loop", AsyncMock())
+    await delegate(tasks=[{"description": "Child", "prompt": "Inspect"}])
+    child, = subagents._children[parent.id].values()
+    await child.task
+    objects[AgentRun, child.run_id].trust_level = "private"
+    parent.trust_level = parent_trust
+    result = await delegate(tasks=[{"description": "Continue", "prompt": "Explain", "session_id": str(child.session_id)}])
+    assert result.metadata.get("errorCode") == "permission.denied"
+
+
 def test_private_child_question_is_withheld_from_public_parent():
     from mato_loop_backend.tools.sessions import _message_item
 
@@ -638,6 +657,14 @@ async def test_child_failed_or_limited_handoff_keeps_bounded_tool_references(mon
         assert all(len(item["result"]) == 1_200 and item["truncated"] for item in evidence)
         assert evidence[-1]["fileActions"] == [{"operation": "write", "root": "files", "path": "6.txt"}]
         assert all(str(objects[Message, UUID(item["messageId"])].session_id) == result["sessionId"] for item in evidence)
+
+    for child in children:
+        objects[AgentRun, child.run_id].trust_level = "private"
+    updates = await finish_delegated_children(_session, _parent, _databases[0])
+    assert updates and all(
+        item["resultWithheld"] and not item["result"] and not item["resultMessageId"]
+        and not item["description"] and not item.get("lastToolResults") for item in updates
+    )
 
 
 @pytest.mark.parametrize("during_startup", [False, True])
@@ -964,6 +991,13 @@ async def test_child_authorization_uses_main_grants_child_roots_and_snapshot(mon
         assert evaluated.kwargs["permission_session_id"] == parent.id
     assert approve.await_args.args[1] is run
     assert (await AgentRuntime._authorize(db, run, child, ToolCall("task", "task", {}), request, roots)) == PermissionDecision.DENY
+
+    profile = build_profile()
+    monkeypatch.setattr(mock_agent_runtime, "load_agent_profile_tools", AsyncMock(side_effect=[
+        (ToolSettings(), profile), (ToolSettings(), profile.model_copy(update={"enabled": False})),
+    ]))
+    evaluate.side_effect = [PermissionDecision.ASK, PermissionDecision.ALLOW]
+    assert await AgentRuntime._authorize(db, run, child, call, request, roots) == PermissionDecision.DENY
 
 
 @pytest.mark.parametrize(

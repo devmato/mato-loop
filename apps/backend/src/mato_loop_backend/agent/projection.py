@@ -49,6 +49,7 @@ if TYPE_CHECKING:
 MAX_ATTACHMENT_EXCERPT_CHARACTERS = 20_000
 MAX_WEBFETCH_CONTENT_CHARACTERS = 15_000
 MAX_TOOL_PREVIEW_CHARACTERS = 16_000
+MAX_SHELL_ERROR_PREVIEW_CHARACTERS = 1_536
 SESSION_TOOL_RESULT_CHUNK_CHARACTERS = 12_000
 _PROTECTED_RESULTS = frozenset({
     "context_search", "memory_browse", "memory_retrieve", "secret_input", "session_read", "session_tool_result_read",
@@ -1485,6 +1486,20 @@ def _historical_tool_result(
     )
 
 
+def _shell_failure_outcome(payload: Any) -> dict | None:
+    # Only these structured values may bypass text shortening in protected previews.
+    if not isinstance(payload, dict) or not isinstance(payload.get("error"), dict):
+        return None
+    code = payload["error"].get("code")
+    if code not in ("process.commandFailed", "process.timedOut") or "exitCode" not in payload:
+        return None
+    status = payload["exitCode"]
+    if status is not None and (type(status) is not int or not -(2**31) <= status < 2**32):
+        return None
+    return {"error": {"code": code}, "exitCode": status,
+            **{k: payload[k] for k in ("timedOut", "userEdited") if type(payload.get(k)) is bool}}
+
+
 def _shorten_evidence_output(
     content: str,
     max_characters: int,
@@ -1593,13 +1608,23 @@ def _shorten_evidence_output(
         omitted = serialized({"toolOutputShortened": True})
         return omitted if len(omitted) <= max_characters else None
 
+    shell_failure = None
     if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
         code = payload["error"].get("code")
         if isinstance(code, str) and len(code) <= 160:
             error = {"error": {"code": code}}
             if preserve_tool_result_reference and isinstance(payload.get("toolResultReference"), dict):
                 error["toolResultReference"] = payload["toolResultReference"]
-            return serialized(error)
+            outcome = _shell_failure_outcome(payload)
+            if outcome is None:
+                return serialized(error)
+            shell_failure = serialized({**error, **outcome})
+            if not isinstance(payload.get("output"), dict) or not max_characters:
+                return shell_failure
+            max_characters = min(max_characters, MAX_SHELL_ERROR_PREVIEW_CHARACTERS)
+            if payload.get("userEdited") is False and payload.get("requestedArguments") == payload.get("executedArguments"):
+                payload.pop("requestedArguments", None)
+                payload.pop("executedArguments", None)
 
     if isinstance(payload, list) and all(
         isinstance(item, dict)
@@ -1733,7 +1758,7 @@ def _shorten_evidence_output(
             else:
                 high = keep - 1
         # No smaller envelope fits: omit the whole result explicitly, never a partial page.
-        return best if best is not None else browser_outcome or serialized({"toolOutputOmitted": True})
+        return best if best is not None else browser_outcome or shell_failure or serialized({"toolOutputOmitted": True})
 
     if (
         isinstance(payload, dict)
@@ -1820,6 +1845,13 @@ def _tool_preview(
     # Identify the original identically in the live and historical projections.
     fallback = message[_HOST_TOOL_PREVIEW_REFERENCE]
     if pseudonymization_enabled or message.get("role") != "tool":
+        if message.get("role") == "tool" and '"exitCode"' in content:
+            try:
+                outcome = _shell_failure_outcome(json.loads(content))
+            except json.JSONDecodeError:
+                outcome = None
+            if outcome is not None:
+                return _preview_envelope(outcome, json.loads(fallback)["toolResultReference"])
         # An arbitrary text cut can hide part of a sensitive span from the scanner.
         # Refer to the original so it can be read through protected pagination.
         return fallback if len(fallback) < len(content) else content
@@ -1835,12 +1867,15 @@ def _render_tool_preview(content: str, fallback: str, max_characters: int, bulk:
     if shortened == fallback:
         return fallback
     payload = json.loads(shortened) if shortened is not None else {"preview": content[:payload_budget]}
-    has_browser_outcome = isinstance(payload, dict) and any(key in payload for key in ("batch", "script", "playwrightCode"))
-    if not payload_budget and not has_browser_outcome:
+    has_outcome = isinstance(payload, dict) and (
+        any(key in payload for key in ("batch", "script", "playwrightCode"))
+        or _shell_failure_outcome(payload) is not None
+    )
+    if not payload_budget and not has_outcome:
         return fallback if len(fallback) < len(content) else content
     preview = _preview_envelope(payload, json.loads(fallback)["toolResultReference"])
     if len(preview) >= len(content):
-        if has_browser_outcome:
+        if has_outcome:
             return content
         return fallback if len(fallback) < len(content) else content
     return preview

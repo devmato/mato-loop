@@ -317,6 +317,17 @@ def test_responses_input_reconstructs_persisted_tool_round() -> None:
     ]
 
 
+def test_responses_replay_preserves_serialized_prefix_after_jsonb_key_reordering() -> None:
+    scope = {"adapterType": "openai-codex"}
+    item = {"type": "reasoning", "summary": [{"type": "summary_text", "text": "ok"}], "encrypted_content": "opaque"}
+
+    def serialized(reasoning):
+        data = {"continuation_scope": scope, "responses_output_items": [reasoning]}
+        return json.dumps(_responses_input([{"role": "assistant", "provider_data": data}], scope))
+
+    assert serialized(item) == serialized(json.loads(json.dumps(item, sort_keys=True)))
+
+
 def test_gpt_5_6_responses_replay_normalizes_summary_and_omits_context() -> None:
     scope = {"adapterType": "openai-codex", "providerId": "provider-1"}
     request = ProviderRequest(

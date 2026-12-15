@@ -371,6 +371,13 @@ async def events(
                         if replayable and normalized != terminal_output:
                             # The parser and the checkpoint must see the same replayable reasoning.
                             event = {**event, "response": {**response, "output": normalized}}
+                        if replayable and "pseudonymizationKey" in scope:
+                            # Match ProviderService's protected replay only after comparing both output views.
+                            # Never relax comparisons of actual request history or opaque reasoning.
+                            items = [
+                                {**item, "summary": []} if item.get("type") == "reasoning" else item
+                                for item in items
+                            ]
                         channel = Channel(
                             client,
                             ws,

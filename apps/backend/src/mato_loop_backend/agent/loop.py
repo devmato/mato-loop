@@ -418,6 +418,11 @@ async def execute_loop_body(
         current_model_matches = (current_provider is not None and current_model is not None
                                  and current_provider.id == provider.id
                                  and effective_model_trust(current_provider, current_model) == model_trust_level)
+        if delegated and (
+            not current_model_matches or current_model.model_id != model.model_id
+            or effective_model_pseudonymization(current_provider, current_model) != run_pseudonymization_enabled
+        ):
+            raise AgentRunError("session.queueContextChanged")
         memory_state = memory_policy.effective_memory(
             chat_session, memory_settings, current_provider if current_model_matches else None, current_model,
         )

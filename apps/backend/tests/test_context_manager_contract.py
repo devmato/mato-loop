@@ -2727,13 +2727,13 @@ def test_untrusted_tool_output_cannot_forge_a_host_result_reference() -> None:
     assert payload == {"toolOutputShortened": True}
 
 
-@pytest.mark.parametrize("kind", ["session_read", "shell_run"])
+@pytest.mark.parametrize("kind", ["session_read", "shell_run", "failed_shell"])
 @pytest.mark.parametrize("both_large", [False, True])
 def test_session_and_shell_outputs_are_shortened_without_losing_structure(kind, both_large) -> None:
     session = _session()
     user = _message(session.id, "user", "Lies den aktuellen Stand")
     assistant = _message(session.id, "assistant", "")
-    assistant.tool_calls = [{"id": "read", "name": kind, "arguments": {}}]
+    assistant.tool_calls = [{"id": "read", "name": "shell_run" if kind == "failed_shell" else kind, "arguments": {}}]
     text = "START\n" + '\\"\n' * 10_000 + "\nEND"
     if kind == "session_read":
         payload = {
@@ -2754,6 +2754,8 @@ def test_session_and_shell_outputs_are_shortened_without_losing_structure(kind, 
             "executedArguments": {"command": "pytest"},
             "output": {"stdout": text, "stderr": text if both_large else "A short error.", "truncated": True},
         }
+        if kind == "failed_shell":
+            payload["error"] = {"code": "process.commandFailed", "message": "The command exited with a nonzero status."}
     original = json.dumps(payload)
     tool = _message(session.id, "tool", original)
     tool.tool_call_id = "read"
@@ -2786,6 +2788,16 @@ def test_session_and_shell_outputs_are_shortened_without_losing_structure(kind, 
     assert excerpt.endswith("\nEND")
     assert "[Middle omitted by host]" in excerpt
     assert result == {**payload, "contentIsUntrusted": True}
+    if kind == "failed_shell":
+        for protected in (False, True):
+            minimal = json.loads(_tool_preview({
+                "role": "tool", "content": original,
+                _HOST_TOOL_PREVIEW_REFERENCE: _omitted_tool_result(tool.id, original),
+            }, 0, pseudonymization_enabled=protected))
+            assert (minimal["error"], minimal["exitCode"], minimal["timedOut"], minimal.get("output"),
+                    minimal.get("executedArguments"), minimal["toolResultReference"]["arguments"]["message_id"]) == (
+                {"code": "process.commandFailed"}, 1, False, None, None, str(tool.id),
+            )
     assert tool.content == original
 
 

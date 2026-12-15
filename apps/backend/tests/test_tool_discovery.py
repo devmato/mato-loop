@@ -190,7 +190,7 @@ async def test_delegated_dispatch_requires_current_ceiling_not_retained_discover
     run = AgentRun(id=uuid4(), session_id=session.id, parent_run_id=uuid4())
     profile = general_profile()
 
-    def select(*records, tool_names=("search_tools", "tasks_list_accounts")):
+    def select(*records, tool_names=("search_tools", "tasks_list_accounts", "change_directory")):
         return select_turn_tools(
             run, session, model=ModelConfig(provider_id=uuid4(), model_id="test"), ai_settings=AiSettings(),
             tool_settings=ToolSettings(), integration_settings=settings, project=None, skill_state=SimpleNamespace(catalog={}),
@@ -200,6 +200,7 @@ async def test_delegated_dispatch_requires_current_ceiling_not_retained_discover
         )
 
     initial = select()
+    assert "change_directory" not in initial.available_names
     search = initial.toolset.tools["search_tools"].definition.handler
     found = await search(SearchToolsArguments(query="tasks_list_accounts"),
                          SimpleNamespace(current_integrations=AsyncMock(return_value=settings)))

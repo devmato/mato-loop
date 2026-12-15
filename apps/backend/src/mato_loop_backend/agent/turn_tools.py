@@ -185,7 +185,7 @@ def select_turn_tools(
     if not main_chat or run.automation_origin or delegated:
         native_names -= {"shell_job"}
     if delegated:
-        native_names -= {"provide_file", "memory_write", "memory_browse", END_TURN.name}
+        native_names -= {"change_directory", "provide_file", "memory_write", "memory_browse", END_TURN.name}
     if ceiling is not None:
         native_names = (native_names & set(ceiling["toolNames"])) - {"task"}
     if toolset is not None:
@@ -204,7 +204,7 @@ def select_turn_tools(
             toolset = toolset.without(
                 "provide_file", "download_file", "generate_qr_code", "generate_image",
                 "edit_image", "generate_speech", "generate_audio", "save_skill",
-                "edit_skill", "select_execution_agent", "customize_matoloop",
+                "edit_skill", "select_execution_agent", "change_directory", "customize_matoloop",
             )
             if execution_client is None:
                 toolset = toolset.without(

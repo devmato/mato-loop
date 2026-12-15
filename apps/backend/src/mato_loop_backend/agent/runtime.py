@@ -1924,6 +1924,8 @@ class AgentRuntime:
             )
         except AgentProfileUnavailable:
             return None
+        if ceiling is not None and _profile is not None and not _profile.enabled:
+            return None
         integration_settings = filter_agent_profile_integrations(
             integration_settings, _profile, allowed_ids=integration_ceiling_ids(ceiling)
         )
@@ -2211,6 +2213,8 @@ class AgentRuntime:
                 integrations=integration_settings,
             )
         except AgentProfileUnavailable:
+            return PermissionDecision.DENY
+        if ceiling is not None and _profile is not None and not _profile.enabled:
             return PermissionDecision.DENY
         if not _tool_available(call.name, tool_settings):
             return PermissionDecision.DENY

@@ -30,6 +30,8 @@ from mato_loop_backend.settings import (
     IntegrationSettings,
     ToolSettings,
     TrustLevel,
+    effective_model_pseudonymization,
+    effective_model_trust,
     load_agent_profile_tools,
     load_effective_integrations,
 )
@@ -402,7 +404,7 @@ async def run_tasks(
             )
             if not current_tools.tool_availability.get("task", True):
                 raise AgentProfileUnavailable
-            if profile is None or not profile.delegation_enabled:
+            if profile is None or not profile.enabled or not profile.delegation_enabled:
                 raise AgentProfileUnavailable
             current_integrations = filter_agent_profile_integrations(
                 await load_effective_integrations(child_db, session.user_id), profile,
@@ -437,6 +439,8 @@ async def run_tasks(
                     ).order_by(AgentRun.created_at.desc(), AgentRun.id.desc()).limit(1))
                     if previous is None:
                         return ToolResult.error("session.runInactive")
+                    if not task.stop and previous.trust_level != parent.trust_level:
+                        return ToolResult.error("permission.denied", field="session_id")
                 active = previous is not None and previous.status in {"queued", "running", "waiting_approval", "waiting_input"}
                 if task.input_files and previous is not None:
                     if active:
@@ -474,9 +478,24 @@ async def run_tasks(
             created_sessions = []
             reservations = []
             committed = False
+            from mato_loop_backend.agent.run_support import _model_for_id, _provider_for_model
             from mato_loop_backend.settings import apply_session_ai, load_effective_ai
 
             session_ai = apply_session_ai(await load_effective_ai(child_db, session.user_id), session, parent.agent_profile_id or session.agent_profile_id)
+            # Validate the entire batch before reserving continuations or writing any input.
+            protection = {}
+            for task, _, previous, active in targets:
+                if previous is None or task.stop:
+                    continue
+                model = _model_for_id(session_ai, previous.model_config_id)
+                provider = _provider_for_model(session_ai, model) if model else None
+                if provider is None or not model.supports_tools:
+                    return ToolResult.error("session.modelUnavailable", field="session_id")
+                if effective_model_trust(provider, model) != previous.trust_level:
+                    return ToolResult.error("permission.denied", field="session_id")
+                protection[previous.id] = effective_model_pseudonymization(provider, model)
+                if active and protection[previous.id] != previous.pseudonymization_enabled:
+                    return ToolResult.error("session.queueContextChanged", field="session_id")
             storage = SessionStorage()
             try:
                 for task, _child_session, previous, active in targets:
@@ -562,7 +581,7 @@ async def run_tasks(
                         agent_profile_id=child_session.agent_profile_id,
                         model_config_id=source.model_config_id, model_name=source.model_name,
                         trust_level=source.trust_level,
-                        pseudonymization_enabled=source.pseudonymization_enabled,
+                        pseudonymization_enabled=protection[previous.id] if previous else parent.pseudonymization_enabled,
                         execution_agent_id=source.execution_agent_id,
                         execution_agent_revision=source.execution_agent_revision,
                         current_directory_snapshot=source.current_directory_snapshot,
@@ -610,7 +629,7 @@ async def run_tasks(
         if stopping:
             await asyncio.shield(asyncio.gather(*(child.task for child in children if child.run_id in stopping), return_exceptions=True))
         existing = [child for child in children if child.run_id in corrections or child.run_id in stopping]
-        result = await task_results(existing) if existing else None
+        result = await task_results(existing, parent_trust=parent.trust_level) if existing else None
         results = {UUID(item["runId"]): item for item in json.loads(result.content)["tasks"]} if result else {}
         for run_id in corrections:
             results[run_id]["messageDelivered"] = True
@@ -632,7 +651,9 @@ async def run_tasks(
         raise
 
 
-async def task_results(children: list[ChildTask], *, parent_update: bool = False) -> ToolResult:
+async def task_results(
+    children: list[ChildTask], *, parent_update: bool = False, parent_trust: str | None = None,
+) -> ToolResult:
     from mato_loop_backend.agent.runtime import AgentRuntime
 
     results = []
@@ -644,9 +665,11 @@ async def task_results(children: list[ChildTask], *, parent_update: bool = False
             child_session = await result_db.get(ChatSession, session_id)
             private_data_used |= bool(child_session and child_session.private_integration_data_used)
             status = child.status if child is not None else "failed"
+            # The parent can switch profiles while a child is working.
+            withheld = parent_trust != TrustLevel.PRIVATE and (child is None or child.trust_level != TrustLevel.PUBLIC)
             message = (
                 await result_db.get(Message, child.result_message_id)
-                if child is not None and child.result_message_id and status in {"completed", "failed", "cancelled"} else None
+                if not withheld and child is not None and child.result_message_id and status in {"completed", "failed", "cancelled"} else None
             )
             content = message.content if message is not None else ""
             metadata = (message.provider_data or {}).get("_matoloop", {}) if message else {}
@@ -654,7 +677,7 @@ async def task_results(children: list[ChildTask], *, parent_update: bool = False
             if status in {"failed", "cancelled"} and not cause:
                 cause = "agent.failed"
             evidence = []
-            if cause:
+            if cause and not withheld:
                 tools = list((await result_db.scalars(
                     select(Message).where(
                         Message.session_id == session_id,
@@ -677,14 +700,15 @@ async def task_results(children: list[ChildTask], *, parent_update: bool = False
             instruction = AgentRuntime._instruction_waits.get(run_id)
             question_update = tracked.question_update if instruction is not None else None
             results.append({
-                "sessionId": str(session_id), "runId": str(run_id), "description": title,
+                "sessionId": str(session_id), "runId": str(run_id), "description": "" if withheld else title,
                 "status": status,
                 "resultMessageId": str(message.id) if message is not None else None,
                 "result": content[:MAX_RESULT_CHARACTERS],
                 "truncated": len(content) > MAX_RESULT_CHARACTERS,
                 "errorCode": cause,
+                **({"resultWithheld": "The child result requires a private parent model."} if withheld else {}),
                 **({"awaitingInstruction": True} if instruction is not None else {}),
-                **(question_update if parent_update and question_update is not None else {}),
+                **(question_update if parent_update and question_update is not None and not withheld else {}),
                 **({"cause": error_payload(cause)["error"], "lastToolResults": evidence} if cause else {}),
             })
             # Tool results are user-visible. Send actual questions only in the
@@ -704,7 +728,7 @@ async def deliver_updates(db: AsyncSession, parent: AgentRun, session: ChatSessi
         return
     children = [child for child, _ in updates]
     completed = [child for child in children if child.task.done()]
-    result = await task_results(children, parent_update=True)
+    result = await task_results(children, parent_update=True, parent_trust=parent.trust_level)
     if result.metadata["privateIntegrationData"]:
         session.private_integration_data_used = True
     message = Message(

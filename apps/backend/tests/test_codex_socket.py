@@ -56,6 +56,8 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
         monkeypatch.setattr(account, "account_api_url", AsyncMock(return_value=url.removesuffix("/responses")))
     requests, connections = [], []
     answer = f"Antwort {SOURCE_CITATION}"
+    reasoning = {"type": "reasoning", "id": "rs_1", "encrypted_content": "opaque",
+                 "summary": [{"type": "summary_text", "text": "Source selection"}]}
     completed_call = {"type": "function_call", "id": "completed", "call_id": "completed",
                       "name": "web_search", "arguments": json.dumps({"query": "test"})}
     commentary = {"type": "message", "role": "assistant",
@@ -74,6 +76,7 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
                 if len(requests) == 1:
                     if codex:
                         await socket.send_json({"type": "response.metadata", "headers": {"X-Codex-Turn-State": "fixture-turn-state"}})
+                    await socket.send_json({"type": "response.output_item.done", "item": reasoning})
                     await socket.send_json({"type": "response.output_text.delta", "delta": "Checking sources."})
                     await socket.send_json({"type": "response.output_item.done", "item": commentary})
                 if len(requests) == 1 or outcome in {"disconnect", "incomplete", "unclassified_after_tool"}:
@@ -119,7 +122,10 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     assert requests[1]["previous_response_id"] == "response-1" and "previous_response_id" not in requests[2]
     routing = {"x-codex-turn-state": "fixture-turn-state"} if codex else None
     assert [body.get("client_metadata") for body in requests] == [None, routing, routing]
-    assert requests[2]["input"] == requests[0]["input"] + _responses_replay_items([commentary, completed_call]) + requests[1]["input"]
+    replay = {**reasoning, "summary": []} if pseudonymization else reasoning
+    assert requests[2]["input"] == (
+        requests[0]["input"] + [replay] + _responses_replay_items([commentary, completed_call]) + requests[1]["input"]
+    )
     assert any(event.get("providerAttempt") == 2 and event.get("modelRequest") == 2 for event in events)
     assert [msg.content for msg in _assistant_messages(db) if msg.content] == ["Checking sources.", answer]
     recorded = [call for call in timeline.call_args_list if call.args[1].startswith("model.transport")]
