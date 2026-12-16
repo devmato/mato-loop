@@ -163,6 +163,19 @@ it('updates the visible session statistics from a legacy measurement to the late
 })
 
 describe('approval card', () => {
+  it('keeps long mail text behind an expandable preview without losing the full message', async () => {
+    const body = `Hallo!\n\n${'Mailtext '.repeat(40)}\nSignatur`
+    await mountApproval({
+      ...responses['/approvals/pending'][0], capability: 'mail.send',
+      details: { displayItems: [{ label: 'Nachricht', format: 'text', value: body }] }
+    })
+    const summary = root.querySelector('details:not([open]) > summary')
+    const preview = summary.textContent
+    summary.click()
+    expect([preview.includes('Signatur'), root.querySelector('details[open] [aria-label="Vollständiger Mailtext"]')?.textContent])
+      .toEqual([false, body])
+  })
+
   it('renders structured permission details without escaped newlines or losing explicit values', async () => {
     await mountApproval({
       ...responses['/approvals/pending'][0],
