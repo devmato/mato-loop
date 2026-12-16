@@ -1,0 +1,112 @@
+import base64
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mato_loop_backend import apns, push_content
+from mato_loop_backend.api.errors import ApiError
+from mato_loop_backend.api.routes import notifications as routes
+from mato_loop_backend.api.routes import questions
+from mato_loop_backend.models import ChatSession, Notification, QuestionRequest
+from mato_loop_backend.security import CredentialCipher
+
+
+@pytest.fixture
+def chat():
+    return ChatSession(id=uuid4(), user_id=uuid4(), session_type="chat", title="Vertraulich")
+
+
+@pytest.fixture
+def question(chat):
+    return QuestionRequest(id=uuid4(), session_id=chat.id, run_id=uuid4(), status="pending", questions=[{
+        "id": "publish", "type": "single_choice", "question": "Mit Anhang?",
+        "options": [{"label": "Nein"}, {"label": "Ja"}],
+    }])
+
+
+def test_preview_key_must_be_aes256():
+    with pytest.raises(ValidationError):
+        apns.NativePushSubscriptionInput(token="ab" * 32, environment="sandbox", previewKey="A" * 44)
+
+
+async def test_only_latest_answer_can_be_replied_to_and_only_owner_device_sees_preview(chat, tmp_path):
+    message = SimpleNamespace(id=uuid4(), role="assistant", generation_status="completed", error_code=None)
+    notice = Notification(id=uuid4(), title=chat.title, session_id=chat.id, kind="session.response",
+                          deduplication_key=f"message:{message.id}", body="**Fertig**\n```python\nprivate_code()\n```")
+    db = AsyncMock(spec=AsyncSession)
+    db.scalars.return_value = [notice]
+    db.scalar.return_value = chat
+    db.execute.return_value = MagicMock(first=MagicMock(return_value=message))
+    snapshot = await push_content.notice_snapshot(db, chat.user_id, {notice.id})
+    cipher = CredentialCipher(tmp_path / "test.key")
+    device = uuid4()
+    payload = apns._payload(None, subscription_id=device, silent=False, test=False)
+    snapshot.enrich(payload, cipher, None, 2)
+    assert payload["aps"]["thread-id"] == str(chat.id) and payload["aps"]["badge"] == 2
+    assert "sealed" not in payload and "category" not in payload["aps"]
+    raw = AESGCM.generate_key(256)
+    key = base64.b64encode(raw).decode()
+    snapshot.enrich(payload, cipher, key, 2)
+    wire = json.dumps(payload)
+    assert len(wire) <= 4096 and not any(word in wire for word in ("Vertraulich", "Fertig", "private_code", key))
+    sealed = base64.b64decode(payload["sealed"])
+    decoded = json.loads(AESGCM(raw).decrypt(sealed[:12], sealed[12:], f"MatoLoop.push.v1:{device}".encode()))
+    assert decoded["category"] == "ML_MESSAGE" and decoded["body"] == "Fertig"
+    ticket = decoded["action"]
+    assert snapshot.accepts(cipher, device, key, "reply", ticket)
+    assert not snapshot.accepts(cipher, uuid4(), key, "reply", ticket)
+    assert not snapshot.accepts(cipher, device, key, "allow_once", ticket)
+    message.id = uuid4()
+    changed = await push_content.notice_snapshot(db, chat.user_id, {notice.id})
+    assert not changed.accepts(cipher, device, key, "reply", ticket)
+
+
+@pytest.mark.parametrize("kind", ["password", "value", "multiple_choice", "multi", "long", "described"])
+def test_no_inline_answer_for_sensitive_or_ambiguous_prompts(question, chat, kind):
+    if kind == "multi":
+        question.questions *= 2
+    elif kind == "long":
+        question.questions[0]["question"] = "a" * 200
+    elif kind == "described":
+        question.questions[0]["options"][1]["description"] = "Auch löschen"
+    else:
+        question.questions[0]["type"] = kind
+    snapshot = push_content._question(question, chat)
+    assert not snapshot.category and not snapshot.body
+
+
+async def test_direct_answer_revalidates_current_question_and_uses_original_option_label(
+    chat, question, monkeypatch, tmp_path,
+):
+    db = AsyncMock(spec=AsyncSession)
+    cipher = CredentialCipher(tmp_path / "test.key")
+    key = base64.b64encode(AESGCM.generate_key(256)).decode()
+    device = SimpleNamespace(id=uuid4(), topic="test", environment="sandbox", encrypted_token=cipher.encrypt({"previewKey": key}))
+    monkeypatch.setattr(routes, "CredentialCipher", lambda: cipher)
+    monkeypatch.setattr(routes, "_push_device", AsyncMock(return_value=device))
+    monkeypatch.setattr(routes, "effective_apns_configuration", AsyncMock(return_value=SimpleNamespace(available=True, settings=device)))
+    monkeypatch.setattr(questions, "answer_question", resolve := AsyncMock())
+    db.scalars.return_value = [question.id]
+    db.scalar.side_effect = [chat, chat, None, chat]
+    db.get.side_effect = lambda cls, *_args, **_kwargs: question if cls is QuestionRequest else None
+    snapshot = await push_content.request_snapshot(db, chat.user_id, {question.id})
+    now = int(push_content.time.time())
+    payload = routes.PushAction(subscription=device.id, refs={question.id}, action="yes",
+                                ticket=snapshot.ticket(cipher, device.id, key, now))
+    assert not snapshot.accepts(cipher, device.id, key, "yes", snapshot.ticket(cipher, device.id, key, now - 901))
+    user = SimpleNamespace(id=chat.user_id)
+    await routes.push_action(payload, None, user, db)
+    assert resolve.await_args.args[0] == question.id
+    assert resolve.await_args.args[1].answers == {"publish": ["Ja"]}
+    question.questions[0]["question"] = "Andere Frage?"
+    with pytest.raises(ApiError):
+        await routes.push_action(payload, None, user, db)
+    assert resolve.await_count == 1
+    question.questions[0]["type"] = "free_text"
+    assert push_content._question(question, chat).category == "ML_QUESTION"

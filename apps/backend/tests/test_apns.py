@@ -16,7 +16,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from mato_loop_backend import apns, notifications
+from mato_loop_backend import apns, notifications, push_content
 from mato_loop_backend.api.errors import register_error_handlers
 from mato_loop_backend.api.routes import notifications as routes
 from mato_loop_backend.auth import credentials
@@ -141,7 +141,8 @@ async def test_native_delivery_uses_existing_batch_without_web_push(monkeypatch)
     monkeypatch.setattr(apns.NativePushService, "prepare_delivery", AsyncMock(return_value=delivery))
     monkeypatch.setattr(apns.NativePushService, "send", send := AsyncMock())
     await notifications._send_pending_push(user_id, {notice.id: True})
-    send.assert_awaited_once_with(delivery, WebPushSessionTarget(type="session", sessionId=notice.session_id), silent=True)
+    send.assert_awaited_once_with(delivery, WebPushSessionTarget(type="session", sessionId=notice.session_id),
+                                  silent=True, notices={notice.id})
 
 
 async def test_cookie_api_registration_replacement_rotation_and_logout(request, monkeypatch, tmp_path, configured):
@@ -154,6 +155,7 @@ async def test_cookie_api_registration_replacement_rotation_and_logout(request, 
     monkeypatch.setattr(apns, "CredentialCipher", lambda: cipher)
     monkeypatch.setattr(apns, "AsyncSessionFactory", factory)
     monkeypatch.setattr(credentials, "CredentialCipher", lambda: cipher)
+    monkeypatch.setattr(routes, "CredentialCipher", lambda: cipher)
     monkeypatch.setattr(apns.StoredApnsSettings, "settings_key", f"apns-test-{uuid4()}")
 
     async def db_override():
@@ -233,6 +235,29 @@ async def test_cookie_api_registration_replacement_rotation_and_logout(request, 
                 SimpleNamespace(post=stale_rejection), delivery, registration_id, cipher, {}, {},
             )
             assert UUID(repeated.headers["X-MatoLoop-Push-Subscription"]) == registration_id
+            preview = base64.b64encode(uuid4().bytes + uuid4().bytes).decode()
+            registration = await client.put(f"{base}/subscriptions", json={
+                **payload, "interactive": True, "previewKey": preview,
+            })
+            assert registration.status_code == 204 and registration.headers["X-MatoLoop-Push-Version"] == "1"
+            async with factory() as db:
+                device = await db.get(NativePushSubscription, registration_id)
+                assert preview.encode() not in device.encrypted_token
+                notice = Notification(user_id=users[0].id, title="Test", kind="agent.notice", deduplication_key=str(uuid4()))
+                db.add(notice)
+                await db.commit()
+                snapshot = await push_content.notice_snapshot(db, users[0].id, {notice.id})
+            state = {"subscription": str(registration_id), "refs": [str(notice.id)]}
+            state_url, action_url = f"{base}/subscriptions/state", f"{base}/subscriptions/action"
+            assert (await client.post(state_url, json=state)).json() == {"unread": 1, "active": state["refs"]}
+            ticket = snapshot.ticket(cipher, registration_id, preview, int(datetime.now(UTC).timestamp()))
+            action = {**state, "ticket": ticket, "action": "read"}
+            use_login(1)
+            assert (await client.post(action_url, json=action)).status_code == 409
+            use_login(0)
+            assert (await client.post(action_url, json=action)).status_code == 204
+            assert (await client.post(action_url, json=action)).status_code == 409
+            assert (await client.post(state_url, json=state)).json() == {"unread": 0, "active": []}
             result = await client.get(f"{base}/status")
             assert result.json()["registeredDevices"] == 1
             monkeypatch.setattr(apns.NativePushService, "send", send := AsyncMock(return_value=apns.NativePushResult(1, 1)))

@@ -109,7 +109,16 @@ Außerhalb der Pause meldet MatoLoop neue Freigaben und Rückfragen sofort. Unge
 
 Die Zustellung per Web Push ist nicht garantiert; die Hinweise in der App bleiben maßgeblich. Offline steht nur die Anwendungshülle bereit, keine Chats, Dateien oder Anmeldedaten.
 
-In der separat über Xcode installierten iOS-App gibst du beim ersten Start die HTTPS-Adresse deiner Instanz ein. Du kannst sie im App-Menü unter **Serververbindung** ändern. Wenn der Server nicht erreichbar ist, kannst du dort die Adresse ändern oder die Verbindung erneut versuchen. Aktiviere unter **Serververbindung** auch **Apple Push auf diesem Gerät**, wenn [deine Instanz Apple Push anbietet](betrieb-und-datensicherung.md#apple-push-fur-die-native-ios-app). Auf dem Sperrbildschirm stehen keine Session-Titel oder Chat-Inhalte. Ein Tipp führt zum zugehörigen Hinweis, sofern du noch an derselben Instanz angemeldet bist.
+In der separat über Xcode installierten iOS-App gibst du beim ersten Start die HTTPS-Adresse deiner Instanz ein. Du kannst sie im App-Menü unter **Serververbindung** ändern. Wenn der Server nicht erreichbar ist, kannst du dort die Adresse ändern oder die Verbindung erneut versuchen. Aktiviere dort **Apple Push auf diesem Gerät**, wenn [deine Instanz Apple Push anbietet](betrieb-und-datensicherung.md#apple-push-fur-die-native-ios-app). Ein Tipp öffnet das zugehörige Ziel. Beim Öffnen der App gleicht MatoLoop den Zähler ungelesener Hinweise und die zugestellten Mitteilungen mit dem Server ab.
+
+**Vorschauen und Direktaktionen** sind zunächst aus. Schalte sie unter **Serververbindung** ein, um Chat-Titel und kurze Texte zu sehen. Der Server verschlüsselt die Vorschau für dein Gerät. Nach der Entschlüsselung können andere Personen sie auf deinem Sperrbildschirm oder deiner Apple Watch sehen. Wähle in den iOS-Mitteilungseinstellungen für Vorschauen am besten **Wenn entsperrt**. Nach Abmeldung oder Serverwechsel musst du die Vorschauen neu einschalten.
+
+Halte eine Mitteilung gedrückt. Die verfügbaren Aktionen hängen vom Inhalt ab:
+
+- Antworte auf die letzte abgeschlossene Chatantwort oder markiere die angezeigten Hinweise als gelesen. Eine Chatantwort von dir startet einen neuen Auftrag. Bei einer einfachen Rückfrage beantwortest du dagegen genau diese Frage per Texteingabe oder mit **Ja** oder **Nein**. Gib hier keine Zugangsdaten ein.
+- Bei einem eindeutig begrenzten Lesezugriff auf eine einzelne Textdatei kannst du **Für diesen Lauf erlauben** oder **Ablehnen** wählen. Prüfe Datei und Ziel: Auch weitere passende Lesezugriffe in diesem Lauf sind dann erlaubt. Bei Unsicherheit, geschützten Eingaben, Verzeichnissen und umfangreicheren Freigaben prüfe die Details im Chat. **Später im Chat prüfen** lässt die Anfrage offen, ohne eine neue Erinnerung zu planen.
+
+Direktaktionen brauchen ein entsperrtes Gerät, eine gültige Anmeldung und eine Verbindung zum Server, zum Beispiel per VPN. Sie verfallen nach 15 Minuten oder bei einer Änderung der Anfrage. Bei unbestätigter Übertragung prüfe zuerst den Chat, bevor du erneut antwortest. Eine auf einem anderen Gerät erledigte Anfrage kann bis zum nächsten Abgleich sichtbar bleiben.
 
 !!! warning "Vor einem App-Update speichern"
     Ein von dir bestätigtes App-Update lädt offene Appfenster neu. Ungespeicherte Editorzustände und andere Eingaben im Arbeitsspeicher können verloren gehen.

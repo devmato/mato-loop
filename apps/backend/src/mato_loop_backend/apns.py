@@ -28,6 +28,7 @@ from mato_loop_backend.auth.credentials import load_credential, read_credential,
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models import Credential, LoginSession, NativePushSubscription, UserAccount
+from mato_loop_backend.push_content import Snapshot, notice_snapshot, request_snapshot
 from mato_loop_backend.security import CredentialCipher
 from mato_loop_backend.sessions.presence import push_pause_remaining
 from mato_loop_backend.settings import SettingsStore
@@ -48,6 +49,17 @@ class NativePushSubscriptionInput(BaseModel):
 
     token: SecretStr
     environment: ApnsEnvironment
+    preview_key: SecretStr | None = Field(default=None, alias="previewKey")
+    interactive: bool = False
+
+    @field_validator("preview_key")
+    @classmethod
+    def validate_key(cls, key: SecretStr | None) -> SecretStr | None:
+        if key is not None:
+            value = key.get_secret_value()
+            if len(value) != 44 or len(base64.b64decode(value, validate=True)) != 32:
+                raise ValueError("expected a 256-bit preview key")
+        return key
 
     @field_validator("token")
     @classmethod
@@ -277,12 +289,16 @@ class NativePushService:
         token_hash = _token_hash(cipher, token)
         # Keep the stable device ID, but invalidate responses to earlier sends.
         registered_at = datetime.now(UTC)
+        encrypted = cipher.encrypt({
+            "token": token, "interactive": subscription.interactive,
+            "previewKey": subscription.preview_key.get_secret_value() if subscription.preview_key else None,
+        })
         existing = await db.scalar(update(NativePushSubscription).where(
             NativePushSubscription.login_session_id == login.id,
             NativePushSubscription.environment == subscription.environment,
             NativePushSubscription.topic == settings.topic,
             NativePushSubscription.token_hash == token_hash,
-        ).values(registered_at=registered_at).returning(NativePushSubscription.id))
+        ).values(registered_at=registered_at, encrypted_token=encrypted).returning(NativePushSubscription.id))
         if existing is not None:
             return existing
         await db.execute(delete(NativePushSubscription).where(
@@ -292,7 +308,7 @@ class NativePushService:
         values = dict(
             id=uuid4(), login_session_id=login.id, topic=settings.topic,
             environment=subscription.environment, token_hash=token_hash,
-            encrypted_token=cipher.encrypt({"token": token}), registered_at=registered_at,
+            encrypted_token=encrypted, registered_at=registered_at,
         )
         result = await db.execute(insert(NativePushSubscription).values(**values).on_conflict_do_update(
             constraint="uq_native_push_token",
@@ -333,9 +349,20 @@ class NativePushService:
     @staticmethod
     async def send(
         delivery: PreparedNativePush, target: WebPushTarget | None, *, silent: bool = False,
-        test: bool = False,
+        test: bool = False, notices: set[UUID] | None = None, requests: set[UUID] | None = None,
     ) -> NativePushResult:
         try:
+            snapshot = None
+            badge = 0
+            if notices or requests:
+                from mato_loop_backend.notifications import NotificationService
+
+                async with AsyncSessionFactory() as db:
+                    snapshot = (await notice_snapshot(db, delivery.user_id, notices) if notices else
+                                await request_snapshot(db, delivery.user_id, requests))
+                    if not snapshot:
+                        return NativePushResult()
+                    badge = await NotificationService.unread_count(db, delivery.user_id)
             cipher = CredentialCipher()
             jwt = _signed_provider_token(delivery.settings, delivery.key)
             headers = {
@@ -357,7 +384,7 @@ class NativePushService:
                         return await NativePushService._deliver_one(
                             client, delivery, item_id, cipher, headers,
                             _payload(target, subscription_id=item_id, silent=silent, test=test),
-                            test=test,
+                            test=test, snapshot=snapshot, badge=badge,
                         )
 
                 results = await asyncio.gather(*(send_one(item_id) for item_id in delivery.subscription_ids))
@@ -371,6 +398,7 @@ class NativePushService:
     async def _deliver_one(
         client: CurlSession, delivery: PreparedNativePush, item_id: UUID, cipher: CredentialCipher,
         headers: dict, payload: dict, *, test: bool = False,
+        snapshot: Snapshot | None = None, badge: int = 0,
     ) -> NativePushResult:
         attempted = 0
         try:
@@ -381,7 +409,10 @@ class NativePushService:
                 ))
             if subscription is None:
                 return NativePushResult()
-            token = cipher.decrypt(subscription.encrypted_token).get("token")
+            registration = cipher.decrypt(subscription.encrypted_token)
+            token = registration.get("token")
+            if snapshot and registration.get("interactive"):
+                snapshot.enrich(payload, cipher, registration.get("previewKey"), badge)
             if not isinstance(token, str) or not _TOKEN_PATTERN.fullmatch(token):
                 raise ValueError("invalid stored APNs device token")
             # Registration lookup and the concurrency limit can both outlive the focus check.

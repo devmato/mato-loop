@@ -5,10 +5,10 @@ import binascii
 import json
 from datetime import datetime
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import APIRouter, Depends, Form, Query, Response, UploadFile, status
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,15 +28,24 @@ from mato_loop_backend.apns import (
 from mato_loop_backend.auth.sessions import require_login_session
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.memory.service import MemoryService
-from mato_loop_backend.models import ChatSession, LoginSession, Notification, UserAccount
+from mato_loop_backend.models import (
+    ChatSession,
+    LoginSession,
+    NativePushSubscription,
+    Notification,
+    QuestionRequest,
+    UserAccount,
+)
 from mato_loop_backend.notification_content import (
     NotificationPriority,
     notification_body_preview,
     notification_title,
 )
 from mato_loop_backend.notifications import NotificationError, NotificationService
-from mato_loop_backend.security import require_admin, require_user
+from mato_loop_backend.push_content import MAX_REFS, notice_snapshot, pending_ids, request_snapshot
+from mato_loop_backend.security import CredentialCipher, require_admin, require_user
 from mato_loop_backend.sessions.presence import mark_user_present
+from mato_loop_backend.sessions.state import deleted_session_clause
 from mato_loop_backend.settings import SettingsStore, WebPushSettings
 from mato_loop_backend.web_push import (
     VapidKeyStore,
@@ -415,7 +424,9 @@ async def put_native_push_subscription(
     except (OSError, ValueError, SQLAlchemyError):
         await db.rollback()
         raise ApiError(503, "nativePush.unavailable") from None
-    return Response(status_code=status.HTTP_204_NO_CONTENT, headers={"X-MatoLoop-Push-Subscription": str(subscription_id)})
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers={
+        "X-MatoLoop-Push-Subscription": str(subscription_id), "X-MatoLoop-Push-Version": "1",
+    })
 
 
 @router.delete("/native-push/subscriptions", status_code=status.HTTP_204_NO_CONTENT)
@@ -430,6 +441,121 @@ async def delete_native_push_subscription(
     except (OSError, ValueError, SQLAlchemyError):
         await db.rollback()
         raise ApiError(503, "nativePush.unavailable") from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class PushSync(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    subscription: UUID
+    refs: set[UUID] = Field(max_length=1024)
+
+
+class PushState(BaseModel):
+    unread: int
+    active: list[UUID]
+
+
+class PushAction(PushSync):
+    refs: set[UUID] = Field(min_length=1, max_length=MAX_REFS)
+    ticket: Annotated[SecretStr, Field(min_length=1, max_length=96)]
+    action: Literal["reply", "read", "yes", "no", "answer", "allow_once", "deny"]
+    text: SecretStr | None = Field(default=None, max_length=20_000)
+
+
+async def _push_device(db: AsyncSession, login: LoginSession, device_id: UUID, *, lock=False) -> NativePushSubscription:
+    query = select(NativePushSubscription).where(
+        NativePushSubscription.id == device_id, NativePushSubscription.login_session_id == login.id,
+    )
+    device = await db.scalar(query.with_for_update(read=True) if lock else query)
+    if device is None:
+        raise ApiError(409, "nativePush.unavailable")
+    return device
+
+
+@router.post("/native-push/subscriptions/state")
+async def push_state(
+    payload: PushSync, login: Annotated[LoginSession, Depends(require_login_session)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> PushState:
+    await _push_device(db, login, payload.subscription)
+    active = set()
+    if payload.refs:
+        active = await pending_ids(db, login.user_id, payload.refs)
+        active.update(await db.scalars(select(Notification.id).outerjoin(ChatSession).where(
+            Notification.id.in_(payload.refs), Notification.user_id == login.user_id, Notification.read_at.is_(None),
+            Notification.session_id.is_(None) | ~deleted_session_clause(),
+        )))
+    return PushState(unread=await NotificationService.unread_count(db, login.user_id), active=list(active))
+
+
+@router.post("/native-push/subscriptions/action", status_code=status.HTTP_204_NO_CONTENT)
+async def push_action(
+    payload: PushAction, login: Annotated[LoginSession, Depends(require_login_session)],
+    user: Annotated[UserAccount, Depends(require_user)], db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    from mato_loop_backend.api.routes import approvals, questions, sessions
+    from mato_loop_backend.sessions.contracts import SendMessageRequest
+
+    action = payload.action
+    text = payload.text.get_secret_value().strip() if payload.text is not None else ""
+    if (action in {"answer", "reply"}) != bool(text):
+        raise ApiError(422, "validation.invalid", field="text")
+    device = await _push_device(db, login, payload.subscription, lock=True)
+    config = await effective_apns_configuration(db)
+    if not config.available or not config.settings or (config.settings.environment, config.settings.topic) != (
+        device.environment, device.topic,
+    ):
+        raise ApiError(409, "nativePush.unavailable")
+    cipher = CredentialCipher()
+    key = cipher.decrypt(device.encrypted_token).get("previewKey")
+    if action in {"read", "reply"}:
+        # Match the order of the normal send/read paths and serialize duplicate replies.
+        await db.scalar(select(UserAccount.id).where(UserAccount.id == user.id).with_for_update())
+        if action == "reply":
+            if len(payload.refs) != 1:
+                raise ApiError(422, "validation.invalid", field="refs")
+            session_id = select(Notification.session_id).where(
+                Notification.id.in_(payload.refs), Notification.user_id == user.id,
+            ).scalar_subquery()
+            await db.scalar(select(ChatSession.id).where(ChatSession.id == session_id).with_for_update())
+        snapshot = await notice_snapshot(db, user.id, payload.refs, lock=True)
+    else:
+        if len(payload.refs) != 1:
+            raise ApiError(422, "validation.invalid", field="refs")
+        snapshot = await request_snapshot(db, user.id, payload.refs, lock=True)
+    if not snapshot or set(snapshot.refs) != payload.refs or not snapshot.accepts(
+        cipher, device.id, key, action, payload.ticket.get_secret_value(),
+    ):
+        raise ApiError(409, "http.conflict")
+    ref = snapshot.refs[0]
+    if action not in {"reply", "read"}:
+        # Only the matching request notice is consumed with the decision. A reminder
+        # may not have a notice at all when the original chat was already visible.
+        prefix = "approval" if action in {"allow_once", "deny"} else "question"
+        notice = await db.scalar(select(Notification).where(
+            Notification.user_id == user.id, Notification.deduplication_key == f"{prefix}:{ref}",
+            Notification.kind == f"{prefix}.requested",
+        ).with_for_update())
+        if notice is not None:
+            await db.delete(notice)
+    if action in {"allow_once", "deny"}:
+        await approvals.decide_approval(ref, approvals.ApprovalDecisionRequest(decision=action), user, db)
+    elif action in {"yes", "no", "answer"}:
+        question = (await db.get(QuestionRequest, ref, with_for_update=True)).questions[0]
+        if action != "answer":
+            labels = {"ja", "yes"} if action == "yes" else {"nein", "no"}
+            text = next(option["label"] for option in question["options"] if option["label"].casefold() in labels)
+        await questions.answer_question(ref, questions.QuestionAnswerRequest(answers={question["id"]: [text]}), user, db)
+    else:
+        for notice in snapshot.refs:
+            await NotificationService.mark_read(db, user.id, notice)
+        if action == "reply":
+            # One run per source notice, even across two phones or a lost response.
+            await sessions.send_message(snapshot.session_id, SendMessageRequest(
+                content=text, run_id=uuid5(ref, "MatoLoop.push.reply"),
+            ), user, db)
+        else:
+            await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

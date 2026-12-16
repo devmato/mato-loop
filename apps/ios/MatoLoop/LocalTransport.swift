@@ -182,6 +182,11 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
                   let status = try JSONSerialization.jsonObject(with: data) as? [String: Any], status["authenticated"] as? Bool == false {
             try instance.updateLogin(nil)
         }
+        if (200..<300).contains(http.statusCode), remote.path == "/api/notifications" || (!read && (
+            remote.path.hasSuffix("/read") || remote.path.hasPrefix("/api/notifications/") ||
+            remote.path.hasPrefix("/api/approvals/") || remote.path.hasPrefix("/api/questions/"))) {
+            Push.shared.refreshState()
+        }
         var headers = ["Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'"]
         for name in ["Content-Type", "Content-Disposition", "ETag", "Accept-Ranges", "Content-Range", "Retry-After"] {
             headers[name] = http.value(forHTTPHeaderField: name)

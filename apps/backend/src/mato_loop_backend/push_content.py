@@ -1,0 +1,208 @@
+"""Private iOS notification snapshots. Rebuild under lock before accepting an action."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import time
+from dataclasses import dataclass
+from uuid import UUID
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from sqlalchemy import and_, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mato_loop_backend.auth.credentials import CredentialCipher
+from mato_loop_backend.models import (
+    ApprovalRequest,
+    ChatSession,
+    Message,
+    Notification,
+    QuestionRequest,
+)
+from mato_loop_backend.models.agent import TBS_CUSTOMER_QUESTION_ID
+from mato_loop_backend.notification_content import notification_body_preview, notification_title
+from mato_loop_backend.permissions.push import push_approval_summary
+from mato_loop_backend.sessions.state import archived_session_clause, deleted_session_clause
+
+MAX_REFS = 16
+ACTIONS = {
+    "ML_MESSAGE": {"read", "reply"}, "ML_READ": {"read"}, "ML_QUESTION": {"answer"},
+    "ML_YESNO": {"yes", "no"}, "ML_APPROVAL": {"allow_once", "deny"},
+}
+
+
+def _json(value) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode()
+
+
+def _digest(*values) -> str:
+    return hashlib.sha256(_json(values)).hexdigest()
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    refs: tuple[UUID, ...]
+    fallback: str
+    title: str = ""
+    body: str = ""
+    category: str = ""
+    revision: str = ""
+    session_id: UUID | None = None
+
+    def ticket(self, cipher: CredentialCipher, subscription: UUID, key: str, issued: int) -> str:
+        # The device key alone must not allow creating or widening a server action.
+        mac = cipher.derive_key(b"ios-action-v1:" + _json([
+            subscription, key, self.refs, self.category, self.session_id, self.revision, issued,
+        ]))
+        return f"{issued}.{mac.hex()}"
+
+    def accepts(self, cipher: CredentialCipher, subscription: UUID, key: str, action: str, ticket: str) -> bool:
+        if not key or action not in ACTIONS.get(self.category, ()) or not ticket.isascii():
+            return False
+        try:
+            issued = int(ticket.partition(".")[0])
+        except ValueError:
+            return False
+        return 0 <= time.time() - issued <= 900 and hmac.compare_digest(
+            ticket, self.ticket(cipher, subscription, key, issued),
+        )
+
+    def enrich(self, payload: dict, cipher: CredentialCipher, key: str | None, badge: int) -> None:
+        aps = payload["aps"]
+        aps["alert"]["body"] = self.fallback
+        # A zero badge also removes delivered notifications, including pending reminders.
+        if badge:
+            aps["badge"] = badge
+        if self.session_id:
+            aps["thread-id"] = str(self.session_id)
+        if self.refs:
+            payload["refs"] = [str(ref) for ref in self.refs]
+        if not key or not self.title:
+            return
+        subscription = UUID(payload["subscriptionId"])
+        content = {"title": self.title, "body": self.body, "category": self.category}
+        if self.category:
+            content["action"] = self.ticket(cipher, subscription, key, int(time.time()))
+        nonce = os.urandom(12)
+        aad = f"MatoLoop.push.v1:{subscription}".encode()
+        encrypted = AESGCM(base64.b64decode(key, validate=True)).encrypt(nonce, _json(content), aad)
+        sealed = base64.b64encode(nonce + encrypted).decode()
+        if len(_json(payload)) + len(sealed) < 3900:
+            payload["sealed"] = sealed
+            aps["mutable-content"] = 1
+
+
+def _session_context(session: ChatSession) -> str:
+    return _digest(session.id, session.user_id, session.project_id, session.agent_profile_id,
+                   session.model_config_id, session.trust_level, session.preferred_execution_agent_id,
+                   session.current_directory, session.coding_workspace, session.session_profile)
+
+
+def _question(item: QuestionRequest, session: ChatSession) -> Snapshot:
+    fallback = Snapshot((item.id,), "Eine Rückfrage wartet auf dich.", session_id=session.id)
+    if len(item.questions) != 1:
+        return fallback
+    q = item.questions[0]
+    text = q.get("question", "").strip()
+    if q.get("id") == TBS_CUSTOMER_QUESTION_ID or not text or len(text) > 160:
+        return fallback
+    if q.get("type") == "free_text":
+        category = "ML_QUESTION"
+    elif q.get("type") == "single_choice" and len(options := q.get("options", [])) == 2 and (
+        {option["label"].casefold() for option in options} in ({"ja", "nein"}, {"yes", "no"})
+        and not any(option.get("description") for option in options)
+    ):
+        category = "ML_YESNO"
+    else:
+        return fallback
+    return Snapshot((item.id,), fallback.fallback, f"Rückfrage · {session.title[:70]}", text,
+                    category, _digest(_session_context(session), item.run_id, item.questions), session.id)
+
+
+async def pending_ids(db: AsyncSession, user_id: UUID, ids: set[UUID]) -> set[UUID]:
+    available = ~deleted_session_clause()
+    approvals = select(ApprovalRequest.id).outerjoin(ChatSession, ChatSession.id == ApprovalRequest.session_id).where(
+        ApprovalRequest.id.in_(ids), ApprovalRequest.user_id == user_id, ApprovalRequest.status == "pending",
+        or_(and_(ChatSession.user_id == user_id, available),
+            and_(ApprovalRequest.session_id.is_(None), ApprovalRequest.request_type == "memory_change")),
+    )
+    questions = select(QuestionRequest.id).join(ChatSession, ChatSession.id == QuestionRequest.session_id).where(
+        QuestionRequest.id.in_(ids), QuestionRequest.status == "pending", ChatSession.user_id == user_id, available,
+    )
+    return set(await db.scalars(approvals.union_all(questions)))
+
+
+async def _chat(db, owner, session_id):
+    query = select(ChatSession).where(ChatSession.id == session_id, ChatSession.user_id == owner,
+                                      ~deleted_session_clause(), ~archived_session_clause())
+    return await db.scalar(query)
+
+
+async def request_snapshot(db: AsyncSession, owner: UUID, ids: set[UUID], *, lock=False) -> Snapshot | None:
+    refs = tuple(sorted(await pending_ids(db, owner, ids)))
+    if not refs:
+        return None
+    if len(refs) > 1:
+        return Snapshot(refs[:MAX_REFS], f"{len(refs)} offene Anfragen warten auf dich.")
+    approval = await db.get(ApprovalRequest, refs[0], with_for_update=lock)
+    if approval:
+        if approval.status != "pending" or approval.user_id != owner:
+            return None
+        fallback = Snapshot(refs, "Eine Freigabe wartet auf dich.", session_id=approval.session_id)
+        if not approval.session_id or not (summary := push_approval_summary(approval)):
+            return fallback
+        session = await _chat(db, owner, approval.session_id)
+        if not session:
+            return fallback
+        revision = _digest(_session_context(session), *(getattr(approval, c.key) for c in ApprovalRequest.__table__.columns))
+        return Snapshot(refs, fallback.fallback, f"Freigabe · {session.title[:70]}", summary,
+                        "ML_APPROVAL", revision, session.id)
+    question = await db.get(QuestionRequest, refs[0], with_for_update=lock)
+    if not question or question.status != "pending":
+        return None
+    session = await _chat(db, owner, question.session_id)
+    return _question(question, session) if session else Snapshot(refs, "Eine Rückfrage wartet auf dich.")
+
+
+async def notice_snapshot(db: AsyncSession, owner: UUID, ids: set[UUID], *, lock=False) -> Snapshot | None:
+    query = select(Notification).outerjoin(ChatSession).where(
+        Notification.user_id == owner, Notification.id.in_(ids), Notification.read_at.is_(None),
+        Notification.session_id.is_(None) | ~deleted_session_clause(),
+    ).order_by(Notification.id)
+    items = list(await db.scalars(query.with_for_update(of=Notification) if lock else query))
+    if not items:
+        return None
+    refs = tuple(item.id for item in items)
+    revision = _digest([(item.id, item.session_id, item.kind, item.title, item.body, item.deduplication_key) for item in items])
+    if len(items) > 1:
+        kind = "Antworten" if all(item.kind == "session.response" for item in items) else "Hinweise"
+        title = f"{len(items)} neue {kind}"
+        names = list(dict.fromkeys(item.title for item in items))
+        body = " · ".join(names[:3])[:180]
+        sessions = {item.session_id for item in items}
+        return Snapshot(refs[:MAX_REFS], title, title, body, "ML_READ" if len(refs) <= MAX_REFS else "",
+                        revision, sessions.pop() if len(sessions) == 1 else None)
+    item = items[0]
+    if item.approval_id or item.kind == "question.requested":
+        ref = item.approval_id or UUID(item.deduplication_key.removeprefix("question:"))
+        return await request_snapshot(db, owner, {ref}, lock=lock)
+    category = "ML_READ"
+    fallback = "Du hast einen neuen Hinweis."
+    if item.kind == "session.response" and item.session_id:
+        fallback = "Eine neue Antwort ist verfügbar."
+        session = await _chat(db, owner, item.session_id)
+        if session and session.session_type == "chat" and not session.parent_session_id:
+            latest = (await db.execute(select(Message.id, Message.role, Message.error_code, Message.generation_status)
+                                      .where(Message.session_id == session.id, Message.role.in_(("user", "assistant")))
+                                      .order_by(Message.created_at.desc(), Message.id.desc()).limit(1))).first()
+            if (latest and latest.role == "assistant" and latest.generation_status == "completed"
+                    and not latest.error_code and item.deduplication_key == f"message:{latest.id}"):
+                category = "ML_MESSAGE"
+                revision = _digest(revision, _session_context(session))
+    body = notification_body_preview(item.body, limit=220, omit_code_blocks=True) or "Details im Chat ansehen."
+    return Snapshot(refs, fallback, notification_title(item.title, item.priority)[:100], body, category,
+                    revision, item.session_id)

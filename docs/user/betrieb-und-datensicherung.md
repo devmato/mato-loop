@@ -110,6 +110,8 @@ Deine Instanz sendet direkt an Apple. Der Server braucht dafür nur ausgehenden 
 
 Unter **Apple Push bearbeiten** kannst du den Versand deaktivieren oder eine neue Schlüsseldatei hochladen. Ohne neue Datei bleibt der gespeicherte Schlüssel erhalten. Widerrufe den alten Schlüssel bei Apple erst nach einem erfolgreichen Wechsel, wenn ihn keine weitere App benötigt.
 
+Für **Vorschauen und Direktaktionen** brauchst du die iOS-App mit der Erweiterung `MatoLoopNotification` und einen passenden Server. Die Erweiterung braucht dieselbe App-Gruppe wie die App. Der APNs-Topic bleibt die Bundle-ID der Haupt-App. Teste die Vorschau mit einer echten Antwort: Die Testbenachrichtigung enthält keine Chatdaten oder Aktionen. Apple erhält neutrale Hinweise, technische Kennungen und gegebenenfalls den Ungelesen-Zähler; optionale Vorschautexte werden auf dem Gerät entschlüsselt.
+
 **Alternative für automatisierte Installationen:** Solange du nichts in der Weboberfläche gespeichert hast, liest das Backend `/data/secrets/apns.json` mit `enabled: true`, `environment` (`sandbox` oder `production`), `team_id`, `key_id` und `topic` (Bundle-ID) als JSON-Objekt. Lege den privaten Schlüssel als `/data/secrets/apns.p8` mit den Rechten `0600` oder `0400` nur für den Backend-Benutzer ab. Die Karte zeigt die Quelle an. Sobald du in der Weboberfläche speicherst, bleiben die Serverdateien unverändert, werden aber auch bei deaktivierter oder fehlerhafter Konfiguration nicht mehr verwendet.
 
 ## Optionalen Computer einrichten

@@ -159,6 +159,11 @@ import SwiftUI
                     Toggle("Apple Push auf diesem Gerät", isOn: Binding(get: { push.enabled }, set: { value in
                         Task { await push.setEnabled(value) }
                     })).disabled(checking)
+                    if push.enabled {
+                        Toggle("Vorschauen und Direktaktionen", isOn: Binding(get: { push.previews }, set: { push.setPreviews($0) }))
+                        Text("Chattexte und Details können auf dem Sperrbildschirm und der Apple Watch erscheinen. Wähle in iOS für Vorschauen am besten „Wenn entsperrt“. Aktionen erfordern ein entsperrtes Gerät.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     if !push.status.isEmpty { Text(push.status).font(.footnote) }
                 }
                 if #available(iOS 26.4, *), UIDevice.current.userInterfaceIdiom == .phone {

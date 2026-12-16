@@ -1,9 +1,11 @@
+import CryptoKit
 import SwiftUI
 import UserNotifications
 
 @MainActor final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        UNUserNotificationCenter.current().setNotificationCategories(Push.categories)
         return true
     }
 
@@ -24,13 +26,49 @@ import UserNotifications
         let payload = response.notification.request.content.userInfo
         guard let id = (payload["subscriptionId"] as? String).flatMap(UUID.init(uuidString:)) else { return }
         let target = Push.path(for: payload["target"] as? [String: String] ?? [:])
-        await Push.shared.open(subscription: id, path: target)
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            await Push.shared.open(subscription: id, path: target)
+            return
+        }
+        let action = response.actionIdentifier
+        guard action != UNNotificationDismissActionIdentifier, !action.hasSuffix(".later"),
+              let refs = payload["refs"] as? [String], let content = PushPreview.decrypt(payload),
+              content.category == response.notification.request.content.categoryIdentifier,
+              let ticket = content.action, action.hasPrefix(content.category + ".") else { return }
+        let text = (response as? UNTextInputNotificationResponse)?.userText
+        await Push.shared.perform(subscription: id, action: String(action.dropFirst(content.category.count + 1)),
+                                  refs: refs, ticket: ticket, text: text, target: payload["target"] as? [String: String])
     }
 }
 
 @MainActor final class Push: ObservableObject {
     struct Route: Equatable { let id = UUID(); let path: String }
     static let shared = Push()
+    static var categories: Set<UNNotificationCategory> {
+        func category(_ name: String, _ hint: String, _ actions: [(String, String, String)]) -> UNNotificationCategory {
+            let buttons: [UNNotificationAction] = actions.map { kind, title, symbol in
+                let id = name + "." + kind
+                let icon = UNNotificationActionIcon(systemImageName: symbol)
+                if kind == "reply" || kind == "answer" {
+                    return UNTextInputNotificationAction(identifier: id, title: title, options: [.authenticationRequired],
+                                                         icon: icon, textInputButtonTitle: "Senden", textInputPlaceholder: "Antwort")
+                }
+                return UNNotificationAction(identifier: id, title: title,
+                    options: kind == "deny" ? [.authenticationRequired, .destructive] : [.authenticationRequired], icon: icon)
+            }
+            return UNNotificationCategory(identifier: name, actions: buttons, intentIdentifiers: [],
+                                           hiddenPreviewsBodyPlaceholder: hint, categorySummaryFormat: nil, options: [])
+        }
+        let read = ("read", "Als gelesen markieren", "envelope.open")
+        // Apple Watch Double Tap selects the first nondestructive action. Never consent by gesture.
+        let later = ("later", "Später im Chat prüfen", "clock")
+        return [category("ML_MESSAGE", "Neue Antwort", [("reply", "Antworten", "arrowshape.turn.up.left"), read]),
+                category("ML_READ", "Neuer Hinweis", [read]),
+                category("ML_QUESTION", "Rückfrage", [("answer", "Antworten", "text.bubble")]),
+                category("ML_YESNO", "Rückfrage", [later, ("yes", "Ja", "checkmark"), ("no", "Nein", "xmark")]),
+                category("ML_APPROVAL", "Freigabe erforderlich", [later, ("allow_once", "Für diesen Lauf erlauben", "checkmark"),
+                                                               ("deny", "Ablehnen", "xmark")])]
+    }
     @Published private(set) var pending: Route?
     @Published var status = ""
     @Published private(set) var enabled = UserDefaults.standard.bool(forKey: "MatoLoop.push.enabled")
@@ -38,6 +76,9 @@ import UserNotifications
     private var token: String?
     private var serial: Task<Void, Never>?
     private var disconnecting = false
+    @Published private(set) var previews = UserDefaults.standard.bool(forKey: "MatoLoop.push.previews")
+    private var refresh: Task<Void, Never>?
+    private var generation = 0
     private struct Registration: Codable {
         let id: UUID
         let store: UUID
@@ -77,6 +118,18 @@ import UserNotifications
 
     func received(token: String) { self.token = token; sync() }
 
+    func setPreviews(_ value: Bool) {
+        generation += 1
+        previews = value
+        status = value ? "Vorschauen werden eingerichtet …" : "Vorschauen sind auf diesem Gerät aus."
+        UserDefaults.standard.set(value, forKey: "MatoLoop.push.previews")
+        if !value {
+            PushPreview.clear()
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        }
+        if enabled, !disconnecting { sync() }
+    }
+
     func sync() {
         let previous = serial
         serial = Task {
@@ -84,12 +137,38 @@ import UserNotifications
             guard enabled, !disconnecting, let token, let instance = InstanceStore.current,
                   SessionCookie.read(instance) != nil else { return }
             do {
-                let (_, response) = try await APIClient(origin: instance.origin).json(serverPath, method: "PUT",
-                    body: ["token": token, "environment": environment])
+                let version = generation
+                var body: [String: Any] = ["token": token, "environment": environment, "interactive": true]
+                let key: Data? = previews ? (registration.flatMap { PushPreview.key(for: $0.id) }
+                    ?? SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }) : nil
+                if let key { body["previewKey"] = key.base64EncodedString() }
+                let api = APIClient(origin: instance.origin)
+                let response: HTTPURLResponse
+                do {
+                    response = try await api.json(serverPath, method: "PUT", body: body).1
+                } catch APIClient.Failure.http(422) {
+                    // Keep basic delivery on servers that predate interactive registration.
+                    response = try await api.json(serverPath, method: "PUT", body: ["token": token, "environment": environment]).1
+                }
                 guard InstanceStore.current == instance,
                       let id = response.value(forHTTPHeaderField: "X-MatoLoop-Push-Subscription").flatMap(UUID.init(uuidString:)) else { return }
                 registration = Registration(id: id, store: instance.storeID, token: token)
-                status = "Für Apple Push registriert."
+                guard version == generation, enabled, !disconnecting else { return }
+                guard response.value(forHTTPHeaderField: "X-MatoLoop-Push-Version") == "1" else {
+                    PushPreview.clear()
+                    status = "Apple Push ist aktiv. Für Vorschauen und Aktionen ist ein Serverupdate nötig."
+                    return
+                }
+                if let key, PushPreview.key(for: id) != key {
+                    do { try PushPreview.save(key: key, subscription: id) }
+                    catch {
+                        setPreviews(false)
+                        status = "Der Schlüssel für die Vorschau konnte nicht gespeichert werden."
+                        return
+                    }
+                }
+                status = key == nil ? "Für Apple Push registriert." : "Verschlüsselte Vorschauen und Direktaktionen sind aktiv."
+                refreshState()
             } catch {
                 status = "Apple Push ist auf diesem Server nicht verfügbar oder noch nicht eingerichtet."
             }
@@ -102,9 +181,7 @@ import UserNotifications
         defer { disconnecting = false }
         await serial?.value
         let old = registration
-        registration = nil
-        pending = nil
-        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        cookieLost()
         guard let old, let instance = InstanceStore.current, old.store == instance.storeID else { return }
         _ = try? await APIClient(origin: instance.origin).json(serverPath, method: "DELETE",
             body: ["token": old.token, "environment": environment])
@@ -122,7 +199,78 @@ import UserNotifications
         return subscription == registration.id && registration.store == instance.storeID
     }
 
-    func cookieLost() { registration = nil; pending = nil; UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
+    func cookieLost() {
+        refresh?.cancel()
+        registration = nil
+        pending = nil
+        generation += 1
+        previews = false
+        status = ""
+        UserDefaults.standard.removeObject(forKey: "MatoLoop.push.previews")
+        PushPreview.clear()
+        let center = UNUserNotificationCenter.current()
+        center.removeAllDeliveredNotifications()
+        center.setBadgeCount(0, withCompletionHandler: nil)
+    }
+
+    func perform(subscription: UUID, action: String, refs: [String], ticket: String, text: String?,
+                 target: [String: String]?) async {
+        guard accepts(subscription: subscription), previews, let instance = InstanceStore.current else { return }
+        var body: [String: Any] = ["subscription": subscription.uuidString, "refs": refs, "ticket": ticket, "action": action]
+        if let text { body["text"] = text }
+        refresh?.cancel()
+        do {
+            _ = try await APIClient(origin: instance.origin).post(serverPath + "/action", body: body)
+            await reconcile(subscription)
+        } catch {
+            guard accepts(subscription: subscription) else { return }
+            // A timeout may follow acceptance. Never replay a decision or a message.
+            let note = UNMutableNotificationContent()
+            note.body = "Aktion nicht bestätigt. Prüfe den aktuellen Stand in MatoLoop."
+            note.userInfo = ["subscriptionId": subscription.uuidString, "target": target ?? [:]]
+            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString,
+                                                                                   content: note, trigger: nil))
+        }
+    }
+
+    func refreshState() {
+        guard let id = registration?.id, accepts(subscription: id) else { return }
+        refresh?.cancel()
+        refresh = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            if !Task.isCancelled { await reconcile(id) }
+        }
+    }
+
+    private func reconcile(_ id: UUID) async {
+        struct State: Decodable { let unread: Int; let active: Set<UUID> }
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+        guard accepts(subscription: id), let instance = InstanceStore.current else { return }
+        var groups = [String: Set<UUID>]()
+        for item in delivered {
+            let info = item.request.content.userInfo
+            guard let raw = info["subscriptionId"] as? String else { continue }
+            if UUID(uuidString: raw) != id {
+                center.removeDeliveredNotifications(withIdentifiers: [item.request.identifier])
+            } else if let refs = info["refs"] as? [String] {
+                groups[item.request.identifier] = Set(refs.compactMap(UUID.init(uuidString:)))
+            }
+        }
+        let refs = Set(groups.values.flatMap { $0 }).map(\.uuidString)
+        guard let data = try? await APIClient(origin: instance.origin).post(serverPath + "/state",
+            body: ["subscription": id.uuidString, "refs": refs]),
+              let state = try? JSONDecoder().decode(State.self, from: data), !Task.isCancelled,
+              accepts(subscription: id) else { return }
+        center.removeDeliveredNotifications(withIdentifiers: groups.compactMap { key, ids in
+            ids.isDisjoint(with: state.active) ? key : nil
+        })
+        // Clearing the badge can also clear delivered alerts. A focused chat may
+        // have a pending request without any corresponding unread inbox item.
+        if state.unread > 0 || state.active.isEmpty {
+            try? await center.setBadgeCount(state.unread)
+        }
+    }
 
     nonisolated static func path(for target: [String: String]) -> String {
         func uuid(_ key: String) -> String? { target[key].flatMap(UUID.init(uuidString:))?.uuidString.lowercased() }

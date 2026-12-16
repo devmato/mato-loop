@@ -144,7 +144,8 @@ async def _send_pending_push(
             sends.append(WebPushService.send(web, payload))
         if native is not None:
             target = _notification_push_target(items[0]) if len(items) == 1 else center_target
-            sends.append(NativePushService.send(native, target or center_target, silent=silent))
+            sends.append(NativePushService.send(native, target or center_target, silent=silent,
+                                                notices={item.id for item in items}))
         return await _send_pushes(user_id, sends)
     return None
 
@@ -185,7 +186,7 @@ async def _remind_pending_requests(user_id: UUID, batch: _PushBatch) -> None:
             tag="pending-requests", target=target,
         )))
     if native is not None:
-        sends.append(NativePushService.send(native, target))
+        sends.append(NativePushService.send(native, target, requests=pending))
     if await _send_pushes(user_id, sends):
         batch.requests.update(pending)
 

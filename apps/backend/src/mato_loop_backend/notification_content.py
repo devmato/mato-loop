@@ -27,11 +27,12 @@ def _token_text(token: Token) -> str:
     return ""
 
 
-def notification_body_preview(body: str | None, *, limit: int = 500) -> str | None:
+def notification_body_preview(body: str | None, *, limit: int = 500, omit_code_blocks: bool = False) -> str | None:
     if not body:
         return None
     text = " ".join(
-        " ".join(_token_text(token) for token in _MARKDOWN.parse(canonical_assistant_content(body))).split()
+        " ".join(_token_text(token) for token in _MARKDOWN.parse(canonical_assistant_content(body))
+                 if not omit_code_blocks or token.type not in {"fence", "code_block"}).split()
     )
     if len(text) > limit:
         prefix = text[:limit - 1]
