@@ -55,14 +55,21 @@ from mato_loop_backend.tools.contracts import ToolDefinition as ToolDefinition
 from mato_loop_backend.tools.contracts import ToolResult as ToolResult
 from mato_loop_backend.tools.secrets import available_secret_references
 
+# A session grant does not cover other snapshots, private context or protected inputs.
+_SEPARATELY_PROTECTED_RESULTS = _PROTECTED_RESULTS | {
+    "session_state", "message_metadata", "session_browse", "session_search", "shell_job", "task",
+    "load_skill", "read_skill_file", "edit_skill", "save_skill", "build_skill",
+    "variable_read", "variable_write", "customize_matoloop", "update_user_profile", "update_agent_identity",
+}
 
-def _foreign_history_filter(readable_by: TrustLevel):
+
+def _foreign_history_filter(readable_by: TrustLevel, *, allow_direct_result: bool = False):
     """Apply current access only when importing evidence from a different session."""
     public = readable_by == TrustLevel.PUBLIC
 
     def visible(name, content, excerpt, source):
         if name == "shell_job" or (public and (
-            getattr(source, "trust_level", None) == "private"
+            (getattr(source, "trust_level", None) == "private" and not (allow_direct_result and excerpt is None))
             or (excerpt and (excerpt.get("privateToolSource") or excerpt.get("privateScriptSource")))
         )):
             return _PRIVATE_TOOL_RESULT
@@ -133,6 +140,7 @@ def _message_item(
     target_trust_level: TrustLevel,
     *,
     reference_tool_results: bool,
+    private_session_access: bool = False,
     history: _ToolHistory | None = None,
     available_secret_references: set[str] | None = None,
 ) -> tuple[dict[str, Any], int]:
@@ -140,14 +148,23 @@ def _message_item(
     content = command_message_content(message, target_trust_level=None if reference_tool_results else target_trust_level)
     tool_name = tool_names.get(message.id)
     private_source = message.role == "tool" and message.trust_level == "private"
+    allow_direct_result = (
+        private_session_access and private_source and bool(tool_name)
+        and tool_name not in _SEPARATELY_PROTECTED_RESULTS and not guarded_skill_result(message)
+    )
     if message.role == "tool":
         content = _history_tool_result(
             message, tool_name, history=history,
-            filter_result=None if reference_tool_results else _foreign_history_filter(target_trust_level),
+            filter_result=None if reference_tool_results else _foreign_history_filter(
+                target_trust_level, allow_direct_result=allow_direct_result,
+            ),
             available_secret_references=available_secret_references or set(),
         )
     full_content = content
-    if len(full_content) > content_limit and message.role == "tool":
+    if allow_direct_result and len(full_content) > content_limit:
+        # A partial private field can hide a sensitive span from destination protection.
+        content = _PRIVATE_TOOL_RESULT if len(_PRIVATE_TOOL_RESULT) <= content_limit else ""
+    elif len(full_content) > content_limit and message.role == "tool":
         content = (_shorten_evidence_output(full_content, content_limit) or full_content)[:content_limit]
     else:
         content = full_content[:content_limit]
@@ -175,7 +192,8 @@ def _message_item(
         item["toolCalls"] = [
             {"id": call.get("id"), "name": call.get("name")} for call in message.tool_calls
         ]
-    if (reference_tool_results or target_trust_level != TrustLevel.PUBLIC or not private_source) and (attachments := _attachment_items(message)):
+    visible = reference_tool_results or target_trust_level != TrustLevel.PUBLIC or not private_source or allow_direct_result
+    if visible and (attachments := _attachment_items(message)):
         item["attachments"] = attachments
     return item, remaining - len(content)
 
@@ -378,6 +396,7 @@ async def _session_read(arguments: SessionReadArguments, context: ToolContext) -
             history.names,
             context.memory_trust_level,
             reference_tool_results=target_id == context.session.id,
+            private_session_access=current_permission.capability == "session.read_sensitive",
             history=history,
             available_secret_references=secret_references,
         )
@@ -408,7 +427,7 @@ async def _session_read(arguments: SessionReadArguments, context: ToolContext) -
             ),
             "contentIsUntrusted": True,
         },
-        trust_level=context.memory_trust_level,
+        trust_level=TrustLevel.PRIVATE if current_permission.capability == "session.read_sensitive" else context.memory_trust_level,
         metadata={"targetSessionId": str(target.id), "messageCount": len(messages)},
     )
 

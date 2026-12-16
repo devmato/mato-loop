@@ -173,7 +173,7 @@ async def complete_model_turn(
     prepared = projection.prepared_request
     if prepared is None:
         raise RuntimeError("Chat context must be prepared before dispatch")
-    request_messages, request_images = prepared.source_messages, prepared.source_images
+    request_messages = prepared.source_messages
     correlation_id = f"model:{model_request}"
     tool_names = {
         call["id"]: call["name"]
@@ -208,7 +208,7 @@ async def complete_model_turn(
                 "timeoutSeconds": request_options["timeout"],
                 "estimatedInputTokens": projection.estimated_input_tokens,
                 "reservedOutputTokens": projection.reserved_output_tokens,
-                "imageCount": len(request_images or ()),
+                "imageCount": prepared.image_count,
                 "messages": [{key: value for key, value in message.items() if key != "provider_data"}
                              for message in request_messages], "tools": schemas,
             },
@@ -220,7 +220,7 @@ async def complete_model_turn(
     try:
         result = await ProviderService.complete(
             db, **request_options,
-            messages=request_messages, image_inputs=request_images,
+            messages=request_messages,
             estimated_input_tokens=projection.estimated_input_tokens,
             counted_input_fingerprint=projection.counted_input_fingerprint,
             reserved_output_tokens=projection.reserved_output_tokens,
@@ -236,6 +236,7 @@ async def complete_model_turn(
             before_transport=before_transport or db.commit,
             usage_context=UsageContext(session.user_id, "chat", session.id, run.id, session.parent_session_id),
             cache_model_request=model_request,
+            cache_checkpoint=projection.context_summary.id if projection.context_summary is not None else None,
             cache_tool_results=cache_tool_results,
         )
     except asyncio.CancelledError:
@@ -264,9 +265,6 @@ async def complete_model_turn(
         raise
     finally:
         runtime._provider_active_runs.discard(run.id)
-        # Direct images passed to dispatch are copies, not the run's retained images.
-        for image in request_images or ():
-            image.data = b""
     diagnostic = result.cache_diagnostic
     if projection.compacted:
         diagnostic.pop("warning", None)

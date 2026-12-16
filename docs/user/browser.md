@@ -39,6 +39,8 @@ Unter Windows wird die Downloadgröße erst nach Abschluss geprüft. Halte ausre
 
 Starte den Entwicklungsserver im richtigen Arbeitsordner und gib dem Agenten seine URL. Er kann die App mit Playwright bedienen, Fehler nachstellen und Änderungen anhand von Seitenzustand und Screenshots prüfen. Über dieselbe Browseransicht kannst du selbst eingreifen. Dauerhafte Playwright-Tests im Projekt bleiben davon unabhängig.
 
+**Screenshots des Agenten bleiben als [interne Bildanhänge](anhaenge-und-medien.md#bildverarbeitung) im Chat.** Blende vertrauliche Inhalte vor der Aufnahme aus. Die Live-Ansicht wird nicht als Bildverlauf gespeichert.
+
 Die URL muss vom ausgewählten Computer aus erreichbar sein. `localhost` bezeichnet diesen Computer, bei Docker-Agents den Agent-Container. Ein Server auf deinem Entwicklungsrechner ist dadurch nicht automatisch erreichbar.
 
 ## Rechte und Risiken

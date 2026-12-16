@@ -2,7 +2,6 @@ import asyncio
 import json
 import wave
 import zipfile
-from copy import deepcopy
 from datetime import UTC, datetime
 from io import BytesIO
 from threading import Event
@@ -17,7 +16,6 @@ from runtime_helpers import _runtime_setup
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import mato_loop_backend.agent.loop as mock_agent_loop
-import mato_loop_backend.agent.run_support as mock_agent_run_support
 import mato_loop_backend.agent.runtime as mock_agent_runtime
 import mato_loop_backend.agent.summarization as mock_agent_summarization
 import mato_loop_backend.agent.titles as mock_agent_titles
@@ -29,8 +27,8 @@ import mato_loop_backend.tools.catalog as mock_tools_catalog
 import mato_loop_backend.tools.files as mock_tools_files
 import mato_loop_backend.tools.media as mock_tools_media
 import mato_loop_backend.tools.sessions as mock_tools_sessions
-from mato_loop_backend.agent.context import ContextManager, record_media_evictions
-from mato_loop_backend.agent.projection import ContextProjection, message_dict
+from mato_loop_backend.agent.context import record_media_evictions
+from mato_loop_backend.agent.projection import _projection_messages, message_dict
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.files.service import RootFileError, RootFileService
 from mato_loop_backend.files.storage import SessionStorage
@@ -52,7 +50,6 @@ from mato_loop_backend.permissions.policy import PermissionDecision
 from mato_loop_backend.providers import service as provider_service
 from mato_loop_backend.providers.base import (
     ProviderError,
-    ProviderImageInput,
     ProviderResult,
     ToolCall,
 )
@@ -592,7 +589,7 @@ async def test_provided_reference_retains_final_revision_without_creating_attach
         db, SimpleNamespace(id=run_id), session, ToolCall("provide", "provide_file", {}),
         content=provided.content, metadata=provided.metadata, attachments=provided.attachments,
         file_actions=provided.file_actions, trust_level=TrustLevel.PUBLIC,
-        ephemeral_output=False, limits=InstanceLimits(), attachment_service=lambda **_kwargs: service,
+        limits=InstanceLimits(), attachment_service=lambda **_kwargs: service,
     )
     files.append_output_revision(source.file_id, b"edited")
     db.scalars.return_value = Mock(all=Mock(return_value=[message]))
@@ -745,219 +742,74 @@ def test_hidden_artifact_references_are_omitted_without_redacting_technical_hist
     assert "Exact technical history remains available." in item["content"]
 
 
-@pytest.mark.parametrize("terminal,vision", [
-    ("completed", True), ("cancelled", True), ("failed", True), ("completed", False),
-    ("bounded-count", True), ("bounded-bytes", True),
-    ("reused-one-image", True), ("reused-two-images", True), ("compacted", True),
-])
-async def test_runtime_ephemeral_images_survive_requests_without_files(
-    tmp_path, monkeypatch, terminal, vision, skill_library,
-):
-
-    reused_ids = terminal.startswith("reused-")
-    db, run, requests, _, _ = await _runtime_setup(
-        monkeypatch,
-        [
-            ProviderResult(tool_calls=[ToolCall("capture", "webfetch", {"url": "https://example.test/one"})]),
-            ProviderResult(tool_calls=[ToolCall("capture" if reused_ids else "next", "webfetch", {"url": "https://example.test/two"})]),
-            ProviderResult(content="Finished.", finish_reason="stop"),
-        ],
-        search_policy=WebSearchPolicy.AVAILABLE, active_supports_image_input=vision,
-    )
-    session = db.get.return_value
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("delegated", [False, True])
+async def test_images_keep_their_serialized_prefix_after_run_finalization(tmp_path, monkeypatch, protected, delegated):
+    session = ChatSession(id=uuid4(), user_id=uuid4(), parent_session_id=uuid4() if delegated else None)
+    run = SimpleNamespace(id=uuid4(), session_id=session.id)
     storage = SessionStorage(tmp_path / "sessions")
     storage.provision(session.id)
-    records = await AgentRuntime._records(db, session.id)
-    if reused_ids:
-        records[:0] = [
-            Message(
-                id=uuid4(), session_id=session.id, role="assistant", content="",
-                tool_calls=[{"id": "capture", "name": "webfetch", "arguments": {"url": "https://example.test/old"}}],
-            ),
-            Message(
-                id=uuid4(), session_id=session.id, role="tool", tool_call_id="capture",
-                content='{"observation":"historical"}', provider_data={},
-            ),
-        ]
-    attachments = []
-
-    def add(item):
-        if isinstance(item, Message):
-            item.id, item.created_at = uuid4(), datetime.now(UTC)
-            records.append(item)
-        elif isinstance(item, MessageAttachment):
-            attachments.append(item)
-
-    db.add.side_effect = add
-    if terminal.startswith("bounded-"):
-        select_images = mock_agent_run_support.select_provider_images
-        limit = ({"max_images": 1} if terminal == "bounded-count" else
-                 {"max_bytes": max(len(png("red")), len(png("blue")))})
-        monkeypatch.setattr(mock_agent_run_support, "select_provider_images",
-                            lambda *args, **kwargs: select_images(*args, **kwargs, **limit))
-    def _mock_value(*args, **kwargs):
-        return RootFileService(*args, session_storage=storage, **kwargs)
-    for _mock_target in (mock_agent_runtime, mock_agent_loop,):
-        monkeypatch.setattr(_mock_target, 'RootFileService', _mock_value)
-    def _mock_value(**kwargs):
-        return AttachmentService(storage, **kwargs)
-    for _mock_target in (mock_agent_runtime, mock_agent_loop, mock_agent_titles,):
-        monkeypatch.setattr(_mock_target, 'AttachmentService', _mock_value)
-
-    async def execute(call, _context, _tool):
-        capture = call.arguments["url"].endswith("/one")
-        return ToolResult(
-            json.dumps({"observation": "capture" if capture else "inspect"}), {}, trust_level=TrustLevel.PRIVATE,
-            attachments=(ToolAttachment(
-                png("red" if capture else "blue"), "image/png", "browser.png", ephemeral=True,
-            ),) if capture or terminal.startswith("bounded-") or terminal == "reused-two-images" else (),
-        )
-
-    monkeypatch.setattr(mock_tools_catalog.tool_registry, "_execute_definition", execute)
-    estimates = []
-    prepare = provider_service.ProviderService.prepare_request
-
-    async def estimate(**kwargs):
-        estimates.append((deepcopy(kwargs["messages"]), deepcopy(kwargs["image_inputs"])))
-        return await prepare(**kwargs)
-
-    monkeypatch.setattr(provider_service.ProviderService, "prepare_request", staticmethod(estimate))
-    build = ContextManager.build
-
-    async def compacted_build(*args, **kwargs):
-        if terminal != "compacted" or len(requests) < 2:
-            return await build(*args, **kwargs)
-        # Simulate compaction removing the source tool exchange, not the active run.
-        messages = [
-            {"role": "system", "content": "Earlier tool exchanges were summarized."},
-            message_dict(records[0]),
-        ]
-        messages, _ = kwargs["observations"]._project(messages, records)
-        return ContextProjection(
-            messages=messages, estimated_input_tokens=await kwargs["estimate_request"](messages),
-            input_budget_tokens=1000,
-        )
-
-    monkeypatch.setattr(ContextManager, "build", compacted_build)
-    complete = provider_service.ProviderService.complete
-    observed = []
-    observed_messages = []
-    direct_references = []
-
-    async def observed_complete(*args, **kwargs):
-        # Optional context candidates may be estimated and rejected before this request.
-        assert (kwargs["messages"], kwargs["image_inputs"]) in estimates
-        for image in kwargs["image_inputs"]:
-            carrier = kwargs["messages"][image.message_index]
-            assert carrier["role"] == "assistant" and not carrier.get("tool_calls")
-        assert all(
-            "Ephemeral tool-result image" not in item["content"]
-            for item in kwargs["messages"] if item["role"] == "tool"
-        )
-        observed.append(deepcopy(kwargs["image_inputs"]))
-        observed_messages.append(deepcopy(kwargs["messages"]))
-        direct_references.extend(kwargs["image_inputs"])
-        if len(observed) == 3 and terminal in {"cancelled", "failed"}:
-            if terminal == "cancelled":
-                raise asyncio.CancelledError
-            raise ProviderError("Test failure", code="provider.requestFailed")
-        return await complete(*args, **kwargs)
-
-    monkeypatch.setattr(provider_service.ProviderService, "complete", staticmethod(observed_complete))
-    if terminal not in {"cancelled", "failed"}:
-        await AgentRuntime._execute_loop(db, run)
-    else:
-        with pytest.raises(asyncio.CancelledError if terminal == "cancelled" else ProviderError):
-            await AgentRuntime._execute_loop(db, run)
-    last_count = 2 if terminal == "reused-two-images" else 1
-    assert [len(images) for images in observed] == ([0, 1, last_count] if vision else [0, 0, 0])
-    if vision:
-        assert observed[1][0].data == png("red")
-        assert all(image.data == b"" for image in direct_references)
-    if vision and last_count:
-        assert observed[-1][0].data == png(
-            "blue" if terminal.startswith("bounded-") else "red"
-        )
-        assert all(images[0].trust_level == "private" for images in observed[1:])
-        carrier = observed_messages[-1][observed[-1][0].message_index]
-        assert carrier["role"] == "assistant" and "Ephemeral tool-result image" in carrier["content"]
-        if reused_ids:
-            sources = [item for item in records if item.role == "assistant" and item.tool_calls][1:]
-            expected = [(1, sources[0], png("red"))]
-            if terminal == "reused-two-images":
-                expected.append((2, sources[1], png("blue")))
-            for image, (request_number, source, data) in zip(observed[-1], expected, strict=True):
-                label = observed_messages[-1][image.message_index]["content"]
-                assert observed_messages[-1][image.message_index - 2]["source_message_id"] == str(source.id)
-                assert image.data == data
-                assert f"model request {request_number}, assistant message {source.id}, call \"capture\"" in label
-    elif not vision:
-        assert "not sent to this model and not saved" in next(
-            item.content for item in records if item.tool_call_id == "capture"
-        )
-    assert attachments == []
-    assert all(pending_attachments(item) == [] for item in records)
-    assert all(not item.attachments for item in records)
-    assert next(item for item in records if item.tool_call_id == "capture" and item.provider_data).provider_data[
-        "_matoloop"
-    ]["fileOutputsPending"] is False
-    assert "base64" not in json.dumps([message_dict(item) for item in records])
-    assert "Image saved" not in json.dumps([message_dict(item) for item in records])
-    assert not any(path.is_file() for path in storage.logical_root_path(session.id, None).rglob("*"))
-    restarted = AsyncMock(return_value=ProviderResult(content="Restarted.", finish_reason="stop"))
-    monkeypatch.setattr(provider_service.ProviderService, "complete", restarted)
-    await AgentRuntime._execute_loop(db, run)
-    assert restarted.await_args.kwargs["image_inputs"] == []
-
-
-@pytest.mark.parametrize("persisted_count", [0, 1, 8])
-def test_ephemeral_projection_shares_the_upload_window(persisted_count):
-    data = png("red")
-    assistant_id = uuid4()
-    messages = [{"role": "user", "content": "Compare my references.", "attachments": [
-        {"id": str(index), "kind": "image", "size_bytes": len(data)}
-        for index in range(persisted_count)
-    ]}, {"role": "assistant", "source_message_id": str(assistant_id), "content": "Inspect."}]
-    original = deepcopy(messages)
-    images = {
-        (assistant_id, 1, "capture", index): ProviderImageInput(0, data, "private", "image/png")
-        for index in range(8)
-    }
-    model = ModelConfig(provider_id=uuid4(), model_id="vision", supports_image_input=True)
-    projected, direct, persisted = mock_agent_run_support._project_ephemeral_images(
-        messages, images, model=model,
-    )
-    assert messages == original
-    assert len(direct) == 8 and not persisted
-    assert all(projected[image.message_index]["role"] == "assistant" for image in direct)
-    assert "base64" not in json.dumps(projected)
-
-
-@pytest.mark.parametrize("serialize,history_key", [(provider_service._chat_body, "messages"), (provider_service._responses_body, "input")])
-async def test_ephemeral_images_preserve_the_provider_prefix_across_tool_rounds(serialize, history_key):
-    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False)
+    service = AttachmentService(storage, run_id=run.id)
+    monkeypatch.setattr(provider_service, "AttachmentService", lambda: AttachmentService(storage))
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = session
+    records = [Message(id=uuid4(), session_id=session.id, role="user", content="Inspect.")]
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible")
     model = ModelConfig(provider_id=provider.id, model_id="vision", supports_image_input=True)
-    source_id = uuid4()
-    messages = [
-        {"role": "system", "content": "Stable instructions"},
-        {"role": "user", "content": "Capture a screenshot"},
-        {"role": "assistant", "source_message_id": str(source_id), "content": "", "tool_calls": [{"id": "capture", "name": "browser_take_screenshot", "arguments": {}}]},
-        {"role": "tool", "tool_call_id": "capture", "content": "Screenshot captured"},
-    ]
-    images = {(source_id, 0, "capture", 0): ProviderImageInput(0, png("red"), "private", "image/png")}
-    bodies = []
-    for index in range(2):
-        projected, direct, persisted = mock_agent_run_support._project_ephemeral_images(messages, images, model=model)
-        prepared = await provider_service.ProviderService.prepare_request(
-            provider=provider, model=model, messages=projected, image_inputs=direct, selected_images=persisted, tools=[],
+    tools = []
+    capture = "webfetch" if delegated else "browser_take_screenshot"
+    for name, color in [(capture, "red"), ("read", "blue"), (capture, "green"), ("mcp_image", "yellow")]:
+        records.append(Message(id=uuid4(), session_id=session.id, role="assistant", content="",
+                               provider_data={"_matoloop": {"runId": str(run.id)}},
+                               tool_calls=[{"id": color, "name": name, "arguments": {}}]))
+        db.add.side_effect = lambda item: setattr(item, "id", uuid4())
+        preview = ToolAttachment(png(color), "image/png", "image.png",
+                                 presentation="result" if name == "mcp_image" else "internal")
+        if name == "read":
+            revision = RootFileService(session.id, session_storage=storage).create_output_file("image.png", preview.data)
+            preview.file_root_id, preview.file_id = session.id, revision.file_id
+            preview.file_revision, preview.file_path = revision.revision, revision.path
+        result, _, _ = await mock_tool_round.persist_tool_result(
+            db, run, session, ToolCall(color, name, {}), content="{}", metadata={}, file_actions=(),
+            attachments=(preview,),
+            trust_level=TrustLevel.PRIVATE, limits=InstanceLimits(),
+            attachment_service=lambda **kwargs: service,
         )
-        bodies.append(serialize(prepared.request))
-        messages.extend([
-            {"role": "assistant", "content": "", "tool_calls": [{"id": str(index), "name": "read", "arguments": {"path": "notes.txt"}}]},
-            {"role": "tool", "tool_call_id": str(index), "content": "Notes"},
-        ])
-    assert "data:image/png;base64," in json.dumps(bodies[0][history_key])
-    assert {**bodies[1], history_key: bodies[1][history_key][:len(bodies[0][history_key])]} == bodies[0]
+        records.append(result)
+        tools.append(result)
+
+    async def wire(active_run_id=None):
+        from mato_loop_backend.agent.context import ContextManager
+
+        messages, selected = ContextManager.provider_inputs(
+            _projection_messages("Stable", None, records, attachment_service=service),
+            model=model, evicted=set(), active_run_id=active_run_id,
+        )
+        prepared = await provider_service.ProviderService.prepare_request(
+            provider=provider, model=model, messages=messages, selected_images=selected, tools=[],
+            pseudonymization_enabled=protected, pseudonymization_key=b"p" * 32,
+        )
+        return (provider_service._chat_body(prepared.request)["messages"],
+                provider_service._responses_body(prepared.request)["input"])
+
+    before = await wire()
+    records.append(Message(id=uuid4(), session_id=session.id, role="user", content="Add details.",
+                           provider_data={"_matoloop": {"continuationRunId": str(run.id)}}))
+    continued = await wire(str(run.id))
+    assert json.dumps((await wire(str(uuid4())))[0]).count("data:image/png;base64,") == 1
+    db.scalars.return_value = Mock(all=Mock(return_value=tools))
+    db.add.side_effect = lambda item: next(t for t in tools if t.id == item.message_id).attachments.append(item)
+    db.get.return_value = session
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=InstanceLimits()))
+    monkeypatch.setattr(mock_agent_runtime, "AttachmentService", lambda **kwargs: AttachmentService(storage, **kwargs))
+    await AgentRuntime._finalize_run_files(db, run)
+    records.extend(Message(id=uuid4(), session_id=session.id, role=role, content=text)
+                   for role, text in [("assistant", "Done."), ("user", "Continue.")])
+    after = await wire()
+    for prefix, pending, followup in zip(before, continued, after, strict=True):
+        assert json.dumps(prefix).count("data:image/png;base64,") == 4
+        assert json.dumps(pending[:len(prefix)]) == json.dumps(prefix)
+        assert json.dumps(followup[:len(prefix)]) == json.dumps(prefix)
 
 
 @pytest.mark.parametrize("export_stl", [False, True])
@@ -1156,7 +1008,7 @@ async def test_runtime_finalizer_uses_session_and_preserves_conflicts(monkeypatc
     finalize.reset_mock(side_effect=True)
     session.parent_session_id = uuid4()
     assert await AgentRuntime._finalize_run_files(db, run) is True
-    finalize.assert_not_awaited()
+    finalize.assert_awaited_once_with(db, session, run.id)
 
 
 async def test_recovery_retries_failed_active_run_file_finalization(monkeypatch):

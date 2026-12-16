@@ -62,6 +62,7 @@ from mato_loop_backend.agent.shell_job_delivery import (
 )
 from mato_loop_backend.agent.skill_context import prepare_skill_context
 from mato_loop_backend.agent.subagents import (
+    apply_delegated_continuation,
     apply_delegation_ceiling,
     delegation_snapshot,
     deliver_updates,
@@ -92,7 +93,7 @@ from mato_loop_backend.models import (
     Project,
 )
 from mato_loop_backend.privacy import shared_protection_cache
-from mato_loop_backend.providers.base import ProviderImageInput, ProviderTurnState, ToolCall
+from mato_loop_backend.providers.base import ProviderTurnState, ToolCall
 from mato_loop_backend.providers.reasoning import reasoning_profile
 from mato_loop_backend.providers.service import ProviderService, UnresolvedToolPlaceholder
 from mato_loop_backend.providers.token_counting import ChatUsageSample
@@ -161,7 +162,6 @@ async def execute_loop_body(
     db: AsyncSession,
     run: AgentRun,
     visible_response: _VisibleResponse | None,
-    ephemeral_images: dict[tuple[UUID, int, str, int], ProviderImageInput],
     one_time_secrets: dict[UUID, str],
 ) -> None:
     run_secret_refs: dict[str, str] = {}
@@ -320,12 +320,19 @@ async def execute_loop_body(
             model_repair_hint = None
             privacy_repair_notice_pending = False
             tool_repair_finalization = False
-            if await cls._apply_continuation_profile(db, run):
+            if delegated:
+                changed = await apply_delegated_continuation(cls, db, run, chat_session)
+                ceiling = await delegation_snapshot(db, run, chat_session)
+            else:
+                changed = await cls._apply_continuation_profile(db, run)
+            if changed:
                 agent_profile_id = run.agent_profile_id
                 prompt_agent_profile = await load_agent_profile(db, chat_session.user_id, agent_profile_id)
                 ai_settings = apply_session_ai(await load_effective_ai(db, chat_session.user_id), chat_session, agent_profile_id)
                 model = agent_run_support._model_for_id(ai_settings, run.model_config_id)
-                provider = agent_run_support._provider_for_model(ai_settings, model)
+                provider = agent_run_support._provider_for_model(ai_settings, model) if model else None
+                if provider is None or not model.supports_tools:
+                    raise AgentRunError("session.modelUnavailable")
                 model_trust_level = TrustLevel(run.trust_level)
                 run_pseudonymization_enabled = run.pseudonymization_enabled
                 model_reasoning_profile = reasoning_profile(model.model_id, model.discovery_metadata)
@@ -334,7 +341,8 @@ async def execute_loop_body(
                 pseudonymization_key = CredentialCipher().derive_key(
                     b"matoloop:privacy-session:v1\0" + chat_session.user_id.bytes + chat_session.id.bytes
                 ) if run_pseudonymization_enabled else secrets.token_bytes(32)
-                tool_call_limit = prompt_agent_profile.max_tool_calls
+                if not delegated:
+                    tool_call_limit = prompt_agent_profile.max_tool_calls
                 budget_finalization = tool_call_limit is not None and tool_calls_used >= tool_call_limit
                 provider_turn_state = ProviderTurnState()
             repository_read_cache.clear()
@@ -760,7 +768,6 @@ async def execute_loop_body(
         if media_user is not None and not pdf_prepared:
             pdf_context, reload_pdf_attachments = await prepare_pdf_attachments(
                 media_user, AttachmentService(settings=instance_limits),
-                ephemeral_images=ephemeral_images,
                 supports_images=model.supports_image_input,
                 trust=model_trust_level, handler=pdf_handler,
             )
@@ -807,7 +814,6 @@ async def execute_loop_body(
                 memory_read_enabled=memory_state.read_enabled,
                 request_options=request_options,
                 previous_chat_usage=provider_turn_state.chat_usage,
-                ephemeral_images=ephemeral_images,
                 attachment_service=AttachmentService,
                 session_automations=await AutomationService.session_definitions(db, chat_session) if not delegated else None,
                 repository_context_loader=repository_context_loader,
@@ -845,9 +851,6 @@ async def execute_loop_body(
             await db.commit()
             if overlapping or sent_order:
                 sent_order = tuple(item.id for item in records)
-            for key in projection.media_evictions:
-                if not isinstance(key, str):
-                    ephemeral_images.pop(key).data = b""
 
         try:
             model_turn = await complete_model_turn(
@@ -1203,7 +1206,6 @@ async def execute_loop_body(
                 session_read_cursors=session_read_cursors,
                 one_time_secrets=one_time_secrets,
                 run_secret_refs=run_secret_refs,
-                ephemeral_images=ephemeral_images,
                 model_request=model_request, diagnostics_active=diagnostics_active,
                 next_helper_request=next_helper_request,
                 count_helper_request=count_helper_request,

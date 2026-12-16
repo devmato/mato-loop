@@ -36,7 +36,7 @@ from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
 from mato_loop_backend.events import run_events
 from mato_loop_backend.media.attachments import AttachmentService
 from mato_loop_backend.models import AgentRun, ChatSession, Message
-from mato_loop_backend.providers.base import ProviderError, ProviderImageInput
+from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.output_budget import allocate_output_tokens, output_token_limit
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.token_counting import ChatUsageSample
@@ -71,7 +71,6 @@ async def build_turn_context(
     memory_turn: MemoryTurn,
     memory_read_enabled: bool,
     request_options: dict[str, Any],
-    ephemeral_images: dict[tuple[UUID, int, str, int], ProviderImageInput],
     attachment_service: type[AttachmentService],
     session_automations: list[dict[str, Any]] | None = None,
     repository_context_loader: Callable[..., Awaitable[str]] | None = None,
@@ -184,8 +183,7 @@ async def build_turn_context(
     server_counts: dict[str, int] = {}
     counting_available: bool | None = None
     prepared_request = None
-    media_evictions: set[str | tuple[UUID, int, str, int]] = set()
-    message_order = {str(record.id): index for index, record in enumerate(records)}
+    media_evictions: set[str] = set()
     preparation = {"requestPreparationMs": 0, "requestPreparationCount": 0, "requestPreparationReuseCount": 0}
     usage_calibration = "not-evaluated"
 
@@ -194,12 +192,11 @@ async def build_turn_context(
         started = time.monotonic()
         previous = prepared_request
         media_evictions.clear()
-        messages, images, selected_images = ContextManager.provider_inputs(
-            messages, ephemeral_images, model=model, evicted=media_evictions,
-            message_order=message_order,
+        messages, selected_images = ContextManager.provider_inputs(
+            messages, model=model, evicted=media_evictions, active_run_id=str(run_id),
         )
         prepared_request = await ProviderService.prepare_request(
-            messages=messages, image_inputs=images, selected_images=selected_images,
+            messages=messages, selected_images=selected_images,
             prepared_request=prepared_request, **request_options,
         )
         preparation["requestPreparationMs"] += round((time.monotonic() - started) * 1000)

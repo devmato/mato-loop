@@ -1,6 +1,6 @@
 from argparse import Namespace
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -76,11 +76,15 @@ async def test_prepare_uses_general_profile_for_ai_defaults(monkeypatch) -> None
 
 
 def test_budget_is_reserved_before_each_send(tmp_path):
+    assert session_cache_eval._upstream('api.individual.githubcopilot.com') == 'copilot'
+    assert session_cache_eval._upstream('chatgpt.com') == 'codex'
     path = tmp_path / 'ledger'
     session_cache_eval.initialize(path, 0, 1)
     session_cache_eval.reserve(path, 'copilot', 'auxiliary')
     with pytest.raises(RuntimeError, match='budget exhausted'):
         session_cache_eval.reserve(path, 'copilot', 'model')
+    with pytest.raises(RuntimeError, match='budget exhausted: compatible'):
+        session_cache_eval.reserve(path, 'compatible', 'model')
 
 
 def test_first_checkpoint_requires_cache_reads_on_the_result_that_was_kept():
@@ -93,16 +97,42 @@ def test_first_checkpoint_requires_cache_reads_on_the_result_that_was_kept():
     assert session_cache_eval._accepted_summaries_hit_cache(rows)
 
 
-@pytest.mark.parametrize("input_tokens,final_round,batch_reads,passed", [
-    (270_000, 3, False, True), (None, 3, False, False),
-    (270_000, None, False, False), (270_000, 3, True, False),
+@pytest.mark.parametrize("input_tokens,final_round,batch_reads,follow_send,passed", [
+    (270_000, 3, False, None, True), (None, 3, False, None, False),
+    (270_000, None, False, None, False), (270_000, 3, True, None, False),
+    (90_000, 3, False, 'full', True), (90_000, 3, False, 'delta', False),
+    (90_000, 3, False, 'model', True),
 ])
-async def test_sequential_reads_require_one_call_per_round_and_measured_size(monkeypatch, input_tokens, final_round, batch_reads, passed):
-    evaluator = SessionCacheEvaluator(Namespace(history_batches=2, tool_rounds=2))
+async def test_sequential_reads_require_one_call_per_round_and_measured_size(
+    monkeypatch, tmp_path, input_tokens, final_round, batch_reads, follow_send, passed,
+):
+    http = follow_send == 'model'
+    evaluator = SessionCacheEvaluator(Namespace(history_batches=2, tool_rounds=2,
+                                                adapter='openai-compatible' if http else 'openai-codex',
+                                                follow_up_transport='http' if http else 'reconnect' if follow_send else None))
+    evaluator.trigger = 231_200
     evaluator._json = AsyncMock(side_effect=[{"preferredExecutionAgentId": None}, {"session": {"id": str(uuid4())}}, {}])
     evaluator._send = AsyncMock(return_value=uuid4())
-    evaluator._record = AsyncMock(return_value={"passed": True, "inputTokens": input_tokens, "modelRequest": final_round})
-    db = AsyncMock()
+    evaluator._record = AsyncMock(side_effect=[
+        {"passed": True, "inputTokens": input_tokens, "modelRequest": final_round},
+        {"passed": True, "modelRequest": 1, "cacheComparison": {"comparison": "append"}},
+    ])
+    if follow_send:
+        ledger = str(tmp_path / 'ledger')
+        session_cache_eval.initialize(ledger, 0 if http else 4, 0, compatible=4 if http else 0)
+        monkeypatch.setenv('MATO_LOOP_CACHE_EVAL_LEDGER', ledger)
+        monkeypatch.setattr(session_cache_eval.asyncio, 'sleep', AsyncMock())
+
+        sends = iter([['model'] * 3 if http else ['full', 'delta', 'delta'], [follow_send]])
+
+        def send(_sid, _prompt):
+            for kind in next(sends):
+                session_cache_eval.reserve(ledger, 'compatible' if http else 'codex', kind)
+            return uuid4()
+
+        evaluator._send.side_effect = send
+    db = AsyncMock(add_all=Mock())
+    db.scalar.return_value = 0
 
     @asynccontextmanager
     async def session_factory():
@@ -120,8 +150,8 @@ async def test_sequential_reads_require_one_call_per_round_and_measured_size(mon
 
     db.scalars.side_effect = run_records
     monkeypatch.setattr(session_cache_eval, "AsyncSessionFactory", session_factory)
-    [row] = await evaluator.long_history()
-    assert (row["passed"], row["inputTokens"]) == (passed, input_tokens)
+    rows = await evaluator.long_history()
+    assert (len(rows), rows[-1]["passed"], rows[0]["inputTokens"]) == (2 if follow_send else 1, passed, input_tokens)
 
 
 async def test_backend_rejects_eval_ledger_outside_dev(monkeypatch, tmp_path):

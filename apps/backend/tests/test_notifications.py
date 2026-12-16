@@ -785,7 +785,7 @@ async def test_response_notification_uses_persisted_current_run_tool_outcome(req
                     await persist_tool_result(
                         db, SimpleNamespace(id=uuid4()) if outcome == "other_run" else run, session, call,
                         content=result.content, metadata=result.metadata, attachments=(), file_actions=(),
-                        trust_level=TrustLevel.PUBLIC, ephemeral_output=False,
+                        trust_level=TrustLevel.PUBLIC,
                         limits=InstanceLimits(), attachment_service=AttachmentService,
                     )
                 message = Message(

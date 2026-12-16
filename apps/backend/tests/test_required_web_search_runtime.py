@@ -2969,6 +2969,8 @@ async def test_pdf_vision_prefers_active_model_then_configured_fallback(
     await AgentRuntime._execute_loop(db, run)
 
     assert len(requests) == 3
+    assert requests[1]["target_trust_level"] == TrustLevel.PUBLIC
+    assert requests[1]["image_inputs"][0].trust_level == ("private" if private_active else "public")
     assert requests[1]["model"].model_id == expected_model
     assert requests[1]["tool_choice"] == "none"
     assert requests[1]["image_inputs"][0].message_index == 1

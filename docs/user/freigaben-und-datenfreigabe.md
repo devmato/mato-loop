@@ -76,6 +76,8 @@ Zum Verlauf gehören neben Nachrichten und Zusammenfassungen auch bereits überm
 
 Auch dauerhaft gespeicherte Kontextnotizen, der Status offener Rückfragen und Freigabeanfragen sowie nach dem Wechsel eintreffende Shell-Ergebnisse dieser Session können für das neue Modell sichtbar sein. Der Wechsel ändert weder die Vertraulichkeit der Session noch erteilt er Zugriffsrechte. Geschützte Eingaben bleiben verborgen. Andere Sessions, private Erinnerungen und Profilfelder werden nicht neu zugänglich.
 
+Subagenten arbeiten in eigenen Sessions. Der Hauptchat erhält ihre Ergebnisse und Rückfragen, nicht automatisch ihren gesamten Verlauf. Wechselst du das Modell, läuft die aktuelle Arbeit zunächst weiter. Bei der nächsten Anweisung an den Subagenten kann das neu gewählte Modell dessen bisherigen Verlauf einschließlich Bildern erhalten. Die bisherigen Berechtigungsgrenzen bleiben bestehen.
+
 **Ein Widerruf löscht keine bereits übermittelten Inhalte.** Entziehst du den Zugriff auf einen Computer oder Ordner oder deaktivierst du einen Skill, können frühere Pfade, Dateiauszüge, Repository-Regeln und Skilltexte im Verlauf bleiben. Sie erteilen keine Rechte und setzen aufgehobene Regeln nicht wieder in Kraft. Für neue Zugriffe gelten die aktuellen Rechte, auch wenn der Agent in derselben Session weitere Seiten eines geschützten Skill-Ergebnisses abruft.
 
 Für einen privaten Verlauf setzt MatoLoop nicht automatisch ein öffentliches Standardmodell als Chatmodell ein. **Hilfsmodelle** dürfen dagegen die für ihren eingestellten Zweck benötigten Daten ohne weitere Rückfrage verarbeiten. So kann auch ein öffentliches Modell für die Kontextkomprimierung privaten Verlauf erhalten. Prüfe deshalb auch deine [Standardmodelle](provider-und-modelle.md#standardmodelle-und-sessionvorlagen).
@@ -85,6 +87,8 @@ Für einen privaten Verlauf setzt MatoLoop nicht automatisch ein öffentliches S
 Unter **Session > Session-Einstellungen > Vertraulichkeit** stufst du den gesamten Verlauf als **Privat** oder **Öffentlich** ein. Beim ersten Senden übernimmt die Session die wirksame Einstufung des gewählten Modells, sofern du sie nicht vorher ausdrücklich gesetzt hast. Spätere Modellwechsel ändern sie nicht. Die Einstufung erscheint nicht mehr an einzelnen Nachrichten und teilt die Session nicht mit anderen Nutzern.
 
 Private Modelle können eigene Sessions beider Einstufungen mit normalen Leserechten nutzen. Öffentliche Modelle erhalten automatisch nur öffentliche Sessions, einschließlich Titel und Vorschauen. Das gezielte Lesen einer anderen privaten Session oder eine Suche/Auflistung einschließlich privater Sessions benötigt **Vertrauliche Daten lesen**. Öffentliche Modelle sollen private Sessions nur auf ausdrückliche Nutzeranfrage einbeziehen. Die eigene aktuelle Session bleibt durch deine Modellwahl freigegeben.
+
+Beim gezielten Lesen kann der freigegebene Ausschnitt auch gewöhnliche Tool-Ergebnisse und Dateiverweise enthalten. Die Freigabe für diese Session erlaubt weder die Suche in weiteren privaten Chats noch das Öffnen der genannten Dateien. Dafür gelten eigene Berechtigungen.
 
 Neue Erinnerungen aus privaten Sessions sind beim Abruf nur für private Modelle sichtbar; öffentliche Sessions erzeugen für beide Modellbereiche sichtbare Erinnerungen. Bereits erzeugte Erinnerungen werden beim Umstellen nicht verändert. **Privat → Öffentlich** betrifft auch den bisherigen Verlauf und verlangt eine Bestätigung. **Öffentlich → Privat** holt bereits übertragene Daten nicht zurück.
 

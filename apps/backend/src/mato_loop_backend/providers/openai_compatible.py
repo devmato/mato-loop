@@ -27,6 +27,8 @@ from mato_loop_backend.providers.base import (
     ReasoningDeltaCallback,
     ReportedUsageReader,
     ToolCall,
+    replay_data,
+    tool_arguments_json,
 )
 from mato_loop_backend.providers.reasoning import (
     TaggedReasoningStream,
@@ -314,21 +316,16 @@ def _chat_messages(
                     "type": "function",
                     "function": {
                         "name": call["name"],
-                        "arguments": json.dumps(call.get("arguments") or {}, ensure_ascii=True, sort_keys=True),
+                        "arguments": tool_arguments_json(call),
                     },
                 }
                 for call in message["tool_calls"]
             ]
-        provider_data = message.get("provider_data") or {}
-        if (
-            message["role"] == "assistant"
-            and bool(continuation_scope)
-            and provider_data.get("continuation_scope") == continuation_scope
-        ):
-            if isinstance(provider_data.get("chat_reasoning_details"), list):
-                item["reasoning_details"] = provider_data["chat_reasoning_details"]
-            if isinstance(provider_data.get("chat_reasoning_content"), str):
-                item["reasoning_content"] = provider_data["chat_reasoning_content"]
+        saved = replay_data(message, continuation_scope)
+        if isinstance(details := saved.get("chat_reasoning_details"), list):
+            item["reasoning_details"] = _ordered_replay(details)
+        if isinstance(reasoning := saved.get("chat_reasoning_content"), str):
+            item["reasoning_content"] = reasoning
         if leading_system and item["role"] == "system" and converted:
             converted[0]["content"] += "\n\n" + item["content"]
         else:
@@ -458,39 +455,25 @@ def _responses_input(
                 }
             )
         else:
-            scope_matches = bool(continuation_scope) and provider_data.get(
-                "continuation_scope"
-            ) == continuation_scope
-            replay_items = provider_data.get("responses_output_items") if scope_matches else None
-            if isinstance(replay_items, list):
-                replay_items = [
-                    _ordered_replay({**item, "summary": []})
-                    if isinstance(item, dict) and item.get("type") == "reasoning" and not isinstance(item.get("summary"), list)
-                    else _ordered_replay(item)
-                    for item in replay_items
-                    if not (omit_reasoning and isinstance(item, dict) and item.get("type") == "reasoning")
-                ]
-            if (
-                role == "assistant"
-                and not has_tool_calls
-                and isinstance(replay_items, list)
-                and any(isinstance(item, dict) and item.get("type") != "reasoning" for item in replay_items)
-            ):
-                items.extend(item for item in replay_items if isinstance(item, dict))
+            saved_data = replay_data(message, continuation_scope)
+            replay_items = []
+            raw_items = saved_data.get("responses_output_items")
+            for entry in raw_items if isinstance(raw_items, list) else ():
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("type") == "reasoning":
+                    if omit_reasoning:
+                        continue
+                    if not isinstance(entry.get("summary"), list):
+                        entry = {**entry, "summary": []}
+                replay_items.append(_ordered_replay(entry))
+            if not has_tool_calls and any(entry.get("type") != "reasoning" for entry in replay_items):
+                items.extend(replay_items)
             else:
-                replayed_reasoning = [
-                    item
-                    for item in replay_items or []
-                    if isinstance(item, dict) and item.get("type") == "reasoning"
-                ]
-                if role == "assistant":
-                    items.extend(replayed_reasoning)
-                encrypted_reasoning = (
-                    provider_data.get("reasoning_encrypted_content")
-                    if scope_matches and not replayed_reasoning and not omit_reasoning
-                    else None
-                )
-                if role == "assistant" and encrypted_reasoning:
+                replayed_reasoning = [entry for entry in replay_items if entry.get("type") == "reasoning"]
+                items.extend(replayed_reasoning)
+                encrypted_reasoning = saved_data.get("reasoning_encrypted_content")
+                if encrypted_reasoning and not replayed_reasoning and not omit_reasoning:
                     items.append(
                         {
                             "type": "reasoning",
@@ -503,10 +486,10 @@ def _responses_input(
                     item = {"role": role, "content": [{"type": content_type, "text": content}]}
                     if role == "assistant" and (continuation_scope or {}).get("adapterType") == "openai-codex":
                         if has_tool_calls and (message.get("codex_commentary") is True or any(
-                            isinstance(saved, dict) and saved.get("role") == "assistant"
+                            saved.get("role") == "assistant"
                             and saved.get("phase") == "commentary"
                             and saved.get("content") == item["content"]
-                            for saved in replay_items or []
+                            for saved in replay_items
                         )):
                             item["phase"] = "commentary"
                         elif not has_tool_calls and message.get("codex_final_answer") is True:
@@ -518,7 +501,7 @@ def _responses_input(
                             "type": "function_call",
                             "call_id": call["id"],
                             "name": call["name"],
-                            "arguments": json.dumps(call.get("arguments") or {}, ensure_ascii=True, sort_keys=True),
+                            "arguments": tool_arguments_json(call),
                         }
                     )
         if reasoning_token_estimates is not None and role == "assistant":

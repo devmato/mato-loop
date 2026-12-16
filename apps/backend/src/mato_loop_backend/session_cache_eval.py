@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 import httpx
 from sqlalchemy import func, select
 
+from mato_loop_backend.agent.context import input_limits
 from mato_loop_backend.agent.projection import checkpoint_header
 from mato_loop_backend.auth.sessions import create_login_session, remove_login_session
 from mato_loop_backend.config import get_runtime_config
@@ -28,16 +29,19 @@ from mato_loop_backend.models import (
     TokenUsage,
     UserAccount,
 )
+from mato_loop_backend.providers.responses_socket import IDLE_TIMEOUT_SECONDS
 from mato_loop_backend.sessions.service import ACTIVE_RUN_STATUSES
 from mato_loop_backend.settings import (
+    SettingsStore,
     effective_model_pseudonymization,
     effective_model_trust,
     load_effective_ai,
 )
-from mato_loop_backend.settings.models import ReasoningEffort
+from mato_loop_backend.settings.models import AgentRuntimeSettings, ReasoningEffort
 
 TERMINAL_RUN_STATUSES = {"completed", "failed", "cancelled"}
 TERMINAL_TITLE_STATUSES = {"completed", "failed", "skipped"}
+_TRANSPORT_PROVIDERS = {"openai-codex": "codex", "github-copilot": "copilot", "openai-compatible": "compatible"}
 DEFAULT_MODELS = {
     "anthropic": "claude-haiku-5-5",
     "lemonade": "Qwen3.6-35B-A3B-MTP-GGUF",
@@ -126,6 +130,13 @@ class SessionCacheEvaluator:
                     f"{requested_model!r}, found {len(candidates)}."
                 )
             model, provider = candidates[0]
+            if self.args.follow_up_transport:
+                _, self.trigger = input_limits(model, await SettingsStore.load(db, AgentRuntimeSettings))
+                if self.trigger < 50_000:
+                    raise RuntimeError('Insufficient headroom for the synthetic replay scenario.')
+                # The inventory is token dense. Leave room for schemas, results and background preparation.
+                if self.args.history_batches is None:
+                    self.args.history_batches = max(self.args.tool_rounds, self.trigger // 8_000)
             title_model = next(
                 (
                     item
@@ -283,6 +294,7 @@ class SessionCacheEvaluator:
             "offeredToolCount": performance.get("offeredToolCount"),
             "estimatedInputTokens": performance.get("estimatedInputTokens"),
             "contextPreparationMs": performance.get("contextPreparationMs"),
+            "backgroundCompaction": (performance.get("contextPreparation") or {}).get("backgroundCompaction"),
             "timeToFirstSignalMs": performance.get("timeToFirstSignalMs"),
             "providerDurationMs": performance.get("providerDurationMs"),
             "elapsedSeconds": round(time.monotonic() - started, 3),
@@ -300,7 +312,7 @@ class SessionCacheEvaluator:
         await self._json('PATCH', f'/sessions/{sid}', payload={'title': 'Long synthetic cache check'})
         # Seed completed exchanges only; every measured follow-up goes through ordinary admission and transport.
         messages = []
-        for i in range(self.args.history_batches):
+        for i in range(self.args.history_batches or 34):
             name = 'shell_run'
             evidence = '\n'.join(f'Row {i}.{n}: rack {n % 9}, units {i+n}, checked.' for n in range(135))
             messages.extend([('user', {'content': 'Inspect this synthetic inventory batch.'}),
@@ -321,6 +333,10 @@ class SessionCacheEvaluator:
             prompt = ("Test sequential retrieval. Read these tool result IDs in order, exactly one session_tool_result_read per model round. "
                       "Wait for each result before requesting the next. Use offset 4000. Do not run shell commands. "
                       "When all reads are complete reply only OK. IDs: " + ', '.join(ids))
+            mode = self.args.follow_up_transport
+            if mode:
+                ledger = os.environ['MATO_LOOP_CACHE_EVAL_LEDGER']
+                baseline = _send_count(ledger)
             started = time.monotonic()
             rid = await self._send(sid, prompt)
             row = await self._record(turn=1, phase='sequential_reads', expected='OK', session_id=sid, run_id=rid,
@@ -330,6 +346,8 @@ class SessionCacheEvaluator:
                     Message.session_id == sid, Message.role.in_(('assistant', 'tool')),
                     Message.provider_data['_matoloop']['runId'].astext == str(rid),
                 ).order_by(Message.created_at, Message.id)))
+                if mode:
+                    row['checkpoints'] = await db.scalar(select(func.count(ContextSummary.id)).where(ContextSummary.session_id == sid))
             call_rounds = [(record.provider_data['_matoloop']['performance']['modelRequest'], [
                 (call['name'], call['arguments'].get('message_id')) for call in record.tool_calls
             ]) for record in records if record.role == 'assistant' and record.tool_calls]
@@ -343,13 +361,51 @@ class SessionCacheEvaluator:
                     if isinstance(payload, dict) and 'messageId' in payload:
                         read_ids.append(payload['messageId'])
             row['verifiedReads'] = len(read_ids)
+            if mode:
+                row['triggerTokens'] = self.trigger
+                row['roundUsage'] = [
+                    {key: record.provider_data.get('usage', {}).get(key) for key in (
+                        'input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens',
+                    )} for record in records if record.role == 'assistant'
+                ]
+                row['passed'] &= not row['checkpoints'] and all(
+                    record.provider_data['_matoloop'].get('performance', {}).get('contextPreparation', {}).get('backgroundCompaction') is None
+                    for record in records if record.role == 'assistant'
+                )
             row['passed'] &= (
                 read_ids == ids
                 and call_rounds == [(i, [('session_tool_result_read', id_)]) for i, id_ in enumerate(ids, 1)]
                 and type(row['modelRequest']) is int and row['modelRequest'] == len(ids) + 1
-                and type(row['inputTokens']) is int and row['inputTokens'] >= 250_000
+                and type(row['inputTokens']) is int
+                and (self.trigger // 5 <= row['inputTokens'] < self.trigger if mode else row['inputTokens'] >= 250_000)
             )
-            return [row]
+            if not mode or not row['passed']:
+                return [row]
+            if mode == 'reconnect':
+                # The backend owns the sockets, not this CLI process. Let its idle timer expire.
+                print('Waiting for the provider socket to expire.', flush=True)
+                await asyncio.sleep(IDLE_TIMEOUT_SECONDS + 1)
+            started = time.monotonic()
+            follow_up = await self._send(sid, 'Reply with only OK. Do not call tools.')
+            follow = await self._record(turn=2, phase=mode, expected='OK', session_id=sid, run_id=follow_up,
+                                        started=started, previous=row)
+            with closing(sqlite3.connect(f'file:{ledger}?mode=ro', uri=True)) as db:
+                sends = [kind for (kind,) in db.execute(
+                    'SELECT kind FROM sends WHERE rowid > ? AND provider = ? AND kind != ? ORDER BY rowid',
+                    (baseline, _TRANSPORT_PROVIDERS[self.args.adapter], 'auxiliary'),
+                )]
+            expected = (['model'] * (len(ids) + 2) if mode == 'http' else
+                        ['full'] + ['delta'] * len(ids) + ['full' if mode == 'reconnect' else 'delta'])
+            follow['observedSends'] = sends
+            async with AsyncSessionFactory() as db:
+                follow['checkpoints'] = await db.scalar(select(func.count(ContextSummary.id)).where(ContextSummary.session_id == sid))
+                follow['compactionRequests'] = await db.scalar(select(func.count(TokenUsage.id)).where(
+                    TokenUsage.session_id == sid, TokenUsage.purpose == 'compaction'))
+            follow['passed'] &= (sends == expected and follow['modelRequest'] == 1
+                                 and not follow.get('backgroundCompaction')
+                                 and not follow['checkpoints'] and not follow['compactionRequests']
+                                 and (follow['cacheComparison'] or {}).get('comparison') == 'append')
+            return [row, follow]
         rows = []
         extras = [''] * self.args.history_turns
         extras[min(2, len(extras) - 1)] = 'inventory checks passed.\n' * 1600
@@ -519,7 +575,7 @@ async def run(args: argparse.Namespace) -> int:
         await engine.dispose()
     with closing(sqlite3.connect(ledger)) as db:
         sends = list(db.execute('SELECT provider,kind,count(*) FROM sends GROUP BY provider,kind'))
-    Path(args.output).write_text(json.dumps({'passed': passed, 'records': rows, 'campaignSends': sends,
+    Path(args.output).write_text(json.dumps({'passed': passed, 'model': evaluator.model_metadata, 'records': rows, 'campaignSends': sends,
                                             'cleanupFailures': failures}, indent=2) + '\n')
     return int(not passed or bool(failures))
 
@@ -529,12 +585,12 @@ def _send_count(path):
         return db.execute('SELECT count(*) FROM sends').fetchone()[0]
 
 
-def initialize(path, codex, copilot):
+def initialize(path, codex, copilot, *, compatible=0):
     Path(path).touch(mode=0o600, exist_ok=False)
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE budget(provider TEXT PRIMARY KEY, remaining INTEGER NOT NULL CHECK(remaining>=0))")
         db.execute("CREATE TABLE sends(provider TEXT, kind TEXT, size INTEGER)")
-        db.executemany("INSERT INTO budget VALUES(?,?)", [("codex", codex), ("copilot", copilot)])
+        db.executemany("INSERT INTO budget VALUES(?,?)", [("codex", codex), ("copilot", copilot), ("compatible", compatible)])
 
 
 def reserve(path, provider, kind, size=None):
@@ -545,6 +601,14 @@ def reserve(path, provider, kind, size=None):
         if remaining.rowcount != 1:
             raise RuntimeError(f"System eval upstream budget exhausted: {provider}")
         db.execute("INSERT INTO sends(provider,kind,size) VALUES(?,?,?)", (provider, kind, size))
+
+
+def _upstream(host: str) -> str | None:
+    if host in {"chatgpt.com", "auth.openai.com"}:
+        return "codex"
+    if host in {"api.github.com", "github.com"} or host.endswith(".githubcopilot.com"):
+        return "copilot"
+    return None
 
 
 def install(path):
@@ -558,14 +622,9 @@ def install(path):
 
     async def send(client, request):
         host = request.url.host
-        if host in {"chatgpt.com", "auth.openai.com"}:
-            provider = "codex"
-        elif host in {"api.github.com", "github.com"} or host.endswith(".githubcopilot.com"):
-            provider = "copilot"
-        elif host == os.environ.get("MATO_LOOP_CACHE_EVAL_COMPATIBLE_HOST") or request.url.path.endswith(("/responses", "/chat/completions")):
+        provider = _upstream(host)
+        if not provider and (host == os.environ.get("MATO_LOOP_CACHE_EVAL_COMPATIBLE_HOST") or request.url.path.endswith(("/responses", "/chat/completions"))):
             provider = "compatible"
-        else:
-            provider = None
         if provider:
             kind = "model" if request.url.path.endswith(("/responses", "/chat/completions")) else "auxiliary"
             reserve(path, provider, kind, len(request.content))
@@ -573,7 +632,10 @@ def install(path):
 
     async def send_json(socket, data, **kwargs):
         if isinstance(data, dict) and data.get("type") == "response.create":
-            reserve(path, "codex", "delta" if data.get("previous_response_id") else "full", len(json.dumps(data).encode()))
+            provider = _upstream(socket._response.url.host)
+            if not provider:
+                raise RuntimeError('Unknown Responses WebSocket destination in system eval')
+            reserve(path, provider, "delta" if data.get("previous_response_id") else "full", len(json.dumps(data).encode()))
         return await ws(socket, data, **kwargs)
 
     httpx.AsyncHTTPTransport.handle_async_request = send
@@ -597,7 +659,9 @@ def parser() -> argparse.ArgumentParser:
     value.add_argument('--marker', help='Expected contents of cache-marker.txt on the second test computer')
     value.add_argument('--long-history', action='store_true', help='Measure repeated turns near the compaction boundary')
     value.add_argument('--tool-rounds', type=int, default=0, choices=range(16), help='Use a single long-history run with sequential synthetic result reads instead of checkpoint turns')
-    value.add_argument('--history-batches', type=int, default=34, help='Synthetic exchange count for --long-history')
+    value.add_argument('--follow-up-transport', choices=('delta', 'reconnect', 'http'),
+                       help='Verify one follow-up after tool rounds; use http for Chat Completions')
+    value.add_argument('--history-batches', type=int, help='Synthetic exchanges (default: model-relative for transport checks, otherwise 34)')
     value.add_argument('--history-turns', type=int, default=5, choices=range(2, 6),
                        help='Measured --long-history turns; the third, or last, adds growth that triggers compaction')
     return value
@@ -606,8 +670,13 @@ def parser() -> argparse.ArgumentParser:
 def main() -> None:
     argument_parser = parser()
     args = argument_parser.parse_args()
-    if args.tool_rounds and (not args.long_history or args.history_batches < args.tool_rounds):
+    if args.history_batches is not None and args.history_batches < 1:
+        argument_parser.error('--history-batches must be positive')
+    if args.tool_rounds and (not args.long_history or (args.history_batches is not None and args.history_batches < args.tool_rounds)):
         argument_parser.error('--tool-rounds requires --long-history with at least as many history batches')
+    if args.follow_up_transport and (not args.tool_rounds or args.adapter not in _TRANSPORT_PROVIDERS
+                                     or (args.adapter == 'openai-compatible' and args.follow_up_transport != 'http')):
+        argument_parser.error('--follow-up-transport requires --tool-rounds and Codex, Copilot or openai-compatible (http only)')
     if not args.model and args.adapter not in DEFAULT_MODELS:
         argument_parser.error(f"--model is required for --adapter {args.adapter}")
     if not args.marker and not args.long_history:

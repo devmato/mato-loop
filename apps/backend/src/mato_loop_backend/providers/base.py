@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -104,6 +105,18 @@ class ProviderImageSelection:
     attachment: dict[str, Any]
 
 
+def replay_data(message: dict[str, Any], scope: dict | None) -> dict[str, Any]:
+    """Native state belongs only to an assistant at the same authorized destination."""
+    saved = message.get("provider_data")
+    if scope and message.get("role") == "assistant" and isinstance(saved, dict) and saved.get("continuation_scope") == scope:
+        return saved
+    return {}
+
+
+def tool_arguments_json(call: dict[str, Any]) -> str:
+    return json.dumps(call.get("arguments") or {}, ensure_ascii=True, sort_keys=True)
+
+
 def latest_user_message_index(messages: list[dict[str, Any]]) -> int:
     return next((index for index in range(len(messages) - 1, -1, -1)
                  if messages[index].get("role") == "user" and not messages[index].get(HOST_RUNTIME_CONTEXT)), -1)
@@ -120,35 +133,31 @@ def select_provider_images(
     allowed_categories: frozenset[str] | None = None,
     max_images: int = MAX_PROVIDER_IMAGES,
     max_bytes: int = MAX_PROVIDER_IMAGE_BYTES,
-    transient: list[tuple[int, dict[str, Any]]] | None = None,
-    evicted: set | None = None,
-    message_order: Mapping[str, int] | None = None,
+    evicted: set[str] | None = None,
+    active_run_id: str | None = None,
 ) -> list[ProviderImageSelection]:
     """Admit each upload or tool exchange as a batch, independent of message text."""
     latest_user = latest_user_message_index(messages)
     batches: dict[int, list[ProviderImageSelection]] = {}
     exchange = None
     for index, message in enumerate(messages):
-        order = (message_order or {}).get(message.get("source_message_id"), index)
         role = message.get("role")
         if role in {"user", "assistant"}:
-            exchange = order if message.get("tool_calls") else None
-        if role != "user" and not (role == "tool" and index > latest_user):
+            exchange = index if message.get("tool_calls") else None
+        if role not in {"user", "tool"}:
             continue
-        batch = exchange if role == "tool" and exchange is not None else order
+        batch = exchange if role == "tool" and exchange is not None else index
         for image in message.get("attachments") or ():
             if not isinstance(image, dict) or image.get("kind") != "image" or image.get("media_evicted"):
                 continue
             if allowed_categories is not None and image.get("category") not in allowed_categories:
                 continue
-            if index < latest_user and not (
-                image.get("category") == "user_upload" and type(image.get("file_revision")) is int
-                and image["file_revision"] > 0
-            ):
-                continue
+            if index < latest_user and (type(image.get("file_revision")) is not int or image["file_revision"] <= 0):
+                # A continuation can follow a tool result before the run publishes its files.
+                if not (role == "tool" and active_run_id and image.get("run_id") == active_run_id
+                        and image.get("file_revision") is None):
+                    continue
             batches.setdefault(batch, []).append(ProviderImageSelection(index, image))
-    for index, image in transient or ():
-        batches.setdefault(image["source_order"], []).append(ProviderImageSelection(index, image))
 
     active: list[ProviderImageSelection] = []
 
@@ -159,7 +168,7 @@ def select_provider_images(
         if evicted is not None:
             evicted.update(item.attachment["id"] for item in items)
 
-    for _, batch in sorted(batches.items()):
+    for batch in batches.values():
         admitted = []
         for item in batch:
             size = item.attachment.get("size_bytes")
@@ -177,7 +186,7 @@ def select_provider_images(
             del active[:drop]
         active.extend(admitted)
 
-    return sorted(active, key=lambda item: item.message_index)
+    return active
 
 
 @dataclass(slots=True, repr=False)

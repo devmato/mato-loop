@@ -55,6 +55,7 @@ class ChildTask:
     task: asyncio.Task[None]
     reported_instruction_wait: asyncio.Event | None = None
     question_update: dict[str, Any] | None = None
+    instruction_id: UUID | None = None
 
 
 _children: dict[UUID, dict[UUID, ChildTask]] = {}
@@ -69,7 +70,7 @@ def parent_run_for_child(run_id: UUID) -> UUID | None:
 
 
 async def wait_for_parent_instruction(
-    runtime: type[AgentRuntime], parent_id: UUID, run_id: UUID, questions: QuestionArguments, trust_level: str | None,
+    runtime: type[AgentRuntime], parent_id: UUID, run_id: UUID, questions: QuestionArguments,
 ) -> None:
     if run_id in runtime._pending_continuations:
         return
@@ -85,7 +86,6 @@ async def wait_for_parent_instruction(
     runtime._instruction_waits[run_id] = instruction
     child.question_update = {
         "pendingQuestions": items,
-        "questionTrustLevel": trust_level,
         **({"questionDefaultsOmitted": True} if defaults_omitted else {}),
     }
     runtime._continuation_wakeups.setdefault(parent_id, asyncio.Event()).set()
@@ -275,12 +275,31 @@ def temporary_files_ceiling(snapshot: dict[str, Any] | None) -> bool:
     return True
 
 
+async def delegation_instruction(db: AsyncSession, run: AgentRun) -> Message | None:
+    # Live checks use the committed instruction ID. A later run recovers the
+    # same cumulative ceiling without rewriting the original task or its grants.
+    parent_id = parent_run_for_child(run.id)
+    if parent_id is not None:
+        instruction_id = _children[parent_id][run.id].instruction_id
+        if instruction_id is not None:
+            return await db.get(Message, instruction_id)
+    if run.status in {"completed", "cancelled", "failed"}:
+        latest = await db.scalar(select(Message).where(
+            Message.session_id == run.session_id, Message.role == "user",
+            Message.provider_data["_matoloop"]["continuationRunId"].as_string() == str(run.id),
+            Message.provider_data["_matoloop"]["delegationSource"]["modelId"].as_string().is_not(None),
+        ).order_by(Message.created_at.desc(), Message.id.desc()).limit(1))
+        if latest is not None:
+            return latest
+    return await db.get(Message, run.input_message_id) if run.input_message_id else None
+
+
 async def delegation_snapshot(
     db: AsyncSession, run: AgentRun, session: ChatSession,
 ) -> dict[str, Any] | None:
     if session.parent_session_id is None:
         return None
-    message = await db.get(Message, run.input_message_id) if run.input_message_id else None
+    message = await delegation_instruction(db, run)
     metadata = (message.provider_data or {}).get("_matoloop", {}) if message else {}
     snapshot = metadata.get("delegationCeiling")
     if not isinstance(snapshot, dict):
@@ -288,6 +307,33 @@ async def delegation_snapshot(
 
         raise AgentRunError("tool.unavailable")
     return snapshot
+
+
+async def apply_delegated_continuation(
+    runtime: type[AgentRuntime], db: AsyncSession, run: AgentRun, session: ChatSession,
+) -> bool:
+    from mato_loop_backend.agent.run_contracts import AgentRunError
+
+    message = await delegation_instruction(db, run)
+    metadata = (message.provider_data or {}).get("_matoloop", {}) if message else {}
+    if (metadata.get("continuationRunId") != str(run.id) or message.session_id != session.id
+            or metadata.get("delegationSource", {}).get("sessionId") != str(session.parent_session_id)):
+        raise AgentRunError("session.runInactive")
+    source = metadata["delegationSource"]
+    model_id = UUID(source["modelId"])
+    session.model_config_id = model_id
+    session.reasoning_effort = source["reasoningEffort"]
+    changed = (run.model_config_id, run.trust_level, run.pseudonymization_enabled) != (
+        model_id, message.trust_level, source["pseudonymizationEnabled"],
+    )
+    if changed:
+        run.model_config_id = model_id
+        run.model_name = source["modelName"]
+        run.trust_level = message.trust_level
+        run.pseudonymization_enabled = source["pseudonymizationEnabled"]
+        await runtime._prepare_run(db, run, keep_transaction=True)
+    await db.commit()
+    return changed
 
 
 async def permission_origin(db: AsyncSession, session: ChatSession) -> ChatSession:
@@ -398,7 +444,7 @@ async def run_tasks(
         raise
 
     children: list[ChildTask] = []
-    corrections: set[UUID] = set()
+    corrections: dict[UUID, UUID] = {}
     stopping: set[UUID] = set()
 
     async def start_children() -> ToolResult | None:
@@ -429,6 +475,7 @@ async def run_tasks(
             if paths and "read" not in snapshot["toolNames"]:
                 return ToolResult.error("tool.unavailable")
             targets = []
+            ceilings = {}
             for task in arguments.tasks:
                 child_session = previous = None
                 if task.session_id is not None:
@@ -444,23 +491,26 @@ async def run_tasks(
                     ).order_by(AgentRun.created_at.desc(), AgentRun.id.desc()).limit(1))
                     if previous is None:
                         return ToolResult.error("session.runInactive")
-                    if not task.stop and previous.trust_level != parent.trust_level:
-                        return ToolResult.error("permission.denied", field="session_id")
                 active = previous is not None and previous.status in {"queued", "running", "waiting_approval", "waiting_input"}
+                if active and previous.id not in _children.get(parent.id, {}):
+                    return ToolResult.error("session.runInactive")
+                if task.stop and not active:
+                    return ToolResult.error("session.runInactive")
+                if previous is not None and not task.stop:
+                    ceilings[previous.id] = await delegation_snapshot(child_db, previous, child_session)
                 if task.input_files and previous is not None:
                     if active:
                         return ToolResult.error(
                             "tool.invalidArguments", field="input_files",
                             params={"reason": "Pass input files when starting a child run."},
                         )
-                    if input_file_binding(previous, child_session) != input_file_binding(parent, session):
+                    # These files were authorized anew for the current model, not carried over.
+                    prior = input_file_binding(previous, child_session)
+                    current = input_file_binding(parent, session)
+                    if any(prior[key] != current[key] for key in ("agentId", "profileId")):
                         return ToolResult.error("permission.denied")
-                    if "read" not in (await delegation_snapshot(child_db, previous, child_session))["toolNames"]:
+                    if "read" not in ceilings[previous.id]["toolNames"]:
                         return ToolResult.error("tool.unavailable")
-                if active and previous.id not in _children.get(parent.id, {}):
-                    return ToolResult.error("session.runInactive")
-                if task.stop and not active:
-                    return ToolResult.error("session.runInactive")
                 targets.append((task, child_session, previous, active))
             count = await child_db.scalar(select(func.count()).select_from(AgentRun).join(
                 ChatSession, ChatSession.id == AgentRun.session_id,
@@ -487,19 +537,14 @@ async def run_tasks(
             from mato_loop_backend.settings import apply_session_ai, load_effective_ai
 
             session_ai = apply_session_ai(await load_effective_ai(child_db, session.user_id), session, parent.agent_profile_id or session.agent_profile_id)
-            # Validate the entire batch before reserving continuations or writing any input.
-            protection = {}
-            for task, _, previous, active in targets:
-                if previous is None or task.stop:
-                    continue
-                model = _model_for_id(session_ai, previous.model_config_id)
+            # Every child inherits the parent's actual selection, not the current default.
+            if any(not task.stop for task in arguments.tasks):
+                model = _model_for_id(session_ai, parent.model_config_id)
                 provider = _provider_for_model(session_ai, model) if model else None
                 if provider is None or not model.supports_tools:
                     return ToolResult.error("session.modelUnavailable", field="session_id")
-                if effective_model_trust(provider, model) != previous.trust_level:
-                    return ToolResult.error("permission.denied", field="session_id")
-                protection[previous.id] = effective_model_pseudonymization(provider, model)
-                if active and protection[previous.id] != previous.pseudonymization_enabled:
+                if (effective_model_trust(provider, model) != parent.trust_level
+                        or effective_model_pseudonymization(provider, model) != parent.pseudonymization_enabled):
                     return ToolResult.error("session.queueContextChanged", field="session_id")
             storage = SessionStorage()
             try:
@@ -514,7 +559,7 @@ async def run_tasks(
                         stopping.add(previous.id)
                         selected_runs.append(previous.id)
                         continue
-                    child_run_id = uuid4()
+                    child_run_id = previous.id if active else uuid4()
                     child_snapshot = deepcopy(snapshot)
                     input_files = sorted(set(task.input_files))
                     if input_files:
@@ -552,21 +597,29 @@ async def run_tasks(
                             user_id=child_session.user_id,
                         )
                     else:
-                        old_ceiling = dict(await delegation_snapshot(child_db, previous, child_session))
-                        old_ceiling.pop("delegatedInputFiles", None)
+                        old_ceiling = dict(ceilings[previous.id])
+                        existing_inputs = old_ceiling.pop("delegatedInputFiles", None)
+                        if active and existing_inputs and previous.trust_level == parent.trust_level:
+                            child_snapshot["delegatedInputFiles"] = existing_inputs
                         child_snapshot["toolNames"] = sorted(set(child_snapshot["toolNames"]) & set(old_ceiling["toolNames"]))
                         child_snapshot = intersect_snapshots(child_snapshot, old_ceiling)
                         child_snapshot["integrationIds"] = integration_ceiling_ids(child_snapshot)
+                        if not active:
+                            child_session.model_config_id = parent.model_config_id
+                            child_session.reasoning_effort = session_ai.reasoning_effort
                     prompt = task.prompt
                     if input_files:
                         prompt += "\n\nRead-only input files on the selected computer: " + json.dumps(input_files, ensure_ascii=False)
                     message = Message(
                         id=uuid4(), session_id=child_session.id, role="user", content=prompt,
-                        trust_level=previous.trust_level if previous else parent.trust_level, source_type="app",
+                        trust_level=parent.trust_level, source_type="app",
                         provider_data={"_matoloop": {
                             "delegationCeiling": child_snapshot,
                             "delegationSource": {
                                 "sessionId": str(session.id), "runId": str(parent.id), "toolCallId": tool_call_id,
+                                **({"modelId": str(parent.model_config_id), "modelName": parent.model_name,
+                                    "pseudonymizationEnabled": parent.pseudonymization_enabled,
+                                    "reasoningEffort": session_ai.reasoning_effort} if active else {}),
                             },
                             "maxToolCallsByRun": {str(child_run_id): max_tool_calls},
                             **({"continuationRunId": str(previous.id)} if active else {}),
@@ -575,7 +628,7 @@ async def run_tasks(
                     )
                     child_db.add(message)
                     if active:
-                        corrections.add(previous.id)
+                        corrections[previous.id] = message.id
                         selected_runs.append(previous.id)
                         continue
                     source = previous or parent
@@ -584,9 +637,9 @@ async def run_tasks(
                         automation_origin=bool(parent.automation_origin),
                         input_message_id=message.id, status="queued",
                         agent_profile_id=child_session.agent_profile_id,
-                        model_config_id=source.model_config_id, model_name=source.model_name,
-                        trust_level=source.trust_level,
-                        pseudonymization_enabled=protection[previous.id] if previous else parent.pseudonymization_enabled,
+                        model_config_id=parent.model_config_id, model_name=parent.model_name,
+                        trust_level=parent.trust_level,
+                        pseudonymization_enabled=parent.pseudonymization_enabled,
                         execution_agent_id=source.execution_agent_id,
                         execution_agent_revision=source.execution_agent_revision,
                         current_directory_snapshot=source.current_directory_snapshot,
@@ -597,6 +650,8 @@ async def run_tasks(
                     await child_db.flush()
                     child_db.add(child)
                 await child_db.commit()
+                for run_id, instruction_id in corrections.items():
+                    _children[parent.id][run_id].instruction_id = instruction_id
                 committed = True
             except BaseException:
                 await child_db.rollback()
@@ -648,7 +703,7 @@ async def run_tasks(
                 "description": child.title, "status": "queued",
             }
             for child in children
-        ]}, metadata=result.metadata if result else None)
+        ]}, metadata=result.metadata if result else None, trust_level=result.trust_level if result else None)
     except AgentProfileUnavailable:
         return ToolResult.error("agentProfile.selectedUnavailable")
     except BaseException:
@@ -663,6 +718,7 @@ async def task_results(
 
     results = []
     private_data_used = False
+    private_update = parent_trust == TrustLevel.PRIVATE
     async with AsyncSessionFactory() as result_db:
         for tracked in children:
             session_id, run_id, title = tracked.session_id, tracked.run_id, tracked.title
@@ -670,19 +726,21 @@ async def task_results(
             child_session = await result_db.get(ChatSession, session_id)
             private_data_used |= bool(child_session and child_session.private_integration_data_used)
             status = child.status if child is not None else "failed"
-            # The parent can switch profiles while a child is working.
-            withheld = parent_trust != TrustLevel.PRIVATE and (child is None or child.trust_level != TrustLevel.PUBLIC)
+            private_child = child is None or child.trust_level != TrustLevel.PUBLIC
+            private_update |= private_child or child_session is None or child_session.trust_level == TrustLevel.PRIVATE
             message = (
                 await result_db.get(Message, child.result_message_id)
-                if not withheld and child is not None and child.result_message_id and status in {"completed", "failed", "cancelled"} else None
+                if child is not None and child.result_message_id and status in {"completed", "failed", "cancelled"} else None
             )
+            if message is not None and (message.session_id != session_id or message.role != "assistant"):
+                message = None
             content = message.content if message is not None else ""
             metadata = (message.provider_data or {}).get("_matoloop", {}) if message else {}
             cause = (child.error if child is not None else "agent.failed") or metadata.get("completionCause")
             if status in {"failed", "cancelled"} and not cause:
                 cause = "agent.failed"
             evidence = []
-            if cause and not withheld:
+            if cause and (parent_trust == TrustLevel.PRIVATE or not private_child):
                 tools = list((await result_db.scalars(
                     select(Message).where(
                         Message.session_id == session_id,
@@ -694,6 +752,9 @@ async def task_results(
                     ).order_by(Message.created_at.desc(), Message.id.desc()).limit(6)
                 )).all())
                 for tool in reversed(tools):
+                    # The same child session may contain earlier private segments.
+                    if parent_trust != TrustLevel.PRIVATE and tool.trust_level != TrustLevel.PUBLIC:
+                        continue
                     tool_metadata = (tool.provider_data or {}).get("_matoloop", {})
                     evidence.append({
                         "messageId": str(tool.id), "toolCallId": tool.tool_call_id,
@@ -705,22 +766,24 @@ async def task_results(
             instruction = AgentRuntime._instruction_waits.get(run_id)
             question_update = tracked.question_update if instruction is not None else None
             results.append({
-                "sessionId": str(session_id), "runId": str(run_id), "description": "" if withheld else title,
+                "sessionId": str(session_id), "runId": str(run_id), "description": title,
                 "status": status,
                 "resultMessageId": str(message.id) if message is not None else None,
                 "result": content[:MAX_RESULT_CHARACTERS],
                 "truncated": len(content) > MAX_RESULT_CHARACTERS,
                 "errorCode": cause,
-                **({"resultWithheld": "The child result requires a private parent model."} if withheld else {}),
                 **({"awaitingInstruction": True} if instruction is not None else {}),
-                **(question_update if parent_update and question_update is not None and not withheld else {}),
+                **(question_update if parent_update and question_update is not None else {}),
                 **({"cause": error_payload(cause)["error"], "lastToolResults": evidence} if cause else {}),
             })
             # Tool results are user-visible. Send actual questions only in the
             # parent model's host update and acknowledge those after its commit.
             if not parent_update and question_update is None:
                 tracked.reported_instruction_wait = instruction
-    return ToolResult.json({"tasks": results}, metadata={"privateIntegrationData": private_data_used})
+    return ToolResult.json(
+        {"tasks": results}, metadata={"privateIntegrationData": private_data_used},
+        trust_level=TrustLevel.PRIVATE if private_update or private_data_used else TrustLevel.PUBLIC,
+    )
 
 
 async def deliver_updates(db: AsyncSession, parent: AgentRun, session: ChatSession) -> None:
@@ -739,7 +802,7 @@ async def deliver_updates(db: AsyncSession, parent: AgentRun, session: ChatSessi
     message = Message(
         id=uuid4(), session_id=session.id, role="assistant",
         content="Aktualisierungen delegierter Aufgaben sind eingetroffen.",
-        trust_level=parent.trust_level, created_at=datetime.now(UTC), attachments=[],
+        trust_level=result.trust_level, created_at=datetime.now(UTC), attachments=[],
         provider_data={"_matoloop": {
             "origin": "host", "runId": str(parent.id),
             "agentProfileId": str(parent.agent_profile_id) if parent.agent_profile_id else None,

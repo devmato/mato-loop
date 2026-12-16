@@ -62,6 +62,7 @@ from mato_loop_backend.providers.base import (
     ReasoningDeltaCallback,
     ReportedUsage,
     ends_with_user_turn,
+    replay_data,
     select_provider_images,
 )
 from mato_loop_backend.providers.codex import oauth as codex_oauth
@@ -591,8 +592,8 @@ class PreparedRequest:
         return deepcopy(self._inputs[2])
 
     @property
-    def source_images(self) -> list[ProviderImageInput] | None:
-        return deepcopy(self._inputs[9])
+    def image_count(self) -> int:
+        return sum(item.status == "ready" and item.mime_type.startswith("image/") for item in self._request.media)
 
     @property
     def has_media(self) -> bool:
@@ -797,10 +798,8 @@ class ProviderService:
             (json.dumps(continuation_scope, sort_keys=True), wire_model, prompt_cache_key)
             in _rejected_responses_reasoning
             or any(
-                data.get("continuation_scope") == continuation_scope
-                and data.get("responses_reasoning_rejected_for") == wire_model
+                replay_data(message, continuation_scope).get("responses_reasoning_rejected_for") == wire_model
                 for message in provider_messages
-                if message["role"] == "assistant" and (data := message.get("provider_data"))
             )
         )
         if pseudonymizer is not None:
@@ -932,6 +931,7 @@ class ProviderService:
         before_transport: Callable[[], Awaitable[None]] | None = None,
         usage_context: UsageContext | None = None,
         cache_model_request: int | None = None,
+        cache_checkpoint: UUID | None = None,
         cache_tool_results: dict[str, dict[str, Any]] | None = None,
         eval_api_key: str | None = None,
     ) -> ProviderResult:
@@ -980,7 +980,9 @@ class ProviderService:
 
             def observe_body(body):
                 nonlocal snapshot, replayed_thinking_blocks
-                snapshot = cache_diagnostics.fingerprint(body, cache_tool_results, moving_tail=prepared.api_type == "messages")
+                snapshot = cache_diagnostics.fingerprint(
+                    body, cache_tool_results, moving_tail=prepared.api_type == "messages",
+                )
                 if prepared.api_type == "messages":
                     replayed_thinking_blocks = sum(
                         block["type"] in {"thinking", "redacted_thinking"}
@@ -1100,6 +1102,7 @@ class ProviderService:
                 diagnostic = cache_diagnostics.observe(
                     scope, snapshot, result.usage,
                     compaction=usage_context.purpose == "compaction",
+                    checkpoint=cache_checkpoint,
                     request_ref={"runId": str(usage_context.run_id), "modelRequest": cache_model_request}
                     if usage_context.run_id and cache_model_request is not None else None,
                 )
@@ -1320,13 +1323,11 @@ class ProviderService:
             if api_type != "responses" or exc.code != "provider.invalidEncryptedContent" or stream_started or tool_signaled:
                 raise
             if request.responses_reasoning_rejected or not any(
-                data.get("continuation_scope") == request.continuation_scope
-                and (data.get("reasoning_encrypted_content") or any(
+                data.get("reasoning_encrypted_content") or any(
                     isinstance(item, dict) and item.get("type") == "reasoning" and item.get("encrypted_content")
                     for item in data.get("responses_output_items") or []
-                ))
-                for message in request.messages if message["role"] == "assistant"
-                and (data := message.get("provider_data"))
+                )
+                for message in request.messages if (data := replay_data(message, request.continuation_scope))
             ):
                 raise
             request.responses_reasoning_rejected = True

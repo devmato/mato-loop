@@ -106,7 +106,7 @@ async def _existing_target(db, session_id, user_id, *, for_update=False):
 
 
 def _target_binding(target):
-    return target.title, handoff_binding(target), workspace_binding(target)
+    return target.title, target.trust_level, handoff_binding(target), workspace_binding(target)
 
 
 async def _target_model(db, session):
@@ -118,6 +118,8 @@ async def _target_model(db, session):
     )
 
     ai = apply_session_ai(await load_effective_ai(db, session.user_id), session)
+    if ai._model_selection_required:
+        raise SessionServiceError(409, "session.modelSelectionRequired")
     if not model_available(ai, ai.default_model_id):
         raise SessionServiceError(409, "session.modelUnavailable")
     model = model_for_session(ai, ai.default_model_id)
@@ -150,6 +152,7 @@ async def _apply_handoff(arguments, context, run):
     project_id = None
     project = None
     target_model = model_name = None
+    public_session = False
     start_binding = None
     source_model_id = run.model_config_id if private and starts_run and session_id is None else None
     start_implementation = arguments.mode == "implement"
@@ -158,12 +161,9 @@ async def _apply_handoff(arguments, context, run):
             return ToolResult.error("validation.invalid", field="session_id")
         target = await _existing_target(db, session_id, user_id)
         target_binding = _target_binding(target)
-        if private and target.trust_level == "public":
-            return ToolResult.error("session.handoffPrivateTarget")
+        public_session = target.trust_level == "public"
         if starts_run:
             target_model, model_name = await _target_model(db, target)
-            if private and target_model[-1] != "private":
-                return ToolResult.error("session.handoffPrivateTarget")
         project_id, title = target.project_id, target.title
     else:
         title = arguments.title
@@ -205,6 +205,10 @@ async def _apply_handoff(arguments, context, run):
     mode_label = {
         "create": "Nur anlegen", "note": "Nur ablegen", "start": "Dort weiterarbeiten", "implement": "Umsetzung starten",
     }[arguments.mode]
+    public_model = target_model is not None and target_model[-1] == "public"
+    summary = "Verlauf, Dateien und Freigaben werden nicht übernommen."
+    if private and (public_session or public_model):
+        summary = "Du gibst den angezeigten Text aus einem privaten Kontext für das öffentliche Ziel frei. " + summary
     exact_request = sha256(repr((arguments.model_dump_json(), private, target_model, start_binding, project_name, title,
                                  target_binding if session_id else None)).encode()).hexdigest()
     if not await access.allow(context, PermissionRequest(
@@ -214,13 +218,15 @@ async def _apply_handoff(arguments, context, run):
         action_kind="session_handoff",
         risk_level="medium",
         title="An andere Session übergeben?" if session_id else "Neue Session anlegen?",
-        summary="Verlauf, Dateien und Freigaben werden nicht übernommen.",
+        summary=summary,
         resource_display=title,
         display_items=(
             PermissionDisplayItem("Projekt", project_name),
             PermissionDisplayItem("Ziel-Session" if session_id else "Neue Session", title),
+            *((PermissionDisplayItem("Öffentliche Session" if public_session else "Ziellink", f"/chat?session={session_id}"),)
+              if session_id else ()),
             PermissionDisplayItem("Aktion", mode_label),
-            *((PermissionDisplayItem("Zielmodell", model_name),) if model_name else ()),
+            *((PermissionDisplayItem("Zielmodell (öffentlich)" if public_model else "Zielmodell", model_name),) if model_name else ()),
             *((PermissionDisplayItem("Ursprungs-Session", f"/chat?session={source_id}"),
                PermissionDisplayItem("Übergabetext", brief, "code")) if brief else ()),
         ),
@@ -250,18 +256,19 @@ async def _apply_approved_handoff(
         return ToolResult.error("permission.denied")
     if session_id is not None:
         target = await _existing_target(db, session_id, user_id, for_update=True)
-        if private and target.trust_level == "public":
-            raise service.SessionServiceError(409, "session.handoffPrivateTarget")
         if _target_binding(target) != target_binding:
             raise service.SessionServiceError(409, "http.conflict")
         if not starts_run:
-            await service.save_handoff_note(db, target, uuid5(operation_id, "note"), brief, source_id, private=private)
+            await service.save_handoff_note(
+                db, target, uuid5(operation_id, "note"), brief, source_id,
+                private=private and target.trust_level != "public",
+            )
         else:
             if (await _target_model(db, target))[0] != target_model:
                 raise service.SessionServiceError(409, "session.queueContextChanged")
             await enqueue(db, target, run_id, {
                 "content": brief, "_source": "sessionHandoff", "_handoff_target": handoff_binding(target),
-                "_handoff_model": target_model, "_handoff_source_id": str(source_id), "_handoff_private": private,
+                "_handoff_model": target_model, "_handoff_source_id": str(source_id), "_handoff_trust": target.trust_level,
             })
         await db.commit()
         if starts_run:

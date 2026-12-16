@@ -36,12 +36,12 @@ from mato_loop_backend.agent.projection import (
     ToolPreviewCache,
 )
 from mato_loop_backend.agent.repository_instructions import repository_instruction_update
-from mato_loop_backend.media.attachments import AttachmentService
+from mato_loop_backend.media.attachments import AttachmentService, model_attachments
 from mato_loop_backend.models import ChatSession, ContextSummary, Message, MessageAttachment
 from mato_loop_backend.providers.base import (
     HOST_RUNTIME_CONTEXT,
-    ProviderImageInput,
     ProviderImageSelection,
+    select_provider_images,
 )
 from mato_loop_backend.providers.output_budget import (
     generation_reserve,
@@ -76,9 +76,18 @@ def record_tool_previews(records: list[Message], projection: ContextProjection) 
 
 
 def record_media_evictions(records: list[Message], ids: set[str]) -> bool:
-    """Keep evicted uploads retired even when the transient batch is gone."""
+    """Keep evicted attachments out of later requests, including after finalization."""
     if not ids:
         return False
+    # A read may reference an upload already in the window. Retire its existing
+    # aliases together, but a future explicit read can admit the revision again.
+    versions = {
+        str(a.id): (a.file_root_id, a.file_id, a.file_revision)
+        for record in records if not getattr(record, "_interleaved_review", False)
+        for a in model_attachments(record) if a.kind == "image" and a.file_id and a.file_revision
+    }
+    retired = {versions[key] for key in ids if key in versions}
+    ids = ids | {key for key, version in versions.items() if version in retired}
     changed = False
     for item in records:
         if getattr(item, "_interleaved_review", False):
@@ -461,7 +470,7 @@ def freeze_turn_context(records: list[Message], projection: ContextProjection, t
             data = record.provider_data or {}
             record.provider_data = {**data, "_matoloop": {**data.get("_matoloop", {}), **updates}}
     record_tool_previews(records, projection)
-    record_media_evictions(records, {key for key in projection.media_evictions if isinstance(key, str)})
+    record_media_evictions(records, projection.media_evictions)
     if (checkpoint := projection.context_summary) is not None and projection.prepared_request is not None:
         header = agent_projection.checkpoint_header(checkpoint.content)
         if "skillCheckpoint" not in header:
@@ -471,6 +480,21 @@ def freeze_turn_context(records: list[Message], projection: ContextProjection, t
             } for message in sent if agent_projection.SKILL_CHECKPOINT_MARKER in message), None)
             checkpoint.content = (agent_projection.CHECKPOINT_HEADER + json.dumps(header, ensure_ascii=False)
                                   + "\n" + agent_projection.checkpoint_text(checkpoint.content))
+
+
+def input_limits(model: ModelConfig, settings: AgentRuntimeSettings) -> tuple[int, int]:
+    """Return the hard input budget and the ordinary compaction trigger."""
+    reserved = generation_reserve(model)
+    budget = raw_input_budget(model_input_capacity(model, reserved, settings.safety_reserve_tokens))
+    if settings.compaction_trigger_ratio is not None:
+        trigger = raw_input_budget(model_input_capacity(
+            model, reserved, settings.safety_reserve_tokens, ratio=settings.compaction_trigger_ratio,
+        ))
+    else:
+        capacity = min(model.context_window_tokens, model.discovered_max_prompt_tokens or model.context_window_tokens)
+        reserve = max(math.floor(capacity * 0.15), 16_000 if capacity >= 32_000 else 0)
+        trigger = max(1, capacity - reserve)
+    return budget, min(budget, trigger)
 
 
 class ContextManager:
@@ -484,16 +508,13 @@ class ContextManager:
 
     @staticmethod
     def provider_inputs(
-        messages: list[dict[str, Any]], images: dict[tuple[UUID, int, str, int], ProviderImageInput],
-        *, model: ModelConfig,
-        evicted: set[str | tuple[UUID, int, str, int]],
-        message_order: dict[str, int] | None = None,
-    ) -> tuple[list[dict[str, Any]], list[ProviderImageInput], list[ProviderImageSelection] | None]:
-        from mato_loop_backend.agent.run_support import _project_ephemeral_images
-
-        return _project_ephemeral_images(agent_projection.model_browser_observations(messages), images,
-                                         model=model, evicted=evicted,
-                                         message_order=message_order)
+        messages: list[dict[str, Any]], *, model: ModelConfig, evicted: set[str],
+        active_run_id: str | None = None,
+    ) -> tuple[list[dict[str, Any]], list[ProviderImageSelection]]:
+        messages = agent_projection.model_browser_observations(messages)
+        return messages, select_provider_images(
+            messages, evicted=evicted, active_run_id=active_run_id,
+        ) if model.supports_image_input else []
 
     @staticmethod
     def _assemble(
@@ -625,24 +646,9 @@ class ContextManager:
         records = [item for item in records if item.error_code is None]
         records = _model_order(records)
         reserved_output_tokens = generation_reserve(model)
-        input_budget = raw_input_budget(model_input_capacity(
-            model, reserved_output_tokens, settings.safety_reserve_tokens,
-        ))
+        input_budget, trigger_tokens = input_limits(model, settings)
         if input_budget <= 0:
             raise ContextError("agent.contextWindowTooSmall")
-        trigger_tokens = min(
-            input_budget,
-            raw_input_budget(model_input_capacity(
-                model, reserved_output_tokens, settings.safety_reserve_tokens,
-                ratio=settings.compaction_trigger_ratio or 1.0,
-            )),
-        )
-        # OpenCode headroom: 15% of the window, at least 16,000 tokens once the window can spare it.
-        # An explicit ratio keeps the configured policy; the hard input budget always applies.
-        capacity = min(model.context_window_tokens, model.discovered_max_prompt_tokens or model.context_window_tokens)
-        if settings.compaction_trigger_ratio is None:
-            reserve = max(math.floor(capacity * 0.15), 16_000 if capacity >= 32_000 else 0)
-            trigger_tokens = min(input_budget, max(1, capacity - reserve))
         # Revalidate after external waits and on refits that may have compacted history.
         latest = await db.scalar(latest_checkpoint(chat_session.id))
         active_records = records
@@ -837,14 +843,13 @@ class ContextManager:
             )
             if system["content"]:
                 messages[0].update(system)
-            # A soft batch limit must not replace protected content with bare references.
-            if not pseudonymization_enabled:
-                previews = [m for m in messages if m.get(agent_projection._HOST_FRESH_TOOL_PREVIEW)
-                            and m.get(agent_projection._HOST_BULK_PREVIEW)]
-                sizes = [len(m["content"]) for m in previews]
-                budget = int(12_000 * characters_per_token)
-                if len(previews) > 1 and sum(sizes) > budget:
-                    apply_preview_limit(previews, agent_projection._shared_preview_limit(sizes, budget))
+            previews = [m for m in messages if m.get(agent_projection._HOST_FRESH_TOOL_PREVIEW)
+                        and (recipe := m.get(agent_projection._HOST_BULK_PREVIEW))
+                        and (not pseudonymization_enabled or isinstance(recipe, str))]
+            sizes = [len(m["content"]) for m in previews]
+            budget = int(12_000 * characters_per_token)
+            if len(previews) > 1 and sum(sizes) > budget:
+                await asyncio.to_thread(apply_preview_limit, previews, agent_projection._shared_preview_limit(sizes, budget))
             total = await estimate_request(messages)
             if total > trigger_tokens:
                 # Leave room for the next exchange without changing context limits.
@@ -867,7 +872,7 @@ class ContextManager:
             budget = sum(sizes) - math.ceil((estimated - goal) * characters_per_token)
             limit = agent_projection._shared_preview_limit(sizes, budget)
             for attempt in range(3):
-                apply_preview_limit(previews, limit)
+                await asyncio.to_thread(apply_preview_limit, previews, limit)
                 estimated = await estimate_request(messages)
                 if estimated <= goal or limit == 0:
                     break

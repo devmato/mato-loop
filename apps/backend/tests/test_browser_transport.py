@@ -701,7 +701,7 @@ def test_browser_auto_read_from_registry_through_coordinator(env, monkeypatch, a
             assert [args["settle"] for args in inspections] == ([True] if inspections else [])
             assert all(args["guard"] is False for args in inspections)
             if action == "screenshot":
-                assert result.attachments[0].ephemeral and result.attachments[0].data == image
+                assert result.attachments[0].presentation == "internal" and result.attachments[0].data == image
 
 
 @pytest.mark.parametrize("root", ["files", "computer"])

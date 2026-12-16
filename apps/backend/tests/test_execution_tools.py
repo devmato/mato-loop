@@ -974,7 +974,7 @@ async def test_workspace_read_sends_generated_image_to_model(tmp_path) -> None:
 
     assert not result.is_error
     assert json.loads(result.content)["image"]["mimeType"] == "image/png"
-    assert result.attachments[0].ephemeral is True
+    assert result.attachments[0].presentation == "internal"
     assert result.attachments[0].data == image.getvalue()
     client.read_bytes.assert_awaited_once_with(
         "/home/user/project/scanrand_probe.png", limit=64 * 1024 * 1024,

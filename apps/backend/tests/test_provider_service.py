@@ -2826,7 +2826,7 @@ async def test_github_copilot_reuses_socket_and_falls_back_with_full_input(monke
     monkeypatch.setattr(service_module, "load_credential", AsyncMock(return_value=object()))
     monkeypatch.setattr(service_module, "read_credential", Mock(return_value={"api_key": "fixture"}))
     monkeypatch.setattr(service_module, "start_attempt", AsyncMock(return_value=None))
-    item = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{}"}
+    item = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": '{"z":"Ö","a":2}'}
     reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "stream-fixture"}
     requests, frames, timeline = [], [], []
 
@@ -2877,7 +2877,7 @@ async def test_github_copilot_reuses_socket_and_falls_back_with_full_input(monke
         result = await complete()
         messages.extend([
             {"role": "assistant", "content": "", "provider_data": result.provider_data, "tool_calls": [
-                {"id": "call_1", "name": "lookup", "arguments": {}},
+                {"id": "call_1", "name": "lookup", "arguments": {"a": 2, "z": "Ö"}},
             ]},
             {"role": "tool", "tool_call_id": "call_1", "content": "Found"},
         ])
@@ -2899,6 +2899,7 @@ async def test_github_copilot_reuses_socket_and_falls_back_with_full_input(monke
     )
     assert "previous_response_id" not in fallback and fallback["input"][-1] == output
     assert fallback["input"][-3] == reasoning
+    assert fallback["input"][-2]["arguments"] == json.dumps({"a": 2, "z": "Ö"})
     assert fallback["input"][:len(first["input"])] == first["input"]
     assert [
         (event, data["transport"], data["inputMode"], data["reused"],

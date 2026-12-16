@@ -59,7 +59,7 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     reasoning = {"type": "reasoning", "id": "rs_1", "encrypted_content": "opaque",
                  "summary": [{"type": "summary_text", "text": "Source selection"}]}
     completed_call = {"type": "function_call", "id": "completed", "call_id": "completed",
-                      "name": "web_search", "arguments": json.dumps({"query": "test"})}
+                      "name": "web_search", "arguments": '{"query":"test"}'}
     commentary = {"type": "message", "role": "assistant",
                   "content": [{"type": "output_text", "text": "Checking sources."}]}
     if codex:
@@ -123,6 +123,7 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     routing = {"x-codex-turn-state": "fixture-turn-state"} if codex else None
     assert [body.get("client_metadata") for body in requests] == [None, routing, routing]
     replay = {**reasoning, "summary": []} if pseudonymization else reasoning
+    completed_call = {**completed_call, "arguments": json.dumps({"query": "test"})}
     assert requests[2]["input"] == (
         requests[0]["input"] + [replay] + _responses_replay_items([commentary, completed_call]) + requests[1]["input"]
     )
@@ -134,6 +135,8 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
         ("model.transportFailed", run.id, "model:2", 1), ("model.transportRecovered", run.id, "model:2", 2),
     ]
     failure = recorded[1].kwargs["payload"].copy()
+    assert failure.pop("replayEncodingChanged") is True
+    assert recorded[2].kwargs["payload"]["continuationBlockedBy"] == "noMatchingConnection"
     assert failure.pop("elapsedMs") >= 0
     if outcome == "unclassified":
         assert (failure["providerEvent"], failure["providerErrorCode"], failure["retryReason"]) == (

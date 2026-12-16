@@ -87,7 +87,6 @@ from mato_loop_backend.permissions.policy import (
     execution_directory_scope,
 )
 from mato_loop_backend.providers.base import (
-    ProviderImageInput,
     ToolCall,
 )
 from mato_loop_backend.providers.media import MediaService
@@ -233,7 +232,6 @@ class AgentRuntime:
         source_endpoint_id: UUID | None = None,
         message_source: str | None = None,
         handoff_source_id: UUID | None = None,
-        handoff_private: bool = False,
         expected_handoff_model: list[str] | None = None,
         command_context_snapshot: dict | None = None,
         shell_continuation: ShellContinuation | None = None,
@@ -335,6 +333,8 @@ class AgentRuntime:
         model = agent_run_support._model_for_id(ai_settings, model_id)
         provider = agent_run_support._provider_for_model(ai_settings, model) if model is not None else None
         trust_level = effective_model_trust(provider, model) if provider and model else TrustLevel.PUBLIC
+        if message_source == "sessionHandoff" and (handoff_source_id is None or expected_handoff_model is None):
+            raise AgentRunError("session.queueContextChanged")
         if expected_handoff_model is not None:
             from mato_loop_backend.sessions.trust import handoff_model_binding
 
@@ -344,8 +344,6 @@ class AgentRuntime:
             raise AgentRunError("session.modelUnavailable")
         if not model.supports_tools:
             raise AgentRunError("session.modelToolsUnavailable")
-        if handoff_private and (chat_session.trust_level == "public" or trust_level == TrustLevel.PUBLIC):
-            raise AgentRunError("session.handoffPrivateTarget")
         if (voice_connection_id is None and shell_continuation is None and chat_session.trust_level is None
                 and not (automation_run is not None and model_id_override is not None)):
             chat_session.trust_level = trust_level.value if provider and model else TrustLevel.PRIVATE.value
@@ -1518,13 +1516,11 @@ class AgentRuntime:
         run: AgentRun,
         visible_response: _VisibleResponse | None = None,
     ) -> None:
-        # Run-local only: newest eight images / 20 MiB, never restored on restart.
-        ephemeral_images: dict[tuple[UUID, int, str, int], ProviderImageInput] = {}
+        from mato_loop_backend.agent.loop import execute_loop_body
+
         one_time_secrets: dict[UUID, str] = {}
         try:
-            await cls._execute_loop_body(
-                db, run, visible_response, ephemeral_images, one_time_secrets
-            )
+            await execute_loop_body(cls, db, run, visible_response, one_time_secrets)
         except BaseException as exc:
             # Failed provider frames can retain raw and encoded image copies in locals.
             pending = [exc]
@@ -1540,9 +1536,6 @@ class AgentRuntime:
                 )
             raise
         finally:
-            for image in ephemeral_images.values():
-                image.data = b""
-            ephemeral_images.clear()
             one_time_secrets.clear()
             from mato_loop_backend.agent.subagents import cancel_children
             from mato_loop_backend.skill_resources import release_computers
@@ -1553,19 +1546,6 @@ class AgentRuntime:
                     await asyncio.shield(cleanup)
                 except asyncio.CancelledError:
                     continue
-
-    @classmethod
-    async def _execute_loop_body(
-        cls,
-        db: AsyncSession,
-        run: AgentRun,
-        visible_response: _VisibleResponse | None,
-        ephemeral_images: dict[tuple[UUID, int, str, int], ProviderImageInput],
-        one_time_secrets: dict[UUID, str],
-    ) -> None:
-        from mato_loop_backend.agent.loop import execute_loop_body
-
-        return await execute_loop_body(cls, db, run, visible_response, ephemeral_images, one_time_secrets)
 
     @classmethod
     async def _input_message(cls, db: AsyncSession, run: AgentRun) -> Message | None:
@@ -1752,8 +1732,6 @@ class AgentRuntime:
     ) -> bool:
         session = await db.get(ChatSession, run.session_id)
         if session is None:
-            return True
-        if session.parent_session_id is not None:
             return True
         if not tolerate_conflict:
             limits = await SettingsStore.load(db, InstanceLimits)

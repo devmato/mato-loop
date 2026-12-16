@@ -1647,11 +1647,13 @@ def resolve_new_handoff_model(
     model = available_model(ai, model_id, ModelCapability.CHAT)
     provider = provider_for_session(ai, model)
     binding = handoff_model_binding(model, provider)
-    if private and (binding is None or binding[-1] != "private"):
+    # apply_session_ai already excludes inherited public defaults for private sessions.
+    # Keep an explicit destination model; only a private source model may fill a gap.
+    if private and binding is None:
         model = available_model(ai, source_model_id, ModelCapability.CHAT)
         binding = handoff_model_binding(model, provider_for_session(ai, model))
         if binding is None or binding[-1] != "private" or not model.supports_tools:
-            raise SessionServiceError(409, "session.handoffPrivateTarget")
+            raise SessionServiceError(409, "session.modelSelectionRequired")
         # Pin the approved private model even if the template has a per-agent override.
         item.model_config_id = model.id
         item.reasoning_effort = None
@@ -1849,10 +1851,7 @@ async def create_session(
     )
     model_id = ai.default_model_id
     if handoff_private and content is not None and expected_handoff_start is None:
-        model = model_for_session(ai, model_id)
-        provider = provider_for_session(ai, model)
-        if model is None or provider is None or effective_model_trust(provider, model).value != "private":
-            raise SessionServiceError(409, "session.handoffPrivateTarget")
+        raise SessionServiceError(409, "session.queueContextChanged")
     agent_id = item.preferred_execution_agent_id
     current_directory, directory_policy = await validate_execution_preferences(
         db, user.id, agent_id, requested_directory, defer_unavailable=content is not None,
@@ -1955,8 +1954,7 @@ async def create_session(
                 **({"prepared_session_ai": ai} if ordinary_first_turn else {}),
                 **({"after_acceptance": defer_dispatch} if ordinary_first_turn and after_acceptance is not None else {}),
                 **({"message_source": message_source} if message_source else {}),
-                **({"handoff_source_id": handoff_source_id, "handoff_private": handoff_private}
-                   if handoff_source_id is not None else {}),
+                **({"handoff_source_id": handoff_source_id} if handoff_source_id is not None else {}),
                 **({"expected_handoff_model": expected_handoff_start[1]} if expected_handoff_start is not None else {}),
             )
     except (OSError, SessionStorageError) as exc:

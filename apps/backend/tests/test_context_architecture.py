@@ -12,7 +12,6 @@ def test_chat_projection_helpers_are_not_called_by_features():
         "model_browser_observations": "agent/context.py",
         "_projection_messages": "agent/context.py",
         "_project_context_updates": "agent/context.py",
-        "_project_ephemeral_images": "agent/context.py",
         "_assemble": "agent/context.py",
         "project_fixture": "prompt_eval.py",
         "fit_observations": "agent/turn_context.py",

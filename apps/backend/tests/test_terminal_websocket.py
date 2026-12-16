@@ -153,7 +153,7 @@ async def test_opening_terminal_keeps_output_when_provider_reuses_call_id_in_one
                 message, _, _ = await persist_tool_result(
                     env.db, SimpleNamespace(id=context.run_id), env.session, ToolCall("isolated", "shell_run", {}),
                     content=result.content, metadata=result.metadata, attachments=(), file_actions=(),
-                    trust_level=TrustLevel.PUBLIC, ephemeral_output=False, limits=InstanceLimits(),
+                    trust_level=TrustLevel.PUBLIC, limits=InstanceLimits(),
                     attachment_service=lambda **_kwargs: None,
                 )
                 env.db.scalars.return_value = Mock(all=Mock(return_value=[message]))

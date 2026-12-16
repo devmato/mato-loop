@@ -14,6 +14,7 @@ import aiohttp
 from mato_loop_backend.providers.base import ProviderError
 
 _TURN_STATE = "x-codex-turn-state"
+IDLE_TIMEOUT_SECONDS = 180
 _MAX_SOCKET_AGE = 55 * 60
 _END_FRAMES = {aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED}
 # Same continuation properties as Codex rust-v0.174.0. Delivery options and
@@ -42,7 +43,7 @@ def _digest(value: Any) -> bytes:
     ).digest()
 
 
-def _fingerprint(item: dict) -> bytes:
+def _output_fingerprint(item: dict) -> bytes:
     if item.get("role") == "assistant" and item.get("type") in (None, "message") and isinstance(item.get("content"), list):
         # Output annotations and log probabilities are not part of the assistant text replay.
         item = {**item, "content": [
@@ -55,7 +56,7 @@ def _fingerprint(item: dict) -> bytes:
     if item.get("type") == "function_call" and isinstance(item.get("arguments"), str):
         try:
             item = {**item, "arguments": json.loads(item["arguments"])}
-        except ValueError:
+        except (ValueError, RecursionError):
             pass
     return _digest(item)
 
@@ -66,10 +67,28 @@ class Channel:
     ws: aiohttp.ClientWebSocketResponse
     invariant: bytes
     prefix: list[bytes]
+    output: list[bytes]
     response_id: str | None
     opened_at: float
     expiry: asyncio.TimerHandle | None = None
     reader: asyncio.Task[aiohttp.WSMessage | None] | None = None
+
+    def continuation_blocker(self, invariant: bytes, history: list[bytes], items: list[dict], diagnostic: dict | None) -> str | None:
+        if not self.response_id:
+            return "noCheckpoint"
+        if self.invariant != invariant:
+            return "requestChanged"
+        end = len(self.prefix)
+        start = end - len(self.output)
+        if len(history) < end or history[:start] != self.prefix[:start]:
+            return "prefixChanged"
+        # Only the last generated output can need projection. Earlier input must match as sent.
+        if history[start:end] != self.prefix[start:]:
+            if [_output_fingerprint(item) for item in items[start:end]] != self.output:
+                return "outputChanged"
+            if diagnostic is not None:
+                diagnostic["replayEncodingChanged"] = True
+        return None
 
 
 _idle: dict[bytes, Channel] = {}
@@ -180,28 +199,23 @@ async def events(
         handshake["OpenAI-Beta"] = "responses_websockets=2026-02-06"
     key = _digest([url, scope, handshake])
     invariant = _digest([body.get(field) for field in _CONTINUATION_FIELDS])
-    history = [_fingerprint(item) for item in body["input"]]
+    history = [_digest(item) for item in body["input"]]
     channel = _idle.pop(key, None)
     if not copilot and (token := headers.get(_TURN_STATE)):
         message["client_metadata"] = {**(body.get("client_metadata") or {}), _TURN_STATE: token}
+    blocker = "noMatchingConnection"
     if channel and (channel.ws.closed or time.monotonic() - channel.opened_at >= _MAX_SOCKET_AGE):
+        blocker = "connectionClosed" if channel.ws.closed else "connectionAgeLimit"
         await _close_channel(channel)
         channel = None
     if channel:
         if channel.expiry:
             channel.expiry.cancel()
-        n = len(channel.prefix)
-        if (
-            channel.response_id
-            and channel.invariant == invariant
-            and history[:n] == channel.prefix
-        ):
-            message.update(input=body["input"][n:], previous_response_id=channel.response_id)
-        elif copilot and diagnostic is not None:
-            diagnostic["continuationBlockedBy"] = (
-                "noCheckpoint" if not channel.response_id else
-                "requestChanged" if channel.invariant != invariant else "prefixChanged"
-            )
+        blocker = channel.continuation_blocker(invariant, history, body["input"], diagnostic)
+        if blocker is None:
+            message.update(input=body["input"][len(channel.prefix):], previous_response_id=channel.response_id)
+    if blocker and diagnostic is not None:
+        diagnostic["continuationBlockedBy"] = blocker
     trace_configs = []
     if copilot and channel is None:
         trace = aiohttp.TraceConfig()
@@ -341,7 +355,7 @@ async def events(
                     )
                     terminal_matches = not completed_items or not terminal_output or (
                         isinstance(normalized, list) and len(normalized) == len(items)
-                        and [_fingerprint(item) for item in replay(normalized)] == [_fingerprint(item) for item in items]
+                        and [_output_fingerprint(item) for item in replay(normalized)] == [_output_fingerprint(item) for item in items]
                     )
                     # Check both views when present. A delta must not retain output
                     # that the current authorized projection did not replay.
@@ -360,7 +374,7 @@ async def events(
                             for x in (*completed_items, *terminal_output)
                         )
                     )
-                    if copilot and diagnostic is not None:
+                    if diagnostic is not None:
                         diagnostic["checkpointRetained"] = bool(replayable)
                         if not replayable:
                             diagnostic["checkpointBlockedBy"] = (
@@ -382,7 +396,8 @@ async def events(
                             client,
                             ws,
                             invariant,
-                            history + [_fingerprint(x) for x in items] if replayable else [],
+                            history + [_digest(x) for x in items] if replayable else [],
+                            [_output_fingerprint(x) for x in items] if replayable else [],
                             response["id"] if replayable else None,
                             opened_at,
                         )
@@ -393,7 +408,7 @@ async def events(
                             _expire(oldest, _idle[oldest])
                         _idle[key] = channel
                         channel.expiry = asyncio.get_running_loop().call_later(
-                            180, _expire, key, channel
+                            IDLE_TIMEOUT_SECONDS, _expire, key, channel
                         )
                         channel.reader = asyncio.create_task(_watch_idle(key, channel))
                         retained = True

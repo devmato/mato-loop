@@ -17,6 +17,8 @@ from mato_loop_backend.providers.base import (
     ProviderRequest,
     ProviderResult,
     ReasoningDeltaCallback,
+    replay_data,
+    tool_arguments_json,
 )
 from mato_loop_backend.providers.openai_compatible import (
     DiscoveredModel,
@@ -137,11 +139,10 @@ def _assistant_blocks(message: dict[str, Any], scope: dict, prefix: str | None) 
     text = message.get("content") or ""
     calls = {
         call["id"]: {"type": "tool_use", "id": call["id"], "name": call["name"],
-                     "input": json.loads(json.dumps(call.get("arguments") or {}, sort_keys=True))}
+                     "input": json.loads(tool_arguments_json(call))}
         for call in message.get("tool_calls") or []
     }
-    saved = _object(message.get("provider_data"))
-    replay = _object(saved.get(REPLAY_KEY)) if scope and saved.get("continuation_scope") == scope else {}
+    replay = _object(replay_data(message, scope).get(REPLAY_KEY))
     layout = replay.get("layout")
     if isinstance(layout, list) and (
         sum(part for part in layout if type(part) is int) == len(text)

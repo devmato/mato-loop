@@ -1,18 +1,21 @@
-from unittest.mock import AsyncMock
+import json
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from tool_helpers import _context
 
 from mato_loop_backend.agent import session_context as context
 from mato_loop_backend.agent.projection import _projection_messages
-from mato_loop_backend.models import ChatSession, Message
+from mato_loop_backend.models import ChatSession, Message, MessageAttachment
 from mato_loop_backend.permissions.policy import PermissionDecision, session_permission
-from mato_loop_backend.providers.base import ProviderRequest
+from mato_loop_backend.providers.base import ProviderRequest, ToolCall
 from mato_loop_backend.providers.openai_compatible import _chat_body
 from mato_loop_backend.sessions.context_access import context_session_permission
 from mato_loop_backend.settings import TrustLevel, general_profile, plan_profile
 from mato_loop_backend.settings.session_profiles import SessionProfileSnapshot, SessionTemplate
+from mato_loop_backend.tools.catalog import tool_registry
 
 
 def source():
@@ -151,6 +154,48 @@ def test_session_read_uses_persisted_result_trust(tool_name, source_trust, visib
     item, _ = _message_item(message, 12_000, {message.id: tool_name}, TrustLevel.PUBLIC,
                             reference_tool_results=False)
     assert ("private evidence" in item["content"]) is visible
+
+
+@pytest.mark.parametrize("trust,name,visible", [
+    ("private", "read", True), ("public", "read", False), ("private", "session_state", False),
+    ("private", "task", False),
+    ("private", "memory_browse", False), ("private", "load_skill", False), ("private", "secret_input", False),
+])
+async def test_sensitive_session_read_only_releases_ordinary_private_results(tmp_path, trust, name, visible):
+    target = ChatSession(id=uuid4(), trust_level=trust)
+    call = ToolCall("history", "session_read", {"session_id": str(target.id)})
+    ctx = _context(tmp_path, call)
+    ctx.model_trust_level = ctx.memory_trust_level = TrustLevel.PUBLIC
+    target.user_id = ctx.session.user_id
+    ctx.db.scalar.return_value = target
+    caller = Message(id=uuid4(), session_id=target.id, role="assistant", content="",
+                     tool_calls=[{"id": "result", "name": name}])
+    result = Message(id=uuid4(), session_id=target.id, role="tool", tool_call_id="result", trust_level="private",
+                     content='{"text":"private evidence"}', attachments=[
+                         MessageAttachment(filename="report.pdf"),
+                         MessageAttachment(filename="input.pdf", metadata_json={"protectedInput": True}),
+                     ])
+    ctx.db.scalars.side_effect = [Mock(all=lambda: [caller, result]), Mock(all=list)]
+
+    response = await tool_registry.execute(call, ctx)
+    item = json.loads(response.content)["messages"][-1]
+
+    ctx.ask_handler.assert_awaited_once_with(session_permission(target.id, private_access=trust == "private"))
+    assert ("private evidence" in item["content"], [a["filename"] for a in item.get("attachments", [])]) == (
+        visible, ["report.pdf"] if visible else [],
+    )
+    if visible:
+        from mato_loop_backend.tools.sessions import _message_item
+
+        captured = Message(id=uuid4(), session_id=ctx.session.id, role="tool", content=response.content,
+                           trust_level=response.trust_level, attachments=[])
+        forwarded, _ = _message_item(captured, 12_000, {captured.id: "session_read"}, TrustLevel.PUBLIC,
+                                     reference_tool_results=False, private_session_access=True)
+        assert "private evidence" not in forwarded["content"] and str(target.id) not in forwarded["content"]
+        result.content = "x" * 11_990 + " private-part" + "@" + "example.org"
+        clipped, _ = _message_item(result, 12_000, {result.id: "read"}, TrustLevel.PUBLIC,
+                                   reference_tool_results=False, private_session_access=True)
+        assert clipped["truncated"] and "private-" not in json.dumps(clipped)
 
 
 def test_session_read_keeps_private_result_with_its_run_when_call_ids_repeat():

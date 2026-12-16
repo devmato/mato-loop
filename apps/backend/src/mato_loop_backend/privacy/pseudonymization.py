@@ -387,6 +387,33 @@ class RequestPseudonymizer:
         self._originals.update(originals)
         return protected
 
+    def checked_excerpt(self, text: str, field: str, head: int, tail: int, separator: str) -> str | None:
+        """Return source text only if protecting it again gives exactly the safe excerpt.
+
+        Use the full field for detection. Neither pass grants restoration authority;
+        the actual request will scan only the retained fields with its own key.
+        """
+        if self.marker_prefix in text:
+            return None
+        protected, _, spans = self._protect_text(text, field)
+        end = len(text) - tail
+        wire_head, wire_end = head, end
+        for start, stop in spans:
+            delta = self.max_marker_length - (stop - start)
+            if stop <= head:
+                wire_head += delta
+            elif start < head:
+                wire_head -= head - start
+                head = start
+            if start < end:
+                if end < stop:
+                    wire_end += stop - end
+                    end = stop
+                wire_end += delta
+        excerpt = text[:head] + separator + text[end:]
+        expected = protected[:wire_head] + separator + protected[wire_end:]
+        return excerpt if self._protect_text(excerpt, field)[0] == expected else None
+
     def _protect_readback(self, page: dict[str, Any], limit: int) -> dict[str, Any]:
         # Scan the whole authorized page before trimming. Include any intersected
         # marker in full and advance the cursor in source characters.

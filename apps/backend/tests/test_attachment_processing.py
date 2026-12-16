@@ -148,8 +148,7 @@ async def test_pdf_upload_preview_persists_images_or_uses_vision(
     db.scalar.side_effect = [session.id, *[value for i in range(len(expected)) for value in (session, i)]]
     db.scalars.return_value = Mock(all=lambda: [attachment])
     monkeypatch.setattr(pdf_attachments, "AsyncSessionFactory", lambda: nullcontext(db))
-    ephemeral = {}
-    options = dict(supports_images=supports_images, trust=TrustLevel.PRIVATE, handler=vision, ephemeral_images=ephemeral)
+    options = dict(supports_images=supports_images, trust=TrustLevel.PRIVATE, handler=vision)
     if quota_failure:
         write_page = service.create_pdf_preview
 
@@ -162,14 +161,13 @@ async def test_pdf_upload_preview_persists_images_or_uses_vision(
 
     context, stored = await prepare_pdf_attachments(message, service, **options)
     if quota_failure:
-        assert (context, stored) == ({}, False)
-        assert [item.filename for item in ephemeral.values() if item.data] == [f"diagram.pdf, page {n}" for n in expected]
+        note = context[str(attachment.id)]
+        assert not stored and note["previewPages"] == [] and "No images supplied" in note["note"]
         db.commit.assert_not_awaited()
         preview = db.add.call_args.args[0]
         with pytest.raises(AttachmentError, match="attachment.notFound"):
             await service.read_image(preview, session.id, current_only=True)
         return
-    assert not ephemeral
     files = RootFileService(session.id, session_storage=storage)
     files.append_output_revision(attachment.file_id, pdf_bytes(pages=3))
     if not supports_images:

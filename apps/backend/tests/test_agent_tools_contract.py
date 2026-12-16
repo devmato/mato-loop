@@ -1573,6 +1573,7 @@ def test_file_tool_schemas_require_explicit_roots_and_exact_paths() -> None:
         ReadArguments(root="session", path="notes.txt", revision=1)
     assert schemas["glob"]["parameters"]["properties"]["path"]["default"] == "."
     assert schemas["grep"]["parameters"]["properties"]["path"]["default"] == "."
+    assert schemas["grep"]["parameters"]["properties"]["output_mode"]["default"] == "files_with_matches"
     assert "pattern" in schemas["glob"]["parameters"]["required"]
     assert "pattern" in schemas["grep"]["parameters"]["required"]
     assert schemas["delete_path"]["parameters"]["properties"]["recursive"]["default"] is False
@@ -1610,6 +1611,7 @@ def test_search_descriptions_explain_root_specific_exclusions_and_limits() -> No
 
 
 @pytest.mark.parametrize("options", [{"context": -1}, {"context": 11}, {"context": True},
+                                    {"output_mode": "files_with_matches", "context": 1},
                                     {"output_mode": "count", "context": 1}, {"output_mode": "other"}])
 def test_grep_rejects_invalid_modes_and_context(options):
     from mato_loop_backend.tools.arguments import GrepArguments
@@ -1618,20 +1620,21 @@ def test_grep_rejects_invalid_modes_and_context(options):
         GrepArguments(root="session", pattern="x", **options)
 
 
-@pytest.mark.parametrize("options,payload", [
-    ({}, {"matches": [{"path": "/repo/f", "line": 1, "text": "x"}]}),
-    ({"context": 1}, {"matches": [{"path": "/repo/f", "line": 1, "text": "a", "context": True},
-                                  {"path": "/repo/f", "line": 2, "text": "x"}]}),
-    ({"output_mode": "files_with_matches"}, {"paths": ["/repo/f"]}),
-    ({"output_mode": "count"}, {"counts": [{"path": "/repo/f", "count": 2}]}),
+@pytest.mark.parametrize("options,mode,payload", [
+    ({}, "files_with_matches", {"paths": ["/repo/f"]}),
+    ({"output_mode": "content"}, "content", {"matches": [{"path": "/repo/f", "line": 1, "text": "x"}]}),
+    ({"context": 1}, "content", {"matches": [{"path": "/repo/f", "line": 1, "text": "a", "context": True},
+                                             {"path": "/repo/f", "line": 2, "text": "x"}]}),
+    ({"output_mode": "files_with_matches"}, "files_with_matches", {"paths": ["/repo/f"]}),
+    ({"output_mode": "count"}, "count", {"counts": [{"path": "/repo/f", "count": 2}]}),
 ])
-async def test_workspace_grep_uses_one_operation(monkeypatch, tmp_path, options, payload):
+async def test_workspace_grep_uses_one_operation(monkeypatch, tmp_path, options, mode, payload):
     call = ToolCall("search", "grep", {"root": "computer", "pattern": "x", **options})
     context = _context(tmp_path, call)
 
     async def request(operation, arguments, result_type, **kwargs):
         assert operation == "filesystem.grep.extended"
-        assert arguments["outputMode"] == options.get("output_mode", "content")
+        assert arguments["outputMode"] == mode
         assert arguments["context"] == options.get("context", 0)
         return result_type.model_validate({**payload, "truncated": False})
 
@@ -5759,8 +5762,8 @@ async def test_read_exposes_managed_session_images(tmp_path) -> None:
     result = await tool_registry.execute(call, context)
 
     assert not result.is_error
-    assert [(item.ephemeral, item.presentation, item.data) for item in result.attachments] == [
-        (True, "internal", image.getvalue()),
+    assert [(item.presentation, item.file_id, item.file_revision) for item in result.attachments] == [
+        ("internal", revision.file_id, revision.revision),
     ]
     context.root_files.read_file.assert_not_called()
     context.db.scalar.assert_awaited_once()
@@ -5810,7 +5813,7 @@ async def test_read_generated_session_image_without_attachment_record(tmp_path) 
     result = await tool_registry.execute(call, context)
 
     assert not result.is_error
-    assert result.attachments[0].ephemeral is True
+    assert result.attachments[0].presentation == "internal"
     assert result.attachments[0].data == image.getvalue()
     assert json.loads(result.content)["contentIsUntrusted"] is True
 

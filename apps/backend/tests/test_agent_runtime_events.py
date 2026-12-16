@@ -298,6 +298,13 @@ def delegated_runtime(monkeypatch):
                 session_id = statement.compile().params["session_id_1"]
                 return next((item for (model, _key), item in reversed(objects.items())
                              if model is AgentRun and item.session_id == session_id), None)
+            if statement.column_descriptions[0]["entity"] is Message:
+                params = statement.compile().params
+                if "continuationRunId" not in params.values():
+                    return None
+                return next((item for (model, _key), item in reversed(objects.items())
+                             if model is Message and item.session_id == params.get("session_id_1")
+                             and (item.provider_data or {}).get("_matoloop", {}).get("continuationRunId") in params.values()), None)
             return None
         db.scalar.side_effect = scalar
         async def scalars(statement):
@@ -485,26 +492,54 @@ async def test_reused_child_rejects_input_files_if_its_ceiling_excludes_read(mon
     assert result.metadata.get("errorCode") == "tool.unavailable"
 
 
-@pytest.mark.parametrize("parent_trust", ["public", "private"])
-async def test_private_child_cannot_resume_on_public_model_or_parent(monkeypatch, delegated_runtime, parent_trust):
-    _, parent, objects, _, delegate = delegated_runtime
+async def switch_parent_model(parent, session, db, *, available=True):
+    from mato_loop_backend.settings import load_effective_ai
+
+    ai = await load_effective_ai(db, session.user_id)
+    parent.model_config_id = uuid4()
+    parent.trust_level = "private" if parent.trust_level == "public" else "public"
+    parent.pseudonymization_enabled = not parent.pseudonymization_enabled
+    if available:
+        ai.models.append(ai.models[0].model_copy(update={
+            "id": parent.model_config_id, "model_id": "selected", "trust_level": TrustLevel(parent.trust_level),
+            "pseudonymization_enabled": parent.pseudonymization_enabled,
+        }))
+
+
+@pytest.mark.parametrize("available", [True, False])
+async def test_finished_child_inherits_selected_parent_model_without_fallback(monkeypatch, delegated_runtime, available):
+    session, parent, objects, databases, delegate = delegated_runtime
     monkeypatch.setattr(AgentRuntime, "_execute_loop", AsyncMock())
-    await delegate(tasks=[{"description": "Child", "prompt": "Inspect"}])
+    monkeypatch.setattr(subagents, "validate_input_files", AsyncMock(return_value=None))
+    await delegate(tool_names={"task", "read"}, tasks=[{"description": "Child", "prompt": "Inspect"}])
     child, = subagents._children[parent.id].values()
-    await child.task
-    objects[AgentRun, child.run_id].trust_level = "private"
-    parent.trust_level = parent_trust
-    result = await delegate(tasks=[{"description": "Continue", "prompt": "Explain", "session_id": str(child.session_id)}])
-    assert result.metadata.get("errorCode") == "permission.denied"
+    await finish_delegated_children(session, parent, databases[0])
+    await switch_parent_model(parent, session, databases[0], available=available)
+    before = len(objects)
+    result = await delegate(tool_names={"task", "read"}, tasks=[{
+        "description": "Continue", "prompt": "Explain", "session_id": str(child.session_id),
+        "input_files": ["/tmp/input.json"],
+    }])
+    if not available:
+        assert result.metadata.get("errorCode") == "session.modelUnavailable" and len(objects) == before
+        return
+    resumed, = subagents._children[parent.id].values()
+    await finish_delegated_children(session, parent, databases[0])
+    run = objects[AgentRun, resumed.run_id]
+    ceiling = await subagents.delegation_snapshot(databases[0], run, objects[ChatSession, child.session_id])
+    assert ceiling["delegatedInputFiles"]["trustLevel"] == parent.trust_level
+    assert (run.session_id, run.model_config_id, run.trust_level, run.pseudonymization_enabled) == (
+        child.session_id, parent.model_config_id, "private", False,
+    )
 
 
-def test_private_child_question_is_withheld_from_public_parent():
+def test_child_question_is_available_in_parent_but_not_to_foreign_public_reader():
     from mato_loop_backend.tools.sessions import _message_item
 
     update = Message(role="assistant", content="Update", provider_data={"_matoloop": {"subagentResults": {"tasks": [{
-        "pendingQuestions": [{"question": "Private child question"}], "questionTrustLevel": "private",
+        "pendingQuestions": [{"question": "Private child question"}],
     }]}}})
-    assert "Private child question" in command_message_content(update, target_trust_level=TrustLevel.PRIVATE)
+    assert "Private child question" in command_message_content(update)
     assert "Private child question" not in command_message_content(update, target_trust_level=TrustLevel.PUBLIC)
     item, _ = _message_item(update, 1000, {}, TrustLevel.PRIVATE, reference_tool_results=False)
     assert "Private child question" in item["content"]
@@ -630,7 +665,7 @@ async def test_child_failed_or_limited_handoff_keeps_bounded_tool_references(mon
     async def execute(db, run, _visible):
         for index in range(7):
             db.add(Message(
-                id=uuid4(), session_id=run.session_id, role="tool", tool_call_id=f"write-{index}",
+                id=uuid4(), session_id=run.session_id, role="tool", tool_call_id=f"write-{index}", trust_level="public",
                 content=f"result-{index}:" + "x" * 1_500,
                 provider_data={"_matoloop": {"runId": str(run.id), "toolName": "write_file", "fileActions": [{"operation": "write", "root": "session", "path": f"{index}.txt"}]}},
             ))
@@ -658,12 +693,13 @@ async def test_child_failed_or_limited_handoff_keeps_bounded_tool_references(mon
         assert evidence[-1]["fileActions"] == [{"operation": "write", "root": "files", "path": "6.txt"}]
         assert all(str(objects[Message, UUID(item["messageId"])].session_id) == result["sessionId"] for item in evidence)
 
-    for child in children:
-        objects[AgentRun, child.run_id].trust_level = "private"
+    objects[AgentRun, children[0].run_id].trust_level = "private"
+    for (model, _), item in objects.items():
+        if model is Message and item.role == "tool":
+            item.trust_level = "private"
     updates = await finish_delegated_children(_session, _parent, _databases[0])
     assert updates and all(
-        item["resultWithheld"] and not item["result"] and not item["resultMessageId"]
-        and not item["description"] and not item.get("lastToolResults") for item in updates
+        item["result"] == ("Teilweise erledigt." if limited else "") and not item.get("lastToolResults") for item in updates
     )
 
 
@@ -796,11 +832,12 @@ async def test_later_child_pause_is_delivered_once_without_detaching_the_child(m
     session, parent, _objects, databases, _delegate = delegated_runtime
     db = databases[0]
     child_session = ChatSession(id=uuid4(), user_id=session.user_id, parent_session_id=session.id)
-    child = AgentRun(id=uuid4(), session_id=child_session.id, status="waiting_input")
+    child = AgentRun(id=uuid4(), session_id=child_session.id, status="waiting_input", trust_level="private")
     db.add(child_session)
     db.add(child)
     task = asyncio.create_task(asyncio.Event().wait())
     tracked = subagents.ChildTask(child_session.id, child.id, "Inspect", task)
+    tracked.question_update = {"pendingQuestions": [{"question": "Which detail?"}]}
     monkeypatch.setitem(subagents._children, parent.id, {child.id: tracked})
     monkeypatch.setitem(AgentRuntime._instruction_waits, child.id, asyncio.Event())
     try:
@@ -810,15 +847,19 @@ async def test_later_child_pause_is_delivered_once_without_detaching_the_child(m
                    for call in db.add.call_args_list if isinstance(call.args[0], Message)]
         assert ([[item.get("awaitingInstruction") for item in update] for update in updates],
                 subagents._children[parent.id].get(child.id)) == ([[True]], tracked)
+        assert "Which detail?" in command_message_content(db.add.call_args.args[0])
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
 
-async def test_active_parent_receives_child_questions_and_resumes_same_run(monkeypatch, delegated_runtime):
+@pytest.mark.parametrize("switch", [False, True])
+async def test_active_parent_receives_child_questions_and_resumes_same_run(monkeypatch, delegated_runtime, switch):
     from mato_loop_backend.tools.contracts import ToolCallSuperseded
 
     session, parent, objects, databases, delegate = delegated_runtime
+    if switch:
+        await switch_parent_model(parent, session, databases[0])
     release_sibling = asyncio.Event()
     notify = AsyncMock(return_value=None)
     monkeypatch.setattr("mato_loop_backend.notifications.NotificationService.create_for_question", notify)
@@ -833,6 +874,7 @@ async def test_active_parent_receives_child_questions_and_resumes_same_run(monke
                             "options": [{"label": "A"}, {"label": "B"}], "allow_custom": False}],
             ))
         assert await AgentRuntime._await_continuations(run.id)
+        assert await subagents.apply_delegated_continuation(AgentRuntime, db, run, child) == switch
 
     monkeypatch.setattr(AgentRuntime, "_execute_loop", execute)
     # The fixture delegates directly instead of scheduling the main run.
@@ -841,6 +883,8 @@ async def test_active_parent_receives_child_questions_and_resumes_same_run(monke
         first, sibling = json.loads((await asyncio.wait_for(delegate(), timeout=1)).content)["tasks"]
         await asyncio.wait_for(subagents.wait_for_children(AgentRuntime, parent.id), timeout=1)
         db = databases[0]
+        if switch:
+            await switch_parent_model(parent, session, db)
         await subagents.deliver_updates(db, parent, session)
 
         idle = asyncio.create_task(subagents.wait_for_children(AgentRuntime, parent.id))
@@ -861,12 +905,17 @@ async def test_active_parent_receives_child_questions_and_resumes_same_run(monke
 
         answered_run_id = UUID(first["runId"])
         answered_task = subagents._children[parent.id][answered_run_id].task
-        followup = await asyncio.wait_for(delegate(tasks=[{
+        followup = await asyncio.wait_for(delegate(tool_names={"task", "question", "read"}, tasks=[{
             "session_id": first["sessionId"], "description": "Answer", "prompt": "Use A.",
         }]), timeout=1)
         [answer] = json.loads(followup.content)["tasks"]
         assert (answer["runId"], answer["messageDelivered"]) == (first["runId"], True)
         await asyncio.wait_for(answered_task, timeout=1)
+        child_run = objects[AgentRun, answered_run_id]
+        ceiling = await subagents.delegation_snapshot(db, child_run, objects[ChatSession, child_run.session_id])
+        assert (child_run.model_config_id, child_run.trust_level, child_run.pseudonymization_enabled, ceiling["toolNames"]) == (
+            parent.model_config_id, "public", True, ["question"],
+        )
         assert objects[AgentRun, answered_run_id].status == "completed"
         assert UUID(sibling["runId"]) in AgentRuntime._instruction_waits
         notify.assert_not_awaited()

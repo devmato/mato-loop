@@ -365,7 +365,7 @@ def test_valid_images_become_attachments_and_resources_remain_data():
         None,
     )
     assert result.attachments[0].data == stream.getvalue()
-    assert result.attachments[0].kind == "image" and not result.attachments[0].ephemeral
+    assert result.attachments[0].kind == "image" and result.attachments[0].presentation == "result"
     assert "base64" not in result.content
     assert json.loads(result.content)["content"][1]["uri"] == "file:///private"
 

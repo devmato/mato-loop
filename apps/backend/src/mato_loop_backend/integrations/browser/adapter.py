@@ -711,7 +711,6 @@ async def execute_browser(arguments: BrowserActionArguments | _BrowserArguments,
                 "browser.png",
                 kind="image",
                 presentation="internal",
-                ephemeral=True,
             )
         )
     error_code = next((

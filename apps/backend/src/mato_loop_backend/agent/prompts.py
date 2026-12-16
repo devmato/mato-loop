@@ -353,8 +353,8 @@ def general_system_prompt(
 
     if model_trust_level == TrustLevel.PUBLIC:
         parts.append(
-            "Access other private sessions only on explicit user request, or in the current project if the "
-            "profile allows it. No other proactive discovery."
+            "Access other private sessions only on user request or with explicit profile permission in this project. "
+            "One session grant covers only that session. No other proactive discovery."
         )
     if offered_tool_names:
         tool_context_parts.extend((

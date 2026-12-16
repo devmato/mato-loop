@@ -509,6 +509,15 @@ def latest_image_references(messages: list[dict], *, run_id: UUID | None = None)
                 attachment_index,
             )
             previous = latest.get(identity)
+            if previous is not None and rank > previous and message.get("role") == "tool":
+                # Reusing a published revision must not move a visible image to the tail.
+                prior = messages[previous[1]]["attachments"][previous[2]]
+                if (messages[previous[1]].get("role") in {"user", "tool"}
+                        and not prior.get("media_evicted") and prior.get("file_revision") is not None
+                        and prior.get("file_revision") == item.get("file_revision")
+                        and prior.get("sha256") == item.get("sha256")):
+                    superseded.add(rank[1:])
+                    continue
             if previous is None or rank > previous:
                 if previous is not None:
                     superseded.add(previous[1:])
@@ -1329,9 +1338,13 @@ class AttachmentService:
                 ):
                     continue
                 file_id = UUID(item["file_id"])
-                if file_id in seen_files:
+                # An internal read of a published revision is not a new output.
+                # Never replace its bytes or suppress an earlier visible artifact.
+                read_reference = (item["kind"] == "image" and item["file_revision"] is not None
+                                  and (item.get("metadata_json") or {}).get("toolOutputPresentation") == "internal")
+                if not read_reference and file_id in seen_files:
                     continue
-                revision = revisions.get(file_id)
+                revision = None if read_reference else revisions.get(file_id)
                 if revision is None:
                     if item["file_revision"] is None:
                         continue
@@ -1376,7 +1389,8 @@ class AttachmentService:
                 values["metadata_json"] = metadata
                 db.add(MessageAttachment(**values))
                 outputs.append(item)
-                seen_files.add(file_id)
+                if not read_reference:
+                    seen_files.add(file_id)
             actions = []
             for action in reversed(state.get("fileActions", [])):
                 if "kind" in action:

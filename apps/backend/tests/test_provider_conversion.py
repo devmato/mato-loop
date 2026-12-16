@@ -317,13 +317,16 @@ def test_responses_input_reconstructs_persisted_tool_round() -> None:
     ]
 
 
-def test_responses_replay_preserves_serialized_prefix_after_jsonb_key_reordering() -> None:
-    scope = {"adapterType": "openai-codex"}
-    item = {"type": "reasoning", "summary": [{"type": "summary_text", "text": "ok"}], "encrypted_content": "opaque"}
+@pytest.mark.parametrize("convert,field,item", [
+    (_responses_input, "responses_output_items", {"type": "reasoning", "summary": [{"type": "summary_text", "text": "ok"}], "encrypted_content": "opaque"}),
+    (_chat_messages, "chat_reasoning_details", {"type": "reasoning.text", "id": "step", "metadata": {"value": "ok", "k": 1}}),
+])
+def test_replay_preserves_serialized_prefix_after_jsonb_key_reordering(convert, field, item) -> None:
+    scope = {"adapterType": "openai-compatible"}
 
     def serialized(reasoning):
-        data = {"continuation_scope": scope, "responses_output_items": [reasoning]}
-        return json.dumps(_responses_input([{"role": "assistant", "provider_data": data}], scope))
+        data = {"continuation_scope": scope, field: [reasoning]}
+        return json.dumps(convert([{"role": "assistant", "provider_data": data}], scope))
 
     assert serialized(item) == serialized(json.loads(json.dumps(item, sort_keys=True)))
 

@@ -18,6 +18,20 @@ def test_cache_change_identifies_first_changed_item_without_exposing_text():
     )
 
 
+def test_assistant_difference_distinguishes_key_order_without_logging_provider_fields():
+    scope = object()
+
+    def compare(**details):
+        message = {"role": "assistant", "reasoning_details": [details], "private-key": "secret"}
+        fingerprint = cache_diagnostics.fingerprint({"messages": [message]})
+        return cache_diagnostics.observe(scope, fingerprint, {}).get("firstDifference")
+
+    compare(id="one", data="value")
+    location = {"section": "history", "position": 1}
+    assert compare(data="value", id="one") == {**location, "changedFields": [], "keyOrderOnly": True}
+    assert compare(data="changed", id="one") == {**location, "changedFields": ["reasoning_details"], "keyOrderOnly": False}
+
+
 def test_changed_output_limit_still_counts_as_append():
     scope = object()
     cache_diagnostics.observe(scope, cache_diagnostics.fingerprint({"messages": [{"role": "user"}], "max_tokens": 900}),
@@ -26,3 +40,15 @@ def test_changed_output_limit_still_counts_as_append():
         {"messages": [{"role": "user"}, {"role": "assistant"}], "max_tokens": 800}),
         {"input_tokens": 24500, "cached_input_tokens": 1024})
     assert (result["comparison"], result["warning"], result["prefixChanged"]) == ("append", "low-cache-reuse", False)
+    assert (result["inputTokenDelta"], result["uncachedBeyondGrowthTokens"]) == (500, 22976)
+
+
+def test_committed_checkpoint_after_cancel_is_not_a_replay_warning():
+    scope = object()
+    before = cache_diagnostics.fingerprint({'input': [{'role': 'developer', 'content': 'before'}]})
+    after = cache_diagnostics.fingerprint({'input': [{'role': 'developer', 'content': 'after'}]})
+    cache_diagnostics.observe(scope, before, {'input_tokens': 234183}, checkpoint='old')
+    # No completed chat sample for the cancelled turn. The next chat sees its new checkpoint.
+    result = cache_diagnostics.observe(scope, after, {'input_tokens': 96474, 'cached_input_tokens': 18084}, checkpoint='new')
+    warm = cache_diagnostics.observe(scope, after, {'input_tokens': 96474}, checkpoint='new')
+    assert (result['comparison'], result.get('warning'), warm['comparison']) == ('compaction', None, 'append')

@@ -31,6 +31,8 @@ from mato_loop_backend.settings import AiSettings
 from mato_loop_backend.settings.models import (
     BUILD_PROFILE_ID,
     PLAN_PROFILE_ID,
+    LlmProviderConfig,
+    ModelConfig,
     ToolExecutionPolicy,
     ToolSettings,
 )
@@ -102,16 +104,20 @@ async def test_handoff_creates_a_note_without_starting_work(handoff, default_pro
     assert kwargs["handoff_source_id"] == context.session.id
 
 
-@pytest.mark.parametrize("mode", ["note", "start", "changed"])
-async def test_existing_handoff_rechecks_target_and_only_queues_an_explicit_start(handoff, monkeypatch, mode):
-    context, _, _, allow, create = handoff
-    target = ChatSession(id=uuid4(), title="Target", agent_profile_id=BUILD_PROFILE_ID)
-    current = ChatSession(id=target.id, title="Changed", agent_profile_id=BUILD_PROFILE_ID) if mode == "changed" else target
+@pytest.mark.parametrize("mode", ["note", "start", "changed", "reclassified", "denied"])
+async def test_private_handoff_to_public_chat_rechecks_target_and_only_queues_an_explicit_start(handoff, monkeypatch, mode):
+    context, run, _, allow, create = handoff
+    run.trust_level = "private"
+    allow.return_value = mode != "denied"
+    target = ChatSession(id=uuid4(), title="Target", agent_profile_id=BUILD_PROFILE_ID,
+                         trust_level="private" if mode == "reclassified" else "public")
+    current = ChatSession(id=target.id, title="Changed" if mode == "changed" else target.title,
+                          agent_profile_id=BUILD_PROFILE_ID, trust_level="public")
     lookup = AsyncMock(side_effect=[target, current])
     note, enqueue, schedule = AsyncMock(), AsyncMock(), Mock()
     monkeypatch.setattr(handoff_tools, "_existing_target", lookup)
-    model = [str(uuid4()), str(uuid4()), "local", "private"]
-    monkeypatch.setattr(handoff_tools, "_target_model", AsyncMock(return_value=(model, "Local")))
+    model = [str(uuid4()), str(uuid4()), "cloud", "public"]
+    monkeypatch.setattr(handoff_tools, "_target_model", AsyncMock(return_value=(model, "Cloud")))
     monkeypatch.setattr(service, "save_handoff_note", note)
     monkeypatch.setattr(handoff_tools, "enqueue", enqueue)
     monkeypatch.setattr(handoff_tools, "schedule_delivery", schedule)
@@ -119,22 +125,26 @@ async def test_existing_handoff_rechecks_target_and_only_queues_an_explicit_star
         session_id=target.id, mode="start" if mode == "start" else "note", brief="Idea",
     ), context)
     create.assert_not_awaited()
-    assert lookup.await_args.kwargs == {"for_update": True}
-    assert allow.await_args.args[1].display_items[-2].value == f"/chat?session={context.session.id}"
-    if mode == "changed":
+    request = allow.await_args.args[1]
+    assert request.available_decisions == ("allow_once", "deny")
+    assert [item.value for item in request.display_items[-2:]] == [f"/chat?session={context.session.id}", "Idea"]
+    if mode != "denied":
+        assert lookup.await_args.kwargs == {"for_update": True}
+    if mode in {"changed", "reclassified", "denied"}:
         assert result.is_error
         note.assert_not_awaited()
         enqueue.assert_not_awaited()
         schedule.assert_not_called()
     elif mode == "note":
         assert json.loads(result.content)["runId"] is None
-        assert note.await_args.args[1] is target
+        assert note.await_args.args[1] is current and not note.await_args.kwargs["private"]
         enqueue.assert_not_awaited()
         schedule.assert_not_called()
     else:
         assert json.loads(result.content)["queued"]
         assert enqueue.await_args.args[3]["_handoff_target"] == [None, str(BUILD_PROFILE_ID), None]
         assert enqueue.await_args.args[3]["_handoff_model"] == model
+        assert enqueue.await_args.args[3]["_handoff_trust"] == "public"
         note.assert_not_awaited()
         schedule.assert_called_once_with(target.id)
 
@@ -174,15 +184,16 @@ def test_model_sees_the_approved_handoff_as_such():
     assert message_dict(message)["content"] == "[Agent-prepared session handoff approved by the user.]\n\nExact brief"
 
 
-@pytest.mark.parametrize("mode", ["note", "start"])
-async def test_private_handoff_rejects_public_chat_before_approval(handoff, monkeypatch, mode):
-    context, run, _, allow, _ = handoff
-    run.trust_level = "private"
-    target = ChatSession(id=uuid4(), trust_level="public")
-    monkeypatch.setattr(handoff_tools, "_existing_target", AsyncMock(return_value=target))
-    result = await _handoff(SessionHandoffArguments(session_id=target.id, mode=mode, brief="Private idea"), context)
-    assert json.loads(result.content)["error"]["code"] == "session.handoffPrivateTarget"
-    allow.assert_not_awaited()
+@pytest.mark.parametrize("explicit", [True, False])
+def test_new_private_handoff_uses_public_model_only_when_selected(explicit):
+    provider = LlmProviderConfig(name="Cloud", adapter_type="openai-compatible")
+    public = ModelConfig(provider_id=provider.id, model_id="public")
+    private = ModelConfig(provider_id=provider.id, model_id="private", trust_level="private")
+    ai = AiSettings(providers=[provider], models=[public, private], default_model_id=public.id)
+    target = ChatSession(trust_level="private", agent_profile_id=BUILD_PROFILE_ID, session_profile={},
+                         model_config_id=public.id if explicit else None)
+    binding, _ = service.resolve_new_handoff_model(ai, target, private=True, source_model_id=private.id)
+    assert binding[0] == str(public.id if explicit else private.id)
 
 
 async def test_stored_private_note_keeps_its_source_link_outside_the_brief(monkeypatch):

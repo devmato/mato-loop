@@ -10,7 +10,9 @@ Uploads und Dokumentableitungen gehören zur jeweiligen Session. Das Original bl
 
 Liest ein reines Textmodell eine Bilddatei, kann das konfigurierte Vision-Modell das Bild anhand deiner aktuellen Frage beschreiben. Das gilt auch für ein öffentliches Vision-Modell in einem privaten Chat. Unter **Lese Datei** siehst du, welches Modell die Bildbeschreibung erstellt hat.
 
-PDF-Anhänge erhalten neben dem Textauszug eine visuelle Vorschau: bei bis zu vier Seiten vollständig, sonst zunächst die erste Seite. Ein bildfähiges Chatmodell kann gespeicherte Seitenbilder bei Rückfragen wiederverwenden. Scheitert das Speichern, stehen die Vorschauen nur im laufenden Durchgang zur Verfügung. Bei einem reinen Textmodell kann das konfigurierte Vision-Modell die Seiten auswerten. Weitere Seiten kann der Agent gezielt als Bilder nachladen.
+Browser-Screenshots und die für ein bildfähiges Chatmodell gelesenen Bilder und PDF-Seiten bleiben als interne Anhänge in der jeweiligen Session. Sie erscheinen nicht als eigene Download-Ergebnisse. Du kannst im Chat nachfragen, ohne die Aufnahme zu wiederholen. Auch ein später gewähltes bildfähiges Modell kann diese Bilder erhalten.
+
+Bei PDF-Anhängen zeigt die Vorschau bis zu vier Seiten vollständig, bei längeren Dokumenten zunächst die erste Seite. Scheitert das Speichern, erhält das Modell den verfügbaren Text und einen Hinweis, aber kein Seitenbild. Bitte den Agenten dann bei Bedarf, die betreffende Seite erneut zu lesen. Für ein reines Textmodell kann das konfigurierte Vision-Modell die Seiten auswerten. Das gilt auch für ein öffentliches Vision-Modell in einem privaten Chat.
 
 PDFs lassen sich im gemeinsamen Dateiviewer öffnen. Die Anzeige verwendet den PDF-Viewer deines Browsers. Wenn dieser keine eingebettete Vorschau unterstützt, stehen **PDF separat öffnen** und der Download zur Verfügung.
 

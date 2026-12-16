@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -24,7 +23,6 @@ from mato_loop_backend.providers.base import (
     MAX_PROVIDER_IMAGE_BYTES,
     MAX_PROVIDER_IMAGES,
     ProviderError,
-    ProviderImageInput,
 )
 from mato_loop_backend.settings.models import TrustLevel
 from mato_loop_backend.web.fetch import WebFetchError
@@ -74,12 +72,11 @@ async def prepare_pdf_attachments(
     message: Message | None,
     service: AttachmentService,
     *,
-    ephemeral_images: dict[tuple[UUID, int, str, int], ProviderImageInput],
     supports_images: bool,
     trust: TrustLevel,
     handler: PdfVisionHandler | None,
 ) -> tuple[dict[str, dict], bool]:
-    """Return text-model observations and whether the current attachments need reloading."""
+    """Return PDF observations or errors and whether the attachments need reloading."""
     if message is None or (not supports_images and handler is None):
         return {}, False
 
@@ -173,9 +170,9 @@ async def prepare_pdf_attachments(
             raise
     except (AttachmentError, OSError, RootFileError, SQLAlchemyError) as exc:
         logger.warning("Could not store PDF upload previews (%s)", getattr(exc, "code", type(exc).__name__))
-        for source, number, image in to_store:
-            if await current(source):
-                ephemeral_images[message.id, 0, str(source.id), number - 1] = ProviderImageInput(
-                    0, image, trust.value, filename=f"{source.filename or 'PDF'}, page {number}",
-                )
+        for source, _, _ in to_store:
+            notes[str(source.id)] = {
+                "path": source.file_path, "previewPages": [],
+                "note": "PDF previews could not be saved. No images supplied. Use read with pdf_pages to retry.",
+            }
         return notes, False

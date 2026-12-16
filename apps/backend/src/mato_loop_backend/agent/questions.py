@@ -74,7 +74,7 @@ async def request_question(
                 await agent_run_support._publish_run_phase(
                     run_id, "waiting_input", activityLabel="Wartet auf Anweisung des Hauptagenten",
                 )
-                await wait_for_parent_instruction(cls, parent_run_id, run_id, questions, run.trust_level)
+                await wait_for_parent_instruction(cls, parent_run_id, run_id, questions)
             # The answer arrives as a normal task continuation, not a user resolution.
             raise ToolCallSuperseded
 

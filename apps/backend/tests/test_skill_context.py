@@ -219,7 +219,7 @@ async def test_large_skill_fits_or_uses_authorized_result_paging(monkeypatch, tm
     recorded, _, _ = await persist_tool_result(
         ctx.db, AgentRun(id=ctx.run_id, session_id=ctx.session.id), ctx.session, call,
         content=page.content, metadata=page.metadata, attachments=(), file_actions=(),
-        trust_level=TrustLevel.PUBLIC, ephemeral_output=False, limits=InstanceLimits(), attachment_service=Mock(),
+        trust_level=TrustLevel.PUBLIC, limits=InstanceLimits(), attachment_service=Mock(),
     )
     recorded.id = uuid4()
     assert json.loads(recorded.content)["content"] == ""

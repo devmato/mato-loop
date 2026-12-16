@@ -8,10 +8,11 @@ from collections import OrderedDict
 
 _key = secrets.token_bytes(32)
 _recent = OrderedDict()
+_ASSISTANT_FIELDS = ("content", "tool_calls", "reasoning_content", "reasoning_details", "block")
 
 
-def _digest(value):
-    wire = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+def _digest(value, *, sort_keys=False):
+    wire = json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=sort_keys).encode()
     return hashlib.blake2b(wire, digest_size=16, key=_key).digest()
 
 
@@ -25,6 +26,14 @@ def fingerprint(body, tool_results=None, *, moving_tail=False):
     def item_fingerprint(item):
         kind = item.get('role') or item.get('type') if isinstance(item, dict) else None
         kind = kind if kind in ('user', 'assistant', 'tool', 'system', 'developer', 'function_call', 'function_call_output', 'reasoning') else 'other'
+        if kind == "assistant":
+            # Keep the order-sensitive wire digest. Compare values separately, without
+            # retaining arbitrary provider field names or parsing opaque JSON strings.
+            fields = {key: _digest(item[key], sort_keys=True) for key in _ASSISTANT_FIELDS if key in item}
+            rest = {k: v for k, v in item.items() if k != "role" and k not in fields}
+            if rest:
+                fields["other"] = _digest(rest, sort_keys=True)
+            return _digest(item), kind, fields
         if kind not in {"tool", "function_call_output"}:
             return _digest(item), kind, None
         call_id = item.get("tool_call_id", item.get("call_id"))
@@ -38,16 +47,16 @@ def fingerprint(body, tool_results=None, *, moving_tail=False):
             _digest(body.get("tools")), tuple(map(item_fingerprint, history[:4096])), len(history))
 
 
-def observe(scope, current, usage, *, compaction=False, request_ref=None):
+def observe(scope, current, usage, *, compaction=False, request_ref=None, checkpoint=None):
     previous = _recent.get(scope) if compaction else _recent.pop(scope, None)
     now = time.monotonic()
     if not compaction:
-        _recent[scope] = current, usage.get("input_tokens"), now, request_ref
+        _recent[scope] = current, usage.get("input_tokens"), now, request_ref, checkpoint
     if len(_recent) > 128:
         _recent.popitem(last=False)
     if previous is None:
         return {"comparison": "first-observation"}
-    (options, tools, items, count), input_tokens, timestamp, previous_ref = previous
+    (options, tools, items, count), input_tokens, timestamp, previous_ref, previous_checkpoint = previous
     common = next((i for i, (a, b) in enumerate(zip(items, current[2], strict=False)) if a[0] != b[0]),
                   min(len(items), len(current[2])))
     reason = ("options" if options != current[0] else "tools" if tools != current[1] else
@@ -65,16 +74,30 @@ def observe(scope, current, usage, *, compaction=False, request_ref=None):
         result['previousItemKind'] = items[common][1]
         result['currentItemKind'] = current[2][common][1] if common < len(current[2]) else 'end'
         difference = {"section": "history", "position": common + 1}
+        if result['previousItemKind'] == result['currentItemKind'] == 'assistant':
+            before, after = items[common][2], current[2][common][2]
+            difference["changedFields"] = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+            difference["keyOrderOnly"] = not difference["changedFields"]
         for side, entries in (("previous", items), ("current", current[2])):
-            if common < len(entries) and (details := entries[common][2]) is not None:
-                source, size = details
+            if common < len(entries) and entries[common][1] in {"tool", "function_call_output"}:
+                source, size = entries[common][2]
                 difference[side] = {**(source or {}), "characters": size}
         result["firstDifference"] = difference
     elif reason in {"options", "tools"}:
         result["firstDifference"] = {"section": reason}
-    if reason in {"append", "history"} and reads is not None and input_tokens and usage.get("input_tokens") and elapsed < 300:
-        reusable = min(input_tokens, usage["input_tokens"])
-        if reusable >= 8192 and reads < reusable // 2:
+    current_tokens = usage.get("input_tokens")
+    # A cancelled turn may already have committed a checkpoint without reporting usage.
+    if not compaction and checkpoint is not None and checkpoint != previous_checkpoint:
+        result.update(comparison="compaction", reason="checkpoint-changed")
+        reason = "compaction"
+    if input_tokens is not None and current_tokens is not None:
+        growth = current_tokens - input_tokens
+        result["inputTokenDelta"] = growth
+        # A full resend is not a cache miss. This is measured overlap, not avoidable cost.
+        if reason == "append" and reads is not None and growth >= 0:
+            result["uncachedBeyondGrowthTokens"] = max(0, input_tokens - reads)
+        reusable = min(input_tokens, current_tokens)
+        if reason in {"append", "history"} and reads is not None and elapsed < 300 and reusable >= 8192 and reads < reusable // 2:
             result["warning"] = "low-cache-reuse"
             result["prefixChanged"] = reason != "append"
     return result

@@ -204,8 +204,14 @@ async def deliver_next(session_id):
             if blocked := await session_work_blocked(db, session):
                 raise SessionServiceError(409, blocked)
             payload = entry.payload
-            if payload.get("_source") == "sessionHandoff" and payload.get("_handoff_target") != handoff_binding(session):
-                raise AgentRunError("session.queueContextChanged")
+            if payload.get("_source") == "sessionHandoff":
+                if payload.get("_handoff_target") != handoff_binding(session):
+                    raise AgentRunError("session.queueContextChanged")
+                if payload.get("_handoff_trust", session.trust_level) != session.trust_level:
+                    raise AgentRunError("session.queueContextChanged")
+                # Older private handoffs never authorized a public session.
+                if payload.get("_handoff_private") and session.trust_level == "public":
+                    raise AgentRunError("session.handoffPrivateTarget")
             # Older entries also stored checkout metadata after the computer and path.
             if payload["_workspace"][:2] != workspace_binding(session):
                 raise AgentRunError("session.queueContextChanged")
@@ -224,7 +230,6 @@ async def deliver_next(session_id):
                 **({
                     "expected_handoff_model": payload["_handoff_model"],
                     "handoff_source_id": UUID(payload["_handoff_source_id"]),
-                    "handoff_private": payload["_handoff_private"],
                 } if payload.get("_source") == "sessionHandoff" else {}))
         except Exception as exc:
             code = exc.code if isinstance(exc, (AgentRunError, SessionServiceError, AttachmentError)) else "agent.failed"

@@ -14,7 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.media_model_helpers import media_model_handlers
 from mato_loop_backend.agent.openscad_preview import verify_preview
-from mato_loop_backend.agent.projection import ContextProjection, _tool_result_reference
+from mato_loop_backend.agent.projection import (
+    CODING_PREVIEW_TOOLS,
+    ContextProjection,
+    _tool_result_reference,
+)
 from mato_loop_backend.agent.repository_instructions import (
     RepositoryAuthorizationBlock,
     RepositoryReadCache,
@@ -39,12 +43,7 @@ from mato_loop_backend.media.attachments import AttachmentError, AttachmentServi
 from mato_loop_backend.memory import policy as memory_policy
 from mato_loop_backend.models import AgentRun, ChatSession, Message, WebSearchPolicy
 from mato_loop_backend.permissions.policy import PermissionDecision, PermissionRequest
-from mato_loop_backend.providers.base import (
-    MAX_PROVIDER_IMAGE_BYTES,
-    MAX_PROVIDER_IMAGES,
-    ProviderImageInput,
-    ToolCall,
-)
+from mato_loop_backend.providers.base import ToolCall
 from mato_loop_backend.sessions.state import is_session_deleted
 from mato_loop_backend.settings import (
     AgentRuntimeSettings,
@@ -125,7 +124,6 @@ async def persist_tool_result(
     attachments: tuple[ToolAttachment, ...],
     file_actions: tuple[ToolFileAction, ...],
     trust_level: TrustLevel,
-    ephemeral_output: bool,
     limits: InstanceLimits,
     attachment_service: type[AttachmentService],
     execution_binding: dict[str, Any] | None = None,
@@ -145,6 +143,7 @@ async def persist_tool_result(
                 "runId": str(run.id),
                 "toolName": call.name,
                 **({"compactResultV1": base or ""} if compact and not metadata.get("errorCode") else {}),
+                **({"codingPreviewV1": True} if call.name in CODING_PREVIEW_TOOLS else {}),
                 **({"outputPreview": False} if metadata.get("outputPreview") is False else {}),
                 **(execution_binding or {}),
                 **({"shellExecution": metadata["shellExecution"]}
@@ -173,7 +172,7 @@ async def persist_tool_result(
                    if call.name in {"notify", "silence"}
                    and metadata.get("suppressResponseNotification") is True
                    and not metadata.get("errorCode") else {}),
-                "fileOutputsPending": not ephemeral_output or bool(attachments or file_actions),
+                "fileOutputsPending": True,
                 "fileActions": [
                     {
                         "operation": action.operation,
@@ -351,7 +350,6 @@ async def execute_tool_batch(
     session_read_cursors: dict[UUID, UUID | None],
     one_time_secrets: dict[UUID, str],
     run_secret_refs: dict[str, str],
-    ephemeral_images: dict[tuple[UUID, int, str, int], ProviderImageInput],
     model_request: int,
     diagnostics_active: bool,
     next_helper_request,
@@ -468,7 +466,6 @@ async def execute_tool_batch(
         apply_run_session_settings(session, run)
         attachments = ()
         file_actions = ()
-        ephemeral_output = False
         memory_available_now = True
         memory_write_available_now = True
         current_memory_state = memory_state
@@ -754,9 +751,6 @@ async def execute_tool_batch(
                         or call.name in {"shell_run", "apply_patch"}
                         or call.name in {"edit_file", "write_file"} and "root" not in call.arguments):
                     call_signature += f":directory={run.current_directory_snapshot}"
-            if delegated:
-                for attachment in tool_result.attachments:
-                    attachment.ephemeral = True
             if tool_context.user_denied:
                 if tool_result.metadata.get("errorCode") != "permission.userDenied":
                     tool_result = ToolResult.error("permission.userDenied")
@@ -785,33 +779,6 @@ async def execute_tool_batch(
                 # Preview bytes are consumed by inline verification, not session artifacts.
                 attachments = ()
                 file_actions = ()
-            if (any(attachment.kind == "image" and not attachment.ephemeral for attachment in attachments)
-                    and not model.supports_image_input):
-                content += "\n\n[Image saved but not sent to the current text-only model.]"
-            ephemeral_output = any(attachment.ephemeral for attachment in attachments)
-            for position, attachment in enumerate(attachments):
-                if not attachment.ephemeral:
-                    continue
-                if attachment.kind != "image" or not model.supports_image_input:
-                    content += "\n\n[Ephemeral image not sent to this model and not saved.]"
-                else:
-                    image_key = (assistant.id, model_request, call.id, position)
-                    # Bound new bytes independently of the already selected window.
-                    # The next context assembly admits or retires whole exchanges.
-                    pending = [item for key, item in ephemeral_images.items()
-                               if key[:2] == image_key[:2] and key != image_key]
-                    if (not attachment.data or len(pending) >= MAX_PROVIDER_IMAGES
-                            or sum(len(item.data) for item in pending) + len(attachment.data) > MAX_PROVIDER_IMAGE_BYTES):
-                        content += "\n\n[Ephemeral image exceeds the exchange limit or is empty; not retained or saved.]"
-                        attachment.data = b""
-                        continue
-                    ephemeral_images[image_key] = ProviderImageInput(
-                        message_index=0, data=attachment.data,
-                        mime_type=attachment.mime_type, trust_level=tool_trust.value,
-                        filename=attachment.filename,
-                    )
-                attachment.data = b""
-            attachments = tuple(attachment for attachment in attachments if not attachment.ephemeral)
         if parallel and not read_started:
             await finish_reads()
         workflow_repair = (
@@ -841,7 +808,7 @@ async def execute_tool_batch(
         tool_message, content, metadata = await persist_tool_result(
             db, run, session, call, content=content, metadata=metadata,
             attachments=attachments, file_actions=file_actions,
-            trust_level=tool_trust, ephemeral_output=ephemeral_output,
+            trust_level=tool_trust,
             limits=limits, attachment_service=attachment_service,
             execution_binding=execution_binding,
         )

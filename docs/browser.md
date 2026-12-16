@@ -196,9 +196,10 @@ Published downloads survive browser close; temporary transfers do not. Existing 
 downloads are neither moved nor deleted. No workspace synchronization is performed.
 
 Limits: 32 tabs, 1 GiB per transferred file, 32 staging entries, 2 GiB aggregate staging,
-64 KiB transfer chunks, bounded diagnostics and code. Screenshots for the model remain scaled,
-ephemeral observations with a separate 64 MiB ceiling, separate from viewer frames;
-neither is a persistent session image. Uploads use private local file paths rather than
+64 KiB transfer chunks, bounded diagnostics and code. Model screenshots are scaled and
+transferred with a separate 64 MiB ceiling. They become internal session attachments in
+the [shared image window](harness.md#assembly-order). Viewer frames are not saved as chat images.
+Uploads use private local file paths rather than
 whole-file Python buffers and preserve the website filename.
 
 ## API and Troubleshooting

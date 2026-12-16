@@ -203,6 +203,7 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
     if is_pdf and arguments.pdf_pages:
         return await _read_pdf(arguments, context, root_files, normalized_path, target_session_id)
     attachment = None
+    selected_revision = None
     if arguments.root == "session":
         try:
             selected_revision = await asyncio.to_thread(root_files.working_revision, normalized_path)
@@ -271,10 +272,19 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
                 metadata={"readKind": "image", "mediaModel": model, "processingMode": "vision"},
             )
         result = ToolResult.json(payload)
-        result.attachments = (ToolAttachment(
+        preview = ToolAttachment(
             image, mime_type, posixpath.basename(normalized_path),
-            presentation="internal", ephemeral=True,
-        ),)
+            presentation="internal",
+        )
+        # Reuse only the exact published bytes in this session. A working copy,
+        # another session or a normalized rendering needs its own snapshot.
+        if (target_session_id == context.session.id and isinstance(selected_revision, FileRevision)
+                and selected_revision.sha256 == validated.sha256 and image == data):
+            preview.file_root_id = target_session_id
+            preview.file_id = selected_revision.file_id
+            preview.file_revision = selected_revision.revision
+            preview.file_path = selected_revision.path
+        result.attachments = (preview,)
         return result
     if arguments.root == "workspace":
         result = await files_access.workspace_request(
@@ -427,7 +437,7 @@ async def _read_pdf(
         })
         if context.pdf_images_enabled:
             result.attachments = tuple(ToolAttachment(
-                image, "image/jpeg", f"{posixpath.basename(path)}-page-{number}.jpg", presentation="internal", ephemeral=True,
+                image, "image/jpeg", f"{posixpath.basename(path)}-page-{number}.jpg", presentation="internal",
                 metadata={"pageNumber": number},
             ) for number, image in images)
         return result
@@ -1390,7 +1400,7 @@ GLOB = ToolDefinition(
 
 GREP = ToolDefinition(
             "grep",
-            "Regex or literal=true. content: hits, context lines per side. files_with_matches: paths. "
+            "Regex or literal=true. Paths by default. content: hits. context>0 (lines/side) implies content only. "
             "count: matched lines/file. Max 100 rows, 2000 characters/line, 50 KiB. Skip .git/binary/symlinks. "
             "Dirs: root=computer skips hidden/ignored; root=files includes hidden, include glob overrides ignores. "
             "truncated=true: partial.",
