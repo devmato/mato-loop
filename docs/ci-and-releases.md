@@ -40,7 +40,9 @@ GitHub CI uses GitHub-hosted `ubuntu-latest` runners, plus `windows-latest` for 
 
 The separate **macOS Agent** workflow uses `macos-15` for native ARM64 verification. It runs on pull requests and `develop` pushes that change the agent, the shared version library, the macOS installer, or the workflow itself. It can also be run manually under **Actions > macOS Agent** once the workflow is on the default branch. Runner cancellations and test failures are reported in that workflow and do not block main CI, image builds, or publication.
 
-The GitHub Agent test step runs its installed virtual-environment Python as root, matching the development container and supporting device-node and ownership fixtures. The publication helper copies the caller's Docker `config.json` into a private temporary directory so existing runner authentication remains available; cleanup removes only the temporary copy. No personal Docker Hub token is required by these workflows, and Docker Hub transport or rate-limit failures can still occur.
+The GitHub Agent test step runs its installed virtual-environment Python as root, matching the development container and supporting device-node and ownership fixtures. The publication helper copies the caller's Docker `config.json` into a private temporary directory so existing runner authentication remains available; cleanup removes only the temporary copy. No personal Docker Hub token is required.
+
+GitHub Actions pulls the migration database and the BuildKit builder directly from `mirror.gcr.io` before any build runs. When updating either image, verify that the mirror serves the upstream Docker Hub digest for `linux/amd64` and update the tag and index digest together. BuildKit also tries this mirror for Docker Hub base images, with Docker Hub as fallback on a cache miss.
 
 The retained Forgejo jobs require a self-hosted Forgejo Runner registered with the `ubuntu-latest` label and running on `linux/amd64`. The runner needs:
 
