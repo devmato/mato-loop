@@ -617,10 +617,12 @@ def model_browser_observations(messages: list[dict[str, Any]]) -> list[dict[str,
     """Encode deltas only against complete observations in this exact request projection."""
     projected = list(messages)
     baselines: dict[tuple[str, str], tuple[str, str]] = {}
+    previous_tabs = None
     calls: dict[str, str] = {}
     for index, message in enumerate(messages):
         if message.get("role") == "user":
             baselines.clear()
+            previous_tabs = None
         if message.get("role") == "assistant":
             calls = {
                 call["id"]: action
@@ -636,6 +638,25 @@ def model_browser_observations(messages: list[dict[str, Any]]) -> list[dict[str,
         try:
             payload = json.loads(message.get("content") or "")
             result = BrowserActionResult.model_validate(payload)
+            # Keep canonical results intact. Only omit a repeated inventory visible in this turn.
+            tabs = payload.get("tabs")
+            if result.script is not None and result.data is None:
+                if tabs and tabs == previous_tabs:
+                    del payload["tabs"]
+                if not result.downloads:
+                    payload.pop("downloads", None)
+                script = payload["script"]
+                if not result.script.output:
+                    script.pop("output", None)
+                if not result.script.output_truncated:
+                    script.pop("outputTruncated", None)
+                if result.script.failure_reason == "invalidResult":
+                    script["hint"] = (
+                        "The script ran but its return value was invalid. Inspect effects before retrying. "
+                        "Return only finite JSON values, at most 32768 UTF-8 bytes and 32 levels deep."
+                    )
+                projected[index] = {**message, "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
+            previous_tabs = tabs
             if result.data is None:
                 continue
             inspection = BrowserInspectionData.model_validate(result.data)
@@ -650,6 +671,7 @@ def model_browser_observations(messages: list[dict[str, Any]]) -> list[dict[str,
         except (TypeError, ValueError, RecursionError):
             # A shortened, missing or failed result cannot be a delta base.
             baselines.clear()
+            previous_tabs = None
             continue
         key = (result.tab_id, result.url)
         previous = baselines.get(key)

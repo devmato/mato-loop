@@ -72,7 +72,7 @@ it.each([[1400, false], [390, true]])('keeps website navigation available in the
   const connecting = status?.textContent
   browser.viewStatus = 'open'
   await nextTick()
-  expect([connecting, status?.textContent]).toEqual(['Verbinde …', ''])
+  expect([connecting, status?.textContent]).toEqual(['Verbinde …', 'Du steuerst'])
 })
 
 it('offers a toolbar reconnect action without a second error message after retries fail', async () => {
@@ -205,6 +205,11 @@ it('marks only the work tab and allows another tab to be watched without unlocki
   expect(browser.viewer.watchTab).toHaveBeenCalledWith('tab-2')
   expect(root.querySelector('[role="tab"][aria-selected="true"]').getAttribute('aria-label')).toBe('https://other.test/')
   expect(root.querySelector('[aria-label="https://other.test/ schließen"]').disabled).toBe(true)
+  const follow = [...root.querySelectorAll('button')].find(button => button.textContent === 'Zum Arbeitstab')
+  follow.click()
+  expect(browser.viewer.watchTab).toHaveBeenLastCalledWith(null)
+  await nextTick()
+  expect(root.textContent).toContain('Agent steuert')
   browser.busy = false
   await nextTick()
   expect(marker()).toBeNull()

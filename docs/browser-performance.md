@@ -22,6 +22,11 @@ its separate code permission. Both use the existing permission scope, resolved f
 the saved trust preset and connection/profile overrides. Normal actions no longer require whole-page source hashes;
 only actual approval waits capture guards. See [Code Authority](browser.md#code-authority).
 
+Tab titles are read concurrently in tab order under the same observation deadline. For scripts
+without an observation, the model projection omits empty output metadata, empty downloads and
+unchanged nonempty tab lists already present in the same turn. The stored results stay complete.
+An invalid return value does not imply that the script had no effects.
+
 ## Observed Bottleneck
 
 A development session examined directly in PostgreSQL and container logs on 2026-09-10

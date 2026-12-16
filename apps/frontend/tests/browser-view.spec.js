@@ -89,6 +89,33 @@ it('does not draw an image which finishes after a tab change or disconnect', () 
   expect(view.canvas.getContext('2d').drawImage).not.toHaveBeenCalled()
 })
 
+it('keeps the next partial header after consuming multiple packets', () => {
+  const first = packet(frame), next = packet({ ...frame, inputEpoch: 'new' })
+  view.receive(Uint8Array.from([...first, ...first, ...next.subarray(0, 3)]).buffer)
+  view.receive(next.slice(3).buffer)
+  expect(view.state.inputEpoch).toBe('new')
+})
+
+it('coalesces hover and scroll before clicks without replaying motion after control changes', () => {
+  vi.useFakeTimers()
+  view.receive(packet(frame).buffer)
+  images[0].onload()
+  vi.spyOn(view.canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 1000, height: 700 })
+  view.canvas.setPointerCapture = vi.fn()
+  const move = x => view.canvas.dispatchEvent(new MouseEvent('pointermove', { clientX: x }))
+  move(1)
+  move(2)
+  vi.advanceTimersByTime(20)
+  for (const deltaY of [10, 20]) view.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY }))
+  view.canvas.dispatchEvent(new MouseEvent('pointerdown'))
+  move(3)
+  view.receive(packet({ ...frame, inputEpoch: 'new' }).buffer)
+  images[1].onload()
+  vi.advanceTimersByTime(20)
+  expect(view.socket.send.mock.calls.map(([bytes]) => JSON.parse(new TextDecoder().decode(bytes.subarray(4)))))
+    .toMatchObject([{ event: 'move', x: 2 }, { event: 'wheel', deltaY: 30 }, { event: 'down' }, { kind: 'release' }])
+})
+
 it('decodes only the latest parked frame when the same remote view becomes visible', () => {
   view.receive(packet(frame).buffer)
   view.watchFrame(false)

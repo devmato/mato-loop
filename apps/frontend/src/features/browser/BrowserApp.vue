@@ -56,6 +56,7 @@
     </q-toolbar>
     <div v-if="visible && browser.viewingPreview" class="row col-auto items-center justify-between q-px-sm" role="status">
       <span class="text-caption app-muted">Nur Ansicht</span>
+      <q-btn flat dense no-caps label="Zum Arbeitstab" :disable="!browser.canSelectTabs || !browser.workTabId" @click="browser.selectTab(browser.workTabId)" />
       <q-btn flat dense no-caps color="primary" label="Tab übernehmen" :disable="!browser.previewTabId || browser.busy || browser.navigationPending" @click="browser.takeOverTab()" />
     </div>
     <div class="browser-app__view col overflow-hidden relative-position">
@@ -229,8 +230,10 @@ const connectingView = computed(() => visible.value && confirmed.value && availa
 const connectionStatus = computed(() => {
   if (!visible.value) return ''
   if (selectedAgent.value?.connected === false) return 'Computer offline'
-  if (!connectingView.value) return ''
-  return browser.reconnectTarget || browser.reconnectAttempts ? 'Verbinde erneut …' : 'Verbinde …'
+  if (connectingView.value) return browser.reconnectTarget || browser.reconnectAttempts ? 'Verbinde erneut …' : 'Verbinde …'
+  if (!browser.ready || browser.viewingPreview) return ''
+  if (browser.busy) return 'Agent steuert'
+  return browser.manual && browser.activeTab ? 'Du steuerst' : ''
 })
 let observer
 let contentSize = { width: 0, height: 0 }

@@ -2,7 +2,7 @@
 
 Native Linux, native Windows, Apple Silicon macOS, and Linux container Agents expose the same
 `integration.browser.*` operations. Chromium
-runs headless with its renderer sandbox enabled. There is no X11 desktop, VNC process or
+runs headless with its renderer sandbox enabled and selects its own graphics backend. There is no X11 desktop, VNC process or
 public debugging listener. The backend owns authorization and chat bindings; the Agent
 owns browser processes, website traffic, local profiles and page input.
 On Linux, the user agent uses the installed Chromium major version with the regular `Chrome`
@@ -86,6 +86,10 @@ Each viewer retains only the latest pending screencast frame. Acknowledgments fo
 socket writes independently for each viewer; a slow viewer does not block others. Images are drawn
 only if their tab/epoch still matches; input is enabled only after a matching image has
 been drawn. Viewer frames are never persisted or inserted into model context.
+
+The WebUI reuses a bounded receive buffer across packets. It coalesces hover positions and
+accumulates scroll deltas per animation frame, flushing before clicks, drags and key events.
+Control changes discard pending movement rather than replaying it on another tab or input epoch.
 
 The worker checks membership of the live viewers, selected tab, input epoch and manual
 flag under the input lock. Each model action disables input, releases held keys/buttons

@@ -2,6 +2,8 @@
 // Opening a relay can wait for a browser tool holding the action lock.
 const STREAM_OPEN_TIMEOUT = 200000
 const FRAME_TIMEOUT = 8000
+const MAX_FRAME = 4 * 1024 * 1024
+const MAX_BUFFER = MAX_FRAME + 4 + 65536
 
 export class BrowserView extends EventTarget {
   constructor(host, url) {
@@ -13,7 +15,9 @@ export class BrowserView extends EventTarget {
     this.drawing = false
     this.closed = false
     this.buffer = new Uint8Array()
+    this.buffered = 0
     this.decoder = new TextDecoder()
+    this.encoder = new TextEncoder()
     this.canvas = document.createElement('canvas')
     this.canvas.className = 'fit'
     this.canvas.style.objectFit = 'contain'
@@ -55,19 +59,24 @@ export class BrowserView extends EventTarget {
   receive(data) {
     if (this.closed) return
     if (!(data instanceof ArrayBuffer)) return this.disconnect(true)
-    const bytes = new Uint8Array(data)
-    if (bytes.length + this.buffer.length > 4 * 1024 * 1024 + 65540) return this.disconnect(true)
-    const buffer = new Uint8Array(this.buffer.length + bytes.length)
-    buffer.set(this.buffer)
-    buffer.set(bytes, this.buffer.length)
-    this.buffer = buffer
+    const length = this.buffered + data.byteLength
+    if (length > MAX_BUFFER) return this.disconnect(true)
+    if (length > this.buffer.length) {
+      const buffer = new Uint8Array(Math.min(MAX_BUFFER, Math.max(length, this.buffer.length * 2)))
+      buffer.set(this.buffer.subarray(0, this.buffered))
+      this.buffer = buffer
+    }
+    this.buffer.set(new Uint8Array(data), this.buffered)
+    const header = new DataView(this.buffer.buffer)
+    let offset = 0
     try {
-      while (this.buffer.length >= 4) {
-        const size = new DataView(this.buffer.buffer, this.buffer.byteOffset, 4).getUint32(0)
-        if (!size || size > 4 * 1024 * 1024) throw new Error('Invalid browser frame size')
-        if (this.buffer.length < size + 4) break
-        const message = JSON.parse(this.decoder.decode(this.buffer.subarray(4, size + 4)))
-        this.buffer = this.buffer.slice(size + 4)
+      while (length - offset >= 4) {
+        const size = header.getUint32(offset)
+        if (!size || size > MAX_FRAME) throw new Error('Invalid browser frame size')
+        const end = offset + 4 + size
+        if (end > length) break
+        const message = JSON.parse(this.decoder.decode(this.buffer.subarray(offset + 4, end)))
+        offset = end
         if (!['frame', 'state'].includes(message.type) || typeof message.inputEpoch !== 'string'
           || typeof message.manual !== 'boolean' || !(message.width >= 320 && message.width <= 3840)
           || !(message.height >= 240 && message.height <= 2160)) throw new Error('Invalid browser frame')
@@ -100,6 +109,8 @@ export class BrowserView extends EventTarget {
           this.draw()
         }
       }
+      this.buffered = length - offset
+      if (offset && this.buffered) this.buffer.copyWithin(0, offset, length)
     } catch {
       this.disconnect(true)
     }
@@ -135,6 +146,7 @@ export class BrowserView extends EventTarget {
   watchFrame(visible = this.visible) {
     const restored = this.visible === false && visible === true
     this.visible = visible
+    if (!visible) this.flushMotion(true)
     // Keep only the latest encoded frame while hidden; the remote page and
     // control connection stay alive, including on idle/static pages.
     if (restored) this.draw()
@@ -158,6 +170,11 @@ export class BrowserView extends EventTarget {
   }
 
   send(event) {
+    this.flushMotion()
+    this.sendInput(event)
+  }
+
+  sendInput(event) {
     if (this.closed || !this.state?.manual || !this.state.tabId || this.socket.readyState !== 1) return
     if (event.kind === 'dialog' ? (!this.state.dialog || (this.readOnly && !this.dialogEnabled))
       : this.readOnly || !this.hasCurrentFrame) return
@@ -166,12 +183,13 @@ export class BrowserView extends EventTarget {
 
   watchTab(tabId) {
     if (!Array.isArray(this.state?.tabs)) return false
+    this.flushMotion(true)
     return this.sendPacket({ kind: 'watch', tabId })
   }
 
   sendPacket(event) {
     if (this.closed || this.socket.readyState !== 1 || this.socket.bufferedAmount > 65536) return false
-    const payload = new TextEncoder().encode(JSON.stringify(event))
+    const payload = this.encoder.encode(JSON.stringify(event))
     if (payload.length > 32768) return false
     const packet = new Uint8Array(payload.length + 4)
     new DataView(packet.buffer).setUint32(0, payload.length)
@@ -180,7 +198,32 @@ export class BrowserView extends EventTarget {
     return true
   }
 
-  releaseInput() { this.send({ kind: 'release' }) }
+  queueMotion(event) {
+    if (!this.hasCurrentFrame || !this.state.manual) return
+    const last = this.motion
+    if (last && (last.event !== event.event || last.modifiers !== event.modifiers)) this.flushMotion()
+    if (this.motion && event.event === 'wheel') {
+      const dx = last.deltaX + event.deltaX, dy = last.deltaY + event.deltaY
+      if (Math.abs(dx) > 10000 || Math.abs(dy) > 10000) this.flushMotion()
+      else { event.deltaX = dx; event.deltaY = dy }
+    }
+    this.motion = event
+    this.motionFrame ??= requestAnimationFrame(() => this.flushMotion())
+  }
+
+  flushMotion(discard = false) {
+    if (!this.motion) return
+    cancelAnimationFrame(this.motionFrame)
+    const motion = this.motion
+    this.motion = this.motionFrame = null
+    if (!discard) this.sendInput(motion)
+  }
+
+  releaseInput() {
+    this.flushMotion(true)
+    this.touch = null
+    this.sendInput({ kind: 'release' })
+  }
   updateCursor() {
     const cursor = this.state?.cursor
     // Only CSS keywords may cross the relay, never website-supplied cursor URLs.
@@ -241,7 +284,7 @@ export class BrowserView extends EventTarget {
       else if (this.touch && event.type === 'pointermove') {
         const deltaX = this.touch.x - x, deltaY = this.touch.y - y
         if (Math.abs(deltaX) + Math.abs(deltaY) > 4 || this.touch.moved) {
-          this.send({ kind: 'mouse', event: 'wheel', x, y, deltaX, deltaY, modifiers })
+          this.queueMotion({ kind: 'mouse', event: 'wheel', x, y, deltaX, deltaY, modifiers })
           this.touch = { x, y, moved: true }
         }
       } else if (this.touch && event.type === 'pointerup') {
@@ -264,9 +307,10 @@ export class BrowserView extends EventTarget {
     const action = { kind: 'mouse', x, y, modifiers, button: buttons[event.button] || 'left', clickCount: this.lastClick?.count || 1 }
     if (event.type === 'wheel') {
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.drawn.height : 1
-      this.send({ ...action, event: 'wheel', deltaX: Math.max(-10000, Math.min(10000, event.deltaX * unit)),
+      this.queueMotion({ ...action, event: 'wheel', deltaX: Math.max(-10000, Math.min(10000, event.deltaX * unit)),
         deltaY: Math.max(-10000, Math.min(10000, event.deltaY * unit)) })
-    } else this.send({ ...action, event: { pointerdown: 'down', pointerup: 'up', pointermove: 'move' }[event.type] })
+    } else if (event.type === 'pointermove' && !event.buttons) this.queueMotion({ ...action, event: 'move' })
+    else this.send({ ...action, event: { pointerdown: 'down', pointerup: 'up', pointermove: 'move' }[event.type] })
   }
 
   leave() {

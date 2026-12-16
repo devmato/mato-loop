@@ -2432,6 +2432,19 @@ def test_browser_deltas_require_a_complete_base_in_the_actual_request(reset, int
         assert output["text"] == changed and "snapshotFormat" not in output
 
 
+def test_browser_script_reuses_only_visible_tabs_and_keeps_script_evidence():
+    tab = {"id": str(uuid4()), "title": "Example", "url": "https://example.test/"}
+    call = {"role": "assistant", "tool_calls": [{"id": "js", "name": "browser_evaluate", "arguments": {}}]}
+    result = {"role": "tool", "tool_call_id": "js", "content": json.dumps({
+        "tabs": [tab], "downloads": [], "script": {"value": False, "output": "", "outputTruncated": False},
+    })}
+    projected = model_browser_observations([call, result, call, result, {"role": "user"}, call, result])
+    assert [json.loads(projected[i]["content"]) for i in (1, 3, 6)] == [
+        {"tabs": [tab], "script": {"value": False}}, {"script": {"value": False}},
+        {"tabs": [tab], "script": {"value": False}},
+    ]
+
+
 @pytest.mark.parametrize("kind", ["script", "batch", "playwrightCode"])
 @pytest.mark.parametrize("error", [None, "browser.outcomeUnknown"])
 def test_browser_effect_outcomes_survive_context_shortening(kind, error):

@@ -188,19 +188,18 @@ class BrowserWorker:
             ).model_dump(by_alias=True)
         launch = {
             "headless": True,
+            "channel": "chromium",
+            "viewport": self.geometry,
             "chromium_sandbox": True,
             "env": self.environment,
             "accept_downloads": True,
             "color_scheme": color_scheme,
             "downloads_path": str(live / "downloads"),
             "args": [
-                "--disable-gpu",
                 "--hide-crash-restore-bubble",
                 f"--disk-cache-dir={live / 'cache'}",
             ],
         }
-        launch["viewport"] = self.geometry
-        launch["channel"] = "chromium"
         try:
             if sys.platform == "linux":
                 browser_major = (
@@ -1498,17 +1497,21 @@ class BrowserWorker:
             except Exception:
                 # The mutation completed; a failed optional observation must not invite replay.
                 text, result_data = None, {"observationFailed": True}
-        tabs = []
-        for tab_id, tab in list(self.tabs.items()):
-            if not tab.is_closed():
-                try:
-                    async with asyncio.timeout_at(observation_deadline):
-                        title = (await tab.title())[:500]
-                except Exception:
-                    if batch is None and script is None and feedback is None:
-                        raise
-                    title = ""
-                tabs.append({"id": tab_id, "url": tab.url[:4096], "title": title})
+
+        async def tab_info(tab_id, tab):
+            try:
+                async with asyncio.timeout_at(observation_deadline):
+                    title = (await tab.title())[:500]
+            except Exception:
+                if observation_deadline is None:
+                    raise
+                title = ""
+            return {"id": tab_id, "url": tab.url[:4096], "title": title}
+
+        # At most 32 tabs; keep their order and the shared observation deadline.
+        tabs = await asyncio.gather(
+            *(tab_info(key, tab) for key, tab in self.tabs.items() if not tab.is_closed())
+        )
         return BrowserActionResult(
             tabs=tabs,
             tabId=next((k for k, v in self.tabs.items() if v is page), None),
