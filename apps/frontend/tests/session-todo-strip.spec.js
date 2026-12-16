@@ -27,6 +27,7 @@ it('keeps the live compaction preview updated and hides it when the draft is rea
   const preview = ref({ content: '', ready: false })
   const taskChip = mount(ref([{ content: 'Prüfen', status: 'pending' }]), preview)
   const chip = root.querySelector('[aria-label="Kontextverdichtung läuft"]')
+  expect(chip.querySelector('.q-icon')?.textContent).toBe('compress')
   chip.click()
   await nextTick()
   const panel = document.getElementById(chip.getAttribute('aria-controls'))

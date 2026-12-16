@@ -58,12 +58,12 @@
             </SessionActivityChip>
             <SessionActivityChip
               v-if="compacting"
+              icon="compress"
               aria-label="Kontextverdichtung läuft"
               :expanded="selected === 'compaction'"
               :aria-controls="selected === 'compaction' ? detailsId : undefined"
               @click="toggle('compaction')"
             >
-              <q-spinner size="16px" aria-hidden="true" />
               <span class="session-activity__label">Kontextverdichtung</span>
             </SessionActivityChip>
           </div>
