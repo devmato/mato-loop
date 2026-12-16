@@ -18,14 +18,14 @@ ENV UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/opt/matoloop-agent/releases/image/venv
 WORKDIR /opt/matoloop-agent/releases/image/source/apps/matoloop-agent
 COPY libs/python/version ../../libs/python/version
-COPY --from=version-build /build-version.txt ../../libs/python/version/src/matoloop_version/build-version.txt
 COPY apps/matoloop-agent/pyproject.toml apps/matoloop-agent/uv.lock apps/matoloop-agent/README.md ./
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --group browser --no-install-project --no-editable --refresh-package matoloop-version
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --group browser --no-install-local --no-editable
+COPY apps/matoloop-agent/src/matoloop_agent/container-browser-setup.sh src/matoloop_agent/container-browser-setup.sh
+RUN sh src/matoloop_agent/container-browser-setup.sh "$UV_PROJECT_ENVIRONMENT/bin/python"
+COPY --from=version-build /build-version.txt ../../libs/python/version/src/matoloop_version/build-version.txt
 COPY apps/matoloop-agent/src ./src
 COPY scripts/matoloop-agent-installer.py ../../scripts/matoloop-agent-installer.py
-# Share headless browser dependencies with development and managed updates.
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --group browser --no-editable \
-    && sh src/matoloop_agent/container-browser-setup.sh "$UV_PROJECT_ENVIRONMENT/bin/python"
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --group browser --no-editable --refresh-package matoloop-version
 ARG AGENT_SOURCE_URL=https://github.com/devmato/mato-loop.git
 RUN python ../../scripts/matoloop-agent-installer.py container-init "$AGENT_SOURCE_URL"
 COPY apps/matoloop-agent/config.json /usr/share/matoloop-agent/config.json

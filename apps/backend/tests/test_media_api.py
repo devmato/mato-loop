@@ -129,7 +129,7 @@ async def test_direct_transcription_rejects_unavailable_tool(monkeypatch) -> Non
     transcribe.assert_not_awaited()
 
 
-@pytest.mark.parametrize("project_id", [None, str(uuid4())])
+@pytest.mark.parametrize("project_id", [None, str(uuid4())], ids=["standalone", "project"])
 async def test_session_multipart_routes_forward_attachments_without_text(monkeypatch, project_id) -> None:
     user = UserAccount(id=uuid4(), username="test", password_hash="hash")
     db = AsyncMock(spec=AsyncSession)

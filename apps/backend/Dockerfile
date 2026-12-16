@@ -43,9 +43,9 @@ WORKDIR /app/apps/backend
 ENV UV_LINK_MODE=copy
 COPY libs/python/version /app/libs/python/version
 COPY libs/python/relay /app/libs/python/relay
-COPY --from=version-build /build-version.txt /app/libs/python/version/src/matoloop_version/build-version.txt
 COPY apps/backend/pyproject.toml apps/backend/uv.lock apps/backend/README.md ./
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-local
+COPY --from=version-build /build-version.txt /app/libs/python/version/src/matoloop_version/build-version.txt
 COPY apps/backend/src ./src
 COPY apps/backend/alembic ./alembic
 COPY apps/backend/alembic.ini ./alembic.ini

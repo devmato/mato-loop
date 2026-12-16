@@ -36,11 +36,11 @@ Pull requests run the main CI checks and production-image builds, but registry l
 
 ## Runner Requirements
 
-GitHub CI uses GitHub-hosted `ubuntu-latest` runners, plus `windows-latest` for the `windows-agent` job. That job tests the native Windows runtime and browser, including setup, automation, authenticated streaming, file staging, and chat isolation. It gates image builds and publication alongside the Linux jobs. Linux native test jobs keep the same pinned toolchains and system packages as the Forgejo jobs. The migration job publishes its PostgreSQL service port and connects through `localhost`; Forgejo job containers use the `db` hostname.
+GitHub CI uses GitHub-hosted `ubuntu-latest` runners, plus `windows-latest` for the `windows-agent` job. That job tests the native Windows runtime and browser, including setup, automation, authenticated streaming, file staging, and chat isolation. It gates publication alongside the Linux jobs. Linux native test jobs keep the same pinned toolchains and system packages as the Forgejo jobs. The migration job publishes its PostgreSQL service port and connects through `localhost`; Forgejo job containers use the `db` hostname.
 
 The separate **macOS Agent** workflow uses `macos-15` for native ARM64 verification. It runs on pull requests and `develop` pushes that change the agent, the shared version library, the macOS installer, or the workflow itself. It can also be run manually under **Actions > macOS Agent** once the workflow is on the default branch. Runner cancellations and test failures are reported in that workflow and do not block main CI, image builds, or publication.
 
-The GitHub Agent test step runs its installed virtual-environment Python as root, matching the development container and supporting device-node and ownership fixtures. Image builds and publication copy the caller's Docker `config.json` into a private temporary directory so existing runner authentication remains available; cleanup removes only the temporary copy. No personal Docker Hub token is required by these workflows, and Docker Hub transport or rate-limit failures can still occur.
+The GitHub Agent test step runs its installed virtual-environment Python as root, matching the development container and supporting device-node and ownership fixtures. The publication helper copies the caller's Docker `config.json` into a private temporary directory so existing runner authentication remains available; cleanup removes only the temporary copy. No personal Docker Hub token is required by these workflows, and Docker Hub transport or rate-limit failures can still occur.
 
 The retained Forgejo jobs require a self-hosted Forgejo Runner registered with the `ubuntu-latest` label and running on `linux/amd64`. The runner needs:
 
@@ -57,11 +57,17 @@ Docker socket access is effectively root access to the runner host. Pull request
 
 Forgejo Runner does not own host Docker retention. Configure image, layer, BuildKit cache, container, and volume garbage collection outside the workflows and monitor disk use. Never solve runner pressure by mounting or pruning deployment Docker storage.
 
-Each workflow uses its host's Actions cache for locked UV and Yarn package downloads. Yarn's global cache override is disabled so `YARN_CACHE_FOLDER` selects the persisted cache in CI and development containers. Cache misses only make dependency installation slower; they never skip `uv sync --frozen` or `yarn install --immutable`. Docker image builds separately reuse normal builder layers and BuildKit package-cache mounts, whose retention remains a runner-administrator responsibility.
+Each workflow uses its host's Actions cache for locked UV and Yarn package downloads. Yarn's global cache override is disabled so `YARN_CACHE_FOLDER` selects the persisted cache in CI and development containers. Cache misses only make dependency installation slower; they never skip `uv sync --frozen` or `yarn install --immutable`.
+
+GitHub CI builds the three images in parallel after version validation, while tests run. Buildx reads a separate GitHub Actions layer cache per image. Only `develop` pushes export layers. Keep dependency and browser installation before the revision stamp so new commits can reuse those layers. BuildKit package-cache mounts remain local to the builder.
+
+Only publication pushes transfer image archives between jobs. After every required check and image build passes, the publication job verifies artifact digests, loads all three images and checks their revision and version before any registry push. A failed-jobs rerun can reuse successful builds from the same run. After the one-day artifacts expire, use **Re-run all jobs** for **CI** to rebuild them. This does not apply to the separate manual **Release** workflow.
 
 The backend test job uses a separate UV cache key for its development and documentation dependencies, distinct from the migration job's production-only install. It saves a new cache immediately after successful dependency installation, even if later checks or tests fail. Backend system and Python installation have separate steps so their timings remain visible; native system packages use `--no-install-recommends`, matching the backend images.
 
-Backend and agent test jobs report their slowest tests using the test runners' built-in duration reporting. Develop publication checks the current branch head before building and again before publishing; superseded revisions skip unnecessary image builds, and revisions superseded during a build skip publication.
+Backend and agent test jobs report their slowest tests using the test runners' built-in duration reporting. GitHub CI runs the default backend suite with up to four pytest-xdist workers. Reproduce it locally with `./scripts/dev.sh test backend -n logical --maxprocesses=4 --dist=worksteal --durations=20`. Keep test IDs and collection order deterministic across workers; use explicit IDs for randomized parameters. The ordinary local command stays serial.
+
+Develop publication checks the current branch head before building and again before publishing; superseded revisions skip unnecessary image builds, and revisions superseded during a build skip publication.
 
 Develop and release publication workflows share one serialized concurrency group without automatic cancellation: a release and develop push can reference the same immutable version. Superseded develop revisions still skip building or publishing through the branch-head checks. Other refs supersede older runs of that ref. Interrupted publication can leave an incomplete set of images; only use tags from successful runs. Retries reuse validated existing fixed images. Runs already queued with an older workflow retain its concurrency settings.
 

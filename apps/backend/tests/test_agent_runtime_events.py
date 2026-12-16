@@ -1819,6 +1819,7 @@ def test_file_tool_protected_text_is_redacted_before_persistence() -> None:
         ("mail_get_message", "password", f"mail:{uuid4()}:0"),
         ("unknown_tool", "message_token", f"mail:{uuid4()}:0"),
     ],
+    ids=["task-secret", "mail-secret", "wrong-token-type", "wrong-field", "unknown-tool"],
 )
 def test_mutation_tokens_are_redacted_before_persistence(tool_name, field, value) -> None:
     arguments = _safe_tool_arguments(tool_name, {field: value, "title": "Neu"})
@@ -1927,7 +1928,7 @@ def test_responses_replay_webfetch_arguments_preserve_query_values() -> None:
     )
 
 
-@pytest.mark.parametrize("value", ["encrypted-secret", f"task:{uuid4()}:0"])
+@pytest.mark.parametrize("value", ["encrypted-secret", f"task:{uuid4()}:0"], ids=["secret", "reference"])
 def test_responses_replay_preserves_only_short_resource_references(value) -> None:
     call = ToolCall(
         id="task-1",

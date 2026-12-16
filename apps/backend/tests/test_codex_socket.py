@@ -13,7 +13,7 @@ from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.openai_compatible import _responses_replay_items
 
 
-@pytest.mark.usefixtures("skill_library")
+@pytest.mark.usefixtures("skill_library", "skip_provider_backoff")
 @pytest.mark.parametrize("adapter_type", ["openai-codex", "github-copilot"])
 @pytest.mark.parametrize(("pseudonymization", "outcome"), [
     (False, "disconnect"), (True, "disconnect"), (False, "incomplete"), (True, "incomplete"),
@@ -146,6 +146,7 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
                        "retryDecision": "retry", "retryReason": "transientError"}
 
 
+@pytest.mark.usefixtures("skip_provider_backoff")
 @pytest.mark.parametrize("sse,code,total,turn_state", [
     ('data: {"type":"response.output_item.added","item":{"type":"function_call"}}\n\n', "provider.connectionInterrupted", 4, None),
     ("data: {\n\n", "provider.invalidResponse", 2, None),

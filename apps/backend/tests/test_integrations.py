@@ -277,7 +277,7 @@ def test_integration_catalog_requires_authentication(monkeypatch) -> None:
     ("PUT", f"/webfetch/providers/{uuid4()}", {"name": "Reader", "base_url": "https://reader.test"}),
     ("DELETE", f"/webfetch/providers/{uuid4()}", None),
     ("POST", f"/webfetch/providers/{uuid4()}/test", None),
-])
+], ids=["list", "create", "update", "delete", "test"])
 def test_jina_management_is_admin_only_and_never_personal(monkeypatch, method, path, payload):
     db = AsyncMock(spec=AsyncSession)
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=IntegrationSettings()))

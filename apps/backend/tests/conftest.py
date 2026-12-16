@@ -1,5 +1,6 @@
+import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -8,6 +9,14 @@ from mato_loop_backend.settings.models import ModelDefaultsSettings, UserModelDe
 
 _load = SettingsStore.load
 _load_optional = SettingsStore.load_optional
+
+
+@pytest.fixture
+def skip_provider_backoff(monkeypatch):
+    """Keep retry decisions intact without replacing the socket server's event-loop sleeps."""
+    from mato_loop_backend.providers import service
+
+    monkeypatch.setattr(service, "asyncio", Mock(wraps=asyncio, sleep=AsyncMock()))
 
 
 @pytest.fixture

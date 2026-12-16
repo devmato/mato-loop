@@ -59,7 +59,7 @@ jobs:
           uv run --no-sync ruff check src tests ../../libs/python/version/src
       - name: Test backend
         working-directory: apps/backend
-        run: uv run --no-sync pytest --durations=20
+        run: uv run --no-sync pytest -n logical --maxprocesses=4 --dist=worksteal --durations=20
 
   relay:
     runs-on: ubuntu-latest
@@ -78,11 +78,6 @@ jobs:
           uv sync --frozen
           uv run --no-sync ruff check src tests ../../libs/python/relay/src
           uv run --no-sync pytest
-      - name: Build MatoLoop Relay image
-        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-        env:
-          CI_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-        run: bash scripts/ci/publish-docker-image.sh build matoloop-relay . apps/matoloop-relay/Dockerfile
 
   frontend:
     runs-on: ubuntu-latest
@@ -227,6 +222,10 @@ jobs:
   version:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+      created: ${{ steps.source.outputs.created }}
+      current: ${{ steps.build_freshness.outputs.current }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -244,80 +243,116 @@ jobs:
           python3 scripts/ci/create-release.py --self-test
           python3 scripts/ci/create-release.py --check-notes HEAD
       - name: Check versions and release tag
+        id: source
         run: |
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            python3 scripts/check-version.py "${GITHUB_REF#refs/tags/}"
+            version=$(python3 scripts/check-version.py "${GITHUB_REF#refs/tags/}")
             [[ "$(git cat-file -t "$GITHUB_REF")" == tag ]] || { printf 'Release tag must be annotated.\n' >&2; exit 1; }
             git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main || { printf 'Release tag must point to a commit on main.\n' >&2; exit 1; }
           else
-            python3 scripts/check-version.py
+            version=$(python3 scripts/check-version.py)
           fi
-  image-mato-loop:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-    needs: [backend, frontend, matoloop-agent, relay, windows-agent, migrations, version]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          git show -s --format=created=%cI HEAD >> "$GITHUB_OUTPUT"
+      - name: Check develop revision before building
+        id: build_freshness
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        env:
+          CI_API_URL: ${{ github.api_url }}
+          CI_REPOSITORY: ${{ github.repository }}
+          CI_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/ci/check-develop-revision.py
+
+  images:
+    needs: version
+    if: github.event_name != 'push' || needs.version.outputs.current == 'true' || startsWith(github.ref, 'refs/tags/')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: matoloop-server
+            app: backend
+          - image: matoloop-agent
+            app: matoloop-agent
+          - image: matoloop-relay
+            app: matoloop-relay
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      CI_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build production image
-        run: bash scripts/ci/publish-docker-image.sh build matoloop-server . apps/backend/Dockerfile
-
-  image-matoloop-agent:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-    needs: [backend, frontend, matoloop-agent, relay, windows-agent, migrations, version]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      CI_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          persist-credentials: false
-      - name: Build production image
-        run: bash scripts/ci/publish-docker-image.sh build matoloop-agent . apps/matoloop-agent/Dockerfile
+          context: .
+          file: apps/${{ matrix.app }}/Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          tags: ${{ matrix.image }}:ci-${{ github.run_id }}
+          build-args: |
+            BUILD_REVISION=${{ github.sha }}
+            MATOLOOP_VERSION=${{ needs.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.created=${{ needs.version.outputs.created }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' && format('type=gha,scope={0},mode=max,ignore-error=true', matrix.image) || '' }}
+          outputs: ${{ github.event_name == 'push' && format('type=docker,dest={0}/{1}.tar', runner.temp, matrix.image) || 'type=cacheonly' }}
+      - name: Pass image to publication
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.image }}
+          path: ${{ runner.temp }}/${{ matrix.image }}.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
 
   publish-images:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/'))
-    needs: [backend, frontend, matoloop-agent, relay, windows-agent, migrations, version]
+    needs: [backend, frontend, matoloop-agent, relay, windows-agent, migrations, version, images]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
       packages: write
     env:
-      CI_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      # Keep the tags of successful matrix jobs usable on a failed-jobs rerun.
+      CI_RUN_ID: ${{ github.run_id }}
       CONTAINER_REGISTRY: ghcr.io
       CONTAINER_IMAGE_NAMESPACE: ${{ github.repository }}
       CONTAINER_USERNAME: ${{ github.actor }}
-      CONTAINER_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check develop revision before building
-        id: build_freshness
-        if: github.ref == 'refs/heads/develop'
-        env:
-          CI_API_URL: ${{ github.api_url }}
-          CI_REPOSITORY: ${{ github.repository }}
-          CI_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/ci/check-develop-revision.py
-      - name: Build all images before publication
-        if: github.ref != 'refs/heads/develop' || steps.build_freshness.outputs.current == 'true'
-        env:
-          KEEP_LOCAL_IMAGE: "1"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-matoloop-*
+          path: ${{ runner.temp }}/images
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify all images before publication
         run: |
-          bash scripts/ci/publish-docker-image.sh build matoloop-server . apps/backend/Dockerfile
-          bash scripts/ci/publish-docker-image.sh build matoloop-agent . apps/matoloop-agent/Dockerfile
-          bash scripts/ci/publish-docker-image.sh build matoloop-relay . apps/matoloop-relay/Dockerfile
+          version=$(python3 scripts/check-version.py)
+          for image in matoloop-server matoloop-agent matoloop-relay; do
+            docker load --input "$RUNNER_TEMP/images/$image.tar"
+            ref="$image:ci-$CI_RUN_ID"
+            [[ $(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$ref") == "$GITHUB_SHA" ]]
+            [[ $(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$ref") == "$version" ]]
+          done
       - name: Check current develop revision
         id: freshness
-        if: github.ref == 'refs/heads/develop' && steps.build_freshness.outputs.current == 'true'
+        if: github.ref == 'refs/heads/develop'
         env:
           CI_API_URL: ${{ github.api_url }}
           CI_REPOSITORY: ${{ github.repository }}
@@ -325,6 +360,8 @@ jobs:
         run: python3 scripts/ci/check-develop-revision.py
       - name: Publish all images
         if: github.ref != 'refs/heads/develop' || steps.freshness.outputs.current == 'true'
+        env:
+          CONTAINER_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             mode=release

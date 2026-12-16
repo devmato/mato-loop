@@ -2804,6 +2804,7 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     assert "private upstream details" not in caplog.text + str(exc_info.value)
 
 
+@pytest.mark.usefixtures("skip_provider_backoff")
 async def test_github_copilot_reuses_socket_and_falls_back_with_full_input(monkeypatch, unused_tcp_port):
     from aiohttp import web
 
