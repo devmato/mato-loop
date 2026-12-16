@@ -557,6 +557,7 @@ do not rewrite the system prefix or change sampling defaults.
 `model.timing.contextPreparation` separates settings/history, Memory, tool selection, PDF preparation and context projection. Do not sum nested timings:
 
 - `settingsAndHistoryMs` includes session and policy setup (`settingsMs`), loading messages (`historyLoadMs`) and selecting the run's view (`historyProcessingMs`). Compare `historyRecordCount` (canonical rows) with `activeRecordCount` (records after the applicable checkpoint, before fitting).
+- `memoryEpisodeSearchMs` includes full-text search (`memoryEpisodeLexicalMs`), successful vector search (`memoryEpisodeVectorMs`) and optional exact-name lookup (`memoryEpisodeNameMs`). These are elapsed times including result loading, not just SQL execution. The shared query embedding (`memoryEmbeddingMs`) is measured separately.
 - `projectionMs` includes copying the projection and pairing tool results (`projectionSnapshotMs`), repository checks and request preparation. Preparation counts distinguish full transformations from exact-input reuse.
 - `repositoryInstructionsMs` includes authorization (`repositoryAuthorizationMs`), time with at least one remote filesystem request in flight (`repositoryIoMs`, excluding cache hits), and rendering and budget checks (`repositoryFitMs`).
 

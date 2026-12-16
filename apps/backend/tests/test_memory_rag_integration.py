@@ -286,6 +286,17 @@ async def test_episode_rag_is_immediate_without_embedding_or_dreaming() -> None:
             query="192.0.2.73", semantic_enabled=False, anchor_only=True, distinct_sessions=False,
         )
         assert [item.anchor_message_id for item in exact_ip.references] == [detail.id]
+
+        # Stale chunks must not surface a cleared source message.
+        message.content = "   "
+        distraction.content = ""
+        detail.content = "  " + detail.content
+        await db.flush()
+        remaining = await EpisodeRetrievalService.retrieve(
+            db, owner_id=user.id, current_session_id=current_session.id, readable_by=TrustLevel.PUBLIC,
+            query=marker, semantic_enabled=False, anchor_only=True, distinct_sessions=False,
+        )
+        assert [item.anchor_message_id for item in remaining.references] == [detail.id]
         await db.rollback()
 
 

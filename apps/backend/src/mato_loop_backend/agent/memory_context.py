@@ -275,6 +275,7 @@ async def prepare_memory_context(
                         exact_names=names,
                         current_query=_current_memory_query(records),
                         include_summaries=settings.session_summaries_enabled,
+                        timings=timings,
                     )
                 ).references
                 mark("memoryEpisodeSearchMs", search_started)

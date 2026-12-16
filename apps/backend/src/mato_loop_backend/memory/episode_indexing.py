@@ -77,10 +77,19 @@ def _eligible_filters() -> list[object]:
         Message.chat_session.has(
             ChatSession.parent_session_id.is_(None) & ~deleted_session_clause()
         ),
+        *_eligible_message_filters(),
+    ]
+
+
+def _eligible_message_filters() -> list[object]:
+    # PostgreSQL btrim scans the entire UTF-8 string. A nonempty message
+    # starting with anything but a space cannot become empty after btrim.
+    return [
         Message.role.in_(("user", "assistant")),
         Message.generation_status == "completed",
         Message.error_code.is_(None),
-        func.length(func.btrim(Message.content)) > 0,
+        func.octet_length(Message.content) > 0,
+        or_(~func.starts_with(Message.content, " "), func.octet_length(func.btrim(Message.content)) > 0),
         or_(
             Message.role == "user",
             Message.tool_calls.is_(None),

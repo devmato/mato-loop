@@ -3,11 +3,13 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from time import monotonic
 from uuid import UUID
 
-from sqlalchemy import JSON, String, and_, func, or_, select, true
+from sqlalchemy import String, and_, func, or_, select, true
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.memory.embeddings import (
@@ -15,7 +17,7 @@ from mato_loop_backend.memory.embeddings import (
     EmbeddingError,
     embedding_client,
 )
-from mato_loop_backend.memory.episode_indexing import _eligible_filters
+from mato_loop_backend.memory.episode_indexing import _eligible_filters, _eligible_message_filters
 from mato_loop_backend.memory.retrieval import (
     MemoryRetrievalStrategy,
     exact_name_tsquery,
@@ -28,6 +30,7 @@ from mato_loop_backend.models import (
     Message,
     MessageSearchChunk,
 )
+from mato_loop_backend.sessions.state import deleted_session_clause
 from mato_loop_backend.sessions.trust import session_visibility_filters
 from mato_loop_backend.settings import TrustLevel
 
@@ -96,7 +99,8 @@ def _candidate_filters(
         ChatSession.user_id == owner_id,
         ChatSession.session_type == "chat",
         ChatSession.parent_session_id.is_(None),
-        *_eligible_filters(),
+        ~deleted_session_clause(),
+        *_eligible_message_filters(),
         *session_visibility_filters(readable_by),
     ]
     if current_session_id is not None:
@@ -106,6 +110,19 @@ def _candidate_filters(
     if project_id is not None:
         filters.append(ChatSession.project_id == project_id)
     return filters
+
+
+def _candidate_query():
+    return (
+        select(MessageSearchChunk, Message, ChatSession)
+        .join(Message, Message.id == MessageSearchChunk.message_id)
+        .join(ChatSession, ChatSession.id == Message.session_id)
+        .options(
+            load_only(MessageSearchChunk.id, MessageSearchChunk.content, MessageSearchChunk.is_summary),
+            load_only(Message.id, Message.created_at, Message.role),
+            load_only(ChatSession.id, ChatSession.title, ChatSession.project_id),
+        )
+    )
 
 
 def _ranked_candidates(
@@ -362,6 +379,7 @@ class EpisodeRetrievalService:
         include_summaries: bool = False,
         user_messages_only: bool = False,
         before: datetime | None = None,
+        timings: dict[str, int] | None = None,
     ) -> EpisodeRetrieval:
         cleaned_query = query.strip()
         if not cleaned_query:
@@ -411,45 +429,45 @@ class EpisodeRetrievalService:
         lexical_rank = func.ts_rank_cd(MessageSearchChunk.search_vector, strict_query)
         if overlap is not None:
             lexical_rank = lexical_rank + func.ts_rank_cd(MessageSearchChunk.search_vector, overlap, 32)
-        lexical_candidates = (
-            select(
-                MessageSearchChunk.id.label("chunk_id"),
-                lexical_rank.label("score"),
-                func.row_number()
-                .over(
-                    partition_by=Message.session_id,
-                    order_by=(
-                        lexical_rank.desc(),
-                        Message.created_at.desc(),
-                        MessageSearchChunk.id.desc(),
-                    ),
-                )
-                .label("session_position"),
-            )
-            .join(Message, Message.id == MessageSearchChunk.message_id)
-            .join(ChatSession, ChatSession.id == Message.session_id)
-            .where(MessageSearchChunk.search_vector.op("@@")(tsquery), *filters)
-            .subquery()
-        )
-        lexical_rows = (
-            await db.execute(
-                select(MessageSearchChunk, Message, ChatSession)
-                .join(
-                    lexical_candidates,
-                    lexical_candidates.c.chunk_id == MessageSearchChunk.id,
+
+        def candidate_statement(score, conditions, *, descending: bool):
+            def ordering(value, created_at, chunk_id):
+                return (value.desc() if descending else value, created_at.desc(), chunk_id.desc())
+
+            ranked = (
+                select(
+                    MessageSearchChunk.id.label("chunk_id"), Message.created_at, score.label("score"),
+                    func.row_number().over(
+                        partition_by=Message.session_id,
+                        order_by=ordering(score, Message.created_at, MessageSearchChunk.id),
+                    ).label("session_position"),
                 )
                 .join(Message, Message.id == MessageSearchChunk.message_id)
                 .join(ChatSession, ChatSession.id == Message.session_id)
-                .where(lexical_candidates.c.session_position <= per_session_limit)
-                .order_by(
-                    lexical_candidates.c.score.desc(),
-                    Message.created_at.desc(),
-                    MessageSearchChunk.id.desc(),
-                )
-                .limit(candidate_limit)
+                .where(*filters, *conditions)
+                .subquery()
             )
-        ).all()
+            # Apply both limits to narrow rows before fetching any passage text.
+            best = (
+                select(ranked.c.chunk_id, ranked.c.created_at, ranked.c.score)
+                .where(ranked.c.session_position <= per_session_limit)
+                .order_by(*ordering(ranked.c.score, ranked.c.created_at, ranked.c.chunk_id))
+                .limit(candidate_limit)
+                .subquery()
+            )
+            return (
+                _candidate_query()
+                .join(best, best.c.chunk_id == MessageSearchChunk.id)
+                .order_by(*ordering(best.c.score, best.c.created_at, best.c.chunk_id))
+            )
+
+        started = monotonic()
+        lexical_rows = await db.execute(candidate_statement(
+            lexical_rank, [MessageSearchChunk.search_vector.op("@@")(tsquery)], descending=True,
+        ))
         lexical = [_Candidate(*row) for row in lexical_rows]
+        if timings is not None:
+            timings["memoryEpisodeLexicalMs"] = round((monotonic() - started) * 1000)
 
         semantic: list[_Candidate] = []
         semantic_used = False
@@ -460,57 +478,21 @@ class EpisodeRetrievalService:
                     if query_embedding is not None
                     else await embedding_client.embed_query(cleaned_query)
                 )
+                started = monotonic()
                 distance = MessageSearchChunk.vector.cosine_distance(vector)
                 semantic_filters = [
-                    *filters,
                     MessageSearchChunk.status == MemoryEmbeddingStatus.READY.value,
                     MessageSearchChunk.profile_fingerprint
                     == ACTIVE_EMBEDDING_PROFILE.fingerprint,
                 ]
                 if max_semantic_distance is not None:
                     semantic_filters.append(distance <= max_semantic_distance)
-                semantic_candidates = (
-                    select(
-                        MessageSearchChunk.id.label("chunk_id"),
-                        distance.label("distance"),
-                        func.row_number()
-                        .over(
-                            partition_by=Message.session_id,
-                            order_by=(
-                                distance,
-                                Message.created_at.desc(),
-                                MessageSearchChunk.id.desc(),
-                            ),
-                        )
-                        .label("session_position"),
-                    )
-                    .join(Message, Message.id == MessageSearchChunk.message_id)
-                    .join(ChatSession, ChatSession.id == Message.session_id)
-                    .where(*semantic_filters)
-                    .subquery()
-                )
                 async with db.begin_nested():
-                    semantic_rows = (
-                        await db.execute(
-                            select(MessageSearchChunk, Message, ChatSession)
-                            .join(
-                                semantic_candidates,
-                                semantic_candidates.c.chunk_id
-                                == MessageSearchChunk.id,
-                            )
-                            .join(Message, Message.id == MessageSearchChunk.message_id)
-                            .join(ChatSession, ChatSession.id == Message.session_id)
-                            .where(semantic_candidates.c.session_position <= per_session_limit)
-                            .order_by(
-                                semantic_candidates.c.distance,
-                                Message.created_at.desc(),
-                                MessageSearchChunk.id.desc(),
-                            )
-                            .limit(candidate_limit)
-                        )
-                    ).all()
+                    semantic_rows = await db.execute(candidate_statement(distance, semantic_filters, descending=False))
                 semantic = [_Candidate(*row) for row in semantic_rows]
                 semantic_used = True
+                if timings is not None:
+                    timings["memoryEpisodeVectorMs"] = round((monotonic() - started) * 1000)
             except EmbeddingError:
                 semantic = []
             except SQLAlchemyError:
@@ -519,11 +501,10 @@ class EpisodeRetrievalService:
 
         named = None
         if exact_names:
+            started = monotonic()
             name_query = exact_name_tsquery(exact_names)
             row = (await db.execute(
-                select(MessageSearchChunk, Message, ChatSession)
-                .join(Message, Message.id == MessageSearchChunk.message_id)
-                .join(ChatSession, ChatSession.id == Message.session_id)
+                _candidate_query()
                 .where(MessageSearchChunk.search_vector.op("@@")(name_query), *filters)
                 .order_by(
                     func.ts_rank_cd(MessageSearchChunk.search_vector, lexical_overlap_tsquery(cleaned_query)).desc(),
@@ -535,6 +516,8 @@ class EpisodeRetrievalService:
             )).first()
             if row is not None:
                 named = _Candidate(*row)
+            if timings is not None:
+                timings["memoryEpisodeNameMs"] = round((monotonic() - started) * 1000)
         anchors = _rank_candidates(lexical, semantic, limit, distinct_sessions=distinct_sessions, named=named)
         if include_summaries and anchor_only and any(candidate.chunk.is_summary for candidate in anchors):
             passages: dict[UUID, _Candidate] = {}
@@ -614,18 +597,7 @@ class EpisodeRetrievalService:
         latest_messages: int = 0,
     ) -> EpisodeReference:
         anchor = message
-        visible = [
-            Message.session_id == session.id,
-            Message.role.in_(("user", "assistant")),
-            Message.generation_status == "completed",
-            Message.error_code.is_(None),
-            func.length(func.btrim(Message.content)) > 0,
-            or_(
-                Message.role == "user",
-                Message.tool_calls.is_(None),
-                Message.tool_calls == JSON.NULL,
-            ),
-        ]
+        visible = [Message.session_id == session.id, *_eligible_message_filters()]
         before_limit = (excerpt_messages + 1) // 2
         before = list(
             (
