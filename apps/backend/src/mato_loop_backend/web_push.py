@@ -26,6 +26,7 @@ from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models import UserAccount, WebPushSubscription
 from mato_loop_backend.notification_content import notification_body_preview
 from mato_loop_backend.security import CredentialCipher
+from mato_loop_backend.sessions.presence import push_pause_remaining
 from mato_loop_backend.settings.models import WebPushSettings
 from mato_loop_backend.settings.store import SettingsStore
 
@@ -410,20 +411,22 @@ class WebPushService:
         return None
 
     @staticmethod
-    async def send(delivery: PreparedWebPush, payload: WebPushPayload) -> None:
-        """Send a prepared push without making notification policy decisions."""
+    async def send(delivery: PreparedWebPush, payload: WebPushPayload) -> bool:
+        """Return whether any subscription reached the transport."""
         try:
             timeout = aiohttp.ClientTimeout(total=_DELIVERY_TIMEOUT_SECONDS)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 sender = _NoRedirectSession(session)
-                await asyncio.gather(
+                attempts = await asyncio.gather(
                     *(
                         WebPushService._deliver_one(item, payload, delivery.config, delivery.cipher, sender)
                         for item in delivery.subscriptions
                     )
                 )
+                return any(attempts)
         except Exception:
             logger.error("Web Push delivery failed")
+            return False
 
     @staticmethod
     async def _deliver_one(
@@ -432,12 +435,14 @@ class WebPushService:
         config: EffectiveWebPushSettings,
         cipher: CredentialCipher,
         sender: _NoRedirectSession | None = None,
-    ) -> None:
+    ) -> bool:
+        attempted = False
         try:
             subscription = cipher.decrypt(item.encrypted_payload)
             endpoint = subscription.get("endpoint")
-            if not isinstance(endpoint, str) or not _endpoint_allowed(endpoint, config):
-                return
+            if not isinstance(endpoint, str) or not _endpoint_allowed(endpoint, config) or push_pause_remaining(item.user_id):
+                return False
+            attempted = True
             async with asyncio.timeout(_DELIVERY_TIMEOUT_SECONDS):
                 if sender is None:
                     timeout = aiohttp.ClientTimeout(total=_DELIVERY_TIMEOUT_SECONDS)
@@ -456,7 +461,8 @@ class WebPushService:
             if status_code in {404, 410}:
                 await WebPushService._delete_stale(item.id, item.endpoint_hash)
         except Exception:
-            return
+            pass
+        return attempted
 
     @staticmethod
     async def _send(

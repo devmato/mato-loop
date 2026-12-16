@@ -14,18 +14,23 @@ struct NativeAssistant {
         var label: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? "Unbenannte Session" }
     }
 
-    struct Request: Codable, Sendable {
+    struct Request: Codable, Equatable, Sendable {
         let scope: Scope
         let sessionId: UUID
         let runId: UUID
     }
 
+    enum Delivery { case preview, question, task }
+
     enum Outcome: Sendable {
+        case accepted, statusUnknown
         case answer(String), longAnswer, continuing, approval, input, failed, cancelled, notConfirmed
 
         var text: String {
             switch self {
             case let .answer(text): text
+            case .accepted: "Aufgabe angenommen. Das Ergebnis findest du im Chat."
+            case .statusUnknown: "Die Anfrage wurde angenommen. Der aktuelle Stand ist nicht abrufbar. Prüfe den Chat, bevor du sie erneut sendest."
             case .longAnswer: "Die Antwort ist fertig. Öffne die Session, um sie zu lesen."
             case .continuing: "Die Anfrage läuft auf dem Server weiter. Öffne die Session für den aktuellen Stand."
             case .approval: "Eine Freigabe ist erforderlich. Öffne die Session, um sie zu prüfen."
@@ -53,7 +58,7 @@ struct NativeAssistant {
 
     private struct Identity: Decodable { let userId: UUID }
     private struct PersonalChat: Decodable { let sessionId: UUID? }
-    private struct SessionPage: Decodable { let items: [Session] }
+    private struct SessionPage: Decodable { let items: [Session]; let nextCursor: String? }
     private struct Accepted: Decodable { let runId: UUID }
     private struct Run: Decodable { let id: UUID; let sessionId: UUID; let status: String }
     private struct MessagePage: Decodable {
@@ -83,9 +88,26 @@ struct NativeAssistant {
     }
 
     func recentSessions() async throws -> [Session] {
-        let result = try JSONDecoder().decode(SessionPage.self, from: await api.get("/api/sessions?pageSize=30&sort=recent"))
+        let result = try JSONDecoder().decode(SessionPage.self, from: await api.get("/api/sessions?pageSize=30&sort=recent&view=status"))
         try checkOrigin()
         return result.items
+    }
+
+    func sessions(matching title: String) async throws -> [Session] {
+        var matches: [Session] = []
+        var cursor: String?
+        repeat {
+            try Task.checkCancellation()
+            var path = "/api/sessions?pageSize=100&sort=recent&view=status"
+            if let cursor, let encoded = cursor.addingPercentEncoding(withAllowedCharacters: .alphanumerics) {
+                path += "&cursor=\(encoded)"
+            }
+            let page = try JSONDecoder().decode(SessionPage.self, from: await api.get(path))
+            try checkOrigin()
+            matches += page.items.filter { $0.label.localizedStandardContains(title) }
+            cursor = page.nextCursor
+        } while cursor != nil && matches.count < 30
+        return Array(matches.prefix(30))
     }
 
     func sessions(with ids: [UUID]) async throws -> [Session] {
@@ -120,7 +142,7 @@ struct NativeAssistant {
     }
 
     func send(_ request: Request, text: String, draft: ShareInbox.Draft? = nil, retry: Bool = false,
-              onAccepted: () -> Void = {}) async throws -> Outcome {
+              delivery: Delivery = .preview, onAccepted: () -> Void = {}) async throws -> Outcome {
         try Task.checkCancellation()
         guard scope == request.scope else { throw Failure.changedScope }
         try checkOrigin()
@@ -133,7 +155,7 @@ struct NativeAssistant {
         let payload: [String: Any] = ["content": content, "run_id": request.runId.uuidString.lowercased()]
         if retry, (try? await readRun(runPath, request)) != nil {
             onAccepted()
-            return await outcome(runPath, sessionPath: path, request: request)
+            return await outcome(runPath, sessionPath: path, request: request, delivery: delivery)
         }
         let upload = try hasFiles ? draft.map { try Self.multipart($0, payload: payload) } : nil
         try Task.checkCancellation()
@@ -147,12 +169,14 @@ struct NativeAssistant {
             }
             let accepted = try JSONDecoder().decode(Accepted.self, from: data)
             guard accepted.runId == request.runId else { throw Failure.invalidResponse }
+        } catch let error as APIClient.Failure where error.isRejection {
+            throw error
         } catch {
             // The POST might have committed even if its response was lost. Never replay it automatically.
             guard !Task.isCancelled, (try? await readRun(runPath, request)) != nil else { return .notConfirmed }
         }
         onAccepted()
-        return await outcome(runPath, sessionPath: path, request: request)
+        return await outcome(runPath, sessionPath: path, request: request, delivery: delivery)
     }
 
     private func checkOrigin() throws {
@@ -167,9 +191,10 @@ struct NativeAssistant {
         return run
     }
 
-    private func outcome(_ runPath: String, sessionPath: String, request: Request) async -> Outcome {
+    private func outcome(_ runPath: String, sessionPath: String, request: Request, delivery: Delivery) async -> Outcome {
+        if delivery == .task { return .accepted }
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(5)
+        let deadline = clock.now + .seconds(delivery == .question ? 15 : 5)
         while clock.now < deadline, !Task.isCancelled {
             do {
                 switch try await readRun(runPath, request).status {
@@ -182,14 +207,15 @@ struct NativeAssistant {
                             && $0.generationStatus == "completed" && ($0.toolCalls?.isEmpty ?? true)
                             && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     })?.content else { return .longAnswer }
-                    return text.count <= 500 ? .answer(text) : .longAnswer
+                    return delivery == .question || text.count <= 500 ? .answer(text) : .longAnswer
                 case "waiting_approval": return .approval
                 case "waiting_input": return .input
                 case "failed": return .failed
                 case "cancelled": return .cancelled
-                default: try await Task.sleep(for: .milliseconds(650))
+                case "queued", "running": try await Task.sleep(for: .milliseconds(650))
+                default: return .statusUnknown
                 }
-            } catch { break }
+            } catch { return .statusUnknown }
         }
         return .continuing
     }
@@ -224,8 +250,24 @@ struct NativeAssistant {
     }
 
     static func message(for error: Error) -> String {
+        switch error {
+        case APIClient.Failure.runActive: return "In diesem Chat läuft bereits eine Anfrage. Die neue Nachricht wurde nicht gesendet."
+        case APIClient.Failure.voiceActive: return "Beende zuerst das laufende Sprachgespräch. Die Nachricht wurde nicht gesendet."
+        case APIClient.Failure.http(401), APIClient.Failure.changedSession: return "Prüfe deine Anmeldung in MatoLoop."
+        case let failure as APIClient.Failure where failure.isRejection: return "Der Server hat die Anfrage abgelehnt. Prüfe den Chat in MatoLoop."
+        default: break
+        }
         if let failure = error as? Failure, let description = failure.errorDescription { return description }
         if let failure = error as? ShareInbox.Failure { return failure.userMessage }
         return "MatoLoop ist nicht erreichbar oder du bist nicht angemeldet. Prüfe die Verbindung und deine Anmeldung in der App."
+    }
+}
+
+private extension APIClient.Failure {
+    var isRejection: Bool {
+        switch self {
+        case .voiceActive, .runActive, .http(400), .http(401), .http(403), .http(404), .http(409), .http(413), .http(422): true
+        default: false
+        }
     }
 }

@@ -16,12 +16,12 @@ import SwiftUI
     @ObservedObject private var push = Push.shared
     @State private var instance = InstanceStore.current
     @State private var sheet: Sheet?
-    @State private var path: String?
+    @State private var destination: WebDestination?
 
     var body: some View {
         VStack(spacing: 0) {
             if let instance {
-                InstanceContent(instance: instance, path: $path) { name in
+                InstanceContent(instance: instance, destination: $destination) { name in
                     sheet = Sheet(rawValue: name)
                 }.id(instance.storeID)
             } else {
@@ -41,25 +41,37 @@ import SwiftUI
             }
         }
         .task(id: scenePhase) { if scenePhase == .active { await push.activate() } }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .background else { return }
+            assistant.cancelConversation()
+            if case .conversation = destination { destination = nil }
+        }
         .onChange(of: assistant.pending, initial: true) { _, route in
             guard let route else { return }
             switch route.destination {
             case .voice: sheet = .voice
             case let .session(id): openSession(id)
+            case .newChat:
+                sheet = nil
+                destination = .page("/?new")
+            case let .conversation(request):
+                guard assistant.conversationID == request.runId else { assistant.acknowledge(route.id); return }
+                sheet = nil
+                destination = .conversation(request, expires: Date().addingTimeInterval(15))
             }
             assistant.acknowledge(route.id)
         }
         .onChange(of: push.pending, initial: true) { _, route in
             guard let route else { return }
             sheet = nil
-            path = route.path
+            destination = .page(route.path)
             push.acknowledge(route.id)
         }
     }
 
     private func openSession(_ id: UUID) {
         sheet = nil
-        path = "/?session=\(id.uuidString.lowercased())"
+        destination = .page("/?session=\(id.uuidString.lowercased())")
     }
 
     private func replace(_ next: Instance) async {
@@ -69,7 +81,7 @@ import SwiftUI
             _ = try? await APIClient(origin: old.origin).post("/api/auth/logout", body: [:])
             SessionCookie.save(nil, for: old)
         }
-        path = nil
+        destination = nil
         InstanceStore.current = next
         instance = next
         sheet = nil
@@ -78,12 +90,12 @@ import SwiftUI
 
 @MainActor private struct InstanceContent: View {
     @StateObject private var client: WebClient
-    @Binding private var path: String?
+    @Binding private var destination: WebDestination?
     private let present: (String) -> Void
 
-    init(instance: Instance, path: Binding<String?>, present: @escaping (String) -> Void) {
+    init(instance: Instance, destination: Binding<WebDestination?>, present: @escaping (String) -> Void) {
         _client = StateObject(wrappedValue: WebClient(instance))
-        _path = path
+        _destination = destination
         self.present = present
     }
 
@@ -102,8 +114,8 @@ import SwiftUI
             }
         }
         .onAppear { client.present = present }
-        .onChange(of: path, initial: true) { _, path in
-            if let path { client.load(path); self.path = nil }
+        .onChange(of: destination, initial: true) { _, target in
+            if let target { client.load(target); destination = nil }
         }
         .onDisappear { if InstanceStore.current != client.instance { client.detach() } }
     }

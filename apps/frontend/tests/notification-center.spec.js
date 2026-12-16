@@ -27,7 +27,7 @@ beforeEach(() => {
     items: [{ id: 'notice', title: 'Automation abgeschlossen', createdAt, readAt: null }],
     unreadCount: 1, nextCursor: null
   }
-  api.get.mockImplementation(async () => ({ data: response }))
+  api.get.mockImplementation(async path => ({ data: path === '/notifications' ? response : [] }))
   api.post.mockResolvedValue({ data: { unreadCount: 0 } })
 })
 
@@ -51,13 +51,29 @@ async function mountCenter(dark = false) {
   app.use(pinia).use(router).use(Quasar, { ...quasarOptions, config: { dark } })
   app.config.globalProperties.$q.dark.set(dark)
   app.mount(root)
-  await vi.waitFor(() => expect(api.get).toHaveBeenCalledTimes(1))
+  await vi.waitFor(() => expect(api.get).toHaveBeenCalledWith('/notifications', expect.anything()))
   await nextTick()
   await vi.waitFor(() => expect(root.querySelector('[aria-label="Benachrichtigungen aktualisieren"] .q-spinner')).toBeNull())
   return router
 }
 
 describe('notification center', () => {
+  it('links unresolved requests from two chats even without notification history', async () => {
+    response = { items: [], unreadCount: 0, nextCursor: null }
+    api.get.mockImplementation(async path => ({ data: {
+      '/notifications': response,
+      '/approvals/pending': [{ id: 'a', sessionId: 'first', title: 'Lesen erlauben?' }],
+      '/questions/pending': [{ id: 'q', sessionId: 'second', questions: [{ question: 'Welche Datei?' }] }]
+    }[path] }))
+    const router = await mountCenter()
+    const rows = root.querySelectorAll('[aria-label="Offene Freigaben und Rückfragen"] > .q-item')
+    for (const [index, session] of ['first', 'second'].entries()) {
+      rows[index].click()
+      await vi.waitFor(() => expect(router.currentRoute.value.query.session).toBe(session))
+    }
+    expect(api.post).not.toHaveBeenCalled()
+  })
+
   it('does not offer a manual push pause when web push is enabled', async () => {
     const store = useInAppNotificationStore()
     store.$patch({ pushConfigured: true, pushServerEnabled: true })
@@ -136,7 +152,7 @@ describe('notification center', () => {
     expect(root.textContent).toContain('Die Benachrichtigungen konnten nicht geladen werden.')
     expect(root.querySelector('.q-banner')).toBeNull()
     ;[...root.querySelectorAll('button')].find((item) => item.textContent.includes('Erneut versuchen')).click()
-    await vi.waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(api.get.mock.calls.filter(([path]) => path === '/notifications')).toHaveLength(2))
     await nextTick()
     expect(root.textContent).not.toContain('Die Benachrichtigungen konnten nicht geladen werden.')
     expect(root.textContent).toContain('Automation abgeschlossen')

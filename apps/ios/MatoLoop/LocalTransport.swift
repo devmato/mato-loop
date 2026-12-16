@@ -31,10 +31,18 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
     let jsName = "MatoDevice"
     let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "open", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "consumeConversation", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "routerReady", returnType: CAPPluginReturnPromise)
     ]
     @MainActor var present: ((String) -> Void)?
     @MainActor var onRouterReady: (() -> Void)?
+
+    @objc func consumeConversation(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            let id = call.getString("launchId").flatMap(UUID.init(uuidString:))
+            call.resolve(["allowed": id.map { AssistantIntentRouter.shared.consumeConversation($0) } ?? false])
+        }
+    }
 
     @objc func routerReady(_ call: CAPPluginCall) {
         DispatchQueue.main.async {

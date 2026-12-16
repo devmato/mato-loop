@@ -70,6 +70,22 @@
             />
           </q-item-section>
         </q-item>
+        <section v-if="pendingRequests.length || approvals.loadFailed || questions.loadFailed" class="q-mb-md" aria-labelledby="notification-pending-title">
+          <h3 id="notification-pending-title" class="text-subtitle2 q-mt-none q-mb-xs">Wartet auf dich</h3>
+          <div v-if="approvals.loadFailed || questions.loadFailed" class="text-body2 app-muted" role="status">
+            Offene Anfragen konnten nicht vollständig geladen werden.
+            <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="refresh" />
+          </div>
+          <q-list v-if="pendingRequests.length" bordered separator class="rounded-borders app-surface" aria-label="Offene Freigaben und Rückfragen">
+            <q-item v-for="request in pendingRequests" :key="request.id" clickable @click="openTarget(request.target)">
+              <q-item-section>
+                <q-item-label caption>{{ request.kind }}</q-item-label>
+                <q-item-label class="ellipsis-2-lines">{{ request.title }}</q-item-label>
+              </q-item-section>
+              <q-item-section side><q-icon name="chevron_right" /></q-item-section>
+            </q-item>
+          </q-list>
+        </section>
         <div v-if="notifications.loading && !notifications.loaded">
           <div v-for="index in 3" :key="index" class="row items-center no-wrap q-gutter-md q-py-sm">
             <q-skeleton type="QAvatar" />
@@ -81,7 +97,7 @@
           <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="refresh" />
         </div>
         <AppStateMessage
-          v-if="notifications.loaded && !notifications.visibleItems.length"
+          v-if="notifications.loaded && !notifications.visibleItems.length && !pendingRequests.length && !approvals.loadFailed && !questions.loadFailed"
           class="q-pa-xl"
           icon="notifications_none"
           title="Keine Benachrichtigungen"
@@ -94,7 +110,7 @@
               :clickable="!notification.readAt || Boolean(notificationTargetRoute(notification.target))"
               :disable="Boolean(notifications.markingId || notifications.markingAll || notifications.deletingId)"
               :class="['relative-position', { 'app-surface-tonal': !notification.readAt }]"
-              @click="openNotification(notification)"
+              @click="openTarget(notification.target, notification)"
             >
               <q-item-section avatar>
                 <q-avatar :color="notification.readAt ? 'grey-6' : 'primary'" text-color="white" icon="notifications" />
@@ -132,9 +148,11 @@ import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
+import { useApprovalStore } from 'stores/approvals'
 import { useAuthStore } from 'stores/auth'
 import { useControlCenterStore } from 'stores/control-center'
 import { useInAppNotificationStore } from 'stores/in-app-notifications'
+import { useQuestionStore } from 'stores/questions'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from 'src/utils/date-time'
 import { notificationTargetRoute } from 'src/features/notifications/target'
 
@@ -146,6 +164,19 @@ const auth = useAuthStore()
 const controlCenter = useControlCenterStore()
 const { restoreSplit } = inject('controlCenterLayout', {})
 const notifications = useInAppNotificationStore()
+const approvals = useApprovalStore()
+const questions = useQuestionStore()
+// Request lifetimes are independent of their optional, dismissible notices.
+const pendingRequests = computed(() => [
+  ...approvals.pending.filter(item => item.sessionId || item.requestType === 'memory_change').map(item => ({
+    id: item.id, kind: 'Freigabe', title: item.title,
+    target: item.sessionId ? { type: 'session', sessionId: item.sessionId } : { type: 'memoryApproval', approvalId: item.id }
+  })),
+  ...questions.pending.map(item => ({
+    id: item.id, kind: 'Rückfrage', title: item.questions[0]?.question || 'Im Chat antworten',
+    target: { type: 'session', sessionId: item.sessionId }
+  }))
+])
 const refreshing = ref(false)
 const timestampNow = ref(new Date())
 const pushToggleDisabled = computed(() => (
@@ -187,13 +218,17 @@ async function refresh() {
   if (refreshing.value) return
   refreshing.value = true
   timestampNow.value = new Date()
-  await notifications.fetchLatest({ suppressErrorToast: !notifications.loaded }).catch(() => {})
+  await Promise.allSettled([
+    notifications.fetchLatest({ suppressErrorToast: !notifications.loaded }),
+    approvals.fetchPending({ suppressErrorToast: true }),
+    questions.fetchPending({ suppressErrorToast: true })
+  ])
   refreshing.value = false
 }
 
-async function openNotification(notification) {
+async function openTarget(destination, notification = null) {
   if (notifications.markingId || notifications.markingAll || notifications.deletingId) return
-  const target = notificationTargetRoute(notification.target)
+  const target = notificationTargetRoute(destination)
   if (target) {
     const failure = await router.push(target)
     if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) return
@@ -203,7 +238,7 @@ async function openNotification(notification) {
       if ($q.screen.lt.md || target.name !== 'chat') await controlCenter.setOpen(false)
       else restoreSplit?.()
     }
-    if (!notification.readAt) await notifications.markRead(notification.id)
+    if (notification && !notification.readAt) await notifications.markRead(notification.id)
   } catch {
     // Navigation already succeeded; the unread notification remains available for retry.
   }

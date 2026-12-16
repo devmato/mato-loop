@@ -105,6 +105,29 @@ async def test_direct_transport_and_stale_token_cleanup(monkeypatch, tmp_path, c
     assert db.commit.await_count == int(pruned)
 
 
+@pytest.mark.parametrize("manual_test", [False, True])
+async def test_focus_during_registration_lookup_blocks_only_automatic_push(monkeypatch, configured, manual_test):
+    from mato_loop_backend.sessions.presence import mark_user_present
+
+    delivery = apns.PreparedNativePush(uuid4(), configured.settings, configured.key, (uuid4(),))
+    db = AsyncMock(spec=AsyncSession)
+    db.__aenter__.return_value = db
+
+    async def lookup(_query):
+        mark_user_present(delivery.user_id)
+        return SimpleNamespace(encrypted_token=None)
+
+    db.scalar.side_effect = lookup
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.post.return_value = SimpleNamespace(status_code=200, http_version=CurlHttpVersion.V2_0)
+    monkeypatch.setattr(apns, "AsyncSessionFactory", lambda: db)
+    monkeypatch.setattr(apns, "CurlSession", MagicMock(return_value=client))
+    monkeypatch.setattr(apns, "CredentialCipher", MagicMock(return_value=MagicMock(decrypt=lambda _: {"token": _TOKEN})))
+    await apns.NativePushService.send(delivery, None, test=manual_test)
+    assert client.post.await_count == int(manual_test)
+
+
 async def test_native_delivery_uses_existing_batch_without_web_push(monkeypatch):
     user_id = uuid4()
     notice = Notification(id=uuid4(), user_id=user_id, session_id=uuid4(), kind="session.response")
@@ -113,7 +136,7 @@ async def test_native_delivery_uses_existing_batch_without_web_push(monkeypatch)
     db.scalars.return_value = MagicMock(all=MagicMock(return_value=[notice]))
     delivery = object()
     monkeypatch.setattr(notifications, "AsyncSessionFactory", lambda: db)
-    monkeypatch.setattr(notifications, "presence_remaining", lambda _: 0)
+    monkeypatch.setattr(notifications, "push_pause_remaining", lambda _: 0)
     monkeypatch.setattr(notifications.WebPushService, "prepare_delivery", AsyncMock(return_value=None))
     monkeypatch.setattr(apns.NativePushService, "prepare_delivery", AsyncMock(return_value=delivery))
     monkeypatch.setattr(apns.NativePushService, "send", send := AsyncMock())

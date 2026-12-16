@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated
@@ -13,7 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from mato_loop_backend.apns import NativePushService
+from mato_loop_backend.apns import NativePushResult, NativePushService
 from mato_loop_backend.db.changes import record_change
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.message_content import canonical_assistant_content
@@ -29,11 +30,7 @@ from mato_loop_backend.models import (
     UserAccount,
 )
 from mato_loop_backend.notification_content import NotificationPriority, notification_title
-from mato_loop_backend.sessions.presence import (
-    presence_remaining,
-    session_is_present,
-    user_is_present,
-)
+from mato_loop_backend.sessions.presence import push_pause_remaining, session_is_present
 from mato_loop_backend.sessions.state import deleted_session_clause
 from mato_loop_backend.web_push import (
     WebPushMemoryApprovalTarget,
@@ -56,11 +53,20 @@ logger = logging.getLogger(__name__)
 class _PushBatch:
     ready_at: float = 0.0
     notices: dict[UUID, bool] = field(default_factory=dict)
+    requests: set[UUID] = field(default_factory=set)
     block_changed: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None
 
 
 _push_batches: dict[UUID, _PushBatch] = {}
+
+
+def _batch_for(user_id: UUID) -> _PushBatch:
+    batch = _push_batches.get(user_id)
+    if batch is None:
+        batch = _push_batches[user_id] = _PushBatch()
+        batch.task = asyncio.create_task(_deliver_push_batch(user_id, batch))
+    return batch
 
 
 def _notification_push_target(item: Notification) -> WebPushTarget | None:
@@ -88,6 +94,14 @@ async def _wait_for_push(batch: _PushBatch, delay: float) -> None:
         pass
 
 
+async def _send_pushes(user_id: UUID, sends: Sequence[Awaitable[bool | NativePushResult]]) -> float | None:
+    # A client can regain focus during per-device validation. Never replay a partial send.
+    results = await asyncio.gather(*sends)
+    if any(result.attempted if isinstance(result, NativePushResult) else result for result in results):
+        return None
+    return push_pause_remaining(user_id) or None
+
+
 async def _send_pending_push(
     user_id: UUID, notices: dict[UUID, bool], *, batch: _PushBatch | None = None,
 ) -> float | None:
@@ -108,8 +122,10 @@ async def _send_pending_push(
 
     if batch is not None and (batch.block_changed.is_set() or pending != notices):
         return 0.0
-    delay = presence_remaining(user_id) if has_delivery else 0.0
+    delay = push_pause_remaining(user_id) if has_delivery else 0.0
     if delay > 0:
+        if batch is not None:
+            notices.clear()
         return delay
 
     # Retire the validated window at handoff, not after network I/O: new arrivals
@@ -129,22 +145,70 @@ async def _send_pending_push(
         if native is not None:
             target = _notification_push_target(items[0]) if len(items) == 1 else center_target
             sends.append(NativePushService.send(native, target or center_target, silent=silent))
-        await asyncio.gather(*sends)
+        return await _send_pushes(user_id, sends)
     return None
+
+
+async def _remind_pending_requests(user_id: UUID, batch: _PushBatch) -> None:
+    # Reading a chat can delete the notice without resolving the underlying request.
+    pending = batch.requests.copy()
+    web, native = await asyncio.gather(
+        WebPushService.prepare_delivery(user_id), NativePushService.prepare_delivery(user_id),
+    )
+    if web is None and native is None:
+        batch.requests.difference_update(pending)
+        return
+    available = ~deleted_session_clause()
+    approvals = select(ApprovalRequest.session_id).outerjoin(ChatSession, ChatSession.id == ApprovalRequest.session_id).where(
+        ApprovalRequest.id.in_(pending), ApprovalRequest.user_id == user_id, ApprovalRequest.status == "pending",
+        or_(and_(ChatSession.user_id == user_id, available),
+            and_(ApprovalRequest.session_id.is_(None), ApprovalRequest.request_type == "memory_change")),
+    )
+    questions = select(QuestionRequest.session_id).join(ChatSession, ChatSession.id == QuestionRequest.session_id).where(
+        QuestionRequest.id.in_(pending), QuestionRequest.status == "pending", ChatSession.user_id == user_id, available,
+    )
+    async with AsyncSessionFactory() as db:
+        sessions = (await db.scalars(approvals.union_all(questions))).all()
+    if push_pause_remaining(user_id) or pending != batch.requests:
+        return
+    batch.requests.clear()
+    if not sessions:
+        return
+    target = (
+        WebPushSessionTarget(type="session", sessionId=sessions[0])
+        if sessions[0] and len(set(sessions)) == 1 else WebPushNotificationCenterTarget(type="actions")
+    )
+    sends = []
+    if web is not None:
+        sends.append(WebPushService.send(web, web_push_payload(
+            title="MatoLoop wartet auf dich", body="Prüfe deine offenen Freigaben und Rückfragen.",
+            tag="pending-requests", target=target,
+        )))
+    if native is not None:
+        sends.append(NativePushService.send(native, target))
+    if await _send_pushes(user_id, sends):
+        batch.requests.update(pending)
 
 
 async def _deliver_push_batch(user_id: UUID, batch: _PushBatch) -> None:
     try:
         loop = asyncio.get_running_loop()
-        while batch.notices:
+        while batch.notices or batch.requests:
             batch.block_changed.clear()
-            delay = max(batch.ready_at - loop.time(), presence_remaining(user_id))
+            delay = push_pause_remaining(user_id)
+            if delay > 0:
+                batch.notices.clear()
+                if batch.requests:
+                    await _wait_for_push(batch, delay)
+                continue
+            if batch.requests:
+                await _remind_pending_requests(user_id, batch)
+                continue
+            delay = batch.ready_at - loop.time()
             if delay > 0:
                 await _wait_for_push(batch, delay)
-                continue
-            delay = await _send_pending_push(user_id, batch.notices, batch=batch)
-            if delay is not None and delay > 0:
-                await _wait_for_push(batch, delay)
+            else:
+                await _send_pending_push(user_id, batch.notices, batch=batch)
     except Exception:
         logger.exception("Deferred notification push delivery failed")
     finally:
@@ -346,26 +410,33 @@ class NotificationService:
             await NotificationService._dispatch_push(item)
 
     @staticmethod
+    def defer_request_if_paused(user_id: UUID, request_id: UUID) -> bool:
+        if not push_pause_remaining(user_id):
+            return False
+        _batch_for(user_id).requests.add(request_id)
+        return True
+
+    @staticmethod
     async def _dispatch_push(item: Notification, *, silent: bool = False) -> None:
         if item.read_at is not None:
             return
         user_id = item.user_id
         if item.kind in IMMEDIATE_PUSH_KINDS:
-            if not user_is_present(user_id):
-                await _send_pending_push(user_id, {item.id: silent})
+            if push_pause_remaining(user_id) or await _send_pending_push(user_id, {item.id: silent}):
+                request_id = item.approval_id or UUID(item.deduplication_key.removeprefix("question:"))
+                _batch_for(user_id).requests.add(request_id)
             return
-        batch = _push_batches.get(user_id)
-        if batch is None:
-            batch = _push_batches[user_id] = _PushBatch()
+        if push_pause_remaining(user_id):
+            return
+        batch = _batch_for(user_id)
         if not batch.notices:
             batch.ready_at = asyncio.get_running_loop().time() + PUSH_BATCH_SECONDS
         batch.notices[item.id] = batch.notices.get(item.id, True) and silent
-        if batch.task is None:
-            batch.task = asyncio.create_task(_deliver_push_batch(user_id, batch))
 
     @staticmethod
     def push_block_changed(user_id: UUID) -> None:
-        if batch := _push_batches.get(user_id):
+        if (batch := _push_batches.get(user_id)) and batch.notices:
+            batch.notices.clear()
             batch.block_changed.set()
 
     @staticmethod

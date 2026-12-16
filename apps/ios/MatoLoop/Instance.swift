@@ -79,7 +79,11 @@ final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
 }
 
 @MainActor struct APIClient {
-    enum Failure: Error { case invalidURL, changedSession, incompatible, http(Int) }
+    enum Failure: Error { case invalidURL, changedSession, incompatible, http(Int), runActive, voiceActive }
+    private struct Conflict: Decodable {
+        struct Detail: Decodable { let code: String }
+        let error: Detail
+    }
     private struct Handshake: Decodable { let service: String; let `protocol`: Int; let sessionCookieName: String }
 
     private let origin: URL
@@ -150,6 +154,13 @@ final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         if let cookie { request.setValue("\(instance.cookieName)=\(cookie.value)", forHTTPHeaderField: "Cookie") }
         let (data, response) = try await transport.data(for: request, delegate: redirects)
         guard let http = response as? HTTPURLResponse, instance.contains(http.url) else { throw Failure.invalidURL }
+        if http.statusCode == 409, let conflict = try? JSONDecoder().decode(Conflict.self, from: data) {
+            switch conflict.error.code {
+            case "session.runAlreadyActive": throw Failure.runActive
+            case "voice.busy": throw Failure.voiceActive
+            default: break
+            }
+        }
         guard (200..<300).contains(http.statusCode) else { throw Failure.http(http.statusCode) }
         return (data, http)
     }

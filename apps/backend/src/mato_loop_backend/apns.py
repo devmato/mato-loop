@@ -29,6 +29,7 @@ from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models import Credential, LoginSession, NativePushSubscription, UserAccount
 from mato_loop_backend.security import CredentialCipher
+from mato_loop_backend.sessions.presence import push_pause_remaining
 from mato_loop_backend.settings import SettingsStore
 from mato_loop_backend.settings.models import SettingsDocument
 from mato_loop_backend.web_push import WebPushTarget
@@ -356,6 +357,7 @@ class NativePushService:
                         return await NativePushService._deliver_one(
                             client, delivery, item_id, cipher, headers,
                             _payload(target, subscription_id=item_id, silent=silent, test=test),
+                            test=test,
                         )
 
                 results = await asyncio.gather(*(send_one(item_id) for item_id in delivery.subscription_ids))
@@ -368,7 +370,7 @@ class NativePushService:
     @staticmethod
     async def _deliver_one(
         client: CurlSession, delivery: PreparedNativePush, item_id: UUID, cipher: CredentialCipher,
-        headers: dict, payload: dict,
+        headers: dict, payload: dict, *, test: bool = False,
     ) -> NativePushResult:
         attempted = 0
         try:
@@ -382,6 +384,9 @@ class NativePushService:
             token = cipher.decrypt(subscription.encrypted_token).get("token")
             if not isinstance(token, str) or not _TOKEN_PATTERN.fullmatch(token):
                 raise ValueError("invalid stored APNs device token")
+            # Registration lookup and the concurrency limit can both outlive the focus check.
+            if not test and push_pause_remaining(delivery.user_id):
+                return NativePushResult()
             attempted = 1
             response = await client.post(
                 f"{_ENDPOINTS[delivery.settings.environment]}/3/device/{token}", headers=headers, json=payload,

@@ -26,7 +26,7 @@ struct VoiceView: View {
 
     var body: some View {
         Form {
-            Section("Sprachmodus") {
+            Section("Lokales Diktat") {
                 Text(context?.label ?? (sessionId == nil ? "Persönlicher Chat" : "Ausgewählte Session"))
                 Text("Das Mikrofon startet erst auf Knopfdruck. Prüfe den erkannten Text vor dem Senden.")
                     .font(.footnote)

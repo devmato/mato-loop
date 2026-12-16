@@ -16,9 +16,8 @@ import UserNotifications
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        guard let id = (notification.request.content.userInfo["subscriptionId"] as? String).flatMap(UUID.init(uuidString:)),
-              await Push.shared.accepts(subscription: id) else { return [] }
-        return [.banner, .list, .sound]
+        // A push already in transit can arrive after the app regained focus.
+        return []
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

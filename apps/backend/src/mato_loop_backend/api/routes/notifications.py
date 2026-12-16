@@ -207,7 +207,7 @@ async def mark_notification_presence(
             user.id, client_id=payload.client_id, session_id=payload.session_id,
             active=payload.active,
         )
-    if payload is not None and not payload.active:
+    if payload is None or payload.active:
         NotificationService.push_block_changed(user.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

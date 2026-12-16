@@ -1,13 +1,41 @@
 import { registerPlugin } from '@capacitor/core'
+import { shallowRef } from 'vue'
 
 export const mobile = globalThis.location?.protocol === 'capacitor:' && globalThis.location.host === 'localhost'
 export const device = mobile ? registerPlugin('MatoDevice') : null
 export const serverOrigin = () => mobile ? window.matoLoopOrigin : window.location.origin
+export const voiceShortcut = shallowRef(null)
 
 export async function connectMobileRouter(router) {
   await router.isReady()
-  window.addEventListener('matoloop:open', ({ detail }) => {
-    if (typeof detail === 'string' && /^\/(?![/\\])/.test(detail)) void router.push(detail)
+  let generation = 0
+  function cancelVoice() {
+    generation++
+    voiceShortcut.value = null
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) cancelVoice() })
+  window.addEventListener('matoloop:open', async ({ detail }) => {
+    cancelVoice()
+    if (typeof detail === 'string') {
+      if (/^\/(?![/\\])/.test(detail)) void router.push(detail)
+      return
+    }
+    // Only the native one-shot event can request capture. URLs only navigate.
+    const { voiceSession, launchId, owner, expires } = detail || {}
+    if (!mobile || !voiceSession || !launchId || !owner || !Number.isFinite(expires) || expires <= Date.now() || document.hidden) return
+    const request = generation
+    // WebKit can deliver a queued native event after suspension. Consume the foreground request once.
+    const result = await device.consumeConversation({ launchId }).catch(() => null)
+    if (!result?.allowed || request !== generation || document.hidden || expires <= Date.now()) return
+    await router.push({ name: 'chat', query: { session: voiceSession } })
+    const matches = route => route.name === 'chat' && route.query.session === voiceSession && !route.query.subagent
+    if (request !== generation || !matches(router.currentRoute.value) || expires <= Date.now()) return
+    const remove = router.afterEach(to => { if (!matches(to) && generation === request) cancelVoice() })
+    voiceShortcut.value = { session: voiceSession, owner, expires }
+    setTimeout(() => {
+      remove()
+      if (request === generation) cancelVoice()
+    }, expires - Date.now())
   })
   await device.routerReady()
 }

@@ -2,6 +2,11 @@ import Capacitor
 import SwiftUI
 import WebKit
 
+enum WebDestination: Equatable {
+    case page(String)
+    case conversation(NativeAssistant.Request, expires: Date)
+}
+
 @MainActor final class WebClient: NSObject, ObservableObject, WKNavigationDelegate, @preconcurrency CAPBridgeDelegate {
     let instance: Instance
     let view: WKWebView
@@ -19,7 +24,7 @@ import WebKit
     private var lastPath = "/"
     private var active = true
     private var ready = false
-    private var queuedPath: String?
+    private var queuedDestination: WebDestination?
     private var downloads: [WKDownload: URL] = [:]
 
     init(_ instance: Instance) {
@@ -49,7 +54,7 @@ import WebKit
         device.onRouterReady = { [weak self] in
             guard let self, active else { return }
             ready = true
-            if let path = queuedPath { queuedPath = nil; load(path) }
+            if let target = queuedDestination { queuedDestination = nil; load(target) }
         }
         local.offline = { [weak self] in self?.failed = true }
         view.navigationDelegate = self
@@ -57,23 +62,45 @@ import WebKit
         view.scrollView.contentInsetAdjustmentBehavior = .never
         view.scrollView.keyboardDismissMode = .interactive
         view.scrollView.bounces = false
+        NotificationCenter.default.addObserver(self, selector: #selector(discardQueuedConversation(_:)),
+                                               name: UIApplication.didEnterBackgroundNotification, object: nil)
         retry()
     }
 
-    func load(_ path: String) {
-        guard active, path.hasPrefix("/"), !path.hasPrefix("//"), !path.contains("\\") else { return }
+    @objc private func discardQueuedConversation(_ notification: Notification) {
+        if case .conversation = queuedDestination { queuedDestination = nil }
+    }
+
+    func load(_ target: WebDestination) {
+        guard active else { return }
+        let path: String
+        var detail: Any
+        switch target {
+        case let .page(value):
+            guard value.hasPrefix("/"), !value.hasPrefix("//"), !value.contains("\\") else { return }
+            path = value
+            detail = value
+        case let .conversation(request, expires):
+            guard request.scope.origin == instance.origin, expires > Date(),
+                  AssistantIntentRouter.shared.conversationID == request.runId else { return }
+            let id = request.sessionId.uuidString.lowercased()
+            path = "/?session=\(id)"
+            // Never encode microphone activation in a URL, navigation history or retry path.
+            detail = ["voiceSession": id, "launchId": request.runId.uuidString, "owner": request.scope.userId.uuidString.lowercased(),
+                      "expires": expires.timeIntervalSince1970 * 1000] as [String: Any]
+        }
         lastPath = path
-        if failed { retry(); return }
-        guard ready else { queuedPath = path; return }
-        view.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('matoloop:open', {detail: path}))",
-                                 arguments: ["path": path], in: nil, in: .page, completionHandler: nil)
+        if failed { retry() }
+        guard ready else { queuedDestination = target; return }
+        view.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('matoloop:open', {detail}))",
+                                 arguments: ["detail": detail], in: nil, in: .page, completionHandler: nil)
     }
 
     func retry() {
         guard active, let url = URL(string: "capacitor://localhost" + lastPath), isLocalPage(url) else { return }
         ready = false
         failed = false
-        queuedPath = nil
+        queuedDestination = nil
         view.load(URLRequest(url: url))
     }
 

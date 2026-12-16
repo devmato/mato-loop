@@ -46,8 +46,10 @@ vi.mock('src/features/chat/components/MessageContent.vue', () => ({ default: {
 vi.mock('src/features/chat/components/ChatFiles.vue', () => ({ default: { render: () => null } }))
 vi.mock('src/features/questions/QuestionDock.vue', () => ({ default: { render: () => null } }))
 vi.mock('src/features/subagents/SubagentInspector.vue', () => ({ default: { render: () => null } }))
-vi.mock('src/features/voice/VoicePanel.vue', () => ({ default: { render: () => null } }))
+vi.mock('src/features/voice/VoicePanel.vue', () => ({ default: { methods: { start: vi.fn() }, render: () => null } }))
 
+import VoicePanel from '../src/features/voice/VoicePanel.vue'
+import { voiceShortcut } from '../src/mobile/client'
 import ChatComposer from '../src/features/chat/components/ChatComposer.vue'
 import { quotedMessage } from '../src/features/chat/quote-drafts'
 import { fileCommentComposerKey, fileCommentScope, renameFileComments, writeFileComment } from '../src/features/files/file-comments'
@@ -217,6 +219,24 @@ it('submits a fully typed bare command directly but only completes an unfinished
 })
 
 describe('voice attachment composer', () => {
+  it('only starts a fresh voice shortcut once, after verifying the target chat and owner', async () => {
+    const request = { session: 'session-1', owner: 'owner', expires: Date.now() + 15000 }
+    const start = VoicePanel.methods.start
+    chat.outboxLoaded = true
+    voiceShortcut.value = { ...request, owner: 'other' }
+    await nextTick()
+    voiceShortcut.value = { ...request, expires: Date.now() - 1 }
+    await nextTick()
+    chat.sessionVerifying = true
+    voiceShortcut.value = request
+    await nextTick()
+    expect(start).not.toHaveBeenCalled()
+    chat.sessionVerifying = false
+    await nextTick()
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(voiceShortcut.value).toBeNull()
+  })
+
   it('keeps a private draft unsent until a public fallback is explicitly selected', async () => {
     session.value.modelId = 'removed'
     session.value.trustLevel = 'private'

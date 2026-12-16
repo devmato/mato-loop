@@ -4,7 +4,9 @@ import time
 from uuid import UUID
 
 PRESENCE_TTL_SECONDS = 15.0
+PUSH_GRACE_SECONDS = 120.0
 _presence: dict[tuple[UUID, UUID | None], tuple[UUID | None, float]] = {}
+_push_until: dict[UUID, float] = {}
 
 
 def mark_user_present(
@@ -16,8 +18,16 @@ def mark_user_present(
     key = (user_id, client_id)
     if active:
         _presence[key] = (session_id, now + PRESENCE_TTL_SECONDS)
-    else:
-        _presence.pop(key, None)
+        # A lost tab may never report blur. Keep the push grace independent of read visibility.
+        _push_until[user_id] = now + PUSH_GRACE_SECONDS
+    elif _presence.pop(key, None) is not None:
+        _push_until[user_id] = now + PUSH_GRACE_SECONDS
+
+
+def push_pause_remaining(user_id: UUID) -> float:
+    now = time.monotonic()
+    _prune(now)
+    return max(0.0, _push_until.get(user_id, now) - now)
 
 
 def user_is_present(user_id: UUID) -> bool:
@@ -41,6 +51,9 @@ def session_is_present(user_id: UUID, session_id: UUID) -> bool:
 
 
 def _prune(now: float) -> None:
+    for owner, until in list(_push_until.items()):
+        if until <= now:
+            del _push_until[owner]
     for key, (_session_id, expires_at) in list(_presence.items()):
         if expires_at <= now:
             del _presence[key]

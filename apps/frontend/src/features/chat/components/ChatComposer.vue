@@ -208,7 +208,7 @@
               flat round dense icon="headset_mic" class="composer-action" type="button" color="primary"
               aria-label="Sprachmodus starten"
               :loading="voicePanel?.starting"
-              :disable="inputDisabled || voicePanel?.starting || (running && !voicePanel?.canStartWhileRunning) || chat.activeQueuedMessages.length > 0"
+              :disable="voiceStartDisabled"
               @click="voicePanel.start()"
             />
             <q-btn
@@ -235,7 +235,7 @@
 
 <script setup>
 import AppMenu from 'src/shared/ui/AppMenu.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch, watchPostEffect } from 'vue'
 import { useQuasar } from 'quasar'
 import ComposerAttachments from 'src/features/chat/components/ComposerAttachments.vue'
 import ComposerQuote from './ComposerQuote.vue'
@@ -256,6 +256,7 @@ import CommandList from 'src/features/commands/CommandList.vue'
 import { parseWebSessionCommand } from 'src/features/commands/web-session'
 import VoicePanel from 'src/features/voice/VoicePanel.vue'
 import { useVoiceStore } from 'src/features/voice/store'
+import { voiceShortcut } from 'src/mobile/client'
 
 defineOptions({ name: 'ChatComposer' })
 
@@ -382,10 +383,33 @@ watch([attachmentsDisabled, () => props.session?.id, () => chat.sessionsProjectI
 const draftHasContent = computed(() => Boolean(draftText.value.trim() || draftQuotes.value.length || props.attachments.length))
 const inputPlaceholder = computed(() => `Eine Nachricht an ${identity.displayName} senden`)
 const voiceActivity = computed(() => starting.value || recording.value || finalizing.value || sendingRecording.value)
-const showVoiceStart = computed(() => !providers.loading && providers.lastLoadComplete
+const voiceAvailable = computed(() => !providers.loading && providers.lastLoadComplete
   && providers.capabilityOptions('realtime_audio').some((option) => (
     !providers.modelDefaults.realtimeModelId || option.value === providers.modelDefaults.realtimeModelId
-  )) && !draftHasContent.value && !voiceActivity.value)
+  )))
+const showVoiceStart = computed(() => voiceAvailable.value && !draftHasContent.value && !voiceActivity.value)
+const voiceStartDisabled = computed(() => inputDisabled.value || voicePanel.value?.starting
+  || (props.running && !voicePanel.value?.canStartWhileRunning) || chat.activeQueuedMessages.length > 0)
+watchPostEffect(() => {
+  const request = voiceShortcut.value
+  if (!request) return
+  if (document.hidden || request.expires <= Date.now() || (chat.draftOwnerUserId && request.owner !== chat.draftOwnerUserId)) {
+    voiceShortcut.value = null
+    return
+  }
+  if (!voicePanel.value || request.owner !== chat.draftOwnerUserId || request.session !== props.session?.id
+    || request.session !== chat.current?.id || chat.loading || chat.transcriptUnverified || !chat.outboxLoaded
+    || providers.loading || !providers.lastLoadComplete) return
+  voiceShortcut.value = null
+  if (voice.active) return
+  if (!voiceAvailable.value) {
+    $q.notify({ type: 'warning', message: 'Kein Echtzeitmodell verfügbar. Für lokale Spracheingabe wähle „Lokales Diktat“ im App-Menü.' })
+  } else if (!showVoiceStart.value || voiceStartDisabled.value) {
+    $q.notify({ type: 'warning', message: 'Der Chat ist gerade nicht bereit. Prüfe deinen Entwurf und laufende Aufgaben.' })
+  } else {
+    void voicePanel.value.start()
+  }
+})
 const voiceSendLabel = computed(() => queueSend.value ? 'Aufnahme beenden und vormerken' : 'Aufnahme beenden und senden')
 const canFinishAndSend = computed(() => (
   recording.value && !inputDisabled.value && !starting.value && !finalizing.value && !sendingRecording.value

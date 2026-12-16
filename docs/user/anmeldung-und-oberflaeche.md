@@ -101,7 +101,11 @@ Session-Freigaben verwaltest du unter **Session > Session-Freigaben**. Computer 
 
 Die Produktionsanwendung lässt sich über deinen Browser als Web-App installieren. Verwende vertrauenswürdiges HTTPS. Für Push muss ein Administrator zuerst [die Instanz einrichten](betrieb-und-datensicherung.md#app-und-push-benachrichtigungen). Aktiviere anschließend Push pro Browser oder installierter App im Benachrichtigungsbereich. Auf iOS/iPadOS benötigst du mindestens Version 16.4 und die Installation über **Zum Home-Bildschirm**.
 
-Antworten und Agentenhinweise erscheinen sofort in der App. Für Web Push und Apple Push bündelt MatoLoop sie pro Konto 30 Sekunden lang ab dem ersten Hinweis. Neue Hinweise verlängern das Fenster nicht. Solange MatoLoop auf einem deiner Geräte im Fokus ist, wartet der Push weiter. Zugestellt werden nur noch ungelesene Hinweise. Freigaben und Rückfragen haben keine zusätzliche Wartezeit.
+Solange MatoLoop auf einem deiner Geräte im Fokus ist und noch **zwei Minuten danach** pausieren Web Push und Apple Push für dein gesamtes Konto. Ein kurzer Fensterwechsel löst also keine Meldung aus. Hinweise in der App bleiben davon unberührt. Normale Hinweise aus der Pause und noch nicht verschickte Sammelmeldungen werden nicht nachgeschickt. Wartet MatoLoop am Ende der Pause noch auf Freigaben oder Antworten von dir, erhältst du dafür eine gemeinsame Erinnerung.
+
+Tippe auf die Erinnerung, um den betroffenen Chat zu öffnen. Bei mehreren Chats findest du die offenen Anfragen unter **Benachrichtigungen > Wartet auf dich**. Dort bleiben sie erreichbar, auch wenn du den ursprünglichen Hinweis gelesen oder gelöscht hast.
+
+Außerhalb der Pause meldet MatoLoop neue Freigaben und Rückfragen sofort. Ungelesene Antworten und Agentenhinweise bündelt es pro Konto 30 Sekunden lang ab dem ersten Hinweis. Neue Hinweise verlängern das Fenster nicht. In der nativen iOS-App gibt es im Vordergrund keine zusätzlichen Push-Banner oder Töne.
 
 Die Zustellung per Web Push ist nicht garantiert; die Hinweise in der App bleiben maßgeblich. Offline steht nur die Anwendungshülle bereit, keine Chats, Dateien oder Anmeldedaten.
 
@@ -109,6 +113,18 @@ In der separat über Xcode installierten iOS-App gibst du beim ersten Start die 
 
 !!! warning "Vor einem App-Update speichern"
     Ein von dir bestätigtes App-Update lädt offene Appfenster neu. Ungespeicherte Editorzustände und andere Eingaben im Arbeitsspeicher können verloren gehen.
+
+### MatoLoop mit Siri und Kurzbefehlen nutzen
+
+Melde dich in der nativen iOS-App an. Dein Gerät muss die Instanz erreichen können, etwa über dein Heimnetz oder VPN. Entsperre es, wenn Siri dich dazu auffordert.
+
+- **„Frage MatoLoop“** – Siri fragt nach deiner Nachricht. Bei einer schnellen Antwort hörst oder siehst du den Text, bei langen Antworten nur einen Auszug. Die Aktion **MatoLoop fragen** gibt den vollständigen Text an den nächsten Kurzbefehlsschritt weiter. Ist nach etwa 15 Sekunden noch keine Antwort da oder braucht MatoLoop eine Freigabe oder Rückmeldung, prüfe den Chat. In diesem Fall erhält der nächste Schritt keinen Antworttext.
+- **„Gib MatoLoop eine Aufgabe“** – diktiere den Auftrag. **Aufgabe übergeben** bestätigt die Annahme, nicht den Abschluss. Du kannst die App schließen. Für Hinweise zu ungelesenen Antworten und Freigaben aktiviere **Apple Push auf diesem Gerät**. Prüfe bei unklarem Versand zuerst den Chat, um doppelte Aufträge zu vermeiden.
+- **„Sprich mit MatoLoop“** – öffnet den persönlichen Chat und startet ein [Echtzeit-Sprachgespräch](anhaenge-und-medien.md#echtzeit-sprachgesprache). **Dein Mikrofon-Audio geht direkt an den eingerichteten Provider.** Warte auf **Ich höre zu**. Der Chat braucht einen leeren Entwurf und ein verfügbares Echtzeitmodell. Wechselst du während des Starts in eine andere App, musst du das Gespräch danach neu starten.
+- **„Diktat in MatoLoop öffnen“** – startet das lokale Diktierfenster. Tippe auf **Mikrofon starten**, prüfe den Text und wähle **Frage senden**. Dafür brauchst du kein Echtzeitmodell.
+- **„Starte einen neuen Chat in MatoLoop“** oder **„Öffne einen Chat in MatoLoop“** – öffnet einen neuen Entwurf oder fragt nach einer vorhandenen Session.
+
+**MatoLoop fragen** und **Aufgabe übergeben** verwenden ohne weitere Auswahl deinen persönlichen Chat. In der App **Kurzbefehle** kannst du stattdessen in der jeweiligen Aktion eine **Session** auswählen. Ist dort bereits eine Anfrage aktiv, warte auf ihren Abschluss oder beantworte die offene Rückfrage im Chat.
 
 ### CarPlay einrichten
 

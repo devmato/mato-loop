@@ -265,6 +265,18 @@ async def test_delivery_removes_only_stale_subscriptions(
         WebPushService._delete_stale.assert_not_awaited()
 
 
+async def test_delivery_skips_a_subscription_after_focus_returns(monkeypatch) -> None:
+    from mato_loop_backend.sessions.presence import mark_user_present
+
+    item = WebPushSubscription(user_id=uuid4(), encrypted_payload=b"encrypted")
+    cipher = MagicMock()
+    cipher.decrypt.return_value = _subscription().secret_payload()
+    monkeypatch.setattr(web_push, "webpush_async", send := AsyncMock())
+    mark_user_present(item.user_id)
+    await WebPushService._deliver_one(item, WebPushPayload(notification=WebPushNotificationPayload(title="Fertig")), _effective(), cipher)
+    send.assert_not_awaited()
+
+
 async def test_web_push_http_adapter_disables_redirects() -> None:
     session = type("Session", (), {"post": AsyncMock(return_value=object())})()
 

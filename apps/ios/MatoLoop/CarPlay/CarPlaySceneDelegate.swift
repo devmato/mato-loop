@@ -127,7 +127,7 @@ final class CarPlaySceneDelegate: NSObject, CPTemplateApplicationSceneDelegate, 
                 case .input: speak("Eine persönliche Eingabe ist nötig. Das Gespräch endet hier.")
                 case .longAnswer: speak("Diese Antwort wird im Auto nicht vorgelesen.")
                 case .continuing: speak("Die Anfrage läuft noch. Ich beende das Gespräch.")
-                case .cancelled, .failed, .notConfirmed: speak("Ich konnte die Anfrage nicht abschließen.")
+                case .accepted, .statusUnknown, .cancelled, .failed, .notConfirmed: speak("Ich konnte die Anfrage nicht abschließen.")
                 }
             } catch {
                 guard !Task.isCancelled else { return }
