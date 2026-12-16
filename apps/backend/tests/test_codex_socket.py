@@ -60,10 +60,8 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
                  "summary": [{"type": "summary_text", "text": "Source selection"}]}
     completed_call = {"type": "function_call", "id": "completed", "call_id": "completed",
                       "name": "web_search", "arguments": '{"query":"test"}'}
-    commentary = {"type": "message", "role": "assistant",
+    commentary = {"type": "message", "role": "assistant", "phase": "commentary",
                   "content": [{"type": "output_text", "text": "Checking sources."}]}
-    if codex:
-        commentary["phase"] = "commentary"
 
     async def serve(request):
         socket = web.WebSocketResponse()

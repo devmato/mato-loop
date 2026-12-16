@@ -2805,6 +2805,51 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
 
 
 @pytest.mark.usefixtures("skip_provider_backoff")
+@pytest.mark.parametrize("adapter", ["github-copilot", "openai-codex"])
+@pytest.mark.parametrize("protected", [False, True])
+async def test_responses_final_phase_survives_user_followup(monkeypatch, adapter, protected):
+    from mato_loop_backend.providers import responses_socket
+
+    provider = LlmProviderConfig(name="Test", adapter_type=adapter, credential_id=uuid4(),
+                                 pseudonymization_enabled=protected)
+    model = ModelConfig(provider_id=provider.id, model_id="gpt-example", discovery_metadata={
+        "copilot_api_type": "responses", "copilot_websocket": True,
+    })
+    monkeypatch.setattr(service_module, "load_credential", AsyncMock(return_value=object()))
+    monkeypatch.setattr(service_module, "read_credential", Mock(return_value={"api_key": uuid4().hex}))
+    monkeypatch.setattr(service_module, "refresh_codex_credential", AsyncMock(return_value={"access": "fixture"}))
+    monkeypatch.setattr(service_module, "start_attempt", AsyncMock(return_value=None))
+    monkeypatch.setattr(github_copilot, "account_api_url", AsyncMock(return_value="https://example.invalid"))
+    answer = {"type": "message", "role": "assistant", "phase": "final_answer",
+              "content": [{"type": "output_text", "text": "OK"}]}
+
+    async def events(**kwargs):
+        yield {"type": "response.output_text.delta", "delta": "OK"}
+        yield {"type": "response.output_item.done", "item": answer}
+        yield {"type": "response.completed", "response": {"id": "r1"}}
+
+    monkeypatch.setattr(responses_socket, "events", events)
+    session_id = uuid4()
+    messages = [{"role": "user", "content": "Start"}]
+    options = dict(provider=provider, model=model, tools=[], messages=messages, prompt_cache_key=str(session_id),
+                   pseudonymization_key=b"p" * 32,
+                   replay_binding=ProviderService.context_destination(provider, TrustLevel.PUBLIC, protected))
+    prepared = await ProviderService.prepare_request(**options)
+    result = await ProviderService.complete(
+        AsyncMock(spec=AsyncSession), **options, prepared_request=prepared, turn_state=ProviderTurnState(),
+        usage_context=UsageContext(uuid4(), "chat", session_id=session_id),
+    )
+    messages.extend([{"role": "assistant", "content": result.content,
+                      "provider_data": json.loads(json.dumps(result.provider_data))},
+                     {"role": "user", "content": "Next"}])
+    replay = await ProviderService.prepare_request(**options)
+    assert _responses_body(replay.request)["input"][-2] == openai_compatible._responses_replay_items([answer])[0]
+    provider.credential_id = uuid4()
+    changed = await ProviderService.prepare_request(**options)
+    assert "phase" not in _responses_body(changed.request)["input"][-2]
+
+
+@pytest.mark.usefixtures("skip_provider_backoff")
 async def test_github_copilot_reuses_socket_and_falls_back_with_full_input(monkeypatch, unused_tcp_port):
     from aiohttp import web
 

@@ -249,10 +249,10 @@ async def _provider_projection(
     projected_messages: list[dict[str, Any]] = []
     for message in messages:
         projected = dict(message)
-        if (message.get("provider_data") or {}).get("codex_final_answer") is True:
-            projected["codex_final_answer"] = True
-        if (message.get("provider_data") or {}).get("codex_commentary") is True:
-            projected["codex_commentary"] = True
+        # Older Codex sessions stored these flags outside the replay binding.
+        for flag in ("codex_final_answer", "codex_commentary"):
+            if (message.get("provider_data") or {}).get(flag) is True:
+                projected[flag] = True
         projected.pop("attachments", None)
         projected.pop(HOST_RUNTIME_CONTEXT, None)
         projected.pop("source_message_id", None)
@@ -629,7 +629,7 @@ class PreparedRequest:
 
 _REPLAY_FIELDS = {
     # Responses serialization consumes usage only for its local token estimate.
-    "responses": ("responses_output_items", "reasoning_encrypted_content", "usage"),
+    "responses": ("responses_output_items", "responses_phase", "reasoning_encrypted_content", "usage"),
     "chat_completions": ("chat_reasoning_details", "chat_reasoning_content"),
     "messages": (anthropic.REPLAY_KEY,),
 }
@@ -1161,6 +1161,7 @@ class ProviderService:
             if (
                 request.responses_reasoning_rejected
                 or result.provider_data.get("responses_output_items")
+                or result.provider_data.get("responses_phase")
                 or result.provider_data.get("reasoning_encrypted_content")
                 or result.provider_data.get("chat_reasoning_details")
                 or result.provider_data.get("chat_reasoning_content")

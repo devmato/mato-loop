@@ -312,6 +312,7 @@ def _external_working_directory_policy(
 
 def _hidden_tool_round_provider_data(provider_data: dict[str, Any]) -> dict[str, Any]:
     safe = dict(provider_data)
+    safe.pop("responses_phase", None)
     safe.pop("codex_commentary", None)
     safe.pop("chat_reasoning_details", None)
     safe.pop("chat_reasoning_content", None)
