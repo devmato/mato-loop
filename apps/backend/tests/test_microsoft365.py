@@ -698,6 +698,40 @@ async def test_remote_mail_actions_preview_and_recheck_approved_version(transpor
     assert result.is_error and "staleReference" in result.content
 
 
+async def test_agent_edits_outlook_draft_in_its_original_format(transport, tool_context):
+    instance, context = tool_context
+    html = '<p>Old text</p><p><img src="cid:signature"></p>'
+    writes = []
+
+    def remote(request):
+        nonlocal html
+        if request.method != "GET":
+            writes.append((request.method, request.url.path, json.loads(request.content)))
+            html = writes[-1][2]["body"]["content"]
+        if request.url.path.endswith("/attachments"):
+            return httpx.Response(200, json={"value": []})
+        plain = "outlook.body-content-type" in request.headers["Prefer"]
+        return httpx.Response(200, json={
+            "id": "draft", "isDraft": True, "changeKey": "version",
+            "body": {"contentType": "text" if plain else "html", "content": "Old text" if plain else html},
+        })
+
+    transport(remote)
+    draft = json.loads((await adapter.get_message(adapter.MessageArguments(
+        integration_id=instance.id, message_token=adapter._encode(instance, "message", "draft"), view="draft",
+    ), context)).content)["message"]
+    args = adapter.NewDraftArguments(
+        integration_id=instance.id, message_token=draft["messageToken"],
+        body=draft["body"].replace("Old text", "New text"), body_format=draft["bodyFormat"],
+    )
+    await adapter._permission(args, context)
+    await adapter.create_draft(args, context)
+
+    assert writes == [("PATCH", "/v1.0/me/messages/draft", {
+        "body": {"contentType": "html", "content": '<p>New text</p><p><img src="cid:signature"></p>'},
+    })]
+
+
 async def test_denied_send_does_not_inspect_graph(transport, tool_context):
     instance, context = tool_context
     instance.config["allow_send"] = True
