@@ -42,13 +42,13 @@ Verhindert eine Anhangsgrenze das Hinzufügen, bleibt die Aufnahme für einen we
 
 Hänge die Datei an oder nenne ihren Pfad auf dem ausgewählten Computer. Frag zum Beispiel: „Wann setzt die Musik ein?“ Öffne im Chat **Lese Datei**, um Pfad, Quelle, Analysemodell und Verarbeitungsart zu sehen.
 
-Für die Analyse erhält das aktive Modell oder das dafür konfigurierte Hilfsmodell die Aufnahme oder Ausschnitte davon und deine aktuelle Frage. Mit der [Modellwahl](freigaben-und-datenfreigabe.md#was-du-mit-der-modellwahl-freigibst) gibst du diese Verarbeitung auch für ein öffentliches Hilfsmodell frei. Deine Regeln für Dateizugriff und Medienanalyse gelten weiterhin.
+Die Leserechte deines Profils gelten für alle Dateiformate, auch in **Plan** und **Build**. Kann das aktive Modell die Aufnahme nicht selbst auswerten, nutzt MatoLoop das passende Hilfsmodell aus **Standardmodelle**. Es erhält die Aufnahme oder Ausschnitte davon und deine aktuelle Frage. Mit der [Modellwahl](freigaben-und-datenfreigabe.md#was-du-mit-der-modellwahl-freigibst) gibst du diese Verarbeitung auch für ein öffentliches Hilfsmodell frei.
 
-Steht für Audio nur ein Transkriptionsmodell zur Verfügung, erhält der Chat ein Transkript. Daraus lassen sich Musik und Hintergrundgeräusche nicht verlässlich bestimmen.
+Für eine Abschrift frag zum Beispiel: „Transkribiere diese Aufnahme wortgetreu.“ Steht für Audio nur ein Transkriptionsmodell zur Verfügung, erhält der Chat ein Transkript. Daraus lassen sich Musik und Hintergrundgeräusche nicht verlässlich bestimmen.
 
 Bei Videos ohne passende native Videounterstützung nutzt MatoLoop ausgewählte Einzelbilder. Standardmäßig erhältst du eine Übersicht. Frag zum Beispiel nach einer Schritt-für-Schritt-Anleitung oder nach Zeitstempeln, wenn du eine dichtere Bildauswahl brauchst.
 
-Kann das Videomodell die Tonspur nicht selbst auswerten, brauchst du zusätzlich ein Modell unter **Standardmodelle > Transkription**. Deine Freigaberegeln für die Transkription gelten auch dann, wenn MatoLoop sie beim Lesen einer Audio- oder Videodatei benötigt.
+Kann das Videomodell die Tonspur nicht selbst auswerten, brauchst du zusätzlich ein Modell unter **Standardmodelle > Transkription**. Die Berechtigung **Transkriptionsdienst beim Lesen nutzen** gilt nur für den separaten Dienst, nicht für Modelle mit eigener Audioverarbeitung. Der globale Schalter **Transkriptionsdienst aktivieren** unter **Tools > Tool-Einstellungen > Globaler Standard** betrifft auch Sprachnachrichten und Diktat.
 
 ## Echtzeit-Sprachgespräche
 

@@ -75,6 +75,14 @@
             <q-icon :name="group.icon || 'build'" color="primary" size="sm" />
             <div class="text-subtitle1 text-weight-bold">{{ group.label }}</div>
           </q-card-section>
+          <template v-if="group.id === 'media'">
+            <q-separator />
+            <q-card-section>
+              <q-toggle :model-value="form.configuration.toolAvailability.transcribe_audio !== false" label="Transkriptionsdienst aktivieren" :disable="loading || saving" @update:model-value="form.configuration.toolAvailability.transcribe_audio = $event" />
+              <div class="text-caption app-muted">Für Sprachnachrichten, Diktat und Tonspuren beim Lesen. Modelle mit eigener Audioverarbeitung können Aufnahmen auch ohne diesen Dienst lesen.</div>
+              <q-input v-for="(label, field) in readTimeouts" :key="field" v-model.number="form.configuration[field].timeoutSeconds" class="q-mt-md" outlined type="number" min="10" max="3600" :label="label" suffix="Sekunden" :rules="[timeoutRule]" :disable="loading || saving" />
+            </q-card-section>
+          </template>
           <template v-for="tool in group.tools" :key="tool.name">
             <q-separator />
             <q-card-section>
@@ -190,8 +198,9 @@ const audiences = computed(() => auth.modelTrustEnabled
 const presetOptions = computed(() => tools.presetOptions)
 const presetInfo = ref(null)
 const presetDialogOpen = ref(false)
-const mediaByName = { generate_image: 'generateImage', edit_image: 'editImage', generate_speech: 'generateSpeech', generate_audio: 'generateAudio', transcribe_audio: 'transcribeAudio', analyze_video: 'analyzeVideo', analyze_audio: 'analyzeAudio' }
-const mediaFields = Object.values(mediaByName)
+const mediaByName = { generate_image: 'generateImage', edit_image: 'editImage', generate_speech: 'generateSpeech', generate_audio: 'generateAudio' }
+const readTimeouts = { transcribeAudio: 'Zeitlimit für Transkription', analyzeAudio: 'Zeitlimit zum Lesen von Audio', analyzeVideo: 'Zeitlimit zum Lesen von Videos' }
+const mediaFields = [...Object.values(mediaByName), ...Object.keys(readTimeouts)]
 const providerFields = [{ key: 'webSearch', label: 'Websuche' }, { key: 'webfetch', label: 'Webabrufe und Downloads' }]
 const webProviderOptions = ref({ webSearch: [], webfetch: [] })
 function providerOptions(field) {

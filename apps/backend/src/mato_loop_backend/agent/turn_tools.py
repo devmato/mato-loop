@@ -206,7 +206,7 @@ def select_turn_tools(
                 toolset = toolset.without(
                     "read", "glob", "grep", "write_file", "edit_file",
                     "create_directory", "delete_path", "copy_path", "move_path",
-                    "transcribe_audio", "read_qr_code",
+                    "read_qr_code",
                 )
     if toolset is not None:
         if hide_skill_catalog_tools:

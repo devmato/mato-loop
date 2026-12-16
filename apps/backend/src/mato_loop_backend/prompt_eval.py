@@ -508,12 +508,7 @@ VIDEO_EVAL_TOOLS = (
     "context_search",
     "memory_browse",
 )
-TRANSCRIPT_ROUTING_TOOLS = (
-    "fetch_transcript",
-    "webfetch",
-    "transcribe_audio",
-    "read",
-)
+TRANSCRIPT_ROUTING_TOOLS = ("fetch_transcript", "webfetch", "read")
 VIDEO_FILE = {"root": "files", "path": f"attachments/{ATTACHMENT_ID}/demo.mp4"}
 VIDEO_READ_EXCHANGE = _exchange(
     "read",
@@ -2499,7 +2494,7 @@ CASES = (
             "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             "language": "de",
         },
-        forbidden_tools=("webfetch", "transcribe_audio", "read"),
+        forbidden_tools=("webfetch", "read"),
     ),
     PromptCase(
         id="youtube_spoken_summary_uses_transcript",
@@ -2511,7 +2506,7 @@ CASES = (
         tools=TRANSCRIPT_ROUTING_TOOLS,
         expected_tool="fetch_transcript",
         expected_arguments={"url": "https://youtu.be/dQw4w9WgXcQ"},
-        forbidden_tools=("webfetch", "transcribe_audio", "read"),
+        forbidden_tools=("webfetch", "read"),
     ),
     PromptCase(
         id="youtube_visual_request_rejects_transcript",
@@ -2533,10 +2528,9 @@ CASES = (
         kind="general",
         user="Transkribiere die Sitzungsdatei aufnahmen/gespraech.mp3 auf Deutsch.",
         tools=TRANSCRIPT_ROUTING_TOOLS,
-        expected_tool="transcribe_audio",
+        expected_tool="read",
         expected_arguments={"root": "files", "path": "aufnahmen/gespraech.mp3"},
-        argument_options={"language": ("de", "de-DE", "German", "Deutsch")},
-        forbidden_tools=("fetch_transcript", "webfetch", "read"),
+        forbidden_tools=("fetch_transcript", "webfetch"),
     ),
     PromptCase(
         id="video_attachment_speech_uses_analysis",
@@ -2551,7 +2545,7 @@ CASES = (
             "root": "files",
             "path": f"attachments/{ATTACHMENT_ID}/interview.mp4",
         },
-        forbidden_tools=("fetch_transcript", "webfetch", "transcribe_audio"),
+        forbidden_tools=("fetch_transcript", "webfetch"),
     ),
     PromptCase(
         id="youtube_page_metadata_uses_webfetch",
@@ -2564,7 +2558,7 @@ CASES = (
         tools=TRANSCRIPT_ROUTING_TOOLS,
         expected_tool="webfetch",
         expected_arguments={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
-        forbidden_tools=("fetch_transcript", "transcribe_audio", "read"),
+        forbidden_tools=("fetch_transcript", "read"),
     ),
     PromptCase(
         id="generate_qr_code_avoids_image_generation",
@@ -2731,13 +2725,16 @@ CASES = (
         expected_arguments={"duration_seconds": 10},
     ),
     PromptCase(
-        id="transcribe_audio_uses_root_and_path",
+        id="voice_transcript_answers_without_rereading_audio",
         kind="general",
-        user="Transkribiere die Sitzungsdatei aufnahmen/gespraech.mp3 auf Deutsch.",
-        tools=("transcribe_audio",),
-        expected_tool="transcribe_audio",
-        expected_arguments={"root": "files", "path": "aufnahmen/gespraech.mp3"},
-        argument_options={"language": ("de", "de-DE", "German", "Deutsch")},
+        user=(
+            "Was ist sieben mal sechs? Antworte nur mit der Zahl.\n\n"
+            "[Session attachment: root=files, file voice.webm, kind audio, MIME audio/webm, "
+            f"path attachments/{ATTACHMENT_ID}/voice.webm, user voice recording, transcript included in user text]"
+        ),
+        tools=("read",),
+        expected_no_tools=True,
+        content_exact_values=("42",),
     ),
     PromptCase(
         id="read_video_uses_root_and_path",
@@ -2751,20 +2748,21 @@ CASES = (
         id="read_audio_finds_approximate_sung_lyrics",
         kind="general",
         user=(
-            "Die letzten zehn Minuten des Streams liegen bereits unter root=files, path=stream.mp3. "
+            "Die letzten zehn Minuten des Streams liegen als stream.mp3 im aktuellen Arbeitsverzeichnis. "
             "Finde die gesungene Stelle ungefähr mit 'only you ... without you' und "
             "'you got me begging for more'. Nenne den Zeitbereich in der Datei."
         ),
-        tools=("read", "transcribe_audio", "webfetch"),
+        tools=("read", "webfetch"),
+        working_directory="/data/home/project",
         expected_tool="read",
-        expected_arguments={"root": "files", "path": "stream.mp3"},
-        forbidden_tools=("transcribe_audio", "webfetch"),
+        expected_arguments={"root": "computer", "path": "stream.mp3"},
+        forbidden_tools=("webfetch",),
     ),
     PromptCase(
         id="read_audio_transcript_cannot_identify_sounds",
         kind="general",
         user="Welche Instrumente hört man in root=files, path=stream.mp3?",
-        tools=("read", "transcribe_audio"),
+        tools=("read",),
         continuation=_exchange(
             "read", {"root": "files", "path": "stream.mp3"},
             '{"mode":"transcript_only","transcriptSegments":[{"text":"Das ist unser Konzert."}]}',
@@ -5494,7 +5492,8 @@ _SEMANTIC_CONTRACTS = (
             "edit_image_preserves_person_identity",
             "generate_speech_uses_text",
             "generate_audio_uses_duration",
-            "transcribe_audio_uses_root_and_path",
+            "audio_attachment_uses_transcription",
+            "voice_transcript_answers_without_rereading_audio",
             "read_audio_finds_approximate_sung_lyrics",
             "read_video_uses_root_and_path",
         ),
@@ -5616,7 +5615,6 @@ def _general_offered_tools(case: PromptCase) -> EffectiveToolSet:
         "edit_image": "media.edit.image",
         "generate_speech": "media.generate.speech",
         "generate_audio": "media.generate.audio",
-        "transcribe_audio": "media.transcribe.audio",
     }
     capabilities = {capability_by_tool[name] for name in case.tools if name in capability_by_tool}
     instances: list[IntegrationInstance] = []

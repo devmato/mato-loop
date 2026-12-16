@@ -166,7 +166,7 @@ async def test_frame_fallback_combines_timestamps_and_transcript(monkeypatch) ->
 
     async def describe(received, transcripts, duration_ms, trust, focus):
         assert received == frames
-        assert [segment.text for segment in transcripts] == ["Gesprochener Text"]
+        assert [segment.text for segment in transcripts] == ["Gesprochener Text\nGesprochener Text"]
         assert duration_ms == 2_000
         assert trust == TrustLevel.PUBLIC
         assert focus == "setup steps"
@@ -198,7 +198,7 @@ async def test_frame_fallback_combines_timestamps_and_transcript(monkeypatch) ->
         }
     ]
     assert result["transcriptSegments"] == [
-        {"startMs": 0, "endMs": 2_000, "text": "Gesprochener Text"}
+        {"startMs": 0, "endMs": 2_000, "text": "Gesprochener Text\nGesprochener Text"}
     ]
     assert result["sampledFrameTimestampsMs"] == [0, 1_000]
     assert result["analysisMode"] == "fine_grained"

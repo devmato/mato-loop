@@ -213,6 +213,7 @@ class AgentProfileAccessOverrides(BaseModel):
             for field in self.model_fields_set
         ):
             raise ValueError("access overrides must not be null")
+        _normalize_media_overrides(self)
         return self
 
     @model_serializer(mode="wrap")
@@ -333,6 +334,7 @@ class AgentProfileOverrides(BaseModel):
             if field not in nullable
         ):
             raise ValueError("only nullable profile fields accept null overrides")
+        _normalize_media_overrides(self)
         return self
 
     @field_validator("instructions", mode="before")
@@ -344,6 +346,20 @@ class AgentProfileOverrides(BaseModel):
         if not value:
             raise ValueError("instructions must not be blank")
         return value
+
+
+def _normalize_media_overrides(overrides: AgentProfileAccessOverrides | AgentProfileOverrides) -> None:
+    # Older profiles stored the transcription service restriction as a tool switch.
+    switches = overrides.tool_availability
+    if not switches:
+        return
+    switches.pop("analyze_video", None)
+    switches.pop("analyze_audio", None)
+    if switches.pop("transcribe_audio", None) is False:
+        for field in ("private_permissions", "public_permissions"):
+            permissions = getattr(overrides, field) or AgentProfilePermissions()
+            permissions.policies["media.transcribe.audio"] = ToolExecutionPolicy.DISABLED
+            setattr(overrides, field, permissions)
 
 
 class CustomAgentProfile(BaseModel):
@@ -425,7 +441,6 @@ CODING_PROFILE_TOOL_AVAILABILITY = dict.fromkeys(
         "download_file", "fetch_transcript",
         "generate_qr_code", "read_qr_code",
         "generate_image", "edit_image", "generate_speech", "generate_audio",
-        "transcribe_audio", "analyze_video", "analyze_audio",
         "session_browse",
         "list_automations", "get_automation", "create_automation", "edit_automation",
         "run_automation", "delete_automation",

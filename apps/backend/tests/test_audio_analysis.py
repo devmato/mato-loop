@@ -80,7 +80,7 @@ async def test_speech_is_transcript_only_and_never_calls_native_audio():
         transcription_handler=AsyncMock(return_value="only you\nonly you"),
     )
     assert (result["mode"], result["audioSegments"], result["transcriptSegments"]) == (
-        "transcript_only", [], [{"startMs": 0, "endMs": 1_000, "text": "only you"}],
+        "transcript_only", [], [{"startMs": 0, "endMs": 1_000, "text": "only you\nonly you"}],
     )
 
 

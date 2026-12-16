@@ -1201,18 +1201,16 @@ async def test_pending_audio_and_image_tools_use_owned_live_sources(tmp_path, mo
     assert result.attachments[0].file_root_id is None
     assert result.attachments[0].file_id is None
     assert edit.await_args.kwargs["images"] == ((png("red"), "image/png"),)
-    transcribe = AsyncMock(return_value=SimpleNamespace(text="transcribed"))
-    monkeypatch.setattr(mock_tools_media.MediaService, "transcribe_audio", transcribe)
-    await mock_tools_media._transcribe_audio(
-        SimpleNamespace(root="session", path=attachment.file_path, language=None), context,
-    )
-    assert transcribe.await_args.kwargs["audio"] == audio_output.getvalue()
+    async def load_audio():
+        return await mock_media_files.load_authorized_media(
+            context, context.root_files, "session", attachment.file_path, kinds={"audio", "video"}, limit=1024,
+        )
+
+    assert (await load_audio()).data == audio_output.getvalue()
     context.run_id = uuid4()
     monkeypatch.setattr(mock_media_files, "AttachmentService", AttachmentService)
     with pytest.raises(AttachmentError):
-        await mock_tools_media._transcribe_audio(
-            SimpleNamespace(root="session", path=attachment.file_path, language=None), context,
-        )
+        await load_audio()
     db.add.assert_not_called()
 
 

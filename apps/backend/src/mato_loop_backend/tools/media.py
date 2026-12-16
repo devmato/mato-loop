@@ -25,16 +25,9 @@ from mato_loop_backend.agent.video_analysis import (
     video_analysis_mode,
 )
 from mato_loop_backend.files.service import RootFileService
-from mato_loop_backend.media.attachments import (
-    ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES,
-    MAX_IMAGE_ATTACHMENT_BYTES,
-)
+from mato_loop_backend.media.attachments import MAX_IMAGE_ATTACHMENT_BYTES
 from mato_loop_backend.media.files import load_authorized_media, read_media_file
-from mato_loop_backend.media.processing import (
-    AttachmentProcessingError,
-    AttachmentProcessingLimits,
-    process_attachment,
-)
+from mato_loop_backend.media.processing import AttachmentProcessingError
 from mato_loop_backend.media.video_processing import (
     MAX_VIDEO_BYTES,
     VideoProcessingError,
@@ -55,7 +48,6 @@ from mato_loop_backend.tools.arguments import (
     GenerateSpeechArguments,
     ReadArguments,
     ReadQrCodeArguments,
-    TranscribeAudioArguments,
 )
 from mato_loop_backend.tools.context import ToolContext as ToolContext
 from mato_loop_backend.tools.contracts import ToolAttachment as ToolAttachment
@@ -441,43 +433,10 @@ async def _generate_audio(
     )
 
 
-async def _transcribe_audio(
-    arguments: TranscribeAudioArguments, context: ToolContext
-) -> ToolResult:
-    if error := await _authorize_media(context, "media.transcribe.audio"):
-        return error
-    source = await read_media_file(
-        arguments, context, kind="audio", limit=ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES,
-    )
-    if isinstance(source, ToolResult):
-        return source
-    try:
-        processed = await asyncio.to_thread(
-            process_attachment, source.data, kind="audio", mime_type=source.mime_type,
-            filename=source.path,
-            limits=AttachmentProcessingLimits(max_media_bytes=ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES),
-        )
-    except AttachmentProcessingError as exc:
-        return ToolResult.error(exc.code)
-    assert processed is not None
-    result = await MediaService.transcribe_audio(
-        context.db,
-        audio=processed.derived_files.get("audio.wav", source.data),
-        language=arguments.language,
-        timeout=context.tool_settings.transcribe_audio.timeout_seconds,
-        user_id=context.session.user_id,
-    )
-    return ToolResult(
-        result.text,
-        {},
-        trust_level=source.trust_level,
-    )
-
-
 async def read_audio_video(
     arguments: ReadArguments, context: ToolContext, root_files: RootFileService, path: str,
 ) -> ToolResult:
-    """The read handler has authorized the path, not the model request."""
+    """Process an authorized read. Only a separate transcription service needs its own policy."""
     source = await load_authorized_media(
         context, root_files, arguments.root, path, kinds={"audio", "video"},
         limit=max(MAX_AUDIO_ANALYSIS_BYTES, MAX_VIDEO_BYTES),
@@ -501,7 +460,7 @@ async def read_audio_video(
     transcription = None
     if kind == "audio":
         if context.audio_analysis_handler is None or context.audio_analysis_target is None:
-            return ToolResult.error("tool.unavailable")
+            return ToolResult.error("audio.analysisUnavailable")
         target = context.audio_analysis_target(mode)
         if target is None:
             mode = "speech"
@@ -510,7 +469,7 @@ async def read_audio_video(
             return ToolResult.error("audio.analysisUnavailable")
     else:
         if context.video_analysis_handler is None or context.video_analysis_target is None:
-            return ToolResult.error("tool.unavailable")
+            return ToolResult.error("video.analysisUnavailable")
         mode = video_analysis_mode(context.media_question)
         target, native_audio = context.video_analysis_target(len(source.data))
         if target is None:
@@ -520,35 +479,33 @@ async def read_audio_video(
             if transcription is None:
                 return ToolResult.error("video.audioAnalysisUnavailable")
 
-    actions = [(f"analyze_{kind}", f"media.analyze.{kind}", target)]
-    if transcription is not None:
-        actions.append(("transcribe_audio", "media.transcribe.audio", transcription))
-
     def enabled() -> bool:
         settings = context.tool_settings
         ceiling = settings._delegation_ceiling
-        return not settings._agent_profile_unavailable and settings.tool_availability.get("read", True) and all(
-            settings.tool_availability.get(name, True)
-            and (ceiling is None or name in ceiling["toolNames"])
-            and permissions_resolution.tool_execution_policy(settings, capability) != ToolExecutionPolicy.DISABLED
-            for name, capability, _ in actions
+        return (
+            not settings._agent_profile_unavailable and settings.tool_availability.get("read", True)
+            and (ceiling is None or "read" in ceiling["toolNames"])
+            and (transcription is None or (
+                settings.tool_availability.get("transcribe_audio", True)
+                and permissions_resolution.tool_execution_policy(settings, "media.transcribe.audio") != ToolExecutionPolicy.DISABLED
+            ))
         )
 
     if not enabled():
         return ToolResult.error("tool.unavailable")
     context.tool_settings = await tools_access.profile_tool_settings(context)
-    for _, capability, destination in actions:
-        if not enabled():
-            return ToolResult.error("tool.unavailable")
+    if not enabled():
+        return ToolResult.error("tool.unavailable")
+    if transcription is not None:
         if error := await _authorize_media(
-            context, capability, destination,
+            context, "media.transcribe.audio", transcription,
             (source.attachment.id,) if source.attachment is not None else (),
             ({"root": arguments.root, "path": source.path, "sha256": source.sha256},),
         ):
             return error
-    # A model or profile may have changed while waiting for either approval.
-    if not enabled():
-        return ToolResult.error("tool.unavailable")
+        if not enabled():
+            return ToolResult.error("tool.unavailable")
+    # A model may have changed while waiting for file or transcription approval.
     ai = await load_effective_ai(context.db, context.session.user_id)
     if kind == "audio":
         current = resolve_audio_target(ai, active_model_id=context.model_id, speech=mode == "speech")
@@ -693,25 +650,6 @@ GENERATE_AUDIO = ToolDefinition(
                     "Audio erzeugen",
                     category="write",
                     mutates=True,
-                ),
-            ),
-        )
-
-TRANSCRIBE_AUDIO = ToolDefinition(
-            "transcribe_audio",
-            "Transcribe one audio file using root and path. Audio is validated and converted to PCM "
-            "when needed. It does not accept video files or URLs.",
-            TranscribeAudioArguments,
-            _transcribe_audio,
-            required_capability="media.transcribe.audio",
-            group="media",
-            label="Audio transkribieren",
-            icon="mic",
-            actions=(
-                ToolAction(
-                    "media.transcribe.audio",
-                    "Audio transkribieren",
-                    category="read",
                 ),
             ),
         )

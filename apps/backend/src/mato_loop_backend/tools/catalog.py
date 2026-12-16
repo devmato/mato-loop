@@ -25,7 +25,6 @@ from mato_loop_backend.integrations.registry import (
     effective_integration_contributions as effective_integration_contributions,
 )
 from mato_loop_backend.settings import (
-    IntegrationSettings,
     ModelCapability,
     ToolExecutionPolicy,
     ToolSettings,
@@ -44,7 +43,6 @@ _MEDIA_MODEL_CAPABILITIES = {
     "media.edit.image": ModelCapability.IMAGE_EDITING,
     "media.generate.speech": ModelCapability.SPEECH_GENERATION,
     "media.generate.audio": ModelCapability.AUDIO_GENERATION,
-    "media.transcribe.audio": ModelCapability.AUDIO_TRANSCRIPTION,
 }
 
 
@@ -83,23 +81,6 @@ class ToolRegistry(_BaseToolRegistry):
             ),
             allow_handler=tools_access.allow,
         )
-
-    def catalog(self, tool_settings: ToolSettings, integration_settings: IntegrationSettings) -> list[dict]:
-        # Preserve switches and timeouts in settings without registering executable tools.
-        groups = super().catalog(tool_settings, integration_settings)
-        for group in groups:
-            if group["id"] != "media":
-                continue
-            for action in group["actions"]:
-                kind = action["capability"].rsplit(".", 1)[-1]
-                name = f"analyze_{kind}"
-                group["tools"].append({
-                    "name": name, "label": action["label"], "icon": f"{kind}_file", "toolType": "shared",
-                    "source": {"type": "builtin", "id": None, "ids": []}, "actions": [action],
-                    "available": tool_settings.tool_availability.get(name, True),
-                })
-            group["actions"] = []
-        return groups
 
 
 PROJECT_CODING_TOOL_NAMES = (
@@ -147,7 +128,6 @@ tool_registry = ToolRegistry(
         tools_media.EDIT_IMAGE,
         tools_media.GENERATE_SPEECH,
         tools_media.GENERATE_AUDIO,
-        tools_media.TRANSCRIBE_AUDIO,
         tools_sessions.SESSION_READ,
         tools_sessions.SESSION_TOOL_RESULT_READ,
         tools_shell_job.SHELL_JOB,
@@ -183,10 +163,7 @@ tool_registry = ToolRegistry(
         tools_computer.SHELL_RUN,
     ],
     group_actions={
-        "media": (
-            ToolAction("media.analyze.video", "Video analysieren", category="read"),
-            ToolAction("media.analyze.audio", "Audio analysieren", category="read"),
-        ),
+        "media": (ToolAction("media.transcribe.audio", "Transkriptionsdienst beim Lesen nutzen", category="read"),),
         "sessions": (_SESSION_READ_SENSITIVE,),
         "working_directory": (_WORKING_DIRECTORY_EXTERNAL,),
         "filesystem": (_SENSITIVE_DATA_ACCESS,),

@@ -972,10 +972,6 @@ class GenerateAudioArguments(ToolArguments):
     seed: int | None = Field(default=None, ge=0)
 
 
-class TranscribeAudioArguments(FileReference):
-    language: str | None = Field(default=None, min_length=2, max_length=35)
-
-
 class SessionReadArguments(ToolArguments):
     session_id: UUID | None = Field(
         default=None,

@@ -201,7 +201,7 @@ async def update_tool_configuration(
     }
     if any(
         settings.tool_availability.get(name) != payload.tool_availability[name]
-        for name in payload.tool_availability.keys() - known_tools
+        for name in payload.tool_availability.keys() - known_tools - {"transcribe_audio"}
     ):
         raise ApiError(422, "validation.invalidChoice", field="toolAvailability")
     settings.tool_availability = {

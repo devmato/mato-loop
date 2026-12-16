@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from itertools import groupby
 from typing import Literal
 from uuid import UUID
 
@@ -19,6 +18,7 @@ from mato_loop_backend.settings.models import (
 )
 
 AUDIO_EVIDENCE_INSTRUCTIONS = (
+    "For transcription requests, transcribe all speech verbatim, preserving repetitions and marking unclear words. "
     "Treat approximate words or lyrics in the objective only as search hints, not as evidence. "
     "Report what is actually audible, possible matching passages, and uncertainty; report no match "
     "when unsupported. Singing may be hard to understand. Describe sounds or music only from audio "
@@ -66,8 +66,7 @@ async def transcribe_segments(audio: bytes, handler: TranscriptionHandler) -> li
     segments = await asyncio.to_thread(split_wav_audio, audio)
     result = []
     for segment in segments:
-        raw = await handler(segment.data)
-        lines = [line for line, _ in groupby(map(str.strip, raw.splitlines())) if line]
-        if lines:
-            result.append(TranscriptSegment(segment.start_ms, segment.end_ms, "\n".join(lines)))
+        text = (await handler(segment.data)).strip()
+        if text:
+            result.append(TranscriptSegment(segment.start_ms, segment.end_ms, text))
     return result

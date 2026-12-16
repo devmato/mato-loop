@@ -309,16 +309,10 @@ def test_transcript_routing_uses_the_production_tool_contract() -> None:
         messages, tools = build_case(_case(case_id))
         by_name = {tool["name"]: tool for tool in tools}
 
-        assert set(by_name) == {
-            "fetch_transcript",
-            "webfetch",
-            "transcribe_audio",
-            "read",
-        }
+        assert set(by_name) == {"fetch_transcript", "webfetch", "read"}
         assert "spoken content only, not of visual events" in _host_context(messages)
         assert "does not inspect video visuals" in by_name["fetch_transcript"]["description"]
         assert "No audio/video/captions" in by_name["webfetch"]["description"]
-        assert "does not accept video files" in by_name["transcribe_audio"]["description"]
         assert "not URLs" in by_name["read"]["description"]
         parameters = by_name["fetch_transcript"]["parameters"]
         assert parameters["required"] == ["url"]
@@ -474,10 +468,6 @@ def test_eval_cases_reuse_runtime_prompts_and_schemas() -> None:
     ]["properties"]["category"]
     assert "occupations use fact" in category["description"]
     assert "explicitly asks" in _host_context(memory_messages)
-
-    media_messages, media_tools = build_case(_case("transcribe_audio_uses_root_and_path"))
-    assert "verified PCM audio derivative" in _host_context(media_messages)
-    assert [tool["name"] for tool in media_tools] == ["transcribe_audio"]
 
     gpt_image_messages, _tools = build_case(_case("generate_image_uses_prompt"))
     z_image_messages, _tools = build_case(
@@ -1897,45 +1887,17 @@ def test_evaluate_rejects_invalid_uuid_tool_arguments() -> None:
     )
 
 
-def test_transcription_accepts_schema_valid_german_language_representations_only() -> None:
-    case = _case("transcribe_audio_uses_root_and_path")
+def test_audio_transcription_uses_plain_read_for_the_requested_file() -> None:
+    case = _case("audio_attachment_uses_transcription")
     reference = {"root": "files", "path": "aufnahmen/gespraech.mp3"}
-    for language in ("de", "de-DE", "German", "Deutsch"):
-        result = ProviderResult(
-            tool_calls=[
-                ToolCall(
-                    "1",
-                    "transcribe_audio",
-                    {**reference, "language": language, "_reason": "Die Aufnahme transkribieren."},
-                )
-            ]
-        )
-        assert evaluate(case, result) == []
 
-    wrong_language = ProviderResult(
-        tool_calls=[
-            ToolCall(
-                "1",
-                "transcribe_audio",
-                {**reference, "language": "fr", "_reason": "Die Aufnahme transkribieren."},
-            )
-        ]
-    )
-    wrong_attachment = ProviderResult(
-        tool_calls=[
-            ToolCall(
-                "1",
-                "transcribe_audio",
-                {
-                    "root": "files", "path": "andere.mp3",
-                    "language": "de",
-                    "_reason": "Die Aufnahme transkribieren.",
-                },
-            )
-        ]
-    )
-    assert any("expected one of" in failure for failure in evaluate(case, wrong_language))
-    assert any("path expected" in failure for failure in evaluate(case, wrong_attachment))
+    def failures(**overrides: str) -> list[str]:
+        call = ToolCall("1", "read", {**reference, **overrides})
+        return evaluate(case, ProviderResult(tool_calls=[call]))
+
+    assert failures() == []
+    assert "read returned invalid arguments" in failures(language="de")
+    assert any("path expected" in failure for failure in failures(path="andere.mp3"))
 
 
 def test_evaluate_checks_dreaming_candidate_count_and_evidence() -> None:

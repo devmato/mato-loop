@@ -32,7 +32,9 @@ from mato_loop_backend.providers.media import (
     resolve_media_target,
 )
 from mato_loop_backend.settings import (
+    BUILD_PROFILE_ID,
     GENERAL_PROFILE_ID,
+    PLAN_PROFILE_ID,
     AgentProfilesSettings,
     AiProviderSettings,
     AiSettings,
@@ -40,6 +42,7 @@ from mato_loop_backend.settings import (
     SettingsStore,
     ToolExecutionPolicy,
     ToolSettings,
+    load_agent_profile_tools,
 )
 from mato_loop_backend.settings.models import (
     AgentProfileAccessOverrides,
@@ -245,8 +248,8 @@ async def test_media_dispatch_retains_private_spawn_ceiling_after_capability_rel
 
 
 @pytest.mark.parametrize("location", ["files", "computer_relative", "computer_absolute"])
-@pytest.mark.parametrize("kind", ["audio", "video"])
-async def test_read_media_uses_authorized_source_and_fallback(tmp_path, monkeypatch, location, kind):
+@pytest.mark.parametrize("kind, profile_id", [("audio", PLAN_PROFILE_ID), ("video", BUILD_PROFILE_ID)])
+async def test_read_media_uses_authorized_source_and_fallback(tmp_path, monkeypatch, location, kind, profile_id):
     filename = "note.wav" if kind == "audio" else "video.mp4"
     path = f"/work/{filename}" if location == "computer_absolute" else filename
     call = ToolCall("media", "read", {"root": "files" if location == "files" else "computer", "path": path})
@@ -267,6 +270,8 @@ async def test_read_media_uses_authorized_source_and_fallback(tmp_path, monkeypa
         probe = MagicMock(return_value=info)
         monkeypatch.setattr("mato_loop_backend.tools.media.probe_media", probe)
     mock_settings_load(monkeypatch, ToolSettings(), ai)
+    ctx.agent_profile_id = profile_id
+    ctx.tool_settings, _ = await load_agent_profile_tools(ctx.db, ctx.session.user_id, profile_id, TrustLevel.PUBLIC)
     handler = AsyncMock(return_value={"mode": mode})
     setattr(ctx, f"{kind}_analysis_handler", handler)
     if location == "files":
@@ -286,16 +291,42 @@ async def test_read_media_uses_authorized_source_and_fallback(tmp_path, monkeypa
         ctx.execution_client.read_bytes.assert_awaited_once_with(f"/work/{filename}", limit=64 * 1024 * 1024)
 
 
-@pytest.mark.parametrize("kind, switch, capability, policy", [
-    ("audio", "analyze_audio", "media.analyze.audio", "auto"),
-    ("audio", None, "media.analyze.audio", "ask"),
-    ("audio", "transcribe_audio", "media.transcribe.audio", "auto"),
-    ("audio", None, "media.transcribe.audio", "disabled"),
-    ("audio", None, "media.transcribe.audio", "ask"),
-    ("video", None, "media.transcribe.audio", "disabled"),
-    ("video", None, "media.transcribe.audio", "ask"),
+@pytest.mark.parametrize("profile_id", [PLAN_PROFILE_ID, BUILD_PROFILE_ID])
+async def test_native_audio_read_needs_only_file_access(tmp_path, monkeypatch, profile_id):
+    call = ToolCall("media", "read", {"root": "files", "path": "piano.wav"})
+    ctx = context(tmp_path, call)
+    ctx.db.scalar.return_value = None
+    ctx.root_files.create_file("session", "piano.wav", BytesIO(wav_bytes()), max_bytes=1024)
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
+    model = ModelConfig(provider_id=provider.id, model_id="audio", input_modalities={"audio"})
+    ai = AiSettings(providers=[provider], models=[model])
+    mock_settings_load(monkeypatch, ToolSettings(tool_availability={"transcribe_audio": False}), ai)
+    ctx.model_id = model.id
+    ctx.agent_profile_id = profile_id
+    ctx.tool_settings, _ = await load_agent_profile_tools(ctx.db, ctx.session.user_id, profile_id, TrustLevel.PUBLIC)
+    ctx.audio_analysis_target = lambda mode: resolve_audio_target(ai, active_model_id=model.id, speech=mode == "speech")
+    ctx.audio_analysis_handler = AsyncMock(return_value={"mode": "native_audio"})
+    result = await tool_registry.execute(call, ctx)
+    assert result.metadata.get("processingMode") == "native_audio", result.content
+    ctx.ask_handler.assert_awaited_once()
+
+
+def test_saved_profile_transcription_denial_survives_tool_removal():
+    profile = AgentProfileAccessOverrides(tool_availability={"transcribe_audio": False, "analyze_audio": False})
+    assert not profile.tool_availability
+    for branch in (profile.private_permissions, profile.public_permissions):
+        assert branch.policies["media.transcribe.audio"] == ToolExecutionPolicy.DISABLED
+
+
+@pytest.mark.parametrize("kind, switch, policy", [
+    ("audio", "transcribe_audio", "auto"),
+    ("audio", None, "disabled"),
+    ("audio", None, "ask"),
+    ("video", None, "disabled"),
+    ("video", None, "ask"),
 ])
-async def test_read_respects_media_switches_and_approvals(tmp_path, monkeypatch, kind, switch, capability, policy):
+async def test_read_respects_transcription_switch_and_approvals(tmp_path, monkeypatch, kind, switch, policy):
+    capability = "media.transcribe.audio"
     settings = ToolSettings(tool_availability={switch: False} if switch else {},
                             public_permissions={"policies": {capability: policy}})
     ai = media_settings(ModelCapability.AUDIO_TRANSCRIPTION)
@@ -862,7 +893,7 @@ async def test_transcription_cannot_read_path_outside_session(
     )
     call = ToolCall(
         id="transcribe",
-        name="transcribe_audio",
+        name="read",
         arguments={"root": "files", "path": "../other-session/audio.wav"},
     )
     tool_context = context(tmp_path, call)
@@ -880,11 +911,11 @@ async def test_transcription_cannot_read_path_outside_session(
     transcribe.assert_not_awaited()
 
 
-@pytest.mark.parametrize("name", ["read_qr_code", "transcribe_audio", "edit_image"])
+@pytest.mark.parametrize("name", ["read_qr_code", "edit_image"])
 @pytest.mark.parametrize("location", ["files", "computer_relative", "computer_absolute"])
 async def test_media_tools_read_files_without_chat_attachments(tmp_path, monkeypatch, name, location):
-    filename = "audio.wav" if name == "transcribe_audio" else "image.png"
-    data = wav_bytes() if name == "transcribe_audio" else _qr_code_png("file input")
+    filename = "image.png"
+    data = _qr_code_png("file input")
     reference = {
         "root": "files" if location == "files" else "computer",
         "path": f"/work/{filename}" if location == "computer_absolute" else filename,
@@ -906,9 +937,7 @@ async def test_media_tools_read_files_without_chat_attachments(tmp_path, monkeyp
         provider = AsyncMock(return_value=MediaResult(data, "image/png", "edited.png"))
         monkeypatch.setattr(MediaService, "edit_image", provider)
     else:
-        ai = media_settings(ModelCapability.AUDIO_TRANSCRIPTION)
-        provider = AsyncMock(return_value=SimpleNamespace(text="transcribed"))
-        monkeypatch.setattr(MediaService, "transcribe_audio", provider)
+        ai = AiSettings()
     mock_settings_load(monkeypatch, ToolSettings(private_permission_preset="ask_all", public_permission_preset="ask_all"), ai)
 
     result = await tool_registry.execute(call, tool_context)
@@ -916,8 +945,6 @@ async def test_media_tools_read_files_without_chat_attachments(tmp_path, monkeyp
     assert not result.is_error, result.content
     if name == "read_qr_code":
         assert json.loads(result.content) == {"codes": ["file input"]}
-    elif name == "transcribe_audio":
-        assert provider.await_args.kwargs["audio"] == data
     else:
         assert provider.await_args.kwargs["images"] == ((data, "image/png"),)
         scope = json.loads(tool_context.ask_handler.await_args.args[0].resource_scope)

@@ -5436,10 +5436,10 @@ async def test_memory_write_rejects_invisible_or_changed_target(
 
 
 def test_media_settings_are_not_executable_tools() -> None:
-    names = {"analyze_audio", "analyze_video"}
+    names = {"analyze_audio", "analyze_video", "transcribe_audio"}
     assert names.isdisjoint(tool_registry._definitions)
     catalog = tool_registry.catalog(ToolSettings(), IntegrationSettings())
-    assert names <= {tool["name"] for group in catalog for tool in group["tools"]}
+    assert names.isdisjoint(tool["name"] for group in catalog for tool in group["tools"])
 
 
 def test_model_facing_fields_preserve_search_scope_and_persona_text() -> None:

@@ -487,7 +487,7 @@ def general_system_prompt(
         tool_context_parts.append(
             "Read omitted results via toolResultReference as given, not by rerunning the original call."
         )
-    if offered_tool_names & {"transcribe_audio", "edit_image", "read_qr_code"}:
+    if offered_tool_names & {"edit_image", "read_qr_code"}:
         tool_context_parts.append(
             "Media inputs use root and path, not attachment IDs. Use root=files for session files "
             "and root=computer for computer files; computer bytes are transferred on demand. "
@@ -507,11 +507,10 @@ def general_system_prompt(
             "the path, no version copies. Never overwrite dirty files. Ask if ambiguous. Report paths; "
             "otherwise answer inline unless a workflow requires an artifact."
         )
-    if "transcribe_audio" in offered_tool_names:
+    if "read" in offered_tool_names:
         tool_context_parts.append(
-            "Use transcribe_audio for plain transcription. It uses the verified PCM audio derivative automatically. "
-            "For voice recordings with transcripts included in user text, respond to that text; "
-            "do not transcribe again unless requested."
+            "Use read for media files and transcription. Use supplied voice transcripts unless the user "
+            "asks to transcribe again or the question requires the original audio."
         )
     if "memory_write" in offered_tool_names:
         tool_context_parts.append(

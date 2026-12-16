@@ -5,7 +5,6 @@ import json
 import re
 import time
 from collections.abc import Callable
-from functools import partial
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -199,10 +198,10 @@ def media_model_handlers(
     def audio_target(analysis_mode: AudioAnalysisMode):
         return speech_target if analysis_mode == "speech" else native_audio_target
 
-    async def transcribe_media_audio(audio: bytes, *, timeout: int) -> str:
+    async def transcribe_media_audio(audio: bytes) -> str:
         assert speech_target is not None
         result = await MediaService.transcribe_audio(
-            db, audio=audio, language=None, timeout=timeout,
+            db, audio=audio, timeout=tool_settings.transcribe_audio.timeout_seconds,
             active_model_id=model.id, user_id=session.user_id,
             expected_model_id=speech_target.model.id,
             expected_trust_level=effective_model_trust(speech_target.provider, speech_target.model),
@@ -257,9 +256,7 @@ def media_model_handlers(
                 prefer_original_mp3=(
                     native_audio_target is None or native_audio_target.provider.adapter_type != "openai-codex"
                 ),
-                transcription_handler=partial(
-                    transcribe_media_audio, timeout=tool_settings.analyze_audio.timeout_seconds,
-                ) if speech_target else None,
+                transcription_handler=transcribe_media_audio if speech_target else None,
             )
 
     def video_target(size_bytes: int):
@@ -384,9 +381,7 @@ def media_model_handlers(
                 source_trust=source_trust,
                 native_handler=analyze_native if selected_native is not None else None,
                 frame_handler=analyze_frames if not selected_native and frame_targets else None,
-                transcription_handler=(partial(
-                    transcribe_media_audio, timeout=tool_settings.analyze_video.timeout_seconds,
-                ) if speech_target is not None else None),
+                transcription_handler=transcribe_media_audio if speech_target else None,
                 analysis_mode=analysis_mode,
                 focus=focus,
             )

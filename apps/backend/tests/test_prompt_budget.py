@@ -51,19 +51,14 @@ def test_full_initial_tool_contract_stays_within_conservative_budget() -> None:
             task_list_key=f"tasklist:{'a' * 32}",
         ),
         generate_image={"policy": ToolExecutionPolicy.AUTO},
-        transcribe_audio={"policy": ToolExecutionPolicy.AUTO},
-        analyze_video={"policy": ToolExecutionPolicy.ASK},
         public_permissions={
             "policies": {
                 "media.generate.image": "auto",
-                "media.transcribe.audio": "auto",
             }
         },
     )
     capabilities = {
         "media.generate.image",
-        "media.transcribe.audio",
-        "media.analyze.video",
         "settings.agent_identity.update",
     }
     effective = tool_registry.effective(

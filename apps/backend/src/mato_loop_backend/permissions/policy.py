@@ -897,8 +897,6 @@ def media_permission(
         "media.generate.speech": ("Sprache erzeugen?", "eine Sprachaufnahme erzeugen"),
         "media.generate.audio": ("Audio erzeugen?", "eine Audiodatei erzeugen"),
         "media.transcribe.audio": ("Audio transkribieren?", "eine Audiodatei transkribieren"),
-        "media.analyze.audio": ("Audio analysieren?", "eine Audiodatei analysieren"),
-        "media.analyze.video": ("Video analysieren?", "ein Video analysieren"),
     }
     title, action = labels.get(capability, ("Medienaktion erlauben?", "Medien verarbeiten"))
     targeted = provider_id is not None and model_id is not None

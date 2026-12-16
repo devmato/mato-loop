@@ -274,9 +274,12 @@ it('lets administration remove built-in overrides and save inheritance', async (
   expect(api.put).toHaveBeenCalledWith(`/tools/profiles/${builtinId}/permissions`, expect.objectContaining({ privatePermissions: expect.objectContaining({ policies: {} }) }), { params: { scope: 'instance' } })
 })
 
-it('edits webfetch availability separately from permissions', async () => {
+it('edits webfetch and transcription service availability separately from permissions', async () => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
-  const catalog = [{ id: 'web', label: 'Web', tools: [{ name: 'webfetch', label: 'Webseite abrufen', icon: 'language', available: true, actions: [action('network.fetch')] }] }]
+  const catalog = [
+    { id: 'web', label: 'Web', tools: [{ name: 'webfetch', label: 'Webseite abrufen', icon: 'language', available: true, actions: [action('network.fetch')] }] },
+    { id: 'media', label: 'Medien', tools: [], actions: [action('media.transcribe.audio')] }
+  ]
   api.get.mockImplementation(async (url) => ({ data: url === '/agent-profiles' ? { agents: [] } : {
     ...rights(), privateGroups: catalog, publicGroups: catalog, shellPrefixes: { read: [], write: [] },
     groups: catalog,
@@ -291,8 +294,10 @@ it('edits webfetch availability separately from permissions', async () => {
   await nextTick()
   expect(root.textContent).not.toContain('Nur öffentliche Zieladressen zulassen')
   root.querySelector('[aria-label="Webseite abrufen: verfügbar"]').click()
+  root.querySelector('[aria-label="Transkriptionsdienst aktivieren"]').click()
   await nextTick()
   expect(page().payload().toolAvailability.webfetch).toBe(false)
+  expect(page().payload().toolAvailability.transcribe_audio).toBe(false)
   expect(api.put).not.toHaveBeenCalled()
 })
 

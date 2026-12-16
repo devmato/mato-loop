@@ -118,6 +118,15 @@ def tool_request(settings, **updates):
     return ToolConfigurationRequest.model_validate({**payload, **updates})
 
 
+async def test_transcription_service_switch_without_agent_tool(monkeypatch):
+    tools = ToolSettings()
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda _db, model, **_: tools if model is ToolSettings else model()))
+    monkeypatch.setattr(SettingsStore, "save", AsyncMock())
+    request = tool_request(tools, toolAvailability={"transcribe_audio": False})
+    result = await update_tool_configuration(request, SimpleNamespace(is_admin=True), AsyncMock())
+    assert result["toolAvailability"]["transcribe_audio"] is False
+
+
 @pytest.mark.parametrize("trust", ["private", "public"])
 @pytest.mark.parametrize("preset, read, write, delete, sensitive", [
     ("ask_all", "ask", "ask", "ask", "ask"),
@@ -150,7 +159,7 @@ async def test_tool_presets_change_only_selected_global_policies(monkeypatch, tr
     for key in (
         "network.search", "network.fetch", "session.read", "session.search", "memory.read", "session.files.read", "session.files.write", "file.provide",
         "media.generate.image", "media.edit.image", "media.generate.speech", "media.generate.audio",
-        "media.transcribe.audio", "media.analyze.audio", "media.analyze.video", "skills.load", "session.tool_result.read",
+        "media.transcribe.audio", "skills.load", "session.tool_result.read",
         "shell.job.stop",
     ):
         assert tool_execution_policy(tools, key) == ("ask" if preset == "ask_all" else "auto")
