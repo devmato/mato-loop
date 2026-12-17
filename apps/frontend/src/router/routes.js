@@ -4,6 +4,8 @@ export { adminRoutes, settingsRoutes } from 'src/features/settings/routes'
 
 const routes = [
   { path: '/login', name: 'login', component: () => import('src/features/auth/AuthPage.vue'), meta: { public: true } },
+  { path: '/outlook', name: 'outlook', component: () => import('src/features/outlook/OutlookPane.vue'), meta: { public: true } },
+  { path: '/outlook/connect', name: 'outlook-connect', component: () => import('src/features/outlook/OutlookConnect.vue') },
   {
     path: '/print/markdown',
     name: 'markdown-print',

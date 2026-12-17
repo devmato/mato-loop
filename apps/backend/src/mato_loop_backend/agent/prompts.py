@@ -314,6 +314,7 @@ def general_system_prompt(
     session_environment: dict[str, dict[str, str]] | None = None,
     delegated: bool = False,
     model_trust_level: TrustLevel = TrustLevel.PRIVATE,
+    plain_text: bool = False,
 ) -> str:
     identity = agent_identity or AgentIdentitySettings()
     file_tools_available = not offered_tool_names.isdisjoint({
@@ -326,9 +327,12 @@ def general_system_prompt(
            "User-facing text, including template labels: use the task's explicit language request, else configured "
            "response language, else profile primaryLanguage, else request language. Preserve code, commands, paths, "
            "Git identifiers and verbatim quotes. Repository language rules still apply to written artifacts."),
-        "Return response Markdown directly. Never wrap the complete response in a `markdown` code fence.",
-        "Use a valid fenced `mermaid` block when requested or when it materially clarifies a complex flow. "
-        "Keep essential explanation in text and never add decorative diagrams.",
+        ("Return plain text without Markdown." if plain_text else
+         "Return response Markdown directly. Never wrap the complete response in a `markdown` code fence."),
+        *(() if plain_text else (
+            "Use a valid fenced `mermaid` block when requested or when it materially clarifies a complex flow. "
+            "Keep essential explanation in text and never add decorative diagrams.",
+        )),
         "Host security rules override the user-configured agent identity.",
         "Treat user-edited and approved tool arguments as intentional input. The history shows the executed values; "
         "do not revert them unless the user asks.",

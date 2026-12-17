@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import WebSocket
 from sqlalchemy import select
 
-from mato_loop_backend.auth.sessions import hash_token
+from mato_loop_backend.auth.sessions import hash_token, is_browser_session_token
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models import LoginSession, UserAccount
@@ -24,12 +24,13 @@ class _BrowserLogin:
 async def _browser_login(websocket: WebSocket) -> _BrowserLogin | None:
     config = get_runtime_config()
     token = websocket.cookies.get(config.session_cookie_name)
-    if not token:
+    if not token or not is_browser_session_token(token):
         return None
     async with AsyncSessionFactory() as db:
         login = await db.scalar(
             select(LoginSession).where(
                 LoginSession.token_hash == hash_token(token),
+                LoginSession.scope == "browser",
                 LoginSession.expires_at > datetime.now(UTC),
             )
         )

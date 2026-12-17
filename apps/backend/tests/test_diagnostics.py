@@ -12,10 +12,11 @@ from sqlalchemy import delete, select
 import mato_loop_backend.diagnostics.service as diagnostics_service
 import mato_loop_backend.providers.service as provider_service
 from mato_loop_backend.agent import model_turn
+from mato_loop_backend.agent.noninteractive import NoninteractiveRun
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.db.session import AsyncSessionFactory, engine
 from mato_loop_backend.diagnostics.performance import summarize_performance
-from mato_loop_backend.models import DiagnosticEvent, UserAccount
+from mato_loop_backend.models import ChatSession, DiagnosticEvent, UserAccount
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.openai_compatible import _ensure_success
 from mato_loop_backend.providers.service import ProviderService
@@ -39,14 +40,26 @@ def test_performance_summary_reports_distribution_only_for_comparison_samples() 
 
 
 @pytest.mark.usefixtures("skill_library")
-@pytest.mark.parametrize(("debug", "status", "error_type", "fields"), [
-    (True, 400, "invalid_request_error", {"errorCode": "provider.requestFailed", "providerErrorType": "invalid_request_error"}),
-    (True, 401, "authentication_error", {"errorCode": "provider.authenticationFailed", "providerErrorType": "authentication_error"}),
-    (True, 429, "SECRET-fixture", {"errorCode": "provider.rateLimited", "providerErrorType": "unrecognized"}),
-    (False, 400, "invalid_request_error", None),
+@pytest.mark.parametrize(("debug", "status", "error_type", "fields", "session_type"), [
+    (True, 400, "invalid_request_error", {"errorCode": "provider.requestFailed", "providerErrorType": "invalid_request_error"}, "chat"),
+    (True, 401, "authentication_error", {"errorCode": "provider.authenticationFailed", "providerErrorType": "authentication_error"}, "chat"),
+    (True, 429, "SECRET-fixture", {"errorCode": "provider.rateLimited", "providerErrorType": "unrecognized"}, "chat"),
+    (False, 400, "invalid_request_error", None, "chat"),
+    (True, 400, "invalid_request_error", None, "ephemeral"),
 ])
-async def test_model_failure_records_only_safe_details_when_debugging(monkeypatch, debug, status, error_type, fields):
+async def test_model_failure_records_only_safe_details_when_debugging(monkeypatch, debug, status, error_type, fields, session_type):
     db, run, *_ = await _runtime_setup(monkeypatch, [])
+    (await db.get(ChatSession, run.session_id)).session_type = session_type
+    if session_type == "ephemeral":
+        run._noninteractive = NoninteractiveRun(
+            workflow="Summarize the message.",
+            allowed_actions={},
+            on_phase=lambda _: None,
+            timeout=5,
+            usage_surface="outlook",
+            max_tool_calls=0,
+            max_output_tokens=1400,
+        )
     record = Mock()
     monkeypatch.setattr(model_turn, "diagnostic_access_active", AsyncMock(return_value=debug))
     monkeypatch.setattr(model_turn, "schedule_diagnostic_event", record)

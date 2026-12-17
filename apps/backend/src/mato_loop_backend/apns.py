@@ -238,6 +238,7 @@ def _active_subscriptions(user_id: UUID, settings: ApnsSettings):
         .where(
             UserAccount.id == user_id,
             UserAccount.is_active.is_(True),
+            LoginSession.scope == "browser",
             LoginSession.expires_at > func.now(),
             NativePushSubscription.environment == settings.environment,
             NativePushSubscription.topic == settings.topic,

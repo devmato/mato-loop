@@ -120,7 +120,11 @@ async def test_startup_expires_in_memory_run_state_instead_of_resuming(monkeypat
     async with app_module.lifespan(None):
         record_build.assert_awaited_once_with(db)
 
-    statements = [call.args[0] for call in db.execute.await_args_list if call.args[0].is_update]
+    startup_statements = [call.args[0] for call in db.execute.await_args_list]
+    cleanup = startup_statements[0]
+    assert cleanup.is_delete and cleanup.table.name == "chat_sessions"
+    assert list(cleanup.compile().params.values()) == ["ephemeral"]
+    statements = [statement for statement in startup_statements if statement.is_update]
     approval_update = next(
         statement for statement in statements if statement.table.name == "approval_requests"
     )
@@ -140,7 +144,7 @@ async def test_startup_expires_in_memory_run_state_instead_of_resuming(monkeypat
     title_params = list(title_update.compile().params.values())
     assert TitleGenerationStatus.RUNNING.value in title_params
     assert TitleGenerationStatus.FAILED.value in title_params
-    assert db.commit.await_count == 2
+    assert db.commit.await_count == 3
     engine.dispose.assert_awaited_once()
 
 

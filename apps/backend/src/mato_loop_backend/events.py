@@ -167,6 +167,9 @@ class RunEventBroker:
 
     async def _cleanup(self, run_id: UUID) -> None:
         await asyncio.sleep(60)
+        self.discard(run_id)
+
+    def discard(self, run_id: UUID) -> None:
         self._history.pop(run_id, None)
         self._checkpoints.pop(run_id, None)
         if not self._subscribers.get(run_id):

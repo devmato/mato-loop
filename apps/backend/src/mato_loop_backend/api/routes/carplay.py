@@ -118,7 +118,7 @@ async def _grant(db: DB, authorization: Annotated[str | None, Header()] = None) 
             or not secrets.compare_digest(read_credential(record)["digest"], hash_token(proof))):
         raise invalid
     login = await db.get(LoginSession, UUID(record.metadata_json["loginId"]))
-    if not login or login.user_id != record.user_id or login.expires_at <= now:
+    if not login or login.scope != "browser" or login.user_id != record.user_id or login.expires_at <= now:
         raise invalid
     user = await db.get(UserAccount, login.user_id)
     if not user or not user.is_active:

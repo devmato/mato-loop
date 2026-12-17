@@ -195,7 +195,9 @@ def _debug_approval_payload(approval: ApprovalRequest) -> dict[str, Any]:
 
 async def _owned_session(db: Any, session_id: UUID, user_id: UUID) -> ChatSession | None:
     return await db.scalar(
-        select(ChatSession).where(ChatSession.id == session_id, ChatSession.user_id == user_id)
+        select(ChatSession).where(
+            ChatSession.id == session_id, ChatSession.user_id == user_id, ChatSession.session_type != "ephemeral",
+        )
     )
 
 
@@ -203,7 +205,7 @@ async def _owned_run(db: Any, run_id: UUID, user_id: UUID) -> AgentRun | None:
     return await db.scalar(
         select(AgentRun)
         .join(ChatSession, ChatSession.id == AgentRun.session_id)
-        .where(AgentRun.id == run_id, ChatSession.user_id == user_id)
+        .where(AgentRun.id == run_id, ChatSession.user_id == user_id, ChatSession.session_type != "ephemeral")
     )
 
 
@@ -281,7 +283,7 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
         limit: Annotated[int, Field(ge=1, le=100)] = 20,
     ) -> dict[str, Any]:
         """List the authenticated user's most recently updated sessions."""
-        statement = select(ChatSession).where(ChatSession.user_id == _user_id())
+        statement = select(ChatSession).where(ChatSession.user_id == _user_id(), ChatSession.session_type != "ephemeral")
         if query:
             statement = statement.where(ChatSession.title.ilike(f"%{query}%"))
         async with AsyncSessionFactory() as db:
@@ -534,6 +536,7 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
                     Message.id == message_id,
                     Message.session_id == session_id,
                     ChatSession.user_id == _user_id(),
+                    ChatSession.session_type != "ephemeral",
                 )
                 .options(selectinload(Message.attachments))
             )
@@ -578,6 +581,7 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
                     Message.id == message_id,
                     Message.session_id == session_id,
                     ChatSession.user_id == _user_id(),
+                    ChatSession.session_type != "ephemeral",
                 )
                 .options(selectinload(Message.attachments))
             )
@@ -615,6 +619,7 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
                     ContextSummary.id == summary_id,
                     ContextSummary.session_id == session_id,
                     ChatSession.user_id == _user_id(),
+                    ChatSession.session_type != "ephemeral",
                 )
             )
             if summary is None:
@@ -639,6 +644,7 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
             .join(ChatSession, ChatSession.id == AgentRun.session_id)
             .where(
                 ChatSession.user_id == _user_id(),
+                ChatSession.session_type != "ephemeral",
                 ChatSession.spawned_by_run_id.is_(None),
                 AgentRun.parent_run_id.is_(None),
             )

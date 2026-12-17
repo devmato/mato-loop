@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.activity import reasoning_activity_label
+from mato_loop_backend.agent.noninteractive import noninteractive_policy
 from mato_loop_backend.agent.projection import ContextProjection
 from mato_loop_backend.agent.research import _research_snapshot
 from mato_loop_backend.agent.run_contracts import _VisibleResponse
@@ -30,6 +31,7 @@ from mato_loop_backend.providers.base import (
     PublicReasoning,
     ToolCall,
 )
+from mato_loop_backend.providers.output_budget import output_token_limit
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.sessions.serialization import tool_calls_payload
@@ -138,7 +140,11 @@ async def complete_model_turn(
     await run_support._publish_run_phase(
         run.id, "waiting_model", modelRequest=model_request, userMessageId=user_message_id,
     )
-    diagnostics_active = await diagnostic_access_active(db, session.user_id)
+    diagnostics_active = (
+        session.session_type != "ephemeral"
+        and await diagnostic_access_active(db, session.user_id)
+    )
+    noninteractive = noninteractive_policy(run)
     run._diagnostics_active = diagnostics_active
 
     async def on_provider_retry(
@@ -216,6 +222,11 @@ async def complete_model_turn(
     if await runtime._await_continuations(run.id):
         await runtime._resume_continuation(db, run, visible_response)
         return None
+    output_cap = output_token_limit(model, noninteractive.max_output_tokens) if noninteractive else None
+    reserved_output_tokens = projection.reserved_output_tokens
+    if output_cap is not None and reserved_output_tokens is not None:
+        # The chat reserve can exceed a run's output cap; reserving more than may be sent always fails.
+        reserved_output_tokens = min(reserved_output_tokens, output_cap)
     runtime._provider_active_runs.add(run.id)
     try:
         result = await ProviderService.complete(
@@ -223,7 +234,7 @@ async def complete_model_turn(
             messages=request_messages,
             estimated_input_tokens=projection.estimated_input_tokens,
             counted_input_fingerprint=projection.counted_input_fingerprint,
-            reserved_output_tokens=projection.reserved_output_tokens,
+            reserved_output_tokens=reserved_output_tokens,
             safety_reserve_tokens=settings.safety_reserve_tokens,
             prepared_request=prepared,
             on_delta=on_delta, on_reasoning=on_reasoning,
@@ -234,7 +245,9 @@ async def complete_model_turn(
             # End context and credential preparation before waiting on the provider.
             # The run keeps its execution slot, not its database connection.
             before_transport=before_transport or db.commit,
-            usage_context=UsageContext(session.user_id, "chat", session.id, run.id, session.parent_session_id),
+            usage_context=(UsageContext(session.user_id, noninteractive.usage_surface) if noninteractive else
+                           UsageContext(session.user_id, "chat", session.id, run.id, session.parent_session_id)),
+            **({"max_output_tokens": output_cap} if noninteractive else {}),
             cache_model_request=model_request,
             cache_checkpoint=projection.context_summary.id if projection.context_summary is not None else None,
             cache_tool_results=cache_tool_results,

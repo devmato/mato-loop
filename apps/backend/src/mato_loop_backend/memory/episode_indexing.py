@@ -75,7 +75,9 @@ def chunk_message_content(content: str) -> list[str]:
 def _eligible_filters() -> list[object]:
     return [
         Message.chat_session.has(
-            ChatSession.parent_session_id.is_(None) & ~deleted_session_clause()
+            ChatSession.parent_session_id.is_(None)
+            & (ChatSession.session_type != "ephemeral")
+            & ~deleted_session_clause()
         ),
         *_eligible_message_filters(),
     ]
@@ -162,6 +164,7 @@ class EpisodeIndexService:
         if await db.scalar(select(ChatSession.id).where(
             ChatSession.id == message.session_id,
             ChatSession.parent_session_id.is_(None),
+            ChatSession.session_type != "ephemeral",
             ~deleted_session_clause(),
         )) is None:
             return 0
