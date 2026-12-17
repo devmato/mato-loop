@@ -101,7 +101,9 @@ import SwiftUI
 
     var body: some View {
         ZStack {
-            WebPane(client: client).opacity(client.failed ? 0 : 1).accessibilityHidden(client.failed)
+            webContent
+                .opacity(client.failed ? 0 : 1)
+                .accessibilityHidden(client.failed)
             if client.failed {
                 ContentUnavailableView {
                     Label("Server nicht erreichbar", systemImage: "wifi.slash")
@@ -118,6 +120,23 @@ import SwiftUI
             if let target { client.load(target); destination = nil }
         }
         .onDisappear { if InstanceStore.current != client.instance { client.detach() } }
+    }
+
+    @ViewBuilder private var webContent: some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            GeometryReader { available in
+                GeometryReader { full in
+                    let keyboardInset = full.size.height - available.size.height
+                    // Treat a shallow keyboard inset as an overlay rather than resizing the whole web UI.
+                    // Keep the normal layout for the docked onscreen keyboard.
+                    WebPane(client: client)
+                        .frame(height: keyboardInset <= 80 ? full.size.height : available.size.height)
+                }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+            }
+        } else {
+            WebPane(client: client)
+        }
     }
 }
 
