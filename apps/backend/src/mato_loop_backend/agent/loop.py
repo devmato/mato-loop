@@ -808,7 +808,6 @@ async def execute_loop_body(
                         None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),
                     ),
                     RESEARCH_CITATION_HINT if research_sources else None))),
-                schemas=schemas,
                 offered_tool_names=frozenset(effective_toolset.tools if effective_toolset else ()),
                 memory_turn=memory_turn,
                 memory_read_enabled=memory_state.read_enabled,

@@ -46,7 +46,6 @@ from mato_loop_backend.settings.models import (
     ModelConfig,
     TrustLevel,
     effective_model_pseudonymization,
-    effective_model_trust,
 )
 
 
@@ -66,7 +65,6 @@ async def build_turn_context(
     system_prompt: str,
     user_profile: dict[str, Any] | None = None,
     runtime_instructions: str,
-    schemas: list[dict[str, Any]],
     offered_tool_names: frozenset[str],
     memory_turn: MemoryTurn,
     memory_read_enabled: bool,
@@ -265,20 +263,6 @@ async def build_turn_context(
             request_options["provider"], trust_level, pseudonymization_enabled,
         )
 
-    def background_binding() -> tuple:
-        def destination(model, provider):
-            if not provider:
-                return None
-            metadata = model.discovery_metadata
-            return (model.id, model.model_id, metadata.get("api_model_id"), metadata.get("service_tier"),
-                    provider.id, provider.owner_id, provider.credential_id, provider.adapter_type,
-                    provider.config.get("base_url"), provider.config.get("api_type"), metadata.get("copilot_api_type"),
-                    effective_model_trust(provider, model), effective_model_pseudonymization(provider, model))
-
-        helper = run_support._model_for_id(ai_settings, ai_settings.compaction_model_id)
-        helper_provider = run_support._provider_for_model(ai_settings, helper) if helper is not None else None
-        return replay_binding, destination(model, request_options["provider"]), destination(helper, helper_provider)
-
     background_enabled = (ai_settings._background_compaction_enabled and session.parent_session_id is None
                           and session.session_type == "chat" and not run.automation_origin)
 
@@ -328,7 +312,6 @@ async def build_turn_context(
                     session_contexts=session_contexts,
                     load_skill_results=load_skill_results,
                     replay_destination=replay_binding,
-                    tool_schemas=schemas,
                     model=model,
                     settings=settings,
                     attachment_service=attachment_service(settings=instance_limits, run_id=run.id),
@@ -343,7 +326,7 @@ async def build_turn_context(
                     preview_cache=preview_cache,
                     force_checkpoint=force_checkpoint,
                     on_compaction=on_compaction if getattr(run, "_diagnostics_active", False) is True else None,
-                    background_binding=background_binding if background_enabled else None,
+                    background_enabled=background_enabled,
                 )
                 memory_count = candidate_memory_count
                 episode_count = candidate_episode_count

@@ -85,7 +85,7 @@ async def test_compaction_activity_snapshot_and_updates_stay_owner_scoped(monkey
         return SummaryResult("Merged summary", None)
 
     for key in (scope, other):
-        registry.start(key, 1, "source", summarize, cycle="first")
+        registry.start(key, background_compaction.CompactionDraft(uuid4(), uuid4(), None, "source", set()), summarize)
     try:
         response = await sse_response(events, scope[0])
         async with aclosing(response.body_iterator) as stream:

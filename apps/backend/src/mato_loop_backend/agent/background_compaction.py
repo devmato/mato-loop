@@ -54,11 +54,13 @@ class CompactionPreview:
 
 @dataclass(slots=True)
 class CompactionDraft:
-    boundary: int
-    fingerprint: str
-    task: asyncio.Task[SummaryResult] | None
-    cycle: str
-    failures: int
+    first_id: UUID
+    keep_id: UUID
+    checkpoint_id: UUID | None
+    history_digest: str
+    skill_ids: set[UUID]
+    failures: int = 0
+    task: asyncio.Task[SummaryResult] | None = None
     result: SummaryResult | None = None
     content: str = ""
 
@@ -94,13 +96,13 @@ class BackgroundCompactions:
             draft.content = text
             self._notify(scope)
 
-    def start(self, scope: Scope, boundary: int, fingerprint: str, summarize: Callable[[], Coroutine],
-              *, cycle: str, failures: int = 0) -> bool:
+    def start(self, scope: Scope, draft: CompactionDraft, summarize: Callable[[], Coroutine]) -> bool:
         if not self.enabled or scope in self.drafts:
             return False
         task = asyncio.create_task(summarize())
         self._tasks.add(task)
-        self.drafts[scope] = CompactionDraft(boundary, fingerprint, task, cycle, failures)
+        draft.task = task
+        self.drafts[scope] = draft
 
         def finished(done: asyncio.Task) -> None:
             self._tasks.discard(done)
@@ -133,23 +135,19 @@ class BackgroundCompactions:
             if scope[1] in session_ids:
                 self.discard(scope)
 
-    async def take(self, scope: Scope, draft: CompactionDraft, fingerprint: str | None,
-                   metrics: dict[str, int | str]) -> SummaryResult | None:
-        if draft.fingerprint != fingerprint:
-            metrics["backgroundDiscardReason"] = "input-changed" if fingerprint else "no-room"
-        else:
-            metrics["backgroundWaitMs"] = 0
-            if draft.task is not None:
-                started = time.monotonic()
-                await asyncio.wait((draft.task,))  # Caller cancellation must not cancel the shared task.
-                metrics["backgroundWaitMs"] = round((time.monotonic() - started) * 1000)
-            if not draft.result:
-                metrics["backgroundDiscardReason"] = "failed-or-cancelled"
+    async def take(self, scope: Scope, draft: CompactionDraft, metrics: dict[str, int | str]) -> SummaryResult | None:
+        metrics["backgroundWaitMs"] = 0
+        if draft.task is not None:
+            started = time.monotonic()
+            await asyncio.wait((draft.task,))  # Caller cancellation must not cancel the shared task.
+            metrics["backgroundWaitMs"] = round((time.monotonic() - started) * 1000)
         if self.drafts.get(scope) is not draft:
             metrics["backgroundDiscardReason"] = "invalidated"
             return None
         self.discard(scope)
-        return draft.result if draft.fingerprint == fingerprint else None
+        if not draft.result:
+            metrics["backgroundDiscardReason"] = "failed-or-cancelled"
+        return draft.result
 
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = enabled

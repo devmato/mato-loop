@@ -38,7 +38,7 @@ from mato_loop_backend.agent.projection import (
     MAX_ATTACHMENT_EXCERPT_CHARACTERS,
     ContextError,
     SummaryResult,
-    _compaction_boundary,
+    _compaction_boundaries,
     _limit_tool_output_tokens,
     _omitted_tool_result,
     _projection_messages,
@@ -236,7 +236,7 @@ async def test_shell_completion_appends_to_the_serialized_provider_prefix(monkey
             None, db, AgentRun(id=recipient, session_id=session.id), session,
             ai_settings=AiSettings(providers=[provider], models=[model]), model=model,
             trust_level=TrustLevel.PRIVATE, settings=_settings(), instance_limits=InstanceLimits(),
-            records=records, system_prompt="System", runtime_instructions=profile, schemas=tools,
+            records=records, system_prompt="System", runtime_instructions=profile,
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
             memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": tools,
                                                          "pseudonymization_enabled": False},
@@ -1560,7 +1560,7 @@ async def test_live_workspace_and_language_changes_preserve_serialized_prefix(se
             ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
             settings=_settings(), instance_limits=InstanceLimits(), records=records,
             system_prompt=system, user_profile={"preferredName": profile_name},
-            runtime_instructions="", schemas=[], offered_tool_names=frozenset({"read"}),
+            runtime_instructions="", offered_tool_names=frozenset({"read"}),
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
             request_options={"provider": provider, "model": model, "tools": [], "pseudonymization_enabled": False},
             attachment_service=AttachmentService,
@@ -1614,7 +1614,7 @@ async def _prepare_prefix_request(session, records, provider, *, host_context=No
         None, db, AgentRun(id=uuid4(), session_id=session.id), session,
         ai_settings=AiSettings(), model=model, trust_level=trust,
         settings=_settings(), instance_limits=InstanceLimits(), records=records,
-        system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
+        system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
         request_options={"provider": provider, "model": model, "tools": [], "target_trust_level": trust},
         attachment_service=attachment_service,
@@ -1737,7 +1737,7 @@ async def test_copilot_usage_calibrates_context_after_a_tool_result():
         projection, _, _ = await build_turn_context(
             None, db, run, session, ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
             settings=_settings(), instance_limits=InstanceLimits(), records=records,
-            system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
+            system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
             request_options={"provider": provider, "model": model, "tools": []},
             attachment_service=AttachmentService,
@@ -1780,7 +1780,7 @@ async def test_copilot_followup_dispatches_with_saved_usage_below_the_raw_budget
         None, db, AgentRun(id=uuid4(), session_id=session.id), session,
         ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
         settings=_settings(), instance_limits=InstanceLimits(), records=records,
-        system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
+        system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
         request_options=options, attachment_service=AttachmentService,
         previous_chat_usage=_last_chat_usage_sample(records),
@@ -2006,7 +2006,7 @@ async def test_readback_makes_progress_under_context_pressure_without_rewriting_
 
     async def build(records):
         return await ContextManager.build(
-            db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+            db, chat_session=session, records=records, system_prompt="System",
             model=model, settings=_settings(), estimate_request=estimate,
             summarize=AsyncMock(side_effect=AssertionError("A shorter readback should fit without compaction")),
             pseudonymization_enabled=pseudonymization_enabled,
@@ -3891,7 +3891,7 @@ async def test_repository_instructions_fit_small_model_request_budget(monkeypatc
         ai_settings=AiSettings(providers=[provider], models=[model]), model=model,
         trust_level=TrustLevel.PRIVATE, settings=_settings(safety_reserve_tokens=512),
         instance_limits=InstanceLimits(), records=records, system_prompt="System", runtime_instructions="",
-        schemas=[], offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
+        offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
         memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": [],
                                                    "target_trust_level": TrustLevel.PRIVATE, "pseudonymization_enabled": False},
         attachment_service=AttachmentService,
@@ -3951,7 +3951,7 @@ async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, 
         projection, _, _ = await build_turn_context(
             None, db, run, session, ai_settings=AiSettings(providers=[provider], models=[model]), model=model,
             trust_level=TrustLevel.PUBLIC, settings=_settings(protected_recent_turns=1, compaction_trigger_ratio=0.67), instance_limits=InstanceLimits(),
-            records=history, system_prompt="System", runtime_instructions="", schemas=tools,
+            records=history, system_prompt="System", runtime_instructions="",
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)],
                 historical_contexts={records[0].id: "Earlier authorized Memory"}),
             user_profile={"preferredName": "Test User"},
@@ -4077,7 +4077,7 @@ async def test_turn_context_uses_server_count_with_local_fallback(monkeypatch, c
         None, db, AgentRun(id=uuid4(), session_id=session.id), session,
         ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE, settings=_settings(),
         instance_limits=InstanceLimits(), records=records,
-        system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
+        system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
         request_options={"provider": provider, "model": model, "tools": []},
         attachment_service=AttachmentService,
@@ -4123,7 +4123,7 @@ async def test_context_updates_follow_tool_result_without_rewriting_prefix(seria
         projection, _, _ = await build_turn_context(
             None, db, run, session, ai_settings=AiSettings(), model=model,
             trust_level=TrustLevel.PRIVATE, settings=_settings(), instance_limits=InstanceLimits(),
-            records=records, system_prompt="System", runtime_instructions="", schemas=[],
+            records=records, system_prompt="System", runtime_instructions="",
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
             memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": []},
             attachment_service=AttachmentService,
@@ -4190,7 +4190,7 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
             SimpleNamespace(_summarize=summarize), db, run, session,
             ai_settings=AiSettings(compaction_model_id=uuid4() if force_checkpoint else None), model=model,
             trust_level=trust_level, settings=_settings(), instance_limits=InstanceLimits(),
-            records=rows, system_prompt="System", runtime_instructions="", schemas=schemas,
+            records=rows, system_prompt="System", runtime_instructions="",
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
             memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": schemas,
                                                         "target_trust_level": trust_level},
@@ -4257,7 +4257,7 @@ async def test_discovered_catalog_appends_changes_and_rebuilds_after_compaction(
             None, db, AgentRun(id=uuid4(), session_id=session.id), session,
             ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PUBLIC, settings=_settings(),
             instance_limits=InstanceLimits(), records=records, system_prompt="System", runtime_instructions="",
-            schemas=schemas, offered_tool_names=frozenset({"call_tool"}),
+            offered_tool_names=frozenset({"call_tool"}),
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
             request_options={"provider": provider, "model": model, "tools": schemas},
             attachment_service=AttachmentService, discovered_tools=catalog,
@@ -4303,7 +4303,7 @@ async def test_final_server_count_refits_optional_automation_context(monkeypatch
         None, db, AgentRun(id=uuid4(), session_id=session.id), session,
         ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE, settings=_settings(),
         instance_limits=InstanceLimits(), records=[_message(session.id, "user", "x" * 8_000)],
-        system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
+        system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
         request_options={"provider": provider, "model": model, "tools": []},
         attachment_service=AttachmentService,
@@ -4333,7 +4333,7 @@ async def test_final_server_count_can_trigger_compaction(monkeypatch):
         trust_level=TrustLevel.PRIVATE, settings=_settings(), instance_limits=InstanceLimits(),
         records=[_message(session.id, "user", "x" * 7_000), _message(session.id, "assistant", "Done."),
                  _message(session.id, "user", "Continue."), call, result],
-        system_prompt="System", runtime_instructions="", schemas=[], offered_tool_names=frozenset(),
+        system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
         request_options={"provider": provider, "model": model, "tools": []},
         attachment_service=AttachmentService,
@@ -4359,7 +4359,7 @@ async def test_session_automations_fit_model_budget_with_compact_catalog(count, 
         trust_level=TrustLevel.PRIVATE, settings=_settings(safety_reserve_tokens=512),
         instance_limits=InstanceLimits(), records=[_message(session.id, "user", "Hello")],
         system_prompt=general_system_prompt(session), runtime_instructions="",
-        schemas=[], offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
+        offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
         memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": [],
                                                    "target_trust_level": TrustLevel.PRIVATE, "pseudonymization_enabled": False},
         attachment_service=AttachmentService,
@@ -5154,8 +5154,13 @@ def _record_prompt(reply, model, tokens=1_000):
     }}}
 
 
-@pytest.mark.parametrize("changed", [None, "history", "provider", "failure", "oversized", "cancelled"])
-async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(changed):
+@pytest.mark.parametrize("changed,discard", [
+    (None, None), ("provider", None), ("model", None), ("overflow", None),
+    ("history", "history-changed"), ("anchor", "anchor-missing"), ("gap", "unsafe-prefix"),
+    ("failure", "failed-or-cancelled"), ("cancelled", "failed-or-cancelled"),
+    ("oversized", "oversized"), ("tail", "tail-too-long"), ("budget", "no-room"),
+])
+async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(changed, discard):
     from mato_loop_backend.agent.background_compaction import background_compactions
 
     session = _session()
@@ -5171,20 +5176,20 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
     scope = (session.user_id, session.id)
     model = _model(context_window_tokens=10_000)
     _record_prompt(records[-1], model)
-    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible")
-
-    def binding():
-        return model.id, provider.config
+    canonical = None
 
     async def estimate(messages):
         ids = {message.get("source_message_id") for message in messages}
-        return (8_500 if len(records) > 4 else 7_000) if str(records[0].id) in ids else 600
+        if str(records[0].id) in ids:
+            return 8_500 if len(records) > 4 and changed != "overflow" else 7_000
+        return 3_000 if changed == "budget" and str(records[2].id) in ids else 600
 
     async def build():
         return await ContextManager.build(
-            db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+            db, chat_session=session, records=records, system_prompt="System",
             model=model, settings=_settings(), estimate_request=estimate,
-            summarize=AsyncMock(), summarize_prefix=summarize_prefix, background_binding=binding,
+            summarize=AsyncMock(), summarize_prefix=summarize_prefix, background_enabled=True,
+            canonical_records=canonical, force_checkpoint=changed == "overflow" and len(records) > 4,
         )
 
     try:
@@ -5197,16 +5202,80 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
         if changed == "history":
             records[0].content = "Edited question"
         elif changed == "provider":
-            provider.config["base_url"] = "https://different.example"
+            model.provider_id = uuid4()
+        elif changed == "model":
+            model.model_id = "other-model"
+        elif changed == "anchor":
+            records[2] = _message(session.id, "user", "Replacement")
+        elif changed == "tail":
+            records[3].content = "x" * 3_500
         records.append(_message(session.id, "user", "Newest question"))
+        if changed == "gap":
+            canonical = [records[0], _message(session.id, "user", "Parallel run"), *records[1:]]
         projection = await build()
-        assert projection.context_summary.covered_through_message_id == records[3 if changed else 1].id
-        assert summarize_prefix.await_count == 1 + int(changed is not None)
+        assert projection.preparation.get("backgroundDiscardReason") == discard
+        covered = 0 if changed == "gap" else 3 if discard else 1
+        assert projection.context_summary.covered_through_message_id == records[covered].id
+        assert summarize_prefix.await_count == 1 + int(discard is not None)
         assert checkpoint_header(projection.context_summary.content)["acceptedPrefix"]
-        if not changed:
-            assert [message.get("source_message_id") for message in projection.messages].count(str(records[3].id)) == 1
+        assert [m["source_message_id"] for m in projection.messages if m.get("source_message_id")] == [
+            str(item.id) for item in records[covered + 1:]]
     finally:
         background_compactions.discard(scope)
+
+
+@pytest.mark.parametrize("change", ["schema", "revoked", "missing-result"])
+async def test_pending_compaction_requires_complete_authorized_history(change):
+    from mato_loop_backend.agent.background_compaction import background_compactions
+
+    session = _session()
+    session.user_id = uuid4()
+    model = _model(context_window_tokens=12_000)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    call = _message(session.id, "assistant", "")
+    call.tool_calls = [{"id": "load", "name": "load_skill", "arguments": {}}]
+    result = _message(session.id, "tool", '{"loaded":true}')
+    result.tool_call_id = "load"
+    result.provider_data = {"_matoloop": {"toolName": "load_skill", "skillLoad": {}}}
+    records = [_message(session.id, "user", "x" * 6_000), call, result,
+               _message(session.id, "user", "More"), _message(session.id, "assistant", "Done")]
+    _record_prompt(records[-1], model)
+    skills = {result.id: '{"authorizedSkill":{"instructions":"restricted text"}}'}
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def summarize(source, limit):
+        if not started.is_set():
+            started.set()
+            await release.wait()
+            if change == "revoked":
+                skills.clear()
+            return SummaryResult("Prepared", None)
+        assert "restricted text" not in source
+        return SummaryResult("Fallback", None)
+
+    build = partial(_build_context, db, chat_session=session, records=records, model=model, settings=_settings(),
+                    summarize=AsyncMock(side_effect=summarize), background_enabled=True,
+                    load_skill_results=AsyncMock(side_effect=lambda ids: dict(skills)))
+    try:
+        initial = await build(system_prompt="Initial", tool_schemas=[])
+        assert initial.preparation["backgroundCompaction"] == "started"
+        await asyncio.wait_for(started.wait(), 2)
+        if change == "missing-result":
+            records.remove(result)
+        records.append(_message(session.id, "user", "Next"))
+        tools = [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}]
+        projection = await asyncio.wait_for(build(system_prompt="Changed", tool_schemas=tools, force_checkpoint=True,
+                                                  on_compaction=lambda *_: release.set()), 5)
+        if change == "schema":
+            assert projection.preparation["backgroundCompaction"] == "reused"
+            assert "Prepared" in projection.context_summary.content
+        else:
+            assert projection.preparation["backgroundDiscardReason"] == ("access-revoked" if change == "revoked" else "unsafe-prefix")
+            assert "Fallback" in projection.context_summary.content
+            assert "restricted text" not in projection.context_summary.content
+    finally:
+        background_compactions.discard((session.user_id, session.id))
 
 
 @pytest.mark.parametrize("failure", [False, True])
@@ -5225,9 +5294,9 @@ async def test_background_compaction_refreshes_on_new_prefix_and_limits_failures
 
     async def build():
         return await ContextManager.build(
-            db, chat_session=session, records=records, system_prompt="System", tool_schemas=[], model=model,
+            db, chat_session=session, records=records, system_prompt="System", model=model,
             settings=_settings(), estimate_request=AsyncMock(return_value=10_000), summarize=AsyncMock(),
-            summarize_prefix=summarize, background_binding=lambda: (model.id,),
+            summarize_prefix=summarize, background_enabled=True,
         )
 
     try:
@@ -5964,7 +6033,8 @@ def test_fitted_summary_preserves_followup_when_output_does_not_fit() -> None:
     )) and "Too much output. " * 50 not in source
 
 
-async def test_background_compaction_reuses_completed_batches_in_one_long_turn():
+@pytest.mark.parametrize("followups,failed", [(0, False), (1, False), (3, False), (1, True)])
+async def test_background_compaction_reuses_completed_batches_across_turns(followups, failed):
     from mato_loop_backend.agent.background_compaction import background_compactions
 
     session = _session()
@@ -5975,7 +6045,7 @@ async def test_background_compaction_reuses_completed_batches_in_one_long_turn()
         records.extend(_tool_segment(session.id, index))
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
-    fitted = AsyncMock(return_value=SummaryResult("Continue checking.", None))
+    fitted = AsyncMock(return_value=SummaryResult("Continue checking.", None), side_effect=TimeoutError() if failed else None)
     model = _model(context_window_tokens=20_000)
     model.characters_per_token = 4  # The retained batches must fit the 40% tail budget.
     _record_prompt(records[-3], model)
@@ -5987,20 +6057,28 @@ async def test_background_compaction_reuses_completed_batches_in_one_long_turn()
 
     async def build():
         return await ContextManager.build(
-            db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
-            model=model, settings=_settings(), estimate_request=estimate, summarize=AsyncMock(),
-            summarize_fitted=fitted, background_binding=lambda: (model.id,),
+            db, chat_session=session, records=records, system_prompt="System",
+            model=model, settings=_settings(protected_recent_turns=2), estimate_request=estimate, summarize=AsyncMock(),
+            summarize_fitted=fitted, background_enabled=True,
         )
 
     try:
         assert not (await build()).compacted
-        records.extend(_tool_segment(session.id, 4)[:2])  # Incomplete batch.
+        records.extend(_tool_segment(session.id, 4)[:3 if followups else 2])
+        for i in range(followups):
+            records.extend([_message(session.id, "assistant", "Done"), _message(session.id, "user", f"Next {i}")])
         projection = await build()
         fitted.assert_awaited_once()
+        if failed:
+            # Both turns are protected. A failed draft must not leave the suffix-only trial projection behind.
+            assert not projection.compacted
+            assert [m["source_message_id"] for m in projection.messages if m.get("source_message_id")] == [str(r.id) for r in records]
+            return
         assert projection.preparation["backgroundCompaction"] == "reused"
         assert fitted.await_args.args[-1] is True
         assert projection.context_summary.covered_through_message_id == records[6].id
-        assert [m.get("source_message_id") for m in projection.messages].count(str(records[0].id)) == 1
+        retained = records[7:] if followups else [records[0], *records[7:]]
+        assert [m["source_message_id"] for m in projection.messages if m.get("source_message_id")] == [str(r.id) for r in retained]
         assert [m["tool_call_id"] for m in projection.messages if m["role"] == "tool"] == [
             f"check-{index}-{part}" for index in (2, 3, 4) for part in range(2)
         ]
@@ -6089,7 +6167,9 @@ def test_compaction_never_covers_pending_parallel_batch_or_later_history() -> No
     pending_start = 4
     records.extend([_message(session.id, "user", "Neue Nachricht"), *_tool_segment(session.id, 2)])
 
-    assert _compaction_boundary(records, len(records), within_turn=True) == pending_start
+    complete = _compaction_boundaries(records, projection_module._ToolHistory(records),
+                                      {item.id: i for i, item in enumerate(records)}, 0, None)
+    assert max(complete) == pending_start
     projected = _projection_messages("System", None, records[pending_start:])
     _assert_whole_tool_pairs(projected)
     assert projected[1]["tool_calls"] == pending[0].tool_calls
@@ -6356,7 +6436,7 @@ async def test_opaque_continuation_compacts_before_final_allocation(
     db.scalar.return_value = None
     summarize = AsyncMock(return_value=SummaryResult("Earlier facts", None))
     projection = await ContextManager.build(
-        db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        db, chat_session=session, records=records, system_prompt="System",
         model=model, settings=_settings(), summarize=summarize, estimate_request=estimate,
     )
     assert projection.compacted is scope_matches
@@ -6427,7 +6507,7 @@ async def test_privacy_expansion_compacts_original_candidates_and_final_request_
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     projection = await ContextManager.build(
-        db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        db, chat_session=session, records=records, system_prompt="System",
         model=model, settings=_settings(), summarize=AsyncMock(return_value=SummaryResult("Earlier facts", None)),
         estimate_request=estimate,
     )
@@ -6532,7 +6612,7 @@ async def test_private_tool_body_size_does_not_distort_history_compaction(
     db.scalar.return_value = None
     summarize = AsyncMock(return_value=SummaryResult("Earlier facts", None))
     projection = await ContextManager.build(
-        db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        db, chat_session=session, records=records, system_prompt="System",
         model=model, settings=_settings(), summarize=summarize, estimate_request=estimate,
     )
     assert projection.compacted is (history_length == 9_000)
@@ -6600,7 +6680,7 @@ async def test_unshortenable_private_tool_body_keeps_privacy_overhead_in_compact
     db.scalar.return_value = None
     summarize = AsyncMock(return_value=SummaryResult("Earlier facts", None))
     projection = await ContextManager.build(
-        db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        db, chat_session=session, records=records, system_prompt="System",
         model=model, settings=settings, summarize=summarize, estimate_request=estimate,
     )
     assert projection.compacted

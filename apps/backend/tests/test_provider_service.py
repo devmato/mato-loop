@@ -2470,7 +2470,7 @@ async def test_long_responses_tool_chain_uses_same_estimate_before_transport(mon
         )).estimated_input_tokens
 
     projection = await ContextManager.build(
-        db, chat_session=session, records=records, system_prompt="Use the browser", tool_schemas=[],
+        db, chat_session=session, records=records, system_prompt="Use the browser",
         model=model, settings=AgentRuntimeSettings(), summarize=summarize, estimate_request=estimate,
     )
     summarize.assert_not_awaited()

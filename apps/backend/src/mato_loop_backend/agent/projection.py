@@ -2360,51 +2360,27 @@ def _repair_tool_pairs(messages: list[dict[str, Any]]) -> None:
         index = cursor
 
 
-def _protected_start(records: list[Message], turns: int) -> int:
-    user_count = 0
-    for index in range(len(records) - 1, -1, -1):
-        if records[index].role == "user":
-            user_count += 1
-            if user_count >= turns:
-                return index
-    return 0
-
-
-def _compaction_boundary(records: list[Message], preferred: int, *, within_turn: bool) -> int:
-    safe = [0]
-    tool_ends = []
-    current_user = max((i for i, item in enumerate(records) if item.role == "user"), default=-1)
-    current_turn = (records[current_user].provider_data or {}).get("_matoloop", {}) if current_user >= 0 else {}
-    current_run = (current_turn.get("continuationRunId") or current_turn.get("turnWorkspace", {}).get("runId")
-                   or current_turn.get("requestId"))
-    index = 0
-    while index < len(records):
-        item = records[index]
-        calls = item.tool_calls if item.role == "assistant" else None
-        if calls:
-            expected = {str(call["id"]) for call in calls if call.get("id")}
-            cursor = index + 1
-            present = set()
-            while cursor < len(records) and records[cursor].role == "tool":
-                present.add(records[cursor].tool_call_id)
-                cursor += 1
-            complete = expected and expected <= present
-            if not complete:
-                # The model projection treats missing results in past runs as interrupted.
-                # Without a separate run binding, a later user message may be live steering.
-                run_id = (item.provider_data or {}).get("_matoloop", {}).get("runId")
-                if (index >= current_user or getattr(item, "_interleaved_review", False)
-                        or not current_run or not run_id or run_id == current_run):
-                    break
-            elif index > current_user:
-                tool_ends.append(cursor)
-            index = cursor
-        else:
-            index += 1
-        safe.append(index)
-    if within_turn and len(tool_ends) > 2:
-        preferred = max(preferred, tool_ends[-3])
-    return max(boundary for boundary in safe if boundary <= preferred)
+def _compaction_boundaries(records: list[Message], history: _ToolHistory, positions: dict[UUID, int],
+                           first: int, host_turn: Message | None, *, recover_before: int = 0) -> Iterator[int]:
+    """Yield gap-free prefixes in model order, never splitting a tool batch."""
+    yield 0
+    high = -1
+    for end, item in enumerate(records, 1):
+        if (getattr(item, "_interleaved_review", False) or getattr(item, "_parallel_history", False)
+                or (host_turn and item.id == host_turn.id)):
+            break
+        if item.tool_calls and len(history.results.get(item.id, {})) != len(item.tool_calls):
+            # Only foreground recovery can treat a different past run as interrupted.
+            if end > recover_before:
+                break
+            turn = (records[recover_before].provider_data or {}).get("_matoloop", {})
+            current = turn.get("continuationRunId") or turn.get("turnWorkspace", {}).get("runId") or turn.get("requestId")
+            run = (item.provider_data or {}).get("_matoloop", {}).get("runId")
+            if not current or not run or run == current:
+                break
+        high = max(high, positions[item.id])
+        if high == first + end - 1 and (end == len(records) or records[end].role != "tool"):
+            yield end
 
 
 _CHECKPOINT_RECENT_OPEN = "\n<recent-context>\n"

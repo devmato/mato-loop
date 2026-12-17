@@ -497,7 +497,7 @@ async def test_summary_replay_preserves_prefix_after_source_deletion(
             embedding_enabled=lambda: False,
         )
         projected = await ContextManager.build(
-            p.db, chat_session=p.current, records=records, system_prompt="System", tool_schemas=[],
+            p.db, chat_session=p.current, records=records, system_prompt="System",
             model=model, settings=runtime_settings, summarize=AsyncMock(), estimate_request=estimate,
             memory_context=turn.current_snapshot.content if turn.current_snapshot else turn.candidates[0][0],
             memory_contexts=turn.historical_contexts,

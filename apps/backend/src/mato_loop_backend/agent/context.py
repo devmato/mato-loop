@@ -20,6 +20,7 @@ from sqlalchemy.orm import selectinload
 import mato_loop_backend.agent.projection as agent_projection
 from mato_loop_backend.agent.background_compaction import (
     MAX_FAILURES,
+    CompactionDraft,
     background_compactions,
     preparation_skip,
 )
@@ -36,6 +37,10 @@ from mato_loop_backend.agent.projection import (
     ToolPreviewCache,
 )
 from mato_loop_backend.agent.repository_instructions import repository_instruction_update
+from mato_loop_backend.agent.skill_context import (
+    UNAVAILABLE_SKILL_LOAD,
+    UNAVAILABLE_SKILL_REFERENCE,
+)
 from mato_loop_backend.media.attachments import AttachmentService, model_attachments
 from mato_loop_backend.models import ChatSession, ContextSummary, Message, MessageAttachment
 from mato_loop_backend.providers.base import (
@@ -410,6 +415,21 @@ def context_digest(content: str) -> str:
     return hashlib.sha256(content.encode()).hexdigest()
 
 
+def _history_digest(prefix: list[Message], previous: ContextSummary | None) -> str:
+    """Detect edits without retaining message bodies or binding a draft to their rendering."""
+    digest = hashlib.sha256()
+    for item in prefix:
+        # Frame raw text by length instead of JSON-escaping potentially large tool outputs.
+        body = item.content.encode()
+        row = (item.id, item.role, len(body), item.tool_calls, item.tool_call_id,
+               (item.provider_data or {}).get("_matoloop", {}).get("runId"), [a.id for a in item.attachments])
+        digest.update(json.dumps(row, sort_keys=True, default=str, ensure_ascii=False).encode())
+        digest.update(body)
+    if previous:
+        digest.update(agent_projection.checkpoint_text(previous.content).encode())
+    return digest.hexdigest()
+
+
 def context_update_text(key: str, content: str, *, replacing: bool) -> str:
     if not content:
         return f"The previous {key} context no longer applies."
@@ -604,7 +624,6 @@ class ContextManager:
         canonical_records: list[Message] | None = None,
         system_prompt: str,
         user_profile: dict[str, Any] | None = None,
-        tool_schemas: list[dict[str, Any]],
         model: ModelConfig,
         settings: AgentRuntimeSettings,
         summarize: SummaryCallback,
@@ -626,7 +645,7 @@ class ContextManager:
         preview_cache: ToolPreviewCache | None = None,
         force_checkpoint: bool = False,
         on_compaction: Callable[[str, int, int], None] | None = None,
-        background_binding: Callable[[], tuple] | None = None,
+        background_enabled: bool = False,
     ) -> ContextProjection:
         """Budget original projections with raw request estimates, before slack and safety."""
         provider_estimate = estimate_request
@@ -890,50 +909,25 @@ class ContextManager:
         )
         fit_goal = min(trigger_tokens, input_budget) - reserved_output_tokens
 
-        first_active = canonical_positions[latest.covered_through_message_id] + 1 if latest else 0
-        def checkpoint_boundary(turns: int, *, within_turn: bool, limit: int | None = None) -> int:
-            boundary = agent_projection._compaction_boundary(
-                active_records, agent_projection._protected_start(active_records, turns), within_turn=within_turn,
-            )
-            if limit is not None:
-                boundary = min(boundary, limit)
-            # Only canonical completed prefixes may become shared durable summaries.
-            boundary = min(boundary, next((i for i, item in enumerate(active_records)
-                if getattr(item, "_interleaved_review", False) or getattr(item, "_parallel_history", False)
-                or (host_turn is not None and item.id == host_turn.id)), len(active_records)))
-            safe = {0}
-            high_position = -1
-            for index, item in enumerate(active_records[:boundary], 1):
-                high_position = max(high_position, canonical_positions[item.id])
-                if high_position == first_active + index - 1:
-                    safe.add(index)
-            boundary = agent_projection._compaction_boundary(active_records, max(safe), within_turn=False)
-            while boundary not in safe:
-                boundary = agent_projection._compaction_boundary(active_records, boundary - 1, within_turn=False)
-            return boundary
-
         target_tokens = min(trigger_tokens, max(256, int(input_budget * settings.compaction_target_ratio)))
         summary_reserve = max(256, target_tokens // 3)
         summary_overhead = math.ceil(2_256 / characters_per_token)
 
-        scope = (chat_session.user_id, chat_session.id) if background_binding is not None else None
+        scope = (chat_session.user_id, chat_session.id)
         limit = input_budget if extending_previews else trigger_tokens
         if force_checkpoint or estimated > limit:
             await fit_new_previews(fit_goal, latest_only=True)
         background = not force_checkpoint and estimated <= limit
-        if background and not scope:
+        if background and not background_enabled:
             return await finish(messages, estimated)
 
-        draft = background_compactions.drafts.get(scope) if scope else None
-        cycle = ""
-        failures = 0
-        if scope:
-            identity = (background_binding(), latest.id if latest else None, active_records[0].id if active_records else None)
-            cycle = context_digest(json.dumps(identity, sort_keys=True, default=str))
-        if draft and (force_checkpoint or draft.cycle != cycle):
-            background_metrics["backgroundDiscardReason"] = "provider-overflow" if force_checkpoint else "cycle-changed"
-            background_compactions.discard(scope)
-            draft = None
+        draft = background_compactions.drafts.get(scope) if background_enabled else None
+        checkpoint_id = latest.id if latest else None
+        base_messages, base_estimate = messages, estimated
+        base_skill_results = skill_results or {}
+
+        def active_skills(results: dict[UUID, str]) -> set[UUID]:
+            return {key for key, value in results.items() if value not in (UNAVAILABLE_SKILL_LOAD, UNAVAILABLE_SKILL_REFERENCE)}
 
         def tail_too_long(boundary: int) -> bool:
             # Count projected conversation, not fixed instructions, tool schemas or hidden preview metadata.
@@ -943,43 +937,115 @@ class ContextManager:
                        for value in (message.get("content"), message.get("tool_calls")) if value)
             return size > trigger_tokens * 0.4
 
+        first = canonical_positions[latest.covered_through_message_id] + 1 if latest else 0
+
+        def safe_cuts(recover_before: int = 0):
+            return agent_projection._compaction_boundaries(
+                active_records, tool_history, canonical_positions, first, host_turn, recover_before=recover_before,
+            )
+
+        def new_boundaries() -> tuple[int, int]:
+            turns = [i for i, item in enumerate(active_records) if item.role == "user"]
+            last_turn = turns[-1] if turns else 0
+            safe = list(safe_cuts(0 if background else last_turn))
+            batches = [i for i in safe if i > last_turn and active_records[i - 1].id in tool_history.names]
+            count = settings.protected_recent_turns
+            preferred = max(batches[-3] if len(batches) >= 3 else 0, turns[-count] if len(turns) >= count else 0)
+            boundary = max(i for i in safe if i <= preferred)
+            fallback = max(i for i in safe if i <= last_turn)
+            if force_checkpoint and not boundary:
+                boundary = fallback
+                if not boundary:
+                    raise ContextError("agent.contextWindowExceeded")
+            return boundary, fallback
+
+        async def fit_suffix(start: int) -> None:
+            nonlocal messages, estimated
+            if start or latest:
+                messages, estimated = await project(None, active_records[start:])
+                await fit_new_previews(max(0, target_tokens - summary_reserve - summary_overhead))
+            else:
+                messages, estimated = base_messages, base_estimate
+                if estimated > input_budget:
+                    await fit_new_previews(fit_goal)
+
+        result = None
+        if draft:
+            held = next((i for i, item in enumerate(active_records) if item.id == draft.keep_id), 0)
+            discard = None
+            if draft.checkpoint_id != checkpoint_id:
+                discard = "cycle-changed"
+            elif not held or active_records[0].id != draft.first_id:
+                discard = "anchor-missing"
+            elif not draft.skill_ids <= active_skills(base_skill_results):
+                discard = "access-revoked"
+            elif background:
+                if not draft.failed and not tail_too_long(held):
+                    return await finish(messages, estimated)
+            elif tail_too_long(held):
+                discard = "tail-too-long"
+            elif held not in safe_cuts():
+                discard = "unsafe-prefix"
+            elif _history_digest(active_records[:held], latest) != draft.history_digest:
+                discard = "history-changed"
+            if discard:
+                background_metrics["backgroundDiscardReason"] = discard
+                background_compactions.discard(scope)
+                draft = None
+
         if background:
-            if draft and not draft.failed and not tail_too_long(draft.boundary):
-                return await finish(messages, estimated)
             skip = preparation_skip(active_records, model, latest.created_at if latest else None, estimated, trigger_tokens)
             if skip:
                 if skip != "below-lead":
                     background_metrics["backgroundSkipReason"] = skip
                 return await finish(messages, estimated)
 
-        trigger_estimate = estimated
-        protected_start = checkpoint_boundary(settings.protected_recent_turns, within_turn=True)
-        if background:
-            if draft:
-                failures = draft.failures
-                if failures >= MAX_FAILURES or protected_start <= draft.boundary:
-                    background_metrics["backgroundSkipReason"] = "failure-limit" if failures >= MAX_FAILURES else "same-prefix"
-                    return await finish(messages, estimated)
-            if not protected_start or tail_too_long(protected_start):
+            boundary, _ = new_boundaries()
+            failures = draft.failures if draft else 0
+            if draft and (failures >= MAX_FAILURES or boundary <= held):
+                background_metrics["backgroundSkipReason"] = "failure-limit" if failures >= MAX_FAILURES else "same-prefix"
+                return await finish(messages, estimated)
+            if not 0 < boundary < len(active_records) or tail_too_long(boundary):
                 return await finish(messages, estimated)
             if draft:
                 background_metrics["backgroundDiscardReason"] = "failed" if draft.failed else "tail-too-long"
                 background_compactions.discard(scope)
-                draft = None
-        elif draft:
-            safe = checkpoint_boundary(settings.protected_recent_turns, within_turn=True, limit=draft.boundary)
-            if safe != draft.boundary or tail_too_long(draft.boundary):
-                background_metrics["backgroundDiscardReason"] = "boundary-changed" if safe != draft.boundary else "tail-too-long"
-                background_compactions.discard(scope)
-                draft = None
-        if force_checkpoint and not protected_start:
-            protected_start = checkpoint_boundary(1, within_turn=True)
-            if not protected_start:
-                raise ContextError("agent.contextWindowExceeded")
-        base_messages = messages
-        base_skill_results = skill_results or {}
+        else:
+            boundary, last_turn = (held, 0) if draft else new_boundaries()
+            if (boundary or latest) and on_compaction is not None:
+                on_compaction(checkpoint_reason, estimated, trigger_tokens)
+            await fit_suffix(boundary)
+            if draft:
+                available = target_tokens - estimated - summary_overhead
+                if available <= 0:
+                    background_metrics["backgroundDiscardReason"] = "no-room"
+                    background_compactions.discard(scope)
+                else:
+                    result = await background_compactions.take(scope, draft, background_metrics)
+                    if (draft.skill_ids and load_skill_results
+                            and not draft.skill_ids <= active_skills(await load_skill_results(draft.skill_ids))):
+                        background_metrics["backgroundDiscardReason"] = "access-revoked"
+                        result = None
+                        base_messages, base_estimate = await project(latest, active_records)
+                        base_skill_results = skill_results or {}
+                tokens = agent_projection.estimate_tokens(result.content, characters_per_token) if result else 0
+                if result and tokens <= available:
+                    background_metrics["backgroundCompaction"] = "reused"
+                    summary_reserve = max(summary_reserve, tokens)
+                else:
+                    if result:
+                        background_metrics["backgroundDiscardReason"] = "oversized"
+                        result = None
+                    boundary, last_turn = new_boundaries()
+                    if boundary != held:
+                        await fit_suffix(boundary)
+            if estimated > input_budget and last_turn > boundary:
+                boundary = last_turn
+                await fit_suffix(boundary)
 
-        def prepare(prefix, suffix):
+        prefix, suffix = active_records[:boundary], active_records[boundary:]
+        compacted = bool(prefix or latest)
+        if compacted:
             # Use projected session history. Omit inactive skill results because their
             # separate availability notice is not part of the transcript.
             wire_history = {message.get("source_message_id"): message
@@ -1002,6 +1068,9 @@ class ContextManager:
                     entry.provider_data = {"_matoloop": {"runId": run_id}} if run_id else {}
                     transcript.append(entry)
             tools = agent_projection._summary_tool_context(transcript)
+
+        reason = None
+        if compacted and result is None:
             # Keep the worker independent of the run's ORM objects and transaction.
             previous = SimpleNamespace(content=latest.content, is_fallback=latest.is_fallback) if latest else None
 
@@ -1015,10 +1084,11 @@ class ContextManager:
                 reason = "no-prefix"
             elif current_user is not None and any(item.id == current_user.id for item in prefix):
                 reason = "current-user"
+            elif any(m.get("_host_inactive_skill_result") or m.get("_host_inactive_checkpoint_skills") for m in base_messages[:cut]):
+                reason = "inactive-skill"
             elif agent_projection._PROTECTED_RESULTS.intersection(tools[0].values()):
                 reason = "reference-only-tool-result"
             else:
-                reason = None
                 wire_prefix = [dict(message) for message in base_messages[:cut]]
                 agent_projection._strip_projection_metadata(wire_prefix)
 
@@ -1038,57 +1108,15 @@ class ContextManager:
                     return replace(result, content=merged)
                 return result
 
-            fingerprint = None
-            if (background or draft) and transcript:
-                # Bind both the fitted transcript and the extra inputs visible to prefix requests.
-                payload = (cycle, [item.id for item in prefix],
-                           fit_source(None), wire_prefix, tool_schemas if wire_prefix else None)
-                fingerprint = context_digest(json.dumps(payload, sort_keys=True, default=str, ensure_ascii=False))
-            return generate, fingerprint, reason, transcript, tools
+            if background:
+                if transcript:
+                    sources = active_skills(base_skill_results).difference(item.id for item in suffix)
+                    candidate = CompactionDraft(prefix[0].id, suffix[0].id, checkpoint_id, _history_digest(prefix, latest),
+                                                sources, failures)
+                    if background_compactions.start(scope, candidate, generate):
+                        background_metrics["backgroundCompaction"] = "started"
+                return await finish(messages, estimated)
 
-        # Try the held boundary first. A stale or oversized draft falls through to the current one.
-        boundary = draft.boundary if draft else protected_start
-        if not background and (boundary or latest) and on_compaction is not None:
-            on_compaction(checkpoint_reason, trigger_estimate, trigger_tokens)
-        result = None
-        while True:
-            prefix, suffix = active_records[:boundary], active_records[boundary:]
-            if not background and (prefix or latest):
-                messages, estimated = await project(None, suffix)
-                await fit_new_previews(max(0, target_tokens - summary_reserve - summary_overhead))
-            elif estimated > input_budget:
-                await fit_new_previews(fit_goal)
-            if estimated > input_budget and not draft:
-                later = checkpoint_boundary(1, within_turn=False)
-                if later > boundary:
-                    boundary = later
-                    continue
-            if not prefix and (background or latest is None):
-                break
-            generate, fingerprint, reason, transcript, tools = prepare(prefix, suffix)
-            if background and fingerprint and background_compactions.start(
-                scope, boundary, fingerprint, generate, cycle=cycle, failures=failures,
-            ):
-                background_metrics["backgroundCompaction"] = "started"
-            if draft:
-                available = target_tokens - estimated - summary_overhead
-                result = await background_compactions.take(scope, draft, fingerprint if available > 0 else None, background_metrics)
-                tokens = agent_projection.estimate_tokens(result.content, characters_per_token) if result else 0
-                if not result or tokens > available:
-                    if result:
-                        background_metrics["backgroundDiscardReason"] = "oversized"
-                    draft = result = None
-                    if boundary != protected_start or estimated > input_budget:
-                        boundary = protected_start
-                        continue
-                else:
-                    background_metrics["backgroundCompaction"] = "reused"
-                    summary_reserve = max(summary_reserve, tokens)
-            break
-
-        if background:
-            return await finish(messages, estimated)
-        compacted = bool(prefix or latest)
         if compacted:
             # Keep the newest completed messages as bounded text beside the summary.
             tail_tokens = max(0, min(15_000, target_tokens - estimated - summary_reserve - summary_overhead))
