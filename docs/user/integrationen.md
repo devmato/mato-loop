@@ -74,6 +74,8 @@ Bei einem aktiven Konto erscheint **E-Mail** im Control Center. Wähle einen Ord
 
 Die Kontorechte unterscheiden Lesen, Entwürfe verwalten, Senden und Löschen. IMAP-Ordner besitzen keine eigenen Rechte.
 
+Bitte den Agenten im Chat, einen vorhandenen Entwurf zu ändern, statt einen neuen zu erstellen. Nenne zum Wiederfinden bei Bedarf Konto und Betreff. Bei IMAP sind Klartextentwürfe auf Servern mit `UIDPLUS` bearbeitbar. Die Änderung allein versendet keine E-Mail.
+
 Im Chat kannst du einen empfangenen Anhang in der **Ablage** speichern und ihn von dort zum Beispiel in Paperless importieren lassen. Nenne für einen Download auf den ausgewählten Computer den Zielpfad oder den Arbeitsordner. Vorhandene Dateien werden nicht überschrieben.
 
 Für ausgehende Anhänge nenne die Dateien aus der **Ablage** oder von **Computer-Dateien**. Der Agent kann sie an einen neuen oder bestehenden Entwurf hängen und den Entwurf anschließend mit der üblichen Versandfreigabe senden. Beim bloßen Anhängen bleiben Empfänger, Nachricht und vorhandene Anhänge erhalten. Dateien und Mailkonto benötigen jeweils eigene Freigaben; die Größen- und Anzahlgrenzen der Instanz gelten weiter.

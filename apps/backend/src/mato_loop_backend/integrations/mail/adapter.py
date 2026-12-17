@@ -1127,7 +1127,8 @@ MAIL_SHARED_TOOLS = (
     ),
     _tool(
         "mail_create_draft",
-        "Create a plain-text email draft. Omit mailbox to use the account's Drafts folder; "
+        "Create a new plain-text email draft. To revise an existing draft, use mail_update_draft instead. "
+        "Omit mailbox to use the account's Drafts folder; "
         "an explicit mailbox must have the Drafts role, not INBOX. "
         "Pass optional attachments as file references from files or the selected computer. Use mail_send_draft to send it.",
         MailCreateDraftArguments,
@@ -1150,7 +1151,11 @@ MAIL_SHARED_TOOLS = (
     ),
     _tool(
         "mail_update_draft",
-        "Replace a previously returned plain-text email draft.",
+        "Edit an existing plain-text email draft without sending it. Pass its latest message_token. "
+        "If the reference is missing or stale, find the draft with mail_list_folders and mail_search in the Drafts folder. "
+        "Pass the complete recipients, subject and body; read the draft first if any of these are unknown. "
+        "Existing attachments are kept. Use the returned messageToken for later edits or sending. "
+        "If the outcome is uncertain, inspect Drafts before trying again; do not create a new draft as a fallback.",
         MailUpdateDraftArguments,
         mail_update_draft,
         _DRAFTS,

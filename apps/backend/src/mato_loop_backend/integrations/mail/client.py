@@ -717,11 +717,7 @@ class MailClient:
     def _safe_delete(
         cls, client: imaplib.IMAP4, locator: MessageLocator, *, trash: str | None
     ) -> None:
-        capabilities = {
-            value.decode("ascii", errors="ignore").upper()
-            for value in client.capabilities
-            if isinstance(value, bytes)
-        }
+        capabilities = client.capabilities
         if "MOVE" in capabilities and trash and trash != locator.mailbox:
             status, _data = client.uid(
                 "MOVE", str(locator.uid), _imap_mailbox(trash)
@@ -787,12 +783,7 @@ class MailClient:
             current = self._select(client, locator.mailbox, readonly=False)
             if current != locator.uidvalidity:
                 raise MailError("mail.staleReference")
-            capabilities = {
-                value.decode("ascii", errors="ignore").upper()
-                for value in client.capabilities
-                if isinstance(value, bytes)
-            }
-            if "UIDPLUS" not in capabilities:
+            if "UIDPLUS" not in client.capabilities:
                 raise MailError("mail.operationUnsupported")
             status, data = client.uid(
                 "FETCH", str(locator.uid), "(UID RFC822.SIZE BODY.PEEK[])"
@@ -812,7 +803,10 @@ class MailClient:
                 locator.mailbox,
                 patch(existing),
             )
-            self._safe_delete(client, locator, trash=None)
+            try:
+                self._safe_delete(client, locator, trash=None)
+            except MailError as exc:
+                raise MailError("mail.outcomeUnknown") from exc
             return replacement
 
     async def update_draft(

@@ -719,14 +719,16 @@ def test_message_and_attachment_tokens_are_opaque_and_revision_bound() -> None:
         )
 
 
-async def test_imap_delete_uses_uid_expunge_and_never_global_expunge(monkeypatch) -> None:
+@pytest.mark.parametrize("operation", ["delete", "edit_draft"])
+async def test_imap_mutation_uses_uid_expunge_and_never_global_expunge(monkeypatch, operation) -> None:
     calls = []
+    draft = build_message(from_address="user@example.com", to=(), subject="Draft", body="Text")
 
     class FakeImap:
-        capabilities = (b"IMAP4rev1", b"UIDPLUS")
+        capabilities = ("IMAP4REV1", "UIDPLUS")
 
         def list(self):
-            return "OK", [b'(\\HasNoChildren) "/" "INBOX"']
+            return "OK", [b'(\\HasNoChildren) "/" "INBOX"', b'(\\Drafts) "/" "Drafts"']
 
         def select(self, mailbox, readonly=False):
             calls.append(("SELECT", mailbox, readonly))
@@ -738,7 +740,12 @@ async def test_imap_delete_uses_uid_expunge_and_never_global_expunge(monkeypatch
 
         def uid(self, *arguments):
             calls.append(arguments)
+            if arguments[0] == "FETCH":
+                return "OK", [(f"1 (UID 42 RFC822.SIZE {len(draft)}".encode(), draft)]
             return "OK", [b""]
+
+        def append(self, mailbox, flags, date, raw):
+            return "OK", [b"[APPENDUID 17 43]"]
 
         def expunge(self):
             raise AssertionError("global EXPUNGE must not be called")
@@ -750,7 +757,11 @@ async def test_imap_delete_uses_uid_expunge_and_never_global_expunge(monkeypatch
         yield FakeImap()
 
     monkeypatch.setattr(client, "_imap", imap)
-    await client.delete_message(MessageLocator("INBOX", 17, 42))
+    if operation == "edit_draft":
+        replacement = await client.update_draft(MessageLocator("Drafts", 17, 42), draft)
+        assert replacement == MessageLocator("Drafts", 17, 43)
+    else:
+        await client.delete_message(MessageLocator("INBOX", 17, 42))
 
     assert ("STORE", "42", "+FLAGS.SILENT", "(\\Deleted)") in calls
     assert ("EXPUNGE", "42") in calls
