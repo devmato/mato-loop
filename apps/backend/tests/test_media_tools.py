@@ -215,7 +215,7 @@ async def test_disabled_media_tool_is_rejected_before_provider(
         "error": {
             "code": "tool.unavailable",
             "message": "The tool is unavailable.",
-            "params": {"reason": "capability_unavailable", "executed": False},
+            "params": {"reason": "media_disabled", "executed": False},
         }
     }
     generate.assert_not_awaited()

@@ -70,6 +70,7 @@ def test_changed_file_error_has_controlled_fallback() -> None:
 
 
 def test_file_access_errors_have_controlled_fallbacks() -> None:
+    assert describe_error("file.pathNotFound").message == "Path not found. Check the selected root and parent directory."
     assert describe_error("file.accessDenied").message == "Access to the file was denied."
     assert describe_error("file.unavailable").message == "The file is unavailable."
     assert describe_error("file.symlinkForbidden").message == "This file operation does not follow symbolic links."

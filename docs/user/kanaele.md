@@ -283,6 +283,8 @@ ordnet diese Schreibweise automatisch demselben Befehl zu. In Telegram stehen
 folgende Befehle zur Verfügung:
 
 - `/git_init`: Git im gewählten Workspace anlegen, ohne Commit oder Veröffentlichung.
+- `/git_plan`: Technischen Umsetzungsplan im Chat erstellen, ohne Änderungen vorzunehmen.
+- `/git_explore`: Eine Frage zur Codebasis anhand von Fundstellen beantworten, ohne Dateien zu ändern.
 - `/git_implement`, `/git_check`, `/git_complete`, `/git_publish` und `/git_publish_pr`: [Schritte für den besprochenen Plan](git-und-worktrees.md#nach-einer-umsetzung-automatisch-abschlieen), vom Umsetzen bis zur Veröffentlichung. Der PR ist die Alternative zum lokalen Merge und Push. `/git_open_pr` funktioniert weiterhin als Alias.
 - `/git_review` (**Prüfen**): Änderungen einschließlich noch nicht übernommener Commits prüfen, ohne Projektdateien zu ändern.
 - `/git_finish` (**Abschließen**): Fehlende oder veraltete Reviews und betroffene Checks ergänzen, sichere Korrekturen innerhalb der Aufgabe und nötige Aufgabencommits erledigen. Auf dem konfigurierten Zielbranch endet der Auftrag lokal; sonst folgt die getrennte Worktree-Integration per Rebase nur bei Bedarf und Fast-forward. Kein Push.

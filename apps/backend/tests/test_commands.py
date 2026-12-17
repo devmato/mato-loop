@@ -79,8 +79,9 @@ async def test_browser_and_telegram_share_portable_coding_commands(monkeypatch):
     assert dict(row for _, rows in help_sections for row in rows)["/use <ID>"] == web["use"]["description"] == telegram["use"]
     assert web["git-publish-pr"]["group"] == "git-workflows"
     assert [item["label"] for item in catalog if item["group"] == "git-workflows"] == [
-        "Umsetzen", "Prüfen", "Lokal mergen", "Mergen & pushen", "Pull Request",
+        "Planen", "Umsetzen", "Prüfen", "Lokal mergen", "Mergen & pushen", "Pull Request",
     ]
+    assert telegram["git_plan"] == web["git-plan"]["description"]
     assert web["git-review"]["group"] == web["git-push"]["group"] == "git-actions"
     assert "git-open-pr" not in web and "git_open_pr" not in telegram
 
@@ -151,8 +152,11 @@ def test_git_reviews_share_risk_and_simplicity_criteria_without_optional_blocker
     instructions = parse_command(f"/{name}").instructions
     assert instructions.count(REVIEW_INSTRUCTIONS) == 1
     assert all(text in instructions for text in (
+        "diff and new files", "producer to consumer", "Reuse unchanged evidence", "recheck the uncertain scope",
+        "Run required checks not covered by valid results",
         REVIEW_INSTRUCTIONS, "concurrency and scaling at the expected load", "missing tests for risky logic",
         "significant performance problems", "smallest complete fix", "Optional simplifications do not block integration",
+        "Require simplification only if the change creates a concrete, substantial maintenance burden",
     ))
     assert "unresolved findings" not in instructions and "Stop on concrete findings" not in instructions
 
@@ -338,6 +342,23 @@ async def test_publish_uses_origin_as_fallback_for_legacy_session_without_select
     monkeypatch.setattr("mato_loop_backend.sessions.git_commands.inspect_repository", AsyncMock(return_value=info))
     command = await prepare_command(AsyncMock(), session, parse_command("/git-publish"))
     assert (command["context"]["remote"], command["context"]["remoteIsFallback"]) == ("origin", True)
+
+
+async def test_git_plan_stays_read_only_and_implementation_reviews_the_result():
+    session = ChatSession(id=uuid4(), agent_profile_id=PLAN_PROFILE_ID)
+    invocation = "/git_plan@my_bot Auswahl ohne Wartezeit"
+    definition = parse_command(invocation)
+    assert definition is parse_command("/git-plan")
+    assert command_profile_id(definition, PLAN_PROFILE_ID) == PLAN_PROFILE_ID
+    plan = await prepare_command(AsyncMock(), session, definition, invocation)
+    assert plan["context"]["arguments"] == "Auswahl ohne Wartezeit"
+    assert "Do not implement, run tests, create a plan file" in plan["prompt"]
+    assert "detailed implementation plan directly in the chat" in plan["prompt"]
+    assert "acceptance criteria and how to verify them" in plan["prompt"]
+    implement = await prepare_command(AsyncMock(), session, parse_command("/git-implement"))
+    assert "Review the integrated result" in implement["prompt"]
+    assert "Fix required in-scope issues" in implement["prompt"]
+    assert "Do not commit, merge, push or create a PR" in implement["prompt"]
 
 
 async def test_workflow_check_requires_implementation_even_without_a_diff():
@@ -608,9 +629,9 @@ async def test_git_commands_are_prepared_without_git_prerequisites(monkeypatch, 
     assert task["instructions"].count(IMPLEMENT_PLAN) == int(
         name in {"git-implement", "git-check", "git-complete", "git-publish", "git-publish-pr"}
     )
-    has_review_or_implementation = name not in {"git-init", "git-remote", "git-commit", "git-push", "git-sync"}
+    has_review_or_implementation = name not in {"git-plan", "git-explore", "git-init", "git-remote", "git-commit", "git-push", "git-sync"}
     assert task["instructions"].count(REUSE_CHECKS) == int(has_review_or_implementation)
-    assert (COMMIT_OUTPUT in task["instructions"]) == (name not in {"git-init", "git-remote", "git-review", "git-implement", "git-check"})
+    assert (COMMIT_OUTPUT in task["instructions"]) == (name not in {"git-plan", "git-explore", "git-init", "git-remote", "git-review", "git-implement", "git-check"})
     assert ((
         "Require a separate task worktree; an attached source branch must differ from the target. "
     ) in task["instructions"]) == (name in {"git-merge", "git-pr", "git-publish-pr", "git-finish", "git-complete", "git-publish"})

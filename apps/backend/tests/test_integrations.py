@@ -1193,9 +1193,11 @@ async def test_searxng_supports_image_search(monkeypatch) -> None:
     )
 
 
-async def test_searxng_rejects_oversized_streamed_responses(monkeypatch) -> None:
+@pytest.mark.parametrize("status", [200, 429])
+async def test_searxng_rejects_oversized_streamed_responses(monkeypatch, status) -> None:
     response = _StreamResponse(
         None,
+        status_code=status,
         raw=b"x" * (search_module.MAX_SEARCH_RESPONSE_BYTES + 1),
     )
     client = AsyncMock()
@@ -1209,7 +1211,9 @@ async def test_searxng_rejects_oversized_streamed_responses(monkeypatch) -> None
     with pytest.raises(SearchIntegrationError) as exc_info:
         await searxng_client.search_with_provider(_searxng(), "MatoLoop")
 
-    assert exc_info.value.code == "integration.invalidResponse"
+    assert (exc_info.value.code, exc_info.value.status_code) == (
+        ("integration.rateLimited", 429) if status == 429 else ("integration.invalidResponse", None)
+    )
 
 
 async def test_searxng_rejects_compressed_responses(monkeypatch) -> None:

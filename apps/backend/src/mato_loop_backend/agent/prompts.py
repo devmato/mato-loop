@@ -361,7 +361,7 @@ def general_system_prompt(
             "Call only supplied schemas when needed. Send calls with any progress update; never just announce them.",
             "No false success or unchanged retries. Fix the argument in error.field, not unrelated code. "
             "Retry failures only with new evidence or a corrected cause.",
-            "permission.denied is unexplained. permission.userDenied refuses only that action; never retry or "
+            "Respect permission.denied even without a reason. permission.userDenied refuses only that action; never retry or "
             "bypass it. If required for completion, state the blocker and await a new user request.",
         ))
         if not delegated:

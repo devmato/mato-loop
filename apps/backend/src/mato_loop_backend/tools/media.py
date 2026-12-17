@@ -74,7 +74,7 @@ async def _authorize_media(
         capability,
     )
     if policy == ToolExecutionPolicy.DISABLED:
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("media_disabled")
     if policy == ToolExecutionPolicy.ASK:
         allowed = await tools_access.allow(
             context,
@@ -104,7 +104,7 @@ async def _authorize_media(
             )
             == ToolExecutionPolicy.DISABLED
         ):
-            return ToolResult.error("tool.unavailable")
+            return ToolResult.unavailable("media_disabled")
     return None
 
 
@@ -132,7 +132,7 @@ async def _generate_image(
         user_id=context.session.user_id,
     )
     if not _media_target_matches_binding(context, target):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("media_model_changed")
     target_trust_level = target.model.trust_level or target.provider.trust_level
     if error := await _authorize_media(
         context, "media.generate.image", target
@@ -286,7 +286,7 @@ async def _edit_image(
         user_id=context.session.user_id,
     )
     if not _media_target_matches_binding(context, target):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("media_model_changed")
     target_trust_level = target.model.trust_level or target.provider.trust_level
     sources = []
     source_files = []
@@ -492,10 +492,10 @@ async def read_audio_video(
         )
 
     if not enabled():
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("media_disabled")
     context.tool_settings = await tools_access.profile_tool_settings(context)
     if not enabled():
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("media_disabled")
     if transcription is not None:
         if error := await _authorize_media(
             context, "media.transcribe.audio", transcription,
@@ -504,7 +504,7 @@ async def read_audio_video(
         ):
             return error
         if not enabled():
-            return ToolResult.error("tool.unavailable")
+            return ToolResult.unavailable("media_disabled")
     # A model may have changed while waiting for file or transcription approval.
     ai = await load_effective_ai(context.db, context.session.user_id)
     if kind == "audio":
@@ -515,9 +515,9 @@ async def read_audio_video(
         if current is None:
             current = next(iter(resolve_video_vision_targets(ai, active_model_id=context.model_id)), None)
         if transcription and resolve_audio_target(ai, active_model_id=context.model_id, speech=True) != transcription:
-            return ToolResult.error("tool.unavailable")
+            return ToolResult.unavailable("media_model_changed")
     if current != target:
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("media_model_changed")
     try:
         if kind == "audio":
             result = await context.audio_analysis_handler(

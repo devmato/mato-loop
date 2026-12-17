@@ -86,10 +86,6 @@ def _rejected_arguments(*, field: str | None = None, params: dict[str, Any] | No
     return result
 
 
-def _unavailable(reason: str) -> ToolResult:
-    return ToolResult.error("tool.unavailable", params={"reason": reason, "executed": False})
-
-
 async def execute_definition(
     self, call: ToolCall, context: ToolContext, tool: BoundTool, *, permissions_only: bool = False,
 ) -> ToolResult:
@@ -107,16 +103,16 @@ async def execute_definition(
         })
 
     if not _tool_available(definition.name, context.tool_settings):
-        return _unavailable("tool_disabled")
+        return ToolResult.unavailable("tool_disabled")
 
     async def refresh_access() -> ToolResult | None:
         from mato_loop_backend.tools.access import profile_tool_settings
 
         context.tool_settings = await profile_tool_settings(context)
         if context.tool_settings._agent_profile_unavailable:
-            return _unavailable("profile_unavailable")
+            return ToolResult.unavailable("profile_unavailable")
         if not _tool_available(definition.name, context.tool_settings):
-            return _unavailable("tool_disabled")
+            return ToolResult.unavailable("tool_disabled")
         return None
 
     async def integrations_current(ids: tuple[str, ...]) -> bool:
@@ -193,12 +189,12 @@ async def execute_definition(
     if tool.source_id is not None and not await integrations_current((tool.source_id,)):
         return binding_unavailable()
     if definition.requires_memory and not context.memory_read_enabled:
-        return _unavailable("memory_read_unavailable")
+        return ToolResult.unavailable("memory_read_unavailable")
     if definition.requires_memory_write and not context.memory_write_enabled:
-        return _unavailable("memory_write_unavailable")
+        return ToolResult.unavailable("memory_write_unavailable")
     if definition.required_capability == "project.coding":
         if context.session.project_id is None:
-            return _unavailable("project_required")
+            return ToolResult.unavailable("project_required")
     elif definition.required_capability is not None:
         try:
             current_settings, _profile = await load_agent_profile_tools(
@@ -208,7 +204,7 @@ async def execute_definition(
                 context.model_trust_level,
             )
         except AgentProfileUnavailable:
-            return _unavailable("profile_unavailable")
+            return ToolResult.unavailable("profile_unavailable")
         from mato_loop_backend.agent.subagents import apply_delegation_ceiling
 
         context.tool_settings = apply_delegation_ceiling(
@@ -223,7 +219,11 @@ async def execute_definition(
                 ai_settings, active_model_id=context.model_id
             ),
         ):
-            return _unavailable("capability_unavailable")
+            if definition.required_capability.startswith("media.") and self._policy_resolver is not None:
+                if self._policy_resolver(context.tool_settings, definition.required_capability) == ToolExecutionPolicy.DISABLED:
+                    return ToolResult.unavailable("media_disabled")
+                return ToolResult.unavailable("media_model_unavailable")
+            return ToolResult.unavailable("capability_unavailable")
     raw_arguments = call.arguments
     omitted_field = _omitted_file_argument(call.name, raw_arguments)
     if omitted_field is not None:
@@ -248,7 +248,7 @@ async def execute_definition(
     except DynamicToolArgumentsError as exc:
         return _rejected_arguments(field=exc.field, params=exc.params)
     except (SchemaError, Unresolvable):
-        return _unavailable("invalid_schema")
+        return ToolResult.unavailable("invalid_schema")
     except (ValidationError, JsonSchemaValidationError) as exc:
         for error in exc.errors(include_url=False, include_input=False) if isinstance(exc, ValidationError) else ():
             if error["type"] == "question_placeholder_not_allowed":
@@ -287,7 +287,7 @@ async def execute_definition(
             return await authorize_session_requests(context, await builtin_permissions(arguments, context, call.name))
         if definition.actions and bound_ids:
             if definition.authorization_factory is None:
-                return _unavailable("authorization_unavailable")
+                return ToolResult.unavailable("authorization_unavailable")
             resource_key = None
             if definition.resource_argument is not None:
                 resource_key = getattr(arguments, definition.resource_argument, None)
@@ -321,7 +321,7 @@ async def execute_definition(
             if not definition.actions_satisfied(
                 {request.capability for request in requests}
             ):
-                return _unavailable("authorization_unavailable")
+                return ToolResult.unavailable("authorization_unavailable")
             if resource_key is not None:
                 if self._policy_resolver is not None and any(
                     self._policy_resolver(
@@ -426,7 +426,7 @@ async def execute_definition(
     ) as exc:
         if isinstance(exc, ExecutionClientError) and exc.code == "tool.invalidArguments":
             return _rejected_arguments(field=exc.field, params=exc.params)
-        if isinstance(exc, (ArcaneError, TbsDeskError)):
+        if isinstance(exc, (ArcaneError, TbsDeskError, SearchIntegrationError)):
             params = exc.params if isinstance(exc, ArcaneError) else None
             return ToolResult.error(exc.code, params=params or remote_error_params(exc.status_code))
         return ToolResult.error(

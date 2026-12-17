@@ -49,7 +49,7 @@ async def search_with_provider(
             headers={"Accept-Encoding": "identity"},
         ) as response:
             if response.status_code >= 400:
-                raise SearchIntegrationError(_http_error_code(response.status_code))
+                raise SearchIntegrationError(_http_error_code(response.status_code), status_code=response.status_code)
             if response.headers.get("Content-Encoding", "identity").lower() not in {
                 "",
                 "identity",

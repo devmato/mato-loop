@@ -58,6 +58,9 @@ describe('API error messages', () => {
     ['tool.invalidArguments', 'invalid_type', 'Ein Tool-Argument hat den falschen Datentyp. Feld: patchText.'],
     ['tool.invalidArguments', 'too_long', 'Ein Tool-Argument ist länger als erlaubt oder enthält zu viele Einträge. Feld: patchText.'],
     ['tool.unavailable', 'project_required', 'Dieses Tool benötigt eine Sitzung in einem Projekt.'],
+    ['tool.unavailable', 'media_disabled', 'Diese Medienaktion ist deaktiviert.'],
+    ['permission.denied', 'external_access_disabled', 'Der Zugriff auf externe Pfade ist deaktiviert.'],
+    ['permission.denied', 'private detail', 'Die Tool-Aktion wurde nicht erlaubt.'],
     ['integration.requestFailed', 'remote_rejected', 'Die Integration hat die Anfrage abgelehnt. Prüfe die Eingaben und die Anforderungen des Dienstes.']
   ])('explains %s with reason %s without exposing external details', (code, reason, expected) => {
     expect(apiErrorMessage({ error: { code, field: 'patchText', params: { reason, hint: 'private detail' } } })).toBe(expected)

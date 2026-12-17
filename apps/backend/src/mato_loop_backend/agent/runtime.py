@@ -1969,6 +1969,9 @@ class AgentRuntime:
         authorization_inputs: _AuthorizationInputs | None = None,
         checked_execution_agent: ExecutionAgent | None = None,
     ) -> PermissionDecision:
+        if approval_resolution is not None:
+            # One tool call may require several independent permission checks.
+            approval_resolution.pop("denial_reason", None)
         inputs = authorization_inputs if check_only else None
         if inputs is None:
             inputs = await cls._load_authorization_inputs(db, run, chat_session, call=call, request=request)
@@ -2045,6 +2048,7 @@ class AgentRuntime:
             session_write_paths=session_write_paths,
             temporary_files_enabled=tool_settings._temporary_files_enabled and temporary_files_ceiling(ceiling),
             delegated_file_read=delegated_file_read,
+            approval_resolution=approval_resolution,
             **({"checked_execution_agent": checked_execution_agent} if check_only and checked_execution_agent is not None else {}),
             run_id=run.id,
             **permission_namespace,
@@ -2253,6 +2257,7 @@ class AgentRuntime:
             current_policy,
             external_working_directory_policy=current_external_working_directory_policy,
             sensitive_data_policy=current_sensitive_data_policy,
+            approval_resolution=approval_resolution,
             agent_profile_id=agent_profile_id,
             trust_level=TrustLevel(run.trust_level or TrustLevel.PUBLIC.value),
             session_write_paths=session_write_paths,

@@ -101,7 +101,7 @@ ALL_TOOL_EXECUTION_POLICIES = tuple(ToolExecutionPolicy)
 
 async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
     if files_access.delegated_session_files(context, arguments.root):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("main_session_required")
     if arguments.elevated:
         client = files_access.workspace_client(context)
         if not client.supports("administrator.run"):
@@ -476,7 +476,7 @@ def _read_text_result(arguments: ReadArguments, target_session_id: UUID, result)
 
 async def _glob(arguments: GlobArguments, context: ToolContext) -> ToolResult:
     if files_access.delegated_session_files(context, arguments.root):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("main_session_required")
     selected = await files_access.project_read_files(arguments, context)
     if selected is None:
         return ToolResult.error("permission.denied")
@@ -515,7 +515,7 @@ async def _glob(arguments: GlobArguments, context: ToolContext) -> ToolResult:
 
 async def _grep(arguments: GrepArguments, context: ToolContext) -> ToolResult:
     if files_access.delegated_session_files(context, arguments.root):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("main_session_required")
     selected = await files_access.project_read_files(arguments, context)
     if selected is None:
         return ToolResult.error("permission.denied")
@@ -578,7 +578,7 @@ async def _provide_file(
     arguments: ProvideFileArguments, context: ToolContext
 ) -> ToolResult:
     if context.session.parent_session_id is not None:
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("main_session_required")
     selected = await files_access.project_read_files(arguments, context)
     if selected is None:
         return ToolResult.error("permission.denied")
@@ -674,7 +674,7 @@ async def _provide_file(
 
 async def _render_html(arguments: RenderHtmlArguments, context: ToolContext) -> ToolResult:
     if files_access.delegated_session_files(context, "session"):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("main_session_required")
     title = arguments.title.strip()
     slug = re.sub(r"[^\w-]+", "-", title.lower()).strip("-_")[:40] or "visual"
     suffix = hashlib.sha256(title.encode()).hexdigest()[:12]
@@ -717,7 +717,7 @@ async def _render_html(arguments: RenderHtmlArguments, context: ToolContext) -> 
 
 async def _write_file(arguments: WriteFileArguments, context: ToolContext) -> ToolResult:
     if files_access.delegated_session_files(context, arguments.root):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("main_session_required")
     if isinstance(arguments.content, str) and _omitted_file_content(arguments.content):
         return ToolResult.error("file.omittedContent", field="content")
     path = (
@@ -815,7 +815,7 @@ def _omitted_file_content(content: str) -> bool:
 
 async def _edit_file(arguments: EditFileArguments, context: ToolContext) -> ToolResult:
     if files_access.delegated_session_files(context, arguments.root):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("main_session_required")
     if isinstance(arguments.old_text, str) and _omitted_file_content(arguments.old_text):
         return ToolResult.error("file.omittedContent", field="oldString")
     if isinstance(arguments.new_text, str) and _omitted_file_content(arguments.new_text):
@@ -1042,7 +1042,7 @@ async def _create_directory(
     arguments: CreateDirectoryArguments, context: ToolContext
 ) -> ToolResult:
     if files_access.delegated_session_files(context, arguments.root):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("main_session_required")
     request = files_access.filesystem_permission(
         context,
         root=arguments.root,
@@ -1083,7 +1083,7 @@ async def _create_directory(
 
 async def _delete_path(arguments: DeletePathArguments, context: ToolContext) -> ToolResult:
     if files_access.delegated_session_files(context, arguments.root):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("main_session_required")
     request = files_access.filesystem_permission(
         context,
         root=arguments.root,
@@ -1140,7 +1140,7 @@ async def _copy_path(arguments: CopyPathArguments, context: ToolContext) -> Tool
     if files_access.delegated_session_files(
         context, arguments.source_root, arguments.destination_root
     ):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("main_session_required")
     context.repository_target_paths = tuple(
         files_access.execution_path(context, path)
         for root, path in ((arguments.source_root, arguments.source_path),
@@ -1278,7 +1278,7 @@ async def _move_path(arguments: MovePathArguments, context: ToolContext) -> Tool
     if files_access.delegated_session_files(
         context, arguments.source_root, arguments.destination_root
     ):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("main_session_required")
     if arguments.source_root != arguments.destination_root:
         return ToolResult.error("file.crossBoundaryMoveUnavailable")
     if arguments.source_root == "workspace":

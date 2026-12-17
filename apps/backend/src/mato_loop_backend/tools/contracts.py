@@ -137,6 +137,10 @@ class ToolResult:
         return cls(json.dumps(value, ensure_ascii=False, allow_nan=False), {})
 
     @classmethod
+    def unavailable(cls, reason: str) -> ToolResult:
+        return cls.error("tool.unavailable", params={"reason": reason, "executed": False})
+
+    @classmethod
     def error(
         cls,
         code: str,

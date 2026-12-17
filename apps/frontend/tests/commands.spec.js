@@ -245,15 +245,15 @@ it('shows the workflow and both publication routes above one shared hint and col
   const pinia = createPinia()
   setActivePinia(pinia)
   useChatStore().outboxLoaded = true
-  useCommandStore().items = ['git-init', 'git-implement', 'git-check', 'git-complete', 'git-publish', 'git-publish-pr',
-    'git-review', 'git-commit', 'git-merge', 'git-push', 'git-sync']
-    .map(name => ({ name, label: { 'git-review': 'Nur prüfen', 'git-push': 'Nur pushen' }[name] || name, description: name, source: 'git' }))
+  useCommandStore().items = ['git-init', 'git-plan', 'git-implement', 'git-check', 'git-complete', 'git-publish', 'git-publish-pr',
+    'git-explore', 'git-review', 'git-commit', 'git-merge', 'git-push', 'git-sync']
+    .map(name => ({ name, label: { 'git-explore': 'Erkunden', 'git-review': 'Nur prüfen', 'git-push': 'Nur pushen' }[name] || name, description: name, source: 'git' }))
   root = document.createElement('div')
   app = createApp({ render: () => h(GitActionList, { targetBranch: 'develop', remote: 'origin' }) })
   app.use(pinia).use(Quasar, quasarOptions).mount(root)
   expect([...root.querySelector('.q-list').children].map(item => item.querySelector('.q-item__label')?.textContent || item.textContent)
     .filter(Boolean)).toEqual([
-    'git-implement', 'git-check', 'git-complete', 'Veröffentlichen', 'git-publish', 'git-publish-pr',
+    'git-plan', 'git-implement', 'git-check', 'git-complete', 'Veröffentlichen', 'git-publish', 'git-publish-pr',
     'Jeder Schritt schließt seine noch offenen Vorstufen ein.',
     'Einzelaktionen'
   ])
@@ -262,7 +262,7 @@ it('shows the workflow and both publication routes above one shared hint and col
   toggle.click()
   await nextTick()
   expect([...root.querySelectorAll('.q-expansion-item__content .q-item__label')].map(item => item.textContent))
-    .toEqual(['Nur prüfen', 'git-commit', 'git-merge', 'Nur pushen', 'git-sync'])
+    .toEqual(['Erkunden', 'Nur prüfen', 'git-commit', 'git-merge', 'Nur pushen', 'git-sync'])
 })
 
 it('offers only repository initialization under actions when the workspace has no repository', async () => {

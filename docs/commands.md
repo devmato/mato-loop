@@ -367,9 +367,9 @@ when the card is wide enough and stack in narrow panels. Its footer places finis
 on the left and project defaults on the right, stacking them in narrow panels. The changes tab shows known positive addition totals in green
 and deletion totals in red; zero and unknown totals are omitted. Existing repositories start in the
 changes view; missing repositories use the repository tab for setup.
-The main workflow offers **Umsetzen**, **Prüfen**, **Lokal mergen**, and two publication
+The main workflow offers **Planen**, **Umsetzen**, **Prüfen**, **Lokal mergen**, and two publication
 routes: **Mergen & pushen** (`git-publish`) and **Pull Request** (`git-publish-pr`). The
-collapsed **Einzelaktionen** section offers **Nur prüfen**, **Commit**, **Lokal übernehmen**,
+collapsed **Einzelaktionen** section offers **Erkunden**, **Nur prüfen**, **Commit**, **Lokal übernehmen**,
 **Nur pushen** (`git-push`) and **Pull (Fast-forward)** for existing work.
 Repository initialization is offered under **Einstellungen** when no repository is detected,
 not among daily actions. It remains available through the shared command palette.
@@ -386,6 +386,8 @@ setup from a worktree draft first create a local session so setup can succeed be
 the first remote fetch.
 
 ## Agent flow contract
+
+`/git-plan` is a non-mutating Git command. It keeps the selected profile, permits only read-only investigation and returns the technical plan in the conversation. It neither creates a plan artifact nor starts implementation. `/git-implement` uses the agreed chat plan and later corrections, checks the integrated result and fixes required in-scope issues without committing. `/git-explore` investigates the requested question without changing the workspace. `/git-check` retains its report-only review step.
 
 Under **Einstellungen**, **Abschluss einplanen** is available in local checkouts and worktrees and reflects a pending `/git-finish`
 message in the current session. Checking it submits that ordinary command through the

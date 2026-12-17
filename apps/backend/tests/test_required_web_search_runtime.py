@@ -2550,7 +2550,8 @@ async def test_user_denial_skips_the_remaining_tool_batch(monkeypatch) -> None:
     assert _assistant_messages(db)[-1].content == "Die Aktion wurde abgelehnt."
 
 
-async def test_user_denial_allows_reply_without_search(monkeypatch) -> None:
+@pytest.mark.parametrize("user_denied", [False, True])
+async def test_denial_allows_reply_without_search(monkeypatch, user_denied) -> None:
     db, run, requests, _projections, _events = await _runtime_setup(
         monkeypatch,
         [
@@ -2561,9 +2562,14 @@ async def test_user_denial_allows_reply_without_search(monkeypatch) -> None:
             ProviderResult(content="Die Suche wurde abgelehnt.", finish_reason="stop"),
         ],
     )
-    monkeypatch.setattr(
-        PermissionPolicy, "evaluate", AsyncMock(return_value=PermissionDecision.ASK)
-    )
+
+    async def evaluate(*args, approval_resolution, **kwargs):
+        if user_denied:
+            return PermissionDecision.ASK
+        approval_resolution["denial_reason"] = "action_disabled_by_policy"
+        return PermissionDecision.DENY
+
+    monkeypatch.setattr(PermissionPolicy, "evaluate", evaluate)
     monkeypatch.setattr(
         AgentRuntime,
         "_request_approval",
@@ -2589,9 +2595,9 @@ async def test_user_denial_allows_reply_without_search(monkeypatch) -> None:
     await AgentRuntime._execute_loop(db, run)
 
     assert [request["tool_choice"] for request in requests] == ["auto", "auto"]
-    assert json.loads(_tool_messages(db)[0].content)["error"]["code"] == (
-        "permission.userDenied"
-    )
+    error = json.loads(_tool_messages(db)[0].content)["error"]
+    assert error["code"] == ("permission.userDenied" if user_denied else "permission.denied")
+    assert error.get("params") == (None if user_denied else {"reason": "action_disabled_by_policy"})
     assert _assistant_messages(db)[-1].content == "Die Suche wurde abgelehnt."
 
 

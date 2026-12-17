@@ -27,11 +27,32 @@ COMMIT_INSTRUCTIONS = (
     "Inspect changes and the index in the session checkout. Stage and commit only task changes; preserve unrelated staged "
     "and unstaged work, exclude secrets, ask if scope is unclear, and skip empty commits. "
 )
+EXPLORE_INSTRUCTIONS = (
+    "Investigate the requested question without modifying the workspace or Git state. Find relevant entry points, "
+    "data flows, interfaces, reusable code and tests. Verify findings against sources and cite file and line or source. "
+    "Report what you checked, relevant constraints and unresolved questions. Do not write an implementation plan "
+    "unless requested."
+)
+PLAN_INSTRUCTIONS = (
+    "Plan only. Use the requested scope, agreed decisions and latest corrections from this chat. "
+    "Check the relevant code, conventions, interfaces and tests. Delegate only read-only investigation, "
+    "when appropriate under the active profile. Make the technical decisions and write the plan yourself. "
+    "Ask together about unresolved user choices that materially affect the solution. Resolve routine details from evidence. "
+    "Do not implement, run tests, create a plan file, change the workspace or Git state, or delegate changes."
+)
 REVIEW_INSTRUCTIONS = (
-    "Review affected code, callers, dependencies, tests and documented use. In order: correctness, security/data loss, "
-    "concurrency and scaling at the expected load, missing tests for risky logic, significant performance problems, complexity. "
-    "For concrete issues (not hypothetical or style), give location, impact and smallest complete fix. Prefer deletion or reuse "
-    "over abstraction; keep safeguards. Run existing checks; add tests only for missing protection. "
+    "Review the task against a compact diff and new files. Trace changed values from producer to consumer, "
+    "checking types, failure paths and test expectations. Reuse unchanged evidence. Do not fetch code already "
+    "visible in the diff. For gaps, search by symbol and start with 20–40 lines around a match, not whole files. "
+    "Expand as needed to verify callers, dependencies, tests or documented use. On re-review, check open "
+    "findings, all changes since the last review and their effects. If unsure, recheck the uncertain scope. "
+    "Check correctness, security/data loss, concurrency and scaling at the expected load, missing tests for risky logic, "
+    "significant performance problems and unnecessary complexity. Look for duplicate logic, unused abstractions and "
+    "unnecessary dependencies. Require simplification only if the change creates a concrete, substantial maintenance "
+    "burden. Prefer removal or reuse without sacrificing behavior, readability or safeguards. "
+    "Give location, impact and smallest complete fix. Skip speculation and style preferences. "
+    "Run required checks not covered by valid results. Add tests only when authorized and coverage is missing. "
+    "Stop when scope and risks are covered; report any verification limits. "
     "Separate required and optional findings. Optional simplifications do not block integration or expand scope. "
 )
 PUBLICATION_INSTRUCTIONS = (
@@ -130,6 +151,12 @@ COMMIT_OUTPUT = (
     "quote subject, body and trailers verbatim in fenced text. "
 )
 OUTPUT_FORMATS = {
+    "git-plan": (
+        "Return a detailed implementation plan directly in the chat. Explain decisions and rationale. "
+        "For each work package give dependencies, affected paths and interfaces, concrete logic (pseudocode if useful), "
+        "failure cases, acceptance criteria and how to verify them. Identify remaining blockers. Stop after the plan."
+    ),
+    "git-explore": "Exploration: report relevant findings, supporting locations and limits; omit irrelevant sections.",
     "git-review": (
         "Review: summarize the change; number Required/Optional findings continuously with titles. Give a verdict citing "
         "required numbers. If none, say 'No findings' and give checked scope and limits, not an error-free claim."
@@ -174,6 +201,8 @@ LOCAL_COMPLETION = (
 )
 
 COMMANDS = (
+    Command("git-explore", "Erkunden", "Code und Zusammenhänge erkunden, ohne Änderungen vorzunehmen.",
+        EXPLORE_INSTRUCTIONS, icon="explore", group="git-actions"),
     Command("git-finish", "Vorhandene Umsetzung abschließen", "Prüfen, nötige Fehler beheben und lokal abschließen. Kein Push.",
         LOCAL_ONLY + LOCAL_COMPLETION, icon="fact_check", mutates_workspace=True, group="git-actions"),
     Command("git-init", "Git-Repository anlegen", "Git im gewählten Workspace initialisieren.",
@@ -237,7 +266,11 @@ WORKFLOW_OUTPUT = {
 }
 OUTPUT_FORMATS.update(WORKFLOW_OUTPUT)
 COMMANDS += (
+    Command("git-plan", "Planen", "Technischen Umsetzungsplan im Chat erstellen. Keine Änderungen.",
+        PLAN_INSTRUCTIONS, icon="assignment", group="git-workflows"),
     Command("git-implement", "Umsetzen", "Plan aus dem Chat umsetzen.",
+        "Review the integrated result against the agreed requirements, including new files, interactions and failure paths. "
+        "Check actual changes and results. Fix required in-scope issues and verify corrections. Report unresolved gaps. "
         "Stop after implementation and its checks. Do not commit, merge, push or create a PR.",
         icon="build", mutates_workspace=True, group="git-workflows"),
     Command("git-check", "Prüfen", "Offene Teile des Plans umsetzen, dann prüfen. Kein Commit.",
@@ -298,7 +331,7 @@ async def prepare_git_command(db, session, command: Command, content: str | None
         )
     elif completes_locally or worktree_required or name in {"git-review", "git-check", "git-implement"}:
         prompt += "\n\n" + REUSE_CHECKS
-    prompt += "\n\n" + OUTPUT_RULES + OUTPUT_FORMATS[name]
+    prompt += "\n\n" + ("" if name == "git-plan" else OUTPUT_RULES) + OUTPUT_FORMATS[name]
     if completes_locally or worktree_required or name in {"git-commit", "git-push", "git-sync"}:
         prompt += " " + COMMIT_OUTPUT
     if arguments:

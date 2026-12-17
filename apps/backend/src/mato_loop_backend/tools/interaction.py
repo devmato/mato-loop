@@ -282,7 +282,7 @@ async def _variable_write(
 
 async def _task(arguments: TaskArguments, context: ToolContext) -> ToolResult:
     if context.task_handler is None:
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("delegation_unavailable")
     return await context.task_handler(arguments)
 
 

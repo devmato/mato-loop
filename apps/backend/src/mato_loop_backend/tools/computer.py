@@ -132,7 +132,7 @@ async def _select_execution_agent(
     arguments: SelectExecutionAgentArguments, context: ToolContext,
 ) -> ToolResult:
     if context.session.session_type != "chat" or context.session.parent_session_id is not None:
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("main_chat_required")
     target_query = select(ExecutionAgent).where(
         ExecutionAgent.id == arguments.agent_id,
         ExecutionAgent.user_id == context.session.user_id,
@@ -512,7 +512,7 @@ async def _shell_run(arguments: ShellRunArguments, context: ToolContext) -> Tool
         return ToolResult.error("process.backgroundUnavailable")
     client = files_access.workspace_client(context)
     if client.current_directory is None:
-        return ToolResult.error("permission.denied")
+        return ToolResult.error("permission.denied", params={"reason": "working_directory_required"})
     if arguments.elevated:
         if not client.supports("administrator.run") or not client.supports("shell.classify"):
             return ToolResult.error("executionAgent.operationUnavailable")

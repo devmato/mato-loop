@@ -586,7 +586,11 @@ async def execute_tool_batch(
             or (call.name == "memory_write" and not memory_write_available_now)
         ):
             params = {"executed": False}
-            if unoffered_direct and CALL_TOOL in offered_names and call.name in discoverable_dispatch_names:
+            if call.name == "memory_write" and not memory_write_available_now:
+                params["reason"] = "memory_write_unavailable"
+            elif not memory_available_now and call.name != "context_search":
+                params["reason"] = "memory_read_unavailable"
+            elif unoffered_direct and CALL_TOOL in offered_names and call.name in discoverable_dispatch_names:
                 params["reason"] = "use_dispatch"
                 params["hint"] = (
                     f'This tool was not executed. Call {CALL_TOOL} with name "{call.name}" '
@@ -758,6 +762,10 @@ async def execute_tool_batch(
                 user_denied = True
             content = tool_result.content
             metadata = tool_result.metadata
+            if metadata.get("errorCode") == "permission.denied" and "denial_reason" in approval_resolution:
+                payload = json.loads(content)
+                payload["error"].setdefault("params", {})["reason"] = approval_resolution["denial_reason"]
+                content = json.dumps(payload, ensure_ascii=False)
             if metadata.get("privateIntegrationData") is True:
                 session.private_integration_data_used = True
             attachments = tool_result.attachments

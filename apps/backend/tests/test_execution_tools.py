@@ -2363,9 +2363,14 @@ async def test_shell_policy_covers_incomplete_analysis(
             expected = PermissionDecision.ASK
     else:
         assert policy == ToolExecutionPolicy.AUTO
+    resolution = {}
     assert await PermissionPolicy.evaluate(
-        context.db, context.session, request, context.root_files, policy,
+        context.db, context.session, request, context.root_files, policy, approval_resolution=resolution,
     ) == expected
+    if agent_overrides and not agent.external_shell_enabled:
+        assert resolution == {"denial_reason": "incomplete_shell_analysis_external_access_disabled"}
+    elif expected != PermissionDecision.DENY:
+        assert not resolution
 
 
 @pytest.mark.parametrize(("command", "commands", "prefixes"), [
@@ -3120,9 +3125,12 @@ async def test_shell_metadata_paths_do_not_bypass_hard_checks(
         _shell_permission(client, classification=classification, paths=[path], analysis_complete=analysis_complete),
         shell_metadata_paths=frozenset({path}),
     )
+    resolution = {}
     assert await PermissionPolicy.evaluate(
-        context.db, context.session, request, context.root_files, ToolExecutionPolicy.AUTO,
+        context.db, context.session, request, context.root_files, ToolExecutionPolicy.AUTO, approval_resolution=resolution,
     ) == expected
+    if path == "/dev/null" and overrides.get("external_shell_enabled") is False:
+        assert resolution == {"denial_reason": "external_access_disabled"}
     statement = context.db.scalar.await_args.args[0]
     assert statement.get_execution_options()["populate_existing"] is True
     assert "revoked_at IS NULL" in str(statement)

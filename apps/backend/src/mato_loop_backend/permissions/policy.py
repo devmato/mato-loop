@@ -1618,8 +1618,14 @@ class PermissionPolicy:
         temporary_files_enabled: bool = False,
         delegated_file_read: bool = False,
         checked_execution_agent: ExecutionAgent | None = None,
+        approval_resolution: dict[str, str] | None = None,
     ) -> PermissionDecision:
         from mato_loop_backend.permissions.requests import prepare_file_grants
+
+        def deny(reason: str) -> PermissionDecision:
+            if approval_resolution is not None:
+                approval_resolution["denial_reason"] = reason
+            return PermissionDecision.DENY
 
         grant_session_id = permission_session_id or chat_session.id
         if grant_session_id != chat_session.id:
@@ -1936,7 +1942,7 @@ class PermissionPolicy:
                                                 writable=temporary_files_enabled,
                                             ))
             if policy == ToolExecutionPolicy.DISABLED and not temporary_allowed:
-                return PermissionDecision.DENY
+                return deny("file_action_disabled")
             if temporary_allowed:
                 policy = ToolExecutionPolicy.ASK
             path = scope[1]
@@ -1947,7 +1953,7 @@ class PermissionPolicy:
                 else agent.external_filesystem_policy
             )
             if selected_policy == "deny":
-                return PermissionDecision.DENY
+                return deny("file_location_disabled")
             workspace = (
                 chat_session.current_directory
                 if chat_session.current_directory is not None
@@ -1955,7 +1961,7 @@ class PermissionPolicy:
             )
             inside_workspace = workspace is not None and _path_is_within(path, workspace)
             if not inside_workspace and external_working_directory_policy == ToolExecutionPolicy.DISABLED and not temporary_allowed:
-                return PermissionDecision.DENY
+                return deny("outside_working_directory_disabled")
             if (decision := sensitive_decision(
                 request.sensitive_access or request.capability != "file.provide" and confidential_execution_path(str(path))
             )) is not None:
@@ -2022,15 +2028,16 @@ class PermissionPolicy:
                 else "external"
                 for path in paths
             ]
-            if not scope["analysisComplete"]:
-                zones.append("external")
-            if any(not getattr(agent, f"{zone}_shell_enabled") for zone in zones):
-                return PermissionDecision.DENY
-            filesystem_policies = [
-                getattr(agent, f"{zone}_filesystem_policy") for zone in zones
-            ]
-            if policy == ToolExecutionPolicy.DISABLED or "deny" in filesystem_policies:
-                return PermissionDecision.DENY
+            if policy == ToolExecutionPolicy.DISABLED:
+                return deny("shell_action_disabled")
+            if "home" in zones and (not agent.home_shell_enabled or agent.home_filesystem_policy == "deny"):
+                return deny("shell_location_disabled")
+            if ("external" in zones or not scope["analysisComplete"]) and (
+                not agent.external_shell_enabled or agent.external_filesystem_policy == "deny"
+            ):
+                if "external" in zones:
+                    return deny("external_access_disabled")
+                return deny("incomplete_shell_analysis_external_access_disabled")
             target_paths = paths
             confidential = any(
                 confidential_execution_path(str(path)) for path in target_paths
@@ -2078,7 +2085,7 @@ class PermissionPolicy:
             }:
                 return PermissionDecision.DENY
             if policy == ToolExecutionPolicy.DISABLED:
-                return PermissionDecision.DENY
+                return deny("session_file_action_disabled")
             if request.capability in {"filesystem.delete", "session.files.delete"} and policy is None:
                 policy = ToolExecutionPolicy.ASK
             if session_write_paths is not None and root == FileRoot.SESSION and (
@@ -2100,7 +2107,7 @@ class PermissionPolicy:
             return PermissionDecision.DENY
 
         if policy == ToolExecutionPolicy.DISABLED:
-            return PermissionDecision.DENY
+            return deny("action_disabled_by_policy")
         if (decision := sensitive_decision(request.sensitive_access)) is not None:
             return decision
         if policy == ToolExecutionPolicy.AUTO:

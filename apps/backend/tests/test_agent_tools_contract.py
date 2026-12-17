@@ -3954,7 +3954,7 @@ async def test_native_schema_does_not_grant_execution():
             ToolCall(id="unknown", name="missing", arguments={}),
             {
                 "code": "tool.unknown",
-                "message": "The tool operation could not be completed.",
+                "message": "Unknown tool. Check its exact name in the available tools.",
             },
         ),
         (

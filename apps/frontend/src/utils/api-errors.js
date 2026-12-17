@@ -704,7 +704,21 @@ const messages = {
   'terminal.readOnly': () => 'Das Terminal ist während dieses Befehls schreibgeschützt.',
   'terminal.sessionAttached': () => 'Eine andere Terminalverbindung steuert bereits diese Chat-Session.',
   'terminal.unavailable': () => 'Das Terminal ist derzeit nicht verfügbar.',
-  'permission.denied': () => 'Die Tool-Aktion wurde nicht erlaubt.',
+  'permission.denied': ({ params }) => {
+    switch (params?.reason) {
+      case 'file_action_disabled': return 'Diese Dateiaktion ist deaktiviert.'
+      case 'file_location_disabled': return 'An diesem Speicherort ist kein Dateizugriff erlaubt.'
+      case 'outside_working_directory_disabled': return 'Der Zugriff außerhalb des Arbeitsverzeichnisses ist deaktiviert.'
+      case 'shell_action_disabled': return 'Diese Shell-Aktion ist deaktiviert.'
+      case 'shell_location_disabled': return 'An diesem Speicherort ist kein Shell-Zugriff erlaubt.'
+      case 'external_access_disabled': return 'Der Zugriff auf externe Pfade ist deaktiviert.'
+      case 'incomplete_shell_analysis_external_access_disabled': return 'Der Befehl ließ sich nicht vollständig prüfen. Der dafür nötige Zugriff auf externe Pfade ist deaktiviert.'
+      case 'session_file_action_disabled': return 'Diese Aktion für Session-Dateien ist deaktiviert.'
+      case 'action_disabled_by_policy': return 'Die Berechtigungsregeln sperren diese Aktion.'
+      case 'working_directory_required': return 'Für Shell-Befehle ist ein Arbeitsverzeichnis erforderlich.'
+      default: return 'Die Tool-Aktion wurde nicht erlaubt.'
+    }
+  },
   'permission.userDenied': () => 'Du hast diese Aktion abgelehnt.',
   'tool.skippedAfterUserDenial': () => 'Die Aktion wurde übersprungen, weil du einen anderen Aufruf in derselben Gruppe abgelehnt hast.',
   'tool.cursorInvalid': () => 'Der referenzierte Nachrichtenabschnitt ist nicht mehr verfügbar.',
@@ -745,6 +759,17 @@ const messages = {
       case 'memory_read_unavailable': return 'In dieser Sitzung kann das Tool nicht auf gespeicherte Erinnerungen zugreifen.'
       case 'memory_write_unavailable': return 'In dieser Sitzung kann das Tool keine Erinnerungen speichern oder ändern.'
       case 'project_required': return 'Dieses Tool benötigt eine Sitzung in einem Projekt.'
+      case 'main_chat_required': return 'Die Computerauswahl ist nur im Hauptchat möglich.'
+      case 'main_session_required': return 'Diese Dateiaktion ist nur in der Hauptsession möglich.'
+      case 'background_jobs_disabled': return 'Hintergrundaufträge sind in diesem Lauf deaktiviert.'
+      case 'delegation_unavailable': return 'In diesem Lauf können keine Aufgaben delegiert werden.'
+      case 'media_disabled': return 'Diese Medienaktion ist deaktiviert.'
+      case 'media_model_changed': return 'Das ausgewählte Medienmodell hat sich geändert.'
+      case 'media_model_unavailable': return 'Für diese Aktion ist kein passendes Medienmodell verfügbar.'
+      case 'search_unavailable': return 'Die Websuche ist für das aktuelle Profil nicht verfügbar.'
+      case 'search_provider_changed': return 'Der Suchanbieter hat sich geändert.'
+      case 'webfetch_provider_unavailable': return 'Der Anbieter für den Webseitenabruf hat sich geändert oder ist nicht verfügbar.'
+      case 'web_settings_changed': return 'Die Einstellungen für den Webzugriff haben sich geändert.'
       case 'capability_unavailable': return 'Die für dieses Tool benötigte Funktion ist mit den aktuellen Einstellungen nicht verfügbar.'
       case 'authorization_unavailable': return 'Die benötigten Berechtigungen konnten nicht geprüft werden. Das Tool wurde nicht ausgeführt.'
       case 'connection_unavailable': return 'Die ausgewählte Verbindung ist für diesen Aufruf nicht verfügbar. Prüfe die aktuell angebotene Verbindungs-ID.'

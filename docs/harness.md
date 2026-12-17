@@ -305,6 +305,8 @@ Results contain bounded text and exact session/run/message references. Deferred 
 
 ## Tool Contract
 
+`tool.unavailable` can identify a missing prerequisite in `error.params.reason` and report `executed: false` when the action did not run. `permission.denied` may explain a known policy restriction without disclosing paths, commands or rule contents. A denial is binding even without an explanation. `permission.userDenied` remains reserved for explicit refusal.
+
 A host registry owns unique tool names, concise descriptions, typed Pydantic inputs, categorized actions and async handlers. It rejects duplicate names and validates arguments before handlers. Unknown/unoffered calls and execution failures become stable errors; exception text and credentials never enter API/model output. Model-provided reasons are optional display metadata, not authorization.
 
 Tool responses use the recorded execution outcome for `resultSummary.status` and a bounded error descriptor for both previews and full messages. The chat translates that descriptor, never arbitrary tool output or raw hints. Corrections belong in `error.params.hint`. Failed resource discovery is distinct from an unusable reference; missing and restricted keys remain indistinguishable before and after approval. `executed: false` refers to the requested action, not metadata checks.

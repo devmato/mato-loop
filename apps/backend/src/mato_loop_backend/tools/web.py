@@ -66,19 +66,19 @@ async def _web_search(arguments: WebSearchArguments, context: ToolContext) -> To
     current_integrations = await context.current_integrations()
     current_tools = await tools_access.profile_tool_settings(context)
     if not agent_profile_search_available(current_integrations, current_tools):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("search_unavailable")
     primary_provider = current_tools.web_search.primary_provider
     if not binding_matches(primary_provider, current_integrations):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("search_provider_changed")
     if not await tools_access.allow(context, web_search_permission()):
         return ToolResult.error("permission.denied")
     current_integrations = await context.current_integrations()
     current_tools = await tools_access.profile_tool_settings(context)
     if not agent_profile_search_available(current_integrations, current_tools):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("search_unavailable")
     primary_provider = current_tools.web_search.primary_provider
     if not binding_matches(primary_provider, current_integrations):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("search_provider_changed")
     content = await search_web(
         current_integrations,
         arguments.query,
@@ -140,17 +140,17 @@ async def _webfetch(arguments: WebFetchArguments, context: ToolContext) -> ToolR
         context.bound_options.get("provider") != primary
         or context.bound_options.get("provider_revision") != revision
     )):
-        raise WebFetchError("tool.unavailable")
+        raise WebFetchError("tool.unavailable", params={"reason": "webfetch_provider_unavailable"})
 
     async def authorize_url(url: str) -> None:
         await web_access.authorize_webfetch_target(context, url)
         if context.tool_settings.web_access != access:
-            raise WebFetchError("tool.unavailable")
+            raise WebFetchError("tool.unavailable", params={"reason": "web_settings_changed"})
         current = await context.current_integrations()
         if (provider_key(current) != primary
                 or _provider_revision(primary, current) != revision
                 or not provider_available(current)):
-            raise WebFetchError("tool.unavailable")
+            raise WebFetchError("tool.unavailable", params={"reason": "webfetch_provider_unavailable"})
 
     provider = None if arguments.pdf_pages else selected_provider(integrations)
     if provider is not None:
@@ -264,10 +264,10 @@ async def _download_file(
     arguments: DownloadFileArguments, context: ToolContext
 ) -> ToolResult:
     if files_access.delegated_session_files(context, "session"):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("main_session_required")
     await web_access.ensure_webfetch_binding_is_current(context)
     if not context.tool_settings.tool_availability.get("download_file", True):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("tool_disabled")
 
     async def authorize_path(path: str) -> bool:
         return await tools_access.allow(context, files_access.filesystem_permission(
@@ -295,7 +295,7 @@ async def _download_file(
         await web_access.authorize_webfetch_target(context, url)
         if (context.tool_settings.web_access.public_addresses_only != public_addresses_only
                 or not context.tool_settings.tool_availability.get("download_file", True)):
-            raise WebFetchError("tool.unavailable")
+            raise WebFetchError("tool.unavailable", params={"reason": "web_settings_changed"})
 
     downloaded = await download_file(
         arguments.url,
@@ -305,7 +305,7 @@ async def _download_file(
         user_agent=settings.user_agent,
     )
     if not context.tool_settings.tool_availability.get("download_file", True):
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.error("tool.unavailable", params={"reason": "tool_disabled"})
     path = path or context.root_files.normalize_relative_path(downloaded.filename)
     if await files_access.active_file_is_dirty(context, "session", path):
         return ToolResult.error("file.activeDirty", field="path")
@@ -350,7 +350,7 @@ async def _fetch_transcript(
         async def before_request(_url: str) -> None:
             await authorize_transcript()
             if context.tool_settings.web_access.public_addresses_only != public_addresses_only:
-                raise WebFetchError("tool.unavailable")
+                raise WebFetchError("tool.unavailable", params={"reason": "web_settings_changed"})
 
         result = await fetch_youtube_transcript(
             source_url,

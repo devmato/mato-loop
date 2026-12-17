@@ -91,11 +91,11 @@ Eine Adressänderung betrifft alle Worktrees. Prüfe deshalb vor dem Veröffentl
 
 Beim Veröffentlichen gilt zuerst deine Remote-Auswahl, dann die Projektvorgabe. Ist beides offen, verwendet MatoLoop die Git-Push-Konfiguration, sonst `origin` oder den einzigen vorhandenen Remote. Lässt sich kein Ziel bestimmen, fragt der Agent nach, sofern es Remotes zur Auswahl gibt. Lokale Arbeit und Review sind auch ohne Remote möglich.
 
-**Git** öffnet beim ersten Aufruf **Repository**. Unter **Aktionen** wählst du den [gewünschten Schritt](#nach-einer-umsetzung-automatisch-abschlieen). Klappe **Einzelaktionen** auf, um nur die gewählte Aktion für bereits vorhandene Arbeit zu starten: **Nur prüfen** (`/git-review`), **Commit**, **Lokal übernehmen** (`/git-merge`), **Nur pushen** (`/git-push`) oder **Pull (Fast-forward)**. **Nur prüfen** berichtet, ohne Projektdateien zu ändern.
+Unter **Git > Repository > Aktionen** wählst du den [gewünschten Schritt](#nach-einer-umsetzung-automatisch-abschlieen). Unter **Einzelaktionen** findest du unter anderem **Erkunden** (`/git-explore`) und **Nur prüfen** (`/git-review`). **Erkunden** erklärt die bestehende Codebasis anhand von Fundstellen, ohne sie zu ändern. Gib im Chat bei Bedarf ein Thema an, etwa `/git-explore Wie wird die Projektkonfiguration geladen?`. **Nur prüfen** bewertet dagegen vorhandene Änderungen.
 
 Vor der Übernahme setzt der Agent eigene, unveröffentlichte Aufgabencommits per Rebase auf den Zielstand und prüft das kombinierte Ergebnis. Ist der Zielstand bereits enthalten, entfällt der Rebase. Veröffentlichte, geteilte, fremde oder Merge-Commits sowie ein unklarer Veröffentlichungsstand führen vor dem Umschreiben zu einer Rückfrage. Es gibt keinen automatischen Ersatz durch einen Merge oder Force-Push. Die Übernahme ins ursprüngliche Checkout bleibt ein Fast-forward; bestehende Zielcommits werden nicht umgeschrieben.
 
-Die Aufträge bauen auf nachvollziehbaren Ergebnissen dieser Unterhaltung auf. Soweit die gewählte Aktion Reviews und Checks benötigt, verwendet der Agent gültige Ergebnisse weiter, solange sie den aktuellen Code, den Aufgabenumfang und die relevanten Prüfbedingungen abdecken. Ein Commit allein macht ein Review unveränderter Inhalte nicht ungültig. Nach Änderungen, Korrekturen oder dem Einarbeiten eines neueren Zielstands prüft er die betroffenen Bereiche erneut. Fehlen belastbare Ergebnisse, führt er die nötigen Prüfungen aus. Bereits erledigte Git-Schritte werden nicht pauschal wiederholt; Berechtigungen, aktuelle Zielprüfungen und offene Fehler bleiben verbindlich.
+Der Agent prüft zuerst den Diff und neue Dateien. Bei konkreten Risiken oder offenen Fragen liest er gezielt weiteren Code. Ergebnisse dieser Unterhaltung gelten weiter, solange Code, Umfang und Prüfbedingungen unverändert sind. Ein Commit allein ändert daran nichts. Bei der Nachprüfung prüft der Agent offene Befunde, Änderungen seit dem letzten Review und deren Auswirkungen, auch nach einem neuen Zielstand. Kann er die Änderungen nicht sicher abgrenzen, prüft er den unklaren Bereich erneut. Fehlende Checks holt er nach. Berechtigungen, aktuelle Zielprüfungen und offene Fehler bleiben verbindlich.
 
 Die Git-Befehle bleiben auch ohne Remote, passenden Worktree oder verbundenen Computer
 auswählbar. Der Agent prüft die Git-Voraussetzungen bei der Bearbeitung und erklärt fehlende
@@ -146,15 +146,18 @@ abgeschlossenen Schritten und dem noch offenen Teil unterscheiden.
 Kriterien: Fehler, Sicherheit und Datenerhalt, parallele Nutzung und erwartete Last,
 fehlende Tests für riskante Logik, relevante Geschwindigkeitsprobleme und unnötige Komplexität.
 Ein Befund braucht einen konkreten Nachteil und die kleinste vollständige Korrektur.
-Vorhandene Lösungen wiederverwenden und unnötigen Code entfernen geht vor neuen Abstraktionen;
-notwendige Schutzprüfungen bleiben erhalten. Optionale Vereinfachungen blockieren keinen Merge
-und erlauben keine zusätzlichen Umbauten.
+Eine Vereinfachung ist nur nötig, wenn die Änderung die Wartung nachweislich erheblich erschwert,
+etwa durch doppelte Logik oder unnötige Abhängigkeiten. Lesbarkeit und Schutzprüfungen gehen vor
+weniger Codezeilen. Optionale Vereinfachungen blockieren keinen Merge und erlauben keine zusätzlichen Umbauten.
 
 ### Nach einer Umsetzung automatisch abschließen
 
-Erarbeite den Plan im Chat und wähle dann unter **Git > Repository** den Schritt, bei dem MatoLoop anhalten soll. Jeder Schritt schließt seine noch offenen Vorstufen ein:
+Mit **Planen** (`/git-plan`) erstellst du einen technischen Umsetzungsplan direkt im Chat. Beschreibe die Aufgabe im Befehl, etwa `/git-plan Wie können wir die Suche offline verfügbar machen?`, oder beziehe dich auf die bisherige Unterhaltung. Der Hauptagent darf die Recherche abgeben, trifft die technischen Entscheidungen aber selbst. Er beschreibt Arbeitspakete, Abhängigkeiten, betroffene Dateien und Schnittstellen, Fehlerfälle sowie konkrete Abnahmekriterien und Prüfverfahren. Er legt keine Plandatei an, ändert keinen Code und führt keine Tests aus.
 
-- **Umsetzen** implementiert den Plan. **Prüfen** setzt zuerst offene Teile des Plans um und ergänzt dann Review und Checks, ohne zu committen. Ein leerer Diff überspringt die Umsetzung nicht. Ist der Auftrag unklar, fragt der Agent nach.
+Besprich nötige Änderungen am Plan im Chat. Wähle anschließend unter **Git > Repository** den gewünschten Schritt. Du kannst auch einen bereits besprochenen Plan verwenden, ohne vorher **Planen** aufzurufen.
+
+- **Umsetzen** (`/git-implement`) verwendet den Plan und deine letzten Korrekturen. Der Agent prüft das Zusammenspiel der Änderungen, behebt notwendige Fehler im vereinbarten Umfang und prüft die Korrekturen. Er erstellt keinen Commit. Wie sich die Arbeit verteilen lässt, erklärt [Rückfragen und delegierte Aufgaben](chat-und-sessions.md#ruckfragen-und-delegierte-aufgaben).
+- **Prüfen** (`/git-check`) setzt zuerst offene Teile des Plans um und meldet anschließend die Reviewbefunde, ohne sie zu beheben oder zu committen. Ein leerer Diff überspringt die Umsetzung nicht. Ist der Auftrag unklar, fragt der Agent nach.
 - **Lokal mergen** behebt nötige Befunde im Rahmen des Plans, prüft erneut, committet bei Bedarf und übernimmt die Änderungen lokal. Arbeitest du bereits auf dem Zielbranch, entfällt der Merge.
 - **Mergen & pushen** (`/git-publish`) schließt **Lokal mergen** ein und veröffentlicht den gesamten Zielbranch, einschließlich bereits integrierter Commits anderer Aufgaben. **Pull Request** (`/git-publish-pr`) ist die Alternative: Der Agent prüft, committet bei Bedarf und pusht den Aufgabenbranch, um einen PR zu öffnen oder zu aktualisieren. Er mergt nicht und stoppt bei ungelösten Befunden oder fehlgeschlagenen Checks.
 

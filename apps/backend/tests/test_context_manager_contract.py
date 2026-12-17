@@ -3090,7 +3090,7 @@ def test_general_system_prompt_keeps_permission_denials_host_scoped() -> None:
         _session(), offered_tool_names=frozenset({"calendar_query_events"})
     )
 
-    assert "permission.denied is unexplained" in prompt
+    assert "Respect permission.denied even without a reason" in prompt
     assert "permission.userDenied refuses only that action" in prompt
     assert "Continue independent permitted work" in prompt
     assert "await a new user request" in prompt

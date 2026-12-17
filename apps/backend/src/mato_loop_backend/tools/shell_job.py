@@ -29,7 +29,7 @@ def _summary(row: ShellJob, live: shell_jobs.LiveShellJob | None) -> dict:
 
 async def _shell_job(arguments: ShellJobArguments, context: ToolContext) -> ToolResult:
     if not context.shell_background_allowed:
-        return ToolResult.error("tool.unavailable")
+        return ToolResult.unavailable("background_jobs_disabled")
     session_id, user_id = context.session.id, context.session.user_id
     stop = arguments.action == "stop"
     job_id = arguments.job_id
