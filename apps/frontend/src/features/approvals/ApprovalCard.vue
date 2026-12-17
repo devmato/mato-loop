@@ -126,6 +126,7 @@
                   v-if="presentation.items.length"
                   :items="presentation.items"
                   :kind="approvalPresentationKind"
+                  :compact-mail-body="approval.capability === 'mail.send'"
                   :legacy-microsoft365="approvalTool.name?.startsWith('m365_')"
                   :legacy-arguments="approvalTool.arguments"
                   :legacy-tool="approvalTool.name"
@@ -149,7 +150,7 @@
               outlined
               :type="field.inputType"
               :label="field.label"
-              :autogrow="field.inputType === 'textarea'"
+              :autogrow="field.inputType === 'textarea' && approval.capability !== 'mail.send'"
               :maxlength="field.maxLength"
               :disable="Boolean(loadingDecision)"
               :rules="argumentRules(field)"
