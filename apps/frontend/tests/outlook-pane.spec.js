@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { quasarOptions } from './quasar-options'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
-vi.mock('vue-router', () => ({ useRouter: () => ({}) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ resolve: () => ({ href: '/outlook/connect' }) }) }))
 const { confirm } = vi.hoisted(() => ({ confirm: vi.fn() }))
 vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm }) }))
 
@@ -36,11 +36,13 @@ vi.mock('src/features/outlook/office', async (importOriginal) => ({
 import OutlookPane from '../src/features/outlook/OutlookPane.vue'
 
 let app, root
+let account = 'account-a'
 const originalItem = office.context.mailbox.item
 afterEach(() => {
   app?.unmount()
   root?.remove()
   office.context.mailbox.item = originalItem
+  account = 'account-a'
   vi.clearAllMocks()
   localStorage.clear()
   vi.unstubAllGlobals()
@@ -53,6 +55,7 @@ async function mountPane(generate) {
     if (path.endsWith('/models')) return {
       ok: true, status: 200,
       json: async () => ({
+        accountId: account,
         models: [
           { id: 'model', name: 'Model', provider: 'Test', supportsTools: true },
           { id: 'writer-model', name: 'Writer model', provider: 'Test', supportsTools: true }
@@ -95,10 +98,12 @@ async function editDraft(value) {
 }
 
 it.each([
-  ['writer', 'writer', 'writer-model'],
-  ['removed', null, 'model']
-])('uses the stored agent profile %s or falls back to the default', async (stored, profile, model) => {
+  ['writer', 'account-a', 'writer', 'writer-model'],
+  ['removed', 'account-a', null, 'model'],
+  ['writer', null, null, 'model']
+])('uses the stored agent profile %s owned by %s or falls back to the default', async (stored, owner, profile, model) => {
   localStorage.setItem('matoloop.outlook.agentProfile', stored)
+  if (owner) localStorage.setItem('matoloop.outlook.account', owner)
   const { button, requests } = await mountPane(() => 'Draft')
   button('Antwortentwurf erstellen').click()
   await vi.waitFor(() => expect(requests).toHaveLength(1))
@@ -168,4 +173,35 @@ it('restores the draft for its original mail and keeps it accessible after sessi
   button('Kürzer').click()
   await vi.waitFor(() => expect(root.textContent).toContain('Die Verbindung zu MatoLoop ist abgelaufen'))
   expect(root.querySelector('textarea').value).toBe('Keep my edit')
+})
+
+it.each([
+  ['the same', 'account-a', 'Keep my edit'],
+  ['another', 'account-b', undefined]
+])('keeps a retained draft only after reconnecting %s account', async (_label, nextAccount, draft) => {
+  localStorage.setItem('matoloop.outlook.agentProfile', 'writer')
+  localStorage.setItem('matoloop.outlook.account', 'account-a')
+  const { button, requests } = await mountPane((_request, count) => count === 1
+    ? 'Initial draft'
+    : { ok: false, status: 401, json: async () => ({}) })
+  button('Antwortentwurf erstellen').click()
+  await vi.waitFor(() => expect(root.querySelector('textarea')?.value).toBe('Initial draft'))
+  await editDraft('Keep my edit')
+  button('Kürzer').click()
+  await vi.waitFor(() => expect(button('Mit MatoLoop verbinden')).toBeTruthy())
+
+  const handlers = {}
+  const dialog = { addEventHandler: (type, handler) => { handlers[type] = handler }, close: vi.fn() }
+  office.context.ui = { displayDialogAsync: (_url, _options, callback) => callback({ status: 'succeeded', value: dialog }) }
+  office.EventType.DialogMessageReceived = 'dialogMessage'
+  office.EventType.DialogEventReceived = 'dialogEvent'
+  account = nextAccount
+  button('Mit MatoLoop verbinden').click()
+  await vi.waitFor(() => expect(handlers.dialogMessage).toBeTruthy())
+  await handlers.dialogMessage({ origin: window.location.origin, message: JSON.stringify({ type: 'token', token: 'next-token' }) })
+  await vi.waitFor(() => expect(button('Antwortentwurf erstellen')).toBeTruthy())
+
+  expect(root.querySelector('textarea')?.value).toBe(draft)
+  expect(localStorage.getItem('matoloop.outlook.agentProfile')).toBe(draft ? 'writer' : null)
+  expect(requests).toHaveLength(2)
 })

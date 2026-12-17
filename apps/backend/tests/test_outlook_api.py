@@ -19,7 +19,12 @@ from mato_loop_backend.agent.noninteractive import NoninteractiveRun
 from mato_loop_backend.api import websocket_access
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.api.routes import outlook as routes
-from mato_loop_backend.auth.sessions import create_login_session, hash_token, require_user
+from mato_loop_backend.auth.sessions import (
+    create_login_session,
+    hash_token,
+    require_login_session,
+    require_user,
+)
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session
 from mato_loop_backend.db.session import engine as db_engine
@@ -110,6 +115,10 @@ async def test_outlook_and_browser_sessions_are_scoped_at_http_endpoints(monkeyp
     async def browser(_user: Annotated[UserAccount, Depends(require_user)]):
         return {"ok": True}
 
+    @app.get("/login")
+    async def login(_login: Annotated[LoginSession, Depends(require_login_session)]):
+        return {"ok": True}
+
     @app.get("/outlook/check")
     async def outlook_check(_user: Annotated[UserAccount, Depends(routes.require_outlook_user)]):
         return {"ok": True}
@@ -128,6 +137,9 @@ async def test_outlook_and_browser_sessions_are_scoped_at_http_endpoints(monkeyp
             assert (
                 await client.get("/browser", cookies={cookie: outlook_token})
             ).status_code == 401
+            # Native push and CarPlay authenticate the login session itself.
+            assert (await client.get("/login", cookies={cookie: browser_token})).status_code == 200
+            assert (await client.get("/login", cookies={cookie: outlook_token})).status_code == 401
             assert (
                 await client.get("/browser", cookies={cookie: f"outlook:{legacy_token}"})
             ).status_code == 401
@@ -313,7 +325,7 @@ async def test_outlook_quick_revision_does_not_offer_research_tools(monkeypatch)
     [
         ("automatic", PermissionDecision.ALLOW),
         ("approval", PermissionDecision.DENY),
-        ("missing_options", PermissionDecision.DENY),
+        ("persistent_session_approval", PermissionDecision.DENY),
         ("different_integration", PermissionDecision.DENY),
         ("unlisted_action", PermissionDecision.DENY),
         ("sensitive_approval", PermissionDecision.DENY),
@@ -332,8 +344,10 @@ async def test_outlook_noninteractive_read_never_uses_approval(monkeypatch, scen
         policy_integration_id=integration_id,
         sensitive_access=scenario == "sensitive_approval",
     )
+    # The execution policy belongs to the run; retention of the session does not change it.
+    session_type = "chat" if scenario == "persistent_session_approval" else "ephemeral"
     context = SimpleNamespace(
-        session=ChatSession(id=uuid4(), user_id=uuid4(), session_type="ephemeral"),
+        session=ChatSession(id=uuid4(), user_id=uuid4(), session_type=session_type),
         tool_call=ToolCall("call", "m365_search", {}),
         bound_options={"integration_id": str(integration_id)},
         current_integrations=AsyncMock(return_value=IntegrationSettings()),
@@ -346,11 +360,10 @@ async def test_outlook_noninteractive_read_never_uses_approval(monkeypatch, scen
         context.session.id, None, profile.id, ToolSettings(), profile, IntegrationSettings(), None,
     )
     run = AgentRun(id=uuid4(), session_id=context.session.id, trust_level=TrustLevel.PUBLIC.value)
-    if scenario != "missing_options":
-        run._noninteractive = NoninteractiveRun(
-            "", {} if scenario == "unlisted_action" else {"m365_search": "mail.read"},
-            lambda _: None, 5, "outlook", 4, 1400,
-        )
+    run._noninteractive = NoninteractiveRun(
+        "", {} if scenario == "unlisted_action" else {"m365_search": "mail.read"},
+        lambda _: None, 5, "outlook", 4, 1400,
+    )
     monkeypatch.setattr(runtime.AgentRuntime, "_ensure_user_active", AsyncMock())
     monkeypatch.setattr(runtime.AgentRuntime, "_load_authorization_inputs", AsyncMock(return_value=inputs))
     monkeypatch.setattr(
@@ -365,7 +378,7 @@ async def test_outlook_noninteractive_read_never_uses_approval(monkeypatch, scen
     monkeypatch.setattr(
         runtime.PermissionPolicy,
         "evaluate",
-        AsyncMock(return_value=PermissionDecision.ASK if scenario == "approval" else PermissionDecision.ALLOW),
+        AsyncMock(return_value=PermissionDecision.ASK if "approval" in scenario and scenario != "sensitive_approval" else PermissionDecision.ALLOW),
     )
 
     assert await runtime.AgentRuntime._authorize(
@@ -441,6 +454,7 @@ async def test_outlook_revision_uses_shared_runtime_and_removes_internal_session
     provider_entered = asyncio.Event()
 
     async def complete(_db, *, messages, tools, **_kwargs):
+        assert _kwargs["reserved_output_tokens"] <= _kwargs["max_output_tokens"]
         if scenario == "cancel":
             provider_entered.set()
             await asyncio.Future()

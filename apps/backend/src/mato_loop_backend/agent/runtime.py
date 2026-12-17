@@ -18,7 +18,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.activity import run_activity_label
 from mato_loop_backend.agent.context import latest_checkpoint
-from mato_loop_backend.agent.noninteractive import NoninteractiveRun
+from mato_loop_backend.agent.noninteractive import NoninteractiveRun, noninteractive_policy
 from mato_loop_backend.agent.projection import (
     SummaryResult,
 )
@@ -313,6 +313,7 @@ class AgentRuntime:
             .with_for_update()
             .execution_options(populate_existing=True)
         )
+        # Temporary sessions are internal; no visible client may start interactive runs in them yet.
         if locked_session is None or locked_session.session_type == "ephemeral":
             raise AgentRunError("session.notFound")
         chat_session = locked_session
@@ -2061,12 +2062,11 @@ class AgentRuntime:
         if approval_resolution is not None:
             # One tool call may require several independent permission checks.
             approval_resolution.pop("denial_reason", None)
-        restricted = chat_session.session_type == "ephemeral"
+        options = noninteractive_policy(run)
+        restricted = options is not None
         if restricted:
-            options = getattr(run, "_noninteractive", None)
             if (
-                not isinstance(options, NoninteractiveRun)
-                or run.session_id != chat_session.id
+                run.session_id != chat_session.id
                 or run.parent_run_id is not None
                 or chat_session.parent_session_id is not None
                 or not options.allows_call(call)

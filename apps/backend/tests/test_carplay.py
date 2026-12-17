@@ -24,7 +24,7 @@ def car(monkeypatch, tmp_path):
     db = AsyncMock(spec=AsyncSession)
     now = datetime.now(UTC)
     user = UserAccount(id=uuid4(), is_active=True)
-    login = LoginSession(id=uuid4(), user_id=user.id, expires_at=now + timedelta(hours=2))
+    login = LoginSession(id=uuid4(), user_id=user.id, scope="browser", expires_at=now + timedelta(hours=2))
     chat = ChatSession(id=uuid4(), user_id=user.id)
     rows = {(UserAccount, user.id): user, (LoginSession, login.id): login}
 

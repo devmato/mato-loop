@@ -107,6 +107,7 @@ class OutlookAgentProfile(BaseModel):
 class OutlookModels(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
+    account_id: UUID
     default_id: UUID | None
     models: list[OutlookModel]
     default_agent_profile_id: UUID
@@ -167,6 +168,7 @@ async def outlook_models(db: Db, user: User, response: Response) -> OutlookModel
     )
     profiles = await load_effective_agent_profiles(db, user.id)
     return OutlookModels(
+        account_id=user.id,
         default_id=default_id,
         models=models,
         default_agent_profile_id=profiles.default_profile_id,

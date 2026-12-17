@@ -100,6 +100,7 @@ import { dialogMessage, loadOffice, officeCall } from './office'
 
 const STORAGE_KEY = 'matoloop.outlook.token'
 const PROFILE_KEY = 'matoloop.outlook.agentProfile'
+const ACCOUNT_KEY = 'matoloop.outlook.account'
 const MAX_BODY = 16000
 const revisionOptions = [
   { label: 'Kürzer', instruction: 'Formuliere die Antwort kürzer.' },
@@ -171,6 +172,8 @@ let active = true
 let currentItemId
 let selectionVersion = 0
 const itemStates = new Map()
+// Retained drafts and choices belong to the MatoLoop account that produced them.
+let stateAccountId = readStored(ACCOUNT_KEY)
 
 function readToken() {
   return readStored(STORAGE_KEY)
@@ -184,6 +187,29 @@ function readStored(key) {
   }
 }
 
+function writeStored(key, value) {
+  try {
+    if (value) localStorage.setItem(key, value)
+    else localStorage.removeItem(key)
+  } catch {
+    // Without storage the value lasts until the pane closes.
+  }
+}
+
+function bindAccount(accountId) {
+  // An unowned stored choice predates account binding and may belong to another account.
+  if (stateAccountId !== accountId) {
+    generation?.abort()
+    itemStates.clear()
+    clearResult()
+    instructions.value = ''
+    steps.value = []
+    writeStored(PROFILE_KEY, '')
+  }
+  stateAccountId = accountId
+  writeStored(ACCOUNT_KEY, accountId)
+}
+
 function profileModelId() {
   const preferred = profile.value?.modelId
   return models.value.some((item) => item.id === preferred) ? preferred : defaultModelId.value
@@ -191,23 +217,13 @@ function profileModelId() {
 
 function selectProfile(value) {
   explicitProfile.value = !!value && value !== defaultProfileId.value
-  try {
-    if (explicitProfile.value) localStorage.setItem(PROFILE_KEY, value)
-    else localStorage.removeItem(PROFILE_KEY)
-  } catch {
-    // Without storage the selection lasts until the pane closes.
-  }
+  writeStored(PROFILE_KEY, explicitProfile.value ? value : '')
   modelId.value = profileModelId()
 }
 
 function storeToken(value) {
   token.value = value
-  try {
-    if (value) localStorage.setItem(STORAGE_KEY, value)
-    else localStorage.removeItem(STORAGE_KEY)
-  } catch {
-    // Without storage the connection lasts until the pane closes.
-  }
+  writeStored(STORAGE_KEY, value)
 }
 
 async function request(path, options = {}) {
@@ -276,6 +292,7 @@ async function loadModels() {
   error.value = ''
   try {
     const data = await call('/outlook/models')
+    bindAccount(data.accountId)
     models.value = data.models
     profiles.value = data.agentProfiles
     defaultProfileId.value = data.defaultAgentProfileId

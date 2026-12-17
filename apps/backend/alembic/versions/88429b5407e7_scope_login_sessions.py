@@ -1,7 +1,7 @@
 """scope login sessions
 
 Revision ID: 88429b5407e7
-Revises: 4f2842eb34b1
+Revises: 34958734e839
 Create Date: 2026-12-16 22:19:44.333095
 """
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "88429b5407e7"
-down_revision: str | None = "4f2842eb34b1"
+down_revision: str | None = "34958734e839"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

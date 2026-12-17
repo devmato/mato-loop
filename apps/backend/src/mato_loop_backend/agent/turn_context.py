@@ -21,6 +21,7 @@ from mato_loop_backend.agent.context import (
 )
 from mato_loop_backend.agent.interaction_context import is_current_user_record
 from mato_loop_backend.agent.memory_context import MemoryContextSnapshot, MemoryTurn
+from mato_loop_backend.agent.noninteractive import noninteractive_policy
 from mato_loop_backend.agent.projection import (
     INCREMENTAL_SUMMARY,
     ContextError,
@@ -99,7 +100,7 @@ async def build_turn_context(
                                   })
 
     async def summarize(source: str | Callable[[int], str], output_tokens: int, background: bool = False) -> SummaryResult:
-        if session.session_type == "ephemeral":
+        if noninteractive_policy(run) is not None:
             raise ContextError("agent.contextWindowExceeded")
         if not background:
             await run_support._publish_run_phase(run_id, "compacting_context")
@@ -137,7 +138,7 @@ async def build_turn_context(
         pseudonymization_enabled = effective_model_pseudonymization(request_options["provider"], model)
 
     async def prefix_summary(source, limit, prefix, background):
-        if session.session_type == "ephemeral":
+        if noninteractive_policy(run) is not None:
             raise ContextError("agent.contextWindowExceeded")
         if ai_settings.compaction_model_id not in (None, model.id):
             reason = "helper-model"

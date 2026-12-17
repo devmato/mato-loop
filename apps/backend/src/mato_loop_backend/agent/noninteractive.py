@@ -7,6 +7,12 @@ from mato_loop_backend.providers.base import ToolCall
 from mato_loop_backend.tools.registry import EffectiveToolSet
 
 
+def noninteractive_policy(run: object) -> "NoninteractiveRun | None":
+    """Return the execution policy of a run, independent of session retention."""
+    policy = getattr(run, "_noninteractive", None)
+    return policy if isinstance(policy, NoninteractiveRun) else None
+
+
 @dataclass(frozen=True, slots=True)
 class NoninteractiveRun:
     workflow: str

@@ -26,7 +26,7 @@ from mato_loop_backend.agent.model_turn import (
     complete_model_turn,
     persist_model_response,
 )
-from mato_loop_backend.agent.noninteractive import NoninteractiveRun
+from mato_loop_backend.agent.noninteractive import noninteractive_policy
 from mato_loop_backend.agent.pdf_attachments import prepare_pdf_attachments
 from mato_loop_backend.agent.projection import ContextError, ToolPreviewCache
 from mato_loop_backend.agent.prompts import (
@@ -171,11 +171,7 @@ async def execute_loop_body(
     chat_session = await db.get(ChatSession, run.session_id)
     if chat_session is None:
         raise AgentRunError("session.notFound")
-    noninteractive: NoninteractiveRun | None = None
-    if chat_session.session_type == "ephemeral":
-        noninteractive = getattr(run, "_noninteractive", None)
-        if not isinstance(noninteractive, NoninteractiveRun):
-            raise AgentRunError("permission.denied")
+    noninteractive = noninteractive_policy(run)
     apply_run_session_settings(chat_session, run)
     diagnostics_active = getattr(run, "_diagnostics_active", False) is True
     delegated = chat_session.parent_session_id is not None
