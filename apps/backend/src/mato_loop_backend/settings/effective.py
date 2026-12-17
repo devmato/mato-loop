@@ -213,6 +213,13 @@ async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal
             provider.trust_level = TrustLevel.PRIVATE
         for model in instance.models:
             model.trust_level = TrustLevel.PRIVATE
+    else:
+        from mato_loop_backend.providers.adaptive_config import adaptive_trust
+
+        virtual = {p.id: p for p in instance.providers if p.adapter_type == "adaptive"}
+        for model in instance.models:
+            if model.provider_id in virtual:
+                model.trust_level = adaptive_trust(instance, virtual[model.provider_id], model)
 
     return instance
 

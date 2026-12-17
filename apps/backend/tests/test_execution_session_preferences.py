@@ -116,6 +116,60 @@ async def test_preflight_allows_general_without_computer_and_coding_with_compute
     await AgentRuntime._prepare_run(db, run)
 
 
+@pytest.mark.parametrize("tier", [0, 1, 2, 3, "changed", "failed"])
+async def test_adaptive_preflight_binds_the_run_not_the_session(monkeypatch, tier):
+    from mato_loop_backend.agent import adaptive
+    from mato_loop_backend.sessions.trust import handoff_model_binding
+
+    local = LlmProviderConfig(name="Local", adapter_type="openai-compatible", trust_level=TrustLevel.PRIVATE,
+                              pseudonymization_enabled=False)
+    external = LlmProviderConfig(name="Remote", adapter_type="openai-compatible")
+    quick = ModelConfig(provider_id=local.id, model_id="qwen4-35b-a3b")
+    expert = ModelConfig(provider_id=external.id, model_id="kimi-for-coding")
+    fast = {"model_id": str(quick.id), "reasoning_effort": "none"}
+    owner = LlmProviderConfig(name="Router", adapter_type="adaptive", config={"classifier": fast})
+    virtual = ModelConfig(provider_id=owner.id, model_id="auto", config={
+        "fast": fast, "thorough": {"model_id": str(quick.id)},
+        "expert": {"model_id": str(expert.id), "reasoning_effort": "high"},
+    })
+    ai = AiSettings(providers=[local, external, owner], models=[quick, expert, virtual])
+    profile = general_profile()
+    session = ChatSession(id=uuid4(), user_id=uuid4(), agent_profile_id=profile.id, model_config_id=virtual.id)
+    run = AgentRun(id=uuid4(), session_id=session.id, model_config_id=virtual.id, trust_level="public")
+    message = Message(id=uuid4(), session_id=session.id, role="user", content="Continue", created_at=datetime.now(UTC),
+                      provider_data={"_matoloop": {"adaptiveBinding": handoff_model_binding(virtual, owner)}})
+    db = AsyncMock(spec=AsyncSession)
+    db.get.return_value = session
+    db.scalar.return_value = None
+    classify = AsyncMock(return_value=tier)
+    monkeypatch.setattr(adaptive.adaptive_classifier, "classify", classify)
+    monkeypatch.setattr(adaptive, "load_effective_ai", AsyncMock(return_value=ai))
+    monkeypatch.setattr("mato_loop_backend.agent.runtime.load_agent_profile", AsyncMock(return_value=profile))
+    monkeypatch.setattr("mato_loop_backend.agent.runtime.load_effective_ai", AsyncMock(return_value=ai))
+    if tier == "changed":
+        virtual.config["fast"] = virtual.config["expert"]
+        with pytest.raises(AgentRunError, match="session.queueContextChanged"):
+            await AgentRuntime._prepare_run(db, run, input_message=message)
+        classify.assert_not_awaited()
+        return
+    if tier == "failed":
+        classify.side_effect = ValueError()
+        with pytest.raises(AgentRunError, match="adaptive.classificationFailed"):
+            await AgentRuntime._prepare_run(db, run, input_message=message)
+        assert run.model_config_id == virtual.id
+        return
+    await AgentRuntime._prepare_run(db, run, input_message=message)
+    target = expert if tier == 3 else quick
+    assert session.model_config_id == virtual.id
+    assert (run.model_config_id, run.model_name) == (target.id, target.model_id)
+    assert run.trust_level == ("public" if tier == 3 else "private")
+    assert run.pseudonymization_enabled is (tier == 3)
+    for _ in range(2):
+        adaptive.apply_run_target(ai, run, message.provider_data["_matoloop"])
+        assert ai.reasoning_effort == {1: "none", 3: "high"}.get(tier)
+    classify.assert_awaited_once()
+
+
 def test_execution_session_models_define_agent_foreign_keys_and_jsonb_operations() -> None:
     session_agent_fk = next(iter(ChatSession.__table__.c.preferred_execution_agent_id.foreign_keys))
     run_agent_fk = next(iter(AgentRun.__table__.c.execution_agent_id.foreign_keys))

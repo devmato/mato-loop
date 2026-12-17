@@ -902,7 +902,7 @@ async def get_session_model_context(
     if await _owned_session(db, session_id, user.id) is None:
         raise ApiError(404, "session.notFound")
     settings = await load_effective_ai(db, user.id)
-    model = next((item for item in settings.models if item.id == model_id), None)
+    model = await session_service.session_metric_model(db, session_id, settings, model_id)
     return await session_service.session_model_context(db, session_id, model) if model is not None else None
 
 
@@ -919,7 +919,7 @@ async def get_session_statistics(
     if model_id is None:
         return await session_chat_usage(db, session_id, user.id)
     settings = await load_effective_ai(db, user.id)
-    model = next((item for item in settings.models if item.id == model_id), None)
+    model = await session_service.session_metric_model(db, session_id, settings, model_id)
     if model is None:
         return SessionChatUsage()
     metric = next((provider_usage_metric(provider.adapter_type) for provider in settings.providers

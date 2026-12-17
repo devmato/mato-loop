@@ -1,3 +1,6 @@
+import hashlib
+import json
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.models import ChatSession
@@ -23,4 +26,8 @@ def session_visibility_filters(readable_by: TrustLevel) -> list:
 def handoff_model_binding(model, provider) -> list[str] | None:
     if model is None or provider is None:
         return None
-    return [str(model.id), str(provider.id), model.model_id, effective_model_trust(provider, model).value]
+    binding = [str(model.id), str(provider.id), model.model_id]
+    if provider.adapter_type == "adaptive":
+        routing = json.dumps([provider.config, model.config], sort_keys=True, default=str)
+        binding.append(hashlib.sha256(routing.encode()).hexdigest())
+    return [*binding, effective_model_trust(provider, model).value]

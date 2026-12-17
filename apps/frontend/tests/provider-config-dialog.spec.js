@@ -46,7 +46,7 @@ async function mountDialog(component = ProviderConfigDialog, extraProps = {}) {
   app.mount(root)
   state.modelValue = true
   await vi.waitFor(() => expect(document.querySelector('.provider-dialog')).not.toBeNull())
-  return { createProvider, updateProvider, updateModel }
+  return { store, createProvider, updateProvider, updateModel }
 }
 
 function field(label) {
@@ -67,15 +67,67 @@ function save(label = 'Provider hinzufügen') {
   button.click()
 }
 
-async function selectProvider(label) {
-  field('Provider').querySelector('.q-field__native').click()
+async function selectOption(fieldLabel, label) {
+  field(fieldLabel).querySelector('.q-field__native').click()
   await vi.waitFor(() => expect([...document.querySelectorAll('.q-item__label')]
     .some((element) => element.textContent === label)).toBe(true))
   const option = [...document.querySelectorAll('.q-item__label')]
     .find((element) => element.textContent === label)
   option.closest('.q-item').click()
+  await nextTick()
+}
+
+async function selectProvider(label) {
+  await selectOption('Provider', label)
   await vi.waitFor(() => expect(field('Name')).toBeDefined())
 }
+
+const adaptive = { id: 'adaptive', name: 'MatoLoop Adaptive', adapterType: 'adaptive', enabled: true }
+const direct = { id: 'direct', name: 'Team', adapterType: 'openai-compatible', enabled: true }
+const classifier = { id: 'small', name: 'Klein', providerId: direct.id, enabled: true, adaptiveTarget: true, supportsTools: false, reasoningEfforts: ['low'] }
+
+it('creates a personal Adaptive provider with a shared classifier and no transport settings', async () => {
+  const { store, createProvider } = await mountDialog()
+  store.$patch({ scope: 'personal', availableProviders: [direct], availableModels: [classifier] })
+  await selectProvider('MatoLoop Adaptive')
+  expect(field('Base URL')).toBeUndefined()
+  expect(field('API-Key (optional)')).toBeUndefined()
+  await selectOption('Klassifikationsmodell', 'Klein')
+  await selectOption('Reasoning-Stufe', 'Niedrig')
+  save()
+  await vi.waitFor(() => expect(createProvider).toHaveBeenCalledWith('adaptive', {
+    name: 'MatoLoop Adaptive', enabled: true, classifier: { model_id: 'small', reasoning_effort: 'low' }
+  }))
+})
+
+it('requires direct tool-capable targets and keeps the technical ID and per-tier reasoning on rename', async () => {
+  const fast = { model_id: 'chat', reasoning_effort: null }
+  const thorough = { model_id: 'chat', reasoning_effort: 'high' }
+  const { store, updateModel } = await mountDialog(ModelConfigDialog, {
+    provider: adaptive,
+    model: { id: 'virtual', modelId: 'stable', name: 'Alt', enabled: true, config: { fast, thorough } }
+  })
+  store.providers = [direct, adaptive]
+  store.models = [
+    classifier,
+    { ...classifier, id: 'chat', name: 'Chat', supportsTools: true, reasoningEfforts: ['high'] },
+    { ...classifier, id: 'virtual', name: 'Alt', providerId: adaptive.id, supportsTools: true }
+  ]
+  expect(field('Modellfähigkeiten')).toBeUndefined()
+  await fill('Anzeigename', 'Mein Modell')
+  save('Änderungen speichern')
+  await vi.waitFor(() => expect(field('Experte').textContent).toContain('Wähle ein verfügbares Chatmodell aus.'))
+  expect(updateModel).not.toHaveBeenCalled()
+  field('Experte').querySelector('.q-field__native').click()
+  const option = await vi.waitUntil(() => [...document.querySelectorAll('.q-item__label')].find(item => item.textContent === 'Chat'))
+  expect([...document.querySelectorAll('.q-item__label')].map(item => item.textContent)).toEqual(['Chat', 'Team'])
+  option.closest('.q-item').click()
+  await nextTick()
+  save('Änderungen speichern')
+  await vi.waitFor(() => expect(updateModel).toHaveBeenCalledWith('virtual', {
+    model_id: 'stable', name: 'Mein Modell', enabled: true, config: { fast, thorough, expert: fast }
+  }))
+})
 
 const copilot = { id: 'copilot', name: 'GitHub Copilot', adapterType: 'github-copilot' }
 

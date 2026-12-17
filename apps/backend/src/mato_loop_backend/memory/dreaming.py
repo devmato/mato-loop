@@ -1175,7 +1175,7 @@ def _resolve_dreaming_model(memory: MemorySettings, ai: AiSettings) -> _Dreaming
     if model is None:
         return "memory.dreamingModelUnavailable"
     provider = next((p for p in ai.providers if p.id == model.provider_id and p.enabled), None)
-    if provider is None or (provider.adapter_type == "openai-codex" and provider.credential_id is None):
+    if provider is None or provider.adapter_type == "adaptive" or (provider.adapter_type == "openai-codex" and provider.credential_id is None):
         return "memory.dreamingModelUnavailable"
     if not model.supports_tools:
         return "memory.dreamingModelToolsUnavailable"

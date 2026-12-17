@@ -14,6 +14,17 @@ Session-Löschung entfernt die Verbrauchsdaten nicht; beim Löschen des Benutzer
 
 Aktiviere pro Chatmodell **Skriptmodus erlauben (experimentell)**, wenn das Modell vorhersehbare, aufeinander aufbauende Tool-Schritte per JavaScript bündeln darf. Für einzelne oder unabhängige Schritte sind direkte Aufrufe vorgesehen. Rückfragen und geschützte Eingaben bleiben immer direkt. Jeder Schritt nutzt die bestehenden Freigaben und bleibt im Verlauf sichtbar. Bei einem Fehler, einer Ablehnung oder einem Abbruch bleiben bereits ausgeführte Änderungen bestehen.
 
+### Modell automatisch wählen lassen
+
+Mit **MatoLoop Adaptive** wählst du im Chat ein virtuelles Modell. Vor jedem neuen Auftrag bestimmt MatoLoop einmal, welches deiner direkten Modelle antwortet. An der Antwort siehst du das tatsächlich verwendete Modell. Während der Bearbeitung wechselt Adaptive nicht automatisch die Stufe.
+
+1. Richte zuerst die direkten Chatmodelle ein. Für die drei Zielstufen brauchst du Modelle mit Tool-Unterstützung. Persönliche Provider können auch gemeinsame Modelle verwenden, gemeinsame Provider nur gemeinsame Modelle.
+2. Wähle **Provider hinzufügen > MatoLoop Adaptive**. Vergib einen Namen und wähle das **Klassifikationsmodell**. Es erhält den Auftragstext und bei kurzen Anfragen gegebenenfalls den vorherigen Nutzerauftrag, aber keine Anhänge, Tool-Ergebnisse oder Erinnerungen. Bei mittlerer Einstufung prüft es die Aufgabe ein zweites Mal. Ein eigener API-Key ist nicht nötig.
+3. Wähle **Modell hinzufügen**, vergib einen Anzeigenamen und belege **Schnell**, **Gründlich** und **Experte**. Du kannst dasselbe Modell mehrfach mit unterschiedlichen unterstützten Reasoning-Stufen verwenden. Bei unklarem Bezug verwendet Adaptive **Gründlich**.
+4. Wähle das virtuelle Modell im Chat, in einer Sessionvorlage oder als Standardmodell. **Jedes der drei Ziele kann den erhaltenen Sessionverlauf bekommen.** Vor der Auswahl gilt das virtuelle Modell bei aktiver Modelltrennung nur dann als privat, wenn alle Ziele und der Klassifikator privat sind. Für neue Zugriffe gelten die Rechte des ausführenden Modells.
+
+Unter **Tokenverbrauch** findest du die **Adaptive-Klassifikation** getrennt von den Chatantworten. Fehlt ein Ziel oder schlägt die Einstufung fehl, verwendet MatoLoop kein Ersatzmodell. Prüfe die Zuordnungen und Reasoning-Stufen oder wähle direkt ein Chatmodell. Die Klassifikation verarbeitet höchstens 8.192 Zeichen. Für **Memory / Dreaming** brauchst du ein direktes Modell, wenn dein Standardmodell virtuell ist.
+
 ### ChatGPT Codex
 
 MatoLoop zeigt einen einmaligen Gerätecode und die ChatGPT-Anmeldeseite. Bestätige ihn mit einem geeigneten Konto. OAuth-Zugangsdaten werden verschlüsselt gespeichert; ein lokaler Callback-Port ist nicht nötig. Danach können Modelle synchronisiert werden.

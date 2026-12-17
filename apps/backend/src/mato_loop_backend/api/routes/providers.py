@@ -22,6 +22,13 @@ from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.models import UserAccount
 from mato_loop_backend.providers.adapters import PROVIDER_ADAPTERS, supports_native_media
+from mato_loop_backend.providers.adaptive_config import (
+    AdaptiveRoutes,
+    AdaptiveTarget,
+    adaptive_trust,
+    direct_chat_target,
+    model_reasoning_profile,
+)
 from mato_loop_backend.providers.anthropic import BASE_URL as ANTHROPIC_BASE_URL
 from mato_loop_backend.providers.azure_speech import validate_endpoint
 from mato_loop_backend.providers.base import ProviderError
@@ -43,7 +50,6 @@ from mato_loop_backend.providers.realtime.settings import (
     endpoint_for,
     realtime_model_available,
 )
-from mato_loop_backend.providers.reasoning import ReasoningProfile, reasoning_profile
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.settings_service import (
     AiSettingsDocument,
@@ -96,6 +102,7 @@ _PROVIDER_SETTINGS_ERROR_STATUS = {
     "provider.notFound": 404,
     "provider.modelMissing": 404,
     "provider.configurationInvalid": 400,
+    "provider.discoveryUnsupported": 400,
 }
 
 
@@ -114,29 +121,10 @@ async def _apply_settings(operation: Any) -> Any:
         raise _provider_settings_api_error(exc) from exc
 
 
-def _model_reasoning_profile(
-    provider: LlmProviderConfig, model: ModelConfig
-) -> ReasoningProfile | None:
-    api_type = (
-        "chat_completions"
-        if provider.adapter_type == "lemonade"
-        else provider.config.get("api_type", "chat_completions")
-    )
-    if provider.adapter_type == "github-copilot":
-        api_type = model.discovery_metadata.get("copilot_api_type")
-    profile = reasoning_profile(model.model_id, model.discovery_metadata)
-    return (
-        profile
-        if provider.adapter_type == "openai-codex" or api_type == "chat_completions"
-        or profile and profile.supports_responses
-        else None
-    )
-
-
 def _model_reasoning_default(
     provider: LlmProviderConfig, model: ModelConfig
 ) -> str | None:
-    profile = _model_reasoning_profile(provider, model)
+    profile = model_reasoning_profile(provider, model)
     effort = profile.default_effort if profile else model.reasoning_effort
     return effort.value if effort else None
 
@@ -144,7 +132,7 @@ def _model_reasoning_default(
 def _model_reasoning_options(
     provider: LlmProviderConfig, model: ModelConfig
 ) -> list[str]:
-    profile = _model_reasoning_profile(provider, model)
+    profile = model_reasoning_profile(provider, model)
     return [effort.value for effort in profile.options] if profile else []
 
 
@@ -317,6 +305,25 @@ class ModelRequest(ModelRuntimeRequest):
     name: str | None = Field(default=None, max_length=300)
     enabled: bool | None = None
 
+    def settings_values(self, *, update: bool = False) -> dict[str, Any]:
+        exclude = {"enabled"}
+        if self.context_window_mode is None:
+            exclude.add("context_window_mode")
+        return self.model_dump(exclude=exclude, exclude_unset=update)
+
+
+class AdaptiveModelRequest(ApiRequest):
+    model_id: str = Field(min_length=1, max_length=300)
+    name: str | None = Field(default=None, max_length=300)
+    enabled: bool | None = None
+    config: AdaptiveRoutes
+
+    def settings_values(self, *, update: bool = False) -> dict[str, Any]:
+        exclude = {"enabled"}
+        if update and "name" not in self.model_fields_set:
+            exclude.add("name")
+        return self.model_dump(mode="json", exclude=exclude)
+
 
 class EnabledRequest(ApiRequest):
     enabled: bool
@@ -327,6 +334,12 @@ class MemoryPolicyRequest(ApiRequest):
 
 
 ProviderName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+
+
+class AdaptiveProviderRequest(ApiRequest):
+    name: ProviderName
+    enabled: bool = True
+    classifier: AdaptiveTarget
 
 
 class ProviderPolicyRequest(ApiRequest):
@@ -379,16 +392,21 @@ def _settings_payload(
     *,
     include_configuration: bool = True,
     model_trust_enabled: bool = True,
+    effective: AiSettingsBase | None = None,
 ) -> dict[str, Any]:
     from mato_loop_backend.settings.models import ModelDefaults
 
     providers_by_id = {provider.id: provider for provider in settings.providers}
+    agent_models = {
+        model.id for model in settings.models
+        if model.supports_tools and _available_model(effective or settings, model.id, ModelCapability.CHAT)
+    }
     runtime = get_runtime_config()
     websocket_allowed = {
         "openai-codex": runtime.codex_websocket_enabled,
         "github-copilot": runtime.copilot_websocket_enabled,
     }
-    return {
+    payload = {
         **({"modelDefaults": settings.model_dump(mode="json", by_alias=True, include=set(ModelDefaults.model_fields))} if isinstance(settings, AiSettings) else {}),
         **(
             {"personalProvidersEnabled": settings.personal_providers_enabled}
@@ -429,18 +447,16 @@ def _settings_payload(
                 "id": str(model.id),
                 "providerId": str(model.provider_id),
                 "modelId": model.model_id,
+                **({"config": model.config} if include_configuration and
+                    providers_by_id[model.provider_id].adapter_type == "adaptive" else {}),
                 "name": model.name or model.model_id,
                 "enabled": model.enabled,
                 "origin": model.origin.value,
                 "availability": model.availability.value,
-                "agentAvailable": bool(
-                    _available_model(settings, model.id, ModelCapability.CHAT)
-                    and model.supports_tools
-                ),
+                "agentAvailable": model.id in agent_models,
                 "agentUnavailableReason": (
                     None
-                    if _available_model(settings, model.id, ModelCapability.CHAT)
-                    and model.supports_tools
+                    if model.id in agent_models
                     else (
                         "session.modelToolsUnavailable"
                         if ModelCapability.CHAT in model.capabilities
@@ -488,8 +504,11 @@ def _settings_payload(
                     providers_by_id[model.provider_id], model
                 ),
                 "trustLevel": model.trust_level.value if model.trust_level else None,
-                "effectiveTrustLevel": effective_model_trust(
-                    providers_by_id[model.provider_id], model
+                "adaptiveTarget": direct_chat_target(providers_by_id[model.provider_id], model),
+                "effectiveTrustLevel": (
+                    adaptive_trust(effective or settings, providers_by_id[model.provider_id], model)
+                    if providers_by_id[model.provider_id].adapter_type == "adaptive" and not effective
+                    else effective_model_trust(providers_by_id[model.provider_id], model)
                 ).value if model_trust_enabled else TrustLevel.PRIVATE.value,
                 "pseudonymizationEnabled": model.pseudonymization_enabled,
                 "effectivePseudonymizationEnabled": effective_model_pseudonymization(
@@ -500,6 +519,7 @@ def _settings_payload(
             for model in settings.models
         ],
     }
+    return payload
 
 
 async def _settings_response(
@@ -508,12 +528,29 @@ async def _settings_response(
     user_id: UUID | None = None,
     *,
     include_configuration: bool = True,
+    include_available: bool = False,
 ) -> dict[str, Any]:
     general = await SettingsStore.load_optional(db, GeneralSettings) or GeneralSettings()
-    return _settings_payload(
+    effective = None
+    if user_id is not None and isinstance(settings, UserAiSettings) and (
+        include_available or any(item.adapter_type == "adaptive" for item in settings.providers)
+    ):
+        effective = await load_effective_ai(db, user_id)
+    response = _settings_payload(
         settings, include_configuration=include_configuration,
-        model_trust_enabled=general.model_trust_enabled,
+        model_trust_enabled=general.model_trust_enabled, effective=effective,
     )
+    if effective is not None:
+        available = _settings_payload(
+            effective, include_configuration=False, model_trust_enabled=general.model_trust_enabled,
+        )
+        response["availableProviders"] = available["providers"]
+        response["availableModels"] = available["models"]
+        by_id = {model["id"]: model for model in available["models"]}
+        for model in response["models"]:
+            if model["id"] in by_id:
+                model["effectiveTrustLevel"] = by_id[model["id"]]["effectiveTrustLevel"]
+    return response
 
 
 async def _save_openai_provider(
@@ -659,22 +696,13 @@ async def list_providers(
         settings, owner_id = await SettingsStore.load(db, UserAiSettings, user_id=user.id), user.id
     else:
         settings, owner_id = await _load_scoped_ai(db, scope or "instance", user)
-    response = await _settings_response(
+    return await _settings_response(
         db,
         settings,
         owner_id,
         include_configuration=user is None or user.is_admin or scope == "personal",
+        include_available=scope == "personal",
     )
-    if scope == "personal" and user is not None:
-        available = await _settings_response(
-            db,
-            await load_effective_ai(db, user.id),
-            user.id,
-            include_configuration=False,
-        )
-        response["availableProviders"] = available["providers"]
-        response["availableModels"] = available["models"]
-    return response
 
 
 @router.get("/personal-policy")
@@ -684,6 +712,39 @@ async def get_personal_provider_policy(
 ) -> dict[str, bool]:
     settings = await SettingsStore.load(db, AiProviderSettings)
     return {"personalProvidersEnabled": settings.personal_providers_enabled}
+
+
+@router.post("/adaptive", status_code=status.HTTP_201_CREATED)
+async def save_adaptive_provider(
+    payload: AdaptiveProviderRequest,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    scope: SettingsApiScope = "instance",
+    user: Annotated[UserAccount | None, Depends(require_user)] = None,
+) -> dict:
+    settings, owner_id = await _load_scoped_ai(db, scope, user, for_update=True, mutation=True)
+    value = await _apply_settings(ProviderSettingsService.save_adaptive_provider(
+        db, settings, owner_id, provider_id=None, name=payload.name,
+        enabled=payload.enabled, classifier=payload.classifier,
+    ))
+    result = await _settings_response(db, settings, owner_id)
+    result["providerId"] = str(value.id)
+    return result
+
+
+@router.put("/{provider_id}/adaptive")
+async def update_adaptive_provider(
+    provider_id: UUID,
+    payload: AdaptiveProviderRequest,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    scope: SettingsApiScope = "instance",
+    user: Annotated[UserAccount | None, Depends(require_user)] = None,
+) -> dict:
+    settings, owner_id = await _load_scoped_ai(db, scope, user, for_update=True, mutation=True)
+    await _apply_settings(ProviderSettingsService.save_adaptive_provider(
+        db, settings, owner_id, provider_id=provider_id, name=payload.name,
+        enabled=payload.enabled, classifier=payload.classifier,
+    ))
+    return await _settings_response(db, settings, owner_id)
 
 
 @router.post("/openai-compatible", status_code=status.HTTP_201_CREATED)
@@ -983,7 +1044,7 @@ async def sync_provider_models(
 @router.post("/configuration/{provider_id}/models", status_code=status.HTTP_201_CREATED)
 async def create_manual_model(
     provider_id: UUID,
-    payload: ModelRequest,
+    payload: ModelRequest | AdaptiveModelRequest,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     scope: SettingsApiScope = "instance",
     user: Annotated[UserAccount | None, Depends(require_user)] = None,
@@ -997,7 +1058,7 @@ async def create_manual_model(
             settings,
             owner_id,
             provider_id,
-            payload.model_dump(exclude={"enabled"} | ({"context_window_mode"} if payload.context_window_mode is None else set())),
+            payload.settings_values(),
             payload.enabled,
         )
     )
@@ -1007,7 +1068,7 @@ async def create_manual_model(
 @router.put("/models/{model_id}")
 async def update_model(
     model_id: UUID,
-    payload: ModelRequest,
+    payload: ModelRequest | AdaptiveModelRequest,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     scope: SettingsApiScope = "instance",
     user: Annotated[UserAccount | None, Depends(require_user)] = None,
@@ -1021,7 +1082,7 @@ async def update_model(
             settings,
             owner_id,
             model_id,
-            payload.model_dump(exclude={"enabled"} | ({"context_window_mode"} if payload.context_window_mode is None else set()), exclude_unset=True),
+            payload.settings_values(update=True),
             payload.enabled,
         )
     )
@@ -1074,7 +1135,7 @@ async def test_model(
     settings, _owner_id = await _load_scoped_ai(db, scope, user)
     model = _model(settings, model_id)
     provider = _provider(settings, model.provider_id)
-    if ModelCapability.CHAT not in model.capabilities:
+    if provider.adapter_type == "adaptive" or ModelCapability.CHAT not in model.capabilities:
         raise ApiError(409, "provider.modelCapabilityUnavailable")
     if (
         not provider.enabled

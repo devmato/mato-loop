@@ -13,11 +13,11 @@ import { computed } from 'vue'
 import { useProviderStore } from 'stores/providers'
 import { modelReasoningEffortOptions, reasoningEffortLabel } from 'src/features/providers/model-runtime'
 
-const props = defineProps({ modelValue: { type: Object, required: true }, inherited: { type: Object, default: () => ({}) }, modelLabel: { type: String, default: 'Agentmodell' }, disabled: Boolean })
+const props = defineProps({ modelValue: { type: Object, required: true }, inherited: { type: Object, default: () => ({}) }, modelLabel: { type: String, default: 'Agentmodell' }, disabled: Boolean, directOnly: Boolean })
 const emit = defineEmits(['update:modelValue'])
 const providers = useProviderStore()
 const selected = computed(() => (providers.availableModels || providers.models).find((model) => model.id === (props.modelValue.modelId || props.inherited.modelId)))
-const modelOptions = computed(() => [{ label: 'Automatische Auswahl', value: null }, ...providers.selectionOptions(true)])
+const modelOptions = computed(() => [{ label: 'Automatische Auswahl', value: null }, ...providers.selectionOptions(true, 'chat', props.directOnly)])
 const reasoningOptions = computed(() => [{ label: 'Automatische Auswahl', value: null }, ...modelReasoningEffortOptions(selected.value).filter((item) => item.value !== null)])
 const reasoningLabel = computed(() => {
   const inherited = selected.value?.reasoningEfforts?.includes(props.inherited.reasoningEffort) ? props.inherited.reasoningEffort : null

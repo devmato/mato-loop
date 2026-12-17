@@ -12,6 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.models import Automation, ChatSession, Credential, UserAccount
 from mato_loop_backend.providers.adapters import supports_native_media
+from mato_loop_backend.providers.adaptive_config import (
+    AdaptiveRoutes,
+    AdaptiveTarget,
+    model_enabled,
+    resolve_bindings,
+    resolve_targets,
+)
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.media import media_model_available
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
@@ -123,13 +130,15 @@ def available_model(
     if (
         value is None
         or owner is None
-        or not value.enabled
-        or not owner.enabled
-        or (owner.adapter_type in {"openai-codex", "github-copilot", "anthropic"} and owner.credential_id is None)
-        or value.availability == ModelAvailability.MISSING
+        or not model_enabled(owner, value)
         or (capability is not None and capability not in value.capabilities)
     ):
         return None
+    if owner.adapter_type == "adaptive":
+        try:
+            resolve_targets(settings, owner, value)
+        except ValueError:
+            return None
     return value
 
 
@@ -150,6 +159,7 @@ def model_reference_available(
     value = available_model(settings, model_id, capability)
     return bool(
         value
+        and (field == "default_model_id" or provider(settings, value.provider_id).adapter_type != "adaptive")
         and not (
             field
             in {"default_model_id", "dreaming_model_id"}
@@ -348,8 +358,38 @@ async def clear_invalid_model_defaults(
 
 def private_models(settings: AiSettingsBase, candidates: set[UUID]) -> set[UUID]:
     providers = {item.id: item for item in settings.providers}
+    # A retired virtual model may have routed private work, even in a mixed configuration.
     return {item.id for item in settings.models if item.id in candidates
-            and item.provider_id in providers and effective_model_trust(providers[item.provider_id], item) == TrustLevel.PRIVATE}
+            and item.provider_id in providers and (providers[item.provider_id].adapter_type == "adaptive"
+            or effective_model_trust(providers[item.provider_id], item) == TrustLevel.PRIVATE)}
+
+
+async def _validate_adaptive(
+    db: AsyncSession, settings: AiSettingsDocument, owner: LlmProviderConfig,
+    *, values: dict[str, Any] | None = None,
+) -> None:
+    if owner.adapter_type != "adaptive":
+        if values is not None and "config" in values:
+            raise ProviderSettingsError("provider.configurationInvalid", field="config")
+        return
+    inventory = settings
+    if isinstance(settings, UserAiSettings):
+        shared = await SettingsStore.load(db, AiProviderSettings)
+        inventory = shared.model_copy(update={
+            "providers": [*shared.providers, *settings.providers],
+            "models": [*shared.models, *settings.models],
+        })
+    try:
+        routes = None
+        if values is not None:
+            if values.keys() - {"model_id", "name", "config"}:
+                raise ValueError("Adaptive model runtime settings are derived from direct targets")
+            routes = AdaptiveRoutes.model_validate(values.get("config"))
+        resolve_bindings(inventory, owner, routes)
+    except ValueError as exc:
+        raise ProviderSettingsError(
+            "provider.configurationInvalid", field="config" if values is not None else "classifier",
+        ) from exc
 
 
 class ProviderSettingsService:
@@ -382,6 +422,33 @@ class ProviderSettingsService:
         db: AsyncSession, settings: AiSettingsDocument, owner_id: UUID | None
     ) -> None:
         await SettingsStore.save(db, settings, user_id=owner_id)
+
+    @classmethod
+    async def save_adaptive_provider(
+        cls, db: AsyncSession, settings: AiSettingsDocument, owner_id: UUID | None,
+        *, provider_id: UUID | None, name: str, enabled: bool, classifier: AdaptiveTarget,
+    ) -> LlmProviderConfig:
+        current = provider(settings, provider_id) if provider_id else None
+        if current is not None and current.adapter_type != "adaptive":
+            raise ProviderSettingsError("provider.notFound")
+        value = LlmProviderConfig(
+            name=name, enabled=enabled, adapter_type="adaptive", owner_id=owner_id,
+            config={"classifier": classifier.model_dump(mode="json")},
+        )
+        await _validate_adaptive(db, settings, value)
+        if current is None:
+            settings.providers.append(value)
+        else:
+            value.id = current.id
+            settings.providers[settings.providers.index(current)] = value
+            if current.enabled and not enabled:
+                await clear_invalid_model_defaults(
+                    db, settings, owner_id,
+                    {item.id for item in settings.models if item.provider_id == value.id},
+                )
+        await cls.save(db, settings, owner_id)
+        await db.commit()
+        return value
 
     @classmethod
     async def save_configured_provider(
@@ -485,7 +552,10 @@ class ProviderSettingsService:
         provider_id: UUID,
         enabled: bool,
     ) -> None:
-        provider(settings, provider_id).enabled = enabled
+        value = provider(settings, provider_id)
+        if enabled:
+            await _validate_adaptive(db, settings, value)
+        value.enabled = enabled
         await clear_invalid_model_defaults(
             db,
             settings,
@@ -504,7 +574,10 @@ class ProviderSettingsService:
         provider_id: UUID,
         memory_policy: MemoryPolicy,
     ) -> None:
-        provider(settings, provider_id).memory_policy = memory_policy
+        value = provider(settings, provider_id)
+        if value.adapter_type == "adaptive":
+            raise ProviderSettingsError("provider.configurationInvalid")
+        value.memory_policy = memory_policy
         await cls.save(db, settings, owner_id)
         await db.commit()
 
@@ -523,6 +596,8 @@ class ProviderSettingsService:
         websocket_enabled: bool | None = None,
     ) -> None:
         value = provider(settings, provider_id)
+        if value.adapter_type == "adaptive":
+            raise ProviderSettingsError("provider.configurationInvalid")
         if name is not None:
             value.name = name
         value.trust_level = trust_level
@@ -580,6 +655,8 @@ class ProviderSettingsService:
     ) -> tuple[AiSettingsDocument, UUID | None]:
         settings, owner_id = await load_settings(False)
         snapshot_provider = provider(settings, provider_id).model_copy(deep=True)
+        if snapshot_provider.adapter_type == "adaptive":
+            raise ProviderSettingsError("provider.discoveryUnsupported")
         snapshot = await cls.provider_sync_fingerprint(
             db, snapshot_provider, load_credential=load_credential
         )
@@ -802,6 +879,7 @@ class ProviderSettingsService:
         enabled: bool | None,
     ) -> None:
         owner = provider(settings, provider_id)
+        await _validate_adaptive(db, settings, owner, values=values)
         if owner.adapter_type == "github-copilot":
             raise ProviderSettingsError("provider.modelCapabilityUnavailable")
         if owner.adapter_type in ADAPTER_TYPES and (
@@ -834,6 +912,7 @@ class ProviderSettingsService:
         enabled: bool | None,
     ) -> None:
         current = model(settings, model_id)
+        await _validate_adaptive(db, settings, provider(settings, current.provider_id), values=values)
         if (
             current.origin == ModelOrigin.DISCOVERED
             and values["model_id"] != current.model_id
@@ -901,6 +980,10 @@ class ProviderSettingsService:
         value = model(settings, model_id)
         if enabled and value.availability == ModelAvailability.MISSING:
             raise ProviderSettingsError("provider.modelUnavailable")
+        if enabled and provider(settings, value.provider_id).adapter_type == "adaptive":
+            await _validate_adaptive(
+                db, settings, provider(settings, value.provider_id), values={"config": value.config},
+            )
         value.enabled = enabled
         await clear_invalid_model_defaults(
             db, settings, owner_id, {value.id}, private_candidates=private_models(settings, {value.id}),

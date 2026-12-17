@@ -18,7 +18,7 @@
         <ChatModelFields :model-value="modelChoice" :inherited="inheritedChoice" :disabled="blocked || profileUnavailable" @update:model-value="setChoice" />
         <template v-if="!profileId">
           <template v-for="field in fields" :key="field.key">
-            <ChatModelFields v-if="field.key === 'dreamingModelId'" :model-value="dreamingChoice" :inherited="inheritedDreamingChoice" model-label="Memory / Dreaming" :disabled="blocked" @update:model-value="setDreamingChoice" />
+            <ChatModelFields v-if="field.key === 'dreamingModelId'" direct-only :model-value="dreamingChoice" :inherited="inheritedDreamingChoice" model-label="Memory / Dreaming" :disabled="blocked" @update:model-value="setDreamingChoice" />
             <AppSelect v-else :model-value="form[field.key] ?? null" outlined dense emit-value map-options :label="field.label" :options="options(field)" :disable="blocked" :hint="form[field.key] ? undefined : effectiveLabel(field)" @update:model-value="form[field.key] = $event" />
             <template v-if="field.key === 'speechGenerationModelId' && azureSpeechModel">
               <AppSelect :model-value="form.speechGenerationVoices?.[azureSpeechModel.id] ?? null" outlined dense emit-value map-options use-input input-debounce="0" label="Standardstimme" :options="speechVoiceOptions" :disable="blocked" :hint="speechVoiceHint" @filter="filterSpeechVoices" @update:model-value="setSpeechVoice" />
@@ -108,7 +108,7 @@ const fields = [
   { key: 'realtimeModelId', label: 'Echtzeit-Sprachmodus', capability: 'realtime_audio' },
   { key: 'audioGenerationModelId', label: 'Audioerzeugung', capability: 'audio_generation' }, { key: 'audioTranscriptionModelId', label: 'Transkription', capability: 'audio_transcription' }
 ]
-const options = (field) => [{ label: 'Automatische Auswahl', value: null }, ...(field.options ? providers[field.options] : providers.selectionOptions(field.tools, field.capability || 'chat'))]
+const options = (field) => [{ label: 'Automatische Auswahl', value: null }, ...(field.options ? providers[field.options] : providers.selectionOptions(field.tools, field.capability || 'chat', true))]
 const effectiveLabel = (field) => {
   const modelId = form.value[field.key] || store.inherited[field.key]
     || (field.key === 'imageEditingModelId' ? form.value.imageGenerationModelId || store.inherited.imageGenerationModelId : null)

@@ -107,12 +107,12 @@
                           <q-item-section avatar><q-icon :name="provider.supportsAccountQuota ? 'speed' : 'attach_money'" /></q-item-section>
                           <q-item-section>Verbrauch &amp; Kosten</q-item-section>
                         </q-item>
-                        <q-item v-close-popup clickable :disable="!canEdit(provider) || !canTest(provider)" @click="testProvider(provider.id)">
+                        <q-item v-if="!isAdaptive(provider)" v-close-popup clickable :disable="!canEdit(provider) || !canTest(provider)" @click="testProvider(provider.id)">
                           <q-item-section avatar><q-icon name="network_check" /></q-item-section>
                           <q-item-section>Verbindung testen</q-item-section>
                           <q-inner-loading :showing="testingProviderId === provider.id" />
                         </q-item>
-                        <q-separator />
+                        <q-separator v-if="!isAdaptive(provider) || canShowUsage(provider)" />
                         <q-item v-close-popup clickable :disable="!canEdit(provider) || removalPending" class="text-negative" @click="removeProvider(provider)">
                           <q-item-section avatar><q-icon name="delete" /></q-item-section>
                           <q-item-section>Löschen</q-item-section>
@@ -136,6 +136,7 @@
               </div>
               <q-space />
               <q-btn
+                v-if="!isAdaptive(provider)"
                 flat
                 round
                 dense
@@ -152,11 +153,11 @@
                 no-caps
                 color="primary"
                 icon="add"
-                label="Modell manuell hinzufügen"
+                :label="isAdaptive(provider) ? 'Modell hinzufügen' : 'Modell manuell hinzufügen'"
                 :disable="!canEdit(provider)"
                 @click="openModelDialog(provider)"
               />
-              <q-btn v-else-if="supportsManualModels(provider)" flat round dense icon="more_vert" aria-label="Weitere Modellaktionen">
+              <q-btn v-else-if="supportsManualModels(provider) && !isAdaptive(provider)" flat round dense icon="more_vert" aria-label="Weitere Modellaktionen">
                 <AppMenu>
                   <q-list dense style="min-width: 230px">
                     <q-item v-close-popup clickable :disable="!canEdit(provider)" @click="openModelDialog(provider)">
@@ -199,7 +200,7 @@
                   no-caps
                   color="primary"
                   icon="add"
-                  label="Modell manuell hinzufügen"
+                  :label="isAdaptive(provider) ? 'Modell hinzufügen' : 'Modell manuell hinzufügen'"
                   :disable="!canEdit(provider)"
                   @click="openModelDialog(provider)"
                 />
@@ -213,9 +214,9 @@
                 </q-item-section>
                 <q-item-section>
                   <q-item-label class="settings-list-name text-weight-medium">{{ model.name || model.modelId }}</q-item-label>
-                  <q-item-label caption class="model-technical-id">{{ model.modelId }}</q-item-label>
+                  <q-item-label v-if="!isAdaptive(provider)" caption class="model-technical-id">{{ model.modelId }}</q-item-label>
                   <div class="row items-center q-gutter-xs q-mt-xs">
-                    <q-chip dense outline>{{ model.origin === 'manual' ? 'Manuell' : 'Entdeckt' }}</q-chip>
+                    <q-chip dense outline>{{ isAdaptive(provider) ? 'Adaptiv' : model.origin === 'manual' ? 'Manuell' : 'Entdeckt' }}</q-chip>
                     <q-chip
                       v-for="capability in normalizeModelCapabilities(model.capabilities)"
                       :key="capability"
@@ -225,7 +226,7 @@
                     >
                       {{ modelCapabilityLabel(capability) }}
                     </q-chip>
-                    <q-chip v-if="!isModelPresent(model)" dense color="warning" text-color="dark">Nicht verfügbar</q-chip>
+                    <q-chip v-if="!isModelPresent(model) || adaptiveUnavailable(model, provider)" dense color="warning" text-color="dark">Nicht verfügbar</q-chip>
                   </div>
                 </q-item-section>
                 <q-item-section side top class="settings-list-actions">
@@ -238,12 +239,12 @@
                       @update:model-value="toggleModel(model, provider, $event)"
                     />
                     <div class="row items-center no-wrap q-gutter-xs">
-                      <q-btn flat round dense icon="tune" :aria-label="`${model.name || model.modelId}: ${modelSupportsCapability(model, 'chat') ? 'Laufzeit bearbeiten' : 'Modell bearbeiten'}`" :disable="!canEdit(provider)" @click="openModelDialog(provider, model)" />
+                      <q-btn flat round dense icon="tune" :aria-label="`${model.name || model.modelId}: ${hasChatRuntime(model, provider) ? 'Laufzeit bearbeiten' : 'Modell bearbeiten'}`" :disable="!canEdit(provider)" @click="openModelDialog(provider, model)" />
                       <q-btn flat round dense icon="more_vert" :aria-label="`Aktionen für ${model.name || model.modelId}`">
                         <AppMenu>
                           <q-list dense style="min-width: 210px">
                             <q-item
-                              v-if="modelSupportsCapability(model, 'chat')"
+                              v-if="hasChatRuntime(model, provider)"
                               v-close-popup
                               clickable
                               :disable="!canEdit(provider) || !canTestModel(model, provider)"
@@ -252,7 +253,7 @@
                               <q-item-section avatar><q-icon name="network_check" /></q-item-section>
                               <q-item-section>Testen</q-item-section>
                             </q-item>
-                            <q-separator v-if="modelSupportsCapability(model, 'chat')" />
+                            <q-separator v-if="hasChatRuntime(model, provider)" />
                             <q-item v-close-popup clickable :disable="!canEdit(provider) || removalPending" class="text-negative" @click="removeModel(model, provider)">
                               <q-item-section avatar><q-icon name="delete" /></q-item-section>
                               <q-item-section>Löschen</q-item-section>
@@ -409,8 +410,11 @@ function handleCodexDisconnected(id, requestedScope) {
 const showManagement = computed(() => !admin || section.value === 'management')
 const llmProviders = computed(() => listedProviders.value.filter((item) => (
   item.id !== removingProviderId.value
-  && ['openai-codex', 'github-copilot', 'openai-compatible', 'anthropic', 'lemonade', 'azure-speech', 'azure-openai-realtime', 'openai-realtime'].includes(item.adapterType)
+  && ['adaptive', 'openai-codex', 'github-copilot', 'openai-compatible', 'anthropic', 'lemonade', 'azure-speech', 'azure-openai-realtime', 'openai-realtime'].includes(item.adapterType)
 )))
+const isAdaptive = (provider) => provider.adapterType === 'adaptive'
+const adaptiveUnavailable = (model, provider) => isAdaptive(provider) && provider.enabled && model.enabled && model.agentAvailable === false
+const hasChatRuntime = (model, provider) => !isAdaptive(provider) && modelSupportsCapability(model, 'chat')
 const personalBlocked = computed(() => !providers.personalProvidersEnabled && !auth.isAdmin)
 const canEdit = (provider) => provider.scope === scope.value && (admin ? auth.isAdmin : !personalBlocked.value)
 const canShowQuota = (provider) => canEdit(provider) && provider.supportsAccountQuota
@@ -528,11 +532,12 @@ function filteredModels(provider) {
 
 function activeModelCount(provider) {
   return providerModels(provider).filter((model) => (
-    isModelEffective(model, provider)
+    isModelEffective(model, provider) && !adaptiveUnavailable(model, provider)
   )).length
 }
 
 function providerIcon(provider) {
+  if (isAdaptive(provider)) return 'alt_route'
   if (provider.adapterType === 'openai-codex') return 'key'
   if (provider.adapterType === 'github-copilot') return 'smart_toy'
   if (provider.adapterType === 'lemonade') return 'developer_board'
@@ -556,6 +561,7 @@ function providerStatus(provider) {
 }
 
 function providerDescription(provider) {
+  if (isAdaptive(provider)) return 'MatoLoop Adaptive · Automatische Modellauswahl'
   if (['azure-openai-realtime', 'openai-realtime'].includes(provider.adapterType)) {
     const service = provider.adapterType === 'azure-openai-realtime' ? 'Azure' : 'OpenAI'
     return `${provider.config?.baseUrl || provider.config?.base_url || 'Globale Verbindung'} · Realtime · ${service}`
@@ -605,6 +611,7 @@ function discoveryHint(provider) {
 }
 
 function emptyModelsHint(provider) {
+  if (isAdaptive(provider)) return 'Lege ein Chatmodell mit den Stufen Schnell, Gründlich und Experte an.'
   if (provider.adapterType === 'github-copilot') {
     return provider.hasCredential
       ? 'Aktualisiere die Modelle, um die für dein Copilot-Abonnement verfügbaren Modelle zu laden.'
@@ -737,7 +744,9 @@ async function removeModel(model, provider) {
 async function removeProvider(provider) {
   if (removalPending.value || !canEdit(provider)) return
   const confirmed = await confirm(
-    `Provider „${provider.name}“ einschließlich aller Modelle und Zugangsdaten löschen?`,
+    isAdaptive(provider)
+      ? `Provider „${provider.name}“ und seine virtuellen Modelle löschen? Die Zielmodelle bleiben erhalten.`
+      : `Provider „${provider.name}“ einschließlich aller Modelle und Zugangsdaten löschen?`,
     'Provider löschen',
     { okLabel: 'Löschen' }
   )

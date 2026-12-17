@@ -12,7 +12,10 @@
           <q-avatar color="primary" text-color="white" icon="smart_toy" />
           <div class="col">
             <div class="text-h6">{{ title }}</div>
-            <div class="text-body2 app-muted">
+            <div v-if="isAdaptive" class="text-body2 app-muted">
+              Wähle für jede Stufe ein Chatmodell mit Tool-Unterstützung aus.
+            </div>
+            <div v-else class="text-body2 app-muted">
               {{ model ? 'Anzeigename, Status und Laufzeit bearbeiten.' : `Manuelles Modell für ${provider?.name || 'den Provider'} hinzufügen.` }}
             </div>
           </div>
@@ -24,6 +27,7 @@
         <q-card-section class="provider-dialog__body col scroll">
           <div class="provider-form-grid">
             <q-input dense
+              v-if="!isAdaptive"
               v-model="form.modelId"
               outlined
               hide-bottom-space
@@ -37,18 +41,21 @@
               v-model="form.name"
               outlined
               hide-bottom-space
-              label="Anzeigename (optional)"
-              hint="Ohne Anzeigename wird die Modell-ID verwendet."
+              :label="isAdaptive ? 'Anzeigename' : 'Anzeigename (optional)'"
+              :hint="isAdaptive ? undefined : 'Ohne Anzeigename wird die Modell-ID verwendet.'"
+              lazy-rules
+              :rules="isAdaptive ? [requiredRule] : []"
             />
             <q-toggle dense
               v-model="form.enabled"
-              class="provider-form-section"
+              :class="{ 'provider-form-section': !isAdaptive }"
               color="primary"
               label="Modell aktiv"
               aria-label="Modell aktiv"
               :disable="model?.availability === 'missing'"
             />
             <AppSelect dense
+              v-if="!isAdaptive"
               v-model="form.capabilities"
               class="provider-form-section"
               outlined
@@ -64,8 +71,20 @@
               lazy-rules
               :rules="[capabilityRule]"
             />
+            <template v-if="isAdaptive">
+              <AdaptiveTargetFields
+                v-for="(label, tier) in adaptiveTiers"
+                :key="tier"
+                v-model="form.config[tier]"
+                :label="label"
+                requires-tools
+              />
+              <div class="provider-form-section text-body2 app-muted">
+                Jedes dieser Zielmodelle kann den Sessionverlauf erhalten. Es gilt das Vertrauenslevel des jeweils verwendeten Modells.
+              </div>
+            </template>
             <ModelRuntimeFields
-              v-if="supportsChat"
+              v-else-if="supportsChat"
               :model-value="form"
               :generation-options-omitted="provider?.adapterType === 'openai-codex'"
               :reasoning-summary-available="reasoningSummaryAvailable"
@@ -106,6 +125,8 @@
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
+import AdaptiveTargetFields from './AdaptiveTargetFields.vue'
+import { randomUuid } from 'src/utils/random-id'
 import ModelRuntimeFields from 'src/features/providers/ModelRuntimeFields.vue'
 import { modelRuntimeForm, modelRuntimePayload } from 'src/features/providers/model-runtime'
 import { MODEL_CAPABILITY_OPTIONS, modelSupportsCapability } from 'src/features/providers/models'
@@ -125,6 +146,8 @@ const providers = useProviderStore()
 const auth = useAuthStore()
 const saving = ref(false)
 const form = reactive(defaultForm())
+const adaptiveTiers = { fast: 'Schnell', thorough: 'Gründlich', expert: 'Experte' }
+const isAdaptive = computed(() => props.provider?.adapterType === 'adaptive')
 const isDiscovered = computed(() => props.model?.origin === 'discovered')
 const capabilitiesAreAuthoritative = computed(() => (
   isDiscovered.value && (
@@ -145,6 +168,7 @@ const reasoningSummaryAvailable = computed(() => props.provider?.adapterType ===
 function defaultForm() {
   return {
     modelId: '',
+    config: {},
     name: '',
     enabled: true,
     realtimeVoice: 'marin',
@@ -154,6 +178,16 @@ function defaultForm() {
 }
 
 function initialize() {
+  if (isAdaptive.value) {
+    const model = props.model
+    Object.assign(form, {
+      modelId: model?.modelId || `adaptive-${randomUuid()}`,
+      name: model?.name || '',
+      enabled: model?.enabled ?? true,
+      config: Object.fromEntries(Object.keys(adaptiveTiers).map(tier => [tier, model?.config?.[tier] ?? null]))
+    })
+    return
+  }
   Object.assign(form, defaultForm(), props.model ? {
     modelId: props.model.modelId,
     name: props.model.name === props.model.modelId ? '' : props.model.name || '',
@@ -176,7 +210,7 @@ async function save() {
   if (!props.provider) return
   saving.value = true
   try {
-    const runtimePayload = modelRuntimePayload(form)
+    const runtimePayload = isAdaptive.value ? { config: form.config } : modelRuntimePayload(form)
     if (capabilitiesAreAuthoritative.value) delete runtimePayload.capabilities
     const payload = {
       model_id: form.modelId.trim(),

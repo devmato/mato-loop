@@ -64,6 +64,9 @@ def reasoning_profile(
     name = model_id.rsplit("/", 1)[-1].casefold().replace("_", "-")
     is_kimi = name in {"k3.1-pro", "k3.1-pro-highspeed", "k3", "k3-256k", "kimi-for-coding"}
     built_in = _FLASH_NEXT_ALIASES.get(name)
+    if name == "qwen4-35b-a3b":
+        # The chat template accepts a switch, not graded effort. Leave the server default untouched.
+        built_in = ReasoningProfile(efforts=(), default_effort=None, supports_disable=True)
     if name == "qwen3.8-27b" or name.startswith(("qwen3.8-27b-", "qwen3.8-27b:")):
         built_in = _QWEN_3_8_27B
     values = metadata or {}

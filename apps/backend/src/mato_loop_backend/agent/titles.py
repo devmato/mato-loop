@@ -110,9 +110,11 @@ async def generate_title(
                 content = f"Previous conversation title: {expected_title.removeprefix('Kopie: ')}\n\n" + content
             request_content = title_input(content, attachment_content)
             explicit_model = ai_settings.title_generation_model_id is not None
+            route = (input_message.provider_data or {}).get("_matoloop", {}).get("adaptive")
             model_ids = (
                 (ai_settings.title_generation_model_id,)
                 if explicit_model
+                else (UUID(route["targetId"]),) if route
                 else (chat_session.model_config_id, ai_settings.default_model_id)
             )
             title_model = next(
@@ -120,7 +122,8 @@ async def generate_title(
                     candidate
                     for model_id in dict.fromkeys(model_ids)
                     if (candidate := agent_run_support._model_for_id(ai_settings, model_id)) is not None
-                    and agent_run_support._provider_for_model(ai_settings, candidate) is not None
+                    and (owner := agent_run_support._provider_for_model(ai_settings, candidate)) is not None
+                    and owner.adapter_type != "adaptive"
                 ),
                 None,
             )

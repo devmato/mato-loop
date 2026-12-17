@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import mato_loop_backend.agent.run_support as agent_run_support
+from mato_loop_backend.agent.adaptive import apply_run_target
 from mato_loop_backend.agent.context import (
     context_breakdown,
     freeze_turn_context,
@@ -204,7 +205,7 @@ async def execute_loop_body(
     if not model.supports_tools:
         raise AgentRunError("session.modelToolsUnavailable")
     provider = agent_run_support._provider_for_model(ai_settings, model)
-    if provider is None:
+    if provider is None or provider.adapter_type == "adaptive":
         raise AgentRunError("provider.notFound")
     model_reasoning_profile = reasoning_profile(
         model.model_id, model.discovery_metadata
@@ -326,6 +327,8 @@ async def execute_loop_body(
             else:
                 changed = await cls._apply_continuation_profile(db, run)
             if changed:
+                if input_message is not None:
+                    input_metadata = (input_message.provider_data or {}).get("_matoloop", {})
                 agent_profile_id = run.agent_profile_id
                 prompt_agent_profile = await load_agent_profile(db, chat_session.user_id, agent_profile_id)
                 ai_settings = apply_session_ai(await load_effective_ai(db, chat_session.user_id), chat_session, agent_profile_id)
@@ -381,6 +384,7 @@ async def execute_loop_body(
             await load_effective_ai(db, chat_session.user_id),
             chat_session, agent_profile_id,
         )
+        apply_run_target(ai_settings, run, input_metadata)
         shell_delivery_allowed = False
         if shell_continuation or run.execution_agent_id is not None and not delegated and not run.automation_origin:
             current_model = agent_run_support._model_for_id(ai_settings, run.model_config_id or ai_settings.default_model_id)
@@ -426,7 +430,7 @@ async def execute_loop_body(
         current_model_matches = (current_provider is not None and current_model is not None
                                  and current_provider.id == provider.id
                                  and effective_model_trust(current_provider, current_model) == model_trust_level)
-        if delegated and (
+        if (delegated or input_metadata.get("adaptive")) and (
             not current_model_matches or current_model.model_id != model.model_id
             or effective_model_pseudonymization(current_provider, current_model) != run_pseudonymization_enabled
         ):

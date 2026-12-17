@@ -732,6 +732,19 @@ def _model_context_query(session_id: UUID, model: ModelConfig | None = None):
     return statement.order_by(message.created_at.desc(), message.id.desc()).limit(1)
 
 
+async def session_metric_model(db: AsyncSession, session_id: UUID, ai: AiSettings, model_id: UUID) -> ModelConfig | None:
+    model = next((item for item in ai.models if item.id == model_id), None)
+    owner = provider_for_session(ai, model)
+    if owner is None or owner.adapter_type != "adaptive":
+        return model
+    route = Message.provider_data["_matoloop"]["adaptive"]
+    target_id = await db.scalar(select(route["targetId"].as_string()).where(
+        Message.session_id == session_id, Message.role == "user",
+        route["virtualId"].as_string() == str(model_id),
+    ).order_by(Message.created_at.desc(), Message.id.desc()).limit(1))
+    return next((item for item in ai.models if str(item.id) == target_id), None)
+
+
 async def session_model_context(db: AsyncSession, session_id: UUID, model: ModelConfig) -> ModelContext | None:
     return _latest_model_context(await db.scalar(_model_context_query(session_id, model)))
 

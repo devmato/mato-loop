@@ -29,19 +29,20 @@ function assignPersonalPolicy(store, policy) {
   store.personalPolicyLoaded = true
 }
 
-function effectiveModelOptions(state, capability = 'chat', requiresTools = false) {
+function effectiveModelOptions(state, capability = 'chat', requiresTools = false, directOnly = false) {
   const models = state.availableModels || state.models
   const providers = state.availableProviders || state.providers
   return models.flatMap((model) => {
     const provider = providers.find((item) => item.id === model.providerId)
     return isModelEffective(model, provider, state.codex)
+      && !(directOnly && provider.adapterType === 'adaptive')
       && modelSupportsCapability(model, capability)
       && (
         capability === 'chat'
         || !Array.isArray(model.executableCapabilities)
         || model.executableCapabilities.includes(capability)
       )
-      ? [modelOption(model, provider, requiresTools && model.supportsTools === false)]
+      ? [modelOption(model, provider, requiresTools && (model.supportsTools === false || model.agentAvailable === false))]
       : []
   })
 }
@@ -129,11 +130,22 @@ export const useProviderStore = defineStore('providers', {
       return entry && entry.owner === useAuthStore().userId ? entry : null
     },
     modelOptions: (state) => effectiveModelOptions(state),
+    adaptiveTargets: (state) => (state.scope === 'personal' ? state.availableModels || state.models : state.models)
+      .filter(model => model.adaptiveTarget),
+    adaptiveOptions: (state) => (requiresTools) => {
+      const providers = state.scope === 'personal' ? state.availableProviders || state.providers : state.providers
+      return state.adaptiveTargets.flatMap((model) => {
+        const provider = providers.find((item) => item.id === model.providerId)
+        return isModelEffective(model, provider) && provider.adapterType !== 'adaptive'
+          && modelSupportsCapability(model, 'chat') && (!requiresTools || model.supportsTools === true)
+          ? [modelOption(model, provider)] : []
+      })
+    },
     capabilityOptions: (state) => (capability) => effectiveModelOptions(state, capability),
     visionModelOptions: (state) => effectiveVisionModelOptions(state),
     videoModelOptions: (state) => effectiveVideoModelOptions(state),
     audioAnalysisModelOptions: (state) => effectiveAudioAnalysisModelOptions(state),
-    selectionOptions: (state) => (requiresTools = false, capability = 'chat') => effectiveModelOptions(state, capability, requiresTools)
+    selectionOptions: (state) => (requiresTools = false, capability = 'chat', directOnly = false) => effectiveModelOptions(state, capability, requiresTools, directOnly)
   },
   actions: {
     async fetchAccountQuota(providerId, { refresh = false } = {}) {
@@ -233,7 +245,9 @@ export const useProviderStore = defineStore('providers', {
         || null
     },
     async updateProvider(id, payload) {
-      await api.put(`/providers/configuration/${id}`, payload, scopeConfig(this.scope))
+      const provider = this.providers.find((item) => item.id === id)
+      const path = provider?.adapterType === 'adaptive' ? `/providers/${id}/adaptive` : `/providers/configuration/${id}`
+      await api.put(path, payload, scopeConfig(this.scope))
       await this.fetchAll()
     },
     async setProviderEnabled(id, enabled) {

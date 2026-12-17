@@ -4,10 +4,11 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.api.errors import ApiError
+from mato_loop_backend.api.errors import ApiError, register_error_handlers
 from mato_loop_backend.api.routes import providers as provider_routes
 from mato_loop_backend.api.routes.providers import (
     AzureSpeechProviderRequest,
@@ -37,6 +38,7 @@ from mato_loop_backend.api.routes.providers import (
 )
 from mato_loop_backend.models import ChatSession
 from mato_loop_backend.providers import azure_speech
+from mato_loop_backend.providers.adaptive_config import resolve_targets
 from mato_loop_backend.providers.codex import oauth as codex_oauth
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel, _responses_body
 from mato_loop_backend.providers.service import ProviderService
@@ -111,6 +113,103 @@ def _mock_settings(monkeypatch, settings: AiSettings) -> ModelDefaultsSettings:
     monkeypatch.setattr(SettingsStore, "list_user_scopes", AsyncMock(return_value=[]))
     monkeypatch.setattr(SettingsStore, "save", AsyncMock())
     return defaults
+
+
+@pytest.mark.parametrize("scope", ["instance", "personal"])
+async def test_adaptive_provider_and_model_api(monkeypatch, scope):
+    db = _db()
+    user = SimpleNamespace(id=uuid4(), is_admin=scope == "instance")
+    shared = LlmProviderConfig(name="Shared", adapter_type="openai-compatible")
+    classifier = ModelConfig(provider_id=shared.id, model_id="small", supports_tools=False)
+    instance = AiProviderSettings(providers=[shared], models=[classifier], personal_providers_enabled=True)
+    personal = UserAiSettings()
+    settings = instance if scope == "instance" else personal
+    direct = LlmProviderConfig(name="Direct", adapter_type="openai-compatible")
+    chat = ModelConfig(provider_id=direct.id, model_id="kimi-for-coding")
+    settings.providers.append(direct)
+    settings.models.append(chat)
+
+    async def load(_db, kind, **_kwargs):
+        return {AiProviderSettings: instance, UserAiSettings: personal}.get(kind)
+
+    _mock_settings(monkeypatch, instance)
+    monkeypatch.setattr(SettingsStore, "load", load)
+    monkeypatch.setattr(SettingsStore, "load_optional", load)
+    app = FastAPI()
+    register_error_handlers(app)
+    app.include_router(provider_routes.router)
+    app.dependency_overrides[provider_routes.get_db_session] = lambda: db
+    app.dependency_overrides[provider_routes.require_user] = lambda: user
+    provider_body = {
+        "name": "Adaptive", "enabled": True,
+        "classifier": {"model_id": str(classifier.id), "reasoning_effort": None},
+    }
+    routes = {
+        role: {"model_id": str(chat.id), "reasoning_effort": effort}
+        for role, effort in (("fast", "low"), ("thorough", "high"), ("expert", "max"))
+    }
+    body = {"modelId": "auto", "name": "Auto", "enabled": True, "config": routes}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", params={"scope": scope},
+    ) as client:
+        created = await client.post("/providers/adaptive", json=provider_body)
+        assert created.status_code == 201
+        provider_id = created.json()["providerId"]
+        path = f"/providers/configuration/{provider_id}"
+        updated = await client.put(f"/providers/{provider_id}/adaptive", json={**provider_body, "name": "Router"})
+        provider = updated.json()["providers"][-1]
+        assert provider["name"] == "Router" and provider["trustLevel"] == "public"
+        assert provider["config"] == {"classifier": provider_body["classifier"]}
+        assert not provider["hasCredential"]
+        created = await client.post(f"{path}/models", json=body)
+        assert created.status_code == 201
+        model_id = created.json()["models"][-1]["id"]
+        model_path = f"/providers/models/{model_id}"
+        updated = await client.put(model_path, json={**body, "name": "Routing"})
+        assert updated.json()["models"][-1]["name"] == "Routing"
+        data = (await client.get("/providers")).json()
+        items = data.get("availableModels", data["models"])
+        assert [item["id"] for item in items if item["adaptiveTarget"]] == [str(classifier.id), str(chat.id)]
+        assert data["models"][-1]["config"] == routes
+        assert data["models"][-1]["agentAvailable"]
+        assert (await client.post(f"{path}/models/sync")).status_code == 400
+        assert (await client.post(f"{model_path}/test")).status_code == 409
+        forged = await client.put(f"/providers/models/{chat.id}", json=body)
+        assert forged.json()["error"]["code"] == "provider.configurationInvalid"
+        for target in (classifier.id, model_id, uuid4()):
+            invalid = {**routes, "fast": {"model_id": str(target)}}
+            rejected = await client.put(model_path, json={**body, "config": invalid})
+            assert rejected.json()["error"]["code"] == "provider.configurationInvalid"
+        assert (await client.delete(path)).status_code == 204
+        assert settings.models[-1] == chat
+
+
+def test_adaptive_resolution_rechecks_effective_scope_and_all_bindings():
+    direct = LlmProviderConfig(name="Local", adapter_type="lemonade")
+    target = ModelConfig(provider_id=direct.id, model_id="qwen3.8-27b")
+    binding = {"model_id": str(target.id), "reasoning_effort": "low"}
+    provider = LlmProviderConfig(name="Router", adapter_type="adaptive", config={"classifier": binding})
+    model = ModelConfig(
+        provider_id=provider.id, model_id="auto",
+        config={role: binding.copy() for role in ("fast", "thorough", "expert")},
+    )
+    ai = AiSettings(providers=[direct, provider], models=[target, model])
+    assert resolve_targets(ai, provider, model) == {
+        role: (target, ReasoningEffort.LOW) for role in ("classifier", "fast", "thorough", "expert")
+    }
+    direct.owner_id = uuid4()
+    with pytest.raises(ValueError):
+        resolve_targets(ai, provider, model)
+    direct.owner_id = None
+    target.enabled = False
+    assert not _settings_payload(ai)["models"][-1]["agentAvailable"]
+    target.enabled = True
+    model.config["expert"]["reasoning_effort"] = "max"
+    with pytest.raises(ValueError):
+        resolve_targets(ai, provider, model)
+    del model.config["expert"]
+    with pytest.raises(ValueError):
+        resolve_targets(ai, provider, model)
 
 
 async def test_provider_create_needs_no_model_and_accepts_camel_case(monkeypatch) -> None:

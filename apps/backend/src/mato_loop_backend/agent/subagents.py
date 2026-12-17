@@ -529,10 +529,12 @@ async def run_tasks(
             created_sessions = []
             reservations = []
             committed = False
+            from mato_loop_backend.agent.adaptive import apply_run_target
             from mato_loop_backend.agent.run_support import _model_for_id, _provider_for_model
             from mato_loop_backend.settings import apply_session_ai, load_effective_ai
 
             session_ai = apply_session_ai(await load_effective_ai(child_db, session.user_id), session, parent.agent_profile_id or session.agent_profile_id)
+            apply_run_target(session_ai, parent, input_metadata)
             # Every child inherits the parent's actual selection, not the current default.
             if any(not task.stop for task in arguments.tasks):
                 model = _model_for_id(session_ai, parent.model_config_id)

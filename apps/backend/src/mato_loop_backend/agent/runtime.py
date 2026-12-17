@@ -91,6 +91,7 @@ from mato_loop_backend.providers.base import (
 )
 from mato_loop_backend.providers.media import MediaService
 from mato_loop_backend.sessions.state import is_session_deleted, session_work_blocked
+from mato_loop_backend.sessions.trust import handoff_model_binding
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
     AgentRuntimeSettings,
@@ -336,8 +337,6 @@ class AgentRuntime:
         if message_source == "sessionHandoff" and (handoff_source_id is None or expected_handoff_model is None):
             raise AgentRunError("session.queueContextChanged")
         if expected_handoff_model is not None:
-            from mato_loop_backend.sessions.trust import handoff_model_binding
-
             if handoff_model_binding(model, provider) != expected_handoff_model:
                 raise AgentRunError("session.queueContextChanged")
         if model is None or provider is None:
@@ -390,6 +389,7 @@ class AgentRuntime:
             trust_level=trust_level.value,
             provider_data={"_matoloop": {
                 "requestId": str(run_id),
+                **({"adaptiveBinding": handoff_model_binding(model, provider)} if provider.adapter_type == "adaptive" else {}),
                 "executionAgentId": str(execution_agent.id) if execution_agent else None,
                 **({"codingCommand": command_data} if command_data else {}),
                 **({"source": {"type": message_source, **(
@@ -612,6 +612,9 @@ class AgentRuntime:
                     input_message.provider_data = {**(input_message.provider_data or {}), "_matoloop": metadata}
             except SessionServiceError as exc:
                 raise AgentRunError(exc.code, params=exc.params) from exc
+            if before_execution and provider.adapter_type == "adaptive":
+                metadata = {**metadata, "adaptiveBinding": handoff_model_binding(model, provider)}
+                input_message.provider_data = {**(input_message.provider_data or {}), "_matoloop": metadata}
             if not before_execution:
                 input_message.provider_data = {
                     **(input_message.provider_data or {}),
@@ -741,6 +744,8 @@ class AgentRuntime:
         data = input_message.provider_data or {}
         metadata = data.get("_matoloop", {})
         history = dict(metadata.get("agentProfileIdsByRun", {}))
+        if provider.adapter_type != "adaptive" and "adaptive" in metadata:
+            metadata = {key: value for key, value in metadata.items() if key != "adaptive"}
         history[str(run.id)] = list(dict.fromkeys([
             *history.get(str(run.id), []),
             *([str(run.agent_profile_id)] if run.agent_profile_id else []), str(profile_id),
@@ -1106,10 +1111,27 @@ class AgentRuntime:
             run.execution_operations = sorted(snapshot)
         ai = apply_session_ai(await load_effective_ai(db, session.user_id), session, profile.id)
         model = agent_run_support._model_for_id(ai, run.model_config_id or ai.default_model_id)
-        if model is None or agent_run_support._provider_for_model(ai, model) is None:
+        provider = agent_run_support._provider_for_model(ai, model) if model else None
+        if model is None or provider is None:
             raise AgentRunError("session.modelUnavailable")
         if not model.supports_tools:
             raise AgentRunError("session.modelToolsUnavailable")
+        if provider.adapter_type == "adaptive":
+            from mato_loop_backend.agent.adaptive import resolve_adaptive
+
+            anchor = input_message or await cls._input_message(db, run)
+            if anchor is None or effective_model_trust(provider, model) != run.trust_level:
+                raise AgentRunError("session.queueContextChanged")
+            binding = (anchor.provider_data or {}).get("_matoloop", {}).get("adaptiveBinding")
+            if not keep_transaction and binding != handoff_model_binding(model, provider):
+                raise AgentRunError("session.queueContextChanged")
+            await resolve_adaptive(db, session, run, anchor, ai, model, provider, continuation=keep_transaction)
+            if not keep_transaction:
+                await db.commit()
+                await run_events.publish(run.id, {
+                    "type": "run.profile.updated", "runId": str(run.id),
+                    "agentProfileId": str(profile.id), "modelName": run.model_name,
+                })
         return notice
 
     @classmethod

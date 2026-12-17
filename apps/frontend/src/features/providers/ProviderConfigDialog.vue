@@ -6,7 +6,8 @@
         <div class="col">
           <div class="text-h6">{{ dialogTitle }}</div>
           <div class="text-body2 app-muted">
-            {{ isEditing ? 'Verbindung und Zugang bearbeiten.' : 'Wähle einen Provider für Chat- oder Medienmodelle.' }}
+            <template v-if="isAdaptive">Das Klassifikationsmodell wählt für jede Anfrage eine der drei Stufen aus.</template>
+            <template v-else>{{ isEditing ? 'Verbindung und Zugang bearbeiten.' : 'Wähle einen Provider für Chat- oder Medienmodelle.' }}</template>
           </div>
         </div>
         <q-btn flat round dense icon="close" aria-label="Dialog schließen" @click="close" />
@@ -36,7 +37,7 @@
           :disable="isEditing"
         />
 
-        <div v-if="providerType" class="provider-form-grid">
+        <div v-if="providerType && !isAdaptive" class="provider-form-grid">
           <AppSelect dense
             v-if="auth.modelTrustEnabled"
             v-model="form.trust_level"
@@ -86,8 +87,16 @@
             lazy-rules
             :rules="[requiredRule]"
           />
+          <template v-if="isAdaptive">
+            <q-toggle v-model="form.enabled" dense color="primary" label="Provider aktiv" />
+            <AdaptiveTargetFields v-model="form.classifier" label="Klassifikationsmodell" />
+            <div class="provider-form-section text-body2 app-muted">
+              Das Klassifikationsmodell erhält deine Anfrage und ihren Kontext. Die Zielmodelle können den
+              Sessionverlauf erhalten. Es gilt das Vertrauenslevel des jeweils verwendeten Modells.
+            </div>
+          </template>
           <q-input dense
-            v-if="!isGitHubCopilot && !isAnthropic"
+            v-if="!isAdaptive && !isGitHubCopilot && !isAnthropic"
             v-model="form.base_url"
             outlined
             :label="isAzureSpeech ? 'Azure-Speech-Endpunkt' : 'Base URL'"
@@ -112,6 +121,7 @@
             label="Bei der Bildgenerierung response_format mitsenden"
           />
           <q-input dense
+            v-if="!isAdaptive"
             v-model="form.api_key"
             outlined
             type="password"
@@ -122,7 +132,7 @@
             :rules="(isAzureSpeech || isGitHubCopilot || isAnthropic) && !provider?.hasCredential ? [requiredRule] : []"
           />
           <q-checkbox dense
-            v-if="provider?.hasCredential"
+            v-if="!isAdaptive && provider?.hasCredential"
             v-model="form.remove_api_key"
             class="provider-form-section"
             :label="isGitHubCopilot ? 'Gespeicherten Token entfernen' : 'Gespeicherten API-Key entfernen'"
@@ -253,6 +263,7 @@
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
+import AdaptiveTargetFields from './AdaptiveTargetFields.vue'
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useConfirm } from 'src/composables/confirm'
@@ -300,6 +311,7 @@ const memoryPolicyOptions = [
   { label: 'Sperren', value: 'deny' }
 ]
 const isEditing = computed(() => Boolean(props.provider))
+const isAdaptive = computed(() => providerType.value === 'adaptive')
 const isAzureSpeech = computed(() => providerType.value === 'azure-speech')
 const isGitHubCopilot = computed(() => providerType.value === 'github-copilot')
 const supportsWebsocket = computed(() => isGitHubCopilot.value || providerType.value === 'openai-codex')
@@ -307,7 +319,7 @@ const websocketAllowed = computed(() => props.provider?.websocketAllowed !== fal
 const isAnthropic = computed(() => providerType.value === 'anthropic')
 const isRealtime = computed(() => providerType.value === 'realtime')
 const isOpenAICompatible = computed(() => ['openai-compatible', 'kimi-code'].includes(providerType.value))
-const isConfiguredProvider = computed(() => isOpenAICompatible.value || isRealtime.value || isAzureSpeech.value || isGitHubCopilot.value || isAnthropic.value || providerType.value === 'lemonade')
+const isConfiguredProvider = computed(() => isAdaptive.value || isOpenAICompatible.value || isRealtime.value || isAzureSpeech.value || isGitHubCopilot.value || isAnthropic.value || providerType.value === 'lemonade')
 const endpointPlaceholder = computed(() => {
   if (isAzureSpeech.value) return 'https://my-speech.cognitiveservices.azure.com'
   if (isRealtime.value) return realtimeService.value === 'azure-openai-realtime'
@@ -330,6 +342,12 @@ const apiKeyHint = computed(() => {
   return isAzureSpeech.value ? 'Für Transkription und Spracherzeugung ist ein API-Key der Azure-Speech-Ressource erforderlich.' : ''
 })
 const providerOptions = computed(() => [
+  {
+    label: 'MatoLoop Adaptive',
+    value: 'adaptive',
+    icon: 'alt_route',
+    description: 'Wählt je nach Anfrage zwischen vorhandenen Chatmodellen'
+  },
   {
     label: 'ChatGPT Codex',
     value: 'openai-codex',
@@ -381,6 +399,7 @@ const providerOptions = computed(() => [
 ])
 const dialogTitle = computed(() => isEditing.value ? `${props.provider.name} bearbeiten` : 'Provider hinzufügen')
 const dialogIcon = computed(() => ({
+  adaptive: 'alt_route',
   'openai-codex': 'key',
   'github-copilot': 'smart_toy',
   lemonade: 'developer_board',
@@ -392,10 +411,13 @@ function defaultForm(type = null) {
   const isLemonade = type === 'lemonade'
   const isKimi = type === 'kimi-code'
   const defaultName = {
+    adaptive: 'MatoLoop Adaptive',
     'kimi-code': 'Kimi Code', 'github-copilot': 'GitHub Copilot', 'openai-codex': 'ChatGPT Codex', anthropic: 'Anthropic'
   }
   return {
     name: defaultName[type] || '',
+    enabled: true,
+    classifier: null,
     base_url: isKimi ? 'https://api.kimi.ai/coding/v1' : type === 'anthropic' ? 'https://api.anthropic.com/v1' : '',
     api_type: isKimi ? 'responses' : 'chat_completions',
     send_image_response_format: true,
@@ -451,6 +473,8 @@ function initialize() {
   ].includes(baseUrl.replace(/\/+$/, ''))) providerType.value = 'kimi-code'
   Object.assign(form, defaultForm(providerType.value), props.provider ? {
     name: props.provider.name,
+    enabled: props.provider.enabled,
+    classifier: props.provider.config?.classifier ?? null,
     base_url: baseUrl,
     api_type: props.provider.config?.apiType || props.provider.config?.api_type || 'chat_completions',
     send_image_response_format: props.provider.config?.sendImageResponseFormat !== false,
@@ -465,6 +489,10 @@ async function saveConfiguredProvider() {
   if (!await formRef.value?.validate()) return
   saving.value = true
   try {
+    if (isAdaptive.value) {
+      await persistProvider({ name: form.name.trim(), enabled: form.enabled, classifier: form.classifier })
+      return
+    }
     const payload = {
       name: form.name.trim(),
       api_key: form.remove_api_key ? null : form.api_key.trim() || null,
@@ -482,21 +510,25 @@ async function saveConfiguredProvider() {
       'GitHub-Token entfernen',
       { okLabel: 'Token entfernen' }
     )) return
-    let providerId = props.provider?.id
-    if (props.provider) {
-      await providers.updateProvider(props.provider.id, payload)
-    } else {
-      const adapterType = isOpenAICompatible.value ? 'openai-compatible'
-        : isRealtime.value ? realtimeService.value : providerType.value
-      providerId = await providers.createProvider(adapterType, payload)
-    }
-    $q.notify({ type: 'positive', message: 'Provider gespeichert' })
-    close()
-    if (!props.provider && providerId) emit('provider-created', providerId)
-    else if (props.provider) emit('provider-updated', props.provider.id)
+    await persistProvider(payload)
   } finally {
     saving.value = false
   }
+}
+
+async function persistProvider(payload) {
+  let providerId = props.provider?.id
+  if (props.provider) {
+    await providers.updateProvider(props.provider.id, payload)
+  } else {
+    const adapterType = isOpenAICompatible.value ? 'openai-compatible'
+      : isRealtime.value ? realtimeService.value : providerType.value
+    providerId = await providers.createProvider(adapterType, payload)
+  }
+  $q.notify({ type: 'positive', message: 'Provider gespeichert' })
+  close()
+  if (!props.provider && providerId) emit('provider-created', providerId)
+  else if (props.provider) emit('provider-updated', props.provider.id)
 }
 
 async function saveCodexSettings() {
