@@ -1,3 +1,4 @@
+import AVFoundation
 import Capacitor
 import UIKit
 import WebKit
@@ -13,7 +14,19 @@ final class LocalDelegation: WebViewDelegationHandler {
     override func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                           initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                           decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-        decisionHandler(frame.isMainFrame && isLocalPage(frame.request.url) ? .prompt : .deny)
+        guard frame.isMainFrame, isLocalPage(frame.request.url),
+              origin.protocol == "capacitor", origin.host == "localhost", origin.port == 0 else {
+            decisionHandler(.deny)
+            return
+        }
+        guard type == .microphone else {
+            decisionHandler(.prompt)
+            return
+        }
+        Task { @MainActor in
+            let allowed = await AVAudioApplication.requestRecordPermission()
+            decisionHandler(allowed ? .grant : .deny)
+        }
     }
 
     override func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
