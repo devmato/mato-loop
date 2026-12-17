@@ -33,6 +33,7 @@ from mato_loop_backend.api.routes.microsoft365 import (
 from mato_loop_backend.api.routes.microsoft365 import router as microsoft365_router
 from mato_loop_backend.api.routes.model_defaults import router as model_defaults_router
 from mato_loop_backend.api.routes.notifications import router as notifications_router
+from mato_loop_backend.api.routes.outlook import router as outlook_router
 from mato_loop_backend.api.routes.personal_variables import router as personal_variables_router
 from mato_loop_backend.api.routes.project_coding import router as project_coding_router
 from mato_loop_backend.api.routes.projects import router as projects_router
@@ -90,6 +91,7 @@ api_router.include_router(integrations_router, tags=["integrations"])
 api_router.include_router(browser_integrations_router, tags=["integrations"])
 api_router.include_router(browsers_router, tags=["browsers"])
 api_router.include_router(mail_router, tags=["mail"])
+api_router.include_router(outlook_router, tags=["outlook"])
 api_router.include_router(mcp_router, tags=["mcp"])
 api_router.include_router(mcp_callback_router, tags=["mcp"])
 api_router.include_router(microsoft365_router, tags=["microsoft365"])

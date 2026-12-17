@@ -109,6 +109,18 @@
       <template v-if="auth.isAdmin" #action><q-btn flat no-caps color="primary" label="Tool-Einstellungen öffnen" :to="{ name: 'admin-tools' }" /></template>
     </q-banner>
 
+    <q-card v-if="!admin && section === 'general'" flat class="app-surface">
+      <q-card-section>
+        <h3 class="text-subtitle1 text-weight-medium q-ma-none">MatoLoop für Outlook</h3>
+        <p class="text-body2 app-muted q-mb-none q-mt-xs">
+          Lade die passende XML-Datei für diese MatoLoop-Adresse herunter und füge sie in Outlook als benutzerdefiniertes Add-in hinzu.
+        </p>
+      </q-card-section>
+      <q-card-actions class="q-px-md q-pb-md">
+        <q-btn outline no-caps color="primary" icon="download" label="Outlook-Add-in herunterladen" :loading="downloadingOutlook" @click="downloadOutlook" />
+      </q-card-actions>
+    </q-card>
+
     <q-card v-show="showInstances" flat class="app-surface integration-list-card">
       <q-card-section v-if="(integrations.loadFailed || integrations.catalogLoadFailed) && !integrations.loading && !integrations.catalogLoading" class="text-body2 app-muted" role="status">
         <template v-if="!configuredIntegrations.length">
@@ -201,7 +213,7 @@
 import { agentDisplayName } from 'src/features/computers/display'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { computed, onMounted, ref, watch } from 'vue'
-import { useQuasar } from 'quasar'
+import { exportFile, useQuasar } from 'quasar'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from 'src/boot/axios'
 import IntegrationCreateDialog from 'src/features/integrations/IntegrationCreateDialog.vue'
@@ -225,6 +237,7 @@ const executionAgents = useExecutionAgentStore()
 const dialogOpen = ref(false)
 const removingId = ref(null)
 const togglingId = ref(null)
+const downloadingOutlook = ref(false)
 const section = ref(route.query.tab === 'management' ? 'management' : 'general')
 const instanceIntegrations = computed(() => [
   ...integrations.webfetch.providers,
@@ -263,6 +276,30 @@ const canCreateIntegration = computed(() => (
   integrations.catalogLoaded
    && integrations.catalog.some((adapter) => integrations.adapterAvailable(adapter.adapterType, admin ? 'instance' : 'personal'))
 ))
+
+async function downloadOutlook() {
+  if (downloadingOutlook.value) return
+  if (window.location.protocol !== 'https:') {
+    $q.notify({ type: 'negative', message: 'Öffne MatoLoop über die HTTPS-Adresse, die Outlook erreichen soll.' })
+    return
+  }
+  const placeholder = 'https://matoloop.example.invalid'
+  downloadingOutlook.value = true
+  try {
+    const response = await fetch('/outlook-manifest.xml', { mode: 'same-origin' })
+    if (!response.ok) throw new Error('Outlook manifest request failed')
+    const template = await response.text()
+    if (!template.includes(placeholder)) throw new Error('Outlook manifest template is missing its origin placeholder')
+    const manifest = template.replaceAll(placeholder, window.location.origin)
+    if (exportFile('matoloop-outlook.xml', manifest, 'application/xml;charset=utf-8') !== true) {
+      throw new Error('Outlook manifest download failed')
+    }
+  } catch {
+    $q.notify({ type: 'negative', message: 'Das Outlook-Add-in konnte nicht heruntergeladen werden.' })
+  } finally {
+    downloadingOutlook.value = false
+  }
+}
 
 function availabilityOptions(adapter) {
   if (adapter.instanceOnly) return backendAvailabilityOptions.filter(option => option.value !== 'full')

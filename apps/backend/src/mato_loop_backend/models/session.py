@@ -79,7 +79,7 @@ class ChatSession(Base):
             name="title_generation_status_valid",
         ),
         CheckConstraint(
-            "session_type IN ('chat', 'automation')", name="session_type_valid"
+            "session_type IN ('chat', 'automation', 'ephemeral')", name="session_type_valid"
         ),
         CheckConstraint(
             "project_id IS NULL OR session_type = 'chat'",

@@ -6,6 +6,7 @@ from typing import Any
 
 from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.media_prompt_profiles import with_media_prompt_profiles
+from mato_loop_backend.agent.noninteractive import NoninteractiveRun
 from mato_loop_backend.agent.projection import estimate_tokens
 from mato_loop_backend.agent.run_contracts import AgentRunError
 from mato_loop_backend.execution import ExecutionClient
@@ -130,7 +131,23 @@ def select_turn_tools(
     configured_webfetch_provider: str | None = None,
     discovery_records: list[Message] | None = None,
     covered_records: list[Message] | None = None,
+    noninteractive: NoninteractiveRun | None = None,
 ) -> TurnTools:
+    if noninteractive is not None:
+        integration_settings = integration_settings.model_copy(update={"instances": [
+            item for item in integration_settings.instances
+            if (item.integration_type, item.adapter_type) in noninteractive.integration_types
+        ]})
+        tools = noninteractive.restrict(
+            tool_registry.effective(integration_settings, tool_settings=tool_settings)
+        ) if model.supports_tools else None
+        schemas = noninteractive.schemas(tools) if tools else []
+        names = frozenset(tools.tools) if tools else frozenset()
+        return TurnTools(
+            integration_settings, None, tools, schemas, set(names) if not tool_budget_exhausted else set(),
+            len(names), estimate_tokens(schemas, model.characters_per_token), (), names,
+            None, None, None, set(),
+        )
     capabilities = effective_tool_capabilities(
         tool_settings,
         available_media_capabilities(ai_settings, active_model_id=model.id),

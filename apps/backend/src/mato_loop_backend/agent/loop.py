@@ -26,6 +26,7 @@ from mato_loop_backend.agent.model_turn import (
     complete_model_turn,
     persist_model_response,
 )
+from mato_loop_backend.agent.noninteractive import NoninteractiveRun
 from mato_loop_backend.agent.pdf_attachments import prepare_pdf_attachments
 from mato_loop_backend.agent.projection import ContextError, ToolPreviewCache
 from mato_loop_backend.agent.prompts import (
@@ -93,7 +94,7 @@ from mato_loop_backend.models import (
     Message,
     Project,
 )
-from mato_loop_backend.privacy import shared_protection_cache
+from mato_loop_backend.privacy import ProtectionCache, shared_protection_cache
 from mato_loop_backend.providers.base import ProviderTurnState, ToolCall
 from mato_loop_backend.providers.reasoning import reasoning_profile
 from mato_loop_backend.providers.service import ProviderService, UnresolvedToolPlaceholder
@@ -170,6 +171,11 @@ async def execute_loop_body(
     chat_session = await db.get(ChatSession, run.session_id)
     if chat_session is None:
         raise AgentRunError("session.notFound")
+    noninteractive: NoninteractiveRun | None = None
+    if chat_session.session_type == "ephemeral":
+        noninteractive = getattr(run, "_noninteractive", None)
+        if not isinstance(noninteractive, NoninteractiveRun):
+            raise AgentRunError("permission.denied")
     apply_run_session_settings(chat_session, run)
     diagnostics_active = getattr(run, "_diagnostics_active", False) is True
     delegated = chat_session.parent_session_id is not None
@@ -184,7 +190,7 @@ async def execute_loop_body(
     await cls._ensure_user_active(db, chat_session.user_id)
     ai_settings = await load_effective_ai(db, chat_session.user_id)
     response_language = await preferred_language(db, chat_session.user_id) if not delegated else None
-    skills = await SkillService.list(db, chat_session.user_id)
+    skills = await SkillService.list(db, chat_session.user_id) if noninteractive is None else []
     skill_state = RunSkillState.from_skills(skills)
     agent_profile_id = run.agent_profile_id or chat_session.agent_profile_id
     from mato_loop_backend.settings.effective import session_agent_allowed
@@ -202,7 +208,7 @@ async def execute_loop_body(
     model = agent_run_support._model_for_id(ai_settings, model_id)
     if model is None:
         raise AgentRunError("session.modelUnavailable")
-    if not model.supports_tools:
+    if not model.supports_tools and noninteractive is None:
         raise AgentRunError("session.modelToolsUnavailable")
     provider = agent_run_support._provider_for_model(ai_settings, model)
     if provider is None or provider.adapter_type == "adaptive":
@@ -284,7 +290,7 @@ async def execute_loop_body(
             b"matoloop:privacy-session:v1\0" + chat_session.user_id.bytes + chat_session.id.bytes
         ) if run_pseudonymization_enabled else secrets.token_bytes(32)
     )
-    pseudonymization_cache = shared_protection_cache()
+    pseudonymization_cache = ProtectionCache() if noninteractive else shared_protection_cache()
     session_read_cursors: dict[UUID, UUID | None] = {}
     repository_read_cache: RepositoryReadCache = {}
     preview_cache: ToolPreviewCache = {}
@@ -556,6 +562,7 @@ async def execute_loop_body(
             remaining_tool_calls=(None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used)),
             discovery_records=records[summary_boundary:],
             covered_records=records[:summary_boundary],
+            noninteractive=noninteractive,
         )
         integration_settings = turn_tools.integration_settings
         execution_client = turn_tools.execution_client
@@ -679,11 +686,13 @@ async def execute_loop_body(
             host_context=host_context,
             tool_context_parts=tool_context_parts,
             model_trust_level=model_trust_level,
+            plain_text=bool(noninteractive and noninteractive.plain_text),
             delegated=delegated,
             agent_identity=agent_identity,
             persona=agent_identity.persona,
             agent_profile=prompt_agent_profile,
-            response_language=response_language,
+            # Noninteractive workflows define their own output language.
+            response_language=None if noninteractive else response_language,
             project_name=project_name,
             project_instructions=project_instructions,
             project_execution_agent_id=project.default_execution_agent_id if project is not None else None,
@@ -711,6 +720,10 @@ async def execute_loop_body(
                 **session_secrets.prompt_entries(chat_session.id),
             },
         )
+        if noninteractive:
+            host_context["workflow"] = "\n\n".join(filter(None, (
+                host_context.get("workflow"), noninteractive.workflow,
+            )))
 
         if profile_update:
             host_context["runtime guidance"] = "\n\n".join(filter(None, (
@@ -738,8 +751,8 @@ async def execute_loop_body(
             "provider": round_provider,
             "model": model,
             "tools": schemas,
-            "tool_choice": "auto",
-            "timeout": runtime_settings.request_timeout_seconds,
+            "tool_choice": "none" if noninteractive and (tool_execution_stopped or not schemas) else "auto",
+            "timeout": noninteractive.timeout if noninteractive else runtime_settings.request_timeout_seconds,
             "target_trust_level": model_trust_level,
             "pseudonymization_enabled": run_pseudonymization_enabled,
             "pseudonymization_key": pseudonymization_key,
@@ -790,7 +803,7 @@ async def execute_loop_body(
                 records=records,
                 canonical_records=canonical_records,
                 system_prompt=system_prompt,
-                user_profile=user_profile_payload,
+                user_profile=None if noninteractive else user_profile_payload,
                 replay_binding=replay_binding,
                 computer_id=str(selected_execution_agent.id) if selected_execution_agent else None,
                 pdf_context=pdf_context,
@@ -818,9 +831,10 @@ async def execute_loop_body(
                 request_options=request_options,
                 previous_chat_usage=provider_turn_state.chat_usage,
                 attachment_service=AttachmentService,
-                session_automations=await AutomationService.session_definitions(db, chat_session) if not delegated else None,
+                session_automations=await AutomationService.session_definitions(db, chat_session) if not delegated and not noninteractive else None,
                 repository_context_loader=repository_context_loader,
-                available_secret_references=await available_secret_references(db, chat_session, one_time_secrets),
+                available_secret_references=(await available_secret_references(db, chat_session, one_time_secrets)
+                                             if not noninteractive else {}),
                 preview_cache=preview_cache,
                 force_checkpoint=force_checkpoint,
                 turn_metadata=turn_metadata,
@@ -856,6 +870,8 @@ async def execute_loop_body(
                 sent_order = tuple(item.id for item in records)
 
         try:
+            if noninteractive:
+                noninteractive.on_phase(None)
             model_turn = await complete_model_turn(
                 cls, db, run, chat_session, visible_response,
                 projection=projection,
@@ -917,6 +933,12 @@ async def execute_loop_body(
             )
             for call in result.tool_calls
         ]
+        if noninteractive and normalized_calls:
+            if not schemas or tool_execution_stopped:
+                raise AgentRunError("agent.toolCallLimitReached")
+            if len({call.id for call in normalized_calls}) != len(normalized_calls):
+                run._noninteractive_incomplete = budget_finalization = True
+                continue
         dispatch_toolset = turn_tools.dispatch_toolset
         dispatch_targets = frozenset(dispatch_toolset.tools if dispatch_toolset else ())
         rejected_dispatches: dict[int, tuple[ToolResult, str]] = {}
@@ -950,6 +972,8 @@ async def execute_loop_body(
             else "agent.outputLimitReached" if truncated_batch else None
         )
         tool_calls_used += len(normalized_calls)
+        if noninteractive and rejected_batch_code:
+            run._noninteractive_incomplete = True
         output_budget = result.provider_data.get("output_budget", {})
         if not isinstance(output_budget, dict):
             output_budget = {}

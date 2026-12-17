@@ -255,6 +255,7 @@ function configureRenderRules() {
     const language = normalizedLanguage(token.info).toLowerCase()
     if (
       language === 'mermaid'
+      && env.allowMermaid
       && env.mermaidBlocks.length < MAX_MERMAID_BLOCKS
     ) {
       const mermaidIndex = String(env.mermaidBlocks.length)
@@ -386,6 +387,7 @@ export function renderMarkdown(
   content,
   {
     allowImages = true,
+    allowMermaid = true,
     codeCache = new Map(),
     fileActions = [],
     imageStates = {},
@@ -410,6 +412,7 @@ export function renderMarkdown(
     fileActions,
     mermaidBlocks: [],
     allowImages,
+    allowMermaid,
     imageStates,
     interactive,
     researchSources: sourceMap,

@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Cookie, Depends, status
@@ -18,6 +18,11 @@ from mato_loop_backend.models import LoginSession, UserAccount
 
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def is_browser_session_token(token: str | None) -> bool:
+    # Browser session tokens are URL-safe. Reject legacy Outlook hash-domain prefixes.
+    return bool(token) and all(c.isascii() and (c.isalnum() or c in "-_") for c in token)
 
 
 async def create_login_session(db: AsyncSession, user: UserAccount) -> tuple[str, datetime]:
@@ -37,11 +42,18 @@ async def require_login_session(
         str | None, Cookie(alias=get_runtime_config().session_cookie_name)
     ] = None,
 ) -> LoginSession:
-    if not session_token:
+    if not session_token or not is_browser_session_token(session_token):
         raise ApiError(status.HTTP_401_UNAUTHORIZED, "auth.notAuthenticated")
+    return await require_scoped_login(db, session_token, scope="browser")
+
+
+async def require_scoped_login(
+    db: AsyncSession, token: str, *, scope: Literal["browser", "outlook"]
+) -> LoginSession:
     login = await db.scalar(
         select(LoginSession).where(
-            LoginSession.token_hash == hash_token(session_token),
+            LoginSession.token_hash == hash_token(token),
+            LoginSession.scope == scope,
             LoginSession.expires_at > datetime.now(UTC),
         )
     )
@@ -56,7 +68,10 @@ async def require_user(
         str | None, Cookie(alias=get_runtime_config().session_cookie_name)
     ] = None,
 ) -> UserAccount:
-    login = await require_login_session(db, session_token)
+    return await login_user(db, await require_login_session(db, session_token))
+
+
+async def login_user(db: AsyncSession, login: LoginSession) -> UserAccount:
     user = await db.get(UserAccount, login.user_id)
     if user is None:
         raise ApiError(status.HTTP_401_UNAUTHORIZED, "auth.userMissing")
@@ -78,5 +93,9 @@ async def revoke_login_sessions(db: AsyncSession, user_id: UUID) -> None:
 
 
 async def remove_login_session(db: AsyncSession, token: str | None) -> None:
-    if token:
-        await db.execute(delete(LoginSession).where(LoginSession.token_hash == hash_token(token)))
+    if token and is_browser_session_token(token):
+        await db.execute(
+            delete(LoginSession).where(
+                LoginSession.token_hash == hash_token(token), LoginSession.scope == "browser"
+            )
+        )

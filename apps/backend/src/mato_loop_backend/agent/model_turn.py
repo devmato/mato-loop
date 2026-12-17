@@ -30,6 +30,7 @@ from mato_loop_backend.providers.base import (
     PublicReasoning,
     ToolCall,
 )
+from mato_loop_backend.providers.output_budget import output_token_limit
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.sessions.serialization import tool_calls_payload
@@ -138,7 +139,11 @@ async def complete_model_turn(
     await run_support._publish_run_phase(
         run.id, "waiting_model", modelRequest=model_request, userMessageId=user_message_id,
     )
-    diagnostics_active = await diagnostic_access_active(db, session.user_id)
+    diagnostics_active = (
+        session.session_type != "ephemeral"
+        and await diagnostic_access_active(db, session.user_id)
+    )
+    noninteractive = getattr(run, "_noninteractive", None) if session.session_type == "ephemeral" else None
     run._diagnostics_active = diagnostics_active
 
     async def on_provider_retry(
@@ -234,7 +239,10 @@ async def complete_model_turn(
             # End context and credential preparation before waiting on the provider.
             # The run keeps its execution slot, not its database connection.
             before_transport=before_transport or db.commit,
-            usage_context=UsageContext(session.user_id, "chat", session.id, run.id, session.parent_session_id),
+            usage_context=(UsageContext(session.user_id, noninteractive.usage_surface) if noninteractive else
+                           UsageContext(session.user_id, "chat", session.id, run.id, session.parent_session_id)),
+            **({"max_output_tokens": output_token_limit(model, noninteractive.max_output_tokens)}
+               if noninteractive else {}),
             cache_model_request=model_request,
             cache_checkpoint=projection.context_summary.id if projection.context_summary is not None else None,
             cache_tool_results=cache_tool_results,

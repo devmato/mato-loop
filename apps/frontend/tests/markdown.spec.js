@@ -67,6 +67,11 @@ describe('assistant markdown rendering', () => {
     expect(externalImages).toEqual([])
   })
 
+  it('renders Mermaid fences as code when diagrams are disabled', () => {
+    const { root } = renderedDom('```mermaid\nflowchart LR\n```', { allowMermaid: false, interactive: false })
+    expect(root.querySelector('pre code')?.textContent).toBe('flowchart LR\n')
+  })
+
   it('renders rich text, GFM tables, task lists and highlighted code', () => {
     const { root, codeBlocks, html } = renderedDom([
       '## Ergebnis',

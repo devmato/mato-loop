@@ -419,7 +419,11 @@ async def execute_tool_batch(
         request: PermissionRequest,
         *, check_only: bool = False,
     ) -> PermissionDecision:
-        decision = await authorize(request, check_only=check_only)
+        decision = await authorize(
+            request, check_only=check_only,
+            **({"bound_integration_id": context.bound_options.get("integration_id")}
+               if session.session_type == "ephemeral" else {}),
+        )
         if (request.capability in {"memory.read", "memory.write"}
                 and (decision == PermissionDecision.ALLOW or check_only and decision == PermissionDecision.ASK)):
             # The authorization may have waited while Memory or the bound model changed.
@@ -582,6 +586,7 @@ async def execute_tool_batch(
         elif (
             bound_tool is None
             or (not call.via_dispatch and call.name not in offered_names)
+            or (session.session_type == "ephemeral" and not run._noninteractive.allows_call(call))
             or (not memory_available_now and call.name != "context_search")
             or (call.name == "memory_write" and not memory_write_available_now)
         ):
@@ -686,6 +691,21 @@ async def execute_tool_batch(
                 )
             async def execute_bound_tool() -> ToolResult:
                 try:
+                    if session.session_type == "ephemeral":
+                        run._noninteractive.on_phase(call.name)
+                        try:
+                            async with asyncio.timeout(8):
+                                output = await selected_toolset.execute(call, tool_context)
+                        except TimeoutError:
+                            return ToolResult.error("provider.timeout")
+                        if output.attachments or output.file_actions or (
+                            output.trust_level == TrustLevel.PRIVATE and trust_level == TrustLevel.PUBLIC
+                        ):
+                            return ToolResult.error("permission.denied")
+                        if len(output.content) > 6000:
+                            run._noninteractive_incomplete = True
+                            output.content = output.content[:6000] + "\n[Tool output truncated]"
+                        return output
                     return await selected_toolset.execute(call, tool_context)
                 finally:
                     nonlocal execution_ms
@@ -811,6 +831,8 @@ async def execute_tool_batch(
                     previous_repairs.append(previous)
         if repairable:
             metadata["toolRepair"] = "pending"
+        if session.session_type == "ephemeral" and metadata.get("errorCode"):
+            run._noninteractive_incomplete = True
         duration_ms = round((time.monotonic() - started_at) * 1_000) if diagnostics_active and started_at is not None else None
         persistence_started_at = time.monotonic() if diagnostics_active else None
         tool_message, content, metadata = await persist_tool_result(

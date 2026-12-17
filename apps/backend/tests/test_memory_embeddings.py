@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.memory.embeddings import (
@@ -17,10 +18,15 @@ from mato_loop_backend.memory.embeddings import (
     EmbeddingError,
     InfinityEmbeddingClient,
 )
-from mato_loop_backend.memory.episode_indexing import EpisodeIndexService, _content_hash
+from mato_loop_backend.memory.episode_indexing import (
+    EpisodeIndexService,
+    _content_hash,
+    _eligible_filters,
+)
 from mato_loop_backend.memory.indexing import MemoryIndexService
 from mato_loop_backend.memory.service import MemoryService
 from mato_loop_backend.models import (
+    ChatSession,
     MemoryAudience,
     MemoryCategory,
     MemoryEmbedding,
@@ -28,11 +34,34 @@ from mato_loop_backend.models import (
     MemorySourceType,
     Message,
     MessageSearchChunk,
+    UserAccount,
 )
 
 
 def _vector(value: float = 1.0) -> list[float]:
     return [value, *([0.0] * (EMBEDDING_DIMENSIONS - 1))]
+
+
+async def test_ephemeral_messages_are_never_episode_indexed(request) -> None:
+    if not request.config.getoption("--memory-db"):
+        pytest.skip("requires migrated development PostgreSQL")
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from mato_loop_backend.config import get_runtime_config
+
+    engine = create_async_engine(get_runtime_config().database_url)
+    try:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+            user = UserAccount(id=uuid4(), username=f"ephemeral-{uuid4().hex}", password_hash="test")
+            session = ChatSession(id=uuid4(), user_id=user.id, session_type="ephemeral")
+            message = Message(id=uuid4(), session_id=session.id, role="user", content="Private email")
+            db.add_all([user, session, message])
+            await db.flush()
+            assert await EpisodeIndexService.enqueue(db, message) == 0
+            assert await db.scalar(select(Message.id).where(Message.id == message.id, *_eligible_filters())) is None
+            await db.rollback()
+    finally:
+        await engine.dispose()
 
 
 async def test_infinity_client_applies_e5_prefixes_and_preserves_batch_order() -> None:

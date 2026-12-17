@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
+// @vitest-environment-options {"url":"https://localhost:3443"}
 import { createApp, h, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { Quasar } from 'quasar'
+import { exportFile, Quasar } from 'quasar'
 import { quasarOptions } from './quasar-options'
 
-vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
+vi.mock('quasar', async () => ({
+  ...await import('quasar/dist/quasar.client.js'),
+  exportFile: vi.fn(() => true)
+}))
 vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn() } }))
 vi.mock('src/features/browser/BrowserSetupDialog.vue', () => ({ default: { render: () => null } }))
 const { confirm } = vi.hoisted(() => ({ confirm: vi.fn() }))
@@ -145,6 +149,23 @@ it('shows one connect action for the global Microsoft Graph connection in user s
   await router.push('/integrations?tab=management')
   mount(() => h(RouterView), createPinia(), router)
   await vi.waitFor(() => expect(root.querySelectorAll('[aria-label="Microsoft Graph verbinden"]')).toHaveLength(1))
+})
+
+it('downloads the Outlook manifest for the current HTTPS origin without a Graph connection', async () => {
+  const template = '<OfficeApp><SourceLocation DefaultValue="https://matoloop.example.invalid/outlook"/><SupportUrl DefaultValue="https://matoloop.example.invalid/docs/"/></OfficeApp>'
+  const fetchManifest = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(template))
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/integrations', name: 'settings-integrations', component: Settings }
+  ] })
+  await router.push('/integrations')
+  mount(() => h(RouterView), createPinia(), router)
+  button('Outlook-Add-in herunterladen').click()
+  await vi.waitFor(() => expect(exportFile).toHaveBeenCalledExactlyOnceWith(
+    'matoloop-outlook.xml',
+    '<OfficeApp><SourceLocation DefaultValue="https://localhost:3443/outlook"/><SupportUrl DefaultValue="https://localhost:3443/docs/"/></OfficeApp>',
+    'application/xml;charset=utf-8'
+  ))
+  expect(fetchManifest).toHaveBeenCalledExactlyOnceWith('/outlook-manifest.xml', { mode: 'same-origin' })
 })
 
 it.each(['device_code', 'browser'])('saves global Microsoft 365 %s settings without a user login', async (flow) => {

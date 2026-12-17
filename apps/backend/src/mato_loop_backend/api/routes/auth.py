@@ -276,6 +276,7 @@ async def _complete_external_auth(
         login = await db.scalar(
             select(LoginSession).where(
                 LoginSession.token_hash == session_hash,
+                LoginSession.scope == "browser",
                 LoginSession.user_id == user_id,
                 LoginSession.expires_at > datetime.now(UTC),
             ).with_for_update()

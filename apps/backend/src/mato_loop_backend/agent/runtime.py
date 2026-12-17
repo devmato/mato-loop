@@ -18,6 +18,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.activity import run_activity_label
 from mato_loop_backend.agent.context import latest_checkpoint
+from mato_loop_backend.agent.noninteractive import NoninteractiveRun
 from mato_loop_backend.agent.projection import (
     SummaryResult,
 )
@@ -115,6 +116,7 @@ from mato_loop_backend.settings.models import (
     PLAN_PROFILE_ID,
     AgentProfile,
     IntegrationSettings,
+    LlmProviderConfig,
     ModelConfig,
     ToolSettings,
     TrustLevel,
@@ -163,6 +165,65 @@ class AgentRuntime:
     _provider_active_runs: set[UUID] = set()
     _tool_active_runs: set[UUID] = set()
     _interrupted_runs: set[UUID] = set()
+
+    @classmethod
+    async def run_noninteractive(
+        cls, db: AsyncSession, *, user_id: UUID, content: str, model: ModelConfig,
+        provider: LlmProviderConfig, profile_id: UUID, options: NoninteractiveRun,
+    ) -> tuple[str, bool]:
+        session_id, run_id = uuid4(), uuid4()
+        trust = effective_model_trust(provider, model).value
+        session = ChatSession(
+            id=session_id, user_id=user_id, title="Internal request", session_type="ephemeral",
+            title_generation_status="skipped", agent_profile_id=profile_id,
+            trust_level=trust, memory_mode="disabled", web_search_policy="disabled",
+        )
+        run = AgentRun(
+            id=run_id, session_id=session_id, status="running", agent_profile_id=profile_id,
+            model_config_id=model.id, model_name=model.name or model.model_id, trust_level=trust,
+            pseudonymization_enabled=effective_model_pseudonymization(provider, model),
+        )
+        run._noninteractive = options
+        run._noninteractive_incomplete = False
+        message = Message(
+            id=uuid4(), session_id=session_id, role="user", content=content, trust_level=trust,
+        )
+        agent_run_support._snapshot_tool_call_limit(message, run.id, options.max_tool_calls)
+        try:
+            async with asyncio.timeout(options.timeout):
+                db.add(session)
+                await db.flush()
+                db.add_all([run, message])
+                await db.flush()
+                run.input_message_id = message.id
+                await db.commit()
+                await cls._execute_loop(db, run)
+                result = await db.get(Message, run.result_message_id) if run.result_message_id else None
+                if result is None or not result.content.strip():
+                    raise AgentRunError("agent.emptyResponse")
+                return result.content.strip(), run._noninteractive_incomplete
+        finally:
+            cleanup = asyncio.create_task(cls._purge_noninteractive(db, user_id, session_id))
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                await cleanup
+                raise
+            finally:
+                run_events.discard(run_id)
+
+    @staticmethod
+    async def _purge_noninteractive(db: AsyncSession, user_id: UUID, session_id: UUID) -> None:
+        try:
+            await db.rollback()
+            await db.execute(delete(ChatSession).where(
+                ChatSession.id == session_id, ChatSession.user_id == user_id,
+                ChatSession.session_type == "ephemeral",
+            ))
+            await db.commit()
+        except SQLAlchemyError as exc:
+            logger.error("Could not remove internal session %s: %s", session_id, type(exc).__name__)
+            raise
 
     @staticmethod
     async def _ensure_user_active(
@@ -252,7 +313,7 @@ class AgentRuntime:
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-        if locked_session is None:
+        if locked_session is None or locked_session.session_type == "ephemeral":
             raise AgentRunError("session.notFound")
         chat_session = locked_session
         from mato_loop_backend.voice.admission import active_connection, active_session_task
@@ -1151,7 +1212,10 @@ class AgentRuntime:
                 from mato_loop_backend.agent import session_execution
                 await db.commit()
                 diagnostic_owner = await db.scalar(
-                    select(ChatSession.user_id).where(ChatSession.id == session_id)
+                    select(ChatSession.user_id).where(
+                        ChatSession.id == session_id,
+                        ChatSession.session_type != "ephemeral",
+                    )
                 )
                 diagnostics_active = isinstance(
                     diagnostic_owner, UUID
@@ -1755,6 +1819,8 @@ class AgentRuntime:
         session = await db.get(ChatSession, run.session_id)
         if session is None:
             return True
+        if session.session_type == "ephemeral":
+            return True
         if not tolerate_conflict:
             limits = await SettingsStore.load(db, InstanceLimits)
             await AttachmentService(settings=limits).finalize_run(db, session, run.id)
@@ -1990,11 +2056,28 @@ class AgentRuntime:
         check_only: bool = False,
         authorization_inputs: _AuthorizationInputs | None = None,
         checked_execution_agent: ExecutionAgent | None = None,
+        bound_integration_id: str | None = None,
     ) -> PermissionDecision:
         if approval_resolution is not None:
             # One tool call may require several independent permission checks.
             approval_resolution.pop("denial_reason", None)
-        inputs = authorization_inputs if check_only else None
+        restricted = chat_session.session_type == "ephemeral"
+        if restricted:
+            options = getattr(run, "_noninteractive", None)
+            if (
+                not isinstance(options, NoninteractiveRun)
+                or run.session_id != chat_session.id
+                or run.parent_run_id is not None
+                or chat_session.parent_session_id is not None
+                or not options.allows_call(call)
+                or request.capability != options.allowed_actions.get(call.name)
+                or request.resource_type != "integration_operation"
+                or request.policy_integration_id is None
+                or str(request.policy_integration_id) != bound_integration_id
+            ):
+                return PermissionDecision.DENY
+            await cls._ensure_user_active(db, chat_session.user_id)
+        inputs = authorization_inputs if check_only and not restricted else None
         if inputs is None:
             inputs = await cls._load_authorization_inputs(db, run, chat_session, call=call, request=request)
         if inputs is None or not _tool_available(call.name, inputs.tools):
@@ -2045,6 +2128,11 @@ class AgentRuntime:
                     sensitive_request, snapshot=ceiling,
                 ),
             ), key=policies.index)
+        if restricted and (
+            policy != ToolExecutionPolicy.AUTO
+            or request.sensitive_access and sensitive_data_policy != ToolExecutionPolicy.AUTO
+        ):
+            return PermissionDecision.DENY
         if request.sensitive_access and sensitive_data_policy == ToolExecutionPolicy.ASK:
             request = replace(request, available_decisions=("allow_once", "deny"))
         input_files = ceiling.get("delegatedInputFiles") if ceiling is not None else None
@@ -2075,6 +2163,8 @@ class AgentRuntime:
             run_id=run.id,
             **permission_namespace,
         )
+        if restricted:
+            return PermissionDecision.ALLOW if decision == PermissionDecision.ALLOW else PermissionDecision.DENY
         if (
             decision == PermissionDecision.ASK and request.action_kind == "browser_action"
             and not check_only

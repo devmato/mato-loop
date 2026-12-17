@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from mato_loop_backend import __version__
@@ -115,6 +115,8 @@ async def _application_lifespan(_app: FastAPI):
     # Migration failures must prevent serving a partially converted library.
     async with AsyncSessionFactory() as db:
         await initialize_skill_library(db)
+        await db.execute(delete(ChatSession).where(ChatSession.session_type == "ephemeral"))
+        await db.commit()
     debug_mcp_stack = AsyncExitStack()
     try:
         debug_mcp, debug_mcp_app = create_debug_mcp()

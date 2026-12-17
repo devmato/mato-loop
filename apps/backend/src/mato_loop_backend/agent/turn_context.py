@@ -99,6 +99,8 @@ async def build_turn_context(
                                   })
 
     async def summarize(source: str | Callable[[int], str], output_tokens: int, background: bool = False) -> SummaryResult:
+        if session.session_type == "ephemeral":
+            raise ContextError("agent.contextWindowExceeded")
         if not background:
             await run_support._publish_run_phase(run_id, "compacting_context")
         last_summary_publish_at = 0.0
@@ -135,6 +137,8 @@ async def build_turn_context(
         pseudonymization_enabled = effective_model_pseudonymization(request_options["provider"], model)
 
     async def prefix_summary(source, limit, prefix, background):
+        if session.session_type == "ephemeral":
+            raise ContextError("agent.contextWindowExceeded")
         if ai_settings.compaction_model_id not in (None, model.id):
             reason = "helper-model"
         elif prefix_attempts[background] >= settings.max_compaction_requests:
