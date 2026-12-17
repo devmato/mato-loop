@@ -84,7 +84,7 @@ const summaryPagination = ref({ sortBy: 'username', descending: false, page: 1, 
 const detailPagination = ref({ sortBy: 'provider', descending: false, page: 1, rowsPerPage: 25 })
 const labels = {
   chat: 'Chat', adaptive_classifier: 'Adaptive-Klassifikation', title: 'Titel', memory: 'Memory', session_summary: 'Session-Zusammenfassung',
-  compaction: 'Kontextzusammenfassung', media_analysis: 'Medienanalyse', model_test: 'Modelltest'
+  compaction: 'Kontextzusammenfassung', media_analysis: 'Medienanalyse', model_test: 'Modelltest', outlook: 'Outlook-Add-in'
 }
 const users = computed(() => [...new Map(usage.rows.map(row => [row.user_id, { value: row.user_id, label: row.username }])).values()].sort((a, b) => a.label.localeCompare(b.label, 'de')))
 const providers = computed(() => [...new Map(usage.rows.map(row => [row.provider_id, { value: row.provider_id, label: row.provider_name }])).values()].sort((a, b) => a.label.localeCompare(b.label, 'de')))

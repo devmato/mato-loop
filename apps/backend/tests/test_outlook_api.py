@@ -202,10 +202,16 @@ async def test_outlook_validates_explicit_model_without_falling_back(monkeypatch
     default = ModelConfig(provider_id=provider.id, model_id="default")
     chosen = ModelConfig(provider_id=provider.id, model_id="chosen")
     unavailable = ModelConfig(provider_id=provider.id, model_id="disabled", enabled=False)
+    binding = {"model_id": str(default.id)}
+    router = LlmProviderConfig(name="Router", adapter_type="adaptive", config={"classifier": binding})
+    adaptive = ModelConfig(
+        provider_id=router.id, model_id="auto",
+        config={role: binding.copy() for role in ("fast", "thorough", "expert")},
+    )
     profile = AgentProfile(name="Default", instructions="Help the user.")
     writer = AgentProfile(name="Writer", instructions="Write formally.")
     settings = AiSettings(
-        providers=[provider], models=[default, chosen, unavailable], default_model_id=default.id,
+        providers=[provider, router], models=[default, chosen, unavailable, adaptive], default_model_id=default.id,
         profile_models={writer.id: ChatModelOverride(model_id=chosen.id)},
     )
     monkeypatch.setattr(routes, "load_effective_ai", AsyncMock(return_value=settings))
@@ -253,10 +259,11 @@ async def test_outlook_validates_explicit_model_without_falling_back(monkeypatch
         await routes.outlook_generate(
             request.model_copy(update={"agent_profile_id": uuid4()}), db, user, Response()
         )
-    with pytest.raises(ApiError, match="provider.modelUnavailable"):
-        await routes.outlook_generate(
-            request.model_copy(update={"model_id": unavailable.id}), db, user, Response()
-        )
+    for model_id in (unavailable.id, adaptive.id):
+        with pytest.raises(ApiError, match="provider.modelUnavailable"):
+            await routes.outlook_generate(
+                request.model_copy(update={"model_id": model_id}), db, user, Response()
+            )
     assert complete.await_count == 2
 
     async def fail(_db, *, options, **_kwargs):

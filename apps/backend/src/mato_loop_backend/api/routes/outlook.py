@@ -37,7 +37,12 @@ from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.security import require_user
 from mato_loop_backend.settings import AgentRuntimeSettings, SettingsStore, load_effective_ai
 from mato_loop_backend.settings.effective import load_effective_agent_profiles
-from mato_loop_backend.settings.models import AiSettings, effective_model_pseudonymization
+from mato_loop_backend.settings.models import (
+    AiSettings,
+    LlmProviderConfig,
+    ModelConfig,
+    effective_model_pseudonymization,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/outlook")
@@ -114,10 +119,16 @@ class OutlookModels(BaseModel):
     agent_profiles: list[OutlookAgentProfile]
 
 
+def _outlook_provider(settings: AiSettings, model: ModelConfig | None) -> LlmProviderConfig | None:
+    # Adaptive models are resolved only when a chat run starts; Outlook runs need a concrete model.
+    provider = _provider_for_model(settings, model) if model else None
+    return provider if provider is not None and provider.adapter_type != "adaptive" else None
+
+
 def _profile_model_id(settings: AiSettings, profile_id: UUID) -> UUID | None:
     override = settings.profile_models.get(profile_id)
     model = _model_for_id(settings, override.model_id) if override else None
-    return model.id if model and _provider_for_model(settings, model) else None
+    return model.id if _outlook_provider(settings, model) else None
 
 
 @router.post("/token")
@@ -159,7 +170,7 @@ async def outlook_models(db: Db, user: User, response: Response) -> OutlookModel
             supports_tools=model.supports_tools,
         )
         for model in settings.models
-        if (provider := _provider_for_model(settings, model)) is not None
+        if (provider := _outlook_provider(settings, model)) is not None
     ]
     default_id = (
         settings.default_model_id
@@ -200,7 +211,7 @@ async def outlook_generate(
         settings,
         request.model_id or _profile_model_id(settings, profile_id) or settings.default_model_id,
     )
-    provider = _provider_for_model(settings, model) if model else None
+    provider = _outlook_provider(settings, model)
     if model is None or provider is None:
         raise ApiError(409, "provider.modelUnavailable")
     runtime = await SettingsStore.load(db, AgentRuntimeSettings)
