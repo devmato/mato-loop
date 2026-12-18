@@ -19,6 +19,11 @@ export function modelSupportsCapability(model, capability = 'chat') {
   return normalizeModelCapabilities(model?.capabilities).includes(capability)
 }
 
+export function modelCanExecuteCapability(model, capability) {
+  return modelSupportsCapability(model, capability)
+    && (!Array.isArray(model?.executableCapabilities) || model.executableCapabilities.includes(capability))
+}
+
 export function modelCapabilityLabel(capability) {
   return MODEL_CAPABILITY_OPTIONS.find((option) => option.value === capability)?.label || capability
 }

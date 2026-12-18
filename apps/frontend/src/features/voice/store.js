@@ -11,8 +11,8 @@ export const useVoiceStore = defineStore('voice', {
   state: () => ({ sessionId: null, connectionId: null, phase: 'ended', muted: false, wakeLockActive: null, tasks: [], generation: 0 }),
   getters: { active: (state) => state.phase !== 'ended' },
   actions: {
-    async start(sessionId) {
-      if (this.active) return
+    async start(sessionId, preparedAudio) {
+      if (this.active) { preparedAudio?.close(); return }
       const generation = ++this.generation
       this.sessionId = sessionId
       this.phase = 'starting'
@@ -22,9 +22,9 @@ export const useVoiceStore = defineStore('voice', {
       const client = createVoiceClient({
         negotiate: async (id, payload, signal) => {
           const { data } = await api.post(`/sessions/${id}/voice`, payload, { signal })
-          if (generation !== this.generation && this.sessionId === id) {
+          if (generation !== this.generation) {
             await api.delete(`/sessions/${id}/voice/${data.connectionId}`)
-          } else if (generation === this.generation) this.connectionId = data.connectionId
+          } else this.connectionId = data.connectionId
           return data
         },
         onPhase: (phase) => { if (generation === this.generation) this.phase = phase },
@@ -41,7 +41,7 @@ export const useVoiceStore = defineStore('voice', {
         onClose: () => { if (generation === this.generation) void this.end() }
       })
       clients.set(toRaw(this.$state), client)
-      try { await client.start(sessionId) } catch {
+      try { await client.start(sessionId, preparedAudio) } catch {
         if (generation === this.generation) await this.end()
         // Axios already displayed the controlled API error.
       }

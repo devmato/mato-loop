@@ -87,6 +87,7 @@ async def tasks_for(
     session: ChatSession,
     *,
     trust: TrustLevel = TrustLevel.PRIVATE,
+    voice_approvals: bool = True,
 ) -> list[dict]:
     tasks = (await db.scalars(select(VoiceDelegation).where(
         VoiceDelegation.user_id == session.user_id,
@@ -102,6 +103,7 @@ async def tasks_for(
         ).order_by(ApprovalRequest.created_at).limit(1)) if task.run_id else None
         payload = task_payload(task, run, approval, trust)
         if "approvalVoiceAllowed" in payload:
+            payload["approvalVoiceAllowed"] = voice_approvals and payload["approvalVoiceAllowed"]
             payload["requiresUi"] = not payload["approvalVoiceAllowed"]
         payloads.append(payload)
     return payloads

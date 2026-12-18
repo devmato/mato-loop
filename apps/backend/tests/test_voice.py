@@ -30,8 +30,9 @@ from mato_loop_backend.models import (
     VoiceConnection,
     VoiceDelegation,
 )
+from mato_loop_backend.providers import lemonade
 from mato_loop_backend.providers.realtime import transport
-from mato_loop_backend.providers.realtime.settings import realtime_model_available
+from mato_loop_backend.providers.realtime.settings import InternalVoiceConfig, realtime_models
 from mato_loop_backend.security import store_credential
 from mato_loop_backend.sessions.service import SessionServiceError
 from mato_loop_backend.settings import SettingsStore
@@ -47,6 +48,7 @@ from mato_loop_backend.settings.models import (
 from mato_loop_backend.voice import approvals as voice_approvals
 from mato_loop_backend.voice import context as voice_context
 from mato_loop_backend.voice import delegation
+from mato_loop_backend.voice import internal as internal_voice
 from mato_loop_backend.voice import service as voice
 
 
@@ -59,8 +61,7 @@ def test_non_realtime_models_skip_inventory_comparisons(monkeypatch):
     ])
     comparisons = Mock(return_value=False)
     monkeypatch.setattr(ModelConfig, "__eq__", comparisons)
-    for model in settings.models:
-        realtime_model_available(settings, model, settings.providers[0])
+    assert list(realtime_models(settings)) == []
     comparisons.assert_not_called()
 
 
@@ -249,6 +250,99 @@ async def test_voice_initialization_wakes_browser_without_waiting_for_poll(voice
     async with asyncio.timeout(1.5):
         await voice_api.control(socket, tree.session.id, UUID(result["connectionId"]))
     assert socket.send_json.call_args_list[-1].args[0]["phase"] == "listening"
+
+
+async def test_internal_voice_streams_and_interrupts_without_ending_the_chat(voice_db, monkeypatch):
+    tree = voice_db
+    async with tree.factory() as db:
+        settings = await SettingsStore.load(db, AiProviderSettings)
+        asr_provider = LlmProviderConfig(name="ASR", adapter_type="lemonade", config={"base_url": "http://asr.example/v1"})
+        asr = ModelConfig(provider_id=asr_provider.id, model_id="whisper", capabilities={ModelCapability.AUDIO_TRANSCRIPTION})
+        chat = settings.models[1]
+        tts = ModelConfig(provider_id=chat.provider_id, model_id="speech", capabilities={ModelCapability.SPEECH_GENERATION})
+        provider = LlmProviderConfig(name="Voice stack", adapter_type="internal-realtime")
+        model = ModelConfig(
+            provider_id=provider.id, model_id="voice-stack", capabilities={ModelCapability.REALTIME_AUDIO},
+            config=InternalVoiceConfig(
+                asr_model_id=asr.id, chat_model_id=chat.id, tts_model_id=tts.id, voice="test",
+            ).model_dump(mode="json"),
+        )
+        settings.providers.extend([asr_provider, provider])
+        settings.models.extend([asr, tts, model])
+        await SettingsStore.save(db, settings)
+        await db.commit()
+        result = await tree.coordinator.start(db, tree.session.id, tree.user.id, None, model.id)
+    assert result["transport"] == "pcm"
+    connection_id = UUID(result["connectionId"])
+    live = tree.coordinator.live[connection_id]
+    assert live.internal is not None
+    login = SimpleNamespace(user=tree.user, login_id=uuid4(), expires_at=datetime.now(UTC) + timedelta(minutes=1))
+    monkeypatch.setattr(voice_api, "_origin_allowed", lambda *_: True)
+    monkeypatch.setattr(voice_api, "_browser_login", AsyncMock(return_value=login))
+    monkeypatch.setattr(voice_api, "AsyncSessionFactory", tree.factory)
+    monkeypatch.setattr(voice_api, "voice_coordinator", tree.coordinator)
+    monkeypatch.setattr(internal_voice, "AsyncSessionFactory", tree.factory)
+    transcribe = AsyncMock(side_effect=["Erste Frage", "Zweite Frage"])
+    monkeypatch.setattr(lemonade, "transcribe_audio", transcribe)
+    complete = AsyncMock(return_value=SimpleNamespace(content="Antwort"))
+    monkeypatch.setattr(internal_voice.ProviderService, "complete", complete)
+
+    async def speak(*_, force_pseudonymization):
+        assert force_pseudonymization
+        yield b"\x02\x00" * 240
+
+    monkeypatch.setattr(internal_voice, "stream_voice_pcm", speak)
+    received: asyncio.Queue = asyncio.Queue()
+    sent: asyncio.Queue = asyncio.Queue()
+    socket = SimpleNamespace(accept=AsyncMock(), close=AsyncMock(), receive=received.get,
+                             send_json=sent.put, send_bytes=sent.put)
+
+    async def wait_for(predicate):
+        while not predicate(value := await sent.get()):
+            pass
+        return value
+
+    def frame(data):
+        received.put_nowait({"type": "websocket.receive", "bytes": data})
+
+    def text(data):
+        received.put_nowait({"type": "websocket.receive", "text": data})
+
+    def say_turn():
+        for _ in range(3):
+            frame(b"\x00\x10" * 320)
+        for _ in range(30):
+            frame(bytes(640))
+
+    controller = asyncio.create_task(voice_api.control(socket, tree.session.id, connection_id))
+    try:
+        async with asyncio.timeout(5):
+            await wait_for(lambda value: isinstance(value, dict) and value.get("phase") == "listening")
+            say_turn()
+            assert await wait_for(lambda value: isinstance(value, bytes)) == b"\x02\x00" * 240
+            first = await wait_for(lambda value: isinstance(value, dict) and value.get("audio") == "done")
+            say_turn()
+            await wait_for(lambda value: isinstance(value, dict) and value.get("audio") == "clear")
+            second = await wait_for(lambda value: isinstance(value, dict) and value.get("audio") == "done")
+            text(f"playback_done:{first['playbackId']}")
+            text(f"playback_done:{second['playbackId']}")
+            await wait_for(lambda value: isinstance(value, dict) and value.get("phase") == "listening")
+            text("end")
+            await controller
+    finally:
+        if not controller.done():
+            controller.cancel()
+            await asyncio.gather(controller, return_exceptions=True)
+    assert [call.kwargs["model"] for call in transcribe.await_args_list] == [asr.model_id] * 2
+    assert complete.call_count == 2
+    assert complete.call_args.kwargs["tools"] == []
+    assert complete.call_args.kwargs["pseudonymization_enabled"] is True
+    async with tree.factory() as db:
+        records = list(await db.scalars(select(Message).where(Message.session_id == tree.session.id).order_by(Message.created_at)))
+    assert [(record.content, record.generation_status) for record in records] == [
+        ("Erste Frage", "completed"), ("Antwort", "interrupted"),
+        ("Zweite Frage", "completed"), ("Antwort", "completed"),
+    ]
 
 
 async def test_voice_tasks_stay_in_chat_are_idempotent_and_do_not_accept_spoken_approval(voice_db):
@@ -827,6 +921,10 @@ async def test_disabling_a_live_model_revokes_the_binding(voice_db):
         with pytest.raises(SessionServiceError, match="voice.unavailable"):
             await tree.coordinator.validate(db, live)
     await tree.coordinator.stop(live.id, error_code="voice.unavailable")
+    # The result worker can already be closing this connection after revalidation.
+    async with asyncio.timeout(2):
+        while live.phase == "closing":
+            await asyncio.sleep(.01)
     async with tree.factory() as db:
         assert (await db.get(VoiceConnection, live.id)).error_code == "voice.unavailable"
 

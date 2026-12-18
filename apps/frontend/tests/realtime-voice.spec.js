@@ -43,6 +43,7 @@ beforeEach(() => {
     constructor() {
       socket = this
       this.readyState = 1
+      this.bufferedAmount = 0
       this.send = vi.fn()
       this.close = vi.fn()
     }
@@ -60,13 +61,126 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe('Internal Realtime PCM', () => {
+  let context, capture, sources
+
+  beforeEach(() => {
+    sources = []
+    vi.stubGlobal('AudioContext', class {
+      constructor() { context = this }
+      currentTime = 0
+      outputLatency = 0.02
+      destination = {}
+      resume = vi.fn().mockResolvedValue()
+      close = vi.fn().mockResolvedValue()
+      audioWorklet = { addModule: vi.fn().mockResolvedValue() }
+      createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() } }
+      createBuffer = vi.fn((_channels, size, rate) => ({
+        duration: size / rate, getChannelData: () => new Float32Array(size)
+      }))
+      createBufferSource() {
+        const source = { start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn() }
+        sources.push(source)
+        return source
+      }
+    })
+    vi.stubGlobal('AudioWorkletNode', class {
+      constructor() { capture = this }
+      port = { postMessage: vi.fn(), close: vi.fn() }
+      connect() {}
+      disconnect() {}
+    })
+    negotiate.mockResolvedValue({ connectionId: 'connection', transport: 'pcm' })
+  })
+
+  const control = (message) => socket.onmessage({ data: JSON.stringify(message) })
+  const play = () => socket.onmessage({ data: new ArrayBuffer(960) }) // 20 ms at 24 kHz.
+
+  it.each([true, false])('uses binary PCM with or without a WebRTC offer (WebRTC=%s)', async (webRtc) => {
+    if (!webRtc) vi.stubGlobal('RTCPeerConnection', undefined)
+    await client.start('session')
+    expect(negotiate).toHaveBeenCalledWith('session', webRtc ? { sdp_offer: 'v=0\r\n' } : {}, expect.any(AbortSignal))
+    if (webRtc) expect(peer.close).toHaveBeenCalledOnce()
+    expect(socket.binaryType).toBe('arraybuffer')
+    socket.onopen()
+    expect(track.enabled).toBe(false)
+    control({ phase: 'speaking' })
+    expect(track.enabled).toBe(true)
+    const [{ epoch }] = capture.port.postMessage.mock.lastCall
+    const frame = new ArrayBuffer(640)
+    const mic = () => capture.port.onmessage({ data: { epoch, buffer: frame } })
+    mic()
+    expect(socket.send).toHaveBeenLastCalledWith(frame)
+    socket.bufferedAmount = 15_999
+    mic()
+    socket.bufferedAmount = 0
+    client.mute(true)
+    expect(track.enabled).toBe(false)
+    client.mute(false)
+    mic() // A frame captured before mute must not be sent after unmute.
+    expect(socket.send.mock.calls).toEqual([['heartbeat'], [frame]])
+    client.interrupt()
+    expect(socket.send).toHaveBeenLastCalledWith('interrupt')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(track.stop).toHaveBeenCalledOnce()
+    expect(capture.port.close).toHaveBeenCalledOnce()
+    expect(context.close).toHaveBeenCalledOnce()
+  })
+
+  it('cancels scheduled audio and a pending ACK on clear, then acknowledges the next turn after output drain', async () => {
+    await client.start('session')
+    socket.onopen()
+    play()
+    play()
+    expect(context.createBuffer).toHaveBeenCalledWith(1, 480, 24_000)
+    expect(sources[1].start.mock.lastCall[0]).toBeCloseTo(0.06)
+    control({ audio: 'done', playbackId: '1'.repeat(32) })
+    sources[0].onended()
+    control({ audio: 'clear' })
+    expect(sources[1].stop).toHaveBeenCalledOnce()
+
+    play()
+    control({ audio: 'done', playbackId: '2'.repeat(32) })
+    context.currentTime = 0.06
+    sources[2].onended()
+    control({ audio: 'clear' })
+    await vi.advanceTimersByTimeAsync(30)
+    expect(socket.send.mock.calls).toEqual([['heartbeat']])
+
+    play()
+    control({ audio: 'done', playbackId: '3'.repeat(32) })
+    context.currentTime = 0.13
+    sources[3].onended()
+    await vi.advanceTimersByTimeAsync(19)
+    expect(socket.send.mock.calls).toEqual([['heartbeat']])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(socket.send.mock.calls).toEqual([['heartbeat'], [`playback_done:${'3'.repeat(32)}`]])
+  })
+
+  it('fails closed instead of silently acknowledging audio beyond the playback limit', async () => {
+    await client.start('session')
+    socket.onopen()
+    play()
+    socket.onmessage({ data: new ArrayBuffer(30 * 24_000 * 2) })
+    expect(onError).toHaveBeenCalledWith('voice.playbackOverflow')
+    expect(sources[0].stop).toHaveBeenCalledOnce()
+    expect(socket.close).toHaveBeenCalledOnce()
+    expect(socket.send.mock.calls).toEqual([['heartbeat']])
+  })
+})
+
 describe('Realtime microphone and media lifecycle', () => {
   it.each([false, true])('starts voice directly with the server default without fetching models (new chat=%s)', async (newChat) => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const chat = useChatStore(), voice = useVoiceStore()
     chat.current = newChat ? null : { id: 'chat', messages: [] }
+    let finishCreate
+    const resume = vi.fn().mockResolvedValue()
+    const close = vi.fn().mockResolvedValue()
+    vi.stubGlobal('AudioContext', class { resume = resume; close = close })
     vi.spyOn(chat, 'createEmptySession').mockImplementation(async () => {
+      await new Promise((resolve) => { finishCreate = resolve })
       chat.current = { id: 'chat', messages: [] }
       return chat.current
     })
@@ -84,7 +198,11 @@ describe('Realtime microphone and media lifecycle', () => {
       const panel = app.mount(root)
       await nextTick()
       api.get.mockClear()
-      await panel.start()
+      const start = panel.start()
+      expect(resume).toHaveBeenCalledOnce()
+      if (newChat) finishCreate()
+      await start
+      expect(close).toHaveBeenCalledOnce() // The negotiated WebRTC path does not need Web Audio.
       expect(api.get).not.toHaveBeenCalled()
       expect(api.post).toHaveBeenCalledWith(
         '/sessions/chat/voice', { sdp_offer: 'v=0\r\n' }, { signal: expect.any(AbortSignal) }

@@ -86,6 +86,15 @@ Er ist von Azure Speech und normalen OpenAI-kompatiblen Chatmodellen getrennt.
 
 Das Mikrofon-Audio wird direkt an den Provider übertragen und kann nicht textlich pseudonymisiert werden. MatoLoop speichert den Textverlauf, keine Audioaufnahme; für die Aufbewahrung beim Provider gelten dessen Einstellungen. Gespräch und Transkription können Kosten verursachen. Die Auswahl des Realtime-Modells ändert nicht das normale Agentmodell für übergebene Aufgaben.
 
+### Internen Sprachstack einrichten
+
+1. Konfiguriere und aktiviere die drei Modelle bei ihren jeweiligen Providern: **Transkription** über Lemonade oder Azure Speech, ein **Chatmodell mit Streaming** und **Sprachausgabe** über Azure Speech oder einen OpenAI-kompatiblen Dienst, der `/audio/speech` mit rohem 24-kHz-Mono-PCM unterstützt. Setze beim OpenAI-kompatiblen Modell die Fähigkeit **Spracherzeugung**, falls sie nicht erkannt wurde.
+2. Lege unter **Provider > Realtime > Interner Sprachstack** eine Verbindung ohne eigene Adresse oder Zugangsdaten an.
+3. Wähle dort **Modell hinzufügen**, vergib einen Namen und wähle die drei vorhandenen Modelle sowie eine unterstützte **Stimme**. Du kannst mehrere solcher Sprachmodelle unter demselben Provider anlegen.
+4. Wähle das gewünschte Modell unter **Standardmodelle > Echtzeit-Sprachmodus** und starte den [Sprachmodus](anhaenge-und-medien.md#echtzeit-sprachgesprache) über das Headset.
+
+„Intern“ bedeutet, dass MatoLoop die Komponenten verbindet, nicht dass alle Dienste lokal laufen. Mikrofon-Audio geht zur gewählten Transkription, Text an das Chat- bzw. Sprachausgabemodell. Der Stack unterstützt direkte Gespräche, aber keine Sprachaufträge. Ist eine Komponente nicht verfügbar, repariere ihre Konfiguration, bevor du den Stack erneut startest.
+
 ### Kimi Code (Abonnement)
 
 Wähle **Kimi Code (Abonnement)** und trage einen API-Key aus der [Kimi-Code-Konsole](https://www.kimi.com/code/console) ein. Die Vorlage setzt `https://api.kimi.ai/coding/v1` und **Responses API** voraus; für China kann `https://api.kimi.com/coding/v1` verwendet werden. Gespeichert wird eine normale OpenAI-kompatible Verbindung mit verschlüsseltem Schlüssel. Moonshot-API-Keys und separat abgerechnetes API-Guthaben sind damit nicht austauschbar.

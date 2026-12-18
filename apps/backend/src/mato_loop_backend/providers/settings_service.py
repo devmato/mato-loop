@@ -22,7 +22,13 @@ from mato_loop_backend.providers.adaptive_config import (
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.media import media_model_available
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
-from mato_loop_backend.providers.realtime.settings import ADAPTER_TYPES, realtime_model_available
+from mato_loop_backend.providers.realtime.settings import (
+    ADAPTER_TYPES,
+    INTERNAL_ADAPTER_TYPE,
+    InternalVoiceConfig,
+    realtime_models,
+    resolve_internal_stack,
+)
 from mato_loop_backend.security import scoped_credentials
 from mato_loop_backend.settings import (
     AiProviderSettings,
@@ -184,7 +190,7 @@ def model_reference_available(
         )
         and (
             capability != ModelCapability.REALTIME_AUDIO
-            or realtime_model_available(settings, value, provider(settings, value.provider_id))
+            or any(realtime_models(settings, model_id))
         )
     )
 
@@ -364,6 +370,17 @@ def private_models(settings: AiSettingsBase, candidates: set[UUID]) -> set[UUID]
             or effective_model_trust(providers[item.provider_id], item) == TrustLevel.PRIVATE)}
 
 
+async def _reference_inventory(db: AsyncSession, settings: AiSettingsDocument) -> AiSettingsBase:
+    if not isinstance(settings, UserAiSettings):
+        return settings
+    shared = await SettingsStore.load(db, AiProviderSettings)
+    personal_ids = {item.id for item in settings.providers}
+    return AiSettingsBase(
+        providers=[*shared.providers, *settings.providers],
+        models=[*shared.models, *(item for item in settings.models if item.provider_id in personal_ids)],
+    )
+
+
 async def _validate_adaptive(
     db: AsyncSession, settings: AiSettingsDocument, owner: LlmProviderConfig,
     *, values: dict[str, Any] | None = None,
@@ -372,13 +389,7 @@ async def _validate_adaptive(
         if values is not None and "config" in values:
             raise ProviderSettingsError("provider.configurationInvalid", field="config")
         return
-    inventory = settings
-    if isinstance(settings, UserAiSettings):
-        shared = await SettingsStore.load(db, AiProviderSettings)
-        inventory = shared.model_copy(update={
-            "providers": [*shared.providers, *settings.providers],
-            "models": [*shared.models, *settings.models],
-        })
+    inventory = await _reference_inventory(db, settings)
     try:
         routes = None
         if values is not None:
@@ -422,6 +433,62 @@ class ProviderSettingsService:
         db: AsyncSession, settings: AiSettingsDocument, owner_id: UUID | None
     ) -> None:
         await SettingsStore.save(db, settings, user_id=owner_id)
+
+    @classmethod
+    async def save_internal_realtime_provider(
+        cls,
+        db: AsyncSession,
+        settings: AiSettingsDocument,
+        owner_id: UUID | None,
+        *,
+        name: str,
+        trust_level: TrustLevel,
+        pseudonymization_enabled: bool,
+        memory_policy: MemoryPolicy,
+        provider_config: LlmProviderConfig | None = None,
+    ) -> LlmProviderConfig:
+        if provider_config is None:
+            provider_config = LlmProviderConfig(name=name, adapter_type=INTERNAL_ADAPTER_TYPE, owner_id=owner_id)
+            settings.providers.append(provider_config)
+        else:
+            if provider_config.adapter_type != INTERNAL_ADAPTER_TYPE:
+                raise ProviderSettingsError("provider.configurationInvalid")
+            provider_config.name = name
+        provider_config.trust_level = trust_level
+        provider_config.pseudonymization_enabled = pseudonymization_enabled
+        provider_config.memory_policy = memory_policy
+        await cls.save(db, settings, owner_id)
+        return provider_config
+
+    @classmethod
+    async def save_internal_realtime_model(
+        cls, db: AsyncSession, settings: AiSettingsDocument, owner_id: UUID | None,
+        *, provider_config: LlmProviderConfig, name: str, config: InternalVoiceConfig,
+        current: ModelConfig | None = None,
+    ) -> None:
+        model_id = current.id if current else uuid4()
+        value = ModelConfig(
+            id=model_id,
+            provider_id=provider_config.id,
+            model_id=current.model_id if current else f"{INTERNAL_ADAPTER_TYPE}-{model_id.hex}",
+            name=name,
+            origin=ModelOrigin.MANUAL,
+            enabled=current.enabled if current else True,
+            capabilities={ModelCapability.REALTIME_AUDIO},
+            input_modalities={ModelInputModality.AUDIO},
+            realtime_voice=config.voice,
+            supports_tools=False,
+            config=config.model_dump(mode="json"),
+        )
+        inventory = await _reference_inventory(db, settings)
+        if resolve_internal_stack(inventory, provider_config, value) is None:
+            raise ProviderSettingsError("provider.configurationInvalid", field="config")
+        if current is None:
+            settings.models.append(value)
+        else:
+            settings.models[settings.models.index(current)] = value
+        await cls.save(db, settings, owner_id)
+        await db.commit()
 
     @classmethod
     async def save_adaptive_provider(
@@ -655,7 +722,7 @@ class ProviderSettingsService:
     ) -> tuple[AiSettingsDocument, UUID | None]:
         settings, owner_id = await load_settings(False)
         snapshot_provider = provider(settings, provider_id).model_copy(deep=True)
-        if snapshot_provider.adapter_type == "adaptive":
+        if snapshot_provider.adapter_type in {"adaptive", INTERNAL_ADAPTER_TYPE}:
             raise ProviderSettingsError("provider.discoveryUnsupported")
         snapshot = await cls.provider_sync_fingerprint(
             db, snapshot_provider, load_credential=load_credential
@@ -882,6 +949,8 @@ class ProviderSettingsService:
         await _validate_adaptive(db, settings, owner, values=values)
         if owner.adapter_type == "github-copilot":
             raise ProviderSettingsError("provider.modelCapabilityUnavailable")
+        if owner.adapter_type == INTERNAL_ADAPTER_TYPE:
+            raise ProviderSettingsError("provider.configurationInvalid", field="config")
         if owner.adapter_type in ADAPTER_TYPES and (
             set(values.get("capabilities", {ModelCapability.CHAT})) != {ModelCapability.REALTIME_AUDIO}
             or not values.get("supports_tools", True)
@@ -935,6 +1004,8 @@ class ProviderSettingsService:
         except ValidationError as exc:
             raise ProviderSettingsError("provider.configurationInvalid") from exc
         model_provider = provider(settings, validated.provider_id)
+        if model_provider.adapter_type == INTERNAL_ADAPTER_TYPE:
+            raise ProviderSettingsError("provider.modelCapabilityUnavailable")
         if model_provider.adapter_type in ADAPTER_TYPES and (
             validated.capabilities != {ModelCapability.REALTIME_AUDIO} or not validated.supports_tools
         ):
@@ -980,10 +1051,14 @@ class ProviderSettingsService:
         value = model(settings, model_id)
         if enabled and value.availability == ModelAvailability.MISSING:
             raise ProviderSettingsError("provider.modelUnavailable")
-        if enabled and provider(settings, value.provider_id).adapter_type == "adaptive":
-            await _validate_adaptive(
-                db, settings, provider(settings, value.provider_id), values={"config": value.config},
-            )
+        if enabled:
+            owner = provider(settings, value.provider_id)
+            if owner.adapter_type == INTERNAL_ADAPTER_TYPE:
+                inventory = await _reference_inventory(db, settings)
+                if resolve_internal_stack(inventory, owner, value) is None:
+                    raise ProviderSettingsError("provider.configurationInvalid", field="config")
+            elif owner.adapter_type == "adaptive":
+                await _validate_adaptive(db, settings, owner, values={"config": value.config})
         value.enabled = enabled
         await clear_invalid_model_defaults(
             db, settings, owner_id, {value.id}, private_candidates=private_models(settings, {value.id}),

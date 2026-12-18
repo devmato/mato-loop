@@ -15,6 +15,9 @@
             <div v-if="isAdaptive" class="text-body2 app-muted">
               Wähle für jede Stufe ein Chatmodell mit Tool-Unterstützung aus.
             </div>
+            <div v-else-if="isInternalRealtime" class="text-body2 app-muted">
+              Kombiniere vorhandene Modelle für den Echtzeit-Sprachmodus.
+            </div>
             <div v-else class="text-body2 app-muted">
               {{ model ? 'Anzeigename, Status und Laufzeit bearbeiten.' : `Manuelles Modell für ${provider?.name || 'den Provider'} hinzufügen.` }}
             </div>
@@ -27,7 +30,7 @@
         <q-card-section class="provider-dialog__body col scroll">
           <div class="provider-form-grid">
             <q-input dense
-              v-if="!isAdaptive"
+              v-if="!isVirtual"
               v-model="form.modelId"
               outlined
               hide-bottom-space
@@ -41,12 +44,13 @@
               v-model="form.name"
               outlined
               hide-bottom-space
-              :label="isAdaptive ? 'Anzeigename' : 'Anzeigename (optional)'"
-              :hint="isAdaptive ? undefined : 'Ohne Anzeigename wird die Modell-ID verwendet.'"
+              :label="isVirtual ? 'Anzeigename' : 'Anzeigename (optional)'"
+              :hint="isVirtual ? undefined : 'Ohne Anzeigename wird die Modell-ID verwendet.'"
               lazy-rules
-              :rules="isAdaptive ? [requiredRule] : []"
+              :rules="isVirtual ? [requiredRule] : []"
             />
             <q-toggle dense
+              v-if="!isInternalRealtime"
               v-model="form.enabled"
               :class="{ 'provider-form-section': !isAdaptive }"
               color="primary"
@@ -55,7 +59,7 @@
               :disable="model?.availability === 'missing'"
             />
             <AppSelect dense
-              v-if="!isAdaptive"
+              v-if="!isVirtual"
               v-model="form.capabilities"
               class="provider-form-section"
               outlined
@@ -82,6 +86,28 @@
               <div class="provider-form-section text-body2 app-muted">
                 Jedes dieser Zielmodelle kann den Sessionverlauf erhalten. Es gilt das Vertrauenslevel des jeweils verwendeten Modells.
               </div>
+            </template>
+            <template v-else-if="isInternalRealtime">
+              <AppSelect
+                v-for="{ key, label } in internalModelFields"
+                :key="key"
+                v-model="form.config[key]"
+                outlined emit-value map-options lazy-rules
+                :label="label"
+                :options="internalModelOptions[key]"
+                :display-value="form.config[key] && !hasInternalModelOption(key, form.config[key]) ? 'Modell nicht verfügbar' : undefined"
+                :rules="[value => validateInternalModel(key, value)]"
+              />
+              <q-input
+                v-model="form.config.voice"
+                dense outlined hide-bottom-space label="Stimme" maxlength="100"
+                hint="Gib eine vom Sprachausgabemodell unterstützte Stimme an."
+                lazy-rules :rules="[requiredRule]"
+              />
+              <q-banner rounded class="provider-form-section app-surface-tonal">
+                Das Transkriptionsmodell erhält dein Mikrofon-Audio. MatoLoop speichert den Textverlauf, keine Audioaufnahme.
+                Pseudonymisierung schützt Texte, nicht deine Stimme.
+              </q-banner>
             </template>
             <ModelRuntimeFields
               v-else-if="supportsChat"
@@ -129,7 +155,7 @@ import AdaptiveTargetFields from './AdaptiveTargetFields.vue'
 import { randomUuid } from 'src/utils/random-id'
 import ModelRuntimeFields from 'src/features/providers/ModelRuntimeFields.vue'
 import { modelRuntimeForm, modelRuntimePayload } from 'src/features/providers/model-runtime'
-import { MODEL_CAPABILITY_OPTIONS, modelSupportsCapability } from 'src/features/providers/models'
+import { MODEL_CAPABILITY_OPTIONS, modelCanExecuteCapability, modelOption, modelSupportsCapability } from './models'
 import { useProviderStore } from 'stores/providers'
 import { useAuthStore } from 'stores/auth'
 
@@ -147,7 +173,19 @@ const auth = useAuthStore()
 const saving = ref(false)
 const form = reactive(defaultForm())
 const adaptiveTiers = { fast: 'Schnell', thorough: 'Gründlich', expert: 'Experte' }
+const internalModelFields = [
+  { key: 'asrModelId', label: 'Transkriptionsmodell', capability: 'audio_transcription' },
+  { key: 'chatModelId', label: 'Chatmodell', capability: 'chat' },
+  { key: 'ttsModelId', label: 'Sprachausgabemodell', capability: 'speech_generation' }
+]
 const isAdaptive = computed(() => props.provider?.adapterType === 'adaptive')
+const isInternalRealtime = computed(() => props.provider?.adapterType === 'internal-realtime')
+const isVirtual = computed(() => isAdaptive.value || isInternalRealtime.value)
+const internalModelOptions = computed(() => Object.fromEntries(internalModelFields.map(({ key, capability }) => {
+  const targets = capability === 'chat' ? providers.directChatTargets : providers.virtualTargets
+  return [key, targets.filter(({ model, provider }) => canUseInternalTarget(model, provider, capability))
+    .map(({ model, provider }) => modelOption(model, provider))]
+})))
 const isDiscovered = computed(() => props.model?.origin === 'discovered')
 const capabilitiesAreAuthoritative = computed(() => (
   isDiscovered.value && (
@@ -178,6 +216,19 @@ function defaultForm() {
 }
 
 function initialize() {
+  if (isInternalRealtime.value) {
+    const config = props.model?.config
+    Object.assign(form, defaultForm(), {
+      name: props.model?.name || '',
+      config: {
+        asrModelId: config?.asrModelId ?? null,
+        chatModelId: config?.chatModelId ?? null,
+        ttsModelId: config?.ttsModelId ?? null,
+        voice: config?.voice ?? ''
+      }
+    })
+    return
+  }
   if (isAdaptive.value) {
     const model = props.model
     Object.assign(form, {
@@ -206,23 +257,56 @@ function capabilityRule(value) {
   return Array.isArray(value) && value.length > 0 || 'Wähle mindestens eine Modellfähigkeit aus.'
 }
 
+function canUseInternalTarget(model, provider, capability) {
+  if (capability === 'chat') return model.supportsStreaming === true && provider.adapterType !== 'anthropic'
+  if (capability === 'audio_transcription') {
+    return ['lemonade', 'azure-speech'].includes(provider.adapterType) && modelCanExecuteCapability(model, capability)
+  }
+  // OpenAI-compatible speech can be configured explicitly even if the standalone speech tool does not support it.
+  return (provider.adapterType === 'openai-compatible' && modelSupportsCapability(model, capability))
+    || (provider.adapterType === 'azure-speech' && modelCanExecuteCapability(model, capability))
+}
+
+function hasInternalModelOption(key, value) {
+  return internalModelOptions.value[key].some((option) => option.value === value)
+}
+
+function validateInternalModel(key, value) {
+  return hasInternalModelOption(key, value)
+    || (value ? 'Dieses Modell ist nicht verfügbar.' : 'Wähle ein verfügbares Modell.')
+}
+
+function modelPayload() {
+  if (isInternalRealtime.value) {
+    return {
+      name: form.name.trim(),
+      asr_model_id: form.config.asrModelId,
+      chat_model_id: form.config.chatModelId,
+      tts_model_id: form.config.ttsModelId,
+      voice: form.config.voice.trim()
+    }
+  }
+  const runtimePayload = isAdaptive.value ? { config: form.config } : modelRuntimePayload(form)
+  if (capabilitiesAreAuthoritative.value) delete runtimePayload.capabilities
+  const payload = {
+    model_id: form.modelId.trim(),
+    name: form.name.trim() || null,
+    enabled: form.enabled,
+    ...runtimePayload
+  }
+  if (isRealtime.value) {
+    payload.capabilities = ['realtime_audio']
+    payload.realtime_voice = form.realtimeVoice.trim()
+    payload.realtime_transcription_model = form.realtimeTranscriptionModel.trim()
+  }
+  return payload
+}
+
 async function save() {
   if (!props.provider) return
   saving.value = true
   try {
-    const runtimePayload = isAdaptive.value ? { config: form.config } : modelRuntimePayload(form)
-    if (capabilitiesAreAuthoritative.value) delete runtimePayload.capabilities
-    const payload = {
-      model_id: form.modelId.trim(),
-      name: form.name.trim() || null,
-      enabled: form.enabled,
-      ...runtimePayload
-    }
-    if (isRealtime.value) {
-      payload.capabilities = ['realtime_audio']
-      payload.realtime_voice = form.realtimeVoice.trim()
-      payload.realtime_transcription_model = form.realtimeTranscriptionModel.trim()
-    }
+    const payload = modelPayload()
     if (props.model) await providers.updateModel(props.model.id, payload)
     else await providers.createModel(props.provider.id, payload)
     $q.notify({ type: 'positive', message: props.model ? 'Modell gespeichert' : 'Modell hinzugefügt' })

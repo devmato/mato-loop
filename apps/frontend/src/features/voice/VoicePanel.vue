@@ -56,6 +56,7 @@ import { useResourceChanges } from 'src/app/resource-changes'
 import { useConfirm } from 'src/composables/confirm'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
+import { preparePcmAudio } from './pcm'
 import { useVoiceStore } from './store'
 import { notifyError } from 'src/utils/notifications'
 
@@ -63,7 +64,7 @@ const chat = useChatStore(), voice = useVoiceStore()
 const { confirm } = useConfirm()
 const starting = ref(false), storedTasks = ref([])
 const hiddenTasks = ref(new Set()), expiryTimers = new Map()
-let taskRequest, refreshWhenVisible = false, disposed = false
+let taskRequest, pendingStart, refreshWhenVisible = false, disposed = false
 const taskSessionId = computed(() => chat.sessionVerifying || chat.current?.archived || chat.current?.readOnly ? null : chat.current?.id)
 const availableTasks = computed(() => voice.active && voice.sessionId === chat.current?.id ? voice.tasks : storedTasks.value)
 const tasks = computed(() => availableTasks.value.filter((task) => !hiddenTasks.value.has(task.taskId)))
@@ -80,13 +81,24 @@ const taskStatus = (status) => ({
 async function start() {
   if (starting.value || voice.active || disposed) return
   starting.value = true
+  // Creating a new chat may take longer than the browser's user activation.
+  const attempt = { audio: preparePcmAudio() }
+  pendingStart = attempt
   try {
     const session = chat.current || await chat.createEmptySession(useControlCenterStore())
-    if (!session || disposed || chat.current?.id !== session.id) return
-    await voice.start(session.id)
+    if (!session || pendingStart !== attempt || chat.current?.id !== session.id) return
+    pendingStart = null
+    await voice.start(session.id, attempt.audio)
   } catch (error) {
     if (!error?.isAxiosError) notifyError(error)
-  } finally { starting.value = false }
+  } finally {
+    if (pendingStart === attempt) cancelPendingStart()
+    starting.value = false
+  }
+}
+function cancelPendingStart() {
+  pendingStart?.audio?.close()
+  pendingStart = null
 }
 async function stopTask(task) {
   if (!await confirm('Soll der Sprachauftrag gestoppt werden? Bereits ausgeführte Aktionen werden nicht rückgängig gemacht.', 'Aufgabe stoppen', { okLabel: 'Stoppen', okColor: 'negative' })) return
@@ -148,15 +160,21 @@ useResourceChanges((changes, all) => {
 })
 onBeforeUnmount(() => {
   disposed = true
-  document.removeEventListener('visibilitychange', resumeTaskRefresh)
+  cancelPendingStart()
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('pagehide', cancelPendingStart)
   taskRequest?.abort()
   clearTaskExpiry()
   if (voice.active) void voice.end()
 })
-function resumeTaskRefresh() {
-  if (refreshWhenVisible && !document.hidden) void refreshTasks({ suppressErrorToast: true })
+function onVisibilityChange() {
+  if (document.hidden) cancelPendingStart()
+  else if (refreshWhenVisible) void refreshTasks({ suppressErrorToast: true })
 }
-onMounted(() => document.addEventListener('visibilitychange', resumeTaskRefresh))
+onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('pagehide', cancelPendingStart)
+})
 defineExpose({ start, starting, canStartWhileRunning })
 </script>
 

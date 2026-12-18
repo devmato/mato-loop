@@ -21,6 +21,18 @@ describe('provider store', () => {
     vi.clearAllMocks()
   })
 
+  it('updates Internal Realtime provider policies through the adapter-specific endpoint', async () => {
+    const store = useProviderStore()
+    store.providers = [{ id: 'internal', adapterType: 'internal-realtime' }]
+    vi.spyOn(store, 'fetchAll').mockResolvedValueOnce()
+    api.put.mockResolvedValueOnce({ data: {} })
+    const payload = { name: 'Sprachstack', trust_level: 'private', pseudonymization_enabled: true, memory_policy: 'inherit' }
+
+    await store.updateProvider('internal', payload)
+
+    expect(api.put).toHaveBeenCalledWith('/providers/internal/internal-realtime', payload, { params: { scope: 'instance' } })
+  })
+
   it('preserves an effective-model load when an earlier scoped deletion finishes', async () => {
     const store = useProviderStore()
     let finishDelete

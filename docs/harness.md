@@ -65,6 +65,15 @@ separate from ordinary Chat Completions/Responses transports. Persisted
 authentication and endpoint validation. Existing connections use the same form
 without changing their stored service, credentials or model references; the service
 cannot be changed when editing a connection.
+The credential-free `internal-realtime` provider can contain multiple named virtual
+Realtime models. Each stores its own transcription, direct chat, synthesis and
+voice bindings in model configuration. The provider uses the same leased
+session and transcript persistence, with binary PCM on the
+authenticated browser control WebSocket (16 kHz in, 24 kHz out). Each speech
+turn is transcribed before chat completion and streamed synthesis. Playback
+completion is tied to a per-response acknowledgment; interruption discards
+pending audio. The internal service does not dispatch voice jobs.
+
 Azure uses the resource root normalized to `/openai/v1` and deployment names;
 OpenAI-compatible endpoints require an HTTPS base ending in `/v1`, without a host
 allowlist. They must implement GA client secrets, WebRTC calls, sideband control

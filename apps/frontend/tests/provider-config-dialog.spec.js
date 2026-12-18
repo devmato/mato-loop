@@ -28,12 +28,14 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function mountDialog(component = ProviderConfigDialog, extraProps = {}) {
+async function mountDialog(component = ProviderConfigDialog, extraProps = {}, inventory = {}) {
   const state = reactive({ modelValue: false, ...extraProps })
   const pinia = createPinia()
   const store = useProviderStore(pinia)
+  store.$patch(inventory)
   const createProvider = vi.spyOn(store, 'createProvider').mockResolvedValue('azure')
   const updateProvider = vi.spyOn(store, 'updateProvider').mockResolvedValue()
+  const createModel = vi.spyOn(store, 'createModel').mockResolvedValue()
   const updateModel = vi.spyOn(store, 'updateModel').mockResolvedValue()
   root = document.createElement('div')
   document.body.append(root)
@@ -46,7 +48,7 @@ async function mountDialog(component = ProviderConfigDialog, extraProps = {}) {
   app.mount(root)
   state.modelValue = true
   await vi.waitFor(() => expect(document.querySelector('.provider-dialog')).not.toBeNull())
-  return { store, createProvider, updateProvider, updateModel }
+  return { store, createProvider, updateProvider, createModel, updateModel }
 }
 
 function field(label) {
@@ -67,12 +69,13 @@ function save(label = 'Provider hinzufügen') {
   button.click()
 }
 
-async function selectOption(fieldLabel, label) {
+async function selectOption(fieldLabel, label, { also = [], excluded = [] } = {}) {
   field(fieldLabel).querySelector('.q-field__native').click()
-  await vi.waitFor(() => expect([...document.querySelectorAll('.q-item__label')]
-    .some((element) => element.textContent === label)).toBe(true))
-  const option = [...document.querySelectorAll('.q-item__label')]
-    .find((element) => element.textContent === label)
+  const getOption = (text) => [...document.querySelectorAll('.app-select-popup .q-item__label')]
+    .find((element) => element.textContent === text)
+  const option = await vi.waitUntil(() => getOption(label))
+  for (const text of also) expect(getOption(text)).toBeDefined()
+  for (const text of excluded) expect(getOption(text)).toBeUndefined()
   option.closest('.q-item').click()
   await nextTick()
 }
@@ -130,6 +133,78 @@ it('requires direct tool-capable targets and keeps the technical ID and per-tier
 })
 
 const copilot = { id: 'copilot', name: 'GitHub Copilot', adapterType: 'github-copilot' }
+const internalProvider = { id: 'internal', name: 'Interner Sprachmodus', adapterType: 'internal-realtime', config: {} }
+
+const internalInventory = {
+  scope: 'personal',
+  availableProviders: [
+    { id: 'lemonade', name: 'Lemonade', adapterType: 'lemonade', enabled: true },
+    { id: 'azure', name: 'Azure Speech', adapterType: 'azure-speech', enabled: true, hasCredential: true },
+    { id: 'anthropic', name: 'Anthropic', adapterType: 'anthropic', enabled: true, hasCredential: true },
+    { id: 'compatible', name: 'Compatible', adapterType: 'openai-compatible', enabled: true }
+  ],
+  availableModels: [
+    { id: 'asr', name: 'Lemonade ASR', providerId: 'lemonade', enabled: true, capabilities: ['audio_transcription'], executableCapabilities: ['audio_transcription'] },
+    { id: 'azure-asr', name: 'Azure ASR', providerId: 'azure', enabled: true, capabilities: ['audio_transcription'] },
+    { id: 'wrong-asr', name: 'Compatible ASR', providerId: 'compatible', enabled: true, capabilities: ['audio_transcription'] },
+    { id: 'broken-asr', name: 'Unavailable ASR', providerId: 'lemonade', enabled: true, capabilities: ['audio_transcription'], executableCapabilities: [] },
+    { id: 'chat', name: 'Streaming Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: true, adaptiveTarget: true },
+    { id: 'batch', name: 'Batch Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: false, adaptiveTarget: true },
+    { id: 'messages', name: 'Messages Chat', providerId: 'anthropic', enabled: true, capabilities: ['chat'], supportsStreaming: true, adaptiveTarget: true },
+    { id: 'virtual', name: 'Virtueller Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: true, adaptiveTarget: false },
+    { id: 'tts', name: 'Compatible TTS', providerId: 'compatible', enabled: true, capabilities: ['speech_generation'], executableCapabilities: [] },
+    { id: 'azure-tts', name: 'Azure TTS', providerId: 'azure', enabled: true, capabilities: ['speech_generation'] },
+    { id: 'audio', name: 'Audio Only', providerId: 'compatible', enabled: true, capabilities: ['audio_generation'] }
+  ]
+}
+const internalConfig = { asr_model_id: 'asr', chat_model_id: 'chat', tts_model_id: 'tts', voice: 'alloy' }
+
+it('creates an empty Internal Realtime provider without a URL, key, or model configuration', async () => {
+  const { createProvider } = await mountDialog()
+  await selectProvider('Realtime')
+  await selectOption('Dienst', 'Interner Sprachstack')
+  expect(field('Base URL')).toBeUndefined()
+  expect(document.querySelector('.provider-dialog input[type="password"]')).toBeNull()
+  expect(field('Transkriptionsmodell')).toBeUndefined()
+  await fill('Name', internalProvider.name)
+  save()
+  await vi.waitFor(() => expect(createProvider).toHaveBeenCalledWith('internal-realtime', {
+    name: internalProvider.name, trust_level: 'public', pseudonymization_enabled: true, memory_policy: 'inherit'
+  }))
+})
+
+it('adds a named Internal Realtime model using eligible existing models and no client-generated ID', async () => {
+  const { createModel } = await mountDialog(ModelConfigDialog, { provider: internalProvider }, internalInventory)
+  expect(field('Modell-ID')).toBeUndefined()
+  expect(field('Reasoning-Stufe')).toBeUndefined()
+  await fill('Anzeigename', 'Sprachmodell')
+  save('Modell hinzufügen')
+  await vi.waitFor(() => expect(field('Transkriptionsmodell').textContent).toContain('Wähle ein verfügbares Modell.'))
+  expect(createModel).not.toHaveBeenCalled()
+  await selectOption('Transkriptionsmodell', 'Lemonade ASR', { also: ['Azure ASR'], excluded: ['Compatible ASR', 'Unavailable ASR'] })
+  await selectOption('Chatmodell', 'Streaming Chat', { excluded: ['Batch Chat', 'Virtueller Chat', 'Messages Chat'] })
+  await selectOption('Sprachausgabemodell', 'Compatible TTS', { also: ['Azure TTS'], excluded: ['Audio Only'] })
+  await fill('Stimme', ' alloy ')
+  save('Modell hinzufügen')
+  await vi.waitFor(() => expect(createModel).toHaveBeenCalledWith(internalProvider.id, {
+    name: 'Sprachmodell', ...internalConfig
+  }))
+})
+
+it('edits the voice of an existing Internal Realtime model without losing its referenced models', async () => {
+  const { updateModel } = await mountDialog(ModelConfigDialog, {
+    provider: internalProvider,
+    model: {
+      id: 'virtual', modelId: 'server-generated-id', name: 'Sprachmodell', enabled: false,
+      config: { asrModelId: 'asr', chatModelId: 'chat', ttsModelId: 'tts', voice: 'alloy' }
+    }
+  }, internalInventory)
+  await fill('Stimme', 'nova')
+  save('Änderungen speichern')
+  await vi.waitFor(() => expect(updateModel).toHaveBeenCalledWith('virtual', {
+    name: 'Sprachmodell', ...internalConfig, voice: 'nova'
+  }))
+})
 
 it.each([false, true])('requires a PAT for an unconfigured GitHub Copilot provider (editing=%s)', async (editing) => {
   const { createProvider, updateProvider } = await mountDialog(ProviderConfigDialog, {

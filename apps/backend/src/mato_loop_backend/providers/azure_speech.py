@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated
 from xml.etree import ElementTree
 
@@ -61,7 +63,8 @@ def validate_endpoint(value: str | HttpUrl) -> str:
     return str(endpoint).rstrip("/")
 
 
-async def _request(
+@asynccontextmanager
+async def _response(
     *,
     base_url: str,
     api_key: str | None,
@@ -70,7 +73,8 @@ async def _request(
     locales: list[str] | None = None,
     speech: bool = False,
     ssml: bytes | None = None,
-) -> bytes:
+    raw_pcm: bool = False,
+) -> AsyncIterator[httpx.Response]:
     try:
         endpoint = validate_endpoint(base_url)
     except ValueError as exc:
@@ -108,10 +112,15 @@ async def _request(
             "X-Microsoft-OutputFormat": "riff-24khz-16bit-mono-pcm",
             "User-Agent": "MatoLoop",
         })
-    max_bytes = MAX_AUDIO_BYTES if ssml is not None else _MAX_RESPONSE_BYTES
+        if raw_pcm:
+            headers.update({
+                "Accept": "audio/pcm",
+                "Accept-Encoding": "identity",
+                "X-Microsoft-OutputFormat": "raw-24khz-16bit-mono-pcm",
+            })
     definition = {"locales": locales or [], "profanityFilterMode": "None"}
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             async with client.stream(
                 "POST" if audio is not None or ssml is not None else "GET",
                 f"{endpoint}/{path}",
@@ -130,15 +139,7 @@ async def _request(
                     raise ProviderError(
                         "Azure Speech request failed", status_code=response.status_code
                     )
-                content = bytearray()
-                async for chunk in response.aiter_bytes():
-                    if len(content) + len(chunk) > max_bytes:
-                        raise ProviderError(
-                            "Azure Speech response is too large",
-                            code="provider.responseTooLarge",
-                        )
-                    content.extend(chunk)
-                return bytes(content)
+                yield response
     except httpx.RequestError as exc:
         logger.warning(
             "Azure Speech transport failed: operation=%s timeout_seconds=%s exception=%s",
@@ -155,6 +156,31 @@ async def _request(
         raise ProviderError(
             "Azure Speech is unavailable", code="provider.unavailable"
         ) from exc
+
+
+async def _request(
+    *,
+    base_url: str,
+    api_key: str | None,
+    timeout: float,
+    audio: bytes | None = None,
+    locales: list[str] | None = None,
+    speech: bool = False,
+    ssml: bytes | None = None,
+) -> bytes:
+    max_bytes = MAX_AUDIO_BYTES if ssml is not None else _MAX_RESPONSE_BYTES
+    async with _response(
+        base_url=base_url, api_key=api_key, timeout=timeout, audio=audio,
+        locales=locales, speech=speech, ssml=ssml,
+    ) as response:
+        content = bytearray()
+        async for chunk in response.aiter_bytes():
+            if len(content) + len(chunk) > max_bytes:
+                raise ProviderError(
+                    "Azure Speech response is too large", code="provider.responseTooLarge"
+                )
+            content.extend(chunk)
+        return bytes(content)
 
 
 async def _supported_locales(
@@ -212,15 +238,15 @@ async def _supported_voices(
         ) from exc
 
 
-async def generate_speech(
+async def _speech_ssml(
     *,
     base_url: str,
     api_key: str | None,
     model: str,
     text: str,
-    voice: str = DEFAULT_VOICE,
-    speed: float = 1.0,
-    timeout: float = 300,
+    voice: str,
+    speed: float,
+    timeout: float,
 ) -> bytes:
     if model != SPEECH_MODEL_ID:
         raise ProviderError(
@@ -234,40 +260,69 @@ async def generate_speech(
             code="provider.configurationInvalid",
             params={"field": "speed"},
         )
+    voices = await _supported_voices(base_url=base_url, api_key=api_key, timeout=timeout)
+    selected = next((item for item in voices if item.short_name == voice), None)
+    if selected is None:
+        raise ProviderError(
+            "Unsupported Azure Speech voice",
+            code="provider.configurationInvalid",
+            params={"field": "voice"},
+        )
+    speak = ElementTree.Element("speak", {
+        "version": "1.0",
+        "xmlns": "http://www.w3.org/2001/10/synthesis",
+        "xml:lang": selected.locale,
+    })
+    speaker = ElementTree.SubElement(speak, "voice", {"name": selected.short_name})
+    if "dragonhd" in selected.short_name.casefold():
+        if speed != 1.0:
+            raise ProviderError(
+                "Azure Speech HD voices do not support speed control",
+                code="provider.configurationInvalid",
+                params={"field": "speed"},
+            )
+        speaker.text = text
+    else:
+        ElementTree.SubElement(speaker, "prosody", {"rate": str(speed)}).text = text
+    ssml = ElementTree.tostring(speak, encoding="utf-8")
+    if len(ssml) > MAX_SSML_BYTES:
+        raise ProviderError(
+            "Azure Speech input is too large", code="provider.configurationInvalid",
+            params={"field": "text"},
+        )
+    return ssml
+
+
+@asynccontextmanager
+async def open_speech_pcm(
+    *, base_url: str, api_key: str | None, model: str, text: str, voice: str, timeout: float,
+) -> AsyncIterator[httpx.Response]:
+    ssml = await _speech_ssml(
+        base_url=base_url, api_key=api_key, model=model, text=text,
+        voice=voice, speed=1.0, timeout=timeout,
+    )
+    async with _response(
+        base_url=base_url, api_key=api_key, timeout=timeout, speech=True, ssml=ssml, raw_pcm=True,
+    ) as response:
+        yield response
+
+
+async def generate_speech(
+    *,
+    base_url: str,
+    api_key: str | None,
+    model: str,
+    text: str,
+    voice: str = DEFAULT_VOICE,
+    speed: float = 1.0,
+    timeout: float = 300,
+) -> bytes:
     try:
         async with asyncio.timeout(timeout):
-            voices = await _supported_voices(
-                base_url=base_url, api_key=api_key, timeout=timeout
+            ssml = await _speech_ssml(
+                base_url=base_url, api_key=api_key, model=model, text=text,
+                voice=voice, speed=speed, timeout=timeout,
             )
-            selected = next((item for item in voices if item.short_name == voice), None)
-            if selected is None:
-                raise ProviderError(
-                    "Unsupported Azure Speech voice",
-                    code="provider.configurationInvalid",
-                    params={"field": "voice"},
-                )
-            speak = ElementTree.Element("speak", {
-                "version": "1.0",
-                "xmlns": "http://www.w3.org/2001/10/synthesis",
-                "xml:lang": selected.locale,
-            })
-            speaker = ElementTree.SubElement(speak, "voice", {"name": selected.short_name})
-            if "dragonhd" in selected.short_name.casefold():
-                if speed != 1.0:
-                    raise ProviderError(
-                        "Azure Speech HD voices do not support speed control",
-                        code="provider.configurationInvalid",
-                        params={"field": "speed"},
-                    )
-                speaker.text = text
-            else:
-                ElementTree.SubElement(speaker, "prosody", {"rate": str(speed)}).text = text
-            ssml = ElementTree.tostring(speak, encoding="utf-8")
-            if len(ssml) > MAX_SSML_BYTES:
-                raise ProviderError(
-                    "Azure Speech input is too large", code="provider.configurationInvalid",
-                    params={"field": "text"},
-                )
             content = await _request(
                 base_url=base_url, api_key=api_key, timeout=timeout,
                 speech=True, ssml=ssml,

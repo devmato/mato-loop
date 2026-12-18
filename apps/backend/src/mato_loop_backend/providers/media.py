@@ -3,13 +3,16 @@ from __future__ import annotations
 import asyncio
 import math
 import re
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from typing import Any
 from uuid import UUID, uuid4
 
+import httpx
 from PIL import Image, ImageOps
+from pydantic import HttpUrl, TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.media.attachments import AttachmentError, image_mime_type, validate_image
@@ -37,6 +40,9 @@ from mato_loop_backend.settings.models import (
 
 _SIZE_PATTERN = re.compile(r"^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$")
 _LANGUAGE_PATTERN = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
+_VOICE_MEDIA_TIMEOUT = 60.0
+_MAX_VOICE_PCM_BYTES = 24_000 * 2 * 120
+_VOICE_PCM_CHUNK_BYTES = 16 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +223,197 @@ def _require_text(value: str, *, max_length: int) -> str:
     return value
 
 
+def voice_target_supports(
+    model: ModelConfig, provider: LlmProviderConfig, capability: ModelCapability,
+) -> bool:
+    if (
+        model.provider_id != provider.id
+        or not model.enabled
+        or not provider.enabled
+        or model.availability != ModelAvailability.AVAILABLE
+        or capability not in model.capabilities
+    ):
+        return False
+    if provider.adapter_type == "azure-speech":
+        return provider.credential_id is not None and model.model_id == {
+            ModelCapability.AUDIO_TRANSCRIPTION: azure_speech.MODEL_ID,
+            ModelCapability.SPEECH_GENERATION: azure_speech.SPEECH_MODEL_ID,
+        }.get(capability)
+    return (provider.adapter_type, capability) in {
+        ("lemonade", ModelCapability.AUDIO_TRANSCRIPTION),
+        ("openai-compatible", ModelCapability.SPEECH_GENERATION),
+    }
+
+
+def _voice_target_unavailable() -> ProviderError:
+    return ProviderError("Voice media target is unavailable", code="provider.modelCapabilityUnavailable")
+
+
+async def resolve_voice_media(
+    db: AsyncSession, model: ModelConfig, provider: LlmProviderConfig,
+) -> ResolvedMediaModel:
+    """Resolve credentials only for the selected realtime media target."""
+    if not any(voice_target_supports(model, provider, capability) for capability in (
+        ModelCapability.AUDIO_TRANSCRIPTION, ModelCapability.SPEECH_GENERATION,
+    )):
+        raise _voice_target_unavailable()
+    resolved = await MediaService._resolve_target(db, model, provider)
+    endpoint = _voice_media_endpoint(resolved.base_url, provider.adapter_type)
+    return replace(resolved, base_url=endpoint)
+
+
+def _voice_media_endpoint(base_url: str, adapter_type: str) -> str:
+    try:
+        if adapter_type == "azure-speech":
+            return azure_speech.validate_endpoint(base_url)
+        endpoint = TypeAdapter(HttpUrl).validate_python(base_url)
+        if endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
+            raise ValueError
+    except ValueError:
+        raise ProviderError(
+            "Invalid voice media endpoint", code="provider.configurationInvalid",
+        ) from None
+    return str(endpoint).rstrip("/")
+
+
+def _voice_timeout_error() -> ProviderError:
+    return ProviderError(
+        "Voice media request timed out", code="provider.timeout",
+        params={"timeoutSeconds": _VOICE_MEDIA_TIMEOUT, "retryable": True},
+    )
+
+
+async def transcribe_voice_turn(target: ResolvedMediaModel, wav: bytes) -> str:
+    if not voice_target_supports(target.model, target.provider, ModelCapability.AUDIO_TRANSCRIPTION):
+        raise _voice_target_unavailable()
+    if not isinstance(wav, bytes) or not wav or len(wav) > lemonade.MAX_AUDIO_BYTES:
+        raise ProviderError("Invalid audio input", code="provider.configurationInvalid")
+    adapter_type = target.provider.adapter_type
+    base_url = _voice_media_endpoint(target.base_url, adapter_type)
+    transcribe = (
+        azure_speech.transcribe_audio if adapter_type == "azure-speech" else lemonade.transcribe_audio
+    )
+    try:
+        async with asyncio.timeout(_VOICE_MEDIA_TIMEOUT):
+            return await transcribe(
+                base_url=base_url, api_key=target.api_key, model=target.model.model_id,
+                audio=wav, timeout=_VOICE_MEDIA_TIMEOUT,
+            )
+    except TimeoutError:
+        raise _voice_timeout_error() from None
+    except ProviderError as exc:
+        raise exc from None
+    except (UnicodeError, httpx.InvalidURL):
+        raise ProviderError("Invalid transcription request", code="provider.configurationInvalid") from None
+
+
+@asynccontextmanager
+async def _open_compatible_pcm(
+    target: ResolvedMediaModel, text: str, voice: str,
+) -> AsyncIterator[httpx.Response]:
+    headers = {"Accept": "application/octet-stream", "Accept-Encoding": "identity"}
+    if target.api_key:
+        headers["Authorization"] = f"Bearer {target.api_key}"
+    async with httpx.AsyncClient(timeout=_VOICE_MEDIA_TIMEOUT, follow_redirects=False) as client:
+        async with client.stream(
+            "POST", f"{target.base_url}/audio/speech", headers=headers,
+            json={"model": target.model.model_id, "input": text, "voice": voice, "response_format": "pcm"},
+        ) as response:
+            if not response.is_success:
+                raise ProviderError("Speech provider request failed", status_code=response.status_code)
+            yield response
+
+
+def _check_pcm_headers(response: httpx.Response) -> None:
+    content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+    content_encoding = response.headers.get("content-encoding", "").strip().lower()
+    if (
+        content_encoding not in {"", "identity"}
+        or content_type not in {"", "application/octet-stream", "audio/pcm", "audio/x-pcm", "audio/raw"}
+    ):
+        raise ProviderError("Speech provider returned invalid PCM", code="provider.invalidResponse")
+    try:
+        length = int(response.headers.get("content-length", ""))
+    except ValueError:
+        return
+    if length > _MAX_VOICE_PCM_BYTES:
+        raise ProviderError("Speech provider response is too large", code="provider.responseTooLarge")
+    if length <= 0 or length % 2:
+        raise ProviderError("Speech provider returned invalid PCM", code="provider.invalidResponse")
+
+
+async def stream_voice_pcm(
+    target: ResolvedMediaModel, text: str, voice: str, *, force_pseudonymization: bool = False,
+) -> AsyncIterator[bytes]:
+    """Stream raw 24 kHz mono PCM16 LE, preserving sample boundaries."""
+    if not voice_target_supports(target.model, target.provider, ModelCapability.SPEECH_GENERATION):
+        raise _voice_target_unavailable()
+    text = _require_text(text, max_length=100_000)
+    voice = _require_text(voice, max_length=500)
+    deadline = asyncio.get_running_loop().time() + _VOICE_MEDIA_TIMEOUT
+    adapter_type = target.provider.adapter_type
+    target = replace(target, base_url=_voice_media_endpoint(target.base_url, adapter_type))
+    try:
+        async with AsyncExitStack() as stack:
+            # Do not keep a timeout context active while yielding to the caller.
+            async with asyncio.timeout_at(deadline):
+                protected = await _protected_text(target.provider, target.model, text, force=force_pseudonymization)
+                protected = _require_text(protected, max_length=100_000)
+                request = (
+                    azure_speech.open_speech_pcm(
+                        base_url=target.base_url, api_key=target.api_key, model=target.model.model_id,
+                        text=protected, voice=voice, timeout=_VOICE_MEDIA_TIMEOUT,
+                    )
+                    if adapter_type == "azure-speech"
+                    else _open_compatible_pcm(target, protected, voice)
+                )
+                response = await stack.enter_async_context(request)
+                _check_pcm_headers(response)
+            chunks = response.aiter_bytes()
+            total = 0
+            pending = b""
+            checked_header = False
+            while True:
+                async with asyncio.timeout_at(deadline):
+                    chunk = await anext(chunks, None)
+                if chunk is None:
+                    break
+                total += len(chunk)
+                if total > _MAX_VOICE_PCM_BYTES:
+                    raise ProviderError(
+                        "Speech provider response is too large", code="provider.responseTooLarge",
+                    )
+                # Check the first bytes even if a mislabeled WAV header is split across reads.
+                chunk = pending + chunk
+                if not checked_header:
+                    if len(chunk) < 12:
+                        pending = chunk
+                        continue
+                    if chunk.startswith((b"ID3", b"OggS", b"fLaC")) or (
+                        chunk[:4] in {b"RIFF", b"RIFX", b"RF64"} and chunk[8:12] == b"WAVE"
+                    ):
+                        raise ProviderError(
+                            "Speech provider returned encoded audio instead of PCM", code="provider.invalidResponse",
+                        )
+                    checked_header = True
+                end = len(chunk) - len(chunk) % 2
+                pending = chunk[end:]
+                for start in range(0, end, _VOICE_PCM_CHUNK_BYTES):
+                    yield chunk[start:min(start + _VOICE_PCM_CHUNK_BYTES, end)]
+            if not total or len(pending) % 2:
+                raise ProviderError("Speech provider returned invalid PCM", code="provider.invalidResponse")
+            if pending:
+                yield pending
+    except (TimeoutError, httpx.TimeoutException):
+        raise _voice_timeout_error() from None
+    except ProviderError as exc:
+        raise exc from None
+    except httpx.RequestError:
+        raise ProviderError("Speech provider is unavailable", code="provider.unavailable") from None
+    except (UnicodeError, httpx.InvalidURL):
+        raise ProviderError("Invalid speech request", code="provider.configurationInvalid") from None
+
+
 def _optional_language(value: str | None) -> str | None:
     if value is not None and not _LANGUAGE_PATTERN.fullmatch(value):
         raise ProviderError("Invalid media request", code="provider.configurationInvalid")
@@ -240,9 +437,9 @@ def _optional_positive_number(
 
 
 async def _protected_text(
-    provider: LlmProviderConfig, model: ModelConfig, value: str
+    provider: LlmProviderConfig, model: ModelConfig, value: str, *, force: bool = False,
 ) -> str:
-    if not effective_model_pseudonymization(provider, model):
+    if not force and not effective_model_pseudonymization(provider, model):
         return value
     try:
         return await asyncio.to_thread(RequestPseudonymizer().protect_text, value)
@@ -412,6 +609,18 @@ class MediaService:
                 code="provider.modelCapabilityUnavailable",
             )
         provider, model = target
+        return await MediaService._resolve_target(
+            db, model, provider, default_speech_voice=settings.speech_generation_voices.get(model.id),
+        )
+
+    @staticmethod
+    async def _resolve_target(
+        db: AsyncSession,
+        model: ModelConfig,
+        provider: LlmProviderConfig,
+        *,
+        default_speech_voice: str | None = None,
+    ) -> ResolvedMediaModel:
         base_url = str(provider.config.get("base_url") or "").rstrip("/")
         if provider.adapter_type in {"lemonade", "azure-speech"} and not base_url:
             raise ProviderError(
@@ -445,7 +654,7 @@ class MediaService:
             base_url,
             api_key,
             credential,
-            default_speech_voice=settings.speech_generation_voices.get(model.id),
+            default_speech_voice=default_speech_voice,
         )
 
     @classmethod

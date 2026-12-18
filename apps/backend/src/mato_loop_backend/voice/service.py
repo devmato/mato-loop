@@ -36,7 +36,11 @@ from mato_loop_backend.models import (
 from mato_loop_backend.privacy import PseudonymizationError, RequestPseudonymizer
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.realtime import transport
-from mato_loop_backend.providers.realtime.settings import endpoint_for, realtime_model_available
+from mato_loop_backend.providers.realtime.settings import (
+    ResolvedVoiceStack,
+    endpoint_for,
+    realtime_models,
+)
 from mato_loop_backend.security import load_credential, read_credential
 from mato_loop_backend.sessions.service import SessionServiceError, get_owned_session
 from mato_loop_backend.sessions.state import session_work_blocked
@@ -69,6 +73,7 @@ from mato_loop_backend.voice.context import (
     SPEECH_INSTRUCTIONS,
     project_context,
 )
+from mato_loop_backend.voice.internal import InternalVoice
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("starting", "active")
@@ -95,23 +100,33 @@ async def owned_chat(db: AsyncSession, session_id: UUID, user_id: UUID, *, lock:
 
 async def resolve(
     db: AsyncSession, session: ChatSession, model_id: UUID | None = None,
-) -> tuple[LlmProviderConfig, ModelConfig, str, str]:
+) -> tuple[LlmProviderConfig, ModelConfig, str, str, ResolvedVoiceStack | None]:
     ai = await load_effective_ai(db, session.user_id)
-    candidates = [(model, provider) for model in ai.models for provider in ai.providers
-                  if realtime_model_available(ai, model, provider)]
-    selected_id = model_id or ai.realtime_model_id
-    pair = next(((model, provider) for model, provider in candidates if model.id == selected_id), None) if selected_id else next(iter(candidates), None)
-    if pair is None:
+    selected = next(realtime_models(ai, model_id or ai.realtime_model_id), None)
+    if selected is None:
         raise SessionServiceError(409, "voice.unavailable")
-    model, provider = pair
-    credential = await load_credential(db, provider.credential_id, owner_id=provider.owner_id)
-    if credential is None:
-        raise SessionServiceError(409, "provider.notConnected")
-    key = read_credential(credential).get("api_key")
-    if not isinstance(key, str):
-        raise SessionServiceError(409, "provider.notConnected")
-    endpoint = endpoint_for(provider.adapter_type, str(provider.config.get("base_url", "")))
-    endpoint.headers(key)
+    model, provider, stack = selected
+    key = ""
+    dependencies = []
+    if stack is not None:
+        for target_model, target_provider in stack.targets:
+            revision = await _credential_revision(db, target_provider)
+            dependencies.append({
+                "model": target_model.model_dump(mode="json"),
+                "provider": target_provider.model_dump(mode="json"),
+                "ownerId": str(target_provider.owner_id),
+                "credentialRevision": revision,
+            })
+    else:
+        credential = await load_credential(db, provider.credential_id, owner_id=provider.owner_id)
+        if credential is None:
+            raise SessionServiceError(409, "provider.notConnected")
+        key = read_credential(credential).get("api_key")
+        if not isinstance(key, str):
+            raise SessionServiceError(409, "provider.notConnected")
+        endpoint = endpoint_for(provider.adapter_type, str(provider.config.get("base_url", "")))
+        endpoint.headers(key)
+        dependencies.append(str(credential.updated_at))
     try:
         profile = await load_agent_profile(db, session.user_id, session.agent_profile_id)
     except AgentProfileUnavailable as exc:
@@ -122,7 +137,8 @@ async def resolve(
     project = await db.get(Project, session.project_id, populate_existing=True) if session.project_id else None
     binding = hashlib.sha256(json.dumps({
         "provider": provider.model_dump(mode="json"), "model": model.model_dump(mode="json"),
-        "credentialRevision": str(credential.updated_at),
+        "providerOwnerId": str(provider.owner_id),
+        "dependencies": dependencies,
         "profile": profile.model_dump(mode="json"),
         "identity": identity.model_dump(mode="json"),
         "projectInstructions": project.instructions if project and project.user_id == session.user_id else None,
@@ -130,7 +146,16 @@ async def resolve(
                     str(session.model_config_id), session.trust_level, session.memory_mode,
                     session.web_search_policy, str(session.preferred_execution_agent_id), session.current_directory],
     }, sort_keys=True).encode()).hexdigest()
-    return provider, model, key, binding
+    return provider, model, key, binding, stack
+
+
+async def _credential_revision(db: AsyncSession, provider: LlmProviderConfig) -> str | None:
+    if provider.credential_id is None:
+        return None
+    credential = await load_credential(db, provider.credential_id, owner_id=provider.owner_id, populate_existing=True)
+    if credential is None:
+        raise SessionServiceError(409, "provider.notConnected")
+    return str(credential.updated_at)
 
 
 @dataclass(slots=True)
@@ -157,7 +182,7 @@ class LiveConnection:
     session_id: UUID
     user_id: UUID
     model_id: UUID
-    endpoint: transport.RealtimeEndpoint
+    endpoint: transport.RealtimeEndpoint | None
     api_key: str = field(repr=False)
     binding: str = field(repr=False)
     instructions: str = field(repr=False)
@@ -166,6 +191,7 @@ class LiveConnection:
     trust: TrustLevel
     model_name: str
     tools_enabled: bool
+    internal: InternalVoice | None = field(default=None, repr=False)
     call_id: str | None = None
     socket: aiohttp.ClientWebSocketResponse | None = field(default=None, repr=False)
     controller: asyncio.Task | None = field(default=None, repr=False)
@@ -223,7 +249,7 @@ class VoiceCoordinator:
         self.live: dict[UUID, LiveConnection] = {}
         self.monitor: asyncio.Task | None = None
 
-    async def start(self, db: AsyncSession, session_id: UUID, user_id: UUID, offer: str, model_id: UUID | None) -> dict:
+    async def start(self, db: AsyncSession, session_id: UUID, user_id: UUID, offer: str | None, model_id: UUID | None) -> dict:
         session = await owned_chat(db, session_id, user_id, lock=True)
         if await active_connection(db, session_id):
             raise SessionServiceError(409, "voice.busy")
@@ -240,13 +266,23 @@ class VoiceCoordinator:
         await db.execute(update(VoiceConnection).where(
             VoiceConnection.session_id == session_id, VoiceConnection.status.in_(ACTIVE),
         ).values(status="failed", ended_at=datetime.now(UTC), error_code="voice.connectionLost"))
-        provider, model, key, binding = await resolve(db, session, model_id)
-        trust = effective_model_trust(provider, model)
-        protector = RequestPseudonymizer() if effective_model_pseudonymization(provider, model) else None
-        instructions, history = await project_context(db, session, model, protector)
-        if len(instructions) > 100_000 or len(instructions) + sum(len(item["content"]) for item in history) > model.context_window_tokens * model.characters_per_token / 2:
+        provider, model, key, binding, stack = await resolve(db, session, model_id)
+        if stack is None and offer is None:
+            raise SessionServiceError(422, "validation.required")
+        trust = stack.trust if stack is not None else effective_model_trust(provider, model)
+        context_model = stack.targets[1][0] if stack is not None else model
+        endpoint = None if stack is not None else endpoint_for(provider.adapter_type, provider.config["base_url"])
+        pseudonymize = effective_model_pseudonymization(provider, model)
+        protector = RequestPseudonymizer() if stack is None and pseudonymize else None
+        instructions, history = await project_context(db, session, context_model, protector, direct_only=stack is not None)
+        context_budget = context_model.context_window_tokens * context_model.characters_per_token / 2
+        context_chars = len(instructions) + sum(len(item["content"]) for item in history)
+        if len(instructions) > 100_000 or context_chars > context_budget:
             raise SessionServiceError(409, "agent.contextWindowExceeded")
-        tools, _ = await load_agent_profile_tools(db, user_id, session.agent_profile_id, trust)
+        tools_enabled = False
+        if stack is None:
+            tools, _ = await load_agent_profile_tools(db, user_id, session.agent_profile_id, trust)
+            tools_enabled = tools.tool_availability.get("task", True)
         await asyncio.to_thread(SessionStorage().provision, session.id, session.project_id, user_id=user_id)
         record = VoiceConnection(
             session_id=session_id, user_id=user_id, provider_id=provider.id, model_id=model.id,
@@ -256,15 +292,20 @@ class VoiceCoordinator:
         await db.flush()
         live = LiveConnection(
             id=record.id, session_id=session_id, user_id=user_id, model_id=model.id,
-            endpoint=endpoint_for(provider.adapter_type, provider.config["base_url"]),
+            endpoint=endpoint,
             api_key=key, binding=binding, instructions=instructions, history=history,
             protector=protector, trust=trust, model_name=model.name or model.model_id,
-            tools_enabled=tools.tool_availability.get("task", True),
-            context_chars=len(instructions) + sum(len(item["content"]) for item in history),
-            context_limit=min(256_000, int(model.context_window_tokens * model.characters_per_token / 2)),
+            tools_enabled=tools_enabled,
+            context_chars=context_chars,
+            context_limit=min(256_000, int(context_budget)),
         )
+        if stack is not None:
+            live.internal = InternalVoice(self, live, stack.targets, stack.voice, pseudonymize=pseudonymize)
         await db.commit()
         self.live[live.id] = live
+        if live.internal is not None:
+            return {"connectionId": str(live.id), "transport": "pcm", "status": "starting"}
+        assert endpoint is not None and offer is not None
         try:
             call = await transport.negotiate(
                 live.endpoint, api_key=key, sdp_offer=offer,
@@ -291,12 +332,13 @@ class VoiceCoordinator:
         record = await db.get(VoiceConnection, live.id, populate_existing=True)
         if record is None or record.status not in ACTIVE or record.lease_until <= datetime.now(UTC):
             raise SessionServiceError(409, "voice.notActive")
-        _, _, _, binding = await resolve(db, session, live.model_id)
+        _, _, _, binding, _ = await resolve(db, session, live.model_id)
         if binding != live.binding:
             raise SessionServiceError(409, "voice.bindingChanged")
         return record
 
     async def _controller(self, live: LiveConnection) -> None:
+        assert live.endpoint is not None
         code = None
         try:
             async with transport.connect_controller(live.endpoint, api_key=live.api_key, call_id=live.call_id) as socket:
@@ -732,6 +774,9 @@ class VoiceCoordinator:
             await self._mark_interrupted(live, live.output_item)
 
     async def interrupt(self, live: LiveConnection) -> None:
+        if live.internal is not None:
+            await live.internal.interrupt()
+            return
         if live.phase != "speaking" and not live.response_active and not live.audio_buffer_pending:
             return
         await self._interrupt(live)
@@ -859,6 +904,8 @@ class VoiceCoordinator:
             return
         live.phase = "closing"
         try:
+            if live.internal is not None:
+                await live.internal.close()
             tasks = [task for task in (
                 None if from_controller else live.controller, live.dispatcher,
                 live.result_listener, live.result_worker,
@@ -866,7 +913,7 @@ class VoiceCoordinator:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            if live.call_id:
+            if live.call_id and live.endpoint is not None:
                 try:
                     await transport.hangup(live.endpoint, api_key=live.api_key, call_id=live.call_id)
                 except ProviderError as exc:
@@ -968,7 +1015,7 @@ class VoiceCoordinator:
                         await self.stop(live.id, error_code=exc.public_code if isinstance(exc, ProviderError) else exc.code)
                         continue
                     try:
-                        if self._result_idle(live):
+                        if live.internal is None and self._result_idle(live):
                             await self._announce(live)
                             if live.result_check_pending:
                                 live.result_wakeup.set()

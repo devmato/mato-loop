@@ -47,8 +47,10 @@ from mato_loop_backend.providers.quota import (
 )
 from mato_loop_backend.providers.realtime.settings import (
     ADAPTER_TYPES,
+    INTERNAL_ADAPTER_TYPE,
+    InternalVoiceConfig,
     endpoint_for,
-    realtime_model_available,
+    realtime_models,
 )
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.settings_service import (
@@ -300,6 +302,13 @@ class RealtimeProviderRequest(LemonadeProviderRequest):
     pseudonymization_enabled: bool = True
 
 
+class InternalRealtimeProviderRequest(ApiRequest):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+    trust_level: TrustLevel = TrustLevel.PUBLIC
+    pseudonymization_enabled: bool = True
+    memory_policy: MemoryPolicy = MemoryPolicy.INHERIT
+
+
 class ModelRequest(ModelRuntimeRequest):
     model_id: str = Field(min_length=1, max_length=300)
     name: str | None = Field(default=None, max_length=300)
@@ -323,6 +332,13 @@ class AdaptiveModelRequest(ApiRequest):
         if update and "name" not in self.model_fields_set:
             exclude.add("name")
         return self.model_dump(mode="json", exclude=exclude)
+
+
+class InternalRealtimeModelRequest(InternalVoiceConfig, ApiRequest):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+
+    def bindings(self) -> InternalVoiceConfig:
+        return InternalVoiceConfig.model_validate(self.model_dump(exclude={"name"}))
 
 
 class EnabledRequest(ApiRequest):
@@ -387,6 +403,15 @@ def _quota_fetcher(provider: LlmProviderConfig):
     return adapter.fetch_quota if adapter is not None else None
 
 
+def _model_config_payload(provider: LlmProviderConfig, model: ModelConfig) -> dict[str, Any]:
+    if provider.adapter_type == "adaptive":
+        return {"config": model.config}
+    if provider.adapter_type == INTERNAL_ADAPTER_TYPE:
+        return {"config": {_to_camel(key): value for key, value in model.config.items()
+                           if key in InternalVoiceConfig.model_fields}}
+    return {}
+
+
 def _settings_payload(
     settings: AiSettingsBase,
     *,
@@ -397,6 +422,7 @@ def _settings_payload(
     from mato_loop_backend.settings.models import ModelDefaults
 
     providers_by_id = {provider.id: provider for provider in settings.providers}
+    realtime = {model.id: stack for model, _, stack in realtime_models(effective or settings)}
     agent_models = {
         model.id for model in settings.models
         if model.supports_tools and _available_model(effective or settings, model.id, ModelCapability.CHAT)
@@ -431,7 +457,7 @@ def _settings_payload(
                 "supportsUsageAccounting": provider_usage_metric(provider.adapter_type) is not None,
                 "config": (
                     _provider_config_payload(provider.config)
-                    if include_configuration
+                    if include_configuration and provider.adapter_type != INTERNAL_ADAPTER_TYPE
                     else {}
                 ),
                 "modelsLastSyncedAt": (
@@ -447,8 +473,7 @@ def _settings_payload(
                 "id": str(model.id),
                 "providerId": str(model.provider_id),
                 "modelId": model.model_id,
-                **({"config": model.config} if include_configuration and
-                    providers_by_id[model.provider_id].adapter_type == "adaptive" else {}),
+                **(_model_config_payload(providers_by_id[model.provider_id], model) if include_configuration else {}),
                 "name": model.name or model.model_id,
                 "enabled": model.enabled,
                 "origin": model.origin.value,
@@ -473,10 +498,7 @@ def _settings_payload(
                     capability.value
                     for capability in model.capabilities
                     if capability == ModelCapability.CHAT
-                    or (
-                        capability == ModelCapability.REALTIME_AUDIO
-                        and realtime_model_available(settings, model, providers_by_id[model.provider_id])
-                    )
+                    or (capability == ModelCapability.REALTIME_AUDIO and model.id in realtime)
                     or media_model_available(settings, capability, model.id)
                 ),
                 "contextWindowTokens": model.context_window_tokens,
@@ -508,6 +530,8 @@ def _settings_payload(
                 "effectiveTrustLevel": (
                     adaptive_trust(effective or settings, providers_by_id[model.provider_id], model)
                     if providers_by_id[model.provider_id].adapter_type == "adaptive" and not effective
+                    else (realtime[model.id].trust if realtime.get(model.id) else TrustLevel.PUBLIC)
+                    if providers_by_id[model.provider_id].adapter_type == INTERNAL_ADAPTER_TYPE
                     else effective_model_trust(providers_by_id[model.provider_id], model)
                 ).value if model_trust_enabled else TrustLevel.PRIVATE.value,
                 "pseudonymizationEnabled": model.pseudonymization_enabled,
@@ -533,7 +557,7 @@ async def _settings_response(
     general = await SettingsStore.load_optional(db, GeneralSettings) or GeneralSettings()
     effective = None
     if user_id is not None and isinstance(settings, UserAiSettings) and (
-        include_available or any(item.adapter_type == "adaptive" for item in settings.providers)
+        include_available or any(item.adapter_type in {"adaptive", INTERNAL_ADAPTER_TYPE} for item in settings.providers)
     ):
         effective = await load_effective_ai(db, user_id)
     response = _settings_payload(
@@ -672,6 +696,54 @@ async def save_realtime_provider(
     adapter_type = request.url.path.rsplit("/", 1)[-1]
     result = await _save_realtime_provider(db, settings, payload, adapter_type, owner_id=owner_id)
     result["providerId"] = str(settings.providers[-1].id)
+    await db.commit()
+    return result
+
+
+async def _save_internal_realtime_provider(
+    db: AsyncSession,
+    settings: AiSettingsDocument,
+    payload: InternalRealtimeProviderRequest,
+    owner_id: UUID | None,
+    configured: LlmProviderConfig | None = None,
+) -> LlmProviderConfig:
+    return await _apply_settings(
+        ProviderSettingsService.save_internal_realtime_provider(
+            db, settings, owner_id, name=payload.name,
+            trust_level=payload.trust_level,
+            pseudonymization_enabled=payload.pseudonymization_enabled,
+            memory_policy=payload.memory_policy,
+            provider_config=configured,
+        )
+    )
+
+
+@router.post("/internal-realtime", status_code=status.HTTP_201_CREATED)
+async def save_internal_realtime_provider(
+    payload: InternalRealtimeProviderRequest,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    scope: SettingsApiScope = "instance",
+    user: Annotated[UserAccount | None, Depends(require_user)] = None,
+) -> dict:
+    settings, owner_id = await _load_scoped_ai(db, scope, user, for_update=True, mutation=True)
+    configured = await _save_internal_realtime_provider(db, settings, payload, owner_id)
+    result = await _settings_response(db, settings, owner_id)
+    result["providerId"] = str(configured.id)
+    await db.commit()
+    return result
+
+
+@router.put("/{provider_id}/internal-realtime")
+async def update_internal_realtime_provider(
+    provider_id: UUID,
+    payload: InternalRealtimeProviderRequest,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    scope: SettingsApiScope = "instance",
+    user: Annotated[UserAccount | None, Depends(require_user)] = None,
+) -> dict:
+    settings, owner_id = await _load_scoped_ai(db, scope, user, for_update=True, mutation=True)
+    await _save_internal_realtime_provider(db, settings, payload, owner_id, _provider(settings, provider_id))
+    result = await _settings_response(db, settings, owner_id)
     await db.commit()
     return result
 
@@ -861,7 +933,10 @@ async def save_azure_speech_provider(
 @router.put("/configuration/{provider_id}")
 async def update_openai_provider(
     provider_id: UUID,
-    payload: OpenAIProviderRequest | LemonadeProviderRequest | AzureSpeechProviderRequest | GitHubCopilotProviderRequest,
+    payload: (
+        OpenAIProviderRequest | LemonadeProviderRequest | AzureSpeechProviderRequest
+        | GitHubCopilotProviderRequest
+    ),
     db: Annotated[AsyncSession, Depends(get_db_session)],
     scope: SettingsApiScope = "instance",
     user: Annotated[UserAccount | None, Depends(require_user)] = None,
@@ -1044,7 +1119,7 @@ async def sync_provider_models(
 @router.post("/configuration/{provider_id}/models", status_code=status.HTTP_201_CREATED)
 async def create_manual_model(
     provider_id: UUID,
-    payload: ModelRequest | AdaptiveModelRequest,
+    payload: ModelRequest | AdaptiveModelRequest | InternalRealtimeModelRequest,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     scope: SettingsApiScope = "instance",
     user: Annotated[UserAccount | None, Depends(require_user)] = None,
@@ -1052,6 +1127,12 @@ async def create_manual_model(
     settings, owner_id = await _load_scoped_ai(
         db, scope, user, for_update=True, mutation=True
     )
+    if isinstance(payload, InternalRealtimeModelRequest):
+        provider = _provider(settings, provider_id)
+        await _apply_settings(ProviderSettingsService.save_internal_realtime_model(
+            db, settings, owner_id, provider_config=provider, name=payload.name, config=payload.bindings(),
+        ))
+        return await _settings_response(db, settings, owner_id)
     await _apply_settings(
         ProviderSettingsService.create_manual_model(
             db,
@@ -1068,7 +1149,7 @@ async def create_manual_model(
 @router.put("/models/{model_id}")
 async def update_model(
     model_id: UUID,
-    payload: ModelRequest | AdaptiveModelRequest,
+    payload: ModelRequest | AdaptiveModelRequest | InternalRealtimeModelRequest,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     scope: SettingsApiScope = "instance",
     user: Annotated[UserAccount | None, Depends(require_user)] = None,
@@ -1076,6 +1157,14 @@ async def update_model(
     settings, owner_id = await _load_scoped_ai(
         db, scope, user, for_update=True, mutation=True
     )
+    if isinstance(payload, InternalRealtimeModelRequest):
+        current = _model(settings, model_id)
+        provider = _provider(settings, current.provider_id)
+        await _apply_settings(ProviderSettingsService.save_internal_realtime_model(
+            db, settings, owner_id, provider_config=provider, name=payload.name,
+            config=payload.bindings(), current=current,
+        ))
+        return await _settings_response(db, settings, owner_id)
     await _apply_settings(
         ProviderSettingsService.update_model(
             db,

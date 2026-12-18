@@ -52,9 +52,9 @@ Kann das Videomodell die Tonspur nicht selbst auswerten, brauchst du zusätzlich
 
 ## Echtzeit-Sprachgespräche
 
-Richte zuerst einen [Realtime-Provider mit Modell und Transkriptionsmodell](provider-und-modelle.md#azure-openai-realtime-und-openai-realtime) ein. Dein Browser benötigt Mikrofonzugriff über HTTPS oder `localhost` und eine WebRTC-Verbindung zum Provider.
+Richte einen [Realtime-Provider](provider-und-modelle.md#azure-openai-realtime-und-openai-realtime) oder einen [internen Sprachstack](provider-und-modelle.md#internen-sprachstack-einrichten) ein. Dein Browser benötigt Mikrofonzugriff über HTTPS oder `localhost`. Externe Realtime-Dienste nutzen WebRTC, der interne Stack nutzt Web Audio.
 
-Dein Mikrofon-Audio wird direkt an den Provider übertragen und nicht textlich pseudonymisiert. MatoLoop speichert den Textverlauf, keine Audioaufnahme; für die Aufbewahrung beim Provider gelten dessen Einstellungen. Gespräch und Transkription können Kosten verursachen.
+Dein Mikrofon-Audio geht an den Realtime-Dienst oder über MatoLoop an das im internen Stack konfigurierte Transkriptionsmodell. Es lässt sich nicht textlich pseudonymisieren. Im internen Stack erhält das konfigurierte Chatmodell den Gesprächskontext und das konfigurierte Sprachausgabemodell den Antworttext. MatoLoop weicht dabei nicht auf andere Modelle aus. MatoLoop speichert den Textverlauf, keine Audioaufnahme; für die Aufbewahrung beim Provider gelten dessen Einstellungen. Gespräch und Transkription können Kosten verursachen.
 
 1. Öffne eine normale Session und wähle die blaue Headset-Taste **Sprachmodus starten**. Sie erscheint bei leerem Entwurf anstelle der Sendetaste, sobald ein nutzbares Echtzeit-Modell geladen ist. Ohne verfügbares Modell sowie bei Text, Anhängen, Zitaten oder einer laufenden Aufnahme bleibt die Sendefunktion erhalten. Der Sprachmodus startet direkt mit dem unter **Standardmodelle > Echtzeit-Sprachmodus** konfigurierten Modell und dessen Stimme, ohne Auswahldialog. Dieses Modell muss verfügbar sein. Ist kein Standard gesetzt, verwendet MatoLoop das erste verfügbare Realtime-Modell. Ein anderer laufender Agentenauftrag muss vorher beendet werden; bei einem Sprachauftrag kannst du das Gespräch erneut starten. Ohne bestehende Session legt MatoLoop eine normale Session an.
 2. Erteile gegebenenfalls die Browserberechtigung für das Mikrofon. Das Mikrofon bleibt bis zum vollständigen Verbindungsaufbau ausgeschaltet.
@@ -63,7 +63,13 @@ Dein Mikrofon-Audio wird direkt an den Provider übertragen und nicht textlich p
 
 Während des Gesprächs hält MatoLoop den Bildschirm nach Möglichkeit eingeschaltet und gibt ihn beim Gesprächsende wieder frei. Das funktioniert auch in einer zum iPhone-Home-Bildschirm hinzugefügten Webapp ab iOS 18.4 über HTTPS. Lehnt das Gerät es etwa wegen des Stromsparmodus ab oder unterstützt der Browser es nicht, bleibt der Sprachchat nutzbar. Prüfe bei Bedarf die automatische Bildschirmsperre in den Geräteeinstellungen. Manuelles Sperren oder ein Appwechsel beendet weiterhin die Sprachverbindung; das Wachhalten ermöglicht kein Hintergrundgespräch.
 
-Der Sprachmodus erhält die Anweisung, immer Deutsch mit neutraler hochdeutscher Aussprache ohne fremdsprachigen Akzent zu sprechen. Die tatsächliche Aussprache hängt vom Modell und der Stimme ab. Auch ein öffentliches Sprachmodell kann einen begrenzten Textausschnitt dieses Chats, seine Kontextnotizen und Antworten auf Sprachaufträge erhalten. Anhänge und vollständige Tool-Ergebnisse werden nicht automatisch übernommen. Erkennung und Transkription können ungenau sein. Im Chat steht bei abgebrochenen Antworten, dass erzeugter Text möglicherweise nicht vollständig gehört wurde.
+Der Sprachmodus antwortet auf Deutsch. Die tatsächliche Aussprache hängt vom Modell und der Stimme ab. Auch ein öffentliches Modell kann einen begrenzten Textausschnitt dieses Chats und seine Kontextnotizen erhalten. Beim externen Realtime-Dienst können Antworten auf Sprachaufträge dazukommen. Anhänge und vollständige Tool-Ergebnisse werden nicht automatisch übernommen. Erkennung und Transkription können ungenau sein. Im Chat steht bei abgebrochenen Antworten, dass erzeugter Text möglicherweise nicht vollständig gehört wurde.
+
+Beim Sessionwechsel, Ausblenden des Tabs, Verlassen der Seite oder Abmelden endet die lokale Sprachverbindung; das Mikrofon verbindet sich nicht automatisch neu. Bei einem Fehler prüfst du den Hinweis im Chat und startest das Gespräch bewusst erneut. Damit ist dieser Modus kein Hintergrundmikrofon und keine Audioaufzeichnung.
+
+### Aufträge und Freigaben im externen Realtime-Modus
+
+Der interne Sprachstack führt nur das Gespräch. Er startet keine Agentenaufträge, erteilt keine Freigaben und liest keine Auftragsergebnisse vor. Nutze dafür den Textchat oder ein externes Realtime-Modell.
 
 Bitte für Arbeiten ausdrücklich den Agenten, etwa im Internet zu suchen. Der Auftrag läuft hier im selben Chat; eine andere Session ist nicht nötig. Höchstens ein Sprachauftrag läuft gleichzeitig. Profilbeschränkungen bleiben erhalten: **Plan** darf nicht durch einen Sprachauftrag zu **Build** werden.
 
@@ -76,8 +82,6 @@ MatoLoop entscheidet zunächst ohne Sprachausgabe, ob ein Auftrag nötig ist, un
 Angenommene Aufträge laufen nach Gesprächsende oder Verbindungsverlust weiter. Ergebnisse erscheinen direkt im Chat, auch wenn der Sprachmodus bereits beendet ist. Das Löschen dieses Chats oder seines Projekts beendet die laufenden Aufträge nach den normalen Sessionregeln. Ein Backend-Neustart unterbricht aktive Arbeit nach den normalen Sessionregeln.
 
 Der Sprachagent erhält verfügbare Ergebnisse automatisch oder bei einer Statusabfrage und soll deine Frage anhand dieser Ergebnisse beantworten, einschließlich wichtiger Einschränkungen, Quellen und Informationsstand. Private Ergebnisse bleiben im Chat, wenn sie nicht an den gewählten Sprachprovider übermittelt werden dürfen; der Sprachmodus weist dann darauf hin. Fehlende Antworttexte oder gekürzte Auszüge werden ausdrücklich gekennzeichnet.
-
-Beim Sessionwechsel, Ausblenden des Tabs, Verlassen der Seite oder Abmelden endet die lokale Sprachverbindung; das Mikrofon verbindet sich nicht automatisch neu. Bei einem Fehler prüfst du den Hinweis im Chat und startest das Gespräch bewusst erneut. Damit ist dieser Modus kein Hintergrundmikrofon und keine Audioaufzeichnung.
 
 ## Mediengenerierung
 

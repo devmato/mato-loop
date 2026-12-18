@@ -25,24 +25,29 @@ import { computed } from 'vue'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { useProviderStore } from 'stores/providers'
 import { modelReasoningEffortOptions } from './model-runtime'
+import { modelOption } from './models'
 
 const target = defineModel({ type: Object, default: null })
 const props = defineProps({ label: { type: String, required: true }, requiresTools: Boolean })
 const providers = useProviderStore()
-const options = computed(() => providers.adaptiveOptions(props.requiresTools))
+const targets = computed(() => providers.directChatTargets.filter(({ model }) => !props.requiresTools || model.supportsTools === true))
+const options = computed(() => targets.value.map(({ model, provider }) => modelOption(model, provider)))
 const emptyHint = computed(() => props.requiresTools
   ? 'Aktiviere zuerst ein direktes Chatmodell mit Tool-Unterstützung.'
   : 'Aktiviere zuerst ein direktes Chatmodell.')
-const selected = computed(() => options.value.some(option => option.value === target.value?.model_id)
-  ? providers.adaptiveTargets.find(model => model.id === target.value.model_id) : null)
+const selected = computed(() => targetModel(target.value?.model_id))
 const reasoningOptions = computed(() => {
   const choices = modelReasoningEffortOptions(selected.value)
   if (!choices.length && target.value?.reasoning_effort) return [{ label: 'Modellstandard', value: null }]
   return choices
 })
 
+function targetModel(id) {
+  return targets.value.find(({ model }) => model.id === id)?.model
+}
+
 function selectModel(id) {
-  const model = providers.adaptiveTargets.find(item => item.id === id)
+  const model = targetModel(id)
   const effort = target.value?.reasoning_effort
   target.value = { model_id: id, reasoning_effort: model?.reasoningEfforts?.includes(effort) ? effort : null }
 }

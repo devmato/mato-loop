@@ -13,6 +13,7 @@ from mato_loop_backend.api.routes import providers as provider_routes
 from mato_loop_backend.api.routes.providers import (
     AzureSpeechProviderRequest,
     EnabledRequest,
+    InternalRealtimeProviderRequest,
     MemoryPolicyRequest,
     ModelRequest,
     OpenAIProviderRequest,
@@ -25,6 +26,7 @@ from mato_loop_backend.api.routes.providers import (
     get_personal_provider_policy,
     list_providers,
     save_azure_speech_provider,
+    save_internal_realtime_provider,
     save_openai_provider,
     set_model_enabled,
     set_provider_enabled,
@@ -41,8 +43,12 @@ from mato_loop_backend.providers import azure_speech
 from mato_loop_backend.providers.adaptive_config import resolve_targets
 from mato_loop_backend.providers.codex import oauth as codex_oauth
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel, _responses_body
+from mato_loop_backend.providers.realtime.settings import resolve_internal_stack
 from mato_loop_backend.providers.service import ProviderService
-from mato_loop_backend.providers.settings_service import ProviderSettingsService
+from mato_loop_backend.providers.settings_service import (
+    ProviderSettingsService,
+    model_reference_available,
+)
 from mato_loop_backend.settings import (
     AgentProfilesSettings,
     AiProviderSettings,
@@ -51,7 +57,7 @@ from mato_loop_backend.settings import (
     ToolSettings,
     UserAiSettings,
 )
-from mato_loop_backend.settings.effective import apply_session_ai
+from mato_loop_backend.settings.effective import apply_session_ai, load_effective_ai
 from mato_loop_backend.settings.models import (
     GENERAL_PROFILE_ID,
     LlmProviderConfig,
@@ -64,6 +70,7 @@ from mato_loop_backend.settings.models import (
     ModelInputModality,
     ModelOrigin,
     ReasoningEffort,
+    TrustLevel,
     UserModelDefaultsSettings,
 )
 
@@ -210,6 +217,210 @@ def test_adaptive_resolution_rechecks_effective_scope_and_all_bindings():
     del model.config["expert"]
     with pytest.raises(ValueError):
         resolve_targets(ai, provider, model)
+
+
+@pytest.fixture
+def internal_voice_inventory():
+    lemonade = LlmProviderConfig(
+        name="Local ASR", adapter_type="lemonade", config={"base_url": "http://lemonade/v1"},
+    )
+    azure = LlmProviderConfig(
+        name="Azure Speech", adapter_type="azure-speech", credential_id=uuid4(),
+        config={"base_url": "https://speech.cognitiveservices.azure.com"},
+    )
+    compatible = LlmProviderConfig(
+        name="Compatible", adapter_type="openai-compatible",
+        config={"base_url": "https://models.example/v1"},
+    )
+    asr = ModelConfig(provider_id=lemonade.id, model_id="asr", capabilities={ModelCapability.AUDIO_TRANSCRIPTION})
+    chat = ModelConfig(provider_id=compatible.id, model_id="chat", supports_tools=False)
+    tts = ModelConfig(provider_id=compatible.id, model_id="tts", capabilities={ModelCapability.SPEECH_GENERATION})
+    azure_asr = ModelConfig(
+        provider_id=azure.id, model_id=azure_speech.MODEL_ID,
+        capabilities={ModelCapability.AUDIO_TRANSCRIPTION},
+    )
+    azure_tts = ModelConfig(
+        provider_id=azure.id, model_id=azure_speech.SPEECH_MODEL_ID,
+        capabilities={ModelCapability.SPEECH_GENERATION},
+        discovery_metadata={"speech_voices": ["de-DE-KatjaNeural"]},
+    )
+    settings = AiSettings(
+        providers=[lemonade, azure, compatible], models=[asr, chat, tts, azure_asr, azure_tts],
+        audio_transcription_model_id=azure_asr.id, speech_generation_model_id=azure_tts.id,
+    )
+    payload = provider_routes.InternalRealtimeModelRequest(
+        name="Voice", asr_model_id=asr.id, chat_model_id=chat.id, tts_model_id=tts.id, voice="nova",
+    )
+    return settings, payload
+
+
+async def test_internal_realtime_provider_crud(monkeypatch, internal_voice_inventory) -> None:
+    settings, payload = internal_voice_inventory
+    defaults = _mock_settings(monkeypatch, settings)
+    db = _db()
+    store = AsyncMock()
+    monkeypatch.setattr(provider_routes, "store_credential", store)
+
+    for owner in settings.providers:
+        if owner.adapter_type != "azure-speech":
+            owner.trust_level = TrustLevel.PRIVATE
+    created = await save_internal_realtime_provider(
+        InternalRealtimeProviderRequest(name="Voice", trust_level=TrustLevel.PRIVATE), db,
+    )
+    configured = settings.providers[-1]
+    assert not any(item.provider_id == configured.id for item in settings.models)
+    await create_manual_model(configured.id, payload, db)
+    generated = settings.models[-1]
+    assert created["providerId"] == str(configured.id)
+    assert configured.config == {}
+    assert generated.config == {
+        "asr_model_id": str(payload.asr_model_id), "chat_model_id": str(payload.chat_model_id),
+        "tts_model_id": str(payload.tts_model_id), "voice": "nova",
+    }
+    assert created["providers"][-1]["hasCredential"] is False
+    store.assert_not_awaited()
+    assert model_reference_available(settings, "realtime_model_id", generated.id)
+    defaults.realtime_model_id = generated.id
+    await provider_routes.update_internal_realtime_provider(
+        configured.id, InternalRealtimeProviderRequest(name="Renamed provider", trust_level=TrustLevel.PRIVATE), db,
+    )
+
+    await create_manual_model(configured.id, payload.model_copy(update={"name": "Other voice"}), db)
+    alternate = settings.models[-1]
+    updated = await update_model(generated.id, provider_routes.InternalRealtimeModelRequest.model_validate({
+        "name": "Azure-backed voice", "asrModelId": settings.audio_transcription_model_id,
+        "chatModelId": payload.chat_model_id, "ttsModelId": settings.speech_generation_model_id,
+        "voice": "de-DE-KatjaNeural",
+    }), db)
+    by_id = {item["id"]: item for item in updated["models"]}
+    assert by_id[str(generated.id)]["config"] == {
+        "asrModelId": str(settings.audio_transcription_model_id), "chatModelId": str(payload.chat_model_id),
+        "ttsModelId": str(settings.speech_generation_model_id), "voice": "de-DE-KatjaNeural",
+    }
+    assert by_id[str(alternate.id)]["config"]["voice"] == "nova"
+    assert by_id[str(generated.id)]["executableCapabilities"] == ["realtime_audio"]
+    assert by_id[str(generated.id)]["effectiveTrustLevel"] == "public"
+    assert by_id[str(alternate.id)]["effectiveTrustLevel"] == "private"
+    assert defaults.realtime_model_id == generated.id
+
+    with pytest.raises(ApiError) as rejected:
+        await update_model(generated.id, ModelRequest(model_id="arbitrary"), db)
+    assert (rejected.value.status_code, rejected.value.code) == (409, "provider.modelCapabilityUnavailable")
+    with pytest.raises(ApiError) as rejected:
+        await sync_provider_models(configured.id, db)
+    assert (rejected.value.status_code, rejected.value.code) == (400, "provider.discoveryUnsupported")
+    await delete_model(alternate.id, db)
+    assert defaults.realtime_model_id == generated.id
+
+    await delete_provider(configured.id, db)
+    assert configured not in settings.providers and generated not in settings.models
+    assert defaults.realtime_model_id is None
+
+
+@pytest.mark.parametrize("invalid_target", ["nonstreaming-chat", "implicit-tts", "lemonade-tts"])
+async def test_internal_realtime_rejects_unsupported_components(
+    monkeypatch, internal_voice_inventory, invalid_target,
+) -> None:
+    settings, payload = internal_voice_inventory
+    _mock_settings(monkeypatch, settings)
+    db = _db()
+    await save_internal_realtime_provider(InternalRealtimeProviderRequest(name="Voice"), db)
+    SettingsStore.save.reset_mock()
+    if invalid_target == "nonstreaming-chat":
+        next(item for item in settings.models if item.id == payload.chat_model_id).supports_streaming = False
+    else:
+        tts = next(item for item in settings.models if item.id == payload.tts_model_id)
+        if invalid_target == "implicit-tts":
+            tts.capabilities = {ModelCapability.CHAT}
+        else:
+            tts.provider_id = next(item.id for item in settings.providers if item.adapter_type == "lemonade")
+
+    with pytest.raises(ApiError) as rejected:
+        await create_manual_model(settings.providers[-1].id, payload, db)
+    assert (rejected.value.status_code, rejected.value.code) == (400, "provider.configurationInvalid")
+    SettingsStore.save.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mutation", ["disable-asr-provider", "delete-tts"])
+async def test_internal_realtime_does_not_fall_back_to_media_defaults(
+    monkeypatch, internal_voice_inventory, mutation,
+) -> None:
+    settings, payload = internal_voice_inventory
+    defaults = _mock_settings(monkeypatch, settings)
+    db = _db()
+    await save_internal_realtime_provider(InternalRealtimeProviderRequest(name="Voice"), db)
+    configured = settings.providers[-1]
+    await create_manual_model(configured.id, payload, db)
+    generated = settings.models[-1]
+    alternate = payload.model_copy(update={
+        "asr_model_id": settings.audio_transcription_model_id,
+        "tts_model_id": settings.speech_generation_model_id,
+        "voice": "de-DE-KatjaNeural",
+    })
+    await create_manual_model(configured.id, alternate, db)
+    alternate_id = settings.models[-1].id
+    defaults.realtime_model_id = generated.id
+    stack = resolve_internal_stack(settings, configured, generated)
+    assert stack is not None
+    targets = stack.targets
+    assert tuple(model.id for model, _ in targets) == (payload.asr_model_id, payload.chat_model_id, payload.tts_model_id)
+
+    if mutation == "disable-asr-provider":
+        await set_provider_enabled(targets[0][1].id, EnabledRequest(enabled=False), db)
+    else:
+        await delete_model(payload.tts_model_id, db)
+
+    assert resolve_internal_stack(settings, configured, generated) is None
+    assert not model_reference_available(settings, "realtime_model_id", generated.id)
+    effective = await load_effective_ai(db, uuid4())
+    assert effective.realtime_model_id == generated.id
+    assert model_reference_available(effective, "realtime_model_id", alternate_id)
+    capabilities = {item["id"]: item["executableCapabilities"] for item in _settings_payload(effective)["models"]}
+    assert capabilities[str(generated.id)] == []
+
+
+async def test_internal_realtime_personal_targets_use_effective_owner_scope(monkeypatch, internal_voice_inventory) -> None:
+    instance, payload = internal_voice_inventory
+    instance.personal_providers_enabled = True
+    user = SimpleNamespace(id=uuid4(), is_admin=False)
+    admin = SimpleNamespace(id=uuid4(), is_admin=True)
+    personal_provider = LlmProviderConfig(
+        name="Personal chat", adapter_type="openai-compatible",
+        config={"base_url": "https://personal.example/v1"},
+    )
+    personal_chat = ModelConfig(provider_id=personal_provider.id, model_id="personal-chat")
+    personal = UserAiSettings(providers=[personal_provider], models=[personal_chat])
+    payload = payload.model_copy(update={"chat_model_id": personal_chat.id})
+    _mock_settings(monkeypatch, instance)
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda _db, kind, **_kw: (
+        personal if kind is UserAiSettings else instance
+    )))
+    monkeypatch.setattr(SettingsStore, "load_optional", AsyncMock(side_effect=lambda _db, kind, **kw: (
+        personal if kind is UserAiSettings and kw.get("user_id") == user.id else None
+    )))
+    db = _db()
+    provider_payload = InternalRealtimeProviderRequest(name="Voice")
+    await save_internal_realtime_provider(provider_payload, db, user=admin)
+
+    with pytest.raises(ApiError) as rejected:
+        await create_manual_model(instance.providers[-1].id, payload, db, user=admin)
+    assert (rejected.value.status_code, rejected.value.code) == (400, "provider.configurationInvalid")
+
+    await save_internal_realtime_provider(provider_payload, db, scope="personal", user=user)
+    created = await create_manual_model(personal.providers[-1].id, payload, db, scope="personal", user=user)
+    assert created["models"][-1]["executableCapabilities"] == ["realtime_audio"]
+    model_id = personal.models[-1].id
+    effective = await load_effective_ai(db, user.id)
+    assert model_reference_available(effective, "realtime_model_id", model_id)
+    internal = next(item for item in effective.providers if item.id == personal.providers[-1].id)
+    virtual = next(item for item in effective.models if item.id == model_id)
+    assert internal.owner_id == user.id
+    assert resolve_internal_stack(effective, internal.model_copy(update={"owner_id": None}), virtual) is None
+    assert resolve_internal_stack(effective, internal.model_copy(update={"owner_id": admin.id}), virtual) is None
+    assert not model_reference_available(await load_effective_ai(db, admin.id), "realtime_model_id", model_id)
+    assert not model_reference_available(
+        await load_effective_ai(db, user.id, include_personal=False), "realtime_model_id", model_id,
+    )
 
 
 async def test_provider_create_needs_no_model_and_accepts_camel_case(monkeypatch) -> None:

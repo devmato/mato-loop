@@ -96,7 +96,7 @@
             </div>
           </template>
           <q-input dense
-            v-if="!isAdaptive && !isGitHubCopilot && !isAnthropic"
+            v-if="!isAdaptive && !isGitHubCopilot && !isAnthropic && !isInternalRealtime"
             v-model="form.base_url"
             outlined
             :label="isAzureSpeech ? 'Azure-Speech-Endpunkt' : 'Base URL'"
@@ -121,7 +121,7 @@
             label="Bei der Bildgenerierung response_format mitsenden"
           />
           <q-input dense
-            v-if="!isAdaptive"
+            v-if="!isAdaptive && !isInternalRealtime"
             v-model="form.api_key"
             outlined
             type="password"
@@ -132,7 +132,7 @@
             :rules="(isAzureSpeech || isGitHubCopilot || isAnthropic) && !provider?.hasCredential ? [requiredRule] : []"
           />
           <q-checkbox dense
-            v-if="!isAdaptive && provider?.hasCredential"
+            v-if="!isAdaptive && !isInternalRealtime && provider?.hasCredential"
             v-model="form.remove_api_key"
             class="provider-form-section"
             :label="isGitHubCopilot ? 'Gespeicherten Token entfernen' : 'Gespeicherten API-Key entfernen'"
@@ -149,7 +149,10 @@
             Das Originalaudio wird ohne Pseudonymisierung an Azure gesendet – auch wenn der Schutz für Kennungen und Secrets aktiviert ist.
             Nach der Modellerkennung kannst du die Modelle unter Standardmodelle für Transkription und Spracherzeugung auswählen.
           </q-banner>
-          <q-banner v-if="isRealtime" rounded class="provider-form-section app-surface-tonal">
+          <q-banner v-if="isInternalRealtime" rounded class="provider-form-section app-surface-tonal">
+            Füge nach dem Speichern ein oder mehrere Realtime-Modelle hinzu. Pro Modell kannst du Transkription, Chat, Sprachausgabe und Stimme getrennt festlegen.
+          </q-banner>
+          <q-banner v-else-if="isRealtime" rounded class="provider-form-section app-surface-tonal">
             Echtzeit-Sprachgespräche senden dein Mikrofon-Audio direkt an den Provider.
             Die Pseudonymisierung schützt übertragene Texte, nicht deine Stimme oder gesprochene Inhalte.
             MatoLoop speichert den Textverlauf, keine Audioaufnahme. Die Datenaufbewahrung beim Provider ist davon unabhängig.
@@ -299,7 +302,8 @@ const apiTypes = [
 ]
 const realtimeServices = [
   { label: 'Azure', value: 'azure-openai-realtime' },
-  { label: 'OpenAI-kompatibel', value: 'openai-realtime' }
+  { label: 'OpenAI-kompatibel', value: 'openai-realtime' },
+  { label: 'Interner Sprachstack', value: 'internal-realtime' }
 ]
 const trustLevelOptions = [
   { label: 'Öffentlich', value: 'public' },
@@ -318,6 +322,7 @@ const supportsWebsocket = computed(() => isGitHubCopilot.value || providerType.v
 const websocketAllowed = computed(() => props.provider?.websocketAllowed !== false)
 const isAnthropic = computed(() => providerType.value === 'anthropic')
 const isRealtime = computed(() => providerType.value === 'realtime')
+const isInternalRealtime = computed(() => isRealtime.value && realtimeService.value === 'internal-realtime')
 const isOpenAICompatible = computed(() => ['openai-compatible', 'kimi-code'].includes(providerType.value))
 const isConfiguredProvider = computed(() => isAdaptive.value || isOpenAICompatible.value || isRealtime.value || isAzureSpeech.value || isGitHubCopilot.value || isAnthropic.value || providerType.value === 'lemonade')
 const endpointPlaceholder = computed(() => {
@@ -388,7 +393,7 @@ const providerOptions = computed(() => [
     label: 'Realtime',
     value: 'realtime',
     icon: 'record_voice_over',
-    description: 'Echtzeit-Sprachgespräche über Azure, OpenAI oder Realtime-GA-kompatible Endpunkte'
+    description: 'Echtzeit-Sprachgespräche mit vorhandenen Modellen oder über Azure und OpenAI-kompatible Endpunkte'
   },
   {
     label: 'Azure Speech',
@@ -495,14 +500,16 @@ async function saveConfiguredProvider() {
     }
     const payload = {
       name: form.name.trim(),
-      api_key: form.remove_api_key ? null : form.api_key.trim() || null,
-      remove_api_key: form.remove_api_key,
       trust_level: form.trust_level,
       pseudonymization_enabled: form.pseudonymization_enabled,
       memory_policy: form.memory_policy
     }
-    if (!isGitHubCopilot.value) payload.base_url = form.base_url.trim()
-    else payload.websocket_enabled = form.websocket_enabled
+    if (!isInternalRealtime.value) {
+      payload.api_key = form.remove_api_key ? null : form.api_key.trim() || null
+      payload.remove_api_key = form.remove_api_key
+      if (!isGitHubCopilot.value) payload.base_url = form.base_url.trim()
+      else payload.websocket_enabled = form.websocket_enabled
+    }
     if (isOpenAICompatible.value) payload.api_type = form.api_type
     if (providerType.value === 'openai-compatible') payload.send_image_response_format = form.send_image_response_format
     if (isGitHubCopilot.value && payload.remove_api_key && !await confirm(

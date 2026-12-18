@@ -1,4 +1,7 @@
 import { createScreenWakeLock } from 'src/shared/screen-wake-lock'
+import { createPcmTransport, preparePcmAudio } from './pcm'
+
+const MAX_MIC_BUFFER_BYTES = 8_000 // 250 ms of 16 kHz PCM16.
 
 export function createVoiceClient({ negotiate, onPhase, onControl, onError, onClose, onWakeLock = () => {} }) {
   let peer = null, stream = null, channel = null, control = null, timer = null, startup = null
@@ -6,12 +9,28 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
   let closed = false, ready = false, muted = false, connected = false
   let phase = 'starting'
   const abort = new AbortController()
-  const audio = new Audio()
-  audio.autoplay = true
-  audio.setAttribute('playsinline', '')
+  let audio, pcmAudio, pcm
 
   function updateMicrophone() {
-    for (const track of stream?.getAudioTracks() || []) track.enabled = !closed && ready && connected && !muted
+    const enabled = !closed && ready && connected && !muted
+    for (const track of stream?.getAudioTracks() || []) track.enabled = enabled
+    pcm?.setCapturing(enabled)
+  }
+  function sendControl(text) {
+    if (control?.readyState === WebSocket.OPEN) control.send(text)
+  }
+  function closePeer() {
+    if (peer) peer.onconnectionstatechange = peer.ontrack = null
+    if (channel) channel.onclose = null
+    channel?.close()
+    peer?.close()
+    channel = peer = null
+    connected = false
+  }
+  function updatePhase() {
+    updateMicrophone()
+    if (ready && connected) clearTimeout(startup)
+    onPhase(ready && connected ? phase : 'starting')
   }
   function fail(code) {
     if (closed) return
@@ -30,10 +49,13 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
     clearTimeout(startup)
     wakeLock.release()
     for (const track of stream?.getTracks() || []) track.stop()
-    audio.pause()
-    audio.srcObject = null
-    channel?.close()
-    peer?.close()
+    if (audio) {
+      audio.pause()
+      audio.srcObject = null
+    }
+    pcm?.close()
+    pcmAudio?.close()
+    closePeer()
     control?.close()
     document.removeEventListener('visibilitychange', hidden)
     window.removeEventListener('pagehide', pagehide)
@@ -41,11 +63,16 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
   return {
     close,
     mute(value) { muted = value; updateMicrophone() },
-    interrupt() {
-      if (control?.readyState === WebSocket.OPEN) control.send('interrupt')
-    },
-    async start(sessionId) {
-      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection) {
+    interrupt() { sendControl('interrupt') },
+    async start(sessionId, preparedAudio) {
+      pcmAudio = preparedAudio
+      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        fail('voice.browserUnsupported')
+        return
+      }
+      if (preparedAudio === undefined) pcmAudio = preparePcmAudio()
+      const supportsPcm = Boolean(pcmAudio?.context.audioWorklet && window.AudioWorkletNode)
+      if (!window.RTCPeerConnection && !supportsPcm) {
         fail('voice.browserUnsupported')
         return
       }
@@ -54,57 +81,107 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false })
         if (closed) { for (const track of stream.getTracks()) track.stop(); return }
-        for (const track of stream.getAudioTracks()) track.enabled = false
-        void wakeLock.request()
-        peer = new RTCPeerConnection()
-        peer.ontrack = (event) => {
-          if (closed) return
-          audio.srcObject = event.streams[0] || new MediaStream([event.track])
-          void audio.play().catch(() => fail('voice.playbackFailed'))
-        }
-        peer.onconnectionstatechange = () => {
-          if (closed) return
-          connected = peer.connectionState === 'connected'
-          updateMicrophone()
-          if (connected && ready) {
-            clearTimeout(startup)
-            onPhase(phase)
-          }
-          if (['failed', 'disconnected', 'closed'].includes(peer.connectionState)) fail('voice.connectionLost')
-        }
         for (const track of stream.getAudioTracks()) {
-          peer.addTrack(track, stream)
+          track.enabled = false
           track.onended = () => fail('voice.microphoneFailed')
         }
-        channel = peer.createDataChannel('oai-events')
-        channel.onclose = () => { if (!closed) fail('voice.connectionLost') }
-        // The backend owns transcripts, instructions and tools; never dispatch browser tool events.
-        const offer = await peer.createOffer()
-        await peer.setLocalDescription(offer)
-        const result = await negotiate(sessionId, { sdp_offer: offer.sdp }, abort.signal)
+        void wakeLock.request()
+        const payload = {}
+        if (window.RTCPeerConnection) {
+          peer = new RTCPeerConnection()
+          channel = peer.createDataChannel('oai-events')
+          for (const track of stream.getAudioTracks()) peer.addTrack(track, stream)
+          // The backend owns transcripts, instructions and tools; never dispatch browser tool events.
+          const offer = await peer.createOffer()
+          if (closed) return
+          await peer.setLocalDescription(offer)
+          if (closed) return
+          payload.sdp_offer = offer.sdp
+        }
+        const result = await negotiate(sessionId, payload, abort.signal)
         if (closed) return
-        await peer.setRemoteDescription({ type: 'answer', sdp: result.sdpAnswer })
+        startup = setTimeout(() => fail('voice.startFailed'), 45_000)
+        if (result.transport === 'pcm') {
+          closePeer()
+          if (!supportsPcm) {
+            fail('voice.browserUnsupported')
+            return
+          }
+          pcm = createPcmTransport(pcmAudio, {
+            onMicFrame: (frame) => {
+              // Keep capture live without piling up obsolete microphone audio on a slow connection.
+              if (!closed && control?.readyState === WebSocket.OPEN
+                && control.bufferedAmount + frame.byteLength <= MAX_MIC_BUFFER_BYTES) control.send(frame)
+            },
+            onPlaybackDone: (id) => sendControl(`playback_done:${id}`),
+            onError: fail
+          })
+          if (!await pcm.start(stream)) {
+            if (!closed) fail('voice.playbackFailed')
+            return
+          }
+        } else {
+          pcmAudio?.close()
+          pcmAudio = null
+          if (!peer) { fail('voice.browserUnsupported'); return }
+          audio = new Audio()
+          audio.autoplay = true
+          audio.setAttribute('playsinline', '')
+          peer.ontrack = (event) => {
+            if (closed) return
+            audio.srcObject = event.streams[0] || new MediaStream([event.track])
+            void audio.play().catch(() => fail('voice.playbackFailed'))
+          }
+          peer.onconnectionstatechange = () => {
+            if (closed) return
+            connected = peer.connectionState === 'connected'
+            updateMicrophone()
+            if (connected && ready) updatePhase()
+            if (['failed', 'disconnected', 'closed'].includes(peer.connectionState)) fail('voice.connectionLost')
+          }
+          channel.onclose = () => { if (!closed) fail('voice.connectionLost') }
+          await peer.setRemoteDescription({ type: 'answer', sdp: result.sdpAnswer })
+        }
+        if (closed) return
         const url = new URL(`sessions/${sessionId}/voice/${result.connectionId}/control`, new URL('/api/', window.location.href))
         url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
         control = new WebSocket(url)
-        startup = setTimeout(() => fail('voice.startFailed'), 45_000)
+        if (pcm) control.binaryType = 'arraybuffer'
         control.onopen = () => {
           if (closed) return
-          control.send('heartbeat')
-          timer = setInterval(() => { if (control.readyState === WebSocket.OPEN) control.send('heartbeat') }, 5000)
+          sendControl('heartbeat')
+          timer = setInterval(() => sendControl('heartbeat'), 5000)
+          if (pcm) {
+            connected = true
+            updatePhase()
+          }
         }
         control.onmessage = ({ data }) => {
           if (closed) return
+          if (pcm && typeof data !== 'string') {
+            try { pcm.play(data) } catch { fail('voice.playbackFailed') }
+            return
+          }
           let state
-          try { state = JSON.parse(data) } catch { fail('voice.protocolError'); return }
+          try {
+            state = JSON.parse(data)
+            if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('Invalid control frame')
+          } catch { fail('voice.protocolError'); return }
+          if (pcm && state.audio === 'clear') { pcm.clear(); return }
+          if (pcm && state.audio === 'done') {
+            if (typeof state.playbackId !== 'string' || !/^[0-9a-f]{32}$/.test(state.playbackId)) {
+              fail('voice.protocolError')
+            } else pcm.done(state.playbackId)
+            return
+          }
           onControl(state)
           if (state.errorCode) { fail(state.errorCode); return }
           if (state.phase === 'ended' || state.phase === 'closing') { close(); onClose(); return }
-          phase = state.phase
-          ready = phase !== 'starting'
-          updateMicrophone()
-          if (ready && connected) clearTimeout(startup)
-          onPhase(ready && connected ? phase : 'starting')
+          if (state.phase) {
+            phase = state.phase
+            ready = phase !== 'starting'
+            updatePhase()
+          }
         }
         control.onerror = () => fail('voice.connectionLost')
         control.onclose = () => { if (!closed) fail('voice.connectionLost') }

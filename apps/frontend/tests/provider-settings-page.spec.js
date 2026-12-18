@@ -37,9 +37,13 @@ it('keeps global and personal lists and creation scopes separate when switching 
       providers: [
         { id: 'mine', name: 'Privat', adapterType: 'openai-compatible', enabled: true, config: { baseUrl: 'https://mine.example' } },
         { id: 'claude', name: 'Anthropic', adapterType: 'anthropic', enabled: true, supportsUsageAccounting: true },
-        { id: 'copilot', name: 'GitHub Copilot', adapterType: 'github-copilot', enabled: true, supportsUsageAccounting: true }
+        { id: 'copilot', name: 'GitHub Copilot', adapterType: 'github-copilot', enabled: true, supportsUsageAccounting: true },
+        { id: 'internal', name: 'Sprachstack', adapterType: 'internal-realtime', enabled: true }
       ],
-      models: []
+      models: [
+        { id: 'ready', name: 'Verfügbar', providerId: 'internal', enabled: true, capabilities: ['realtime_audio'], executableCapabilities: ['realtime_audio'] },
+        { id: 'broken', name: 'Defekt', providerId: 'internal', enabled: true, capabilities: ['realtime_audio'], executableCapabilities: [] }
+      ]
     } })
     if (url === '/token-usage/me' && config?.params?.providerId === 'claude' && config.params.period === '30') return Promise.resolve({ data: [
       { provider_id: 'claude', provider_usage: { amount: '0.125', unit: 'USD', source: 'estimated', missingAttempts: 0 } }
@@ -129,4 +133,7 @@ it('keeps global and personal lists and creation scopes separate when switching 
     close.click()
     await vi.waitFor(() => expect(dialog()).toBeNull())
   }
+
+  const voiceProvider = root.querySelector('[aria-label="Modelle für Sprachstack anzeigen"]').closest('.provider-card')
+  expect(voiceProvider.textContent).toContain('1 aktiv · 2 Modelle')
 })

@@ -32,6 +32,25 @@ def _mock_client(monkeypatch, handler) -> None:
     )
 
 
+@pytest.mark.parametrize("mime, data", [
+    ("audio/mpeg", b"\xff\xfb" * 12),
+    ("application/octet-stream", b"ID3\x04" + bytes(20)),
+    ("audio/pcm", b"\x02\x00" * 12),
+])
+async def test_voice_stream_only_plays_raw_pcm(monkeypatch, mime, data):
+    provider = LlmProviderConfig(name="TTS", adapter_type="openai-compatible", pseudonymization_enabled=False)
+    model = ModelConfig(provider_id=provider.id, model_id="voice", capabilities={ModelCapability.SPEECH_GENERATION})
+    target = media_module.ResolvedMediaModel(provider, model, "https://speech.test/v1", None)
+    _mock_client(monkeypatch, lambda _: httpx.Response(200, headers={"Content-Type": mime}, content=data))
+    stream = media_module.stream_voice_pcm(target, "Hallo", "nova")
+    if mime == "audio/pcm":
+        assert [chunk async for chunk in stream] == [data]
+    else:
+        with pytest.raises(ProviderError) as error:
+            await anext(stream)
+        assert error.value.code == "provider.invalidResponse"
+
+
 def _png() -> bytes:
     buffer = BytesIO()
     Image.new("RGB", (1, 1)).save(buffer, "PNG")

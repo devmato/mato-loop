@@ -16,7 +16,7 @@ from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session
 from mato_loop_backend.models import UserAccount, VoiceConnection
 from mato_loop_backend.privacy import PseudonymizationError
 from mato_loop_backend.providers.base import ProviderError
-from mato_loop_backend.providers.realtime.settings import realtime_model_available
+from mato_loop_backend.providers.realtime.settings import realtime_models
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions.service import SessionServiceError
 from mato_loop_backend.settings import load_effective_ai
@@ -29,7 +29,7 @@ router = APIRouter(prefix="/sessions/{session_id}/voice")
 
 class VoiceStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    sdp_offer: str = Field(min_length=5, max_length=65_536)
+    sdp_offer: str | None = Field(default=None, min_length=5, max_length=65_536)
     model_id: UUID | None = None
 
 
@@ -49,8 +49,13 @@ async def state(
         return {
             "connectionId": str(record.id) if record else None, "status": record.status if record else "ended",
             "defaultModelId": str(ai.realtime_model_id) if ai.realtime_model_id else None,
-            "models": [{"id": str(model.id), "name": model.name or model.model_id, "voice": model.realtime_voice, "provider": provider.name}
-                       for model in ai.models for provider in ai.providers if realtime_model_available(ai, model, provider)],
+            "models": [
+                {
+                    "id": str(model.id), "name": model.name or model.model_id, "provider": provider.name,
+                    "voice": stack.voice if stack else model.realtime_voice,
+                }
+                for model, provider, stack in realtime_models(ai)
+            ],
             "tasks": await tasks_for(db, session),
         }
     except SessionServiceError as exc:
@@ -113,36 +118,66 @@ async def control(websocket: WebSocket, session_id: UUID, connection_id: UUID) -
         await websocket.close(code=1008)
         return
     live.browser_attached = True
-    await websocket.accept()
     error_code = None
-    incoming = asyncio.create_task(websocket.receive_text())
+    internal = live.internal
+    incoming = None
     initialized = asyncio.create_task(live.initialized.wait())
     try:
+        await websocket.accept()
+        if internal is not None:
+            await internal.attach(websocket)
+        receive = websocket.receive if internal is not None else websocket.receive_text
+        incoming = asyncio.create_task(receive())
+        checked_at = float("-inf")
+        sent_phase = None
+        tasks = []
         while live.phase not in {"ended", "closing"}:
-            current_login = await _browser_login(websocket)
-            if current_login is None or current_login.login_id != login.login_id or current_login.expires_at <= datetime.now(UTC):
-                raise SessionServiceError(401, "auth.notAuthenticated")
-            async with AsyncSessionFactory() as db:
-                await voice_coordinator.validate(db, live)
-                session = await owned_chat(db, session_id, login.user.id)
-                tasks = await tasks_for(db, session, trust=live.trust)
+            now = asyncio.get_running_loop().time()
+            check = internal is None or now - checked_at >= 2
+            if check:
+                current_login = await _browser_login(websocket)
+                if current_login is None or current_login.login_id != login.login_id or current_login.expires_at <= datetime.now(UTC):
+                    raise SessionServiceError(401, "auth.notAuthenticated")
+                async with AsyncSessionFactory() as db:
+                    await voice_coordinator.validate(db, live)
+                    session = await owned_chat(db, session_id, login.user.id)
+                    tasks = await tasks_for(db, session, trust=live.trust, voice_approvals=internal is None)
+                checked_at = now
             phase = live.phase
-            await websocket.send_json({"phase": phase, "errorCode": live.error_code, "tasks": tasks})
+            if check or phase != sent_phase:
+                state = {"phase": phase, "errorCode": live.error_code, "tasks": tasks}
+                if internal is None:
+                    await websocket.send_json(state)
+                else:
+                    await internal.send(state)
+                sent_phase = phase
             waiters = (incoming, initialized) if phase == "starting" else (incoming,)
-            done, _ = await asyncio.wait(waiters, timeout=2, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(waiters, timeout=2 if internal is None else 0.1, return_when=asyncio.FIRST_COMPLETED)
             if incoming not in done:
+                if internal is not None:
+                    internal.flush_when_idle()
                 continue
             raw = incoming.result()
-            if len(raw) > 1024:
+            if internal is not None:
+                if raw["type"] == "websocket.disconnect":
+                    break
+                if raw.get("bytes") is not None:
+                    await internal.frame(raw["bytes"])
+                    incoming = asyncio.create_task(receive())
+                    continue
+                raw = raw.get("text")
+            if not isinstance(raw, str) or len(raw) > 1024:
                 raise SessionServiceError(422, "validation.invalid")
-            if raw not in {"heartbeat", "interrupt", "end"}:
+            if internal is not None and raw.startswith("playback_done:"):
+                internal.playback_done(raw.removeprefix("playback_done:"))
+            elif raw not in {"heartbeat", "interrupt", "end"}:
                 raise SessionServiceError(422, "validation.invalid")
             live.heartbeat = asyncio.get_running_loop().time()
             if raw == "interrupt":
                 await voice_coordinator.interrupt(live)
             elif raw == "end":
                 break
-            incoming = asyncio.create_task(websocket.receive_text())
+            incoming = asyncio.create_task(receive())
         if live.error_code:
             await websocket.send_json({"phase": "ended", "errorCode": live.error_code})
     except WebSocketDisconnect:
@@ -151,9 +186,10 @@ async def control(websocket: WebSocket, session_id: UUID, connection_id: UUID) -
         error_code = exc.public_code if isinstance(exc, ProviderError) else exc.code
         await websocket.send_json({"phase": "ended", "errorCode": error_code})
     finally:
-        incoming.cancel()
+        if incoming is not None:
+            incoming.cancel()
         initialized.cancel()
-        await asyncio.gather(incoming, initialized, return_exceptions=True)
+        await asyncio.gather(*(task for task in (incoming, initialized) if task is not None), return_exceptions=True)
         await voice_coordinator.stop(connection_id, error_code=error_code)
         try:
             await websocket.close()

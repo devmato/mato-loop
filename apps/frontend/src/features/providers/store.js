@@ -130,17 +130,19 @@ export const useProviderStore = defineStore('providers', {
       return entry && entry.owner === useAuthStore().userId ? entry : null
     },
     modelOptions: (state) => effectiveModelOptions(state),
-    adaptiveTargets: (state) => (state.scope === 'personal' ? state.availableModels || state.models : state.models)
-      .filter(model => model.adaptiveTarget),
-    adaptiveOptions: (state) => (requiresTools) => {
-      const providers = state.scope === 'personal' ? state.availableProviders || state.providers : state.providers
-      return state.adaptiveTargets.flatMap((model) => {
-        const provider = providers.find((item) => item.id === model.providerId)
-        return isModelEffective(model, provider) && provider.adapterType !== 'adaptive'
-          && modelSupportsCapability(model, 'chat') && (!requiresTools || model.supportsTools === true)
-          ? [modelOption(model, provider)] : []
+    virtualTargets: (state) => {
+      const personal = state.scope === 'personal'
+      const providers = personal ? state.availableProviders || state.providers : state.providers
+      const models = personal ? state.availableModels || state.models : state.models
+      const byId = new Map(providers.map(provider => [provider.id, provider]))
+      return models.flatMap(model => {
+        const provider = byId.get(model.providerId)
+        return isModelEffective(model, provider) ? [{ model, provider }] : []
       })
     },
+    directChatTargets: (state) => state.virtualTargets
+      .filter(({ model, provider }) => model.adaptiveTarget && provider.adapterType !== 'adaptive'
+        && modelSupportsCapability(model, 'chat')),
     capabilityOptions: (state) => (capability) => effectiveModelOptions(state, capability),
     visionModelOptions: (state) => effectiveVisionModelOptions(state),
     videoModelOptions: (state) => effectiveVideoModelOptions(state),
@@ -246,7 +248,8 @@ export const useProviderStore = defineStore('providers', {
     },
     async updateProvider(id, payload) {
       const provider = this.providers.find((item) => item.id === id)
-      const path = provider?.adapterType === 'adaptive' ? `/providers/${id}/adaptive` : `/providers/configuration/${id}`
+      const type = provider?.adapterType
+      const path = ['adaptive', 'internal-realtime'].includes(type) ? `/providers/${id}/${type}` : `/providers/configuration/${id}`
       await api.put(path, payload, scopeConfig(this.scope))
       await this.fetchAll()
     },
