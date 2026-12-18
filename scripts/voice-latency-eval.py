@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models import UserAccount
-from mato_loop_backend.providers.realtime.settings import endpoint_for, realtime_model_available
+from mato_loop_backend.providers.realtime.settings import endpoint_for, realtime_models
 from mato_loop_backend.security import load_credential, read_credential
 from mato_loop_backend.settings import load_effective_ai
 from mato_loop_backend.voice.context import INSTRUCTIONS, SPEECH_INSTRUCTIONS
@@ -81,13 +81,12 @@ async def settings():
         if len(users) != 1:
             raise EvaluationError("The isolated test instance must have exactly one active user")
         ai = await load_effective_ai(db, users[0].id)
-        pairs = [(model, provider) for model in ai.models for provider in ai.providers
-                 if realtime_model_available(ai, model, provider)]
-        if ai.realtime_model_id:
-            pairs = [(model, provider) for model, provider in pairs if model.id == ai.realtime_model_id]
-        if len(pairs) != 1:
+        candidates = list(realtime_models(ai, ai.realtime_model_id))
+        if len(candidates) != 1:
             raise EvaluationError("Select exactly one available default realtime model in the test instance")
-        model, provider = pairs[0]
+        model, provider, stack = candidates[0]
+        if stack is not None:
+            raise EvaluationError("The latency evaluation requires an external Realtime provider")
         credential = await load_credential(db, provider.credential_id, owner_id=provider.owner_id)
         if credential is None:
             raise EvaluationError("The test provider has no credential")
