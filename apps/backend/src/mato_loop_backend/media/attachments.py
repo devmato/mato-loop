@@ -35,6 +35,7 @@ from mato_loop_backend.files.storage import SessionStorage, SessionStorageError
 from mato_loop_backend.media.processing import (
     AttachmentProcessingError,
     AttachmentProcessingLimits,
+    ProcessingResult,
     audio_mime_type,
     claimed_audio_format,
     claimed_document_format,
@@ -50,6 +51,7 @@ from mato_loop_backend.media.video_processing import (
     video_container_candidate,
 )
 from mato_loop_backend.models import ChatSession, Message, MessageAttachment
+from mato_loop_backend.providers.base import MAX_PROVIDER_PDF_PAGES, native_attachment_kind
 from mato_loop_backend.settings import InstanceLimits
 
 MAX_FILE_ATTACHMENT_BYTES = 64 * 1024 * 1024
@@ -484,13 +486,13 @@ def model_attachments(message: Message, *, include_pending: bool = True) -> list
     return [*message.attachments, *(pending_attachments(message) if include_pending else [])]
 
 
-def latest_image_references(messages: list[dict], *, run_id: UUID | None = None) -> list[dict]:
+def latest_media_references(messages: list[dict], *, run_id: UUID | None = None) -> list[dict]:
     """Exclude superseded identities before budgeting; loading still verifies current hashes."""
     latest = {}
     superseded = set()
     for message_index, message in enumerate(messages):
         for attachment_index, item in enumerate(message.get("attachments") or []):
-            if not isinstance(item, dict) or item.get("kind") != "image":
+            if not isinstance(item, dict) or item.get("kind") not in {"image", "audio", "video", "document"}:
                 continue
             if (
                 run_id is not None
@@ -510,7 +512,7 @@ def latest_image_references(messages: list[dict], *, run_id: UUID | None = None)
             )
             previous = latest.get(identity)
             if previous is not None and rank > previous and message.get("role") == "tool":
-                # Reusing a published revision must not move a visible image to the tail.
+                # Reusing a published revision must not move a visible attachment to the tail.
                 prior = messages[previous[1]]["attachments"][previous[2]]
                 if (messages[previous[1]].get("role") in {"user", "tool"}
                         and not prior.get("media_evicted") and prior.get("file_revision") is not None
@@ -787,9 +789,27 @@ class AttachmentService:
         if revision.path != file_path or revision.file_id != file_id:
             raise AttachmentError("attachment.notFound")
         kind = "file"
-        width = height = None
+        width = height = duration_ms = None
+        safe_metadata = _safe_metadata(metadata)
         image_limit = self.settings.max_upload_bytes if self.settings else MAX_IMAGE_ATTACHMENT_BYTES
-        if revision.size_bytes <= image_limit:
+        if (file_revision is not None and file_root_id == message.session_id and not mime_type.startswith("image/")
+                and safe_metadata.get("toolOutputPresentation") == "internal"
+                and safe_metadata.get("sourceAttachmentIds")):
+            original = await db.scalar(select(MessageAttachment).join(Message).where(
+                Message.session_id == message.session_id,
+                MessageAttachment.id == UUID(safe_metadata["sourceAttachmentIds"][0]),
+                MessageAttachment.file_root_id == file_root_id, MessageAttachment.file_id == file_id,
+                MessageAttachment.file_revision == file_revision, MessageAttachment.sha256 == revision.sha256,
+            ))
+            if original is None or original.processing_status != "ready":
+                raise AttachmentError("attachment.notFound")
+            meta = original.metadata_json or {}
+            if not meta.get("mediaInput") or meta.get("protectedInput"):
+                raise AttachmentError("attachment.notFound")
+            kind, mime_type = original.kind, original.mime_type
+            width, height, duration_ms = original.width, original.height, original.duration_ms
+            safe_metadata.update({k: meta[k] for k in ("mediaInput", "hasAudio", "pageCount", "textCharacters", "format") if k in meta})
+        elif revision.size_bytes <= image_limit:
             try:
                 handle = (
                     await asyncio.to_thread(root_files.open_working_file, file_id, expected_sha256=revision.sha256)
@@ -822,8 +842,8 @@ class AttachmentService:
             file_revision=file_revision,
             file_path=file_path,
             filename=filename,
-            metadata_json=_safe_metadata(metadata),
-            width=width, height=height, duration_ms=None,
+            metadata_json=safe_metadata,
+            width=width, height=height, duration_ms=duration_ms,
         )
         if self.run_id is not None:
             return self._persist_pending(message, values)
@@ -849,6 +869,7 @@ class AttachmentService:
         source_file_root_id: UUID | None = None,
         file_id: UUID | None = None,
         _pdf_preview_source: MessageAttachment | None = None,
+        processed_document: ProcessingResult | None = None,
     ) -> MessageAttachment | SimpleNamespace:
         if not isinstance(data, bytes) and (kind != "file" or purpose != "attachment" or file_id is not None or source_file_root_id is not None):
             raise AttachmentError("attachment.unsupportedType")
@@ -862,11 +883,9 @@ class AttachmentService:
             if self.settings is not None and purpose == "attachment"
             else MAX_FILE_ATTACHMENT_BYTES
         )
-        limits = (
-            processing_limits(self.settings)
-            if self.settings is not None and purpose == "attachment"
-            else None
-        )
+        internal_document = (kind == "document" and purpose == "artifact"
+                             and (metadata or {}).get("toolOutputPresentation") == "internal")
+        limits = processing_limits(self.settings) if self.settings and (purpose == "attachment" or internal_document) else None
         if size > max_bytes:
             raise AttachmentError("attachment.tooLarge")
         if purpose not in {"attachment", "artifact"}:
@@ -881,17 +900,15 @@ class AttachmentService:
             mime_type = validated_image.mime_type
             width, height = validated_image.width, validated_image.height
         elif kind in {"audio", "video", "text", "document"}:
-            try:
-                processed = await asyncio.to_thread(
-                    process_attachment,
-                    data,
-                    kind=kind,
-                    mime_type=mime_type,
-                    filename=cleaned_filename,
-                    limits=limits,
-                )
-            except AttachmentProcessingError as exc:
-                raise AttachmentError(exc.code) from exc
+            # Only read can supply the in-memory extraction of its authorized snapshot.
+            processed = processed_document if internal_document else None
+            if processed is None:
+                try:
+                    processed = await asyncio.to_thread(
+                        process_attachment, data, kind=kind, mime_type=mime_type, filename=cleaned_filename, limits=limits,
+                    )
+                except AttachmentProcessingError as exc:
+                    raise AttachmentError(exc.code) from exc
             if processed is None:
                 raise AttachmentError("attachment.unsupportedType")
             mime_type = processed.mime_type
@@ -913,16 +930,17 @@ class AttachmentService:
             raise AttachmentError("attachment.unsupportedType")
         if kind == "audio" and duration_ms is None:
             raise AttachmentError("attachment.invalidAudio")
+        # Older non-image uploads were never offered for replay. Only enroll new,
+        # validated inputs; never infer opt-in from a filename or caller metadata.
+        if (kind in {"audio", "video", "document"} and not safe_metadata.get("voiceMessage")
+                and not safe_metadata.get("protectedInput") and processing_status == "ready"
+                and safe_metadata.get("pageCount", 0) <= MAX_PROVIDER_PDF_PAGES
+                and (modality := native_attachment_kind(kind, mime_type, size, duration_ms))):
+            safe_metadata["mediaInput"] = modality
         if kind == "video" and (
             duration_ms is None or width is None or height is None or derived_files
         ):
             raise AttachmentError("attachment.invalidVideo")
-        if kind == "audio":
-            safe_metadata.update(
-                channels=safe_metadata.get("channels"),
-                sampleRate=safe_metadata.get("sampleRate"),
-                sampleWidth=safe_metadata.get("sampleWidth"),
-            )
         if category not in _CATEGORY_DIRECTORIES:
             raise AttachmentError("attachment.invalidCategory")
         if purpose == "attachment" and (
@@ -1340,8 +1358,11 @@ class AttachmentService:
                 file_id = UUID(item["file_id"])
                 # An internal read of a published revision is not a new output.
                 # Never replace its bytes or suppress an earlier visible artifact.
-                read_reference = (item["kind"] == "image" and item["file_revision"] is not None
-                                  and (item.get("metadata_json") or {}).get("toolOutputPresentation") == "internal")
+                metadata = dict(item.get("metadata_json") or {})
+                read_reference = (
+                    item["file_revision"] is not None and metadata.get("toolOutputPresentation") == "internal"
+                    and (item["kind"] == "image" or "mediaInput" in metadata)
+                )
                 if not read_reference and file_id in seen_files:
                     continue
                 revision = None if read_reference else revisions.get(file_id)
@@ -1365,7 +1386,6 @@ class AttachmentService:
                     size_bytes=revision.size_bytes,
                     sha256=revision.sha256,
                 )
-                metadata = dict(values.get("metadata_json") or {})
                 if revision.sha256 != item["sha256"]:
                     # Bytes changed after the attachment was described; do not publish stale media metadata.
                     values.update(

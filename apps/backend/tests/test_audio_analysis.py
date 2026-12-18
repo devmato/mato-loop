@@ -9,6 +9,7 @@ import pytest
 from mato_loop_backend.agent.audio_analysis import (
     AudioAnalysisError,
     analyze_audio,
+    prepare_audio,
     resolve_audio_target,
 )
 from mato_loop_backend.media.audio_processing import split_wav_audio
@@ -36,7 +37,7 @@ def wav_bytes(seconds=1, channels=2, rate=8_000):
 
 async def analyze(data, **kwargs):
     return await analyze_audio(
-        data, mime_type="audio/wav", filename="recording.wav", source_trust=TrustLevel.PRIVATE,
+        data, processed=await prepare_audio(data, "audio/wav", "recording.wav"), source_trust=TrustLevel.PRIVATE,
         focus="Find approximate sung lyrics: only you",
         **kwargs,
     )

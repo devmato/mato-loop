@@ -16,13 +16,14 @@ def test_anthropic_discovery_preserves_documented_capabilities():
         "id": "claude-haiku-5-5", "max_input_tokens": 200_000, "max_tokens": 64_000,
         "capabilities": {
             "image_input": supported,
+            "pdf_input": supported,
             "effort": {**supported, "low": supported, "high": supported},
             "thinking": {"types": {"adaptive": supported, "disabled": supported}},
         },
     })
     assert model.metadata["context_length"] == 200_000
     assert model.metadata["anthropic_max_output_tokens"] == 64_000
-    assert model.metadata["input_modalities"] == ["image", "text"]
+    assert model.metadata["input_modalities"] == ["image", "pdf", "text"]
     assert reasoning_profile(model.id, model.metadata).options == (ReasoningEffort.NONE, ReasoningEffort.LOW, ReasoningEffort.HIGH)
 
 

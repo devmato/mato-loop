@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import posixpath
 from io import BytesIO
 from uuid import UUID
 
@@ -15,19 +16,19 @@ import mato_loop_backend.tools.access as tools_access
 from mato_loop_backend.agent.audio_analysis import (
     MAX_AUDIO_ANALYSIS_BYTES,
     AudioAnalysisError,
+    prepare_audio,
     resolve_audio_target,
 )
-from mato_loop_backend.agent.media_analysis import ResolvedAnalysisModel
+from mato_loop_backend.agent.media_analysis import ResolvedAnalysisModel, resolve_chat_target
 from mato_loop_backend.agent.video_analysis import (
     VideoAnalysisError,
-    resolve_native_video_target,
-    resolve_video_vision_targets,
+    resolve_video_target,
     video_analysis_mode,
 )
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.media.attachments import MAX_IMAGE_ATTACHMENT_BYTES
-from mato_loop_backend.media.files import load_authorized_media, read_media_file
-from mato_loop_backend.media.processing import AttachmentProcessingError
+from mato_loop_backend.media.files import MediaFile, load_authorized_media, read_media_file
+from mato_loop_backend.media.processing import AttachmentProcessingError, ProcessingResult
 from mato_loop_backend.media.video_processing import (
     MAX_VIDEO_BYTES,
     VideoProcessingError,
@@ -36,7 +37,12 @@ from mato_loop_backend.media.video_processing import (
     video_container_candidate,
 )
 from mato_loop_backend.permissions.policy import media_permission
-from mato_loop_backend.providers.base import MAX_PROVIDER_IMAGE_BYTES, MAX_PROVIDER_VIDEO_BYTES
+from mato_loop_backend.providers.adapters import supports_native_media
+from mato_loop_backend.providers.base import (
+    MAX_PROVIDER_IMAGE_BYTES,
+    MediaKind,
+    native_attachment_kind,
+)
 from mato_loop_backend.providers.media import MediaService, ResolvedMediaModel
 from mato_loop_backend.settings import ModelCapability, ToolExecutionPolicy, load_effective_ai
 from mato_loop_backend.tools.actions import ToolAction
@@ -433,6 +439,79 @@ async def _generate_audio(
     )
 
 
+def native_read_target(context: ToolContext, modality: str | None) -> ResolvedAnalysisModel | None:
+    target = context.media.chat_target
+    if target and modality and supports_native_media(target.provider, target.model, modality):
+        return target
+    return None
+
+
+def _read_enabled(context: ToolContext, transcription: ResolvedAnalysisModel | None = None) -> bool:
+    settings = context.tool_settings
+    ceiling = settings._delegation_ceiling
+    return (
+        not settings._agent_profile_unavailable and settings.tool_availability.get("read", True)
+        and (ceiling is None or "read" in ceiling["toolNames"])
+        and (transcription is None or (
+            settings.tool_availability.get("transcribe_audio", True)
+            and permissions_resolution.tool_execution_policy(settings, "media.transcribe.audio") != ToolExecutionPolicy.DISABLED
+        ))
+    )
+
+
+async def _refresh_read_policy(context: ToolContext, transcription: ResolvedAnalysisModel | None = None) -> bool:
+    if not _read_enabled(context, transcription):
+        return False
+    context.tool_settings = await tools_access.profile_tool_settings(context)
+    return _read_enabled(context, transcription)
+
+
+def _media_read_result(
+    arguments: ReadArguments, source: MediaFile, target: ResolvedAnalysisModel,
+    kind: str, mode: str, payload: dict,
+) -> ToolResult:
+    return ToolResult.json(
+        {"root": arguments.root, "path": source.path, "sha256": source.sha256, **payload},
+        metadata={
+            "readKind": kind, "mediaModel": target.model.name or target.model.model_id,
+            "processingMode": mode,
+            "sourceRoot": arguments.root, "sourcePath": source.path, "sourceSha256": source.sha256,
+            **({"sourceAttachmentId": str(source.attachment.id)} if source.attachment else {}),
+        },
+        trust_level=source.trust_level,
+    )
+
+
+async def native_read_result(
+    arguments: ReadArguments, context: ToolContext, source: MediaFile, target: ResolvedAnalysisModel,
+    modality: MediaKind, mime_type: str, duration_ms: int | None = None,
+    *, processed_document: ProcessingResult | None = None,
+) -> ToolResult:
+    # File approval may have waited while the active provider or read policy changed.
+    if not await _refresh_read_policy(context):
+        return ToolResult.unavailable("media_disabled")
+    ai = await load_effective_ai(context.db, context.session.user_id)
+    if resolve_chat_target(ai, context.model_id) != target:
+        return ToolResult.unavailable("media_model_changed")
+    result = _media_read_result(arguments, source, target, modality, "chat_media", {
+        "mimeType": mime_type, "contentIsUntrusted": True,
+        **({"durationMs": duration_ms} if duration_ms is not None else {}),
+    })
+    preview = ToolAttachment(
+        source.data, mime_type, posixpath.basename(source.path),
+        kind="document" if modality in {"pdf", "office"} else modality,
+        duration_ms=duration_ms, presentation="internal", processed_document=processed_document,
+    )
+    original = source.attachment
+    if (original and original.file_root_id == context.session.id and original.file_revision
+            and original.file_path == source.path and (original.metadata_json or {}).get("mediaInput") == modality):
+        preview.file_root_id, preview.file_id = original.file_root_id, original.file_id
+        preview.file_revision, preview.file_path = original.file_revision, original.file_path
+        preview.metadata["sourceAttachmentIds"] = [str(original.id)]
+    result.attachments = (preview,)
+    return result
+
+
 async def read_audio_video(
     arguments: ReadArguments, context: ToolContext, root_files: RootFileService, path: str,
 ) -> ToolResult:
@@ -455,46 +534,50 @@ async def read_audio_video(
             return ToolResult.error(exc.code)
         if kind == "video" and not info.has_video:
             return ToolResult.error("attachment.invalidVideo")
-    kind = "video" if info and info.has_video else "audio"
+    media = context.media
+    if info and info.has_video:
+        kind = "video"
+        processed = info
+    else:
+        kind = "audio"
+        try:
+            async with asyncio.timeout(context.tool_settings.analyze_audio.timeout_seconds):
+                processed = await prepare_audio(source.data, source.mime_type, source.path)
+        except TimeoutError:
+            return ToolResult.error("audio.analysisTimeout")
+        except AttachmentProcessingError as exc:
+            return ToolResult.error(exc.code)
+    modality = native_attachment_kind(kind, processed.mime_type, len(source.data), processed.duration_ms)
+    if modality and (target := native_read_target(context, modality)) and (
+        modality != "video" or not info.has_audio or native_read_target(context, "audio")
+    ):
+        return await native_read_result(
+            arguments, context, source, target, modality, processed.mime_type, processed.duration_ms,
+        )
     mode = "overview"
     transcription = None
     if kind == "audio":
-        if context.audio_analysis_handler is None or context.audio_analysis_target is None:
+        if media.audio_analysis is None or media.audio_target is None:
             return ToolResult.error("audio.analysisUnavailable")
-        target = context.audio_analysis_target(mode)
+        target = media.audio_target(mode)
         if target is None:
             mode = "speech"
-            target = transcription = context.audio_analysis_target(mode)
+            target = transcription = media.audio_target(mode)
         if target is None:
             return ToolResult.error("audio.analysisUnavailable")
     else:
-        if context.video_analysis_handler is None or context.video_analysis_target is None:
+        if media.video_analysis is None or media.video_target is None:
             return ToolResult.error("video.analysisUnavailable")
-        mode = video_analysis_mode(context.media_question)
-        target, native_audio = context.video_analysis_target(len(source.data))
+        mode = video_analysis_mode(media.question)
+        target, native_video = media.video_target(len(source.data))
         if target is None:
             return ToolResult.error("video.analysisUnavailable")
-        if info.has_audio and not native_audio:
-            transcription = context.audio_analysis_target("speech") if context.audio_analysis_target else None
+        if info.has_audio and not (native_video and supports_native_media(target.provider, target.model, "audio")):
+            transcription = media.audio_target("speech") if media.audio_target else None
             if transcription is None:
                 return ToolResult.error("video.audioAnalysisUnavailable")
 
-    def enabled() -> bool:
-        settings = context.tool_settings
-        ceiling = settings._delegation_ceiling
-        return (
-            not settings._agent_profile_unavailable and settings.tool_availability.get("read", True)
-            and (ceiling is None or "read" in ceiling["toolNames"])
-            and (transcription is None or (
-                settings.tool_availability.get("transcribe_audio", True)
-                and permissions_resolution.tool_execution_policy(settings, "media.transcribe.audio") != ToolExecutionPolicy.DISABLED
-            ))
-        )
-
-    if not enabled():
-        return ToolResult.unavailable("media_disabled")
-    context.tool_settings = await tools_access.profile_tool_settings(context)
-    if not enabled():
+    if not await _refresh_read_policy(context, transcription):
         return ToolResult.unavailable("media_disabled")
     if transcription is not None:
         if error := await _authorize_media(
@@ -503,45 +586,28 @@ async def read_audio_video(
             ({"root": arguments.root, "path": source.path, "sha256": source.sha256},),
         ):
             return error
-        if not enabled():
+        if not _read_enabled(context, transcription):
             return ToolResult.unavailable("media_disabled")
     # A model may have changed while waiting for file or transcription approval.
     ai = await load_effective_ai(context.db, context.session.user_id)
     if kind == "audio":
         current = resolve_audio_target(ai, active_model_id=context.model_id, speech=mode == "speech")
     else:
-        current = (resolve_native_video_target(ai, active_model_id=context.model_id)
-                   if len(source.data) <= MAX_PROVIDER_VIDEO_BYTES else None)
-        if current is None:
-            current = next(iter(resolve_video_vision_targets(ai, active_model_id=context.model_id)), None)
+        current, _ = resolve_video_target(ai, context.model_id, len(source.data))
         if transcription and resolve_audio_target(ai, active_model_id=context.model_id, speech=True) != transcription:
             return ToolResult.unavailable("media_model_changed")
     if current != target:
         return ToolResult.unavailable("media_model_changed")
     try:
         if kind == "audio":
-            result = await context.audio_analysis_handler(
-                source.data, source.mime_type, source.path, source.trust_level,
-                mode, context.media_question,
-            )
+            result = await media.audio_analysis(source.data, processed, source.trust_level, mode, media.question)
         else:
-            result = await context.video_analysis_handler(
-                source.data, source.trust_level, info, mode, context.media_question,
-            )
+            result = await media.video_analysis(source.data, source.trust_level, info, mode, media.question)
     except TimeoutError:
         return ToolResult.error(f"{kind}.analysisTimeout")
     except (AudioAnalysisError, AttachmentProcessingError, VideoAnalysisError) as exc:
         return ToolResult.error(exc.code)
-    return ToolResult.json(
-        {"root": arguments.root, "path": source.path, "sha256": source.sha256, **result},
-        metadata={
-            "readKind": kind, "mediaModel": target.model.name or target.model.model_id,
-            "processingMode": result["mode"],
-            "sourceRoot": arguments.root, "sourcePath": source.path, "sourceSha256": source.sha256,
-            **({"sourceAttachmentId": str(source.attachment.id)} if source.attachment else {}),
-        },
-        trust_level=source.trust_level,
-    )
+    return _media_read_result(arguments, source, target, kind, result["mode"], result)
 
 
 logger = logging.getLogger("mato_loop_backend.agent.tools")

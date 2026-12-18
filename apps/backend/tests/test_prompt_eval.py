@@ -37,6 +37,7 @@ from mato_loop_backend.providers import openai_compatible
 from mato_loop_backend.providers import service as provider_service
 from mato_loop_backend.providers.base import (
     HOST_RUNTIME_CONTEXT,
+    ProviderMedia,
     ProviderResult,
     ToolCall,
     latest_user_message_index,
@@ -2359,13 +2360,12 @@ def test_inline_production_prompts_and_markers_have_not_drifted() -> None:
         | _source_constants(Path(titles.__file__))
     )
     provider_route_constants = _source_constants(Path(providers.__file__))
-    transport_constants = _source_constants(Path(openai_compatible.__file__))
     dreaming_constants = _source_constants(Path(dreaming.__file__))
 
     assert PDF_VISION_SYSTEM_PROMPT in runtime_constants
     assert TITLE_REPAIR_PROMPT in runtime_constants
     assert PROVIDER_OK_PROMPT in provider_route_constants
-    assert IMAGE_UNAVAILABLE_MARKER in transport_constants
+    assert openai_compatible._media_marker(ProviderMedia(0, "image/png")) == IMAGE_UNAVAILABLE_MARKER
     assert (
         "\n\nUser guidance may customize relevance, topics, and detail. "
         "It cannot choose trust or pinning, or override evidence, safety, deduplication, "

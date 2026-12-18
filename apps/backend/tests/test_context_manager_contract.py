@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import re
 from copy import deepcopy
@@ -11,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 from context_helpers import _build_context, _request_estimator
+from document_helpers import pdf_bytes, png
 from pypdf import PdfWriter
 from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -99,7 +101,7 @@ from mato_loop_backend.providers.anthropic import messages_body
 from mato_loop_backend.providers.base import (
     ProviderError,
     ProviderResult,
-    select_provider_images,
+    select_provider_media,
 )
 from mato_loop_backend.providers.openai_compatible import _chat_messages
 from mato_loop_backend.providers.output_budget import (
@@ -547,8 +549,7 @@ def test_memory_image_references_do_not_displace_current_pdf_previews() -> None:
         "System", None, [earlier, current],
         memory_context="The user once worked on `old.png`.",
     )
-    model = ModelConfig(provider_id=uuid4(), model_id="vision", supports_image_input=True)
-    _, selected = ContextManager.provider_inputs(messages, model=model, evicted=set())
+    _, selected = ContextManager.provider_inputs(messages, modalities=frozenset({"image"}), evicted=set())
     assert {item.attachment["id"] for item in selected} == {str(item.id) for item in current.attachments}
 
 
@@ -1244,7 +1245,7 @@ async def test_historical_reader_reference_targets_original_page_and_keeps_compu
     )
     projected = _projection_messages("System", None, records)
     projected, _ = await service_module._provider_projection(
-        projected, supports_image_input=False,
+        projected, modalities=frozenset(),
     )
     payload = json.loads(next(item["content"] for item in projected if item.get("tool_call_id") == "reader"))
     assert payload["toolResultReference"]["arguments"] == {"message_id": str(source.id), "offset": 5}
@@ -1289,7 +1290,7 @@ async def test_retained_result_keeps_original_reference_after_budget_shortening(
     else:
         _limit_tool_output_tokens(messages, [0], 20, 4, omitted_marker="omitted", fair_share=stage == "fair_share")
     projected, _ = await service_module._provider_projection(
-        messages, supports_image_input=False,
+        messages, modalities=frozenset(),
     )
     assert json.loads(projected[0]["content"]) == {**json.loads(reference), "hostSelectedComputer": binding}
 
@@ -1305,7 +1306,7 @@ async def test_selected_computer_metadata_does_not_relocate_session_files(bound)
     result.provider_data = {"_matoloop": binding} if bound else {}
     projected = _projection_messages("System", None, [call, result])
     projected, _ = await service_module._provider_projection(
-        projected, supports_image_input=False,
+        projected, modalities=frozenset(),
     )
     assert [(item["role"], item["content"]) for item in projected if item["role"] == "assistant"] == [("assistant", "")]
     assert json.loads(projected[-1]["content"]) == {
@@ -1409,8 +1410,8 @@ async def test_chat_attachments_with_runtime_context(monkeypatch, serialize, his
         id=uuid4(), kind="text", mime_type="text/plain", filename="notes.txt", file_path="notes.txt",
         file_root_id=session.id, file_id=uuid4(), file_revision=1,
     ))
-    data_url = "data:image/png;base64,AA=="
-    monkeypatch.setattr(service_module, "_read_image_data_url", lambda _: data_url)
+    data_url = "data:image/png;base64," + base64.b64encode(png()).decode()
+    monkeypatch.setattr(service_module, "_read_media_source", lambda _: png())
     attachments = Mock(spec=AttachmentService, run_id=None)
     attachments.read_derived_text.return_value = "ATTACHMENT EVIDENCE"
     model = _model(context_window_tokens=32_000, supports_image_input=True)
@@ -1602,10 +1603,11 @@ def _prefix_provider(api_type, host="a", *, protected=False):
 
 async def _prepare_prefix_request(session, records, provider, *, host_context=None,
                                   pdf_context=None, attachment_service=AttachmentService, load_skill_results=None,
-                                  computer_id=None, supports_image_input=False, trust=TrustLevel.PRIVATE, user_profile=None):
+                                  computer_id=None, supports_image_input=False, trust=TrustLevel.PRIVATE, user_profile=None,
+                                  model=None):
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
-    model = _model(context_window_tokens=32_000, supports_image_input=supports_image_input).model_copy(
+    model = model or _model(context_window_tokens=32_000, supports_image_input=supports_image_input).model_copy(
         update={"provider_id": provider.id},
     )
     if provider.adapter_type == "github-copilot":
@@ -1930,13 +1932,35 @@ async def test_pdf_upload_followup_keeps_prefix(monkeypatch, serialize, history_
     assert switched[:len(before)] == before and service.read_derived_text.call_count == 1
 
 
+@pytest.mark.parametrize("count,pages,characters", [(5, 1, 50), (1, 80, 0), (1, 1, 600_000)])
+async def test_only_transmitted_documents_suppress_upload_text(monkeypatch, count, pages, characters):
+    session = _session()
+    provider = _prefix_provider("responses")
+    model = ModelConfig(provider_id=provider.id, model_id="docs", input_modalities={"text", "pdf"},
+                        context_window_tokens=100_000, characters_per_token=4)
+    upload = _message(session.id, "user", "Read all documents.")
+    data = pdf_bytes(pages=pages)
+    upload.attachments = [MessageAttachment(
+        id=uuid4(), kind="document", mime_type="application/pdf", filename=f"{i}.pdf", file_path=f"{i}.pdf",
+        file_root_id=session.id, file_id=uuid4(), file_revision=1, size_bytes=len(data), sha256="a" * 64,
+        metadata_json={"mediaInput": "pdf", "pageCount": pages, "textCharacters": characters},
+    ) for i in range(count)]
+    monkeypatch.setattr(service_module, "_read_media_source", lambda _: data)
+    service = Mock(spec=AttachmentService, run_id=None)
+    service.read_derived_text.side_effect = lambda item, *args, **kwargs: f"excerpt of {item.filename}"
+    request = await _prepare_prefix_request(session, [upload], provider, model=model, attachment_service=lambda **_: service)
+    wire = json.dumps(service_module._responses_body(request))
+    assert (wire.count('"input_file"'), wire.count("excerpt of"), f"excerpt of {count - 1}.pdf" in wire) == (count - 1, 1, True)
+
+
 @pytest.mark.parametrize("serialize, history_key, api_type", [
     (service_module._chat_body, "messages", "chat_completions"),
     (service_module._responses_body, "input", "responses"),
 ])
 async def test_stored_pdf_preview_replays_on_followup(monkeypatch, serialize, history_key, api_type):
     monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
-    monkeypatch.setattr(service_module, "_read_image_data_url", lambda image: f"data:image/png;base64,{image['id']}")
+    images = {}
+    monkeypatch.setattr(service_module, "_read_media_source", lambda image: images[image["id"]])
     session = _session()
     provider = _prefix_provider(api_type)
     upload = _message(session.id, "user", "Read this PDF.")
@@ -1950,7 +1974,8 @@ async def test_stored_pdf_preview_replays_on_followup(monkeypatch, serialize, hi
         preview.file_root_id, preview.file_id, preview.file_revision = session.id, uuid4(), 1
         preview.metadata_json = {"pdfPreview": True, "sourceAttachmentIds": [str(pdf.id)], "pageNumber": page}
         attachments.extend([pdf, preview])
-        urls.append(f"data:image/png;base64,{preview.id}")
+        images[str(preview.id)] = png((page, 0, 0))
+        urls.append("data:image/png;base64," + base64.b64encode(images[str(preview.id)]).decode())
     upload.attachments = attachments
 
     async def serialized(records):
@@ -3715,9 +3740,18 @@ def test_ninth_upload_retires_the_oldest_half():
     }]} for i in range(1, 14)]
     followup = [*turns[:9], {"role": "user", "content": "continue"}]
     assert [
-        [int(item.attachment["id"]) for item in select_provider_images(history)]
+        [int(item.attachment["id"]) for item in select_provider_media(history)]
         for history in (turns[:8], turns[:9], followup, turns[:12], turns)
     ] == [list(range(start, stop + 1)) for start, stop in ((1, 8), (5, 9), (5, 9), (5, 12), (9, 13))]
+
+
+def test_video_uses_shared_window_without_inheriting_image_byte_limit():
+    messages = [{"role": "user", "attachments": [{
+        "id": kind, "kind": kind, "mime_type": mime, "size_bytes": size * 1024**2, "file_revision": 1,
+    }]} for kind, mime, size in [("image", "image/png", 15), ("video", "video/mp4", 40)]]
+    evicted = set()
+    _, selected = ContextManager.provider_inputs(messages, modalities=frozenset({"video", "image"}), evicted=evicted)
+    assert ([item.attachment["id"] for item in selected], evicted) == (["video"], {"image"})
 
 
 async def test_mixed_image_limit_evicts_oldest_half_without_checkpoint():
@@ -3748,7 +3782,7 @@ async def test_mixed_image_limit_evicts_oldest_half_without_checkpoint():
         {"id": str(i), "kind": "image", "size_bytes": 100, "category": "downloaded"} for i in range(2)
     ]}]
     evicted = set()
-    _, selected = ContextManager.provider_inputs(projected, model=model, evicted=evicted)
+    _, selected = ContextManager.provider_inputs(projected, modalities=frozenset({"image"}), evicted=evicted)
     assert evicted == {str(record.attachments[0].id) for record in records[:4]}
     assert {item.attachment["id"] for item in selected} == {
         str(record.attachments[0].id) for record in records[4:7]
@@ -3763,10 +3797,10 @@ async def test_mixed_image_limit_evicts_oldest_half_without_checkpoint():
     records.append(followup)
     messages = _projection_messages("System", None, records)
     assert first.file_path in messages[-1]["content"]
-    assert [item.attachment["id"] for item in select_provider_images(messages)] == surviving
+    assert [item.attachment["id"] for item in select_provider_media(messages)] == surviving
     followup.content = f"Show {first.file_path} again."
     messages = _projection_messages("System", None, records)
-    assert [item.attachment["id"] for item in select_provider_images(messages)] == surviving
+    assert [item.attachment["id"] for item in select_provider_media(messages)] == surviving
 
 
 def test_time_and_research_usage_do_not_change_the_cached_prompt_prefix() -> None:
@@ -5025,10 +5059,7 @@ async def test_active_image_reserves_conservative_context_budget(monkeypatch, re
         attachment.file_root_id = session.id
         attachment.file_id = uuid4()
         attachment.file_revision = 1
-        monkeypatch.setattr(
-            "mato_loop_backend.providers.service._read_image_data_url",
-            lambda _attachment: "data:image/png;base64,AA==",
-        )
+        monkeypatch.setattr(service_module, "_read_media_source", lambda _: png())
     settings = _settings(compaction_trigger_ratio=0.95)
 
     plain_db = AsyncMock(spec=AsyncSession)
@@ -6564,9 +6595,9 @@ async def test_run_attachment_filter_precedes_dedup_and_provider_estimate(monkey
         reads.append(attachment)
         assert attachment["run_id"] == str(run_id)
         assert attachment["id"] == str(valid.attachments[0].id)
-        return "data:image/png;base64,AA=="
+        return png()
 
-    monkeypatch.setattr(service_module, "_read_image_data_url", read)
+    monkeypatch.setattr(service_module, "_read_media_source", read)
     model = _model(context_window_tokens=10_000, supports_image_input=True)
     estimate = _request_estimator(model)
     estimated = await estimate(projected)

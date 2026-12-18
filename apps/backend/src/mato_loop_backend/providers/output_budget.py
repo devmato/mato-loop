@@ -102,15 +102,30 @@ def allocate_output_tokens(
     return allocated
 
 
+def document_input_tokens(pages: int, characters: int, characters_per_token: float) -> int:
+    """PDFs supply a page image as well as text; Office inputs use extracted text."""
+    return max(UNKNOWN_INPUT_RESERVE_TOKENS, pages * IMAGE_INPUT_RESERVE_TOKENS + math.ceil(characters / characters_per_token))
+
+
+def fitting_documents(costs: dict[str, int], budget: int) -> set[str]:
+    admitted = set()
+    for key, tokens in costs.items():
+        if tokens <= budget:
+            admitted.add(key)
+            budget -= tokens
+    return admitted
+
+
 def estimate_request_input_tokens(
     body: dict[str, Any], characters_per_token: float = 4.0,
     *,
     reasoning_token_estimates: dict[int, int] | None = None,
+    document_tokens: tuple[int, ...] = (),
 ) -> int:
     """Estimate serialized input framing, instructions, tools, and continuation.
 
-    Media payloads are not text. Images reserve 2048 tokens each; audio/video
-    and unknown opaque continuation reserve 8192 each. Responses reasoning uses
+    Media payloads are not text. Images reserve 2048 tokens each; audio/video,
+    documents without estimates and unknown continuation reserve 8192 each. Responses reasoning uses
     source usage or an estimate based on encrypted length. These are heuristics,
     not upper bounds: duration, tokenization, and server templates are unknown.
     Transport metadata and generation options are deliberately excluded.
@@ -124,7 +139,8 @@ def estimate_request_input_tokens(
         raise ProviderError(
             "Invalid input token estimation ratio", code="provider.configurationInvalid"
         )
-    media_reserve = 0
+    # Each serialized document already receives the unknown-input floor below.
+    media_reserve = sum(tokens - UNKNOWN_INPUT_RESERVE_TOKENS for tokens in document_tokens)
 
     def without_payloads(value: Any, opaque_tokens: int | None = None) -> Any:
         nonlocal media_reserve
@@ -133,7 +149,12 @@ def estimate_request_input_tokens(
         if not isinstance(value, dict):
             return value
         kind = value.get("type")
-        if kind in ("image_url", "input_image", "image", "input_audio", "video_url"):
+        source = value.get("source")
+        if kind in ("image_url", "input_image", "image", "input_audio", "video_url", "input_file") or (
+            kind == "file" and isinstance(value.get("file"), dict) and "file_data" in value["file"]
+        ) or (
+            kind == "document" and isinstance(source, dict) and source.get("media_type") == "application/pdf"
+        ):
             media_reserve += (
                 IMAGE_INPUT_RESERVE_TOKENS
                 if kind in ("image_url", "input_image", "image")

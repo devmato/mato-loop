@@ -9,6 +9,7 @@ from typing import Literal
 from uuid import UUID
 
 from mato_loop_backend.media.audio_processing import split_wav_audio
+from mato_loop_backend.providers.adapters import supports_native_media
 from mato_loop_backend.settings.models import (
     AiSettings,
     LlmProviderConfig,
@@ -60,6 +61,14 @@ def resolve_chat_target(
     ):
         return None
     return ResolvedAnalysisModel(provider, model)
+
+
+def first_media_target(settings: AiSettings, modality: str, *model_ids: UUID | None) -> ResolvedAnalysisModel | None:
+    for model_id in dict.fromkeys(model_ids):
+        target = resolve_chat_target(settings, model_id) if model_id else None
+        if target and supports_native_media(target.provider, target.model, modality):
+            return target
+    return None
 
 
 async def transcribe_segments(audio: bytes, handler: TranscriptionHandler) -> list[TranscriptSegment]:

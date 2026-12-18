@@ -266,30 +266,40 @@ def _media_by_message(media: list[ProviderMedia]) -> dict[int, list[ProviderMedi
 
 
 def _media_marker(item: ProviderMedia) -> str:
+    label = "PDF" if item.modality == "pdf" else item.modality.capitalize()
     if item.status == "unsupported":
-        return "[Image attachment not sent to this model]"
-    return "[Image attachment unavailable]"
+        return f"[{label} attachment not sent to this model]"
+    return f"[{label} attachment unavailable]"
 
 
-def _media_context_marker(source_role: str) -> str:
+def _media_context_marker(source_role: str, media: list[ProviderMedia]) -> str:
     if source_role == "tool":
         return (
             "[Tool-result media for internal inspection. It belongs to the preceding tool "
             "result and is not a new user message or upload. Inspect it and correct the result "
             "if needed before replying.]"
         )
-    return "[Session image]"
+    return "[Session image]" if all(item.modality == "image" for item in media) else "[Session media]"
+
+
+def _file_part(item: ProviderMedia) -> dict[str, str]:
+    return {
+        "filename": f"document.{item.format}",
+        "file_data": f"data:{item.mime_type};base64,{item.data_base64}",
+    }
 
 
 def _chat_media_message(
     media: list[ProviderMedia], *, source_role: str
 ) -> dict[str, Any]:
     content: list[dict[str, Any]] = [
-        {"type": "text", "text": _media_context_marker(source_role)}
+        {"type": "text", "text": _media_context_marker(source_role, media)}
     ]
     for item in media:
         if item.modality == "video" and item.data_url:
             content.append({"type": "video_url", "video_url": {"url": item.data_url}})
+        elif item.modality == "pdf" and item.data_base64:
+            content.append({"type": "file", "file": _file_part(item)})
         elif item.modality == "audio" and item.data_base64 and item.format:
             content.append(
                 {
@@ -297,7 +307,7 @@ def _chat_media_message(
                     "input_audio": {"data": item.data_base64, "format": item.format},
                 }
             )
-        elif item.data_url:
+        elif item.modality == "image" and item.data_url:
             content.append({"type": "image_url", "image_url": {"url": item.data_url}})
         else:
             content.append({"type": "text", "text": _media_marker(item)})
@@ -416,6 +426,8 @@ def _responses_input(
     allowed_media = {"image"}
     if (continuation_scope or {}).get("adapterType") == "openai-codex":
         allowed_media.add("audio")
+    elif (continuation_scope or {}).get("adapterType") == "openai-compatible":
+        allowed_media.update(("pdf", "office"))
     if any(item.modality not in allowed_media for item in media or []):
         raise ProviderError(
             "Responses API transport does not support the native media input",
@@ -429,7 +441,7 @@ def _responses_input(
 
     def append_media(values: list[ProviderMedia], *, source_role: str) -> None:
         content: list[dict[str, Any]] = [
-            {"type": "input_text", "text": _media_context_marker(source_role)}
+            {"type": "input_text", "text": _media_context_marker(source_role, values)}
         ]
         for item in values:
             if item.modality == "audio" and item.data_base64:
@@ -437,7 +449,9 @@ def _responses_input(
                     "type": "input_audio",
                     "audio_url": f"data:{item.mime_type};base64,{item.data_base64}",
                 })
-            elif item.data_url:
+            elif item.modality in {"pdf", "office"} and item.data_base64:
+                content.append({"type": "input_file", **_file_part(item)})
+            elif item.modality == "image" and item.data_url:
                 content.append({"type": "input_image", "image_url": item.data_url})
             else:
                 content.append({"type": "input_text", "text": _media_marker(item)})

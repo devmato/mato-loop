@@ -650,6 +650,7 @@ def process_attachment(
         return ProcessingResult(
             info.mime_type,
             info.format,
+            metadata={"hasAudio": info.has_audio},
             duration_ms=info.duration_ms,
             width=info.width,
             height=info.height,
@@ -670,6 +671,7 @@ def process_attachment(
         }
         text, metadata = extractors[document_format](data, resolved)
         encoded = text.encode("utf-8")
+        metadata["textCharacters"] = len(text)
         return ProcessingResult(
             _DOCUMENT_FORMATS[document_format],
             document_format,

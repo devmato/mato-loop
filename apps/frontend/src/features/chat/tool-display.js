@@ -321,10 +321,11 @@ function normalizeDisplayItems(items) {
 }
 
 const READ_PROCESSING = {
+  chat_media: 'Direkt im Chatkontext',
   vision: 'Bildbeschreibung',
-  native_audio: 'Direkte Audioanalyse',
-  native_video: 'Direkte Videoanalyse',
-  native_audio_video: 'Direkte Audio- und Videoanalyse',
+  native_audio: 'Separate Audioanalyse',
+  native_video: 'Separate Videoanalyse',
+  native_audio_video: 'Separate Audio- und Videoanalyse',
   transcript_only: 'Nur Transkription',
   sampled_frames: 'Ausgewählte Einzelbilder'
 }

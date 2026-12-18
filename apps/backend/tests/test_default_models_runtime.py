@@ -939,7 +939,7 @@ async def test_title_generation_routes_current_images_in_one_request(
     assert "Quarterly revenue increased" in complete.await_args.kwargs["messages"][1][
         "content"
     ]
-    image_inputs = complete.await_args.kwargs["image_inputs"]
+    image_inputs = complete.await_args.kwargs["media_inputs"]
     if title_supports_images or fallback_enabled:
         assert len(image_inputs) == 1
         assert image_inputs[0].trust_level == "private"

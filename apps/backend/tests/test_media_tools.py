@@ -254,17 +254,17 @@ async def test_read_media_uses_authorized_source_and_fallback(tmp_path, monkeypa
     path = f"/work/{filename}" if location == "computer_absolute" else filename
     call = ToolCall("media", "read", {"root": "files" if location == "files" else "computer", "path": path})
     ctx = context(tmp_path, call)
-    ctx.media_question = "Wann beginnt die Musik?"
+    ctx.media.question = "Wann beginnt die Musik?"
     ctx.db.scalar.return_value = None
     if kind == "audio":
         ai = media_settings(ModelCapability.AUDIO_TRANSCRIPTION)
         data, mode = wav_bytes(), "transcript_only"
-        ctx.audio_analysis_target = lambda mode: resolve_audio_target(ai, active_model_id=None, speech=mode == "speech")
+        ctx.media.audio_target = lambda mode: resolve_audio_target(ai, active_model_id=None, speech=mode == "speech")
     else:
         provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
         model = ModelConfig(provider_id=provider.id, model_id="vision", supports_image_input=True)
         ai = AiSettings(providers=[provider], models=[model], video_model_id=model.id)
-        ctx.video_analysis_target = lambda size: (ResolvedAnalysisModel(provider, model), False)
+        ctx.media.video_target = lambda size: (ResolvedAnalysisModel(provider, model), False)
         data, mode = b"video", "sampled_frames"
         info = MediaInfo("mp4", "video/mp4", 240_000, 640, 360, 0, None)
         probe = MagicMock(return_value=info)
@@ -273,7 +273,7 @@ async def test_read_media_uses_authorized_source_and_fallback(tmp_path, monkeypa
     ctx.agent_profile_id = profile_id
     ctx.tool_settings, _ = await load_agent_profile_tools(ctx.db, ctx.session.user_id, profile_id, TrustLevel.PUBLIC)
     handler = AsyncMock(return_value={"mode": mode})
-    setattr(ctx, f"{kind}_analysis_handler", handler)
+    setattr(ctx.media, f"{kind}_analysis", handler)
     if location == "files":
         ctx.root_files.create_file("session", filename, BytesIO(data), max_bytes=len(data))
     else:
@@ -283,7 +283,7 @@ async def test_read_media_uses_authorized_source_and_fallback(tmp_path, monkeypa
         )
     result = await tool_registry.execute(call, ctx)
     assert result.metadata.get("processingMode") == mode, result.content
-    assert handler.await_args.args[0] == data and handler.await_args.args[-1] == ctx.media_question
+    assert handler.await_args.args[0] == data and handler.await_args.args[-1] == ctx.media.question
     if kind == "video":
         probe.assert_called_once_with(data)
         assert handler.await_args.args[2:4] == (info, "overview")
@@ -292,22 +292,27 @@ async def test_read_media_uses_authorized_source_and_fallback(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("profile_id", [PLAN_PROFILE_ID, BUILD_PROFILE_ID])
-async def test_native_audio_read_needs_only_file_access(tmp_path, monkeypatch, profile_id):
-    call = ToolCall("media", "read", {"root": "files", "path": "piano.wav"})
+@pytest.mark.parametrize("kind", ["audio", "video"])
+async def test_native_media_read_needs_only_file_access(tmp_path, monkeypatch, profile_id, kind):
+    filename, data = ("piano.wav", wav_bytes()) if kind == "audio" else ("clip.mp4", b"video")
+    if kind == "video":
+        info = MediaInfo("mp4", "video/mp4", 8_000, 640, 360, 0, 1)
+        monkeypatch.setattr("mato_loop_backend.tools.media.probe_media", lambda data: info)
+    call = ToolCall("media", "read", {"root": "files", "path": filename})
     ctx = context(tmp_path, call)
     ctx.db.scalar.return_value = None
-    ctx.root_files.create_file("session", "piano.wav", BytesIO(wav_bytes()), max_bytes=1024)
+    ctx.root_files.create_file("session", filename, BytesIO(data), max_bytes=1024)
     provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
-    model = ModelConfig(provider_id=provider.id, model_id="audio", input_modalities={"audio"})
+    model = ModelConfig(provider_id=provider.id, model_id=kind, input_modalities={kind, "audio"})
     ai = AiSettings(providers=[provider], models=[model])
     mock_settings_load(monkeypatch, ToolSettings(tool_availability={"transcribe_audio": False}), ai)
     ctx.model_id = model.id
     ctx.agent_profile_id = profile_id
     ctx.tool_settings, _ = await load_agent_profile_tools(ctx.db, ctx.session.user_id, profile_id, TrustLevel.PUBLIC)
-    ctx.audio_analysis_target = lambda mode: resolve_audio_target(ai, active_model_id=model.id, speech=mode == "speech")
-    ctx.audio_analysis_handler = AsyncMock(return_value={"mode": "native_audio"})
+    ctx.media.chat_target = ResolvedAnalysisModel(provider, model)
     result = await tool_registry.execute(call, ctx)
-    assert result.metadata.get("processingMode") == "native_audio", result.content
+    assert [(a.kind, a.presentation, a.data) for a in result.attachments] == [(kind, "internal", data)], result.content
+    assert result.metadata["processingMode"] == "chat_media"
     ctx.ask_handler.assert_awaited_once()
 
 
@@ -337,13 +342,13 @@ async def test_read_respects_transcription_switch_and_approvals(tmp_path, monkey
     ctx = context(tmp_path, call)
     ctx.tool_settings = settings
     ctx.db.scalar.return_value = None
-    ctx.audio_analysis_target = lambda mode: resolve_audio_target(ai, active_model_id=None, speech=mode == "speech")
+    ctx.media.audio_target = lambda mode: resolve_audio_target(ai, active_model_id=None, speech=mode == "speech")
     handler = AsyncMock()
-    setattr(ctx, f"{kind}_analysis_handler", handler)
+    setattr(ctx.media, f"{kind}_analysis", handler)
     if kind == "video":
         info = MediaInfo("mp4", "video/mp4", 8_000, 640, 360, 0, 1)
         monkeypatch.setattr("mato_loop_backend.tools.media.probe_media", lambda data: info)
-        ctx.video_analysis_target = lambda size: (ResolvedAnalysisModel(ai.providers[0], ai.models[0]), False)
+        ctx.media.video_target = lambda size: (ResolvedAnalysisModel(ai.providers[0], ai.models[0]), False)
     ctx.ask_handler.side_effect = [PermissionDecision.ALLOW, PermissionDecision.DENY]
     ctx.root_files.create_file("session", filename, BytesIO(wav_bytes() if kind == "audio" else b"video"), max_bytes=1024)
     result = await tools.execute(call, ctx)

@@ -520,7 +520,6 @@ VIDEO_READ_EXCHANGE = _exchange(
         "width": 1920,
         "height": 1080,
         "audioStatus": "transcribed",
-        "audioQuality": "not_assessed",
         "visualSegments": [
             {
                 "startMs": 0,

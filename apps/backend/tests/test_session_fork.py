@@ -19,7 +19,7 @@ from mato_loop_backend.agent.projection import (
 )
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
-from mato_loop_backend.media.attachments import AttachmentService, latest_image_references
+from mato_loop_backend.media.attachments import AttachmentService, latest_media_references
 from mato_loop_backend.models import (
     AgentRun,
     ChatSession,
@@ -313,7 +313,7 @@ def test_foreign_image_revisions_keep_only_the_current_image_visible(tmp_path):
         id=uuid4(), kind="image", file_root_id=foreign_id, file_id=item.file_id, file_revision=item.revision,
         file_path=item.path, size_bytes=item.size_bytes, sha256=item.sha256,
     ), source_id, target, uuid4(), imported) for item in (old, files.working_revision("image.png"))]
-    projected = latest_image_references([
+    projected = latest_media_references([
         message_dict(Message(session_id=target_id, role="user", content="Image", attachments=[item])) for item in copied
     ])
     by_id = {str(item.id): item for item in copied}

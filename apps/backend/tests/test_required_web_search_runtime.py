@@ -29,6 +29,7 @@ import mato_loop_backend.agent.titles as mock_agent_titles
 import mato_loop_backend.agent.video_analysis as video_analysis
 import mato_loop_backend.memory as memory
 import mato_loop_backend.permissions.requests as mock_permissions_requests
+from mato_loop_backend.agent.audio_analysis import prepare_audio
 from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.research import _linked_research_source_ids
 from mato_loop_backend.agent.run_contracts import (
@@ -889,7 +890,7 @@ async def test_openscad_contact_sheet_is_required_for_active_vision_model(monkey
     assert verifier["tool_choice"] == "none"
     assert verifier["max_output_tokens"] == 512
     assert verifier["safety_reserve_tokens"] == 128
-    assert [image.data for image in verifier["image_inputs"]] == [
+    assert [image.data for image in verifier["media_inputs"]] == [
         b"png",
         b"reference-0.png",
         b"drawing-page-2.jpg",
@@ -1063,7 +1064,7 @@ async def test_text_model_marks_or_runs_openscad_visual_verification(
         else ["local-model", "local-model", "local-model", "local-model"]
     )
     if vision_fallback:
-        assert [image.data for image in requests[2]["image_inputs"]] == [
+        assert [image.data for image in requests[2]["media_inputs"]] == [
             b"png",
             *(f"reference-{position}".encode() for position in range(7)),
         ]
@@ -1185,7 +1186,7 @@ async def test_openscad_uses_current_request_with_public_active_vision_model(mon
         "local-model",
     ]
     assert requests[1]["target_trust_level"] == TrustLevel.PUBLIC
-    assert requests[1]["image_inputs"][0].trust_level == source_trust.value
+    assert requests[1]["media_inputs"][0].trust_level == source_trust.value
     assert json.loads(requests[1]["messages"][1]["content"])["recentRequests"] == [
         {"messageId": str(records[0].id), "content": "Aktuelle Frage"},
     ]
@@ -1370,7 +1371,7 @@ async def test_each_successful_openscad_preview_runs_a_verifier(monkeypatch) -> 
         "vision-model",
         "local-model",
     ]
-    assert [request["image_inputs"][0].data for request in (requests[1], requests[3])] == [
+    assert [request["media_inputs"][0].data for request in (requests[1], requests[3])] == [
         b"one",
         b"two",
     ]
@@ -2966,8 +2967,8 @@ async def test_pdf_vision_prefers_active_model_then_configured_fallback(
         ai.models[0].trust_level = TrustLevel.PRIVATE
 
     async def execute(_call, context, _tool):
-        assert context.pdf_vision_handler is not None
-        extracted = await context.pdf_vision_handler([(1, b"jpeg")], False)
+        assert context.media.pdf_vision is not None
+        extracted = await context.media.pdf_vision([(1, b"jpeg")], False)
         return ToolResult.json({"content": extracted[1]})
 
     tool_registry._execute_definition.side_effect = execute
@@ -2976,11 +2977,11 @@ async def test_pdf_vision_prefers_active_model_then_configured_fallback(
 
     assert len(requests) == 3
     assert requests[1]["target_trust_level"] == TrustLevel.PUBLIC
-    assert requests[1]["image_inputs"][0].trust_level == ("private" if private_active else "public")
+    assert requests[1]["media_inputs"][0].trust_level == ("private" if private_active else "public")
     assert requests[1]["model"].model_id == expected_model
     assert requests[1]["tool_choice"] == "none"
-    assert requests[1]["image_inputs"][0].message_index == 1
-    assert requests[1]["image_inputs"][0].data == b"jpeg"
+    assert requests[1]["media_inputs"][0].message_index == 1
+    assert requests[1]["media_inputs"][0].data == b"jpeg"
 
 
 async def test_private_pdf_pages_use_public_active_vision_model(monkeypatch) -> None:
@@ -3007,8 +3008,8 @@ async def test_private_pdf_pages_use_public_active_vision_model(monkeypatch) -> 
     )
 
     async def execute(_call, context, _tool):
-        assert context.pdf_vision_handler is not None
-        extracted = await context.pdf_vision_handler([(1, b"jpeg")], True)
+        assert context.media.pdf_vision is not None
+        extracted = await context.media.pdf_vision([(1, b"jpeg")], True)
         return ToolResult.json({"content": extracted[1]})
 
     tool_registry._execute_definition.side_effect = execute
@@ -3017,7 +3018,7 @@ async def test_private_pdf_pages_use_public_active_vision_model(monkeypatch) -> 
 
     assert requests[1]["model"].model_id == "local-model"
     assert requests[1]["target_trust_level"] == TrustLevel.PUBLIC
-    assert requests[1]["image_inputs"][0].trust_level == TrustLevel.PRIVATE.value
+    assert requests[1]["media_inputs"][0].trust_level == TrustLevel.PRIVATE.value
 
 
 async def test_text_only_read_uses_configured_vision_for_image(monkeypatch, tmp_path):
@@ -3044,7 +3045,7 @@ async def test_text_only_read_uses_configured_vision_for_image(monkeypatch, tmp_
     tool_registry._execute_definition.side_effect = execute
     await AgentRuntime._execute_loop(db, run)
     assert requests[1]["model"].model_id == "vision-model"
-    assert requests[1]["image_inputs"][0].mime_type == "image/png"
+    assert requests[1]["media_inputs"][0].mime_type == "image/png"
     assert requests[1]["messages"][1]["content"] == "Aktuelle Frage"
     assert json.loads(_tool_messages(db)[0].content)["visualDescription"] == "Zwei Kreise"
 
@@ -3075,13 +3076,14 @@ async def test_native_media_uses_loaded_runtime_safety(monkeypatch, kind) -> Non
                 audio.setsampwidth(2)
                 audio.setframerate(8_000)
                 audio.writeframes(b"\x00\x00" * 80)
-            return ToolResult.json(await context.audio_analysis_handler(
-                buffer.getvalue(), "audio/wav", "audio.wav", TrustLevel.PUBLIC,
-                "overview", context.media_question,
+            data = buffer.getvalue()
+            return ToolResult.json(await context.media.audio_analysis(
+                data, await prepare_audio(data, "audio/wav", "audio.wav"), TrustLevel.PUBLIC,
+                "overview", context.media.question,
             ))
-        return ToolResult.json(await context.video_analysis_handler(
+        return ToolResult.json(await context.media.video_analysis(
             b"video", TrustLevel.PUBLIC, MediaInfo("mp4", "video/mp4", 8_000, 640, 360, 0, None),
-            "overview", context.media_question,
+            "overview", context.media.question,
         ))
 
     tool_registry._execute_definition.side_effect = execute
@@ -3122,8 +3124,8 @@ async def test_video_frames_are_analyzed_in_provider_sized_batches(monkeypatch) 
     )
 
     async def execute(_call, context, _tool):
-        assert context.video_analysis_handler is not None
-        result = await context.video_analysis_handler(
+        assert context.media.video_analysis is not None
+        result = await context.media.video_analysis(
             b"video", TrustLevel.PUBLIC, info, "overview", None
         )
         assert [
@@ -3136,10 +3138,10 @@ async def test_video_frames_are_analyzed_in_provider_sized_batches(monkeypatch) 
 
     await AgentRuntime._execute_loop(db, run)
 
-    image_requests = [request for request in requests if request.get("image_inputs")]
-    assert [len(request["image_inputs"]) for request in image_requests] == [4, 4]
+    image_requests = [request for request in requests if request.get("media_inputs")]
+    assert [len(request["media_inputs"]) for request in image_requests] == [4, 4]
     assert all(
-        {image.message_index for image in request["image_inputs"]} == {1}
+        {image.message_index for image in request["media_inputs"]} == {1}
         for request in image_requests
     )
     assert all(
@@ -3154,5 +3156,5 @@ async def test_video_frames_are_analyzed_in_provider_sized_batches(monkeypatch) 
         for request in image_requests
     )
     assert [
-        image.data for request in image_requests for image in request["image_inputs"]
+        image.data for request in image_requests for image in request["media_inputs"]
     ] == [frame.data for frame in frames]

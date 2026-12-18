@@ -632,7 +632,7 @@ def message_payload(
                 "durationMs": attachment.duration_ms,
                 "metadata": {
                     key: value for key, value in (attachment.metadata_json or {}).items()
-                    if key not in {"toolOutputPresentation", "mediaEvicted"}
+                    if key not in {"toolOutputPresentation", "mediaEvicted", "mediaInput"}
                 },
                 "fileRootId": str(attachment.file_root_id) if attachment.file_root_id else None,
                 "fileId": str(attachment.file_id) if attachment.file_id else None,

@@ -58,7 +58,7 @@ function modelValue(model, camelKey, snakeKey) {
   return DEFAULT_MODEL_RUNTIME[camelKey]
 }
 
-const INPUT_MODALITIES = new Set(['text', 'image', 'audio', 'video'])
+const INPUT_MODALITIES = new Set(['text', 'image', 'audio', 'video', 'pdf', 'office'])
 
 function modelInputModalities(model) {
   const value = model?.inputModalities

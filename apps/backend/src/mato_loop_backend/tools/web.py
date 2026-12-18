@@ -193,7 +193,7 @@ async def _webfetch(arguments: WebFetchArguments, context: ToolContext) -> ToolR
             public_addresses_only=access.public_addresses_only,
             authorize_url=authorize_url,
             max_response_bytes=access.max_response_mib * 1024 * 1024,
-            pdf_vision_handler=context.pdf_vision_handler,
+            pdf_vision_handler=context.media.pdf_vision,
             pdf_pages=arguments.pdf_pages,
             user_agent=access.user_agent,
         )

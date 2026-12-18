@@ -4,7 +4,6 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.interaction_context import is_current_user_record
 from mato_loop_backend.agent.run_support import (
     OPENSCAD_VISION_REQUEST_MAX_CHARACTERS,
@@ -20,14 +19,9 @@ from mato_loop_backend.media.attachments import (
 from mato_loop_backend.models import AgentRun, ChatSession, Message
 from mato_loop_backend.providers.base import (
     MAX_PROVIDER_IMAGE_BYTES,
-    select_provider_images,
+    select_provider_media,
 )
-from mato_loop_backend.settings import AiSettings, effective_model_trust
-from mato_loop_backend.settings.models import (
-    LlmProviderConfig,
-    ModelConfig,
-    TrustLevel,
-)
+from mato_loop_backend.settings.models import TrustLevel
 
 
 async def verify_preview(
@@ -38,13 +32,8 @@ async def verify_preview(
     session: ChatSession,
     records: list[Message],
     projected_messages: list[dict[str, Any]],
-    model: ModelConfig,
-    provider: LlmProviderConfig,
-    ai_settings: AiSettings,
-    fallback_vision_model: ModelConfig | None,
-    model_trust_level: TrustLevel,
     tool_trust_level: TrustLevel,
-    analyze_image_batch: Callable[..., Awaitable[str]],
+    analyze_image_batch: Callable[..., Awaitable[str]] | None,
 ) -> str:
     try:
         render_payload = json.loads(content)
@@ -62,20 +51,9 @@ async def verify_preview(
             or any(item.trust_level == TrustLevel.PRIVATE.value for item in requests)
             else TrustLevel.PUBLIC
         )
-        verification_target = None
-        if model.supports_image_input:
-            verification_target = (model, provider, model_trust_level)
-        elif fallback_vision_model is not None and fallback_vision_model.supports_image_input:
-            fallback_provider = run_support._provider_for_model(ai_settings, fallback_vision_model)
-            if fallback_provider is not None:
-                verification_target = (
-                    fallback_vision_model,
-                    fallback_provider,
-                    effective_model_trust(fallback_provider, fallback_vision_model),
-                )
         references = []
         reference_inputs = []
-        if contact_sheet is not None and verification_target is not None:
+        if contact_sheet is not None and analyze_image_batch is not None:
             attachment_service = AttachmentService(run_id=run.id)
             image_bytes = len(contact_sheet)
             parallel = {str(item.id) for item in records if getattr(item, "_parallel_history", False)}
@@ -84,10 +62,10 @@ async def verify_preview(
                 for record in records if str(record.id) not in parallel
                 for attachment in model_attachments(record)
             }
-            selected_references = select_provider_images(
+            selected_references = select_provider_media(
                 [item for item in projected_messages if item.get("source_message_id") not in parallel],
                 allowed_categories=frozenset({"user_upload", "downloaded"}),
-                max_images=7,
+                max_items=7,
                 max_bytes=max(0, MAX_PROVIDER_IMAGE_BYTES - image_bytes),
             )
             for selected_reference in selected_references:
@@ -115,7 +93,6 @@ async def verify_preview(
                         ),
                     }
                 )
-                image_bytes += len(reference)
                 if attachment_trust == TrustLevel.PRIVATE.value:
                     source_trust = TrustLevel.PRIVATE
             try:
@@ -150,7 +127,6 @@ async def verify_preview(
                     source_trust,
                     OPENSCAD_VISION_SYSTEM_PROMPT,
                     max_output_tokens=512,
-                    candidates=(verification_target,),
                 )
                 parsed_analysis = OpenScadVisionResult.model_validate_json(analysis)
                 verdict = parsed_analysis.verdict

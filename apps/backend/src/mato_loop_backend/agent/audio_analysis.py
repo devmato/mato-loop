@@ -12,21 +12,20 @@ from mato_loop_backend.agent.media_analysis import (
     AudioAnalysisMode,
     ResolvedAnalysisModel,
     TranscriptionHandler,
-    resolve_chat_target,
+    first_media_target,
     transcribe_segments,
 )
 from mato_loop_backend.media.audio_processing import AudioSegment, split_wav_audio
 from mato_loop_backend.media.processing import (
     AttachmentProcessingLimits,
+    ProcessingResult,
     process_attachment,
 )
-from mato_loop_backend.providers.adapters import supports_native_media
 from mato_loop_backend.providers.base import MAX_PROVIDER_AUDIO_BYTES
 from mato_loop_backend.providers.media import resolve_media_target
 from mato_loop_backend.settings.models import (
     AiSettings,
     ModelCapability,
-    ModelInputModality,
     TrustLevel,
 )
 
@@ -61,17 +60,20 @@ def resolve_audio_target(
             settings, ModelCapability.AUDIO_TRANSCRIPTION, active_model_id=active_model_id,
         )
         return ResolvedAnalysisModel(*target) if target else None
-    for model_id in dict.fromkeys((active_model_id, settings.audio_analysis_model_id)):
-        target = resolve_chat_target(settings, model_id)
-        if target is not None and supports_native_media(
-            target.provider, target.model, ModelInputModality.AUDIO,
-        ):
-            return target
-    return None
+    return first_media_target(settings, "audio", active_model_id, settings.audio_analysis_model_id)
+
+
+async def prepare_audio(data: bytes, mime_type: str, filename: str) -> ProcessingResult:
+    processed = await asyncio.to_thread(
+        process_attachment, data, kind="audio", mime_type=mime_type, filename=filename,
+        limits=AttachmentProcessingLimits(max_media_bytes=MAX_AUDIO_ANALYSIS_BYTES),
+    )
+    assert processed is not None
+    return processed
 
 
 async def analyze_audio(
-    data: bytes, *, mime_type: str, filename: str, source_trust: TrustLevel,
+    data: bytes, *, processed: ProcessingResult, source_trust: TrustLevel,
     analysis_mode: AudioAnalysisMode, focus: str | None,
     native_handler: NativeAudioHandler | None,
     transcription_handler: TranscriptionHandler | None,
@@ -80,18 +82,13 @@ async def analyze_audio(
     speech = analysis_mode == "speech"
     if (speech and transcription_handler is None) or (not speech and native_handler is None):
         raise AudioAnalysisError("audio.transcriptionUnavailable" if speech else "audio.analysisUnavailable")
-    processed = await asyncio.to_thread(
-        process_attachment, data, kind="audio", mime_type=mime_type, filename=filename,
-        limits=AttachmentProcessingLimits(max_media_bytes=MAX_AUDIO_ANALYSIS_BYTES),
-    )
-    assert processed is not None and processed.duration_ms is not None
+    assert processed.duration_ms is not None
     wav = processed.derived_files.get("audio.wav", data)
     result: dict[str, Any] = {
         "mode": "transcript_only" if speech else "native_audio",
         "analysisMode": analysis_mode,
         "durationMs": processed.duration_ms,
         "audioStatus": "transcribed" if speech else "analyzed",
-        "audioQuality": "not_assessed",
         "timestampPrecision": "segment_bounds" if speech else "estimated",
         "transcriptSegments": [],
         "audioSegments": [],

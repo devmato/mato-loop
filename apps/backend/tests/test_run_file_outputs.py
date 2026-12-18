@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import wave
 import zipfile
@@ -11,7 +12,7 @@ from uuid import uuid4
 
 import pytest
 from context_helpers import _build_context
-from PIL import Image
+from document_helpers import png
 from runtime_helpers import _runtime_setup
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,7 +37,7 @@ from mato_loop_backend.integrations.openscad.adapter import _zip_project
 from mato_loop_backend.media.attachments import (
     AttachmentError,
     AttachmentService,
-    latest_image_references,
+    latest_media_references,
     pending_attachments,
 )
 from mato_loop_backend.models import (
@@ -65,12 +66,6 @@ from mato_loop_backend.settings import (
 from mato_loop_backend.settings.models import IntegrationInstance, LlmProviderConfig, ModelConfig
 from mato_loop_backend.tools.arguments import ProvideFileArguments
 from mato_loop_backend.tools.contracts import ToolAttachment, ToolResult
-
-
-def png(color):
-    output = BytesIO()
-    Image.new("RGB", (3, 2), color).save(output, format="PNG")
-    return output.getvalue()
 
 
 def tool_message(session, run_id):
@@ -312,13 +307,10 @@ async def test_superseded_pending_images_do_not_exhaust_context_or_provider_budg
     assert {
         item["id"] for message in context.messages for item in message.get("attachments", [])
     } == expected_ids
-    expected_urls = {
-        provider_service._read_image_data_url(message_dict(records[index])["attachments"][0])
-        for index in (2, len(records) - 1)
-    }
+    expected_urls = {"data:image/png;base64," + base64.b64encode(png((i * 20, 20, 30))).decode() for i in (0, 8)}
     for messages in (raw, context.messages):
         _, media = await provider_service._provider_projection(
-            messages, supports_image_input=True
+            messages, modalities=frozenset({"image"})
         )
         assert len(media) == 2
         assert {item.data_url for item in media} == expected_urls
@@ -326,7 +318,7 @@ async def test_superseded_pending_images_do_not_exhaust_context_or_provider_budg
     assert sum(len(message["attachments"]) for message in raw) == 9
     raw[-1]["attachments"][0]["sha256"] = "0" * 64
     _, media = await provider_service._provider_projection(
-        raw, supports_image_input=True
+        raw, modalities=frozenset({"image"})
     )
     assert sorted(item.status for item in media) == ["ready", "unavailable"]
 
@@ -345,7 +337,7 @@ def test_latest_image_filter_uses_source_order_for_compacted_references():
         },
         {"role": "tool", "attachments": [{**identity, "id": "old", "source_order": 3}]},
     ]
-    filtered = latest_image_references(messages)
+    filtered = latest_media_references(messages)
     assert filtered[0]["attachments"][0]["id"] == "new"
     assert filtered[1]["attachments"] == []
     assert messages[1]["attachments"][0]["id"] == "old"
@@ -367,7 +359,7 @@ def test_inactive_run_draft_cannot_displace_published_image_reference():
             ],
         },
     ]
-    filtered = latest_image_references(messages, run_id=uuid4())
+    filtered = latest_media_references(messages, run_id=uuid4())
     assert filtered[0]["attachments"][0]["id"] == "published"
     assert filtered[1]["attachments"] == []
 
@@ -404,19 +396,17 @@ async def test_pending_images_edit_in_place_project_and_finalize_once(tmp_path, 
     assert first.file_path in projected["content"]
     assert projected["attachments"][0]["run_id"] == str(run_id)
     monkeypatch.setattr(provider_service, "AttachmentService", lambda: service)
-    assert provider_service._read_image_data_url(projected["attachments"][0]).startswith(
-        "data:image/png;base64,"
-    )
+    assert provider_service._read_media_source(projected["attachments"][0]) == png("red")
     transported, media = await provider_service._provider_projection(
         [{"role": "user", "content": "Inspect the image."}, projected],
-        supports_image_input=True,
+        modalities=frozenset({"image"}),
     )
     assert "attachments" not in transported[1]
     assert media[0].status == "ready"
     record_media_evictions([first_message], {str(first.id)})
     _, replay = await provider_service._provider_projection(
         [{"role": "user", "content": "Continue."}, message_dict(first_message)],
-        supports_image_input=True,
+        modalities=frozenset({"image"}),
     )
     assert replay == []
 
@@ -443,7 +433,7 @@ async def test_pending_images_edit_in_place_project_and_finalize_once(tmp_path, 
     with pytest.raises(AttachmentError, match="attachment.notFound"):
         await service.read_image(first, session.id, current_only=True)
     with pytest.raises(AttachmentError):
-        provider_service._read_image_data_url(projected["attachments"][0])
+        provider_service._read_media_source(projected["attachments"][0])
     with pytest.raises(AttachmentError):
         await service.read_image(second, uuid4(), current_only=True)
     wrong_run = SimpleNamespace(**{**vars(second), "run_id": uuid4()})
@@ -783,10 +773,10 @@ async def test_images_keep_their_serialized_prefix_after_run_finalization(tmp_pa
 
         messages, selected = ContextManager.provider_inputs(
             _projection_messages("Stable", None, records, attachment_service=service),
-            model=model, evicted=set(), active_run_id=active_run_id,
+            modalities=frozenset({"image"}), evicted=set(), active_run_id=active_run_id,
         )
         prepared = await provider_service.ProviderService.prepare_request(
-            provider=provider, model=model, messages=messages, selected_images=selected, tools=[],
+            provider=provider, model=model, messages=messages, selected_media=selected, tools=[],
             pseudonymization_enabled=protected, pseudonymization_key=b"p" * 32,
         )
         return (provider_service._chat_body(prepared.request)["messages"],
@@ -936,7 +926,7 @@ async def test_runtime_two_previews_are_internal_and_explicit_stl_is_retained(
     assert public.list_revisions("model.scad")[0].revision == 1
     assert source.provider_data["_matoloop"]["fileOutputsPending"] is False
     assert [item.filename for item in attachments] == (["model.stl"] if export_stl else [])
-    assert len([item for item in requests if item.get("image_inputs")]) == 2
+    assert len([item for item in requests if item.get("media_inputs")]) == 2
     assert projections[0]["attachment_service"].run_id == run.id
     for message in records:
         if message.role == "tool" and (message.tool_call_id or "").startswith("preview-"):
@@ -1128,6 +1118,50 @@ async def test_foreign_live_reference_cannot_be_read_or_published(tmp_path):
     assert message.provider_data["_matoloop"]["fileOutputsHidden"] is True
 
 
+def wav_clip():
+    output = BytesIO()
+    with wave.open(output, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(8000)
+        audio.writeframes(b"\0\0" * 80)
+    return output.getvalue()
+
+
+async def test_codex_replays_audio_at_its_source_but_not_voice_messages(tmp_path, monkeypatch):
+    from mato_loop_backend.agent.context import ContextManager
+
+    session = ChatSession(id=uuid4(), user_id=uuid4())
+    storage = SessionStorage(tmp_path / "sessions")
+    storage.provision(session.id)
+    service = AttachmentService(storage)
+    monkeypatch.setattr(provider_service, "AttachmentService", lambda: service)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = session
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-codex")
+    model = ModelConfig(provider_id=provider.id, model_id="audio", input_modalities={"text", "audio"})
+    user = Message(id=uuid4(), session_id=session.id, role="user", content="Compare.", attachments=[])
+    for index, voice in enumerate((True, False)):
+        user.attachments.append(await service.create_audio(
+            db, user, wav_clip(), "audio/wav", position=index, metadata={"voiceMessage": voice},
+        ))
+    records = [user]
+
+    async def wire():
+        messages, selected = ContextManager.provider_inputs(
+            _projection_messages("Stable", None, records), modalities=frozenset({"audio"}), evicted=set(),
+        )
+        prepared = await provider_service.ProviderService.prepare_request(
+            provider=provider, model=model, messages=messages, selected_media=selected, tools=[],
+        )
+        return provider_service._responses_body(prepared.request)["input"]
+
+    before = await wire()
+    assert json.dumps(before).count("data:audio/wav;base64,") == 1
+    records.append(Message(id=uuid4(), session_id=session.id, role="user", content="Check the ending."))
+    assert (await wire())[:len(before)] == before
+
+
 async def test_pending_audio_and_image_tools_use_owned_live_sources(tmp_path, monkeypatch):
     session = ChatSession(id=uuid4(), user_id=uuid4(), title="Test")
     run_id = uuid4()
@@ -1137,16 +1171,11 @@ async def test_pending_audio_and_image_tools_use_owned_live_sources(tmp_path, mo
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = session
     message = tool_message(session, run_id)
-    audio_output = BytesIO()
-    with wave.open(audio_output, "wb") as audio:
-        audio.setnchannels(1)
-        audio.setsampwidth(2)
-        audio.setframerate(8000)
-        audio.writeframes(b"\0\0" * 80)
+    audio_output = wav_clip()
     attachment = await service.create_audio(
         db,
         message,
-        audio_output.getvalue(),
+        audio_output,
         "audio/wav",
         filename="voice.wav",
         position=0,
@@ -1166,7 +1195,7 @@ async def test_pending_audio_and_image_tools_use_owned_live_sources(tmp_path, mo
     assert attachment.file_revision is None
     assert (
         await service.read_audio(attachment, session.id, current_only=True)
-        == audio_output.getvalue()
+        == audio_output
     )
     db.scalar.return_value = None
     db.scalars.return_value = Mock(all=Mock(return_value=[message]))
@@ -1206,7 +1235,7 @@ async def test_pending_audio_and_image_tools_use_owned_live_sources(tmp_path, mo
             context, context.root_files, "session", attachment.file_path, kinds={"audio", "video"}, limit=1024,
         )
 
-    assert (await load_audio()).data == audio_output.getvalue()
+    assert (await load_audio()).data == audio_output
     context.run_id = uuid4()
     monkeypatch.setattr(mock_media_files, "AttachmentService", AttachmentService)
     with pytest.raises(AttachmentError):

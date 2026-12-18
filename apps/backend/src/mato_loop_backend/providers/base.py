@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from mato_loop_backend.error_contract import safe_provider_error_code
+from mato_loop_backend.media.processing import claimed_document_format
 from mato_loop_backend.settings.models import ReasoningEffort
 
 if TYPE_CHECKING:
@@ -21,6 +22,10 @@ MAX_PROVIDER_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_PROVIDER_AUDIO_BYTES = 25 * 1024 * 1024
 MAX_PROVIDER_VIDEO_BYTES = 50 * 1024 * 1024
 MAX_PROVIDER_MEDIA_INPUTS = 4
+MAX_PROVIDER_PDF_PAGES = 100
+AUDIO_SEGMENT_SECONDS = 120
+PROVIDER_VIDEO_MIMES = {"video/mp4", "video/mpeg", "video/quicktime", "video/webm"}
+MediaKind = Literal["image", "audio", "video", "pdf", "office"]
 HOST_RUNTIME_CONTEXT = "_matoloopRuntimeContext"
 
 # Provider fields are untrusted; even a code or parameter can contain user text.
@@ -76,31 +81,24 @@ class ProviderMedia:
     mime_type: str
     data_url: str | None = field(default=None, repr=False)
     status: str = "unavailable"
-    modality: Literal["image", "audio", "video"] = "image"
+    modality: MediaKind = "image"
     data_base64: str | None = field(default=None, repr=False)
     format: str | None = None
 
 
 @dataclass(slots=True)
-class ProviderImageInput:
-    message_index: int
-    data: bytes = field(repr=False)
-    trust_level: Literal["public", "private"]
-    mime_type: str = "image/jpeg"
-    filename: str | None = None
-
-
-@dataclass(slots=True)
 class ProviderMediaInput:
+    """Transient helper input. Documents use verified attachment references."""
+
     message_index: int
     data: bytes = field(repr=False)
     mime_type: str
     trust_level: Literal["public", "private"]
-    modality: Literal["audio", "video"]
+    modality: Literal["image", "audio", "video"] = "image"
 
 
 @dataclass(slots=True)
-class ProviderImageSelection:
+class ProviderMediaSelection:
     message_index: int
     attachment: dict[str, Any]
 
@@ -127,18 +125,48 @@ def ends_with_user_turn(messages: list[dict[str, Any]]) -> bool:
     return last is not None and last.get("role") == "user"
 
 
-def select_provider_images(
+def native_attachment_kind(
+    kind: str, mime_type: str, size_bytes: int, duration_ms: int | None = None,
+) -> MediaKind | None:
+    """Only a complete input that fits one provider part can bypass analysis."""
+    if type(size_bytes) is not int or size_bytes <= 0:
+        return None
+    if kind == "image" and size_bytes <= MAX_PROVIDER_IMAGE_BYTES:
+        return "image"
+    if kind == "document" and size_bytes <= MAX_PROVIDER_IMAGE_BYTES:
+        if fmt := claimed_document_format(mime_type, ""):
+            return "pdf" if fmt == "pdf" else "office"
+    if kind == "audio" and size_bytes <= MAX_PROVIDER_AUDIO_BYTES and (
+        type(duration_ms) is int and 0 < duration_ms <= AUDIO_SEGMENT_SECONDS * 1000
+    ):
+        return "audio"
+    if kind == "video" and size_bytes <= MAX_PROVIDER_VIDEO_BYTES and mime_type in PROVIDER_VIDEO_MIMES:
+        return "video"
+    return None
+
+
+def eligible_modality(item: dict, modalities: frozenset[str]) -> MediaKind | None:
+    if item.get("media_evicted") or (item.get("has_audio") and "audio" not in modalities):
+        return None
+    kind = native_attachment_kind(
+        item.get("kind"), item.get("mime_type"), item.get("size_bytes"), item.get("duration_ms"),
+    )
+    return kind if kind in modalities else None
+
+
+def select_provider_media(
     messages: list[dict[str, Any]],
     *,
+    modalities: frozenset[str] = frozenset({"image"}),
     allowed_categories: frozenset[str] | None = None,
-    max_images: int = MAX_PROVIDER_IMAGES,
-    max_bytes: int = MAX_PROVIDER_IMAGE_BYTES,
+    max_items: int = MAX_PROVIDER_IMAGES,
+    max_bytes: int = MAX_PROVIDER_VIDEO_BYTES,
     evicted: set[str] | None = None,
     active_run_id: str | None = None,
-) -> list[ProviderImageSelection]:
+) -> list[ProviderMediaSelection]:
     """Admit each upload or tool exchange as a batch, independent of message text."""
     latest_user = latest_user_message_index(messages)
-    batches: dict[int, list[ProviderImageSelection]] = {}
+    batches: dict[int, list[ProviderMediaSelection]] = {}
     exchange = None
     for index, message in enumerate(messages):
         role = message.get("role")
@@ -147,22 +175,31 @@ def select_provider_images(
         if role not in {"user", "tool"}:
             continue
         batch = exchange if role == "tool" and exchange is not None else index
-        for image in message.get("attachments") or ():
-            if not isinstance(image, dict) or image.get("kind") != "image" or image.get("media_evicted"):
+        for item in message.get("attachments") or ():
+            if not isinstance(item, dict) or not eligible_modality(item, modalities):
                 continue
-            if allowed_categories is not None and image.get("category") not in allowed_categories:
+            if item["size_bytes"] > max_bytes:
                 continue
-            if index < latest_user and (type(image.get("file_revision")) is not int or image["file_revision"] <= 0):
+            if allowed_categories is not None and item.get("category") not in allowed_categories:
+                continue
+            if index < latest_user and (type(item.get("file_revision")) is not int or item["file_revision"] <= 0):
                 # A continuation can follow a tool result before the run publishes its files.
-                if not (role == "tool" and active_run_id and image.get("run_id") == active_run_id
-                        and image.get("file_revision") is None):
+                if not (role == "tool" and active_run_id and item.get("run_id") == active_run_id
+                        and item.get("file_revision") is None):
                     continue
-            batches.setdefault(batch, []).append(ProviderImageSelection(index, image))
+            batches.setdefault(batch, []).append(ProviderMediaSelection(index, item))
 
-    active: list[ProviderImageSelection] = []
+    active: list[ProviderMediaSelection] = []
 
     def fits(items) -> bool:
-        return len(items) <= max_images and sum(item.attachment["size_bytes"] for item in items) <= max_bytes
+        visual = [i.attachment for i in items if i.attachment["kind"] in {"image", "document"}]
+        return (
+            len(items) <= max_items
+            and sum(i.attachment["size_bytes"] for i in items) <= max_bytes
+            and sum(i["size_bytes"] for i in visual) <= MAX_PROVIDER_IMAGE_BYTES
+            and sum(i.get("page_count", 1) for i in visual) <= MAX_PROVIDER_PDF_PAGES
+            and sum(i.attachment["kind"] != "image" for i in items) <= MAX_PROVIDER_MEDIA_INPUTS
+        )
 
     def retire(items) -> None:
         if evicted is not None:
@@ -171,9 +208,6 @@ def select_provider_images(
     for batch in batches.values():
         admitted = []
         for item in batch:
-            size = item.attachment.get("size_bytes")
-            if type(size) is not int or not 0 < size <= max_bytes:
-                continue
             if fits([*admitted, item]):
                 admitted.append(item)
             else:

@@ -82,7 +82,7 @@ def _model(entry: dict[str, Any]) -> DiscoveredModel:
         anthropic_max_output_tokens=output_limit if type(output_limit) is int and output_limit > 0 else None,
         supports_tools=True,
         supports_parallel_tool_calls=True,
-        input_modalities=["text", "image"] if _supported(capabilities.get("image_input")) else ["text"],
+        input_modalities=["text", *(kind for kind in ("image", "pdf") if _supported(capabilities.get(f"{kind}_input")))],
         reasoning_efforts=[level for level in ("low", "medium", "high", "xhigh", "max") if _supported(effort.get(level))]
         if adaptive and _supported(effort) else [],
         anthropic_adaptive_thinking=adaptive,
@@ -212,17 +212,25 @@ def messages_body(request: ProviderRequest, *, input_prefix: list[str] | None = 
                 (system if leading else notices).append(_text(text))
             continue
         leading = False
-        images = []
+        attachments = []
         for item in media.get(index, []):
             if item.modality == "image" and item.data_url:
                 _, _, encoded = item.data_url.partition(",")
-                images.append({"type": "image", "source": {"type": "base64", "media_type": item.mime_type, "data": encoded}})
+                kind = "image"
+            elif item.modality == "pdf" and item.data_base64:
+                encoded = item.data_base64
+                kind = "document"
             else:
-                images.append(_text(_media_marker(item)))
+                attachments.append(_text(_media_marker(item)))
+                continue
+            attachments.append({
+                "type": kind,
+                "source": {"type": "base64", "media_type": item.mime_type, "data": encoded},
+            })
         if role == "tool":
             result = {"type": "tool_result", "tool_use_id": message.get("tool_call_id")}
-            if images:
-                result["content"] = ([_text(text)] if text else []) + images
+            if attachments:
+                result["content"] = ([_text(text)] if text else []) + attachments
             elif text:
                 result["content"] = text
             append("user", [result])
@@ -234,9 +242,9 @@ def messages_body(request: ProviderRequest, *, input_prefix: list[str] | None = 
                 # tool offer, permission-filtered history, or compaction invalidates it.
                 saved_prefix = prefix() if messages and messages[-1]["role"] != "assistant" and request.enable_thinking else None
                 append(role, _assistant_blocks(message, request.continuation_scope, saved_prefix))
-                append("user", images)
+                append("user", attachments)
             else:
-                append(role, ([_text(text)] if text else []) + images)
+                append(role, ([_text(text)] if text else []) + attachments)
     flush_notices(None)
     if input_prefix is not None and messages:
         input_prefix.append(prefix())

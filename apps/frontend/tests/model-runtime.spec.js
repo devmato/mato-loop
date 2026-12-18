@@ -91,7 +91,7 @@ describe('model runtime configuration', () => {
   it('maps form values to additive provider request fields', () => {
     expect(modelRuntimePayload({
       capabilities: ['chat', 'image_generation'],
-      inputModalities: ['text', 'image', 'audio', 'video'],
+      inputModalities: ['text', 'image', 'audio', 'video', 'pdf', 'office'],
       contextWindowTokens: '32000',
       contextWindowMode: 'maximum',
       maxOutputTokens: '4096',
@@ -107,7 +107,7 @@ describe('model runtime configuration', () => {
       reasoningEffort: 'high'
     })).toEqual({
       capabilities: ['chat', 'image_generation'],
-      input_modalities: ['text', 'image', 'audio', 'video'],
+      input_modalities: ['text', 'image', 'audio', 'video', 'pdf', 'office'],
       context_window_tokens: 32000,
       context_window_mode: 'maximum',
       max_output_tokens: 4096,

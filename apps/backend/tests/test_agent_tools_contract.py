@@ -5706,8 +5706,9 @@ async def test_read_pdf_pages_reuses_file_read_and_vision(tmp_path, monkeypatch,
     call = ToolCall("read-pdf", "read", {"root": "files", "path": "diagram.pdf", "pdf_pages": [2]})
     context = _context(tmp_path, call)
     call.arguments["path"] = context.root_files.create_output_file("diagram.pdf", pdf_bytes(pages=2)).path
-    context.pdf_images_enabled = supports_images
-    context.pdf_vision_handler = AsyncMock(return_value={2: "Diagram on page two"})
+    context.db.scalar.return_value = None
+    context.media.pdf_images_enabled = supports_images
+    context.media.pdf_vision = AsyncMock(return_value={2: "Diagram on page two"})
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=InstanceLimits()))
     if render_failed:
         monkeypatch.setattr("mato_loop_backend.tools.files.render_pdf_page", Mock(side_effect=AttachmentProcessingError("attachment.pdfRenderFailed")))

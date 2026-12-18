@@ -25,7 +25,7 @@ from mato_loop_backend.models import ChatSession, Message, TitleGenerationStatus
 from mato_loop_backend.providers.base import (
     MAX_PROVIDER_IMAGE_BYTES,
     MAX_PROVIDER_IMAGES,
-    ProviderImageInput,
+    ProviderMediaInput,
 )
 from mato_loop_backend.providers.output_budget import output_token_limit
 from mato_loop_backend.providers.service import ProviderService
@@ -190,11 +190,11 @@ async def generate_title(
                         continue
                     image_bytes += len(image)
                     image_inputs.append(
-                        ProviderImageInput(
+                        ProviderMediaInput(
                             1,
                             image,
-                            input_message.trust_level,
                             attachment.mime_type,
+                            input_message.trust_level,
                         )
                     )
             title = None
@@ -211,7 +211,7 @@ async def generate_title(
                     timeout=runtime_settings.request_timeout_seconds,
                     max_output_tokens=output_budget,
                     safety_reserve_tokens=runtime_settings.safety_reserve_tokens,
-                    image_inputs=image_inputs,
+                    media_inputs=image_inputs,
                     usage_context=UsageContext(chat_session.user_id, "title", chat_session.id, run_id),
                 )
                 title = _generated_session_title(result.content)

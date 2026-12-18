@@ -73,6 +73,7 @@ async def prepare_pdf_attachments(
     service: AttachmentService,
     *,
     supports_images: bool,
+    native_pdfs: set[str] | None = None,
     trust: TrustLevel,
     handler: PdfVisionHandler | None,
 ) -> tuple[dict[str, dict], bool]:
@@ -99,6 +100,8 @@ async def prepare_pdf_attachments(
         if not is_pdf_upload(message, source):
             continue
         metadata = source.metadata_json or {}
+        if native_pdfs and str(source.id) in native_pdfs:
+            continue
         page_count = metadata.get("pageCount", 1)
         if type(page_count) is not int or page_count < 1:
             continue

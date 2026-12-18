@@ -7,9 +7,7 @@ from dataclasses import dataclass
 from io import BytesIO
 
 from mato_loop_backend.media.processing import AttachmentProcessingError, validate_pcm_wav
-from mato_loop_backend.providers.base import MAX_PROVIDER_AUDIO_BYTES
-
-AUDIO_SEGMENT_SECONDS = 120
+from mato_loop_backend.providers.base import AUDIO_SEGMENT_SECONDS, MAX_PROVIDER_AUDIO_BYTES
 
 
 @dataclass(frozen=True, slots=True)

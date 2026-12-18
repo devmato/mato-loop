@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import re
+import wave
 from copy import deepcopy
 from dataclasses import replace
 from io import BytesIO
@@ -12,6 +13,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from document_helpers import document_bytes, pdf_bytes
 from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,13 +22,13 @@ from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.media.attachments import AttachmentService, validate_image
+from mato_loop_backend.media.processing import document_mime_type
 from mato_loop_backend.models import ChatSession, Message
-from mato_loop_backend.providers import lemonade, openai_compatible, token_counting
+from mato_loop_backend.providers import anthropic, lemonade, openai_compatible, token_counting
 from mato_loop_backend.providers import service as service_module
 from mato_loop_backend.providers.base import (
     HOST_RUNTIME_CONTEXT,
     ProviderError,
-    ProviderImageInput,
     ProviderMedia,
     ProviderMediaInput,
     ProviderRequest,
@@ -34,7 +36,7 @@ from mato_loop_backend.providers.base import (
     ProviderTurnState,
     PublicReasoning,
     ToolCall,
-    select_provider_images,
+    select_provider_media,
 )
 from mato_loop_backend.providers.github_copilot import account as github_copilot
 from mato_loop_backend.providers.openai_compatible import (
@@ -385,6 +387,7 @@ async def test_complete_validates_and_transports_direct_audio_and_video(monkeypa
     ("adapter_type", "api_type", "modality", "mime_type"),
     [
         ("openai-compatible", "responses", "audio", "audio/wav"),
+        ("openai-compatible", "chat_completions", "office", document_mime_type("docx")),
         ("openai-codex", "responses", "video", "video/mp4"),
         ("lemonade", "chat_completions", "audio", "audio/wav"),
     ],
@@ -1021,6 +1024,60 @@ async def test_complete_materializes_valid_image_without_leaking_storage_key(
     assert revision.path not in repr(request.media)
 
 
+async def test_selected_media_requires_model_and_transport_support(monkeypatch, tmp_path):
+    session_id = uuid4()
+    sessions = SessionStorage(tmp_path / "sessions")
+    sessions.provision(session_id)
+    files = RootFileService(session_id, session_storage=sessions)
+    monkeypatch.setattr(service_module, "AttachmentService", lambda: AttachmentService(sessions))
+    buffer = BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(b"\0\0" * 80)
+    wav, pdf = buffer.getvalue(), pdf_bytes()
+    attachments = []
+    for kind, mime, filename, data in (
+        ("audio", "audio/wav", "clip.wav", wav),
+        ("video", "video/mp4", "movie.mp4", b"video"),
+        ("document", "application/pdf", "private.pdf", pdf),
+        ("document", document_mime_type("docx"), "private.docx", document_bytes("docx")),
+    ):
+        revision = files.create_output_file(filename, data)
+        attachments.append({
+            "id": str(uuid4()), "kind": kind, "mime_type": mime, "filename": filename, "duration_ms": 10,
+            "session_id": str(session_id), "file_root_id": str(session_id), "file_id": str(revision.file_id),
+            "file_revision": revision.revision, "size_bytes": revision.size_bytes, "sha256": revision.sha256,
+        })
+    messages = [{"role": "user", "content": "Inspect", "attachments": attachments}]
+    selected = select_provider_media(messages, modalities=frozenset({"pdf", "video", "audio", "office"}))
+
+    async def prepare(adapter, *modalities, config=None):
+        provider = LlmProviderConfig(name="Test", adapter_type=adapter, pseudonymization_enabled=False, config=config or {})
+        model = ModelConfig(provider_id=provider.id, model_id="test", input_modalities={"text", *modalities})
+        return await ProviderService.prepare_request(
+            provider=provider, model=model, messages=messages, tools=[], selected_media=selected,
+        )
+
+    assert not (await prepare("anthropic", "image")).has_media
+    native = await prepare("anthropic", "pdf")
+    block = anthropic.messages_body(native.request)["messages"][0]["content"][-1]
+    assert block["type"] == "document" and block["source"] == {
+        "type": "base64", "media_type": "application/pdf", "data": base64.b64encode(pdf).decode(),
+    }
+    assert 8192 < native.estimated_input_tokens < 8400
+    codex = await prepare("openai-codex", "audio", "video", "pdf")
+    assert _responses_body(codex.request)["input"][-1]["content"][-1] == {
+        "type": "input_audio", "audio_url": "data:audio/wav;base64," + base64.b64encode(wav).decode(),
+    }
+    chat = await prepare("openai-compatible", "audio", "video", "pdf")
+    assert [part["type"] for part in _chat_body(chat.request)["messages"][-1]["content"]] == [
+        "text", "input_audio", "video_url", "file",
+    ]
+    documents = await prepare("openai-compatible", "pdf", "office", config={"api_type": "responses"})
+    assert [part["filename"] for part in _responses_body(documents.request)["input"][-1]["content"]
+            if part["type"] == "input_file"] == ["document.pdf", "document.docx"]
+
+
 async def test_projection_rejects_stale_image_without_substituting_current_bytes(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -1050,7 +1107,7 @@ async def test_projection_rejects_stale_image_without_substituting_current_bytes
 
     _projected, media = await service_module._provider_projection(
         [{"role": "tool", "content": "Screenshot", "attachments": [reference]}],
-        supports_image_input=True,
+        modalities=frozenset({"image"}),
     )
 
     assert media[0].status == "unavailable"
@@ -1160,7 +1217,7 @@ async def test_projection_keeps_verified_user_uploads_at_their_source_turns(
                 ],
             },
         ],
-        supports_image_input=True,
+        modalities=frozenset({"image"}),
     )
 
     assert all("attachments" not in message for message in projected)
@@ -1174,9 +1231,9 @@ async def test_projection_accepts_bounded_transient_images() -> None:
 
     projected, media = await service_module._provider_projection(
         [{"role": "user", "content": "PDF page 1"}],
-        supports_image_input=True,
-        image_inputs=[
-            ProviderImageInput(
+        modalities=frozenset({"image"}),
+        media_inputs=[
+            ProviderMediaInput(
                 0, data, trust_level=TrustLevel.PUBLIC.value, mime_type="image/png"
             )
         ],
@@ -1189,9 +1246,9 @@ async def test_projection_accepts_bounded_transient_images() -> None:
 
     _projected, private_media = await service_module._provider_projection(
         [{"role": "user", "content": "PDF page 1"}],
-        supports_image_input=True,
-        image_inputs=[
-            ProviderImageInput(
+        modalities=frozenset({"image"}),
+        media_inputs=[
+            ProviderMediaInput(
                 0, data, trust_level=TrustLevel.PRIVATE.value, mime_type="image/png"
             )
         ],
@@ -1201,9 +1258,9 @@ async def test_projection_accepts_bounded_transient_images() -> None:
     with pytest.raises(ProviderError) as exc_info:
         await service_module._provider_projection(
             [{"role": "user", "content": "Frames"}],
-            supports_image_input=True,
-            image_inputs=[
-                ProviderImageInput(0, data, TrustLevel.PUBLIC.value)
+            modalities=frozenset({"image"}),
+            media_inputs=[
+                ProviderMediaInput(0, data, "image/png", TrustLevel.PUBLIC.value)
                 for _ in range(service_module.MAX_PROVIDER_IMAGES + 1)
             ],
         )
@@ -1216,19 +1273,19 @@ async def test_projection_combines_persisted_and_direct_images_with_shared_limit
     data = _png_bytes()
     reference = _attachment_reference(uuid4(), "reference.png", data)
     data_url = "data:image/png;base64," + base64.b64encode(data).decode("ascii")
-    monkeypatch.setattr(service_module, "_read_image_data_url", lambda _attachment: data_url)
+    monkeypatch.setattr(service_module, "_read_media_source", lambda _attachment: data)
     messages = [
         {"role": "user", "content": "Compare this reference.", "attachments": [reference]},
         {"role": "assistant", "content": "Ephemeral tool-result image; not saved."},
     ]
     original = deepcopy(messages)
-    image = ProviderImageInput(1, data, "private", "image/png")
+    image = ProviderMediaInput(1, data, "image/png", "private")
     provider = LlmProviderConfig(
         name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False,
         config={"base_url": "https://llm.test/v1", "api_type": api_type},
     )
     model = ModelConfig(provider_id=provider.id, model_id="vision", supports_image_input=True)
-    options = dict(provider=provider, model=model, messages=messages, tools=[], image_inputs=[image])
+    options = dict(provider=provider, model=model, messages=messages, tools=[], media_inputs=[image])
     prepared = await ProviderService.prepare_request(**options)
     assert [(item.message_index, item.data_url) for item in prepared.request.media] == [
         (0, data_url), (1, data_url),
@@ -1243,7 +1300,7 @@ async def test_projection_combines_persisted_and_direct_images_with_shared_limit
     assert result.provider_data["output_budget"]["finalEstimatedInputTokens"] == prepared.estimated_input_tokens
     assert messages == original
     with pytest.raises(ProviderError) as error:
-        await ProviderService.prepare_request(**{**options, "image_inputs": [image] * 8})
+        await ProviderService.prepare_request(**{**options, "media_inputs": [image] * 8})
     assert error.value.code == "provider.imageLimitExceeded"
     monkeypatch.setattr(service_module, "MAX_PROVIDER_IMAGE_BYTES", len(data) * 2 - 1)
     with pytest.raises(ProviderError) as error:
@@ -1252,12 +1309,12 @@ async def test_projection_combines_persisted_and_direct_images_with_shared_limit
     monkeypatch.setattr(service_module, "MAX_PROVIDER_IMAGE_BYTES", len(data) * 2)
     with pytest.raises(ProviderError) as error:
         await ProviderService.prepare_request(**{
-            **options, "image_inputs": [replace(image, trust_level="invalid")],
+            **options, "media_inputs": [replace(image, trust_level="invalid")],
         })
     assert error.value.code == "provider.configurationInvalid"
     with pytest.raises(ProviderError) as error:
         await ProviderService.prepare_request(**{
-            **options, "image_inputs": [replace(image, data=b"invalid")],
+            **options, "media_inputs": [replace(image, data=b"invalid")],
         })
     assert error.value.code == "provider.invalidResponse"
     text_only = await ProviderService.prepare_request(**{
@@ -1284,9 +1341,9 @@ async def test_projection_accepts_and_downsizes_mpo_images_for_provider() -> Non
 
     _projected, media = await service_module._provider_projection(
         [{"role": "user", "content": "Großes Bild"}],
-        supports_image_input=True,
-        image_inputs=[
-            ProviderImageInput(
+        modalities=frozenset({"image"}),
+        media_inputs=[
+            ProviderMediaInput(
                 0,
                 buffer.getvalue(),
                 trust_level=TrustLevel.PUBLIC.value,
@@ -1307,7 +1364,7 @@ async def test_evicted_image_is_not_reactivated_by_text_or_legacy_tool_output(mo
     reference = _attachment_reference(uuid4(), "attachments/scan.png", _png_bytes(), filename="scan.png")
     reference["media_evicted"] = True
     read = Mock(side_effect=AssertionError("Unexpected image access"))
-    monkeypatch.setattr(service_module, "_read_image_data_url", read)
+    monkeypatch.setattr(service_module, "_read_media_source", read)
     _, media = await service_module._provider_projection(
         [
             {"role": "user", "content": "Upload", "attachments": [reference]},
@@ -1315,7 +1372,7 @@ async def test_evicted_image_is_not_reactivated_by_text_or_legacy_tool_output(mo
             {"role": "assistant", "tool_calls": [{"id": "r", "name": "read", "arguments": {}}]},
             {"role": "tool", "tool_call_id": "r", "content": json.dumps({"imageAttachment": {"id": reference["id"]}})},
         ],
-        supports_image_input=supports_image_input,
+        modalities=frozenset({"image"}) if supports_image_input else frozenset(),
     )
     assert not media
     read.assert_not_called()
@@ -1330,15 +1387,15 @@ def test_upload_byte_overflow_keeps_the_new_batch_and_images_that_fit():
     followup = [*turns[1:], {"role": "user", "content": "continue"}]
 
     assert [
-        [item.attachment["id"] for item in select_provider_images(history, max_bytes=10)]
+        [item.attachment["id"] for item in select_provider_media(history, max_bytes=10)]
         for history in (turns, followup)
     ] == [["1-0", "2-0", "2-1"], ["1-0", "2-0", "2-1"]]
 
 
 def test_openscad_reference_budget_reserves_one_place_for_the_contact_sheet():
     references = [_attachment_reference(uuid4(), f"attachments/{i}.png", _png_bytes()) for i in range(8)]
-    selected = select_provider_images(
-        [{"role": "user", "attachments": references}], max_images=7,
+    selected = select_provider_media(
+        [{"role": "user", "attachments": references}], max_items=7,
         allowed_categories=frozenset({"user_upload", "downloaded"}),
     )
     assert [item.attachment for item in selected] == references[:7]
@@ -1352,20 +1409,20 @@ async def test_public_target_materializes_authorized_private_image(monkeypatch) 
         trust_level=TrustLevel.PRIVATE,
     )
 
-    read = Mock(return_value="data:image/png;base64,private")
-    monkeypatch.setattr(service_module, "_read_image_data_url", read)
+    read = Mock(return_value=_png_bytes())
+    monkeypatch.setattr(service_module, "_read_media_source", read)
 
     _projected, media = await service_module._provider_projection(
         [
             {"role": "system", "content": "System"},
             {"role": "user", "content": private_reference["id"], "attachments": [private_reference]},
         ],
-        supports_image_input=True,
+        modalities=frozenset({"image"}),
     )
 
     assert len(media) == 1
     assert media[0].status == "ready"
-    assert media[0].data_url == "data:image/png;base64,private"
+    assert media[0].data_url == "data:image/png;base64," + base64.b64encode(_png_bytes()).decode()
     read.assert_called_once_with(private_reference)
 
 
@@ -1375,22 +1432,18 @@ async def test_public_target_materializes_authorized_image_without_trust_label(m
     )
     reference.pop("trust_level")
 
-    monkeypatch.setattr(
-        service_module,
-        "_read_image_data_url",
-        Mock(return_value="data:image/png;base64,unknown"),
-    )
+    monkeypatch.setattr(service_module, "_read_media_source", lambda _: _png_bytes())
 
     _projected, media = await service_module._provider_projection(
         [
             {"role": "system", "content": "System"},
             {"role": "user", "content": reference["id"], "attachments": [reference]},
         ],
-        supports_image_input=True,
+        modalities=frozenset({"image"}),
     )
 
     assert media[0].status == "ready"
-    assert media[0].data_url == "data:image/png;base64,unknown"
+    assert media[0].data_url == "data:image/png;base64," + base64.b64encode(_png_bytes()).decode()
 
 
 async def test_private_target_can_read_private_image(monkeypatch, tmp_path: Path) -> None:
@@ -1424,7 +1477,7 @@ async def test_private_target_can_read_private_image(monkeypatch, tmp_path: Path
                 ],
             }
         ],
-        supports_image_input=True,
+        modalities=frozenset({"image"}),
     )
 
     assert media[0].status == "ready"
@@ -1434,15 +1487,11 @@ async def test_private_target_can_read_private_image(monkeypatch, tmp_path: Path
 async def test_internal_file_path_never_reaches_openai_payload(monkeypatch) -> None:
     file_path = f"attachments/{uuid4()}/secret.png"
     reference = _attachment_reference(uuid4(), file_path, _png_bytes())
-    monkeypatch.setattr(
-        service_module,
-        "_read_image_data_url",
-        lambda _attachment: "data:image/png;base64,aW1hZ2U=",
-    )
+    monkeypatch.setattr(service_module, "_read_media_source", lambda _: _png_bytes())
 
     projected, media = await service_module._provider_projection(
         [{"role": "user", "content": "Bild", "attachments": [reference]}],
-        supports_image_input=True,
+        modalities=frozenset({"image"}),
     )
     request = service_module.ProviderRequest(
         model="vision", messages=projected, media=media
@@ -1462,11 +1511,7 @@ async def test_media_selection_precedes_pseudonymization(monkeypatch) -> None:
         adapter_type="openai-compatible",
         config={"base_url": "http://public.test/v1"},
     )
-    model = ModelConfig(
-        provider_id=provider.id,
-        model_id="vision",
-        supports_image_input=True,
-    )
+    model = ModelConfig(provider_id=provider.id, model_id="vision", supports_image_input=True)
     attachment_id = uuid4()
     reference = _attachment_reference(
         uuid4(),
@@ -1496,11 +1541,7 @@ async def test_media_selection_precedes_pseudonymization(monkeypatch) -> None:
         return ProviderResult(content="OK")
 
     monkeypatch.setattr(service_module, "RequestPseudonymizer", ReplacingPseudonymizer)
-    monkeypatch.setattr(
-        service_module,
-        "_read_image_data_url",
-        lambda _attachment: "data:image/png;base64,aW1hZ2U=",
-    )
+    monkeypatch.setattr(service_module, "_read_media_source", lambda _: _png_bytes())
     monkeypatch.setattr(service_module, "chat_completions", fake_chat_completions)
 
     await ProviderService.complete(
@@ -2626,7 +2667,7 @@ async def test_prepare_is_local_and_matches_transmitted_request(monkeypatch, ada
         provider=provider, model=model, messages=messages, tools=tools,
         tool_choice="required", prompt_cache_key="test-session",
         target_trust_level=TrustLevel.PRIVATE, reasoning_effort=ReasoningEffort.NONE,
-        image_inputs=[ProviderImageInput(
+        media_inputs=[ProviderMediaInput(
             message_index=1, data=_png_bytes(), mime_type="image/png", trust_level="private",
         )],
     )

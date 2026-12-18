@@ -37,6 +37,7 @@ from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
 from mato_loop_backend.events import run_events
 from mato_loop_backend.media.attachments import AttachmentService
 from mato_loop_backend.models import AgentRun, ChatSession, Message
+from mato_loop_backend.providers.adapters import native_modalities
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.output_budget import allocate_output_tokens, output_token_limit
 from mato_loop_backend.providers.service import ProviderService
@@ -187,6 +188,8 @@ async def build_turn_context(
     counting_available: bool | None = None
     prepared_request = None
     media_evictions: set[str] = set()
+    native_documents: dict[str, int] = {}
+    modalities = native_modalities(request_options["provider"], model)
     preparation = {"requestPreparationMs": 0, "requestPreparationCount": 0, "requestPreparationReuseCount": 0}
     usage_calibration = "not-evaluated"
 
@@ -195,13 +198,15 @@ async def build_turn_context(
         started = time.monotonic()
         previous = prepared_request
         media_evictions.clear()
-        messages, selected_images = ContextManager.provider_inputs(
-            messages, model=model, evicted=media_evictions, active_run_id=str(run_id),
+        messages, selected_media = ContextManager.provider_inputs(
+            messages, modalities=modalities, evicted=media_evictions, active_run_id=str(run_id),
         )
         prepared_request = await ProviderService.prepare_request(
-            messages=messages, selected_images=selected_images,
+            messages=messages, selected_media=selected_media,
             prepared_request=prepared_request, **request_options,
         )
+        native_documents.clear()
+        native_documents.update(prepared_request.document_tokens)
         preparation["requestPreparationMs"] += round((time.monotonic() - started) * 1000)
         preparation["requestPreparationReuseCount" if prepared_request is previous else "requestPreparationCount"] += 1
         return prepared_request
@@ -321,6 +326,7 @@ async def build_turn_context(
                     settings=settings,
                     attachment_service=attachment_service(settings=instance_limits, run_id=run.id),
                     pdf_context=pdf_context,
+                    native_documents=native_documents,
                     pseudonymization_enabled=pseudonymization_enabled,
                     summarize=summarize,
                     summarize_fitted=summarize,

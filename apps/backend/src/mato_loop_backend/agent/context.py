@@ -45,10 +45,11 @@ from mato_loop_backend.media.attachments import AttachmentService, model_attachm
 from mato_loop_backend.models import ChatSession, ContextSummary, Message, MessageAttachment
 from mato_loop_backend.providers.base import (
     HOST_RUNTIME_CONTEXT,
-    ProviderImageSelection,
-    select_provider_images,
+    ProviderMediaSelection,
+    select_provider_media,
 )
 from mato_loop_backend.providers.output_budget import (
+    fitting_documents,
     generation_reserve,
     model_input_capacity,
     raw_input_budget,
@@ -89,7 +90,8 @@ def record_media_evictions(records: list[Message], ids: set[str]) -> bool:
     versions = {
         str(a.id): (a.file_root_id, a.file_id, a.file_revision)
         for record in records if not getattr(record, "_interleaved_review", False)
-        for a in model_attachments(record) if a.kind == "image" and a.file_id and a.file_revision
+        for a in model_attachments(record) if a.file_id and a.file_revision
+        and (a.kind == "image" or (a.metadata_json or {}).get("mediaInput"))
     }
     retired = {versions[key] for key in ids if key in versions}
     ids = ids | {key for key, version in versions.items() if version in retired}
@@ -528,13 +530,16 @@ class ContextManager:
 
     @staticmethod
     def provider_inputs(
-        messages: list[dict[str, Any]], *, model: ModelConfig, evicted: set[str],
+        messages: list[dict[str, Any]], *, modalities: frozenset[str], evicted: set[str],
         active_run_id: str | None = None,
-    ) -> tuple[list[dict[str, Any]], list[ProviderImageSelection]]:
+    ) -> tuple[list[dict[str, Any]], list[ProviderMediaSelection]]:
         messages = agent_projection.model_browser_observations(messages)
-        return messages, select_provider_images(
-            messages, evicted=evicted, active_run_id=active_run_id,
-        ) if model.supports_image_input else []
+        selected = select_provider_media(
+            messages, modalities=modalities, evicted=evicted, active_run_id=active_run_id,
+        ) if modalities else []
+        # Do not backfill a budget rejection with an unpriced document from the same batch.
+        evicted.update(item.attachment["id"] for item in selected if item.attachment.get("over_budget"))
+        return messages, [item for item in selected if not item.attachment.get("over_budget")]
 
     @staticmethod
     def _assemble(
@@ -639,6 +644,7 @@ class ContextManager:
         runtime_instructions: str = "",
         attachment_service: AttachmentService | None = None,
         pdf_context: dict[str, dict] | None = None,
+        native_documents: dict[str, int] | None = None,
         pseudonymization_enabled: bool = False,
         available_secret_references: set[str] | None = None,
         observations: ContextObservations | None = None,
@@ -705,7 +711,11 @@ class ContextManager:
         runtime_guidance = observations.values.get("runtime guidance", ("", {})) if observations else ("", {})
 
         async def finish(messages: list[dict[str, Any]], estimated: int, *, compacted: bool = False) -> ContextProjection:
-            excerpt_limit = input_budget if pdf_context else trigger_tokens
+            fallback = native_documents is not None and current_user and any(
+                (a.metadata_json or {}).get("mediaInput") in {"pdf", "office"} and str(a.id) not in native_documents
+                for a in current_user.attachments
+            )
+            excerpt_limit = input_budget if pdf_context or fallback else trigger_tokens
             if (current_user is not None and current_user.attachments and estimated < excerpt_limit
                     and not any(message.get(_UPLOAD_MARKER) and message.get("_host_upload_source") == str(current_user.id)
                                 for message in messages)):
@@ -715,7 +725,7 @@ class ContextManager:
                 while remaining > 0:
                     excerpts, sources = await asyncio.to_thread(
                         agent_projection.upload_text_excerpts, projection_records[current_user.id],
-                        attachment_service, remaining, pdf_context,
+                        attachment_service, remaining, pdf_context, set(native_documents or ()),
                     )
                     if not excerpts:
                         break
@@ -731,7 +741,7 @@ class ContextManager:
                     if with_excerpts <= excerpt_limit:
                         messages, estimated = candidate, with_excerpts
                         break
-                    if not pdf_context:
+                    if not pdf_context and not fallback:
                         break
                     remaining = min(remaining // 2, remaining - math.ceil((with_excerpts - excerpt_limit) * characters_per_token))
             readback_limits = dict(agent_projection._readback_limits(messages))
@@ -870,6 +880,18 @@ class ContextManager:
             if len(previews) > 1 and sum(sizes) > budget:
                 await asyncio.to_thread(apply_preview_limit, previews, agent_projection._shared_preview_limit(sizes, budget))
             total = await estimate_request(messages)
+            if total > input_budget and native_documents:
+                # Prefer verified text over compacting history just to fit a document.
+                # Work on this candidate only: an optional observation cannot evict media.
+                remaining = input_budget - total + sum(native_documents.values())
+                omit = native_documents.keys() - fitting_documents(native_documents, remaining)
+                for message in messages:
+                    if message.get("attachments"):
+                        message["attachments"] = [
+                            {**item, "over_budget": True} if item["id"] in omit else item
+                            for item in message["attachments"]
+                        ]
+                total = await estimate_request(messages)
             if total > trigger_tokens:
                 # Leave room for the next exchange without changing context limits.
                 total = await agent_projection._fit_fresh_readbacks(

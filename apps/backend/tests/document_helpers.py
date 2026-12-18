@@ -4,8 +4,15 @@ from io import BytesIO
 
 from docx import Document
 from openpyxl import Workbook
+from PIL import Image
 from pptx import Presentation
 from pypdf import PdfWriter
+
+
+def png(color="red") -> bytes:
+    output = BytesIO()
+    Image.new("RGB", (3, 2), color).save(output, format="PNG")
+    return output.getvalue()
 
 
 def document_bytes(document_format: str) -> bytes:

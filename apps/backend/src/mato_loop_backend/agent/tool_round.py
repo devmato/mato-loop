@@ -240,6 +240,7 @@ async def persist_tool_result(
                     purpose="artifact",
                     source_file_root_id=attachment.file_root_id,
                     file_id=attachment.file_id,
+                    processed_document=attachment.processed_document,
                 )
         commit_task = asyncio.create_task(db.commit())
         try:
@@ -618,34 +619,11 @@ async def execute_tool_batch(
             )
 
             question = partial(runtime._request_question, db, run, session, call)
-            tool_phase = {
-                "tool": call.name, "toolLabel": tool_label, "toolDisplay": display,
-                "toolCallId": call.id, "index": index, "total": len(calls),
-            }
-            (
-                pdf_vision_handler, image_vision_handler, video_analysis_handler, video_target,
-                analyze_image_batch, fallback_vision_model,
-                audio_analysis_handler, audio_target,
-            ) = media_model_handlers(
-                db=db, run=run, session=session, ai_settings=ai_settings,
-                model=model, model_trust_level=trust_level,
-                runtime_settings=runtime_settings, tool_settings=tool_settings,
-                tool_phase=tool_phase,
-                next_model_request=next_helper_request,
-                count_model_request=count_helper_request,
-            )
             tool_context = ToolContext(
                 db=db, run_id=run.id, session=session, tool_call=call,
                 root_files=root_files, integration_settings=integration_settings,
                 ask_handler=authorize, question_handler=question, tool_settings=tool_settings,
-                pdf_vision_handler=pdf_vision_handler,
-                image_vision_handler=image_vision_handler,
-                pdf_images_enabled=model.supports_image_input,
-                media_question=media_question,
-                video_analysis_handler=video_analysis_handler,
-                audio_analysis_handler=audio_analysis_handler,
-                audio_analysis_target=audio_target,
-                video_analysis_target=video_target, assistant_message_id=assistant.id,
+                assistant_message_id=assistant.id,
                 memory_read_enabled=current_memory_state.read_enabled and current_memory_state.tools_enabled,
                 memory_write_enabled=current_memory_state.write_enabled,
                 memory_trust_level=trust_level,
@@ -675,6 +653,16 @@ async def execute_tool_batch(
                     index, call, bound_tool.definition if bound_tool else None,
                 ),
             )
+            if call.name in {"read", "webfetch", "render_openscad"}:
+                tool_context.media, analyze_image_batch = media_model_handlers(
+                    db=db, run=run, session=session, ai_settings=ai_settings,
+                    model=model, provider=provider, model_trust_level=trust_level,
+                    runtime_settings=runtime_settings, tool_settings=tool_settings, question=media_question,
+                    tool_phase={"tool": call.name, "toolLabel": tool_label, "toolDisplay": display,
+                                "toolCallId": call.id, "index": index, "total": len(calls)},
+                    next_model_request=next_helper_request, count_model_request=count_helper_request,
+                )
+                tool_context.media.document_budget = max(0, projection.input_budget_tokens - projection.estimated_input_tokens)
             tool_context.ask_handler = partial(ask, tool_context, authorize)
             assert selected_toolset is not None
             if await is_session_deleted(db, session):
@@ -801,10 +789,7 @@ async def execute_tool_batch(
                 content = await verify_preview(
                     content, attachments, run=run, session=session,
                     records=records, projected_messages=projection.messages,
-                    model=model, provider=provider, ai_settings=ai_settings,
-                    fallback_vision_model=fallback_vision_model,
-                    model_trust_level=trust_level, tool_trust_level=tool_trust,
-                    analyze_image_batch=analyze_image_batch,
+                    tool_trust_level=tool_trust, analyze_image_batch=analyze_image_batch,
                 )
                 # Preview bytes are consumed by inline verification, not session artifacts.
                 attachments = ()

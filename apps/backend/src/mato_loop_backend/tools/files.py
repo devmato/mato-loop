@@ -47,17 +47,25 @@ from mato_loop_backend.media.attachments import (
     validate_image,
 )
 from mato_loop_backend.media.document_text import MAX_DOCUMENT_LINE_LENGTH, document_text_lines
+from mato_loop_backend.media.files import load_authorized_media
 from mato_loop_backend.media.pdf import render_pdf_page
 from mato_loop_backend.media.processing import (
     AttachmentProcessingError,
     claimed_audio_format,
-    extract_pdf_pages,
-    format_pdf_pages,
+    claimed_document_format,
+    document_mime_type,
+    process_attachment,
 )
 from mato_loop_backend.media.video_processing import claimed_video_format
 from mato_loop_backend.models import Message, MessageAttachment
 from mato_loop_backend.permissions.policy import administrator_permission
-from mato_loop_backend.providers.base import MAX_PROVIDER_IMAGE_BYTES, ProviderError
+from mato_loop_backend.providers.base import (
+    MAX_PROVIDER_IMAGE_BYTES,
+    MAX_PROVIDER_PDF_PAGES,
+    ProviderError,
+    native_attachment_kind,
+)
+from mato_loop_backend.providers.output_budget import document_input_tokens
 from mato_loop_backend.providers.service import normalize_provider_image
 from mato_loop_backend.settings import InstanceLimits, SettingsStore, ToolExecutionPolicy
 from mato_loop_backend.tools.actions import (
@@ -88,7 +96,7 @@ from mato_loop_backend.tools.contracts import ToolAttachment as ToolAttachment
 from mato_loop_backend.tools.contracts import ToolDefinition as ToolDefinition
 from mato_loop_backend.tools.contracts import ToolFileAction as ToolFileAction
 from mato_loop_backend.tools.contracts import ToolResult as ToolResult
-from mato_loop_backend.tools.media import read_audio_video
+from mato_loop_backend.tools.media import native_read_result, native_read_target, read_audio_video
 from mato_loop_backend.tools.secrets import resolve_protected_text
 from mato_loop_backend.tools.validation import argument_error
 from mato_loop_backend.web.fetch import WebFetchError
@@ -199,9 +207,7 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
     suffix = posixpath.splitext(normalized_path)[1].lower()
     if claimed_video_format("", suffix) or claimed_audio_format("", suffix):
         return await read_audio_video(arguments, context, root_files, normalized_path)
-    is_pdf = normalized_path.lower().endswith(".pdf")
-    if is_pdf and arguments.pdf_pages:
-        return await _read_pdf(arguments, context, root_files, normalized_path, target_session_id)
+    document = claimed_document_format("", suffix)
     attachment = None
     selected_revision = None
     if arguments.root == "session":
@@ -231,21 +237,27 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
                     or_(upload_document, MessageAttachment.kind.in_(("image", "audio", "video"))),
                 )
             )
-            if attachment is not None and attachment.kind == "document":
-                result = await _read_upload_document(
-                    arguments, root_files, target_session_id, normalized_path, selected_revision, attachment,
-                )
-                if result is not None:
-                    return result
         elif selected_revision is not None:
             attachment = await AttachmentService(run_id=root_files.run_id).resolve_path(context.db, root_files, normalized_path)
         if attachment is not None and (attachment.metadata_json or {}).get("protectedInput"):
             return ToolResult.error("permission.denied")
         if attachment is not None and attachment.kind in {"audio", "video"}:
             return await read_audio_video(arguments, context, root_files, normalized_path)
-    if is_pdf:
-        return await _read_pdf(arguments, context, root_files, normalized_path, target_session_id)
-    if (attachment is not None and attachment.kind == "image") or normalized_path.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+        if attachment is not None and attachment.kind == "document" and isinstance(selected_revision, FileRevision):
+            document = claimed_document_format(attachment.mime_type, suffix)
+            modality = native_attachment_kind("document", attachment.mime_type, selected_revision.size_bytes)
+            if not arguments.pdf_pages and not _document_target(arguments, context, modality, attachment.metadata_json or {}):
+                result = await _read_upload_document(
+                    arguments, root_files, target_session_id, normalized_path, selected_revision, attachment,
+                )
+                if result is not None:
+                    return result
+                # The authorized path may no longer identify this upload.
+                if document != "pdf":
+                    document = None
+    if document:
+        return await _read_document(arguments, context, root_files, normalized_path, target_session_id, document)
+    if (attachment is not None and attachment.kind == "image") or suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
         data = await files_access.read_bytes(
             context, arguments.root, normalized_path,
             limit=MAX_IMAGE_ATTACHMENT_BYTES, root_files=root_files,
@@ -257,14 +269,15 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
         ):
             return ToolResult.error("attachment.storageInvalid")
         image, mime_type = normalize_provider_image(data, validated)
+        filename = posixpath.basename(normalized_path)
         payload = {
             "root": arguments.root,
             "path": normalized_path,
-            "image": {"filename": posixpath.basename(normalized_path), "mimeType": mime_type},
+            "image": {"filename": filename, "mimeType": mime_type},
             "contentIsUntrusted": True,
         }
-        if context.image_vision_handler is not None:
-            description, model = await context.image_vision_handler(image, context.media_question)
+        if context.media.image_vision is not None:
+            description, model = await context.media.image_vision(image, context.media.question)
             if not description:
                 return ToolResult.error("agent.emptyResponse")
             return ToolResult.json(
@@ -272,10 +285,10 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
                 metadata={"readKind": "image", "mediaModel": model, "processingMode": "vision"},
             )
         result = ToolResult.json(payload)
-        preview = ToolAttachment(
-            image, mime_type, posixpath.basename(normalized_path),
-            presentation="internal",
-        )
+        if target := native_read_target(context, "image"):
+            result.metadata.update(readKind="image", mediaModel=target.model.name or target.model.model_id,
+                                   processingMode="chat_media")
+        preview = ToolAttachment(image, mime_type, filename, presentation="internal")
         # Reuse only the exact published bytes in this session. A working copy,
         # another session or a normalized rendering needs its own snapshot.
         if (target_session_id == context.session.id and isinstance(selected_revision, FileRevision)
@@ -384,30 +397,63 @@ def _document_text_payload(
     return payload
 
 
-async def _read_pdf(
+def _document_target(arguments: ReadArguments, context: ToolContext, modality: str | None, metadata: dict):
+    if arguments.pdf_pages or arguments.model_fields_set.intersection({"offset", "limit"}):
+        return None
+    target = native_read_target(context, modality)
+    pages = metadata.get("pageCount", 0)
+    if not target or pages > MAX_PROVIDER_PDF_PAGES:
+        return None
+    budget = context.media.document_budget
+    if budget is not None and document_input_tokens(pages, metadata.get("textCharacters", 0), target.model.characters_per_token) > budget:
+        return None
+    return target
+
+
+async def _read_document(
     arguments: ReadArguments, context: ToolContext, root_files: RootFileService,
-    path: str, target_session_id: UUID,
+    path: str, target_session_id: UUID, document: str,
 ) -> ToolResult:
     limits = await SettingsStore.load(context.db, InstanceLimits)
-    data = await files_access.read_bytes(
-        context, arguments.root, path, limit=limits.max_upload_bytes, root_files=root_files,
+    media = context.media
+    requested = arguments.pdf_pages
+    extraction_limits = processing_limits(limits)
+    mime = document_mime_type(document)
+    source = await load_authorized_media(
+        context, root_files, arguments.root, path, kinds={"document"}, limit=limits.max_upload_bytes,
     )
+    if isinstance(source, ToolResult):
+        return source
+    data = source.data
+    modality = native_attachment_kind("document", mime, len(data))
     try:
-        extraction_limits = processing_limits(limits)
-        pages, metadata = await asyncio.to_thread(extract_pdf_pages, data, limits=extraction_limits)
-        requested = arguments.pdf_pages
-        if any(number > len(pages) for number in requested):
+        original = source.attachment
+        if (original and original.kind == "document" and original.mime_type == mime
+                and (original.metadata_json or {}).get("mediaInput") == modality
+                and (target := _document_target(arguments, context, modality, original.metadata_json or {}))):
+            return await native_read_result(arguments, context, source, target, modality, mime)
+        processed = await asyncio.to_thread(
+            process_attachment, data, kind="document", mime_type=mime, filename=path, limits=extraction_limits,
+        )
+        if not processed or (requested and document != "pdf"):
+            return ToolResult.error("attachment.invalidDocument")
+        pages = processed.metadata.get("pageCount", 0)
+        if any(number > pages for number in requested):
             return ToolResult.error("attachment.pdfPageInvalid")
-        text = format_pdf_pages(pages, limits=extraction_limits)
+        if target := _document_target(arguments, context, modality, processed.metadata):
+            return await native_read_result(arguments, context, source, target, modality, mime, processed_document=processed)
+        text = processed.derived_files["content.txt"].decode()
         payload = _document_text_payload(arguments, target_session_id, path, text)
-        payload.update(metadata)
+        if document != "pdf":
+            return ToolResult.json(payload)
+        payload.update(processed.metadata)
         if not requested:
             payload["note"] = "Use pdf_pages for visual evidence."
             return ToolResult.json(payload)
         images = []
         image_bytes = 0
         failed_pages = []
-        if context.pdf_images_enabled or context.pdf_vision_handler is not None:
+        if media.pdf_images_enabled or media.pdf_vision is not None:
             for number in requested:
                 try:
                     image = await asyncio.to_thread(render_pdf_page, data, number)
@@ -420,10 +466,10 @@ async def _read_pdf(
                 image_bytes += len(image)
         descriptions = {}
         visual_status = "failed" if failed_pages else "available" if images else "unavailable"
-        if images and not context.pdf_images_enabled:
+        if images and not media.pdf_images_enabled:
             try:
-                descriptions = await context.pdf_vision_handler(
-                    images, context.model_trust_level.value == "private", focus=context.media_question,
+                descriptions = await media.pdf_vision(
+                    images, context.model_trust_level.value == "private", focus=media.question,
                 )
             except (WebFetchError, ProviderError):
                 visual_status = "failed"
@@ -435,7 +481,7 @@ async def _read_pdf(
             "visualStatus": visual_status,
             "note": "Visual coverage requires supplied images or successful visualDescriptions. Use pdf_pages for other pages.",
         })
-        if context.pdf_images_enabled:
+        if media.pdf_images_enabled:
             result.attachments = tuple(ToolAttachment(
                 image, "image/jpeg", f"{posixpath.basename(path)}-page-{number}.jpg", presentation="internal",
                 metadata={"pageNumber": number},

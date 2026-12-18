@@ -538,6 +538,7 @@ async def test_service_persists_audio_duration_and_safe_metadata(tmp_path: Path)
         "sampleWidth": 2,
         "created": 123,
         "format": "wav",
+        "mediaInput": "audio",
     }
 
 
@@ -565,7 +566,7 @@ async def test_service_persists_video_metadata_without_derivatives(
 
     assert (attachment.kind, attachment.duration_ms) == ("video", 2_500)
     assert (attachment.width, attachment.height) == (640, 360)
-    assert attachment.metadata_json == {"format": "mp4"}
+    assert attachment.metadata_json == {"format": "mp4", "hasAudio": True, "mediaInput": "video"}
     assert not (
         sessions.session_path(session_id)
         / "files"

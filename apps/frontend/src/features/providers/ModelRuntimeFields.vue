@@ -155,7 +155,9 @@ const inputModalityOptions = [
   { label: 'Text', value: 'text' },
   { label: 'Bild', value: 'image' },
   { label: 'Audio', value: 'audio' },
-  { label: 'Video', value: 'video' }
+  { label: 'Video', value: 'video' },
+  { label: 'PDF', value: 'pdf' },
+  { label: 'Office (DOCX, XLSX, PPTX)', value: 'office' }
 ]
 defineProps({
   generationOptionsOmitted: { type: Boolean, default: false },

@@ -6,8 +6,7 @@ from mato_loop_backend.agent.video_analysis import (
     VideoAnalysisError,
     VisualSegment,
     analyze_video,
-    resolve_native_video_target,
-    resolve_video_vision_targets,
+    resolve_video_target,
     video_analysis_mode,
 )
 from mato_loop_backend.media.audio_processing import AudioSegment
@@ -62,10 +61,7 @@ def test_video_model_priority_uses_active_unless_configured_model_adds_video(
         vision_model_id=vision.id,
     )
 
-    native = resolve_native_video_target(settings, active_model_id=active.id)
-    frames = resolve_video_vision_targets(settings, active_model_id=active.id)
-
-    target = native or frames[0]
+    target, _ = resolve_video_target(settings, active.id, 100)
     assert target.model.model_id == expected
 
 
@@ -79,9 +75,8 @@ def test_video_model_priority_uses_general_vision_as_last_fallback() -> None:
         vision_model_id=vision.id,
     )
 
-    targets = resolve_video_vision_targets(settings, active_model_id=active.id)
-
-    assert [target.model.id for target in targets] == [vision.id]
+    target, native = resolve_video_target(settings, active.id, 100)
+    assert not native and target.model.id == vision.id
 
 
 @pytest.mark.parametrize("question, expected", [

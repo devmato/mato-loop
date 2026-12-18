@@ -207,7 +207,7 @@ def test_chat_messages_serialize_vllm_audio_and_video_parts() -> None:
 
     content = _chat_body(request)["messages"][-1]["content"]
 
-    assert content[0] == {"type": "text", "text": "[Session image]"}
+    assert content[0] == {"type": "text", "text": "[Session media]"}
     assert content[1] == {
         "type": "video_url",
         "video_url": {"url": "data:video/mp4;base64,dmlkZW8="},

@@ -22,6 +22,7 @@ from mato_loop_backend.settings import TrustLevel
 from mato_loop_backend.tools.actions import ApprovalEditField, ToolAction
 
 if TYPE_CHECKING:
+    from mato_loop_backend.media.processing import ProcessingResult
     from mato_loop_backend.tools.context import ToolContext
 
 PERMISSION_REASON_ARGUMENT = "_reason"
@@ -76,7 +77,7 @@ class ToolAttachment:
     data: bytes
     mime_type: str
     filename: str
-    kind: Literal["image", "audio", "file"] = "image"
+    kind: Literal["image", "audio", "video", "document", "file"] = "image"
     category: Literal["generated", "downloaded"] = "generated"
     presentation: Literal["result", "internal"] = "result"
     duration_ms: int | None = None
@@ -85,6 +86,7 @@ class ToolAttachment:
     file_id: UUID | None = None
     file_revision: int | None = None
     file_path: str | None = None
+    processed_document: ProcessingResult | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)

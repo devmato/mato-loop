@@ -99,6 +99,14 @@ def supports_native_media(
 ) -> bool:
     if modality not in model.input_modalities:
         return False
+    if modality == ModelInputModality.IMAGE:
+        return provider.adapter_type in {
+            "openai-compatible", "openai-codex", "github-copilot", "lemonade", "anthropic",
+        }
+    if modality == ModelInputModality.PDF:
+        return provider.adapter_type in {"anthropic", "openai-compatible"}
+    if modality == ModelInputModality.OFFICE:
+        return provider.adapter_type == "openai-compatible" and provider.config.get("api_type") == "responses"
     if provider.adapter_type == "openai-codex":
         return modality == ModelInputModality.AUDIO
     return (
@@ -106,6 +114,10 @@ def supports_native_media(
         and provider.adapter_type == "openai-compatible"
         and (provider.config.get("api_type") or "chat_completions") == "chat_completions"
     )
+
+
+def native_modalities(provider: LlmProviderConfig, model: ModelConfig) -> frozenset[str]:
+    return frozenset(kind for kind in model.input_modalities if supports_native_media(provider, model, kind))
 
 
 def _base_url(provider: LlmProviderConfig) -> str:

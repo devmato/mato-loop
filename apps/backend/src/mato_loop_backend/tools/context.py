@@ -12,6 +12,7 @@ from mato_loop_backend.execution import ExecutionClient
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.integrations.contracts import IntegrationResource
 from mato_loop_backend.media.pdf import PdfVisionHandler
+from mato_loop_backend.media.processing import ProcessingResult
 from mato_loop_backend.media.video_processing import MediaInfo, VideoAnalysisMode
 from mato_loop_backend.models import ChatSession
 from mato_loop_backend.permissions.policy import PermissionDecision, PermissionRequest
@@ -47,17 +48,24 @@ QuestionHandler = Callable[
 ]
 
 
-VideoAnalysisHandler = Callable[
-    [bytes, TrustLevel, MediaInfo, VideoAnalysisMode, str | None],
-    Awaitable[dict[str, Any]],
-]
-
-
-VideoAnalysisTargetResolver = Callable[[int], tuple[ResolvedAnalysisModel | None, bool]]
-AudioAnalysisHandler = Callable[
-    [bytes, str, str, TrustLevel, AudioAnalysisMode, str | None],
-    Awaitable[dict[str, Any]],
-]
+@dataclass(slots=True)
+class ToolMedia:
+    question: str | None = None
+    chat_target: ResolvedAnalysisModel | None = None
+    document_budget: int | None = None
+    pdf_images_enabled: bool = False
+    pdf_vision: PdfVisionHandler | None = None
+    image_vision: Callable[[bytes, str | None], Awaitable[tuple[str, str]]] | None = None
+    audio_target: Callable[[AudioAnalysisMode], ResolvedAnalysisModel | None] | None = None
+    video_target: Callable[[int], tuple[ResolvedAnalysisModel | None, bool]] | None = None
+    audio_analysis: Callable[
+        [bytes, ProcessingResult, TrustLevel, AudioAnalysisMode, str | None],
+        Awaitable[dict[str, Any]],
+    ] | None = None
+    video_analysis: Callable[
+        [bytes, TrustLevel, MediaInfo, VideoAnalysisMode, str | None],
+        Awaitable[dict[str, Any]],
+    ] | None = None
 
 
 if TYPE_CHECKING:
@@ -80,14 +88,7 @@ class ToolContext:
     ask_handler: AskHandler
     question_handler: QuestionHandler | None = None
     tool_settings: ToolSettings = field(default_factory=ToolSettings)
-    pdf_vision_handler: PdfVisionHandler | None = None
-    image_vision_handler: Callable[[bytes, str | None], Awaitable[tuple[str, str]]] | None = None
-    pdf_images_enabled: bool = False
-    media_question: str | None = None
-    video_analysis_handler: VideoAnalysisHandler | None = None
-    video_analysis_target: VideoAnalysisTargetResolver | None = None
-    audio_analysis_handler: AudioAnalysisHandler | None = None
-    audio_analysis_target: Callable[[AudioAnalysisMode], ResolvedAnalysisModel | None] | None = None
+    media: ToolMedia = field(default_factory=ToolMedia)
     assistant_message_id: UUID | None = None
     memory_read_enabled: bool = False
     memory_write_enabled: bool = False

@@ -26,7 +26,7 @@ from mato_loop_backend.media.attachments import (
     AttachmentService,
     attachment_presentation,
     is_pdf_preview,
-    latest_image_references,
+    latest_media_references,
     model_attachments,
 )
 from mato_loop_backend.media.document_text import document_text_lines
@@ -926,8 +926,12 @@ def _attachment_text_excerpts(items, session_id, service, remaining: int, *, sha
     return excerpts
 
 
-def upload_text_excerpts(message, service: AttachmentService | None, budget: int, pdf_context: dict | None) -> tuple[list[str], list]:
+def upload_text_excerpts(
+    message, service: AttachmentService | None, budget: int, pdf_context: dict | None,
+    native_document_ids: set[str] | None = None,
+) -> tuple[list[str], list]:
     items = [item for item in model_attachments(message) if item.kind in {"text", "document"}
+             and (not native_document_ids or str(item.id) not in native_document_ids)
              and not (item.metadata_json or {}).get("protectedInput")]
     included: list = []
     excerpts = []
@@ -1074,6 +1078,10 @@ def message_dict(
                 "category": attachment.category or "user_upload",
                 "mime_type": attachment.mime_type,
                 "size_bytes": attachment.size_bytes,
+                **({"duration_ms": attachment.duration_ms} if attachment.kind in {"audio", "video"} else {}),
+                **({"has_audio": attachment.metadata_json.get("hasAudio")} if attachment.kind == "video" else {}),
+                **({"page_count": attachment.metadata_json.get("pageCount", 1),
+                    "text_characters": attachment.metadata_json.get("textCharacters", 0)} if attachment.kind == "document" else {}),
                 "sha256": attachment.sha256,
                 "trust_level": message.trust_level or TrustLevel.PUBLIC.value,
                 **({"media_evicted": True} if (attachment.metadata_json or {}).get("mediaEvicted") else {}),
@@ -1088,7 +1096,7 @@ def message_dict(
                 "file_path": attachment.file_path,
             }
             for attachment in visible_attachments
-            if attachment.kind == "image"
+            if attachment.kind == "image" or (attachment.metadata_json or {}).get("mediaInput")
         ],
     }
 
@@ -1572,7 +1580,7 @@ def _projection_messages(
                     for attachment in message["attachments"]
                     if attachment.get("run_id") in {None, run_id}
                 ]
-    return latest_image_references(messages)
+    return latest_media_references(messages)
 
 
 def _historical_tool_result(

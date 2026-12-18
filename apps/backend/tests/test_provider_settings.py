@@ -854,6 +854,7 @@ def test_sync_recognizes_decision_only_output_without_name_inference(metadata, e
 @pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize("modalities,expected", [
     ({"input_modalities": ["text", "audio", "video"]}, {"text", "audio", "video"}),
+    ({"input_modalities": ["text", "pdf"]}, {"text", "pdf"}),
     ({"architecture": {"input_modalities": ["text", "image"]}}, {"text", "image"}),
     ({"input_modalities": ["text"], "architecture": {"input_modalities": ["text", "image"]}}, {"text"}),
 ])

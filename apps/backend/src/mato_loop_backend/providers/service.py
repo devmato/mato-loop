@@ -23,12 +23,19 @@ from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.media.attachments import (
-    MAX_IMAGE_ATTACHMENT_BYTES,
     AttachmentError,
     AttachmentService,
     ValidatedImage,
-    latest_image_references,
+    latest_media_references,
     validate_image,
+)
+from mato_loop_backend.media.audio_processing import split_wav_audio
+from mato_loop_backend.media.processing import (
+    AttachmentProcessingLimits,
+    claimed_audio_format,
+    claimed_document_format,
+    process_attachment,
+    signed_document_format,
 )
 from mato_loop_backend.privacy import (
     ProtectionCache,
@@ -43,28 +50,30 @@ from mato_loop_backend.providers.adapters import (
     AdapterRuntime,
     ApiType,
     ProviderAdapter,
-    supports_native_media,
+    native_modalities,
 )
 from mato_loop_backend.providers.base import (
+    AUDIO_SEGMENT_SECONDS,
     HOST_RUNTIME_CONTEXT,
     MAX_PROVIDER_AUDIO_BYTES,
     MAX_PROVIDER_IMAGE_BYTES,
     MAX_PROVIDER_IMAGES,
     MAX_PROVIDER_MEDIA_INPUTS,
     MAX_PROVIDER_VIDEO_BYTES,
+    PROVIDER_VIDEO_MIMES,
     ProviderError,
-    ProviderImageInput,
-    ProviderImageSelection,
     ProviderMedia,
     ProviderMediaInput,
+    ProviderMediaSelection,
     ProviderRequest,
     ProviderResult,
     ProviderTurnState,
     ReasoningDeltaCallback,
     ReportedUsage,
+    eligible_modality,
     ends_with_user_turn,
     replay_data,
-    select_provider_images,
+    select_provider_media,
 )
 from mato_loop_backend.providers.codex import oauth as codex_oauth
 from mato_loop_backend.providers.codex.auth import codex_headers, refresh_codex_credential
@@ -78,6 +87,7 @@ from mato_loop_backend.providers.openai_compatible import (
 from mato_loop_backend.providers.output_budget import (
     ESTIMATION_POLICY,
     allocate_output_tokens,
+    document_input_tokens,
     estimate_request_input_tokens,
     guarded_input_tokens,
     output_token_limit,
@@ -97,7 +107,6 @@ from mato_loop_backend.settings.models import (
     LlmProviderConfig,
     ModelCapability,
     ModelConfig,
-    ModelInputModality,
     ReasoningEffort,
     TrustLevel,
     effective_model_pseudonymization,
@@ -121,7 +130,6 @@ _AUDIO_FORMATS = {
     "audio/wav": "wav",
     "audio/x-wav": "wav",
 }
-_VIDEO_MIME_TYPES = {"video/mp4", "video/mpeg", "video/quicktime", "video/webm"}
 
 
 def _adapter_runtime() -> AdapterRuntime:
@@ -218,35 +226,85 @@ def normalize_provider_image(data: bytes, validated: ValidatedImage) -> tuple[by
         raise AttachmentError("attachment.invalidImage") from exc
 
 
-def _read_image_data_url(attachment: dict[str, Any]) -> str:
+def _read_media_source(attachment: dict[str, Any]) -> bytes:
+    # read_source verifies the session root, revision, size and digest before returning bytes.
+    revision = attachment.get("file_revision")
+    run_id = attachment.get("run_id")
+    if (
+        not all(isinstance(attachment.get(key), str) for key in ("session_id", "file_root_id", "file_id", "sha256"))
+        or len(attachment["sha256"]) != 64
+        or (run_id is not None and not isinstance(run_id, str))
+        or not ((type(revision) is int and revision > 0) or (revision is None and run_id))
+    ):
+        raise AttachmentError("attachment.notFound")
     session_id = UUID(attachment["session_id"])
     source = SimpleNamespace(
-        **{
-            **attachment,
-            "session_id": session_id,
-            "file_root_id": UUID(attachment["file_root_id"]),
-            "file_id": UUID(attachment["file_id"]),
-            "run_id": UUID(attachment["run_id"]) if attachment.get("run_id") else None,
-        }
+        session_id=session_id, file_root_id=UUID(attachment["file_root_id"]),
+        file_id=UUID(attachment["file_id"]), file_revision=revision,
+        run_id=UUID(run_id) if run_id else None,
+        size_bytes=attachment["size_bytes"], sha256=attachment["sha256"],
     )
-    data = AttachmentService().read_source(source, session_id, current_only=True)
-    if len(data) > MAX_IMAGE_ATTACHMENT_BYTES or len(data) != attachment["size_bytes"]:
-        raise AttachmentError("attachment.invalidImage")
-    validated = validate_image(data, attachment["mime_type"])
-    if validated.sha256 != attachment["sha256"]:
-        raise AttachmentError("attachment.invalidImage")
-    normalized, mime_type = normalize_provider_image(data, validated)
-    encoded = base64.b64encode(normalized).decode("ascii")
-    return f"data:{mime_type};base64,{encoded}"
+    return AttachmentService().read_source(source, session_id, current_only=True)
+
+
+def _encode_media(item: ProviderMedia, data: bytes) -> int:
+    if item.modality == "image":
+        data, item.mime_type = normalize_provider_image(data, validate_image(data, item.mime_type))
+    elif item.modality in {"pdf", "office"}:
+        item.format = claimed_document_format(item.mime_type, "")
+        if not item.format or signed_document_format(data) != item.format:
+            raise AttachmentError("attachment.invalidDocument")
+    encoded = base64.b64encode(data).decode("ascii")
+    if item.modality in {"image", "video"}:
+        item.data_url = f"data:{item.mime_type};base64,{encoded}"
+    else:
+        item.data_base64 = encoded
+        if item.modality == "audio":
+            item.format = _AUDIO_FORMATS[item.mime_type]
+    item.status = "ready"
+    return len(data)
+
+
+def _materialize_media(item: ProviderMedia, attachment: dict[str, Any]) -> None:
+    if item.modality == "image" and item.mime_type not in _IMAGE_MIME_TYPES:
+        return
+    if item.modality == "audio" and not claimed_audio_format(item.mime_type, ""):
+        return
+    data = _read_media_source(attachment)
+    if item.modality == "audio":
+        processed = process_attachment(
+            data, kind="audio", mime_type=item.mime_type, filename=attachment.get("filename") or "",
+            limits=AttachmentProcessingLimits(
+                max_media_bytes=MAX_PROVIDER_AUDIO_BYTES, max_audio_duration_seconds=AUDIO_SEGMENT_SECONDS,
+            ),
+        )
+        if processed is None:
+            return
+        segments = split_wav_audio(processed.derived_files.get("audio.wav", data))
+        # A selected attachment represents the complete clip, never a truncated first part.
+        if len(segments) != 1 or len(segments[0].data) > MAX_PROVIDER_AUDIO_BYTES:
+            return
+        item.mime_type = "audio/wav"
+        data = segments[0].data
+    _encode_media(item, data)
 
 
 async def _provider_projection(
     messages: list[dict[str, Any]],
     *,
-    supports_image_input: bool,
-    image_inputs: list[ProviderImageInput] | None = None,
-    selected_images: list[ProviderImageSelection] | None = None,
+    modalities: frozenset[str],
+    media_inputs: list[ProviderMediaInput] | None = None,
+    selected_media: list[ProviderMediaSelection] | None = None,
+    document_tokens: dict[str, int] | None = None,
+    characters_per_token: float = 4.0,
 ) -> tuple[list[dict[str, Any]], list[ProviderMedia]]:
+    selected = selected_media
+    if selected is None:
+        # Text-only calls still need the source positions for their image metadata notices.
+        selected = select_provider_media(
+            latest_media_references(messages), modalities=modalities or frozenset({"image"}),
+        )
+    selected_ids = {item.attachment.get("id") for item in selected}
     projected_messages: list[dict[str, Any]] = []
     for message in messages:
         projected = dict(message)
@@ -254,7 +312,16 @@ async def _provider_projection(
         for flag in ("codex_final_answer", "codex_commentary"):
             if (message.get("provider_data") or {}).get(flag) is True:
                 projected[flag] = True
-        projected.pop("attachments", None)
+        omitted = [
+            item.get("filename") for item in projected.pop("attachments", None) or ()
+            if isinstance(item, dict) and item.get("kind") == "document" and item.get("id") not in selected_ids
+            and (item.get("media_evicted") or eligible_modality(item, modalities))
+        ]
+        if omitted and projected.get("role") == "user":
+            projected["content"] = (projected.get("content") or "") + (
+                f"\n\n[Full documents not sent: {json.dumps(omitted, ensure_ascii=False)}. "
+                "Use available excerpts or read with offset or pdf_pages.]"
+            )
         projected.pop(HOST_RUNTIME_CONTEXT, None)
         projected.pop("source_message_id", None)
         projected.pop("_host_checkpoint", None)
@@ -269,89 +336,84 @@ async def _provider_projection(
             # Add host provenance after result shortening/browser projection, before estimation
             # and privacy protection. Tool data cannot supply this reserved top-level field.
             supplied_context = isinstance(payload, dict) and "hostSelectedComputer" in payload
-            if recorded_computer or supplied_context:
+            if recorded_computer or supplied_context or omitted:
                 payload = payload if isinstance(payload, dict) else {"result": payload}
+                if omitted:
+                    payload["note"] = "Full document not sent. Use read with offset or pdf_pages."
                 payload.pop("hostSelectedComputer", None)
                 if recorded_computer:
                     payload["hostSelectedComputer"] = recorded_computer
                 projected["content"] = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         projected_messages.append(projected)
 
-    selected = selected_images if selected_images is not None else select_provider_images(latest_image_references(messages))
-    if not supports_image_input:
+    direct = media_inputs or []
+    if "image" not in modalities:
         unavailable_indices = {index for index, message in enumerate(messages) if message.get("image_attachment")} | {
-            item.message_index for item in selected
+            item.message_index for item in selected if item.attachment.get("kind") == "image"
         } | {
-            image.message_index for image in image_inputs or []
+            item.message_index for item in direct if item.modality == "image"
         }
         for index, message in enumerate(projected_messages):
             if index in unavailable_indices:
                 message["content"] = (message.get("content") or "") + (
                     "\n\n[Image content unavailable to this model. Only image metadata is available.]"
                 )
-        return projected_messages, []
+        direct = [item for item in direct if item.modality != "image"]
 
-    direct_inputs = image_inputs or []
-    if len(selected) + len(direct_inputs) > MAX_PROVIDER_IMAGES:
+    if any(item.modality not in modalities for item in direct):
+        raise ProviderError(
+            "Model and transport do not support the native media input",
+            code="provider.modelCapabilityUnavailable",
+        )
+    pending = []
+    for item in selected:
+        attachment = item.attachment
+        modality = eligible_modality(attachment, modalities)
+        if modality is None:
+            continue
+        if type(item.message_index) is not int or not 0 <= item.message_index < len(messages):
+            raise ProviderError("Invalid media message index", code="provider.configurationInvalid")
+        part = ProviderMedia(item.message_index, str(attachment.get("mime_type") or modality), modality=modality)
+        pending.append((part, attachment))
+
+    image_count = sum(part.modality == "image" for part, _ in pending) + sum(
+        item.modality == "image" for item in direct
+    )
+    if image_count > MAX_PROVIDER_IMAGES:
         raise ProviderError(
             "Too many combined image inputs",
             code="provider.imageLimitExceeded",
             params={"maxImages": MAX_PROVIDER_IMAGES},
         )
-    media = [
-        ProviderMedia(
-            message_index=item.message_index,
-            mime_type=str(item.attachment.get("mime_type") or "image"),
-            status="unavailable",
+    count = len(pending) + len(direct)
+    if count > MAX_PROVIDER_IMAGES or count - image_count > MAX_PROVIDER_MEDIA_INPUTS:
+        raise ProviderError("Too many media inputs", code="provider.modelCapabilityUnavailable")
+    direct_media = []
+    if direct:
+        direct_media = await asyncio.to_thread(
+            _direct_provider_media, direct, message_count=len(messages),
+            visual_bytes=sum(ref["size_bytes"] for part, ref in pending if part.modality in {"image", "pdf", "office"}),
         )
-        for item in selected
-    ]
 
-    async def materialize(position: int, attachment: dict[str, Any]) -> None:
-        mime_type = attachment.get("mime_type")
-        size_bytes = attachment.get("size_bytes")
-        sha256 = attachment.get("sha256")
-        session_id = attachment.get("session_id")
-        file_root_id = attachment.get("file_root_id")
-        file_id = attachment.get("file_id")
-        file_revision = attachment.get("file_revision")
-        valid_source = (
-            isinstance(file_root_id, str)
-            and isinstance(file_id, str)
-            and (
-                (
-                    isinstance(file_revision, int)
-                    and not isinstance(file_revision, bool)
-                    and file_revision > 0
-                )
-                or (file_revision is None and isinstance(attachment.get("run_id"), str))
-            )
-        )
-        if (
-            mime_type not in _IMAGE_MIME_TYPES
-            or not isinstance(size_bytes, int)
-            or isinstance(size_bytes, bool)
-            or not 0 < size_bytes <= MAX_IMAGE_ATTACHMENT_BYTES
-            or not isinstance(sha256, str)
-            or len(sha256) != 64
-            or not isinstance(session_id, str)
-            or not valid_source
-        ):
-            return
-        try:
-            data_url = await asyncio.to_thread(_read_image_data_url, attachment)
-        except (AttachmentError, OSError, ValueError):
-            return
-        media[position].data_url = data_url
-        media[position].status = "ready"
-
+    media: list[ProviderMedia] = []
     image_numbers: Counter[int] = Counter()
-    for position, item in enumerate(selected):
-        await materialize(position, item.attachment)
-        index = item.message_index
+    for part, attachment in pending:
+        media.append(part)
+        try:
+            await asyncio.to_thread(_materialize_media, part, attachment)
+        except (AttachmentError, OSError, ValueError):
+            pass  # Keep the unavailable part at its original position.
+        if part.status == "ready" and part.modality in {"pdf", "office"} and document_tokens is not None:
+            document_tokens[attachment["id"]] = document_input_tokens(
+                attachment.get("page_count", 1) if part.modality == "pdf" else 0,
+                attachment.get("text_characters", 0), characters_per_token,
+            )
+        if part.modality != "image":
+            continue
+        index = part.message_index
         image_numbers[index] += 1
         message = projected_messages[index]
-        if (label := item.attachment.get("pdf_preview_label")) and message["role"] == "user":
+        if (label := attachment.get("pdf_preview_label")) and message["role"] == "user":
             message["content"] = (message.get("content") or "") + (
                 f"\n\n[Document preview, image {image_numbers[index]}: {label}]"
             )
@@ -360,38 +422,7 @@ async def _provider_projection(
         logger.warning(
             "%s attachment file(s) could not be sent to the provider", unavailable_count
         )
-    if direct_inputs:
-        total_bytes = sum(item.attachment["size_bytes"] for item in selected)
-        for image in direct_inputs:
-            if image.trust_level not in {"public", "private"}:
-                raise ProviderError(
-                    "Invalid direct image trust level", code="provider.configurationInvalid"
-                )
-            if not 0 <= image.message_index < len(projected_messages):
-                raise ProviderError(
-                    "Invalid direct image message index", code="provider.configurationInvalid"
-                )
-            try:
-                validated = validate_image(image.data, image.mime_type)
-                normalized, mime_type = normalize_provider_image(image.data, validated)
-            except AttachmentError as exc:
-                raise ProviderError(
-                    "Invalid direct image input", code="provider.invalidResponse"
-                ) from exc
-            total_bytes += len(normalized)
-            if total_bytes > MAX_PROVIDER_IMAGE_BYTES:
-                raise ProviderError(
-                    "Combined image inputs are too large", code="provider.responseTooLarge"
-                )
-            encoded = base64.b64encode(normalized).decode("ascii")
-            media.append(
-                ProviderMedia(
-                    message_index=image.message_index,
-                    mime_type=mime_type,
-                    data_url=f"data:{mime_type};base64,{encoded}",
-                    status="ready",
-                )
-            )
+    media.extend(direct_media)
     return projected_messages, media
 
 
@@ -399,76 +430,33 @@ def _direct_provider_media(
     inputs: list[ProviderMediaInput],
     *,
     message_count: int,
-    input_modalities: set[ModelInputModality],
+    visual_bytes: int,
 ) -> list[ProviderMedia]:
-    if len(inputs) > MAX_PROVIDER_MEDIA_INPUTS:
-        raise ProviderError(
-            "Too many direct media inputs", code="provider.modelCapabilityUnavailable"
-        )
     media: list[ProviderMedia] = []
     for item in inputs:
-        if item.modality not in {"audio", "video"}:
-            raise ProviderError(
-                "Invalid direct media modality", code="provider.configurationInvalid"
-            )
-        if ModelInputModality(item.modality) not in input_modalities:
-            raise ProviderError(
-                "Model does not support the direct media modality",
-                code="provider.modelCapabilityUnavailable",
-            )
-        if item.trust_level not in {"public", "private"}:
-            raise ProviderError(
-                "Invalid direct media trust level", code="provider.configurationInvalid"
-            )
-        if not 0 <= item.message_index < message_count:
-            raise ProviderError(
-                "Invalid direct media message index", code="provider.configurationInvalid"
-            )
-        if not isinstance(item.data, bytes) or not item.data:
-            raise ProviderError(
-                "Invalid direct media data", code="provider.configurationInvalid"
-            )
-        if item.modality == "audio":
-            format_ = _AUDIO_FORMATS.get(item.mime_type)
-            if format_ is None:
-                raise ProviderError(
-                    "Unsupported direct audio MIME type",
-                    code="provider.configurationInvalid",
-                )
-            if len(item.data) > MAX_PROVIDER_AUDIO_BYTES:
-                raise ProviderError(
-                    "Direct audio input is too large", code="provider.responseTooLarge"
-                )
-            media.append(
-                ProviderMedia(
-                    message_index=item.message_index,
-                    mime_type=item.mime_type,
-                    status="ready",
-                    modality="audio",
-                    data_base64=base64.b64encode(item.data).decode("ascii"),
-                    format=format_,
-                )
-            )
-        else:
-            if item.mime_type not in _VIDEO_MIME_TYPES:
-                raise ProviderError(
-                    "Unsupported direct video MIME type",
-                    code="provider.configurationInvalid",
-                )
-            if len(item.data) > MAX_PROVIDER_VIDEO_BYTES:
-                raise ProviderError(
-                    "Direct video input is too large", code="provider.responseTooLarge"
-                )
-            encoded = base64.b64encode(item.data).decode("ascii")
-            media.append(
-                ProviderMedia(
-                    message_index=item.message_index,
-                    mime_type=item.mime_type,
-                    data_url=f"data:{item.mime_type};base64,{encoded}",
-                    status="ready",
-                    modality="video",
-                )
-            )
+        if (item.trust_level not in {"public", "private"}
+                or type(item.message_index) is not int or not 0 <= item.message_index < message_count
+                or not isinstance(item.data, bytes) or not item.data or not isinstance(item.mime_type, str)):
+            raise ProviderError("Invalid direct media input", code="provider.configurationInvalid")
+        if item.modality != "image":
+            if item.modality == "audio" and item.mime_type in _AUDIO_FORMATS:
+                limit = MAX_PROVIDER_AUDIO_BYTES
+            elif item.modality == "video" and item.mime_type in PROVIDER_VIDEO_MIMES:
+                limit = MAX_PROVIDER_VIDEO_BYTES
+            else:
+                raise ProviderError("Unsupported direct media input", code="provider.configurationInvalid")
+            if len(item.data) > limit:
+                raise ProviderError("Direct media input is too large", code="provider.responseTooLarge")
+        part = ProviderMedia(item.message_index, item.mime_type, modality=item.modality)
+        try:
+            size = _encode_media(part, item.data)
+        except AttachmentError as exc:
+            raise ProviderError("Invalid direct media input", code="provider.invalidResponse") from exc
+        if item.modality == "image":
+            visual_bytes += size
+            if visual_bytes > MAX_PROVIDER_IMAGE_BYTES:
+                raise ProviderError("Combined visual inputs are too large", code="provider.responseTooLarge")
+        media.append(part)
     return media
 
 
@@ -577,6 +565,7 @@ class PreparedRequest:
     estimated_input_tokens: int
     replay_binding: dict[str, Any]
     _inputs: tuple[Any, ...]
+    document_tokens: dict[str, int]
 
     @property
     def request(self) -> ProviderRequest:
@@ -788,18 +777,17 @@ class ProviderService:
         pseudonymization_key: bytes | None = None,
         pseudonymization_cache: ProtectionCache | None = None,
         replay_binding: dict[str, Any] | None = None,
-        image_inputs: list[ProviderImageInput] | None = None,
         media_inputs: list[ProviderMediaInput] | None = None,
         prompt_cache_key: str | None = None,
         reasoning_effort: ReasoningEffort | str | None = None,
         prepared_request: PreparedRequest | None = None,
-        selected_images: list[ProviderImageSelection] | None = None,
+        selected_media: list[ProviderMediaSelection] | None = None,
     ) -> PreparedRequest:
         """Prepare original candidate messages locally, without settings, auth, or transport."""
         inputs = (
             provider, model, messages, tools, tool_choice, timeout, target_trust_level,
-            pseudonymization_enabled, pseudonymization_key, image_inputs, media_inputs,
-            prompt_cache_key, reasoning_effort, selected_images, replay_binding,
+            pseudonymization_enabled, pseudonymization_key, media_inputs,
+            prompt_cache_key, reasoning_effort, selected_media, replay_binding,
         )
         if prepared_request is not None and prepared_request._inputs == inputs:
             return prepared_request
@@ -820,16 +808,6 @@ class ProviderService:
             )
         model_trust_level = target_trust_level or effective_model_trust(provider, model)
         api_type = adapter.api_type(provider, model)
-        if any(not supports_native_media(provider, model, item.modality) for item in media_inputs or []):
-            raise ProviderError(
-                "Model and transport do not support the native media input",
-                code="provider.modelCapabilityUnavailable",
-            )
-        direct_media = _direct_provider_media(
-            media_inputs or [],
-            message_count=len(messages),
-            input_modalities=model.input_modalities,
-        )
         use_pseudonymization = (
             pseudonymization_enabled
             if pseudonymization_enabled is not None
@@ -864,13 +842,14 @@ class ProviderService:
             "trustLevel": model_trust_level.value,
             "pseudonymization": "enabled" if use_pseudonymization else "disabled",
         }
+        document_tokens: dict[str, int] = {}
         provider_messages, media = await _provider_projection(
             messages,
-            supports_image_input=model.supports_image_input,
-            image_inputs=image_inputs,
-            selected_images=selected_images,
+            modalities=native_modalities(provider, model),
+            media_inputs=media_inputs,
+            selected_media=selected_media,
+            document_tokens=document_tokens, characters_per_token=model.characters_per_token,
         )
-        media.extend(direct_media)
         pseudonymizer = (
             RequestPseudonymizer(
                 key=pseudonymization_key, protection_cache=pseudonymization_cache
@@ -980,9 +959,11 @@ class ProviderService:
             estimate_request_input_tokens(
                 body, model.characters_per_token,
                 reasoning_token_estimates=reasoning_token_estimates,
+                document_tokens=tuple(document_tokens.values()),
             ),
             binding,
             inputs,
+            document_tokens,
         )
 
     @staticmethod
@@ -1011,7 +992,6 @@ class ProviderService:
         pseudonymization_key: bytes | None = None,
         pseudonymization_cache: ProtectionCache | None = None,
         replay_binding: dict[str, Any] | None = None,
-        image_inputs: list[ProviderImageInput] | None = None,
         media_inputs: list[ProviderMediaInput] | None = None,
         prompt_cache_key: str | None = None,
         reasoning_effort: ReasoningEffort | str | None = None,
@@ -1036,7 +1016,7 @@ class ProviderService:
         """
         if usage_context is not None and usage_context.purpose == "chat" and prepared_request is None:
             raise RuntimeError("Chat requests must be prepared before dispatch")
-        if prepared_request is not None and (prepared_request._inputs[2] != messages or prepared_request._inputs[9] != image_inputs):
+        if prepared_request is not None and (prepared_request._inputs[2] != messages or prepared_request._inputs[9] != media_inputs):
             raise RuntimeError("Chat request inputs changed after context preparation")
         prepared = await ProviderService.prepare_request(
             provider=provider,
@@ -1050,8 +1030,7 @@ class ProviderService:
             pseudonymization_key=pseudonymization_key,
             pseudonymization_cache=pseudonymization_cache,
             replay_binding=replay_binding,
-            image_inputs=image_inputs,
-            selected_images=prepared_request._inputs[-2] if prepared_request is not None else None,
+            selected_media=prepared_request._inputs[-2] if prepared_request is not None else None,
             media_inputs=media_inputs,
             prompt_cache_key=prompt_cache_key,
             reasoning_effort=reasoning_effort,
@@ -1092,7 +1071,7 @@ class ProviderService:
         if (estimated_input_tokens is not None and counted_input_fingerprint is not None
                 and counted_input_fingerprint == prepared.input_token_fingerprint):
             input_tokens = final_input_tokens = estimated_input_tokens
-        unknown_media = any(item.modality in {"audio", "video"} for item in request.media)
+        unknown_media = any(item.modality != "image" and item.status == "ready" for item in request.media)
         limit = output_token_limit(model, max_output_tokens)
         reserve = (
             min(2_048, limit) if limit is not None else 2_048

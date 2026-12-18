@@ -13,7 +13,7 @@ from mato_loop_backend.agent.media_analysis import (
     ResolvedAnalysisModel,
     TranscriptionHandler,
     TranscriptSegment,
-    resolve_chat_target,
+    first_media_target,
     transcribe_segments,
 )
 from mato_loop_backend.media.video_processing import (
@@ -25,12 +25,8 @@ from mato_loop_backend.media.video_processing import (
     extract_video_audio,
     extract_video_frames,
 )
-from mato_loop_backend.providers.adapters import supports_native_media
-from mato_loop_backend.settings.models import (
-    AiSettings,
-    ModelInputModality,
-    TrustLevel,
-)
+from mato_loop_backend.providers.base import MAX_PROVIDER_VIDEO_BYTES
+from mato_loop_backend.settings.models import AiSettings, TrustLevel
 
 logger = logging.getLogger(__name__)
 
@@ -72,30 +68,14 @@ def _segment_dict(segment: TranscriptSegment | VisualSegment) -> dict[str, Any]:
     }
 
 
-def resolve_native_video_target(
-    settings: AiSettings, *, active_model_id: UUID | None
-) -> ResolvedAnalysisModel | None:
-    for model_id in dict.fromkeys((active_model_id, settings.video_model_id)):
-        target = resolve_chat_target(settings, model_id)
-        if target is None:
-            continue
-        provider, model = target.provider, target.model
-        if supports_native_media(provider, model, ModelInputModality.VIDEO):
-            return target
-    return None
-
-
-def resolve_video_vision_targets(
-    settings: AiSettings, *, active_model_id: UUID | None
-) -> tuple[ResolvedAnalysisModel, ...]:
-    targets = []
-    for model_id in dict.fromkeys(
-        (active_model_id, settings.video_model_id, settings.vision_model_id)
-    ):
-        target = resolve_chat_target(settings, model_id)
-        if target is not None and target.model.supports_image_input:
-            targets.append(target)
-    return tuple(targets)
+def resolve_video_target(
+    settings: AiSettings, active_model_id: UUID | None, size_bytes: int,
+) -> tuple[ResolvedAnalysisModel | None, bool]:
+    """Select one target and whether to send video rather than sampled frames."""
+    ids = active_model_id, settings.video_model_id
+    if size_bytes <= MAX_PROVIDER_VIDEO_BYTES and (video := first_media_target(settings, "video", *ids)):
+        return video, True
+    return first_media_target(settings, "image", *ids, settings.vision_model_id), False
 
 
 def video_analysis_mode(question: str | None) -> VideoAnalysisMode:
@@ -161,7 +141,6 @@ async def analyze_video(
                 if audio is not None
                 else "absent"
             ),
-            "audioQuality": "not_assessed",
             "visualSegments": [
                 {
                     "startMs": 0,
@@ -219,7 +198,6 @@ async def analyze_video(
         "width": info.width,
         "height": info.height,
         "audioStatus": "transcribed" if audio is not None else "absent",
-        "audioQuality": "not_assessed",
         "visualSegments": [_segment_dict(segment) for segment in visual_segments],
         "transcriptSegments": [
             _segment_dict(segment) for segment in transcript_segments

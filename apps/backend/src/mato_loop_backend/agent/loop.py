@@ -16,7 +16,9 @@ from mato_loop_backend.agent.adaptive import apply_run_target
 from mato_loop_backend.agent.context import (
     context_breakdown,
     freeze_turn_context,
+    input_limits,
     latest_checkpoint,
+    load_context_bodies,
     load_missing_attachments,
 )
 from mato_loop_backend.agent.media_model_helpers import media_model_handlers
@@ -28,7 +30,7 @@ from mato_loop_backend.agent.model_turn import (
 )
 from mato_loop_backend.agent.noninteractive import noninteractive_policy
 from mato_loop_backend.agent.pdf_attachments import prepare_pdf_attachments
-from mato_loop_backend.agent.projection import ContextError, ToolPreviewCache
+from mato_loop_backend.agent.projection import ContextError, ToolPreviewCache, message_dict
 from mato_loop_backend.agent.prompts import (
     RESEARCH_CITATION_HINT,
     agent_profile_runtime_instructions,
@@ -95,7 +97,9 @@ from mato_loop_backend.models import (
     Project,
 )
 from mato_loop_backend.privacy import ProtectionCache, shared_protection_cache
-from mato_loop_backend.providers.base import ProviderTurnState, ToolCall
+from mato_loop_backend.providers.adapters import native_modalities
+from mato_loop_backend.providers.base import ProviderTurnState, ToolCall, select_provider_media
+from mato_loop_backend.providers.output_budget import document_input_tokens, fitting_documents
 from mato_loop_backend.providers.reasoning import reasoning_profile
 from mato_loop_backend.providers.service import ProviderService, UnresolvedToolPlaceholder
 from mato_loop_backend.providers.token_counting import ChatUsageSample
@@ -762,13 +766,6 @@ async def execute_loop_body(
             ),
         }
 
-        pdf_handler, *_ = media_model_handlers(
-            db=db, run=run, session=chat_session, ai_settings=ai_settings,
-            model=model, model_trust_level=model_trust_level,
-            runtime_settings=runtime_settings, tool_settings=tool_settings,
-            tool_phase={}, next_model_request=next_helper_request,
-            count_model_request=count_helper_request,
-        )
         pdf_started = time.monotonic()
         await load_missing_attachments(db, records)
         # A shell wakeup or another run's user message is not a new media request.
@@ -778,11 +775,31 @@ async def execute_loop_body(
                 or (current_user.provider_data or {}).get("_matoloop", {}).get("continuationRunId") == str(run.id)
             )
         ) else None
-        if media_user is not None and not pdf_prepared:
+        if media_user is not None and not pdf_prepared and any(
+            a.mime_type == "application/pdf" for a in media_user.attachments
+        ):
+            media, _ = media_model_handlers(
+                db=db, run=run, session=chat_session, ai_settings=ai_settings,
+                model=model, provider=provider, model_trust_level=model_trust_level,
+                runtime_settings=runtime_settings, tool_settings=tool_settings,
+                tool_phase={}, next_model_request=next_helper_request,
+                count_model_request=count_helper_request,
+            )
+            # Only skip previews for PDFs that fit the current upload batch.
+            await load_context_bodies(db, [media_user])
+            upload_batch = select_provider_media([message_dict(media_user)], modalities=native_modalities(provider, model))
+            remaining, _ = input_limits(model, runtime_settings)
+            costs = {
+                ref["id"]: document_input_tokens(
+                    ref["page_count"] if ref["mime_type"] == "application/pdf" else 0,
+                    ref["text_characters"], model.characters_per_token,
+                ) for part in upload_batch if (ref := part.attachment)["kind"] == "document"
+            }
             pdf_context, reload_pdf_attachments = await prepare_pdf_attachments(
                 media_user, AttachmentService(settings=instance_limits),
-                supports_images=model.supports_image_input,
-                trust=model_trust_level, handler=pdf_handler,
+                supports_images=media.pdf_images_enabled,
+                native_pdfs=fitting_documents(costs, remaining),
+                trust=model_trust_level, handler=media.pdf_vision,
             )
             pdf_prepared = True
             if reload_pdf_attachments:

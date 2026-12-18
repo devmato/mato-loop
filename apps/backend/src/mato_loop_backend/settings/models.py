@@ -750,6 +750,8 @@ class ModelInputModality(StrEnum):
     IMAGE = "image"
     AUDIO = "audio"
     VIDEO = "video"
+    PDF = "pdf"
+    OFFICE = "office"
 
 
 class ReasoningEffort(StrEnum):

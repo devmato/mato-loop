@@ -6,17 +6,19 @@ Du kannst Dateien über Dateiauswahl oder Zwischenablage anhängen oder direkt a
 
 Uploads und Dokumentableitungen gehören zur jeweiligen Session. Das Original bleibt zum Download verfügbar. Der Agent kann Dokumenttext ab der zuletzt angezeigten Zeile weiterlesen, ohne dafür PDF-Seiten als Bilder zu laden. Bereits an das Modell gesendete Textauszüge bleiben Teil des Chatkontexts, auch wenn du die Quelldatei änderst oder löschst.
 
+Unterstützen Chatmodell und Provider das Format, erhält das Modell Bilder, Audio, Video, PDF oder Office-Dokumente direkt im Gespräch. So kannst du zum Beispiel nach einem bestimmten Akkord fragen, ohne den Titel erneut anzuhängen. Auch ein später gewähltes kompatibles Modell kann die Medien erhalten. Sprachnachrichten gehen standardmäßig als Transkript in den Chat. **Binärdaten werden nicht pseudonymisiert.** Wenn du nur einen Ausschnitt eines vertraulichen Dokuments teilen möchtest, sende nur diesen Ausschnitt.
+
+Im Modellkontext bleiben bis zu acht Medien mit zusammen höchstens 50 MiB, davon höchstens vier Dateien, die keine Bilder sind. Bilder und Dokumente teilen sich bis zu 20 MiB und 100 Seiten oder Bilder. Ist der Platz ausgeschöpft, fällt zunächst die ältere Hälfte aus dem Modellkontext, bei Bedarf mehr. Passt ein hochgeladenes Dokument nicht vollständig in den Kontext, erhält das Modell nach Möglichkeit einen Textauszug. Die Originaldateien bleiben erhalten. Der Agent kann sie erneut lesen; der Dateiname allein lädt sie nicht nach.
+
 ## Bildverarbeitung
 
 Liest ein reines Textmodell eine Bilddatei, kann das konfigurierte Vision-Modell das Bild anhand deiner aktuellen Frage beschreiben. Das gilt auch für ein öffentliches Vision-Modell in einem privaten Chat. Unter **Lese Datei** siehst du, welches Modell die Bildbeschreibung erstellt hat.
 
 Browser-Screenshots und die für ein bildfähiges Chatmodell gelesenen Bilder und PDF-Seiten bleiben als interne Anhänge in der jeweiligen Session. Sie erscheinen nicht als eigene Download-Ergebnisse. Du kannst im Chat nachfragen, ohne die Aufnahme zu wiederholen. Auch ein später gewähltes bildfähiges Modell kann diese Bilder erhalten.
 
-Bei PDF-Anhängen zeigt die Vorschau bis zu vier Seiten vollständig, bei längeren Dokumenten zunächst die erste Seite. Scheitert das Speichern, erhält das Modell den verfügbaren Text und einen Hinweis, aber kein Seitenbild. Bitte den Agenten dann bei Bedarf, die betreffende Seite erneut zu lesen. Für ein reines Textmodell kann das konfigurierte Vision-Modell die Seiten auswerten. Das gilt auch für ein öffentliches Vision-Modell in einem privaten Chat.
+Ohne direkte PDF-Unterstützung zeigt die Vorschau bis zu vier Seiten vollständig, bei längeren Dokumenten zunächst die erste Seite. Scheitert das Speichern, erhält das Modell den verfügbaren Text und einen Hinweis, aber kein Seitenbild. Bitte den Agenten dann bei Bedarf, die betreffende Seite erneut zu lesen. Für ein reines Textmodell kann das konfigurierte Vision-Modell die Seiten auswerten. Das gilt auch für ein öffentliches Vision-Modell in einem privaten Chat.
 
 PDFs lassen sich im gemeinsamen Dateiviewer öffnen. Die Anzeige verwendet den PDF-Viewer deines Browsers. Wenn dieser keine eingebettete Vorschau unterstützt, stehen **PDF separat öffnen** und der Download zur Verfügung.
-
-Pro Modellanfrage stehen für Bilder, Screenshots und PDF-Seiten zusammen bis zu acht Plätze und 20 MiB zur Verfügung. Beim Überschreiten eines Limits fällt zunächst die ältere Hälfte der Bilder aus dem Modellkontext, bei Bedarf auch mehr. Die Originaldateien bleiben erhalten. Der Agent kann sie erneut lesen; der Dateiname allein lädt kein Bild nach. Große Bilder werden für die Modellanfrage normalisiert. Bilder, Audio und andere Binärdaten werden vor der Übertragung nicht pseudonymisiert.
 
 Bei einer Bildbearbeitung speichert MatoLoop sowohl die unmittelbaren Quellen als auch eine kontrollierte Ursprungslinie. Wenn du eine Bearbeitung derselben Bildlinie für die Session freigibst, können daraus erzeugte Bilder erneut bearbeitet werden, ohne bei jedem Zwischenergebnis nachzufragen. Andere Bilder, Sessions, Modelle oder Vertrauenslevel bleiben von dieser Freigabe getrennt.
 
@@ -40,7 +42,7 @@ Verhindert eine Anhangsgrenze das Hinzufügen, bleibt die Aufnahme für einen we
 
 ## Audio und Video analysieren
 
-Hänge die Datei an oder nenne ihren Pfad auf dem ausgewählten Computer. Frag zum Beispiel: „Wann setzt die Musik ein?“ Öffne im Chat **Lese Datei**, um Pfad, Quelle, Analysemodell und Verarbeitungsart zu sehen.
+Hänge die Datei an oder nenne ihren Pfad auf dem ausgewählten Computer. Frag zum Beispiel: „Wann setzt die Musik ein?“ Audiodateien bis 120 Sekunden und 25 MiB können direkt in den Chat gelangen. Längere Aufnahmen kann der Agent abschnittsweise analysieren. Unter **Lese Datei** erkennst du an **Direkt im Chatkontext**, dass die Datei für das Chatmodell bestimmt ist. Bei einer **separaten Audioanalyse** erhält der Chat dagegen eine Beschreibung.
 
 Die Leserechte deines Profils gelten für alle Dateiformate, auch in **Plan** und **Build**. Kann das aktive Modell die Aufnahme nicht selbst auswerten, nutzt MatoLoop das passende Hilfsmodell aus **Standardmodelle**. Es erhält die Aufnahme oder Ausschnitte davon und deine aktuelle Frage. Mit der [Modellwahl](freigaben-und-datenfreigabe.md#was-du-mit-der-modellwahl-freigibst) gibst du diese Verarbeitung auch für ein öffentliches Hilfsmodell frei.
 
