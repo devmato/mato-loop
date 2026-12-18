@@ -736,6 +736,7 @@ class ModelAvailability(StrEnum):
 
 class ModelCapability(StrEnum):
     CHAT = "chat"
+    DECISION = "decision"
     REALTIME_AUDIO = "realtime_audio"
     IMAGE_GENERATION = "image_generation"
     IMAGE_EDITING = "image_editing"
@@ -909,6 +910,10 @@ class ModelConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_runtime_limits(self) -> Self:
+        if self.capabilities == {ModelCapability.DECISION}:
+            self.supports_tools = self.supports_streaming = self.reasoning_summary = False
+            self.reasoning_effort = None
+            self.input_modalities = {ModelInputModality.TEXT}
         # With metadata, the owning adapter must interpret the limit before applying it.
         maximum = self.discovered_context_window_tokens
         if not self.discovery_metadata and maximum is not None:

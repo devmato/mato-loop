@@ -35,7 +35,7 @@ class AdaptiveRoutes(BaseModel, extra="forbid"):
 def model_reasoning_profile(
     provider: LlmProviderConfig, model: ModelConfig
 ) -> ReasoningProfile | None:
-    if provider.adapter_type == "adaptive":
+    if provider.adapter_type == "adaptive" or ModelCapability.DECISION in model.capabilities:
         return None
     api_type = (
         "chat_completions"
@@ -62,13 +62,16 @@ def model_enabled(provider: LlmProviderConfig, model: ModelConfig) -> bool:
     )
 
 
-def direct_chat_target(provider: LlmProviderConfig, model: ModelConfig) -> bool:
+def adaptive_target(provider: LlmProviderConfig, model: ModelConfig) -> bool:
     return (
         provider.adapter_type in {
             "openai-compatible", "openai-codex", "github-copilot", "anthropic", "lemonade",
         }
         and model_enabled(provider, model)
-        and ModelCapability.CHAT in model.capabilities
+        and (ModelCapability.CHAT in model.capabilities or (
+            provider.adapter_type in {"lemonade", "openai-compatible"}
+            and model.capabilities == {ModelCapability.DECISION}
+        ))
         and "classifier" not in provider.config
         and AdaptiveRoutes.model_fields.keys().isdisjoint(model.config)
         and (
@@ -76,6 +79,10 @@ def direct_chat_target(provider: LlmProviderConfig, model: ModelConfig) -> bool:
             or model.discovery_metadata.get("copilot_api_type") in ("chat_completions", "responses")
         )
     )
+
+
+def direct_chat_target(provider: LlmProviderConfig, model: ModelConfig) -> bool:
+    return ModelCapability.CHAT in model.capabilities and adaptive_target(provider, model)
 
 
 def resolve_bindings(
@@ -93,9 +100,10 @@ def resolve_bindings(
     for role, binding in bindings.items():
         model = models.get(binding.model_id)
         owner = providers.get(model.provider_id) if model else None
+        eligible = adaptive_target if role == "classifier" else direct_chat_target
         if (
             model is None or owner is None or owner.owner_id not in (None, provider.owner_id)
-            or not direct_chat_target(owner, model)
+            or not eligible(owner, model)
             or (role != "classifier" and not model.supports_tools)
         ):
             raise ValueError("Unavailable adaptive target")

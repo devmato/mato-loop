@@ -9,11 +9,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.db.session import AsyncSessionFactory
-from mato_loop_backend.providers.service import ProviderService
+from mato_loop_backend.providers.service import ProviderService, parse_classifier_response
 from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings.models import (
     AgentRuntimeSettings,
     LlmProviderConfig,
+    ModelCapability,
     ModelConfig,
     ReasoningEffort,
 )
@@ -35,6 +36,39 @@ harm: serious when the requested decision or observed problem has plausible majo
 Return only a JSON object with both string fields, e.g. {"work":"bounded","harm":"normal"} for 'compare bus schedules'."""
 
 
+_EXPERT_THRESHOLD = 0.20
+_FAST_THRESHOLD = 0.65
+
+# Keep the tested option order: choice models can be sensitive to position.
+_QUESTIONS = {
+    "tier": {
+        "type": "choice",
+        "instructions": (
+            "Select the required skill level, not the topic. Use previous_task for follow-ups. "
+            "Assume access to files and tools. Prioritize actual harm even if the request sounds simple."
+        ),
+        "criteria": {
+            "expert": (
+                "High stakes or deep reasoning: unauthorized access, leaked records, lost data, wrong charges, "
+                "medical or legal decisions, redesigning systems or strategy"
+            ),
+            "fast": (
+                "Routine fact, lookup or wording only: list appointments, find a setting, translate a sentence, "
+                "change a label or color, even on sensitive topics"
+            ),
+            "thorough": (
+                "Bounded analysis or change: compare plans, calculate totals, debug an ordinary UI bug, "
+                "add a feature and test it"
+            ),
+            "missing": (
+                "No identifiable task: “the other one” or “continue” without a referent. "
+                "Not missing if files or tools can fill in details"
+            ),
+        },
+    },
+}
+
+
 class _Tier(BaseModel, extra="forbid", strict=True):
     tier: int = Field(ge=0, le=3)
 
@@ -42,13 +76,6 @@ class _Tier(BaseModel, extra="forbid", strict=True):
 class _Check(BaseModel, extra="forbid"):
     work: Literal["direct", "bounded", "synthesis"]
     harm: Literal["normal", "serious"]
-
-
-def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("Duplicate classifier field")
-    return fields
 
 
 async def classify(
@@ -62,6 +89,7 @@ async def classify(
     request: str,
     previous_task: str | None,
     has_attachments: bool,
+    diagnostics: dict | None = None,
 ) -> int:
     """Rate caller-selected text only. Zero means missing context, never a failed call."""
     # Do not cut through sensitive values or omit qualifications before classification.
@@ -86,7 +114,7 @@ async def classify(
         lines = text.splitlines()
         if len(lines) >= 3 and lines[0].lower() in ("```json", "```") and lines[-1] == "```":
             text = "\n".join(lines[1:-1])
-        return json.loads(text, object_pairs_hook=_unique_fields)
+        return parse_classifier_response(text)
 
     try:
         with db.no_autoflush:
@@ -94,6 +122,19 @@ async def classify(
         timeout = min(settings.request_timeout_seconds, 30)
         # Isolate provider credential refresh from the caller and bound both passes together.
         async with AsyncSessionFactory() as helper_db, asyncio.timeout(timeout):
+            if ModelCapability.DECISION in model.capabilities:
+                answers = await ProviderService.decide(
+                    helper_db, provider=provider, model=model, state=data, questions=_QUESTIONS,
+                    usage_context=usage, timeout=timeout,
+                )
+                scores = answers["tier"].probabilities
+                if diagnostics is not None:
+                    diagnostics["probabilities"] = {"tier": scores}
+                if scores["expert"] >= _EXPERT_THRESHOLD:
+                    return 3
+                if scores["fast"] >= _FAST_THRESHOLD:
+                    return 1
+                return 0 if max(scores, key=scores.get) == "missing" else 2
             tier = _Tier.model_validate(await ask(_CLASSIFY)).tier
             if tier != 2:
                 return tier

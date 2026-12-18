@@ -70,11 +70,17 @@ class DiscoveredModel(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def normalize_input_modalities(cls, value: Any) -> Any:
-        if isinstance(value, dict) and value.get("input_modalities") is None:
-            architecture = value.get("architecture")
-            if isinstance(architecture, dict) and isinstance(architecture.get("input_modalities"), list):
-                return {**value, "input_modalities": architecture["input_modalities"]}
+    def normalize_modalities(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        architecture = value.get("architecture")
+        if not isinstance(architecture, dict):
+            architecture = {}
+        if value.get("input_modalities") is None and isinstance(architecture.get("input_modalities"), list):
+            value = {**value, "input_modalities": architecture["input_modalities"]}
+        outputs = value.get("output_modalities", architecture.get("output_modalities"))
+        if outputs == ["decisions"] and value.get("capabilities") is None:
+            return {**value, "capabilities": {ModelCapability.DECISION}}
         return value
 
     @field_validator("capabilities", mode="before")
@@ -86,13 +92,15 @@ class DiscoveredModel(BaseModel):
             aliases = {
                 "chat_completion": ModelCapability.CHAT,
                 "function_calling": ModelCapability.CHAT,
+                "systemone": ModelCapability.DECISION,
                 "image_to_image": ModelCapability.IMAGE_EDITING,
             }
             known = {item.value for item in ModelCapability}
-            return {
+            capabilities = {
                 aliases.get(item, item) for item in value
                 if isinstance(item, str) and (item in known or item in aliases)
             }
+            return {ModelCapability.DECISION} if ModelCapability.DECISION in capabilities else capabilities
         return value
 
     @property

@@ -1845,6 +1845,12 @@ async def test_lemonade_discovery_maps_capabilities_and_filters_missing(monkeypa
                         "downloaded": True,
                     },
                     {
+                        "id": "decision-only",
+                        "labels": ["Classification", "SystemOne"],
+                        "recipe": "llamacpp",
+                        "downloaded": True,
+                    },
+                    {
                         "id": "missing",
                         "labels": ["transcription"],
                         "recipe": "whispercpp",
@@ -1872,6 +1878,7 @@ async def test_lemonade_discovery_maps_capabilities_and_filters_missing(monkeypa
         "chat-parallel",
         "music",
         "omni",
+        "decision-only",
     ]
     assert models[0].capabilities == {ModelCapability.CHAT}
     assert models[0].metadata["supports_image_input"] is True
@@ -1885,6 +1892,7 @@ async def test_lemonade_discovery_maps_capabilities_and_filters_missing(monkeypa
     assert models[2].metadata["context_length"] == 6000
     assert models[3].capabilities == {ModelCapability.AUDIO_GENERATION}
     assert ModelCapability.CHAT not in models[4].capabilities
+    assert models[5].capabilities == {ModelCapability.DECISION}
     assert "capabilities" not in models[1].metadata
 
 

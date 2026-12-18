@@ -18,6 +18,9 @@
             <div v-else-if="isInternalRealtime" class="text-body2 app-muted">
               Kombiniere vorhandene Modelle für den Echtzeit-Sprachmodus.
             </div>
+            <div v-else-if="isDecision" class="text-body2 app-muted">
+              Dieses Modell kann in MatoLoop Adaptive die Stufe einer Anfrage bestimmen. Es antwortet nicht im Chat.
+            </div>
             <div v-else class="text-body2 app-muted">
               {{ model ? 'Anzeigename, Status und Laufzeit bearbeiten.' : `Manuelles Modell für ${provider?.name || 'den Provider'} hinzufügen.` }}
             </div>
@@ -60,7 +63,7 @@
             />
             <AppSelect dense
               v-if="!isVirtual"
-              v-model="form.capabilities"
+              :model-value="form.capabilities"
               class="provider-form-section"
               outlined
               hide-bottom-space
@@ -69,11 +72,12 @@
               emit-value
               map-options
               label="Modellfähigkeiten"
-              :options="MODEL_CAPABILITY_OPTIONS"
+              :options="capabilityOptions"
               :readonly="capabilitiesAreAuthoritative"
               :hint="capabilityHint"
               lazy-rules
               :rules="[capabilityRule]"
+              @update:model-value="selectCapabilities"
             />
             <template v-if="isAdaptive">
               <AdaptiveTargetFields
@@ -109,15 +113,18 @@
                 Pseudonymisierung schützt Texte, nicht deine Stimme.
               </q-banner>
             </template>
+            <ModelPrivacyFields
+              v-else-if="isDecision"
+              :model-value="form"
+              v-bind="privacyProps"
+            />
             <ModelRuntimeFields
               v-else-if="supportsChat"
               :model-value="form"
               :generation-options-omitted="provider?.adapterType === 'openai-codex'"
               :reasoning-summary-available="reasoningSummaryAvailable"
               :reasoning-summary-forced="provider?.adapterType === 'openai-codex'"
-              :provider-trust-level="provider?.trustLevel"
-              :provider-pseudonymization-enabled="provider?.pseudonymizationEnabled"
-              :model-trust-enabled="auth.modelTrustEnabled"
+              v-bind="privacyProps"
             />
             <template v-else-if="isRealtime">
               <q-input v-model="form.realtimeVoice" dense outlined label="Realtime-Stimme" :rules="[requiredRule]" hint="Zum Beispiel marin; die Stimme muss vom Deployment unterstützt werden." />
@@ -153,6 +160,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import AdaptiveTargetFields from './AdaptiveTargetFields.vue'
 import { randomUuid } from 'src/utils/random-id'
+import ModelPrivacyFields from './ModelPrivacyFields.vue'
 import ModelRuntimeFields from 'src/features/providers/ModelRuntimeFields.vue'
 import { modelRuntimeForm, modelRuntimePayload } from 'src/features/providers/model-runtime'
 import { MODEL_CAPABILITY_OPTIONS, modelCanExecuteCapability, modelOption, modelSupportsCapability } from './models'
@@ -193,7 +201,16 @@ const capabilitiesAreAuthoritative = computed(() => (
     || props.model?.discoveryMetadata?.capabilities_authoritative === true
   )
 ))
-const supportsChat = computed(() => modelSupportsCapability({ capabilities: form.capabilities }, 'chat'))
+const supportsChat = computed(() => modelSupportsCapability(form, 'chat'))
+const isDecision = computed(() => modelSupportsCapability(form, 'decision'))
+const privacyProps = computed(() => ({
+  providerTrustLevel: props.provider?.trustLevel,
+  providerPseudonymizationEnabled: props.provider?.pseudonymizationEnabled,
+  modelTrustEnabled: auth.modelTrustEnabled
+}))
+const capabilityOptions = computed(() => MODEL_CAPABILITY_OPTIONS.filter(option =>
+  option.value !== 'decision' || props.provider?.adapterType === 'openai-compatible' || isDecision.value
+))
 const isRealtime = computed(() => ['azure-openai-realtime', 'openai-realtime'].includes(props.provider?.adapterType))
 const capabilityHint = computed(() => {
   if (capabilitiesAreAuthoritative.value) return 'Der Provider gibt diese Fähigkeiten bei der Modellerkennung verbindlich vor.'
@@ -255,6 +272,11 @@ function requiredRule(value) {
 
 function capabilityRule(value) {
   return Array.isArray(value) && value.length > 0 || 'Wähle mindestens eine Modellfähigkeit aus.'
+}
+
+function selectCapabilities(values) {
+  form.capabilities = values.includes('decision') && !isDecision.value
+    ? ['decision'] : values.filter(value => value !== 'decision')
 }
 
 function canUseInternalTarget(model, provider, capability) {

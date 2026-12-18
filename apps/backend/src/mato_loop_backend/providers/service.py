@@ -14,11 +14,12 @@ from dataclasses import dataclass
 from functools import cached_property
 from io import BytesIO
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import httpx
 from PIL import Image, ImageOps
+from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.media.attachments import (
@@ -635,7 +636,95 @@ _REPLAY_FIELDS = {
 }
 
 
+async def _start_usage(context: UsageContext | None, provider: LlmProviderConfig, model: ModelConfig) -> UUID | None:
+    if context is not None:
+        try:
+            return await start_attempt(context, provider, model)
+        except Exception as exc:
+            logger.warning("Could not start token usage attempt: %s", type(exc).__name__)
+    return None
+
+
+async def _record_attempt(
+    attempt_id: UUID, usage: dict[str, int], *, status: str, reported_usage: ReportedUsage | None = None,
+) -> None:
+    try:
+        await finish_attempt(attempt_id, usage, status=status, reported_usage=reported_usage)
+    except Exception as exc:
+        logger.warning("Could not finish token usage attempt: %s", type(exc).__name__)
+
+
+def parse_classifier_response(content: str | bytes) -> dict[str, Any]:
+    def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("Duplicate classifier field")
+        return fields
+
+    payload = json.loads(content, object_pairs_hook=unique_fields)
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid classifier response")
+    return payload
+
+
+class DecisionChoice(BaseModel):
+    type: Literal["choice"] = "choice"
+    choice: str
+    probabilities: dict[str, Annotated[float, Field(strict=True, ge=0, le=1, allow_inf_nan=False)]]
+    truncated: StrictBool = False
+
+
 class ProviderService:
+    @staticmethod
+    async def decide(
+        db: AsyncSession, *, provider: LlmProviderConfig, model: ModelConfig,
+        state: dict[str, Any], questions: dict[str, dict[str, Any]], usage_context: UsageContext, timeout: float,
+    ) -> dict[str, DecisionChoice]:
+        """Score host-defined options without text generation, replay state or tools."""
+        if (provider.adapter_type not in {"lemonade", "openai-compatible"} or model.provider_id != provider.id
+                or not provider.enabled or not model.enabled or model.capabilities != {ModelCapability.DECISION}
+                or provider.owner_id not in (None, usage_context.user_id)):
+            raise ProviderError("Unsupported decision target", code="provider.modelCapabilityUnavailable")
+        endpoint = PROVIDER_ADAPTERS[provider.adapter_type].endpoint(provider)
+        if not endpoint:
+            raise ProviderError("Missing decision endpoint", code="provider.configurationInvalid")
+        auth = {}
+        if provider.credential_id:
+            credential = await load_credential(db, provider.credential_id, owner_id=provider.owner_id, populate_existing=True)
+            if credential is None:
+                raise ProviderError("Missing provider credential", code="provider.notConnected")
+            auth = read_credential(credential)
+            if not auth.get("api_key"):
+                raise ProviderError("Invalid provider credential", code="provider.notConnected")
+        if effective_model_pseudonymization(provider, model):
+            state = await asyncio.to_thread(RequestPseudonymizer().protect_value, state)
+        attempt = await _start_usage(usage_context, provider, model)
+        usage = {}
+        status = "failed"
+        try:
+            response = await lemonade.post_json(
+                url=f"{endpoint}/systemone", api_key=auth.get("api_key"),
+                payload={"model": model.model_id, "state": state, "questions": questions},
+                timeout=timeout, max_bytes=64 * 1024, operation="systemone",
+            )
+            payload = parse_classifier_response(response.content)
+            usage = openai_compatible._normalize_usage(payload.get("usage"))
+            raw = payload.get("answers")
+            if not isinstance(raw, dict) or raw.keys() != questions.keys():
+                raise ValueError("Missing or unexpected decision answers")
+            answers = {key: DecisionChoice.model_validate(value) for key, value in raw.items()}
+            for key, answer in answers.items():
+                scores = answer.probabilities
+                if (answer.truncated or scores.keys() != questions[key]["criteria"].keys()
+                        or not math.isclose(sum(scores.values()), 1, abs_tol=0.001)
+                        or scores.get(answer.choice) != max(scores.values())):
+                    raise ValueError("Invalid decision scores")
+            status = "completed"
+            return answers
+        finally:
+            if attempt is not None:
+                await _record_attempt(attempt, usage, status=status)
+
     @staticmethod
     def context_destination(provider: LlmProviderConfig, trust: TrustLevel, protected: bool) -> dict:
         return {"provider": str(provider.id), "trust": trust.value, "protected": protected}
@@ -1216,14 +1305,6 @@ class ProviderService:
         if before_transport is not None:
             await before_transport()
 
-        async def record_attempt(
-            attempt_id: UUID, usage: dict[str, int], *, status: str, reported_usage: ReportedUsage | None = None,
-        ) -> None:
-            try:
-                await finish_attempt(attempt_id, usage, status=status, reported_usage=reported_usage)
-            except Exception as exc:
-                logger.warning("Could not finish token usage attempt: %s", type(exc).__name__)
-
         attempt = 0
         failed_attempt: dict | None = None
         abort_reason = "nonRetryableError"
@@ -1259,12 +1340,7 @@ class ProviderService:
                     pseudonymizer, unknown_marker_replacement=_UNKNOWN_MARKER_REPLACEMENT,
                     on_unknown_marker=note_unknown_marker,
                 )
-            attempt_id = None
-            if usage_context is not None:
-                try:
-                    attempt_id = await start_attempt(usage_context, provider, model)
-                except Exception as exc:
-                    logger.warning("Could not start token usage attempt: %s", type(exc).__name__)
+            attempt_id = await _start_usage(usage_context, provider, model)
             diagnostic = {"attempt": attempt} if on_transport_event else None
             request.transport_diagnostic = diagnostic
             request.on_tool_signal = signal_tool
@@ -1295,7 +1371,7 @@ class ProviderService:
                     diagnostic["elapsedMs"] = round((time.monotonic() - started_at) * 1000)
                     failed_attempt = diagnostic
                 if attempt_id is not None:
-                    await record_attempt(attempt_id, {}, status="failed")
+                    await _record_attempt(attempt_id, {}, status="failed")
                 raise
             finally:
                 request.transport_diagnostic = None
@@ -1307,7 +1383,7 @@ class ProviderService:
             elif diagnostic is not None and on_transport_event and "inputMode" in diagnostic:
                 on_transport_event("model.transportCompleted", diagnostic)
             if attempt_id is not None:
-                await record_attempt(attempt_id, result.usage, status="completed", reported_usage=result.reported_usage)
+                await _record_attempt(attempt_id, result.usage, status="completed", reported_usage=result.reported_usage)
             return result
 
         async def run_attempts() -> ProviderResult:

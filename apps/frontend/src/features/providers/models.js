@@ -2,6 +2,10 @@ const unavailableStates = new Set(['missing', 'unavailable'])
 
 export const MODEL_CAPABILITY_OPTIONS = Object.freeze([
   { label: 'Chat', value: 'chat', icon: 'chat' },
+  {
+    label: 'Entscheidungsmodell', value: 'decision', icon: 'alt_route',
+    description: 'Für Modelle wie SystemOne zur Klassifikation in MatoLoop Adaptive. Ersetzt alle anderen Fähigkeiten.'
+  },
   { label: 'Echtzeit-Sprache', value: 'realtime_audio', icon: 'record_voice_over' },
   { label: 'Bildgenerierung', value: 'image_generation', icon: 'image' },
   { label: 'Bildbearbeitung', value: 'image_editing', icon: 'edit' },

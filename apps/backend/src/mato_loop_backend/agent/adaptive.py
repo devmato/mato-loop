@@ -46,6 +46,7 @@ async def resolve_adaptive(
     except ValueError as exc:
         raise AgentRunError("session.modelUnavailable") from exc
     started = time.monotonic()
+    diagnostics = {} if getattr(run, "_diagnostics_active", False) else None
     if continuation:
         # Never route a background completion based on tool output or reclassify a running task.
         anchor = message
@@ -78,7 +79,7 @@ async def resolve_adaptive(
                 db, user_id=session.user_id, session_id=session.id,
                 model=classifier, provider=classifier_provider, reasoning_effort=effort,
                 request=message.content, previous_task=previous if previous and len(previous) <= 1000 else None,
-                has_attachments=attached is not None,
+                has_attachments=attached is not None, diagnostics=diagnostics,
             )
         except (ValueError, TimeoutError) as exc:
             raise AgentRunError("adaptive.classificationFailed") from exc
@@ -111,6 +112,6 @@ async def resolve_adaptive(
         "classification": None if continuation else tier,
     }
     message.provider_data = {**data, "_matoloop": {**host, "adaptive": route}}
-    if getattr(run, "_diagnostics_active", False):
+    if diagnostics is not None:
         schedule_diagnostic_event(session.user_id, "adaptive.resolved", component="agent",
-                                  session_id=session.id, run_id=run.id, payload=route)
+                                  session_id=session.id, run_id=run.id, payload={**route, **diagnostics})

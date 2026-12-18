@@ -19,11 +19,24 @@ Aktiviere pro Chatmodell **Skriptmodus erlauben (experimentell)**, wenn das Mode
 Mit **MatoLoop Adaptive** wählst du im Chat ein virtuelles Modell. Vor jedem neuen Auftrag bestimmt MatoLoop einmal, welches deiner direkten Modelle antwortet. An der Antwort siehst du das tatsächlich verwendete Modell. Während der Bearbeitung wechselt Adaptive nicht automatisch die Stufe.
 
 1. Richte zuerst die direkten Chatmodelle ein. Für die drei Zielstufen brauchst du Modelle mit Tool-Unterstützung. Persönliche Provider können auch gemeinsame Modelle verwenden, gemeinsame Provider nur gemeinsame Modelle.
-2. Wähle **Provider hinzufügen > MatoLoop Adaptive**. Vergib einen Namen und wähle das **Klassifikationsmodell**. Es erhält den Auftragstext und bei kurzen Anfragen gegebenenfalls den vorherigen Nutzerauftrag, aber keine Anhänge, Tool-Ergebnisse oder Erinnerungen. Bei mittlerer Einstufung prüft es die Aufgabe ein zweites Mal. Ein eigener API-Key ist nicht nötig.
+2. Wähle **Provider hinzufügen > MatoLoop Adaptive**. Vergib einen Namen und wähle als **Klassifikationsmodell** ein direktes Chatmodell oder ein [Entscheidungsmodell](#entscheidungsmodell-einrichten). Es erhält den Auftragstext und bei kurzen Anfragen gegebenenfalls den vorherigen Nutzerauftrag, aber keine Anhänge, Tool-Ergebnisse oder Erinnerungen. Nur Chatmodelle prüfen eine mittlere Einstufung ein zweites Mal. Adaptive braucht keinen eigenen API-Key.
 3. Wähle **Modell hinzufügen**, vergib einen Anzeigenamen und belege **Schnell**, **Gründlich** und **Experte**. Du kannst dasselbe Modell mehrfach mit unterschiedlichen unterstützten Reasoning-Stufen verwenden. Bei unklarem Bezug verwendet Adaptive **Gründlich**.
 4. Wähle das virtuelle Modell im Chat, in einer Sessionvorlage oder als Standardmodell. **Jedes der drei Ziele kann den erhaltenen Sessionverlauf bekommen.** Vor der Auswahl gilt das virtuelle Modell bei aktiver Modelltrennung nur dann als privat, wenn alle Ziele und der Klassifikator privat sind. Für neue Zugriffe gelten die Rechte des ausführenden Modells.
 
 Unter **Tokenverbrauch** findest du die **Adaptive-Klassifikation** getrennt von den Chatantworten. Fehlt ein Ziel oder schlägt die Einstufung fehl, verwendet MatoLoop kein Ersatzmodell. Prüfe die Zuordnungen und Reasoning-Stufen oder wähle direkt ein Chatmodell. Die Klassifikation verarbeitet höchstens 8.192 Zeichen. Für **Memory / Dreaming** brauchst du ein direktes Modell, wenn dein Standardmodell virtuell ist.
+
+### Entscheidungsmodell einrichten
+
+Ein Entscheidungsmodell bewertet mit einer einzigen Auswahlfrage, welche Stufe dein Auftrag braucht. Es dient nur als Klassifikator, nicht als Chatmodell oder Zielstufe. Es hat keine Reasoning-Auswahl. Der Server muss `POST /v1/systemone` mit `choice`-Fragen und Wahrscheinlichkeiten unterstützen. Eine normale Chat-API allein reicht nicht.
+
+Ab 20 % für **Experte** wählt Adaptive diese Stufe, auch wenn eine andere höher bewertet ist. Andernfalls wählt es **Schnell** erst ab 65 % für diese Stufe. In allen übrigen Fällen nutzt es **Gründlich**.
+
+- **Lemonade:** Installiere das Modell auf dem Server mit den Labels `classification` und `systemone`. Synchronisiere in MatoLoop die Modelle und aktiviere den erkannten Eintrag **Entscheidungsmodell**.
+- **OpenAI-kompatibel:** Verwende die Basis-URL bis einschließlich `/v1` und synchronisiere die Modelle. Fehlt eine explizite Fähigkeitsliste, erkennt MatoLoop auch `decisions` als alleinige Ausgabemodalität. Ist der Eintrag noch als Chatmodell aufgeführt, wähle unter **Modellfähigkeiten** nur **Entscheidungsmodell**. Diese Auswahl ersetzt alle anderen Fähigkeiten. Aktiviere das Modell.
+
+Prüfe am Modell **Schutz von Kennungen und Secrets** und bei aktiver Modelltrennung das **Vertrauenslevel**. Beim Wechsel vom Chat- zum Entscheidungsmodell bleiben eigene Werte erhalten. Mit **Provider übernehmen** verwendest du wieder den jeweiligen Providerwert.
+
+Wähle den Eintrag danach bei **MatoLoop Adaptive** als **Klassifikationsmodell**. Bei einer abgeschnittenen oder ungültigen Entscheidung stoppt die Anfrage, ohne auf ein anderes Modell auszuweichen.
 
 ### ChatGPT Codex
 
@@ -115,7 +128,7 @@ Bei Qwen-Image-Turbo über Gufo lässt du die Schrittzahl weg oder verwendest ac
 
 ### Lemonade
 
-MatoLoop erkennt installierte Chat- und Medienmodelle eines Lemonade-Servers. Laden, Entladen und Speicherbelegung verwaltest du in Lemonade; MatoLoop übernimmt dessen Modellresidenz nicht. Nicht jede Modellart ist ein Chatmodell.
+MatoLoop erkennt installierte Chat-, [Entscheidungs-](#entscheidungsmodell-einrichten) und Medienmodelle eines Lemonade-Servers. Laden, Entladen und Speicherbelegung verwaltest du in Lemonade; MatoLoop übernimmt dessen Modellresidenz nicht. Nicht jede Modellart ist ein Chatmodell.
 
 Synchronisiere den Provider, damit Modelle mit dem Lemonade-Label `edit` die Fähigkeit **Bildbearbeitung** erhalten. Wähle ein solches Modell unter **Standardmodelle > Bilder** oder als **Abweichendes Modell für Bildbearbeitung**. Für einen Chat-Aufruf muss das Agentenprofil **Bilder bearbeiten** erlauben. Quellbilder werden an Lemonade übertragen und nicht textlich pseudonymisiert.
 

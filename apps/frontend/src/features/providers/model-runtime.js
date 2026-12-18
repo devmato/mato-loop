@@ -113,6 +113,21 @@ export function effectiveContextWindow(form) {
 }
 
 export function modelRuntimePayload(form) {
+  const privacy = {
+    trust_level: form.trustLevel || null,
+    pseudonymization_enabled: form.pseudonymizationEnabled ?? null
+  }
+  if (form.capabilities?.includes('decision')) {
+    return {
+      ...privacy,
+      capabilities: ['decision'],
+      supports_tools: false,
+      supports_parallel_tool_calls: false,
+      supports_streaming: false,
+      reasoning_summary: false,
+      reasoning_effort: null
+    }
+  }
   const supportsImageInput = Array.isArray(form.inputModalities)
     ? form.inputModalities.includes('image')
     : Boolean(form.supportsImageInput)
@@ -129,8 +144,7 @@ export function modelRuntimePayload(form) {
     supports_parallel_tool_calls: Boolean(form.supportsTools && form.supportsParallelToolCalls),
     supports_streaming: Boolean(form.supportsStreaming),
     supports_image_input: supportsImageInput,
-    trust_level: form.trustLevel || null,
-    pseudonymization_enabled: form.pseudonymizationEnabled ?? null,
+    ...privacy,
     memory_policy: form.memoryPolicy || 'inherit',
     reasoning_summary: Boolean(form.reasoningSummary),
     reasoning_effort: form.reasoningEffort || null

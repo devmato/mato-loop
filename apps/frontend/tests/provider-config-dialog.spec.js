@@ -70,8 +70,10 @@ function save(label = 'Provider hinzufügen') {
 }
 
 async function selectOption(fieldLabel, label, { also = [], excluded = [] } = {}) {
-  field(fieldLabel).querySelector('.q-field__native').click()
-  const getOption = (text) => [...document.querySelectorAll('.app-select-popup .q-item__label')]
+  const control = field(fieldLabel)
+  control.querySelector('.q-field__native').click()
+  const popup = await vi.waitUntil(() => document.getElementById(control.querySelector('[role="combobox"]').getAttribute('aria-controls')))
+  const getOption = (text) => [...popup.querySelectorAll('.q-item__label')]
     .find((element) => element.textContent === text)
   const option = await vi.waitUntil(() => getOption(label))
   for (const text of also) expect(getOption(text)).toBeDefined()
@@ -88,6 +90,7 @@ async function selectProvider(label) {
 const adaptive = { id: 'adaptive', name: 'MatoLoop Adaptive', adapterType: 'adaptive', enabled: true }
 const direct = { id: 'direct', name: 'Team', adapterType: 'openai-compatible', enabled: true }
 const classifier = { id: 'small', name: 'Klein', providerId: direct.id, enabled: true, adaptiveTarget: true, supportsTools: false, reasoningEfforts: ['low'] }
+const decision = { ...classifier, id: 'decision', name: 'SystemOne', capabilities: ['decision'], supportsTools: true }
 
 it('creates a personal Adaptive provider with a shared classifier and no transport settings', async () => {
   const { store, createProvider } = await mountDialog()
@@ -103,6 +106,20 @@ it('creates a personal Adaptive provider with a shared classifier and no transpo
   }))
 })
 
+it('drops reasoning when switching from a chat classifier to a decision model', async () => {
+  const { store, updateProvider } = await mountDialog(ProviderConfigDialog, {
+    provider: { ...adaptive, config: { classifier: { model_id: classifier.id, reasoning_effort: 'low' } } }
+  })
+  store.$patch({ providers: [direct], models: [classifier, decision] })
+  await nextTick()
+  await selectOption('Klassifikationsmodell', 'SystemOne')
+  expect(field('Reasoning-Stufe')).toBeUndefined()
+  save('Änderungen speichern')
+  await vi.waitFor(() => expect(updateProvider).toHaveBeenCalledWith(adaptive.id, expect.objectContaining({
+    classifier: { model_id: decision.id, reasoning_effort: null }
+  })))
+})
+
 it('requires direct tool-capable targets and keeps the technical ID and per-tier reasoning on rename', async () => {
   const fast = { model_id: 'chat', reasoning_effort: null }
   const thorough = { model_id: 'chat', reasoning_effort: 'high' }
@@ -113,6 +130,7 @@ it('requires direct tool-capable targets and keeps the technical ID and per-tier
   store.providers = [direct, adaptive]
   store.models = [
     classifier,
+    decision,
     { ...classifier, id: 'chat', name: 'Chat', supportsTools: true, reasoningEfforts: ['high'] },
     { ...classifier, id: 'virtual', name: 'Alt', providerId: adaptive.id, supportsTools: true }
   ]
@@ -149,6 +167,7 @@ const internalInventory = {
     { id: 'wrong-asr', name: 'Compatible ASR', providerId: 'compatible', enabled: true, capabilities: ['audio_transcription'] },
     { id: 'broken-asr', name: 'Unavailable ASR', providerId: 'lemonade', enabled: true, capabilities: ['audio_transcription'], executableCapabilities: [] },
     { id: 'chat', name: 'Streaming Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: true, adaptiveTarget: true },
+    { ...decision, providerId: 'compatible', supportsStreaming: true },
     { id: 'batch', name: 'Batch Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: false, adaptiveTarget: true },
     { id: 'messages', name: 'Messages Chat', providerId: 'anthropic', enabled: true, capabilities: ['chat'], supportsStreaming: true, adaptiveTarget: true },
     { id: 'virtual', name: 'Virtueller Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: true, adaptiveTarget: false },
@@ -182,7 +201,7 @@ it('adds a named Internal Realtime model using eligible existing models and no c
   await vi.waitFor(() => expect(field('Transkriptionsmodell').textContent).toContain('Wähle ein verfügbares Modell.'))
   expect(createModel).not.toHaveBeenCalled()
   await selectOption('Transkriptionsmodell', 'Lemonade ASR', { also: ['Azure ASR'], excluded: ['Compatible ASR', 'Unavailable ASR'] })
-  await selectOption('Chatmodell', 'Streaming Chat', { excluded: ['Batch Chat', 'Virtueller Chat', 'Messages Chat'] })
+  await selectOption('Chatmodell', 'Streaming Chat', { excluded: ['Batch Chat', 'Virtueller Chat', 'Messages Chat', 'SystemOne'] })
   await selectOption('Sprachausgabemodell', 'Compatible TTS', { also: ['Azure TTS'], excluded: ['Audio Only'] })
   await fill('Stimme', ' alloy ')
   save('Modell hinzufügen')
@@ -394,6 +413,30 @@ it.each([false, true])('retains or explicitly removes a saved Azure credential (
     api_key: null, remove_api_key: removeKey, trust_level: 'public',
     pseudonymization_enabled: true, memory_policy: 'inherit'
   }))
+})
+
+it('replaces chat with the exclusive decision capability on an OpenAI-compatible model', async () => {
+  const { updateModel } = await mountDialog(ModelConfigDialog, {
+    provider: direct,
+    model: {
+      id: 'manual', modelId: 'system-one', enabled: true, capabilities: ['chat'], reasoningEffort: 'low',
+      trustLevel: 'private', pseudonymizationEnabled: false
+    }
+  })
+  await selectOption('Modellfähigkeiten', 'Entscheidungsmodell')
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
+  await nextTick()
+  expect(document.querySelector('.model-runtime-expansion')).toBeNull()
+  expect(field('Vertrauenslevel').textContent).toContain('Privat')
+  expect(field('Schutz von Kennungen und Secrets').textContent).toContain('Inaktiv')
+  await selectOption('Vertrauenslevel', 'Öffentlich')
+  expect(field('Schutz von Kennungen und Secrets').textContent).toContain('Aktiv')
+  await selectOption('Schutz von Kennungen und Secrets', 'Provider übernehmen')
+  save('Änderungen speichern')
+  await vi.waitFor(() => expect(updateModel).toHaveBeenCalledWith('manual', expect.objectContaining({
+    capabilities: ['decision'], supports_tools: false, reasoning_effort: null,
+    trust_level: 'public', pseudonymization_enabled: null
+  })))
 })
 
 it('saves manually selected capabilities for a discovered OpenAI-compatible Azure model', async () => {

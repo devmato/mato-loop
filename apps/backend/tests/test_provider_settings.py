@@ -123,11 +123,12 @@ def _mock_settings(monkeypatch, settings: AiSettings) -> ModelDefaultsSettings:
 
 
 @pytest.mark.parametrize("scope", ["instance", "personal"])
-async def test_adaptive_provider_and_model_api(monkeypatch, scope):
+@pytest.mark.parametrize("capability", [ModelCapability.CHAT, ModelCapability.DECISION])
+async def test_adaptive_provider_and_model_api(monkeypatch, scope, capability):
     db = _db()
     user = SimpleNamespace(id=uuid4(), is_admin=scope == "instance")
     shared = LlmProviderConfig(name="Shared", adapter_type="openai-compatible")
-    classifier = ModelConfig(provider_id=shared.id, model_id="small", supports_tools=False)
+    classifier = ModelConfig(provider_id=shared.id, model_id="small", supports_tools=False, capabilities={capability})
     instance = AiProviderSettings(providers=[shared], models=[classifier], personal_providers_enabled=True)
     personal = UserAiSettings()
     settings = instance if scope == "instance" else personal
@@ -177,6 +178,13 @@ async def test_adaptive_provider_and_model_api(monkeypatch, scope):
         data = (await client.get("/providers")).json()
         items = data.get("availableModels", data["models"])
         assert [item["id"] for item in items if item["adaptiveTarget"]] == [str(classifier.id), str(chat.id)]
+        if capability == ModelCapability.DECISION:
+            assert items[0]["executableCapabilities"] == ["decision"] and not items[0]["agentAvailable"]
+            invalid = {**provider_body, "classifier": {"model_id": str(classifier.id), "reasoning_effort": "low"}}
+            assert (await client.put(f"/providers/{provider_id}/adaptive", json=invalid)).status_code == 400
+            mixed = {"model_id": "invalid", "capabilities": ["decision", "chat"]}
+            rejected = await client.post(f"/providers/configuration/{direct.id}/models", json=mixed)
+            assert rejected.json()["error"]["code"] == "provider.modelCapabilityUnavailable"
         assert data["models"][-1]["config"] == routes
         assert data["models"][-1]["agentAvailable"]
         assert (await client.post(f"{path}/models/sync")).status_code == 400
@@ -317,7 +325,7 @@ async def test_internal_realtime_provider_crud(monkeypatch, internal_voice_inven
     assert defaults.realtime_model_id is None
 
 
-@pytest.mark.parametrize("invalid_target", ["nonstreaming-chat", "implicit-tts", "lemonade-tts"])
+@pytest.mark.parametrize("invalid_target", ["nonstreaming-chat", "implicit-tts", "lemonade-tts", "decision"])
 async def test_internal_realtime_rejects_unsupported_components(
     monkeypatch, internal_voice_inventory, invalid_target,
 ) -> None:
@@ -326,7 +334,9 @@ async def test_internal_realtime_rejects_unsupported_components(
     db = _db()
     await save_internal_realtime_provider(InternalRealtimeProviderRequest(name="Voice"), db)
     SettingsStore.save.reset_mock()
-    if invalid_target == "nonstreaming-chat":
+    if invalid_target == "decision":
+        next(item for item in settings.models if item.id == payload.chat_model_id).capabilities = {ModelCapability.DECISION}
+    elif invalid_target == "nonstreaming-chat":
         next(item for item in settings.models if item.id == payload.chat_model_id).supports_streaming = False
     else:
         tts = next(item for item in settings.models if item.id == payload.tts_model_id)
@@ -819,6 +829,26 @@ def test_sync_refreshes_explicit_capabilities_without_overwriting_manual_values(
         {ModelCapability.IMAGE_GENERATION, ModelCapability.IMAGE_EDITING}
         if mode in {"new", "following"} else {ModelCapability.IMAGE_GENERATION}
     )
+
+
+@pytest.mark.parametrize("metadata,expected", [
+    ({"architecture": {"input_modalities": ["text"], "output_modalities": ["decisions"]}}, "decision"),
+    ({"output_modalities": ["decisions"]}, "decision"),
+    ({"output_modalities": ["text", "decisions"]}, "chat"),
+    ({"output_modalities": ["decisions"], "capabilities": {"chat": True}}, "chat"),
+])
+def test_sync_recognizes_decision_only_output_without_name_inference(metadata, expected):
+    from mato_loop_backend.providers.settings_service import ProviderSettingsService
+
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
+    settings = AiSettings(providers=[provider], models=[])
+    discovered = DiscoveredModel(id="generic", **metadata)
+    ProviderSettingsService._reconcile_discovered_models(settings, provider, [discovered])
+    model, = settings.models
+    assert model.capabilities == {expected}
+    if expected == "decision":
+        assert model.discovery_metadata["discovered_capabilities"] == ["decision"]
+        assert not model.supports_tools and not model.supports_streaming
 
 
 @pytest.mark.parametrize("existing", [False, True])

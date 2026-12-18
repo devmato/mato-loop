@@ -77,6 +77,9 @@ def _label_set(labels: list[str]) -> set[str]:
 
 def _capabilities(model: _LemonadeModel) -> set[ModelCapability]:
     labels = _label_set(model.labels)
+    # A decision model can use the same backend recipe as a chat model.
+    if {"classification", "systemone"} <= labels:
+        return {ModelCapability.DECISION}
     recipe = _normalized(model.recipe)
     capabilities: set[ModelCapability] = set()
     if "image" in labels:
@@ -234,7 +237,7 @@ async def discover_models(
     ]
 
 
-async def _post_json(
+async def post_json(
     *,
     url: str,
     api_key: str | None,
@@ -267,11 +270,8 @@ async def _post_json(
                             code="provider.responseTooLarge",
                         )
                     content.extend(chunk)
-                result = httpx.Response(
-                    response.status_code,
-                    headers=response.headers,
-                    content=bytes(content),
-                )
+                # aiter_bytes already decoded any content encoding.
+                result = httpx.Response(response.status_code, content=bytes(content))
     except ProviderError:
         raise
     except httpx.RequestError as exc:
@@ -289,7 +289,7 @@ async def generate_speech(
     speed: float = 1.0,
     timeout: float = 300,
 ) -> bytes:
-    response = await _post_json(
+    response = await post_json(
         url=f"{base_url.rstrip('/')}/audio/speech",
         api_key=api_key,
         payload={
@@ -337,7 +337,7 @@ async def generate_audio(
     ):
         if value is not None:
             payload[key] = value
-    response = await _post_json(
+    response = await post_json(
         url=f"{base_url.rstrip('/')}/audio/generations",
         api_key=api_key,
         payload=payload,

@@ -388,6 +388,12 @@ async def _validate_adaptive(
     if owner.adapter_type != "adaptive":
         if values is not None and "config" in values:
             raise ProviderSettingsError("provider.configurationInvalid", field="config")
+        capabilities = (values or {}).get("capabilities", set())
+        if ModelCapability.DECISION in capabilities and (
+            owner.adapter_type not in {"lemonade", "openai-compatible"}
+            or capabilities != {ModelCapability.DECISION}
+        ):
+            raise ProviderSettingsError("provider.modelCapabilityUnavailable", field="capabilities")
         return
     inventory = await _reference_inventory(db, settings)
     try:
@@ -921,6 +927,8 @@ class ProviderSettingsService:
                     value.supports_streaming = (
                         ModelCapability.CHAT in discovered_model.capabilities
                     )
+                if value.capabilities == {ModelCapability.DECISION}:
+                    value.validate_runtime_limits()
         settings.models = [
             item for item in settings.models
             if not (item.provider_id == provider_config.id
@@ -1006,6 +1014,12 @@ class ProviderSettingsService:
         model_provider = provider(settings, validated.provider_id)
         if model_provider.adapter_type == INTERNAL_ADAPTER_TYPE:
             raise ProviderSettingsError("provider.modelCapabilityUnavailable")
+        if (
+            model_provider.adapter_type == "lemonade" and current.origin == ModelOrigin.DISCOVERED
+            and validated.capabilities != current.capabilities
+            and ModelCapability.DECISION in current.capabilities | validated.capabilities
+        ):
+            raise ProviderSettingsError("provider.modelCapabilityUnavailable", field="capabilities")
         if model_provider.adapter_type in ADAPTER_TYPES and (
             validated.capabilities != {ModelCapability.REALTIME_AUDIO} or not validated.supports_tools
         ):

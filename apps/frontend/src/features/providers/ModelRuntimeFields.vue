@@ -71,28 +71,11 @@
         lazy-rules
         :rules="[positiveNumberRule]"
       />
-      <AppSelect dense
-        v-if="modelTrustEnabled"
-        :model-value="form.trustLevel ?? 'inherit'"
-        outlined
-        hide-bottom-space
-        emit-value
-        map-options
-        label="Vertrauenslevel"
-        :options="trustLevelOptions"
-        :hint="`Effektiv: ${effectiveTrustLevel === 'private' ? 'Privat' : 'Öffentlich'}`"
-        @update:model-value="selectTrust"
-      />
-      <AppSelect dense
-        :model-value="form.pseudonymizationEnabled ?? 'inherit'"
-        outlined
-        hide-bottom-space
-        emit-value
-        map-options
-        label="Schutz von Kennungen und Secrets"
-        :options="pseudonymizationOptions"
-        :hint="`Effektiv: ${effectivePseudonymizationEnabled ? 'Aktiv' : 'Inaktiv'}. Personen und Orte werden nicht erkannt.`"
-        @update:model-value="form.pseudonymizationEnabled = $event === 'inherit' ? null : $event"
+      <ModelPrivacyFields
+        :model-value="form"
+        :provider-trust-level="providerTrustLevel"
+        :provider-pseudonymization-enabled="providerPseudonymizationEnabled"
+        :model-trust-enabled="modelTrustEnabled"
       />
       <AppSelect dense
         v-model="form.memoryPolicy"
@@ -157,21 +140,12 @@
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { computed } from 'vue'
+import ModelPrivacyFields from './ModelPrivacyFields.vue'
 import { effectiveContextWindow } from './model-runtime'
 
 defineOptions({ name: 'ModelRuntimeFields' })
 
 const form = defineModel({ type: Object, required: true })
-const trustLevelOptions = [
-  { label: 'Provider übernehmen', value: 'inherit' },
-  { label: 'Öffentlich', value: 'public' },
-  { label: 'Privat', value: 'private' }
-]
-const pseudonymizationOptions = [
-  { label: 'Provider übernehmen', value: 'inherit' },
-  { label: 'Aktiv', value: true },
-  { label: 'Inaktiv', value: false }
-]
 const memoryPolicyOptions = [
   { label: 'Provider-Einstellung übernehmen', value: 'inherit' },
   { label: 'Erlauben', value: 'allow' },
@@ -183,7 +157,7 @@ const inputModalityOptions = [
   { label: 'Audio', value: 'audio' },
   { label: 'Video', value: 'video' }
 ]
-const props = defineProps({
+defineProps({
   generationOptionsOmitted: { type: Boolean, default: false },
   reasoningSummaryAvailable: Boolean,
   reasoningSummaryForced: Boolean,
@@ -192,15 +166,6 @@ const props = defineProps({
   modelTrustEnabled: { type: Boolean, default: true }
 })
 
-const effectiveTrustLevel = computed(() => form.value.trustLevel ?? props.providerTrustLevel)
-const effectivePseudonymizationEnabled = computed(() => (
-  form.value.pseudonymizationEnabled ?? props.providerPseudonymizationEnabled
-))
-
-function selectTrust(value) {
-  form.value.trustLevel = value === 'inherit' ? null : value
-  if (value === 'public') form.value.pseudonymizationEnabled = true
-}
 const contextWindowOptions = computed(() => {
   const { recommendedContextWindowTokens: recommended, discoveredContextWindowTokens: maximum } = form.value
   const options = []

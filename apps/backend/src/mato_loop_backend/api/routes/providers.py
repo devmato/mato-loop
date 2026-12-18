@@ -25,8 +25,8 @@ from mato_loop_backend.providers.adapters import PROVIDER_ADAPTERS, supports_nat
 from mato_loop_backend.providers.adaptive_config import (
     AdaptiveRoutes,
     AdaptiveTarget,
+    adaptive_target,
     adaptive_trust,
-    direct_chat_target,
     model_reasoning_profile,
 )
 from mato_loop_backend.providers.anthropic import BASE_URL as ANTHROPIC_BASE_URL
@@ -498,6 +498,7 @@ def _settings_payload(
                     capability.value
                     for capability in model.capabilities
                     if capability == ModelCapability.CHAT
+                    or (capability == ModelCapability.DECISION and adaptive_target(providers_by_id[model.provider_id], model))
                     or (capability == ModelCapability.REALTIME_AUDIO and model.id in realtime)
                     or media_model_available(settings, capability, model.id)
                 ),
@@ -526,7 +527,7 @@ def _settings_payload(
                     providers_by_id[model.provider_id], model
                 ),
                 "trustLevel": model.trust_level.value if model.trust_level else None,
-                "adaptiveTarget": direct_chat_target(providers_by_id[model.provider_id], model),
+                "adaptiveTarget": adaptive_target(providers_by_id[model.provider_id], model),
                 "effectiveTrustLevel": (
                     adaptive_trust(effective or settings, providers_by_id[model.provider_id], model)
                     if providers_by_id[model.provider_id].adapter_type == "adaptive" and not effective

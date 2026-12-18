@@ -140,9 +140,10 @@ export const useProviderStore = defineStore('providers', {
         return isModelEffective(model, provider) ? [{ model, provider }] : []
       })
     },
-    directChatTargets: (state) => state.virtualTargets
-      .filter(({ model, provider }) => model.adaptiveTarget && provider.adapterType !== 'adaptive'
-        && modelSupportsCapability(model, 'chat')),
+    adaptiveTargets: (state) => state.virtualTargets
+      .filter(({ model, provider }) => model.adaptiveTarget && provider.adapterType !== 'adaptive'),
+    directChatTargets: (state) => state.adaptiveTargets
+      .filter(({ model }) => modelSupportsCapability(model, 'chat')),
     capabilityOptions: (state) => (capability) => effectiveModelOptions(state, capability),
     visionModelOptions: (state) => effectiveVisionModelOptions(state),
     videoModelOptions: (state) => effectiveVideoModelOptions(state),
