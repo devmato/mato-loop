@@ -67,6 +67,7 @@ def test_non_realtime_models_skip_inventory_comparisons(monkeypatch):
     ("capability", "resource_type", "payload", "expected"),
     [
         ("filesystem.read", "root_path", {}, True),
+        ("filesystem.delete", "root_path", {}, False),
         ("secrets.access", "personal_variable_collection", {}, False),
         ("shell.write", "shell_command", {"shellCategories": ["write", "delete"]}, False),
         ("filesystem.write", "root_path", {"sensitiveAccess": True}, False),
@@ -96,6 +97,13 @@ def test_voice_approval_policy(capability, resource_type, payload, expected):
     ("text", "intent"),
     [
         ("Sagen wir mal ja.", "approve"),
+        ("Ja, mach ruhig!", "approve"),
+        ("Klar, kannst du machen.", "approve"),
+        ("Nein, lieber nicht.", "deny"),
+        ("Ja?", "repeat"),
+        ("Mhm", "repeat"),
+        ("In welchem Buch genau?", "explain"),
+        ("Ja, aber unter einem anderen Namen.", None),
         ("Nein, nicht erlauben.", "deny"),
         ("Ja, aber bitte nicht genehmigen.", None),
         ("Gib mir mehr Informationen dazu.", "explain"),
@@ -367,7 +375,7 @@ def test_internal_voice_preserves_short_words_but_ignores_noise():
 
 @pytest.mark.parametrize("mode", ["internal", "external", "adaptive"])
 async def test_voice_uses_chat_run_and_speaks_result_once_when_idle(voice_db, skill_library, monkeypatch, mode):
-    from mato_loop_backend.providers.base import ProviderResult
+    from mato_loop_backend.providers.base import ProviderResult, ToolCall
 
     tree = voice_db
     prompts = ["*puff*", "Wie wird das Wetter?", "In Bonn."]
@@ -388,7 +396,14 @@ async def test_voice_uses_chat_run_and_speaks_result_once_when_idle(voice_db, sk
     live, _ = await (begin(tree) if external else _start_internal_voice(tree))
     monkeypatch.setattr(internal_voice, "AsyncSessionFactory", tree.factory)
     monkeypatch.setattr(lemonade, "transcribe_audio", AsyncMock(side_effect=prompts))
-    complete = AsyncMock(return_value=ProviderResult(content="Es regnet."))
+    direct = ToolCall("search", "web_search", {"query": "Bonn"})
+    dispatched = ToolCall("indirect", "call_tool", {"name": "web_search", "arguments": {"query": "Bonn"}})
+    lookup = ToolCall("delegate", "task", {"tasks": [{"description": "Wetter", "prompt": "Check weather in Bonn"}]})
+    complete = AsyncMock(side_effect=[
+        ProviderResult(tool_calls=[dispatched if external else direct]),
+        ProviderResult(tool_calls=[lookup]), ProviderResult(content="Es regnet."),
+    ])
+    monkeypatch.setattr("mato_loop_backend.agent.subagents.AsyncSessionFactory", tree.factory)
     monkeypatch.setattr("mato_loop_backend.providers.service.ProviderService.complete", complete)
     spoken = []
 
@@ -443,6 +458,9 @@ async def test_voice_uses_chat_run_and_speaks_result_once_when_idle(voice_db, sk
             await AgentRuntime._prepare_run(db, run, input_message=await db.get(Message, run.input_message_id))
         assert run.model_config_id == settings.models[1].id
         run.status = "running"
+        db.add(Message(session_id=tree.session.id, role="assistant", content="Host update", trust_level=run.trust_level,
+                       provider_data={"_matoloop": {"runId": str(run.id), "continuationSegment": True, "origin": "host"}}))
+        await db.flush()
         db.add(Message(session_id=tree.session.id, role="assistant", content="Ich schaue nach.", trust_level=run.trust_level,
                        provider_data={"_matoloop": {"runId": str(run.id), "continuationSegment": True}}))
         await db.commit()
@@ -455,9 +473,15 @@ async def test_voice_uses_chat_run_and_speaks_result_once_when_idle(voice_db, sk
     monkeypatch.setattr(AgentRuntime, "_continuation_wakeups", {})
     await turn(2)
     live.user_speaking = True
+    # Keep real tool dispatch and child admission, stub only the background worker.
+    finished = asyncio.get_running_loop().create_future()
+    finished.set_result(None)
+    AgentRuntime._schedule_run.return_value = finished
     async with tree.factory() as db:
         run = await db.get(AgentRun, run.id)
         await AgentRuntime._execute_loop(db, run)
+        child = (await db.scalars(select(ChatSession).where(ChatSession.parent_session_id == tree.session.id))).one()
+        assert child.spawned_by_tool_call_id == lookup.id
         run.status, run.completed_at = "completed", datetime.now(UTC)
         await db.commit()
         await delegation.reconcile(db)
@@ -467,17 +491,26 @@ async def test_voice_uses_chat_run_and_speaks_result_once_when_idle(voice_db, sk
     live.result_wakeup.set()
     await listen(2)
     assert spoken == ["Ich schaue nach.", "Es regnet."]
-    assert any(tool["name"] == "task" for tool in complete.call_args.kwargs["tools"])
+    before, retry, final = (call.kwargs for call in complete.await_args_list)
+    assert {"task", "web_search"} <= {tool["name"] for tool in before["tools"]}
+    assert before["tools"] == retry["tools"] == final["tools"]
+    assert before["messages"][0] == retry["messages"][0] == final["messages"][0]
+    assert "Nothing ran." in str(retry["messages"])
+    assert "Only task is executable" in str(before["messages"])
     if not external:
         assert complete.call_args.kwargs["pseudonymization_enabled"] is True
     assert "Live voice:" in str(complete.call_args.kwargs["messages"])
     assert "Default to direct work." not in str(complete.call_args.kwargs["messages"])
     assert "In Bonn." in str(complete.call_args.kwargs["messages"])
     async with tree.factory() as db:
-        assert list(await db.scalars(select(Message.content).where(Message.session_id == tree.session.id)
+        assert list(await db.scalars(select(Message.content).where(Message.session_id == tree.session.id,
+                                     Message.role.in_(("user", "assistant")), Message.content != "",
+                                     Message.provider_data["_matoloop"]["origin"].as_string().is_distinct_from("host"))
                                      .order_by(Message.created_at))) == [
             "Wie wird das Wetter?", "Ich schaue nach.", "In Bonn.", "Es regnet.",
         ]
+        assert list(await db.scalars(select(Message.tool_call_id).where(Message.session_id == tree.session.id,
+                                                                       Message.role == "tool"))) == [lookup.id]
 
 
 async def test_voice_tasks_stay_in_chat_are_idempotent_and_do_not_accept_spoken_approval(voice_db):
@@ -536,27 +569,47 @@ async def _await_voice_approval_announcement(live):
 @pytest.mark.parametrize(("answer", "expected"), [
     ("Sagen wir mal ja.", "allow_once"),
     ("Nein, nicht erlauben.", "deny"),
+    ("Ja, mach ruhig.", "allow_once"),
+    ("Wie wird das Wetter?", "topic"),
+    ("Ja.", "expired"),
+    ("Mach das.", "detached"),
+    ("Ja, bitte.", "sensitive"),
 ])
 async def test_spoken_approval_uses_host_decision_without_model_tool(
     voice_db, monkeypatch, answer, expected,
 ):
+    from mato_loop_backend.agent import subagents
+
     tree = voice_db
     live, _ = await begin(tree)
+    child = answer != "Sagen wir mal ja."
     async with tree.factory() as db:
-        run = AgentRun(session_id=tree.session.id, status="waiting_approval")
+        run = AgentRun(session_id=tree.session.id, status="running" if child else "waiting_approval")
         db.add(run)
         await db.flush()
+        waiting = run
+        if child:
+            session = ChatSession(user_id=tree.user.id, parent_session_id=tree.session.id, spawned_by_run_id=run.id,
+                                  spawned_by_tool_call_id="book", spawn_index=0)
+            db.add(session)
+            await db.flush()
+            waiting = AgentRun(session_id=session.id, status="waiting_approval")
+            db.add(waiting)
+            await db.flush()
+            monkeypatch.setitem(subagents._children, run.id, {waiting.id: subagents.ChildTask(
+                session.id, waiting.id, "BookStack", asyncio.current_task(),
+            )})
         task = VoiceDelegation(
             user_id=tree.user.id,
             source_session_id=tree.session.id,
             work_session_id=tree.session.id,
             run_id=run.id,
-            status="waiting_approval",
+            status=run.status,
         )
         approval = ApprovalRequest(
             user_id=tree.user.id,
             session_id=tree.session.id,
-            run_id=run.id,
+            run_id=waiting.id,
             request_type="agent_action",
             action_kind="integration_operation",
             risk_level="medium",
@@ -566,7 +619,8 @@ async def test_spoken_approval_uses_host_decision_without_model_tool(
             capability="knowledge.write",
             resource_type="integration_operation",
             resource_scope="book:21",
-            payload={"sensitiveAccess": False},
+            payload={"sensitiveAccess": expected == "sensitive", "displayItems": [{"label": "Kapitel", "value": "Kuchen"}],
+                     **(subagents.provenance(session) if child else {})},
             available_decisions=["allow_once", "deny"],
         )
         db.add_all([task, approval])
@@ -574,8 +628,12 @@ async def test_spoken_approval_uses_host_decision_without_model_tool(
         approval_id = approval.id
     await _await_voice_approval_announcement(live)
     assert live.active_voice_approval is None
-    assert "Einfacher Teig" in tree.socket.send_json.call_args.args[0]["response"]["input"][0]["content"][0]["text"]
+    prompt = tree.socket.send_json.call_args.args[0]["response"]["input"][0]["content"][0]["text"]
     await finish_playback(tree.coordinator, live)
+    if expected == "sensitive":
+        assert "Chat" in prompt and "Einfacher Teig" not in prompt and live.active_voice_approval is None
+        return
+    assert "Einfacher Teig" in prompt and "Darf ich eine Seite in diesem Buch erstellen?" in prompt
 
     async def decide(db, current, decision):
         assert current.id == approval_id and decision == expected
@@ -585,11 +643,35 @@ async def test_spoken_approval_uses_host_decision_without_model_tool(
         await db.commit()
         return {"status": current.status, "decision": decision}
 
-    monkeypatch.setattr(voice_approvals, "decide_agent_action", decide)
-    details = await tree.coordinator.submit(live, "spoken-details", "Gib mir mehr Informationen dazu.")
-    assert "Freigabe erforderlich" in details and live.active_voice_approval is not None
-    confirmation = await tree.coordinator.submit(live, "spoken-approval", answer)
-    assert confirmation == ("Einmal erlaubt." if expected == "allow_once" else "Abgelehnt.")
+    decision = AsyncMock(side_effect=decide)
+    monkeypatch.setattr(voice_approvals, "decide_agent_action", decision)
+    async with tree.factory() as db:
+        hint, = await delegation.tasks_for(db, tree.session, trust=live.trust, spoken_approval_id=live.spoken_approval_id)
+        assert hint["approvalVoiceAllowed"] and hint["approvalId"] == str(approval_id)
+    if expected == "topic":
+        followup = AsyncMock(return_value={})
+        monkeypatch.setattr(delegation, "submit", followup)
+        await tree.coordinator.submit(live, "something-else", answer)
+        await tree.coordinator.submit(live, "late", "Ja")
+        assert followup.await_count == 2
+    else:
+        await say(tree, live, "spoken-details", "Gib mir mehr Informationen dazu.")
+        await _await_voice_approval_announcement(live)
+        assert "Kapitel: Kuchen" in tree.socket.send_json.call_args.args[0]["response"]["input"][0]["content"][0]["text"]
+        assert live.active_voice_approval is None
+        await finish_playback(tree.coordinator, live, "explanation")
+        if expected == "expired":
+            live.approval_deadline = 0
+        if expected == "detached":
+            subagents._children[run.id].clear()
+        confirmation = await tree.coordinator.submit(live, "spoken-approval", answer)
+        if expected in {"allow_once", "deny"}:
+            assert confirmation == ("" if expected == "allow_once" else "Okay, dann nicht.")
+            decision.assert_awaited_once()
+        else:
+            assert "Chat" in confirmation
+    if expected not in {"allow_once", "deny"}:
+        decision.assert_not_awaited()
     assert live.active_voice_approval is None
 
 

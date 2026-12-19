@@ -22,7 +22,6 @@ from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.models import (
     AgentRun,
-    ApprovalRequest,
     ChatSession,
     Message,
     Project,
@@ -56,8 +55,9 @@ from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig, Tr
 from mato_loop_backend.voice import delegation
 from mato_loop_backend.voice.admission import active_connection
 from mato_loop_backend.voice.approvals import (
-    VoiceApprovalArguments,
+    pending_voice_approval,
     perform_approval,
+    voice_approval_allowed,
     voice_approval_intent,
     voice_approval_prompt,
 )
@@ -207,10 +207,22 @@ class LiveConnection:
     notified_tasks: set[UUID] = field(default_factory=set)
     notified_approvals: set[UUID] = field(default_factory=set)
     active_voice_approval: tuple[UUID, UUID] | None = None
+    approval_deadline: float = 0
+    repeat_approval: UUID | None = None
     pending_reply: str | None = field(default=None, repr=False)
     playback: Playback | None = None
     turn_id: UUID | None = None
     speech_stopped_at: float | None = None
+
+    def approval_played(self, approval: tuple[UUID, UUID]) -> None:
+        self.active_voice_approval = approval
+        self.approval_deadline = time.monotonic() + 20
+
+    @property
+    def spoken_approval_id(self) -> UUID | None:
+        if self.active_voice_approval and time.monotonic() < self.approval_deadline:
+            return self.active_voice_approval[1]
+        return None
 
     def diagnostic(self, event_type: str, *, run_id: UUID | None = None, **payload: object) -> None:
         schedule_diagnostic_event(
@@ -451,7 +463,7 @@ class VoiceCoordinator:
                 playback.interrupted |= not playback.drained
             if not live.response_active and (playback.drained or playback.interrupted and not live.audio_buffer_pending):
                 if playback.approval and playback.started and playback.drained and not playback.interrupted:
-                    live.active_voice_approval = playback.approval
+                    live.approval_played(playback.approval)
                 live.playback = None
                 self._resume(live)
 
@@ -491,26 +503,32 @@ class VoiceCoordinator:
             raise SessionServiceError(502, "voice.protocolError")
         if _noise(text):
             return ""
+        # Consume the question before any await. A topic change cannot leave a later yes armed.
+        approval = live.active_voice_approval
+        live.active_voice_approval = live.repeat_approval = None
         async with live.task_lock, AsyncSessionFactory() as db:
             await delegation.reconcile(db, user_id=live.user_id, session_id=live.session_id)
             record = await self.validate(db, live, lock=True)
             if record.status != "active":
                 raise SessionServiceError(409, "voice.notActive")
-            if live.active_voice_approval and (intent := voice_approval_intent(text)):
-                task_id, approval_id = live.active_voice_approval
+            if approval and (intent := voice_approval_intent(text)):
+                task_id, approval_id = approval
+                if time.monotonic() >= live.approval_deadline:
+                    return "Bitte entscheide das im Chat."
+                if intent in {"explain", "repeat"}:
+                    live.repeat_approval = approval_id
+                    live.result_check_pending = True
+                    return ""
                 result = await perform_approval(
-                    db, record, str(uuid5(live.id, f"{item_id}:{intent}")),
-                    VoiceApprovalArguments(action=intent, task_id=task_id, approval_id=approval_id),
+                    db, record, item_id, task_id, approval_id, intent,
                     trust=live.trust, revalidate=lambda current: self.validate(current, live, lock=True),
                 )
                 live.diagnostic("voice.approval_decision", approvalId=str(approval_id), action=intent,
                                 accepted="error" not in result)
-                if result.get("details") and result.get("status") == "pending":
-                    return result["details"]
-                live.active_voice_approval = None
-                if not result.get("error") and result.get("decision") in {"allow_once", "deny"}:
-                    return "Einmal erlaubt." if result["decision"] == "allow_once" else "Abgelehnt."
-                return "Bitte prüfe die Freigabe im Chat."
+                live.result_check_pending = True
+                if result.get("error"):
+                    return "Bitte prüfe die Freigabe im Chat."
+                return "" if result.get("decision") == "allow_once" else "Okay, dann nicht."
             started = time.monotonic()
             receipt = await delegation.submit(
                 db, record, item_id, text, revalidate=lambda current: self.validate(current, live, lock=True),
@@ -621,8 +639,10 @@ class VoiceCoordinator:
             async with aclosing(change_events.subscribe(live.user_id)) as changes:
                 async for delivery in changes:
                     batch = delivery.changes
-                    message = ("messages", live.session_id) in batch
-                    if message or ("all", None) in batch or ("voice_tasks", live.session_id) in batch or ("voice_tasks", None) in batch:
+                    if any((kind, scope) in batch for kind, scope in (
+                        ("messages", live.session_id), ("approvals", None), ("all", None),
+                        ("voice_tasks", live.session_id), ("voice_tasks", None),
+                    )):
                         live.result_check_pending = True
                         live.result_wakeup.set()
         except asyncio.CancelledError:
@@ -702,60 +722,43 @@ class VoiceCoordinator:
                 live.pending_reply = None
                 live.result_check_pending = True
                 return True
-            active_task = await db.scalar(
-                select(VoiceDelegation)
-                .join(AgentRun, AgentRun.id == VoiceDelegation.run_id)
-                .where(
-                    VoiceDelegation.source_session_id == live.session_id,
-                    VoiceDelegation.user_id == live.user_id,
-                    VoiceDelegation.active.is_(True),
-                    AgentRun.status == "waiting_approval",
-                )
-                .order_by(VoiceDelegation.created_at.desc())
-                .limit(1)
-            )
-            pending_approval = (
-                await db.scalar(select(ApprovalRequest).where(
-                    ApprovalRequest.user_id == live.user_id,
-                    ApprovalRequest.run_id == active_task.run_id,
-                    ApprovalRequest.session_id == live.session_id,
-                    ApprovalRequest.status == "pending",
-                ).order_by(ApprovalRequest.created_at).limit(1))
-                if active_task is not None
-                else None
-            )
-            if (
-                active_task is not None
-                and pending_approval is not None
-                and pending_approval.id not in live.notified_approvals
-            ):
-                payload = voice_approval_prompt(
-                    pending_approval, active_task, live.trust
-                )
-                question = "Bitte prüfe die Freigabe im Chat."
-                if payload["voiceApprovalAllowed"]:
-                    question = f"{payload['actionSummary']} Darf ich das einmal ausführen?"
+            active_task = await db.scalar(select(VoiceDelegation).where(
+                VoiceDelegation.user_id == live.user_id, VoiceDelegation.source_session_id == live.session_id,
+                VoiceDelegation.work_session_id == live.session_id, VoiceDelegation.active.is_(True),
+            ))
+            active = active_task.run_id if active_task else None
+            if live.active_voice_approval:
+                task_id, approval_id = live.active_voice_approval
+                if (active_task and active_task.id == task_id and live.spoken_approval_id == approval_id
+                        and await pending_voice_approval(db, active_task, approval_id=approval_id)):
+                    return True  # Do not let another announcement steal the answer.
                 live.active_voice_approval = None
-                if not await self._speak(live, question, origin="approval", run_id=active_task.run_id,
-                                         approval=(active_task.id, pending_approval.id)):
-                    return False
-                live.notified_approvals.add(pending_approval.id)
-                live.diagnostic("voice.approval_announced", run_id=active_task.run_id,
-                                approvalId=str(pending_approval.id), voiceAllowed=payload["voiceApprovalAllowed"])
-                return True
-            if not pending_approval or live.active_voice_approval != (active_task.id, pending_approval.id):
-                live.active_voice_approval = None
+            if active_task:
+                repeat = live.repeat_approval
+                pending = await pending_voice_approval(
+                    db, active_task, approval_id=repeat, exclude=None if repeat else live.notified_approvals,
+                )
+                if pending:
+                    allowed = voice_approval_allowed(pending, live.trust)
+                    question = (voice_approval_prompt(pending, explain=bool(repeat)) if allowed
+                                else "Bitte prüfe die Freigabe im Chat.")
+                    if not await self._speak(live, question, origin="approval", run_id=pending.run_id,
+                                             approval=(active_task.id, pending.id) if allowed else None):
+                        return False
+                    live.notified_approvals.add(pending.id)
+                    live.repeat_approval = None
+                    live.diagnostic("voice.approval_announced", run_id=pending.run_id,
+                                    approvalId=str(pending.id), voiceAllowed=allowed)
+                    return True
+            live.repeat_approval = None
             connected_at = (await db.get(VoiceConnection, live.id)).created_at
             # Speak committed interim answers while the parent waits for children, never tool payloads.
-            active = await db.scalar(select(VoiceDelegation.run_id).where(
-                VoiceDelegation.user_id == live.user_id, VoiceDelegation.source_session_id == live.session_id,
-                VoiceDelegation.active.is_(True),
-            ))
             if active:
                 host = Message.provider_data["_matoloop"]
                 interim = await db.scalar(select(Message).where(
                     Message.session_id == live.session_id, Message.role == "assistant",
                     Message.created_at >= connected_at, Message.generation_status == "completed",
+                    host["origin"].as_string().is_distinct_from("host"),
                     host["runId"].as_string() == str(active), host["continuationSegment"].as_boolean().is_(True),
                     Message.id.not_in(live.notified_tasks), Message.content != "",
                 ).order_by(Message.created_at, Message.id).limit(1))

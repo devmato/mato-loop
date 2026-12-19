@@ -365,6 +365,7 @@ async def execute_tool_batch(
     openscad_source_review_retries: int,
     repository_entries: dict[str, dict] | None = None,
     delegation_tool_names: frozenset[str] | None = None,
+    live_voice: bool = False,
     media_question: str | None = None,
     repository_authorize_block: RepositoryAuthorizationBlock | None = None,
     repository_read_cache: RepositoryReadCache | None = None,
@@ -644,7 +645,7 @@ async def execute_tool_batch(
                     partial(
                         run_tasks, runtime, db, run, session, tool_call_id=call.id,
                         tool_settings=tool_settings, tool_names=delegation_tool_names if delegation_tool_names is not None else offered_names,
-                        integration_settings=integration_settings, max_tool_calls=max_tool_calls,
+                        integration_settings=integration_settings, max_tool_calls=max_tool_calls, live_voice=live_voice,
                     ) if not delegated else None
                 ),
                 arguments_edited_handler=partial(

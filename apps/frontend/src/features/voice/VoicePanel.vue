@@ -1,83 +1,89 @@
 <template>
-  <q-card v-if="voice.active" flat bordered class="voice-console q-mb-sm" aria-label="Sprachmodus">
-    <q-card-section class="q-pa-md">
-      <div class="row items-center no-wrap q-gutter-md">
-        <div class="voice-orb" :class="`voice-orb--${voice.muted ? 'muted' : voice.phase}`" aria-hidden="true">
-          <q-icon v-if="voice.muted" name="mic_off" size="26px" />
-          <q-spinner v-else-if="voice.phase === 'starting' || voice.phase === 'closing'" size="26px" />
-          <div v-else class="voice-bars">
-            <span v-for="bar in 5" :key="bar" :style="{ '--bar': bar }" />
-          </div>
+  <Teleport :to="target" :disabled="!voice.active || !target">
+    <section v-if="voice.active" ref="view" tabindex="-1" aria-label="Sprachmodus"
+      class="voice-view no-outline col-grow column no-wrap text-center q-px-md">
+      <header>
+        <h1 class="text-h5 text-weight-medium q-ma-none ellipsis">{{ identity.displayName }}</h1>
+        <div class="text-caption app-muted q-mt-xs">
+          <span v-if="connected" class="voice-dot bg-positive q-mr-xs" aria-hidden="true" />
+          {{ connected ? 'Verbunden' : 'Sprachgespräch' }}
         </div>
-        <div class="col" style="min-width: 0" role="status" aria-live="polite">
-          <div class="text-caption text-weight-medium app-muted q-mb-xs">Sprachgespräch</div>
-          <div class="voice-heading">{{ phaseLabel }}</div>
-        </div>
-        <q-badge v-if="voice.phase !== 'starting' && voice.phase !== 'closing'" rounded :color="voice.muted ? 'grey-7' : 'primary'" class="voice-badge">
-          {{ voice.muted ? 'Stumm' : 'Live' }}
-        </q-badge>
+      </header>
+      <div class="voice-stage col-grow flex flex-center" aria-hidden="true">
+        <div class="voice-orb relative-position" :class="[`voice-orb--${voice.muted ? 'muted' : voice.phase}`, { 'voice-orb--pending': approvalPending }]"
+          :style="{ '--level': voice.micLevel }" />
       </div>
-      <div class="voice-actions q-mt-md">
-        <q-btn unelevated rounded no-caps :color="voice.muted ? 'grey-7' : 'primary'" :icon="voice.muted ? 'mic' : 'mic_off'" :label="voice.muted ? 'Mikrofon an' : 'Stummschalten'" :aria-pressed="voice.muted" :disable="voice.phase === 'starting' || voice.phase === 'closing'" @click="voice.toggleMute()" />
-        <q-btn flat rounded no-caps class="app-surface-tonal" icon="volume_off" label="Sprache stoppen" :disable="voice.phase === 'starting' || voice.phase === 'closing'" @click="voice.interrupt()" />
-        <q-btn flat rounded no-caps class="app-surface-tonal" icon="keyboard" label="Zum Textchat" @click="voice.end()" />
-        <q-btn unelevated rounded no-caps icon="call_end" color="negative" label="Gespräch beenden" @click="voice.end()" />
+      <div class="text-subtitle1 text-weight-medium q-mb-md" role="status">{{ phaseLabel }}</div>
+      <div class="row justify-center items-center q-gutter-md">
+        <q-btn round unelevated size="16px" :color="voice.muted ? 'primary' : undefined" class="app-surface-tonal"
+          :icon="voice.muted ? 'mic_off' : 'mic'" :aria-label="voice.muted ? 'Mikrofon an' : 'Stummschalten'"
+          :disable="!connected" @click="voice.toggleMute()" />
+        <q-btn round flat size="16px" class="app-surface-tonal" icon="volume_off" aria-label="Sprache stoppen" :disable="!connected" @click="voice.interrupt()" />
+        <q-btn round flat size="16px" class="app-surface-tonal" icon="keyboard" aria-label="Zum Textchat" :disable="voice.phase === 'closing'" @click="returnToChat" />
+        <q-btn round unelevated size="16px" icon="call_end" color="negative" aria-label="Gespräch beenden" :disable="voice.phase === 'closing'" @click="voice.end()" />
       </div>
-    </q-card-section>
-  </q-card>
-  <q-list v-if="tasks.length" dense class="voice-tasks q-mb-sm">
-    <q-item v-for="task in tasks" :key="task.taskId">
-      <q-item-section avatar style="min-width: 32px">
-        <q-spinner v-if="task.active && !task.requiresUi" color="primary" size="18px" />
-        <q-icon v-else :name="task.requiresUi ? 'pending_actions' : task.status === 'completed' ? 'check_circle' : 'info_outline'" :color="task.status === 'completed' ? 'positive' : 'primary'" size="19px" />
-      </q-item-section>
-      <q-item-section>
-        <q-item-label>Sprachauftrag · {{ taskStatus(task.status) }}</q-item-label>
-        <q-item-label v-if="voice.active && task.status === 'waiting_approval' && task.approvalVoiceAllowed" caption>
-          MatoLoop fragt dich im Sprachgespräch nach Ja, Nein oder mehr Informationen.
-        </q-item-label>
-        <q-item-label v-else-if="task.requiresUi || (task.status === 'waiting_approval' && !voice.active)" caption>
-          {{ task.status === 'waiting_approval'
-            ? 'Diese Freigabe muss im Chat bestätigt werden.'
-            : 'Beantworte die Rückfrage hier im Chat.' }}
-        </q-item-label>
-      </q-item-section>
-      <q-item-section side>
-        <q-btn v-if="task.active && task.runId" flat dense no-caps color="negative" label="Stoppen" @click="stopTask(task)" />
-      </q-item-section>
-    </q-item>
-  </q-list>
+    </section>
+    <div v-if="taskHints.length || activeTask?.runId" :class="voice.active ? 'text-center q-px-md q-mb-sm' : 'row items-center justify-end q-mb-sm'">
+      <div v-if="taskHints.length" class="text-caption" :class="{ col: !voice.active }" role="status">
+        <div v-for="hint in taskHints" :key="hint">{{ hint }}</div>
+      </div>
+      <q-btn v-if="activeTask?.runId" flat dense no-caps color="negative" label="Aufgabe stoppen" @click="stopTask(activeTask)" />
+    </div>
+  </Teleport>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from 'src/boot/axios'
 import { useResourceChanges } from 'src/app/resource-changes'
 import { useConfirm } from 'src/composables/confirm'
 import { useChatStore } from 'src/features/chat/store'
+import { useAgentIdentityStore } from 'stores/agent-identity'
 import { useControlCenterStore } from 'stores/control-center'
 import { preparePcmAudio } from './pcm'
-import { useVoiceStore } from './store'
+import { useVoiceStore, voiceViewKey } from './store'
 import { notifyError } from 'src/utils/notifications'
 
-const chat = useChatStore(), voice = useVoiceStore()
+const emit = defineEmits(['return-to-chat'])
+const chat = useChatStore(), voice = useVoiceStore(), identity = useAgentIdentityStore()
+const { target, pendingApproval } = inject(voiceViewKey, {})
+const view = ref(null)
+watch(view, element => element?.focus({ preventScroll: true }), { flush: 'post' })
 const { confirm } = useConfirm()
 const starting = ref(false), storedTasks = ref([])
-const hiddenTasks = ref(new Set()), expiryTimers = new Map()
 let taskRequest, pendingStart, refreshWhenVisible = false, disposed = false
 const taskSessionId = computed(() => chat.sessionVerifying || chat.current?.archived || chat.current?.readOnly ? null : chat.current?.id)
-const availableTasks = computed(() => voice.active && voice.sessionId === chat.current?.id ? voice.tasks : storedTasks.value)
-const tasks = computed(() => availableTasks.value.filter((task) => !hiddenTasks.value.has(task.taskId)))
-const canStartWhileRunning = computed(() => tasks.value.some((task) => task.active && task.sessionId === chat.current?.id))
+const tasks = computed(() => voice.active && voice.sessionId === chat.current?.id ? voice.tasks : storedTasks.value)
+const activeTask = computed(() => tasks.value.find((task) => task.active && task.sessionId === chat.current?.id))
+const approvalPending = computed(() => pendingApproval?.value || tasks.value.some(task => task.status === 'waiting_approval'))
+const canStartWhileRunning = computed(() => Boolean(activeTask.value))
+const taskHints = computed(() => {
+  const hints = new Set()
+  for (const task of tasks.value) {
+    if (task.status === 'waiting_approval') {
+      hints.add(voice.active && task.approvalVoiceAllowed && !task.requiresUi
+        ? 'Über diese Freigabe kannst du per Sprache oder im Chat entscheiden.'
+        : 'Entscheide über diese Freigabe im Chat.')
+    } else if (task.status === 'waiting_input') {
+      hints.add('Beantworte die Rückfrage hier im Chat.')
+    } else if (task.status === 'failed') {
+      hints.add('Eine Aufgabe ist fehlgeschlagen. Prüfe den Chat.')
+    } else if (task.status === 'outcome_unknown') {
+      hints.add('Der Ausgang einer Aufgabe ist unklar. Prüfe den Chat, bevor du sie wiederholst.')
+    }
+  }
+  return [...hints]
+})
+const connected = computed(() => voice.phase !== 'starting' && voice.phase !== 'closing')
 const phaseLabel = computed(() => voice.muted ? 'Mikrofon stumm' : ({
-  starting: 'Verbindung wird aufgebaut', listening: 'Ich höre zu', thinking: 'Antwort wird vorbereitet', speaking: 'MatoLoop spricht'
+  starting: 'Verbindung wird aufgebaut', listening: 'Ich höre zu', thinking: 'Ich denke nach', speaking: `${identity.displayName} spricht`
 })[voice.phase] || 'Verbindung wird beendet')
-const taskStatus = (status) => ({
-  starting: 'Wird gestartet', queued: 'Eingereiht', running: 'Läuft', waiting_approval: 'Freigabe erforderlich',
-  waiting_input: 'Antwort erforderlich', completed: 'Abgeschlossen', cancelled: 'Gestoppt', failed: 'Fehlgeschlagen',
-  outcome_unknown: 'Ausgang unklar – Auftrag prüfen'
-})[status] || 'Status wird geprüft'
 
+async function returnToChat() {
+  await voice.end()
+  await nextTick()
+  if (!disposed) emit('return-to-chat')
+}
 async function start() {
   if (starting.value || voice.active || disposed) return
   starting.value = true
@@ -123,32 +129,10 @@ async function refreshTasks(config = {}) {
     if (taskRequest === request) taskRequest = null
   }
 }
-function clearTaskExpiry() {
-  for (const timer of expiryTimers.values()) clearTimeout(timer)
-  expiryTimers.clear()
-  hiddenTasks.value.clear()
-}
 watch(() => chat.current?.id, (id) => {
-  clearTaskExpiry()
   if (voice.active && voice.sessionId !== id) void voice.end()
   storedTasks.value = []
 }, { immediate: true })
-watch(availableTasks, (items) => {
-  const completed = new Set(items.filter((task) => !task.active && task.status === 'completed').map((task) => task.taskId))
-  for (const [id, timer] of expiryTimers) {
-    if (!completed.has(id)) { clearTimeout(timer); expiryTimers.delete(id) }
-  }
-  for (const id of hiddenTasks.value) {
-    if (items.some((task) => task.taskId === id && (task.active || task.status !== 'completed'))) hiddenTasks.value.delete(id)
-  }
-  for (const id of completed) {
-    if (expiryTimers.has(id) || hiddenTasks.value.has(id)) continue
-    expiryTimers.set(id, setTimeout(() => {
-      expiryTimers.delete(id)
-      hiddenTasks.value.add(id)
-    }, 5000))
-  }
-}, { immediate: true, deep: true })
 watch([taskSessionId, () => voice.active, starting], ([id, active, isStarting]) => {
   taskRequest?.abort()
   if (id && !active && !isStarting) void refreshTasks({ suppressErrorToast: true })
@@ -164,7 +148,6 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('pagehide', cancelPendingStart)
   taskRequest?.abort()
-  clearTaskExpiry()
   if (voice.active) void voice.end()
 })
 function onVisibilityChange() {
@@ -179,46 +162,71 @@ defineExpose({ start, starting, canStartWhileRunning })
 </script>
 
 <style scoped lang="scss">
-.voice-console {
-  border-radius: 22px;
-  border-color: color-mix(in srgb, var(--q-primary) 22%, var(--app-surface-border));
-  background: radial-gradient(ellipse at top left, color-mix(in srgb, var(--q-primary) 8%, transparent), transparent 70%), var(--app-surface);
-  overflow: hidden;
+.voice-view {
+  padding-block: clamp(16px, 5dvh, 56px);
+  overflow-wrap: anywhere;
 }
-.voice-heading { font-size: 19px; font-weight: 650; line-height: 1.3; }
-.voice-badge { padding: 6px 9px; font-size: 11px; }
-.voice-orb {
-  flex: 0 0 62px;
-  height: 62px;
-  display: grid;
-  place-items: center;
-  color: white;
+.voice-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: linear-gradient(140deg, color-mix(in srgb, var(--q-primary) 75%, #a78bfa), var(--q-primary));
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--q-primary) 8%, transparent);
 }
-.voice-bars { display: flex; align-items: center; gap: 3px; height: 28px; }
-.voice-bars span {
-  width: 3px;
-  height: 12px;
-  border-radius: 3px;
-  background: currentColor;
-  animation: voice-wave 1.5s ease-in-out infinite;
-  animation-delay: calc(var(--bar) * -0.18s);
+.voice-stage {
+  container-type: size;
+  min-height: 80px;
 }
-.voice-orb--speaking .voice-bars span { animation-duration: .65s; }
-.voice-orb--thinking .voice-bars span { animation-duration: 2s; }
-.voice-orb--muted { color: var(--app-muted); background: var(--app-surface-tonal); box-shadow: none; }
-.voice-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.voice-actions > .q-btn { flex: 1 1 140px; min-height: 42px; font-size: 12px; }
-.voice-tasks { border-radius: 14px; background: var(--app-surface-tonal); }
-@keyframes voice-wave { 0%, 100% { transform: scaleY(.5); } 50% { transform: scaleY(1.7); } }
-@media (max-width: 400px) {
-  .voice-orb { flex-basis: 48px; height: 48px; }
-  .voice-heading { font-size: 17px; }
-  .voice-actions > .q-btn { flex-basis: 120px; }
+@media (max-height: 740px) {
+  .voice-view { padding-block: 1.5dvh; }
+}
+@media (max-height: 620px) {
+  .voice-view:has(.voice-orb--pending) header { display: none; }
+}
+.voice-orb {
+  --tone: var(--q-primary);
+  --glow: color-mix(in srgb, var(--tone) 32%, transparent);
+  width: min(68cqw, 70cqh, 340px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 24%, #fff9, transparent 38%),
+    radial-gradient(ellipse at 68% 88%, color-mix(in srgb, var(--tone), #bf9bff 65%), transparent 58%),
+    linear-gradient(145deg, color-mix(in srgb, var(--tone), #7fffea 68%), var(--tone) 62%, color-mix(in srgb, var(--tone), #18134a 45%));
+  box-shadow: inset 0 0 24px #fff7, 0 0 42px var(--glow), 0 2vh 100px var(--glow);
+  scale: calc(1 + .14 * var(--level));
+  transition: scale 130ms ease-out, opacity .4s, filter .4s;
+  animation: voice-breathe 5s ease-in-out infinite alternate;
+}
+.voice-orb::before {
+  content: '';
+  position: absolute;
+  inset: 3%;
+  border-radius: inherit;
+  background: radial-gradient(ellipse at 24% 72%, #fffa, transparent 40%),
+    radial-gradient(ellipse at 80% 34%, #fff6, transparent 46%);
+  animation: voice-drift 24s linear infinite;
+}
+.voice-orb--thinking::before { animation-duration: 8s; }
+.voice-orb--speaking { animation: voice-speak 1.65s ease-in-out infinite; }
+.voice-orb--starting, .voice-orb--closing { opacity: .55; }
+.voice-orb--muted {
+  filter: saturate(.12);
+  opacity: .7;
+  &, &::before { animation-play-state: paused; }
+}
+.voice-orb--pending {
+  --tone: var(--q-warning);
+  outline: 2px solid var(--glow);
+  outline-offset: 8px;
+}
+@keyframes voice-breathe { from { transform: scale(.96); } to { transform: scale(1.025); } }
+@keyframes voice-drift { to { transform: rotate(1turn); } }
+@keyframes voice-speak {
+  0%, 100% { transform: scale(.98); }
+  22% { transform: scale(1.055, 1.09); }
+  44% { transform: scale(1, .99); }
+  68% { transform: scale(1.06, 1.035); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .voice-bars span { animation: none; }
+  .voice-orb, .voice-orb::before { animation: none; transition: none; scale: none; }
 }
 </style>

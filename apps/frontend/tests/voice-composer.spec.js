@@ -49,6 +49,7 @@ vi.mock('src/features/subagents/SubagentInspector.vue', () => ({ default: { rend
 vi.mock('src/features/voice/VoicePanel.vue', () => ({ default: { methods: { start: vi.fn() }, render: () => null } }))
 
 import VoicePanel from '../src/features/voice/VoicePanel.vue'
+import { useVoiceStore } from '../src/features/voice/store'
 import { voiceShortcut } from '../src/mobile/client'
 import ChatComposer from '../src/features/chat/components/ChatComposer.vue'
 import { quotedMessage } from '../src/features/chat/quote-drafts'
@@ -366,6 +367,24 @@ describe('voice attachment composer', () => {
     await nextTick()
     await click('Antwort kopieren')
     expect(mocks.copyToClipboard).toHaveBeenCalledWith(content)
+  })
+
+  it('moves pending requests outside the inert chat during voice and restores them on return', async () => {
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
+      ? { id: 'session-1', messages: [] } : { items: [] } }))
+    showPage.value = true
+    await vi.waitFor(() => expect(root.querySelector('.chat-transcript')).not.toBeNull())
+    useQuestionStore().add({ id: 'question-1', sessionId: 'session-1', questions: [] })
+    await nextTick()
+    const dock = root.querySelector('[aria-label="Offene Anfragen"]')
+    const voice = useVoiceStore()
+    voice.$patch({ sessionId: 'session-1', phase: 'listening' })
+    await nextTick()
+    expect(root.querySelector('.chat-composer').closest('[inert]')).not.toBeNull()
+    expect(dock.closest('.chat-voice')).not.toBeNull()
+    voice.disposeLocal()
+    await nextTick()
+    expect(dock.closest('.chat-transcript')).not.toBeNull()
   })
 
   it('keeps the composer available while a question is pending', async () => {

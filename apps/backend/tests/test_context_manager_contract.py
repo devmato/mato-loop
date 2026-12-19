@@ -3832,6 +3832,15 @@ def test_time_and_research_usage_do_not_change_the_cached_prompt_prefix() -> Non
     )
 
 
+def test_voice_only_changes_dynamic_tool_guidance() -> None:
+    session = _session()
+    text = render_system_prompt(session, tool_context_parts=[], host_context={}, offered_tool_names=frozenset({"web_search"}))
+    guidance = []
+    voice = render_system_prompt(session, tool_context_parts=guidance, host_context={},
+                                 offered_tool_names=frozenset({"task"}), live_voice=True)
+    assert text == voice and "Only task is executable" in " ".join(guidance)
+
+
 def test_dynamic_memory_is_separate_from_runtime_prompt() -> None:
     prompt = general_system_prompt(
         _session(),

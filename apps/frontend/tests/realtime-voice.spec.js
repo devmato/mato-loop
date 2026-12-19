@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick } from 'vue'
+import { createApp, h, nextTick, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createVoiceClient } from '../src/features/voice/client'
 import VoicePanel from '../src/features/voice/VoicePanel.vue'
 import { useChatStore } from '../src/features/chat/store'
-import { useVoiceStore } from '../src/features/voice/store'
+import { useVoiceStore, voiceViewKey } from '../src/features/voice/store'
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), delete: vi.fn() }))
 vi.mock('src/boot/axios', () => ({ api }))
@@ -74,7 +74,8 @@ describe('Internal Realtime PCM', () => {
       resume = vi.fn().mockResolvedValue()
       close = vi.fn().mockResolvedValue()
       audioWorklet = { addModule: vi.fn().mockResolvedValue() }
-      createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() } }
+      createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }))
+      createAnalyser() { return { getFloatTimeDomainData: samples => samples.fill(.08) } }
       createBuffer = vi.fn((_channels, size, rate) => ({
         duration: size / rate, getChannelData: () => new Float32Array(size)
       }))
@@ -95,6 +96,29 @@ describe('Internal Realtime PCM', () => {
 
   const control = (message) => socket.onmessage({ data: JSON.stringify(message) })
   const play = () => socket.onmessage({ data: new ArrayBuffer(960) }) // 20 ms at 24 kHz.
+
+  it.each(['pcm', 'webrtc'])('meters the existing %s mic only while listening and disconnects on close', async (transport) => {
+    setActivePinia(createPinia())
+    const voice = useVoiceStore()
+    api.post.mockResolvedValue({ data: { connectionId: 'connection', transport, sdpAnswer: 'answer' } })
+    await voice.start('chat')
+    socket.onopen()
+    if (transport === 'webrtc') {
+      peer.connectionState = 'connected'
+      peer.onconnectionstatechange()
+    }
+    control({ phase: 'listening' })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce()
+    expect(context.createMediaStreamSource).toHaveBeenCalledWith(stream)
+    expect(voice.micLevel).toBeGreaterThan(0)
+    voice.toggleMute()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(voice.micLevel).toBe(0)
+    await voice.end()
+    for (const { value } of context.createMediaStreamSource.mock.results) expect(value.disconnect).toHaveBeenCalledOnce()
+    expect(context.close).toHaveBeenCalledOnce()
+  })
 
   it.each([true, false])('uses binary PCM with or without a WebRTC offer (WebRTC=%s)', async (webRtc) => {
     if (!webRtc) vi.stubGlobal('RTCPeerConnection', undefined)
@@ -190,19 +214,20 @@ describe('Realtime microphone and media lifecycle', () => {
     const root = document.createElement('div')
     const app = createApp(VoicePanel)
     app.use(pinia)
-    for (const name of ['QBanner', 'QCard', 'QCardSection', 'QBadge', 'QList', 'QItem', 'QItemSection', 'QItemLabel']) {
-      app.component(name, { render() { return h('div', this.$slots.default?.()) } })
-    }
-    for (const name of ['QIcon', 'QSpinner', 'QBtn']) app.component(name, { render: () => null })
+    const target = ref(null)
+    app.provide(voiceViewKey, { target })
+    app.component('QBtn', { render: () => null })
     try {
       const panel = app.mount(root)
+      target.value = document.createElement('div')
       await nextTick()
       api.get.mockClear()
       const start = panel.start()
       expect(resume).toHaveBeenCalledOnce()
       if (newChat) finishCreate()
       await start
-      expect(close).toHaveBeenCalledOnce() // The negotiated WebRTC path does not need Web Audio.
+      expect(close).toHaveBeenCalledOnce() // No analyser support: WebRTC needs no audio context.
+      expect(target.value.querySelector('[aria-label="Sprachmodus"]')).not.toBeNull()
       expect(api.get).not.toHaveBeenCalled()
       expect(api.post).toHaveBeenCalledWith(
         '/sessions/chat/voice', { sdp_offer: 'v=0\r\n' }, { signal: expect.any(AbortSignal) }
@@ -221,7 +246,7 @@ describe('Realtime microphone and media lifecycle', () => {
     } finally { await voice.end() }
   })
 
-  it('keeps task approvals here and reloads target chat tasks after ending voice on navigation', async () => {
+  it('shows only actionable task hints and reloads the target chat on navigation', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useChatStore().current = { id: 'chat', messages: [] }
@@ -234,29 +259,24 @@ describe('Realtime microphone and media lifecycle', () => {
           taskId: 'voice-task', sessionId: 'chat', runId: 'voice-run',
           status: 'waiting_approval', active: true, requiresUi: false, approvalVoiceAllowed: true
         },
-        { taskId: 'completed', sessionId: 'chat', status: 'completed', active: false }
+        { taskId: 'completed', sessionId: 'chat', status: 'completed', active: false },
+        { taskId: 'unknown', sessionId: 'chat', status: 'outcome_unknown', active: false }
       ]
     })
     api.post.mockResolvedValue({})
     const root = document.createElement('div')
     const app = createApp(VoicePanel)
     app.use(pinia)
-    for (const name of ['QBanner', 'QCard', 'QCardSection', 'QBadge', 'QList', 'QItem', 'QItemSection', 'QItemLabel']) {
-      app.component(name, { render() { return h('div', this.$slots.default?.()) } })
-    }
-    app.component('QIcon', { render: () => null })
-    app.component('QSpinner', { render: () => null })
-    app.component('QDialog', { render: () => null })
     app.component('QBtn', { props: ['label'], render() { return h('button', this.label) } })
     try {
       const panel = app.mount(root)
-      expect(root.textContent).toContain('Diese Freigabe muss im Chat bestätigt werden.')
-      expect(root.textContent).toContain('MatoLoop fragt dich im Sprachgespräch')
-      await vi.advanceTimersByTimeAsync(5000)
-      expect(root.textContent).not.toContain('Sprachauftrag · Abgeschlossen')
+      expect(root.textContent).toContain('Entscheide über diese Freigabe im Chat.')
+      expect(root.textContent).toContain('per Sprache oder im Chat entscheiden')
+      expect(root.textContent).toContain('Der Ausgang einer Aufgabe ist unklar')
+      expect(root.textContent).not.toMatch(/Sprachauftrag|Abgeschlossen/)
       const buttons = [...root.querySelectorAll('button')]
       expect(buttons.some((button) => button.textContent === 'Öffnen')).toBe(false)
-      buttons.find((button) => button.textContent === 'Stoppen').click()
+      buttons.find((button) => button.textContent === 'Aufgabe stoppen').click()
       await nextTick()
       expect(api.post).toHaveBeenCalledWith('/sessions/chat/runs/run/cancel')
       let finishEnd
@@ -268,6 +288,7 @@ describe('Realtime microphone and media lifecycle', () => {
       await nextTick()
       finishEnd({})
       await vi.waitFor(() => expect(panel.canStartWhileRunning).toBe(true))
+      expect(root.textContent).toBe('Aufgabe stoppen')
     } finally { app.unmount() }
   })
 

@@ -369,7 +369,7 @@ def general_system_prompt(
             "Respect permission.denied even without a reason. permission.userDenied refuses only that action; never retry or "
             "bypass it. If required for completion, state the blocker and await a new user request.",
         ))
-        if not delegated:
+        if not delegated and not live_voice:
             tool_context_parts.append(
                 "Before substantial work, briefly state what and why in the user's language. Skip simple lookups. "
                 "Group related calls. Update only for findings, changes of approach or blockers, never private reasoning."
@@ -416,8 +416,11 @@ def general_system_prompt(
         )
     if live_voice:
         tool_context_parts.append(
-            "Live voice: reply briefly in natural German for speech. Transcription may be wrong. "
-            "Ask before acting on unclear requests; never infer consent. For noise alone reply only with an ellipsis."
+            "Live voice: converse in short, natural German sentences. Ask missing details aloud, one at a time. "
+            "Do not narrate tools or status. Never request secrets or infer consent; the host handles approvals. "
+            "Transcription may be wrong. Clarify unclear requests. For noise alone reply only with an ellipsis. "
+            + ("Only task is executable here. Other schemas are not permission to call tools directly."
+               if "task" in offered_tool_names else "No tools can run here. Do not promise work.")
         )
     if delegated:
         parts.append(
@@ -432,8 +435,8 @@ def general_system_prompt(
         )
     elif "task" in offered_tool_names:
         delegation = (
-            "Use task for lookups and lengthy work so you can keep talking. Briefly acknowledge accepted work, "
-            "then report results as they arrive. " if live_voice else
+            "Use task for every lookup, skill and action, even a quick search. Briefly acknowledge slow work once. "
+            "Keep talking while it runs. Fold verified results into the conversation, not a status report. " if live_voice else
             "Default to direct work. Delegate independent work only if parallelism or isolating substantial "
             "context clearly outweighs coordination costs. Do small, coupled or sequential work yourself; "
             "do not merely pass your next steps to children. "

@@ -126,6 +126,7 @@ def select_turn_tools(
     source_review_pending: tuple[str, str] | None,
     render_pending: bool,
     tool_budget_exhausted: bool,
+    live_voice: bool = False,
     end_turn_available: bool = False,
     remaining_tool_calls: int | None = None,
     configured_webfetch_provider: str | None = None,
@@ -211,7 +212,7 @@ def select_turn_tools(
             toolset = toolset.without("shell_job")
         if ceiling is not None:
             toolset = toolset.only(*ceiling["toolNames"]).without("task")
-        elif active_profile is None or not active_profile.delegation_enabled:
+        elif active_profile is None or not active_profile.can_delegate(live_voice=live_voice):
             toolset = toolset.without("task")
         if delegated:
             toolset = toolset.without(

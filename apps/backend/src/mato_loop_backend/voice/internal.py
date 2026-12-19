@@ -190,7 +190,11 @@ class InternalVoice:
             async with asyncio.timeout(max(0, playback_end - loop.time()) + 5):
                 await self._drained.wait()
             if approval is not None and live.audio_buffer_pending:
-                live.active_voice_approval = approval
+                live.approval_played(approval)
+        except asyncio.CancelledError:
+            if pcm is not None:
+                live.active_voice_approval = None
+            raise
         except (SessionServiceError, AgentRunError, ProviderError, PseudonymizationError) as exc:
             code = exc.public_code if isinstance(exc, ProviderError) else str(exc) if isinstance(exc, PseudonymizationError) else exc.code
             await self.coordinator.stop(live.id, error_code=code)

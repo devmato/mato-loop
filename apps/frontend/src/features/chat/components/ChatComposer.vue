@@ -33,7 +33,7 @@
         <q-icon name="attach_file" size="28px" />
         <span class="text-weight-medium">Dateien hier ablegen</span>
       </div>
-      <VoicePanel ref="voicePanel" />
+      <VoicePanel ref="voicePanel" @return-to-chat="focusInput()" />
       <q-form v-show="!voice.active" @submit.prevent="submit">
         <q-input
           :key="`${draftScopeKey || ''}:${messageSize}`"

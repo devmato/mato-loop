@@ -265,6 +265,10 @@ class AgentProfile(BaseModel):
     integration_id: UUID | None = Field(default=None, exclude=True)
     editable: bool = Field(default=True, exclude=True)
 
+    def can_delegate(self, *, live_voice: bool) -> bool:
+        # Voice uses a child for execution even when optional text-chat delegation is off.
+        return self.enabled and (self.delegation_enabled or live_voice) and self.tool_availability.get("task", True)
+
     @field_validator("name", "description", "instructions", "runtime_instructions", mode="before")
     @classmethod
     def normalize_text(cls, value: Any, info: Any) -> Any:

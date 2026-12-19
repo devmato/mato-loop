@@ -28,7 +28,7 @@ from mato_loop_backend.sessions.state import session_work_blocked
 from mato_loop_backend.sessions.trust import handoff_model_binding
 from mato_loop_backend.settings import apply_session_ai, load_effective_ai
 from mato_loop_backend.settings.models import TrustLevel
-from mato_loop_backend.voice.approvals import voice_approval_allowed
+from mato_loop_backend.voice.approvals import pending_voice_approval, voice_approval_allowed
 
 ACTIVE = ("queued", "running", "waiting_approval", "waiting_input")
 
@@ -45,11 +45,11 @@ def task_payload(
     approval: ApprovalRequest | None = None,
     trust: TrustLevel = TrustLevel.PRIVATE,
 ) -> dict:
-    waiting_approval = bool(run and run.status == "waiting_approval")
+    waiting_approval = approval is not None or bool(run and run.status == "waiting_approval")
     return {
         "taskId": str(task.id), "sessionId": str(task.work_session_id) if task.work_session_id else None,
         "runId": str(task.run_id) if task.run_id else None,
-        "status": run.status if run else task.status,
+        "status": "waiting_approval" if waiting_approval else run.status if run else task.status,
         "active": task.active and (run is None or run.status in ACTIVE),
         "requiresUi": bool(run and run.status == "waiting_input")
         or (waiting_approval and approval is None),
@@ -65,21 +65,22 @@ async def tasks_for(
     session: ChatSession,
     *,
     trust: TrustLevel = TrustLevel.PRIVATE,
+    spoken_approval_id: UUID | None = None,
 ) -> list[dict]:
-    tasks = (await db.scalars(select(VoiceDelegation).where(
+    tasks = await db.execute(select(VoiceDelegation, AgentRun).outerjoin(
+        AgentRun, AgentRun.id == VoiceDelegation.run_id,
+    ).where(
         VoiceDelegation.user_id == session.user_id,
         VoiceDelegation.source_session_id == session.id,
-    ).order_by(VoiceDelegation.created_at.desc()).limit(10))).all()
+    ).order_by(VoiceDelegation.created_at.desc()).limit(10))
     payloads = []
-    for task in tasks:
-        run = await db.get(AgentRun, task.run_id) if task.run_id else None
-        approval = await db.scalar(select(ApprovalRequest).where(
-            ApprovalRequest.user_id == session.user_id,
-            ApprovalRequest.run_id == task.run_id,
-            ApprovalRequest.status == "pending",
-        ).order_by(ApprovalRequest.created_at).limit(1)) if task.run_id else None
+    for task, run in tasks:
+        approval = None
+        if task.active and run and run.status in ACTIVE:
+            approval = await pending_voice_approval(db, task, approval_id=spoken_approval_id)
         payload = task_payload(task, run, approval, trust)
-        if "approvalVoiceAllowed" in payload:
+        if approval is not None:
+            payload["approvalVoiceAllowed"] &= approval.id == spoken_approval_id
             payload["requiresUi"] = not payload["approvalVoiceAllowed"]
         payloads.append(payload)
     return payloads

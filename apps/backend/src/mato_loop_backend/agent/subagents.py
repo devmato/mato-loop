@@ -426,10 +426,12 @@ async def run_tasks(
     tool_names: set[str],
     integration_settings: IntegrationSettings | None = None,
     max_tool_calls: int | None,
+    live_voice: bool = False,
 ) -> ToolResult:
     if session.parent_session_id is not None or (
         tool_settings._agent_profile is None
-        or not tool_settings._agent_profile.delegation_enabled
+        or not tool_settings._agent_profile.can_delegate(live_voice=live_voice)
+        or not tool_settings.tool_availability.get("task", True)
     ):
         return ToolResult.error("tool.unavailable")
     paths = {path for task in arguments.tasks for path in task.input_files}
@@ -459,7 +461,7 @@ async def run_tasks(
             )
             if not current_tools.tool_availability.get("task", True):
                 raise AgentProfileUnavailable
-            if profile is None or not profile.enabled or not profile.delegation_enabled:
+            if profile is None or not profile.can_delegate(live_voice=live_voice):
                 raise AgentProfileUnavailable
             current_integrations = filter_agent_profile_integrations(
                 await load_effective_integrations(child_db, session.user_id), profile,

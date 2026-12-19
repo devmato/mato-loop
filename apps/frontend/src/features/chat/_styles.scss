@@ -332,6 +332,32 @@
   flex: 0 0 auto;
 }
 
+.chat-voice {
+  padding-top: calc(var(--chat-content-top-inset, 0px) + env(safe-area-inset-top));
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.chat-voice__requests {
+  width: min(900px, 100%);
+  max-height: 45%;
+  flex-shrink: 0;
+}
+
+@media (max-height: 500px) {
+  @container (min-width: 700px) {
+    .chat-voice:has(.chat-voice__requests > *) {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+
+      .chat-voice__requests {
+        width: 100%;
+        max-height: 100%;
+        margin-block: auto;
+      }
+    }
+  }
+}
+
 .chat-transcript-overlay {
   position: absolute;
   z-index: 3;

@@ -14,7 +14,11 @@
             :parent-id="routeSessionId"
             :child-id="routeSubagentId"
           />
-          <div class="chat-page__pane column no-wrap full-height" :class="{ invisible: routeSubagentId }" :inert="Boolean(routeSubagentId)">
+          <div v-show="showVoice" class="chat-voice absolute-full column no-wrap scroll">
+            <div ref="voiceTarget" class="col-grow column no-wrap" />
+            <div ref="voiceRequests" class="chat-voice__requests scroll q-mx-auto" />
+          </div>
+          <div class="chat-page__pane column no-wrap full-height" :class="{ invisible: routeSubagentId || showVoice }" :inert="Boolean(routeSubagentId || showVoice)">
     <q-banner v-if="!routeSubagentId && chat.current?.archived" class="app-surface-tonal" dense>
       Diese Session ist archiviert. Zum Weiterarbeiten bitte wiederherstellen.
       <template #action>
@@ -32,7 +36,7 @@
     </div>
     <ChatTranscript
       ref="transcriptView"
-      :active="!routeSubagentId"
+      :active="!routeSubagentId && !showVoice"
       :source="chat"
       :session-id="routeSessionId"
       :message-id="routeMessageId"
@@ -93,14 +97,16 @@
       </template>
       <template #after="{ historyWindow }">
         <q-btn v-if="subagents.childrenError && !subagents.children.length && !historyWindow" flat dense no-caps color="primary" label="Subagenten erneut laden" @click="subagents.loadChildren()" />
-        <RequestDock
-          v-if="!historyWindow"
-          :key="chat.current?.id"
-          :approvals="sessionApprovals"
-          :questions="sessionQuestions"
-          class="q-mt-md"
-          @open-approval-draft="openApprovalDraft"
-        />
+        <Teleport :to="voiceRequests" :disabled="!showVoice || !voiceRequests">
+          <RequestDock
+            v-if="!historyWindow || showVoice"
+            :key="chat.current?.id"
+            :approvals="sessionApprovals"
+            :questions="sessionQuestions"
+            :class="showVoice ? 'q-pa-sm' : 'q-mt-md'"
+            @open-approval-draft="openApprovalDraft"
+          />
+        </Teleport>
       </template>
       <template #overlay>
         <SessionActivityStrip
@@ -310,7 +316,7 @@ import { useProviderStore } from 'stores/providers'
 import { useProjectStore } from 'stores/projects'
 import { useSessionTemplateStore } from 'src/features/settings/session-templates-store'
 import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
-import { useVoiceStore } from 'src/features/voice/store'
+import { useVoiceStore, voiceViewKey } from 'src/features/voice/store'
 import { useQuestionStore } from 'stores/questions'
 import { useSearchStore } from 'stores/search'
 import { useToolSettingsStore } from 'stores/tool-settings'
@@ -560,6 +566,10 @@ const sessionApprovals = computed(previous => !chat.loading && chat.current?.id 
   ? reuseList(previous, approvals.forSession(chat.current.id)) : emptyItems)
 const sessionQuestions = computed(previous => !chat.loading && chat.current?.id === routeSessionId.value
   ? reuseList(previous, questions.forSession(chat.current.id)) : emptyItems)
+const showVoice = computed(() => voice.active && !routeSubagentId.value && !chat.loadError)
+watch(routeSubagentId, id => { if (id && voice.active) void voice.end() })
+const voiceTarget = ref(null), voiceRequests = ref(null)
+provide(voiceViewKey, { target: voiceTarget, pendingApproval: computed(() => sessionApprovals.value.length > 0) })
 const activeQuestion = computed(() => sessionQuestions.value[0] || null)
 const hasStreamText = computed(() => Boolean(chat.streamContent))
 const readStreamText = () => chat.streamContent

@@ -3,18 +3,45 @@ import { createPcmTransport, preparePcmAudio } from './pcm'
 
 const MAX_MIC_BUFFER_BYTES = 8_000 // 250 ms of 16 kHz PCM16.
 
-export function createVoiceClient({ negotiate, onPhase, onControl, onError, onClose, onWakeLock = () => {} }) {
+function createMicMeter(context, stream, onLevel) {
+  if (!context?.createAnalyser || !onLevel || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return
+  try {
+    const analyser = context.createAnalyser()
+    analyser.fftSize = 1024
+    const samples = new Float32Array(analyser.fftSize)
+    const source = context.createMediaStreamSource(stream)
+    source.connect(analyser) // Local analysis only. Never connect this branch to the speakers.
+    let timer
+    const sample = () => {
+      analyser.getFloatTimeDomainData(samples)
+      let sum = 0
+      for (const value of samples) sum += value * value
+      const rms = Math.sqrt(sum / samples.length)
+      onLevel(Math.min(1, Math.max(0, rms - 0.006) * 8))
+    }
+    return {
+      listen(enabled) {
+        if (enabled) timer ??= setInterval(sample, 50)
+        else if (timer != null) { clearInterval(timer); timer = null; onLevel(0) }
+      },
+      close() { clearInterval(timer); source.disconnect() }
+    }
+  } catch { /* Optional visualization must not block a call. */ }
+}
+
+export function createVoiceClient({ negotiate, onPhase, onControl, onError, onClose, onLevel, onWakeLock = () => {} }) {
   let peer = null, stream = null, channel = null, control = null, timer = null, startup = null
   const wakeLock = createScreenWakeLock(onWakeLock)
   let closed = false, ready = false, muted = false, connected = false
   let phase = 'starting'
   const abort = new AbortController()
-  let audio, pcmAudio, pcm
+  let audio, pcmAudio, pcm, meter
 
   function updateMicrophone() {
     const enabled = !closed && ready && connected && !muted
     for (const track of stream?.getAudioTracks() || []) track.enabled = enabled
     pcm?.setCapturing(enabled)
+    meter?.listen(enabled && phase === 'listening')
   }
   function sendControl(text) {
     if (control?.readyState === WebSocket.OPEN) control.send(text)
@@ -48,6 +75,7 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
     clearInterval(timer)
     clearTimeout(startup)
     wakeLock.release()
+    meter?.close()
     for (const track of stream?.getTracks() || []) track.stop()
     if (audio) {
       audio.pause()
@@ -100,6 +128,7 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
         }
         const result = await negotiate(sessionId, payload, abort.signal)
         if (closed) return
+        meter = createMicMeter(pcmAudio?.context, stream, onLevel)
         startup = setTimeout(() => fail('voice.startFailed'), 45_000)
         if (result.transport === 'pcm') {
           closePeer()
@@ -121,8 +150,7 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
             return
           }
         } else {
-          pcmAudio?.close()
-          pcmAudio = null
+          if (!meter) pcmAudio?.close()
           if (!peer) { fail('voice.browserUnsupported'); return }
           audio = new Audio()
           audio.autoplay = true

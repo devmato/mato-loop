@@ -263,6 +263,7 @@ async def execute_loop_body(
     simulated_tool_call_repair_used = False
     privacy_repair_used = False
     model_repair_hint: str | None = None
+    voice_repair_used = False
     privacy_repair_notice_pending = False
     openscad_render_pending = False
     openscad_render_retries = 0
@@ -476,6 +477,7 @@ async def execute_loop_body(
         }
         current_user = next((item for item in reversed(records) if is_current_user_record(item)), None)
         if current_user is not None and current_user.id != provider_turn_message_id:
+            voice_repair_used = False
             provider_turn_state = ProviderTurnState()
             repository_read_cache.clear()
             preview_cache.clear()
@@ -484,8 +486,10 @@ async def execute_loop_body(
             pdf_prepared = False
             provider_turn_message_id = current_user.id
         turn_metadata: dict[UUID, dict] = {}
+        live_voice = False
         if current_user is not None and not preserve_user_turn:
             metadata = (current_user.provider_data or {}).get("_matoloop", {})
+            live_voice = not delegated and metadata.get("voice") is True
             if "turnWorkspace" not in metadata:
                 workspace = {"executionAgentId": str(run.execution_agent_id) if run.execution_agent_id else None,
                              "currentDirectory": run.current_directory_snapshot}
@@ -545,7 +549,7 @@ async def execute_loop_body(
             model=model, ai_settings=ai_settings, tool_settings=tool_settings,
             integration_settings=integration_settings, project=project,
             skill_state=skill_state,
-            active_profile=_active_agent_profile, ceiling=ceiling,
+            active_profile=_active_agent_profile, ceiling=ceiling, live_voice=live_voice,
             delegated=delegated, memory_read_enabled=memory_state.read_enabled,
             memory_write_enabled=memory_state.write_enabled,
             web_fetch_enabled=web_fetch_enabled,
@@ -666,13 +670,11 @@ async def execute_loop_body(
         )
         profile_update = ""
         profile_anchor = input_message if preserve_user_turn else current_user
-        live_voice = False
         if profile_anchor is not None:
             turn_profile = "\n\n".join(filter(None, (turn_profile,
                 profile_tool_context((), tool_call_limit if model.supports_tools else None),
                 "Profile permits temporary file writes: " + ("yes" if tool_settings._temporary_files_enabled else "no"))))
             metadata = (profile_anchor.provider_data or {}).get("_matoloop", {})
-            live_voice = not delegated and not preserve_user_turn and metadata.get("voice") is True
             if "agentProfileInstructions" not in metadata:
                 turn_metadata.setdefault(profile_anchor.id, {})["agentProfileInstructions"] = turn_profile
             elif metadata["agentProfileInstructions"] != turn_profile:
@@ -707,16 +709,18 @@ async def execute_loop_body(
             openscad_source_review_pending=openscad_source_review_pending,
             memory_write_pending=memory_write_pending,
             memory_write_outcome=memory_write_outcome,
-            offered_tool_names=frozenset(effective_toolset.tools if effective_toolset else ()) | inactive_workflow_tools,
-            tool_instructions=effective_toolset.prompt_fragments if effective_toolset else (),
+            offered_tool_names=(frozenset({"task"} & offered_tool_names) if live_voice else
+                                frozenset(effective_toolset.tools if effective_toolset else ()) | inactive_workflow_tools),
+            tool_instructions=effective_toolset.prompt_fragments if effective_toolset and not live_voice else (),
             skill_catalog=(
                 tuple(skill_state.catalog.values())
                 if effective_toolset is not None
                 and {"load_skill", "edit_skill"} & effective_toolset.tools.keys()
                 else ()
             ),
-            skill_context_enabled="load_skill" in turn_tools.available_names,
-            discoverable_skill_tools=frozenset({"edit_skill", "save_skill"} & turn_tools.discoverable_dispatch_names),
+            skill_context_enabled=not live_voice and "load_skill" in turn_tools.available_names,
+            discoverable_skill_tools=(frozenset() if live_voice else
+                                      frozenset({"edit_skill", "save_skill"} & turn_tools.discoverable_dispatch_names)),
             computer_switch_available=(
                 {"list_execution_agents", "select_execution_agent"} <= turn_tools.available_names
             ),
@@ -735,7 +739,8 @@ async def execute_loop_body(
                 host_context.get("runtime guidance"), profile_update,
             )))
         tool_context = tool_guidance_prompt((
-            *tool_context_parts, *(turn_tools.known_dispatch_toolset.prompt_fragments if turn_tools.known_dispatch_toolset else ()),
+            *tool_context_parts, *(turn_tools.known_dispatch_toolset.prompt_fragments
+                                   if turn_tools.known_dispatch_toolset and not live_voice else ()),
             profile_tool_context(inactive_capability_groups, None),
         ))
         for current_toolset in (effective_toolset, turn_tools.known_dispatch_toolset):
@@ -835,7 +840,7 @@ async def execute_loop_body(
                     "model repair": model_repair_hint or "",
                 },
                 tool_context=tool_context,
-                discovered_tools=None if tool_budget_exhausted else turn_tools.discovered_tool_catalog(),
+                discovered_tools=None if tool_budget_exhausted or live_voice else turn_tools.discovered_tool_catalog(),
                 available_dispatch_names=turn_tools.dispatch_names,
                 round_context="\n\n".join(filter(None, (
                     disabled_hint,
@@ -957,6 +962,19 @@ async def execute_loop_body(
             if len({call.id for call in normalized_calls}) != len(normalized_calls):
                 run._noninteractive_incomplete = budget_finalization = True
                 continue
+        # Keep the native schema prefix and the child's permission ceiling intact.
+        # Reject the entire draft before resolving call_tool or starting any part of a mixed batch.
+        if live_voice and any(call.name != "task" for call in normalized_calls):
+            if voice_repair_used or tool_execution_stopped:
+                await discard_model_response()
+                raise AgentRunError("agent.repeatedToolCall")
+            voice_repair_used = True
+            await discard_model_response(retry_hint=(
+                "Nothing ran. In live voice only task can run. Delegate the work with task, including any skill lookup."
+                if "task" in offered_tool_names else
+                "Nothing ran. No delegation is available. Answer without tools and explain any limitation briefly."
+            ))
+            continue
         dispatch_toolset = turn_tools.dispatch_toolset
         dispatch_targets = frozenset(dispatch_toolset.tools if dispatch_toolset else ())
         rejected_dispatches: dict[int, tuple[ToolResult, str]] = {}
@@ -1139,7 +1157,7 @@ async def execute_loop_body(
         if not normalized_calls and not tool_repair_finalization and (
             openscad_render_pending
             or (
-                "render_openscad" in turn_tools.available_names
+                not live_voice and "render_openscad" in turn_tools.available_names
                 and _OPENSCAD_FENCE_PATTERN.search(assistant_content)
             )
         ):
@@ -1221,7 +1239,7 @@ async def execute_loop_body(
                 dispatch_toolset=dispatch_toolset,
                 rejected_dispatches=rejected_dispatches,
                 discoverable_dispatch_names=turn_tools.discoverable_dispatch_names,
-                delegation_tool_names=turn_tools.available_names,
+                delegation_tool_names=turn_tools.available_names, live_voice=live_voice,
                 media_question=(media_user.content or "")[:8_000] if media_user else None,
                 root_files=root_files, memory_state=memory_state,
                 model=model, provider=provider, ai_settings=ai_settings,

@@ -6,9 +6,10 @@ import { useChatStore } from 'src/features/chat/store'
 import { createVoiceClient } from './client'
 
 const clients = new WeakMap()
+export const voiceViewKey = Symbol('voiceView')
 
 export const useVoiceStore = defineStore('voice', {
-  state: () => ({ sessionId: null, connectionId: null, phase: 'ended', muted: false, wakeLockActive: null, tasks: [], generation: 0 }),
+  state: () => ({ sessionId: null, connectionId: null, phase: 'ended', muted: false, micLevel: 0, wakeLockActive: null, tasks: [], generation: 0 }),
   getters: { active: (state) => state.phase !== 'ended' },
   actions: {
     async start(sessionId, preparedAudio) {
@@ -28,6 +29,7 @@ export const useVoiceStore = defineStore('voice', {
           return data
         },
         onPhase: (phase) => { if (generation === this.generation) this.phase = phase },
+        onLevel: (level) => { if (generation === this.generation) this.micLevel = level },
         onWakeLock: (active) => { if (generation === this.generation) this.wakeLockActive = active },
         onControl: (state) => {
           if (generation !== this.generation) return
@@ -56,6 +58,7 @@ export const useVoiceStore = defineStore('voice', {
       clients.get(toRaw(this.$state))?.close()
       clients.delete(toRaw(this.$state))
       this.phase = 'ended'
+      this.micLevel = 0
       this.sessionId = null
       this.connectionId = null
       this.muted = false

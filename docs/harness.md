@@ -108,9 +108,14 @@ authenticated HTTP teardown; backend control loss still terminates the call.
 Both audio paths submit final transcripts to the ordinary agent loop. The
 internal stack selects its explicit chat model; external audio uses the session's
 normal chat model, including its reselection policy. The agent alone builds
-context, applies the profile and permissions, and uses the existing `task` tool
-for lookups and lengthy work when available. Live voice guidance asks for brief
-spoken German, clarification rather than inferred consent and silence for noise.
+context and applies the profile and permissions. In a live voice turn only `task`
+may execute on the parent. The host rejects a draft containing other tools before
+dispatch, including indirect and mixed calls, and allows one corrective attempt.
+The profile's delegation preference controls optional text-chat delegation, not
+voice execution. Explicit `task` restrictions still block it, with no direct
+fallback. The native schema prefix and child permission ceiling stay intact.
+Only dynamic guidance changes: speak
+briefly, ask ordinary questions aloud, and relay answers to the waiting child.
 A small filter drops empty turns and unambiguous non-speech captions.
 
 External VAD item IDs order completed transcripts and suppress duplicate events.
@@ -139,20 +144,22 @@ retention and access rules.
 
 Only the live connection with a persisted, exact task/run reservation may bypass
 normal voice/run exclusion. Speech cannot switch profiles. Follow-ups continue
-the same run without superseding child interactions. Structured questions and
-child approvals stay in the chat. The host binds a spoken decision to a pending
-agent-action approval only after uninterrupted playback of its question. It
-classifies explicit answers, rechecks ownership, session, task/run and approval
-state and uses ordinary one-time or deny decisions. Ambiguous answers leave the
-approval pending. No audio model can decide approvals. `allow_session` is not
-offered by voice.
+the same run without superseding child interactions. Native child questions use
+`pendingQuestions` and `task`; structured UI requests remain in chat. The host
+checks the approval's origin session, owner and waiting run. A child must also
+match its stored provenance and the live parent-child relationship. Only the
+next non-noise transcript within 20 seconds of uninterrupted question playback
+can decide it. Other announcements wait. A request for details or a hesitant
+answer requires fresh playback; a topic change disarms the question without
+authorizing anything. The ordinary decision path rechecks the pending action.
+No audio model can decide approvals. `allow_session` is not offered by voice.
 
 Spoken approval is allowed only for a private-trust voice model and an ordinary
 one-time action. Public voice contexts, administrator access, secrets, private
 data release, sensitive reads, deletion, skill writes and session handoff remain
-UI-only for approval. The voice flow can still reject those requests or explain
-the available host information. Public voice models receive no detailed approval
-content. Decisions already made elsewhere are unavailable to a late voice call,
+UI-only. The host does not arm a spoken decision for a chat-only notice. Public
+voice models receive no detailed approval content. Decisions already made
+elsewhere are unavailable to a late voice call,
 and normal argument-revision and run-inactive checks remain binding.
 
 Committed messages and run changes wake the same result worker for both audio
@@ -161,9 +168,8 @@ and final results once, at quiet boundaries. The five-second maintenance pass
 covers missed notifications. Interrupted announcements are not replayed.
 The browser keys its local media client by the raw Pinia state rather than
 per-action store proxies, so microphone mute, interrupt and teardown operate
-on the same active connection. Successful task entries leave the control list
-after five seconds; failures and pending interactions remain visible, and no
-persistent task or chat result is deleted.
+on the same active connection. The panel shows actionable hints and a stop
+control instead of routine task cards. Host-only updates are never spoken.
 
 Interrupting speech, ending voice or losing the browser does not cancel accepted
 work. Voice can be explicitly restarted while its own task continues. Explicit
@@ -250,7 +256,7 @@ Unchanged failed calls are keyed by tool, canonical arguments and relevant compu
 
 ## Native Subagents
 
-The host prompt defaults to direct work. Delegation is reserved for clearly scoped, independent tasks where parallel execution or isolating substantial context clearly outweighs handoff, context setup and result integration. Small, coupled or sequential work stays with the parent; merely passing its next steps to children does not justify delegation. For delegated follow-ups, prefer a child with directly relevant prior work unless an independent review is needed. This is model guidance, not a runtime restriction.
+The text chat prompt defaults to direct work. Delegation is reserved for clearly scoped, independent tasks where parallel execution or isolating substantial context clearly outweighs handoff, context setup and result integration. Small, coupled or sequential work stays with the parent; merely passing its next steps to children does not justify delegation. For delegated follow-ups, prefer a child with directly relevant prior work unless an independent review is needed. This is model guidance, not the [live voice execution rule](#realtime-voice).
 
 Plan, Build and Interactive expose `task` with one to four scoped assignments per call. At most four children may be active per main session, including queued work and approval/input waits. Completed, failed and cancelled runs free their slots; there is no lifetime spawn limit. A batch needing more free slots is rejected before any task starts or receives a correction, with the available slot count. A child cannot delegate. Failure of one child does not discard successful siblings.
 
