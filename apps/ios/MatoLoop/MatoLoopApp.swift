@@ -132,7 +132,7 @@ import SwiftUI
                 .ignoresSafeArea(.keyboard, edges: .bottom)
             }
         } else {
-            // UIKit owns both the safe area and the keyboard inside the full-screen host.
+            // PhoneWebContainer handles the keyboard and leaves the top inset to the page.
             WebPane(client: client)
                 .ignoresSafeArea()
         }

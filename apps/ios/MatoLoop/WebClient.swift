@@ -230,7 +230,8 @@ struct WebPane: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) {}
 }
 
-// Keep fixed controls and web dialogs inside the same viewport, without adding CSS insets.
+// Let the transcript scroll behind the status bar. WebKit exposes the top inset to CSS;
+// UIKit still keeps the sides, home indicator and keyboard outside the web viewport.
 private final class PhoneWebContainer: UIView {
     private var pageColor: NSKeyValueObservation?
 
@@ -239,7 +240,7 @@ private final class PhoneWebContainer: UIView {
         webView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(webView)
         NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
+            webView.topAnchor.constraint(equalTo: topAnchor),
             webView.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
             // When hidden, the keyboard guide already ends at the home indicator's safe edge.

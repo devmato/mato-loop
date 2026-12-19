@@ -7,7 +7,7 @@
 .file-viewer__toolbar {
   flex: 0 0 auto;
   min-width: 0;
-  padding-top: env(safe-area-inset-top);
+  padding-top: var(--app-panel-top-inset, env(safe-area-inset-top));
 }
 
 .file-explorer__toolbar .q-toolbar__title,

@@ -12,6 +12,11 @@ body,
   color: var(--app-text);
 }
 
+// WebKit samples the body, not #q-app, for the native area below the web view.
+body.q-ios-padding.body--dark {
+  background: var(--app-page-bg);
+}
+
 body {
   overflow-x: hidden;
   overscroll-behavior-y: none;

@@ -1,6 +1,23 @@
+// Quasar already insets the mobile drawer and dialog contents in the native iOS shell.
+body.q-ios-padding {
+  --app-panel-top-inset: 0px;
+}
+
+body.q-ios-padding .app-shell::after {
+  content: '';
+  position: fixed;
+  inset: 0 0 auto;
+  height: env(safe-area-inset-top);
+  z-index: 3001;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--app-page-bg) 55%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
 .drawer-toolbar {
   min-height: 56px;
-  padding-top: env(safe-area-inset-top);
+  padding-top: var(--app-panel-top-inset, env(safe-area-inset-top));
 }
 
 .app-brand {

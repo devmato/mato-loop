@@ -14,6 +14,15 @@
   --chat-content-top-inset: 60px;
 }
 
+// Unlike the scrolling transcript, fixed session notices and headers must stay below the status bar.
+body.q-ios-padding .chat-page__pane > :is(.q-banner, [role='status']):first-child {
+  margin-top: env(safe-area-inset-top);
+}
+
+body.q-ios-padding .subagent-inspector {
+  padding-top: env(safe-area-inset-top);
+}
+
 .app-shell--floating-chat-controls .chat-page__scroll-content {
   padding-top: calc(var(--chat-content-top-inset) + env(safe-area-inset-top));
 }

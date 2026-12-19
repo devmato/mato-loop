@@ -230,7 +230,7 @@ watch(
     max-height: none;
     border: 0;
     border-radius: 0;
-    padding-top: env(safe-area-inset-top);
+    padding-top: var(--app-panel-top-inset, env(safe-area-inset-top));
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
