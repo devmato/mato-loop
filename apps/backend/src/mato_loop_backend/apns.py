@@ -28,12 +28,17 @@ from mato_loop_backend.auth.credentials import load_credential, read_credential,
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models import Credential, LoginSession, NativePushSubscription, UserAccount
-from mato_loop_backend.push_content import Snapshot, notice_snapshot, request_snapshot
+from mato_loop_backend.push_content import (
+    Snapshot,
+    notice_snapshot,
+    request_snapshot,
+    siri_snapshot,
+)
 from mato_loop_backend.security import CredentialCipher
 from mato_loop_backend.sessions.presence import push_pause_remaining
 from mato_loop_backend.settings import SettingsStore
 from mato_loop_backend.settings.models import SettingsDocument
-from mato_loop_backend.web_push import WebPushTarget
+from mato_loop_backend.web_push import WebPushSessionTarget, WebPushTarget
 
 logger = logging.getLogger(__name__)
 ApnsEnvironment = Literal["sandbox", "production"]
@@ -246,7 +251,7 @@ def _active_subscriptions(user_id: UUID, settings: ApnsSettings):
     )
 
 
-def _payload(target: WebPushTarget | None, *, subscription_id: UUID, silent: bool, test: bool) -> dict:
+def _payload(*, subscription_id: UUID, silent: bool, test: bool) -> dict:
     aps: dict = {
         "alert": {
             "title": "MatoLoop",
@@ -258,7 +263,6 @@ def _payload(target: WebPushTarget | None, *, subscription_id: UUID, silent: boo
     return {
         "aps": aps,
         "subscriptionId": str(subscription_id),
-        **({"target": target.model_dump(mode="json", by_alias=True, exclude_none=True)} if target else {}),
     }
 
 
@@ -277,6 +281,17 @@ class NativePushResult:
 
 
 class NativePushService:
+    @staticmethod
+    async def send_siri_reply(
+        user_id: UUID, device: UUID, session_id: UUID, result_id: UUID, *, notice: bool = False,
+    ) -> None:
+        delivery = await NativePushService.prepare_delivery(user_id)
+        if delivery is None or device not in delivery.subscription_ids:
+            return
+        direct = PreparedNativePush(user_id, delivery.settings, delivery.key, (device,))
+        await NativePushService.send(direct, WebPushSessionTarget(type="session", sessionId=session_id),
+                                     siri_result=result_id, siri_notice=notice)
+
     @staticmethod
     async def register(
         db: AsyncSession, *, login: LoginSession, subscription: NativePushSubscriptionInput,
@@ -351,16 +366,25 @@ class NativePushService:
     async def send(
         delivery: PreparedNativePush, target: WebPushTarget | None, *, silent: bool = False,
         test: bool = False, notices: set[UUID] | None = None, requests: set[UUID] | None = None,
+        siri_result: UUID | None = None, siri_notice: bool = False, sync: bool = False,
     ) -> NativePushResult:
         try:
             snapshot = None
             badge = 0
-            if notices or requests:
+            if notices or requests or siri_result:
                 from mato_loop_backend.notifications import NotificationService
 
                 async with AsyncSessionFactory() as db:
-                    snapshot = (await notice_snapshot(db, delivery.user_id, notices) if notices else
-                                await request_snapshot(db, delivery.user_id, requests))
+                    if siri_result:
+                        if len(delivery.subscription_ids) != 1 or not isinstance(target, WebPushSessionTarget):
+                            return NativePushResult()
+                        snapshot = await siri_snapshot(db, delivery.user_id, target.session_id, siri_result,
+                                                       notice=siri_notice)
+                    elif notices:
+                        snapshot = await notice_snapshot(db, delivery.user_id, notices)
+                    else:
+                        session_id = target.session_id if isinstance(target, WebPushSessionTarget) else None
+                        snapshot = await request_snapshot(db, delivery.user_id, requests, session_id=session_id)
                     if not snapshot:
                         return NativePushResult()
                     badge = await NotificationService.unread_count(db, delivery.user_id)
@@ -373,6 +397,9 @@ class NativePushService:
                 "apns-priority": "10",
                 "apns-expiration": "0",
             }
+            if sync:
+                headers.update({"apns-push-type": "background", "apns-priority": "5",
+                                "apns-collapse-id": "matoloop-state"})
             async with CurlSession(
                 http_version=CurlHttpVersion.V2_PRIOR_KNOWLEDGE, allow_redirects=False,
                 trust_env=False, verify=True, timeout=10, max_clients=4, discard_cookies=True,
@@ -384,8 +411,8 @@ class NativePushService:
                     async with slots:
                         return await NativePushService._deliver_one(
                             client, delivery, item_id, cipher, headers,
-                            _payload(target, subscription_id=item_id, silent=silent, test=test),
-                            test=test, snapshot=snapshot, badge=badge,
+                            _payload(subscription_id=item_id, silent=silent, test=test), target=target,
+                            test=test, snapshot=snapshot, badge=badge, siri_reply=siri_result is not None,
                         )
 
                 results = await asyncio.gather(*(send_one(item_id) for item_id in delivery.subscription_ids))
@@ -398,8 +425,8 @@ class NativePushService:
     @staticmethod
     async def _deliver_one(
         client: CurlSession, delivery: PreparedNativePush, item_id: UUID, cipher: CredentialCipher,
-        headers: dict, payload: dict, *, test: bool = False,
-        snapshot: Snapshot | None = None, badge: int = 0,
+        headers: dict, payload: dict, *, target: WebPushTarget | None = None, test: bool = False,
+        snapshot: Snapshot | None = None, badge: int = 0, siri_reply: bool = False,
     ) -> NativePushResult:
         attempted = 0
         try:
@@ -412,12 +439,18 @@ class NativePushService:
                 return NativePushResult()
             registration = cipher.decrypt(subscription.encrypted_token)
             token = registration.get("token")
-            if snapshot and registration.get("interactive"):
-                snapshot.enrich(payload, cipher, registration.get("previewKey"), badge)
+            sync = headers.get("apns-push-type") == "background"
+            if sync:
+                if not registration.get("interactive"):
+                    return NativePushResult()
+                payload = {"aps": {"content-available": 1}, "subscriptionId": str(item_id), "sync": True}
+            elif snapshot and registration.get("interactive"):
+                snapshot.enrich(payload, cipher, registration.get("previewKey"), badge,
+                                target=target.model_dump(mode="json", by_alias=True, exclude_none=True) if target else None)
             if not isinstance(token, str) or not _TOKEN_PATTERN.fullmatch(token):
                 raise ValueError("invalid stored APNs device token")
             # Registration lookup and the concurrency limit can both outlive the focus check.
-            if not test and push_pause_remaining(delivery.user_id):
+            if not (test or siri_reply or sync) and push_pause_remaining(delivery.user_id):
                 return NativePushResult()
             attempted = 1
             response = await client.post(

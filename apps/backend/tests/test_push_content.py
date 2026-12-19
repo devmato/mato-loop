@@ -46,18 +46,24 @@ async def test_only_latest_answer_can_be_replied_to_and_only_owner_device_sees_p
     snapshot = await push_content.notice_snapshot(db, chat.user_id, {notice.id})
     cipher = CredentialCipher(tmp_path / "test.key")
     device = uuid4()
-    payload = apns._payload(None, subscription_id=device, silent=False, test=False)
+    payload = apns._payload(subscription_id=device, silent=False, test=False)
     snapshot.enrich(payload, cipher, None, 2)
-    assert payload["aps"]["thread-id"] == str(chat.id) and payload["aps"]["badge"] == 2
+    thread = payload["aps"]["thread-id"]
+    other = apns._payload(subscription_id=uuid4(), silent=False, test=False)
+    snapshot.enrich(other, cipher, None, 2)
+    assert other["aps"]["thread-id"] != thread and payload["aps"]["badge"] == 2
     assert "sealed" not in payload and "category" not in payload["aps"]
     raw = AESGCM.generate_key(256)
     key = base64.b64encode(raw).decode()
-    snapshot.enrich(payload, cipher, key, 2)
+    target = {"type": "session", "sessionId": str(chat.id)}
+    snapshot.enrich(payload, cipher, key, 2, target=target)
     wire = json.dumps(payload)
+    assert payload["aps"]["thread-id"] == thread and str(chat.id) not in wire and str(notice.id) not in wire
     assert len(wire) <= 4096 and not any(word in wire for word in ("Vertraulich", "Fertig", "private_code", key))
     sealed = base64.b64decode(payload["sealed"])
     decoded = json.loads(AESGCM(raw).decrypt(sealed[:12], sealed[12:], f"MatoLoop.push.v1:{device}".encode()))
     assert decoded["category"] == "ML_MESSAGE" and decoded["body"] == "Fertig"
+    assert decoded["target"] == target and decoded["refs"] == [str(notice.id)]
     ticket = decoded["action"]
     assert snapshot.accepts(cipher, device, key, "reply", ticket)
     assert not snapshot.accepts(cipher, uuid4(), key, "reply", ticket)

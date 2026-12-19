@@ -21,6 +21,7 @@ from mato_loop_backend.api.routes.git import router as git_router
 from mato_loop_backend.api.routes.health import router as health_router
 from mato_loop_backend.api.routes.instance_limits import router as instance_limits_router
 from mato_loop_backend.api.routes.integrations import router as integrations_router
+from mato_loop_backend.api.routes.ios_share import router as ios_share_router
 from mato_loop_backend.api.routes.login_providers import router as login_providers_router
 from mato_loop_backend.api.routes.mail import router as mail_router
 from mato_loop_backend.api.routes.mcp import callback_router as mcp_callback_router
@@ -70,6 +71,7 @@ api_router.include_router(managed_webhook_router, tags=["webhooks"])
 api_router.include_router(relay_router, tags=["relay"])
 api_router.include_router(assistant_router, tags=["assistant"])
 api_router.include_router(carplay_router, tags=["carplay"])
+api_router.include_router(ios_share_router, tags=["ios-share"])
 api_router.include_router(channels_router, tags=["channels"])
 api_router.include_router(teams_channels_router, tags=["channels"])
 api_router.include_router(commands_router, tags=["commands"])

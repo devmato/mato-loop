@@ -14,6 +14,7 @@ from sqlalchemy.sql.elements import BindParameter, Null
 from mato_loop_backend.change_events import PROJECT_RESOURCES, change_events
 
 _PENDING = "change_events"
+_PUSH_SYNC = "_push_sync"
 _VOICE_TASK_FIELDS = {"source_session_id", "work_session_id", "run_id", "status", "active"}
 _AGENT_RUNTIME_FIELDS = {"last_connected_at", "updated_at", "operations", "revision"}
 _CODING_BINDING_FIELDS = {"coding_workspace_key", "coding_integration_id", "coding_project_key"}
@@ -136,6 +137,13 @@ def _collect_changes(session: Session, _context, _instances) -> None:
             {attr.key for attr in inspect(item).attrs if attr.history.has_changes()}
             if item in session.dirty else set()
         )
+        if resource in {"notifications", "approvals", "questions"} and (
+            item in session.deleted or "read_at" in changed or "status" in changed
+        ):
+            if owner is type(item):
+                record_change(session, item.user_id, _PUSH_SYNC)
+            elif getattr(item, key) is not None:
+                related[(_PUSH_SYNC, owner)].add(getattr(item, key))
         if isinstance(item, AgentRun):
             if item in session.dirty and "status" not in changed:
                 continue
@@ -290,6 +298,10 @@ def _collect_bulk_changes(state: ORMExecuteState) -> None:
                 unknown_destination = True
         for user_id, owner_id, project_id in state.session.execute(affected.distinct(), params):
             record_change(state.session, user_id, resource, _hint_id(owner, resource, owner_id))
+            if resource in {"notifications", "approvals", "questions"} and (
+                state.is_delete or "read_at" in columns or "status" in columns
+            ):
+                record_change(state.session, user_id, _PUSH_SYNC)
             if model is ChatSession and "support_state" in columns:
                 record_change(state.session, user_id, "tbs_desk", owner_id)
             if model is Project and columns & _CODING_BINDING_FIELDS:
@@ -328,6 +340,12 @@ def _publish_changes(session: Session) -> None:
                 outer[user_id].update(changes)
         return
     for user_id, changes in session.info.pop(_PENDING, {}).get(None, {}).items():
+        sync = {change for change in changes if change[0] == _PUSH_SYNC}
+        if sync and user_id is not None:
+            from mato_loop_backend.notifications import NotificationService
+
+            NotificationService.schedule_push_sync(user_id)
+        changes.difference_update(sync)
         change_events.publish(user_id, changes)
 
 

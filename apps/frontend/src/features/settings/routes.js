@@ -1,3 +1,5 @@
+import { device } from 'src/mobile/client'
+
 export const settingsRoutes = [
   {
     path: 'token-usage', name: 'settings-token-usage', component: () => import('./TokenUsagePage.vue'),
@@ -7,6 +9,10 @@ export const settingsRoutes = [
     path: 'general', name: 'settings-general', component: () => import('./UserGeneralSettingsPage.vue'),
     meta: { settingsLabel: 'Grundeinstellungen', settingsIcon: 'settings' }
   },
+  ...(device ? [{
+    path: 'voice', name: 'settings-voice', component: () => import('./VoiceSettingsPage.vue'),
+    meta: { settingsLabel: 'CarPlay', settingsIcon: 'directions_car' }
+  }] : []),
   {
     path: 'personalization', name: 'settings-personalization',
     component: () => import('src/features/personalization/PersonalizationSettingsPage.vue'),

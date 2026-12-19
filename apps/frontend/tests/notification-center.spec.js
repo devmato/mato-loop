@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
 vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm }) }))
+vi.mock('src/mobile/client', () => ({ get device() { return device } }))
 
 import NotificationCenterApp from '../src/features/notifications/NotificationCenterApp.vue'
 import { useInAppNotificationStore } from '../src/stores/in-app-notifications'
@@ -16,7 +17,7 @@ import { api } from 'src/boot/axios'
 
 const { confirm } = vi.hoisted(() => ({ confirm: vi.fn() }))
 const createdAt = '2026-09-06T10:00:00Z'
-let app, root, pinia, response
+let app, root, pinia, response, device
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -33,6 +34,7 @@ beforeEach(() => {
 
 afterEach(() => {
   app?.unmount()
+  device = null
   root?.remove()
 })
 
@@ -58,6 +60,19 @@ async function mountCenter(dark = false) {
 }
 
 describe('notification center', () => {
+  it('uses a single native push switch without a preview opt-in', async () => {
+    device = {
+      addListener: vi.fn().mockResolvedValue(null),
+      getDeviceState: vi.fn().mockResolvedValue({ pushEnabled: false }),
+      setPush: vi.fn().mockResolvedValue({ pushEnabled: true, pushStatus: 'Verschlüsselt' })
+    }
+    await mountCenter()
+    root.querySelector('[aria-label="Push-Benachrichtigungen aktivieren"]').click()
+    await vi.waitFor(() => expect(root.textContent).toContain('Verschlüsselt'))
+    expect(device.setPush).toHaveBeenCalledWith({ enabled: true })
+    expect(root.textContent).not.toContain('Vorschau in Mitteilungen')
+  })
+
   it('links unresolved requests from two chats even without notification history', async () => {
     response = { items: [], unreadCount: 0, nextCursor: null }
     api.get.mockImplementation(async path => ({ data: {

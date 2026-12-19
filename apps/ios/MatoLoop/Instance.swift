@@ -71,10 +71,16 @@ struct SessionCookie: Codable, Equatable {
     }
 }
 
-final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
+extension ShareAccess {
+    @MainActor static func refresh() async {
+        guard let instance = InstanceStore.current, let login = SessionCookie.read(instance) else { return }
+        if current?.origin == instance.origin { return }
+        let api = APIClient(origin: instance.origin)
+        guard let data = try? await api.post("/api/ios-share/access", body: [:]),
+              let grant = try? JSONDecoder().decode(Grant.self, from: data),
+              !Task.isCancelled, InstanceStore.current == instance, SessionCookie.read(instance) == login,
+              grant.token.range(of: #"\A[0-9a-f]{32}\.[0-9a-f]{64}\z"#, options: .regularExpression) != nil else { return }
+        ShareAccess(origin: instance.origin, grant: grant).save()
     }
 }
 
@@ -120,29 +126,29 @@ final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
 
     func get(_ path: String) async throws -> Data { try await request(path).0 }
 
-    func post(_ path: String, body: [String: Any]) async throws -> Data {
-        try await json(path, method: "POST", body: body).0
-    }
-
-    func post(_ path: String, multipartBody: Data, boundary: String) async throws -> Data {
-        try await request(path, method: "POST", body: multipartBody, type: "multipart/form-data; boundary=\(boundary)").0
+    func post(_ path: String, body: [String: Any], siriReply: String? = nil) async throws -> Data {
+        try await request(path, method: "POST", body: JSONSerialization.data(withJSONObject: body),
+                          type: "application/json", siriReply: siriReply).0
     }
 
     func json(_ path: String, method: String, body: [String: Any]) async throws -> (Data, HTTPURLResponse) {
         try await request(path, method: method, body: JSONSerialization.data(withJSONObject: body), type: "application/json")
     }
 
-    private func request(_ path: String, method: String = "GET", body: Data? = nil, type: String? = nil) async throws
+    private func request(_ path: String, method: String = "GET", body: Data? = nil, type: String? = nil,
+                         siriReply: String? = nil) async throws
         -> (Data, HTTPURLResponse) {
         guard let instance, instance.origin == origin, let cookie, InstanceStore.current == instance,
               SessionCookie.read(instance) == cookie else { throw Failure.changedSession }
-        let result = try await Self.transmit(instance, path: path, method: method, body: body, type: type, cookie: cookie)
+        let result = try await Self.transmit(instance, path: path, method: method, body: body, type: type,
+                                             cookie: cookie, siriReply: siriReply)
         guard InstanceStore.current == instance, SessionCookie.read(instance) == cookie else { throw Failure.changedSession }
         return result
     }
 
     private static func transmit(_ instance: Instance, path: String, method: String = "GET", body: Data? = nil,
-                                 type: String? = nil, cookie: SessionCookie? = nil) async throws -> (Data, HTTPURLResponse) {
+                                 type: String? = nil, cookie: SessionCookie? = nil,
+                                 siriReply: String? = nil) async throws -> (Data, HTTPURLResponse) {
         guard path.hasPrefix("/api/"), !path.contains("\\"),
               let url = URL(string: path, relativeTo: instance.origin)?.absoluteURL, instance.contains(url),
               url.path.hasPrefix("/api/") else { throw Failure.invalidURL }
@@ -150,6 +156,7 @@ final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         request.httpMethod = method
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let siriReply { request.setValue(siriReply, forHTTPHeaderField: "X-MatoLoop-Siri-Reply") }
         if let type { request.setValue(type, forHTTPHeaderField: "Content-Type") }
         if let cookie { request.setValue("\(instance.cookieName)=\(cookie.value)", forHTTPHeaderField: "Cookie") }
         let (data, response) = try await transport.data(for: request, delegate: redirects)

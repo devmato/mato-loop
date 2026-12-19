@@ -81,7 +81,7 @@ async def test_response_and_agent_notice_share_one_push_batch(monkeypatch, focus
     unread[0].kind, unread[1].kind = "session.response", "agent.notice"
     db = AsyncMock(spec=AsyncSession)
     db.__aenter__.return_value = db
-    db.scalar.return_value = unread[0]
+    db.scalar.side_effect = [None, unread[0]]
     db.get.return_value = unread[1]
     db.scalars.return_value = MagicMock(all=MagicMock(return_value=unread))
     deliver = AsyncMock()
@@ -152,7 +152,8 @@ async def test_pause_only_reminds_once_for_unresolved_requests(monkeypatch, stil
     user, session_id = _user(), uuid4()
     db = AsyncMock(spec=AsyncSession)
     db.__aenter__.return_value = db
-    db.scalars.return_value = MagicMock(all=MagicMock(return_value=[session_id] if still_pending else []))
+    request_id = uuid4()
+    db.execute.return_value = [(session_id, request_id)] if still_pending else []
     monkeypatch.setattr(notifications, "AsyncSessionFactory", lambda: db)
     web, native = AsyncMock(), AsyncMock()
     for service, send in ((notifications.WebPushService, web), (notifications.NativePushService, native)):
@@ -169,7 +170,7 @@ async def test_pause_only_reminds_once_for_unresolved_requests(monkeypatch, stil
     monkeypatch.setattr(notifications, "_wait_for_push", wait)
     await NotificationService._dispatch_push(_notification(user.id))
     assert user.id not in notifications._push_batches
-    assert NotificationService.defer_request_if_paused(user.id, uuid4())
+    assert NotificationService.defer_request_if_paused(user.id, request_id)
     decision = _notification(user.id)
     decision.kind, decision.approval_id = "memory.approval", uuid4()
     await NotificationService._dispatch_push(decision)
@@ -185,7 +186,7 @@ async def test_reminder_only_retries_if_focus_prevented_all_sends(monkeypatch, w
     batch = notifications._PushBatch(requests={request_id})
     db = AsyncMock(spec=AsyncSession)
     db.__aenter__.return_value = db
-    db.scalars.return_value = MagicMock(all=MagicMock(return_value=[uuid4()]))
+    db.execute.return_value = [(uuid4(), request_id)]
     monkeypatch.setattr(notifications, "AsyncSessionFactory", lambda: db)
     for service in (notifications.WebPushService, notifications.NativePushService):
         monkeypatch.setattr(service, "prepare_delivery", AsyncMock(return_value=object()))

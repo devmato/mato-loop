@@ -4,6 +4,7 @@ import { queueRefresh } from 'src/utils/queued-refresh'
 import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import { randomUuid } from 'src/utils/random-id'
 import { applicationServerKey } from 'src/features/notifications/push'
+import { device } from 'src/mobile/client'
 import {
   playNewNotificationSound,
   readNotificationSoundSetting,
@@ -17,7 +18,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 let activeServiceWorkerRegistration = null
 
 function pushSupported() {
-  return typeof window !== 'undefined'
+  return !device && typeof window !== 'undefined'
     && window.isSecureContext !== false
     && Boolean(window.navigator?.serviceWorker && window.PushManager && window.Notification)
 }
@@ -206,7 +207,7 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
       }
     },
     async reconcilePush(config = {}) {
-      if (this.pushLoading) return
+      if (device || this.pushLoading) return
       this.pushLoading = true
       this.pushLoadFailed = false
       try {
@@ -306,6 +307,7 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
       this.pushSubscribed = false
     },
     async removePushForLogout() {
+      if (device) return
       const id = deviceId()
       if (id) {
         try {

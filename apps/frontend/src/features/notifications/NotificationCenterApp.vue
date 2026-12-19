@@ -49,10 +49,13 @@
           <q-item-section>
             <q-item-label>Push-Benachrichtigungen</q-item-label>
             <q-item-label caption aria-live="polite">{{ pushStatus }}</q-item-label>
+            <q-item-label v-if="device" caption>Wer Vorschauen auf dem Sperrbildschirm sehen kann, bestimmst du in den iOS-Einstellungen.</q-item-label>
+            <q-btn v-if="deviceFailed" flat dense no-caps color="primary" label="Erneut versuchen" @click="refreshDevice" />
+            <q-btn v-else-if="state?.permission === 'denied'" flat dense no-caps color="primary" label="iOS-Einstellungen öffnen" @click="openNotificationSettings" />
           </q-item-section>
           <q-item-section side>
             <q-btn
-              v-if="(!notifications.pushConfigured || !notifications.pushServerEnabled) && auth.isAdmin"
+              v-if="!device && (!notifications.pushConfigured || !notifications.pushServerEnabled) && auth.isAdmin"
               flat
               no-caps
               color="primary"
@@ -61,10 +64,10 @@
               :to="{ name: 'admin-notifications' }"
             />
             <q-toggle dense
-              v-else-if="notifications.pushConfigured && notifications.pushServerEnabled"
+              v-else-if="device || (notifications.pushConfigured && notifications.pushServerEnabled)"
               color="primary"
-              :model-value="notifications.pushSubscribed"
-              :disable="pushToggleDisabled"
+              :model-value="device ? Boolean(state?.pushEnabled) : notifications.pushSubscribed"
+              :disable="device ? !state || saving || deviceFailed : pushToggleDisabled"
               aria-label="Push-Benachrichtigungen aktivieren"
               @update:model-value="setPushEnabled"
             />
@@ -155,6 +158,8 @@ import { useInAppNotificationStore } from 'stores/in-app-notifications'
 import { useQuestionStore } from 'stores/questions'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from 'src/utils/date-time'
 import { notificationTargetRoute } from 'src/features/notifications/target'
+import { device } from 'src/mobile/client'
+import { useDeviceSettings } from 'src/mobile/useDeviceSettings'
 
 defineOptions({ name: 'NotificationCenterApp' })
 
@@ -164,6 +169,7 @@ const auth = useAuthStore()
 const controlCenter = useControlCenterStore()
 const { restoreSplit } = inject('controlCenterLayout', {})
 const notifications = useInAppNotificationStore()
+const { state, failed: deviceFailed, saving, refresh: refreshDevice, change } = useDeviceSettings()
 const approvals = useApprovalStore()
 const questions = useQuestionStore()
 // Request lifetimes are independent of their optional, dismissible notices.
@@ -190,6 +196,12 @@ const pushToggleDisabled = computed(() => (
   || notifications.pushLoading
 ))
 const pushStatus = computed(() => {
+  if (device) {
+    if (deviceFailed.value) return 'Die iOS-Einstellungen konnten nicht geladen werden.'
+    if (!state.value) return 'Push-Einstellungen werden geladen.'
+    if (state.value.permission === 'denied') return 'Mitteilungen sind in den iOS-Einstellungen blockiert.'
+    return state.value.pushStatus || (state.value.pushRegistered ? 'Auf diesem Gerät registriert.' : 'Auf diesem Gerät nicht registriert.')
+  }
   if (!notifications.pushSupported) return 'Dieser Browser unterstützt Push-Benachrichtigungen nicht.'
   if (notifications.pushLoadFailed) return 'Die Push-Einstellungen konnten nicht geladen werden.'
   if (!notifications.pushLoaded) return 'Push-Einstellungen werden geladen.'
@@ -206,11 +218,20 @@ const pushStatus = computed(() => {
 let timestampTimer = null
 
 async function setPushEnabled(enabled) {
+  if (device) return change(() => device.setPush({ enabled }))
   try {
     if (enabled) await notifications.enablePush()
     else await notifications.disablePush()
   } catch {
     // Axios errors are displayed centrally; browser permission state remains visible above.
+  }
+}
+
+async function openNotificationSettings() {
+  try {
+    await device.openNotificationSettings()
+  } catch {
+    $q.notify({ type: 'negative', message: 'Die iOS-Einstellungen konnten nicht geöffnet werden.' })
   }
 }
 

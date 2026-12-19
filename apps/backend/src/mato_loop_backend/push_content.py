@@ -8,7 +8,7 @@ import hmac
 import json
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -71,20 +71,20 @@ class Snapshot:
             ticket, self.ticket(cipher, subscription, key, issued),
         )
 
-    def enrich(self, payload: dict, cipher: CredentialCipher, key: str | None, badge: int) -> None:
+    def enrich(self, payload: dict, cipher: CredentialCipher, key: str | None, badge: int,
+               *, target: dict | None = None) -> None:
         aps = payload["aps"]
         aps["alert"]["body"] = self.fallback
         # A zero badge also removes delivered notifications, including pending reminders.
         if badge:
             aps["badge"] = badge
-        if self.session_id:
-            aps["thread-id"] = str(self.session_id)
-        if self.refs:
-            payload["refs"] = [str(ref) for ref in self.refs]
-        if not key or not self.title:
-            return
         subscription = UUID(payload["subscriptionId"])
-        content = {"title": self.title, "body": self.body, "category": self.category}
+        if self.session_id:
+            aps["thread-id"] = cipher.derive_key(b"ios-thread-v1:" + subscription.bytes + self.session_id.bytes).hex()
+        if not key:
+            return
+        content = {"title": self.title or "MatoLoop", "body": self.body or self.fallback,
+                   "category": self.category, "target": target, "refs": self.refs}
         if self.category:
             content["action"] = self.ticket(cipher, subscription, key, int(time.time()))
         nonce = os.urandom(12)
@@ -142,12 +142,13 @@ async def _chat(db, owner, session_id):
     return await db.scalar(query)
 
 
-async def request_snapshot(db: AsyncSession, owner: UUID, ids: set[UUID], *, lock=False) -> Snapshot | None:
+async def request_snapshot(db: AsyncSession, owner: UUID, ids: set[UUID], *, lock=False,
+                           session_id: UUID | None = None) -> Snapshot | None:
     refs = tuple(sorted(await pending_ids(db, owner, ids)))
     if not refs:
         return None
     if len(refs) > 1:
-        return Snapshot(refs[:MAX_REFS], f"{len(refs)} offene Anfragen warten auf dich.")
+        return Snapshot(refs[:MAX_REFS], f"{len(refs)} offene Anfragen warten auf dich.", session_id=session_id)
     approval = await db.get(ApprovalRequest, refs[0], with_for_update=lock)
     if approval:
         if approval.status != "pending" or approval.user_id != owner:
@@ -168,7 +169,33 @@ async def request_snapshot(db: AsyncSession, owner: UUID, ids: set[UUID], *, loc
     return _question(question, session) if session else Snapshot(refs, "Eine Rückfrage wartet auf dich.")
 
 
-async def notice_snapshot(db: AsyncSession, owner: UUID, ids: set[UUID], *, lock=False) -> Snapshot | None:
+async def siri_snapshot(
+    db: AsyncSession, owner: UUID, session_id: UUID, result_id: UUID, *, notice: bool = False,
+) -> Snapshot | None:
+    if notice:
+        return await notice_snapshot(db, owner, {result_id}, spoken=True)
+    # A foreground chat on another device can prevent or consume the normal unread notice.
+    message = await db.scalar(select(Message).join(ChatSession, Message.session_id == ChatSession.id).where(
+        ChatSession.user_id == owner, ChatSession.id == session_id, ~deleted_session_clause(),
+        Message.id == result_id, Message.role == "assistant", Message.generation_status == "completed",
+    ))
+    if message is None:
+        return None
+    notice_id = await db.scalar(select(Notification.id).where(
+        Notification.user_id == owner, Notification.session_id == session_id,
+        Notification.kind == "session.response", Notification.read_at.is_(None),
+        Notification.deduplication_key == f"message:{result_id}",
+    ))
+    snapshot = await notice_snapshot(db, owner, {notice_id}) if notice_id else None
+    if not snapshot:
+        # No unread notice means no read/reply ticket. The tap still opens the correct chat.
+        snapshot = Snapshot((), "Eine neue Antwort ist verfügbar.", "MatoLoop", session_id=session_id)
+    body = ("Die Anfrage ist fehlgeschlagen. Details findest du im Chat." if message.error_code else
+            notification_body_preview(message.content[:4000], limit=220, spoken=True))
+    return replace(snapshot, body=body or "Die Antwort findest du im Chat.")
+
+
+async def notice_snapshot(db: AsyncSession, owner: UUID, ids: set[UUID], *, lock=False, spoken=False) -> Snapshot | None:
     query = select(Notification).outerjoin(ChatSession).where(
         Notification.user_id == owner, Notification.id.in_(ids), Notification.read_at.is_(None),
         Notification.session_id.is_(None) | ~deleted_session_clause(),
@@ -203,6 +230,6 @@ async def notice_snapshot(db: AsyncSession, owner: UUID, ids: set[UUID], *, lock
                     and not latest.error_code and item.deduplication_key == f"message:{latest.id}"):
                 category = "ML_MESSAGE"
                 revision = _digest(revision, _session_context(session))
-    body = notification_body_preview(item.body, limit=220, omit_code_blocks=True) or "Details im Chat ansehen."
+    body = notification_body_preview(item.body, limit=220, omit_code_blocks=True, spoken=spoken) or "Details im Chat ansehen."
     return Snapshot(refs, fallback, notification_title(item.title, item.priority)[:100], body, category,
                     revision, item.session_id)

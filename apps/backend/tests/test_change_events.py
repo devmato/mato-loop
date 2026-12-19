@@ -249,6 +249,24 @@ def test_nested_rollback_drops_only_its_changes(db, monkeypatch):
     publish.assert_called_once_with(owner, {("voice_tasks", session_id)})
 
 
+def test_push_sync_only_after_committed_notification_removal(db, monkeypatch):
+    from mato_loop_backend.notifications import NotificationService
+
+    owner = Owner(user_id=uuid4())
+    db.add(owner)
+    db.commit()
+    monkeypatch.setattr(changes, "_sources", lambda: {Owner: ("notifications", Owner, "id")})
+    sync = Mock()
+    monkeypatch.setattr(NotificationService, "schedule_push_sync", sync)
+    user_id = owner.user_id
+    db.execute(delete(Owner))
+    db.rollback()
+    db.execute(delete(Owner))
+    sync.assert_not_called()
+    db.commit()
+    sync.assert_called_once_with(user_id)
+
+
 @pytest.mark.parametrize("operation", [update, delete])
 def test_bulk_writes_resolve_the_affected_owner(db, monkeypatch, operation):
     owner = Owner(user_id=uuid4())

@@ -9,7 +9,7 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import String, and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -59,6 +59,8 @@ class _PushBatch:
 
 
 _push_batches: dict[UUID, _PushBatch] = {}
+_push_syncs: dict[UUID, asyncio.Task] = {}
+_sync_needed: set[UUID] = set()
 
 
 def _batch_for(user_id: UUID) -> _PushBatch:
@@ -143,9 +145,13 @@ async def _send_pending_push(
             )
             sends.append(WebPushService.send(web, payload))
         if native is not None:
-            target = _notification_push_target(items[0]) if len(items) == 1 else center_target
-            sends.append(NativePushService.send(native, target or center_target, silent=silent,
-                                                notices={item.id for item in items}))
+            groups: dict[UUID | None, list[Notification]] = {}
+            for item in items:
+                groups.setdefault(item.session_id, []).append(item)
+            for group in groups.values():
+                target = _notification_push_target(group[0]) or center_target
+                sends.append(NativePushService.send(native, target, silent=all(pending[item.id] for item in group),
+                                                    notices={item.id for item in group}))
         return await _send_pushes(user_id, sends)
     return None
 
@@ -160,33 +166,37 @@ async def _remind_pending_requests(user_id: UUID, batch: _PushBatch) -> None:
         batch.requests.difference_update(pending)
         return
     available = ~deleted_session_clause()
-    approvals = select(ApprovalRequest.session_id).outerjoin(ChatSession, ChatSession.id == ApprovalRequest.session_id).where(
+    approvals = select(ApprovalRequest.session_id, ApprovalRequest.id).outerjoin(ChatSession, ChatSession.id == ApprovalRequest.session_id).where(
         ApprovalRequest.id.in_(pending), ApprovalRequest.user_id == user_id, ApprovalRequest.status == "pending",
         or_(and_(ChatSession.user_id == user_id, available),
             and_(ApprovalRequest.session_id.is_(None), ApprovalRequest.request_type == "memory_change")),
     )
-    questions = select(QuestionRequest.session_id).join(ChatSession, ChatSession.id == QuestionRequest.session_id).where(
+    questions = select(QuestionRequest.session_id, QuestionRequest.id).join(ChatSession, ChatSession.id == QuestionRequest.session_id).where(
         QuestionRequest.id.in_(pending), QuestionRequest.status == "pending", ChatSession.user_id == user_id, available,
     )
     async with AsyncSessionFactory() as db:
-        sessions = (await db.scalars(approvals.union_all(questions))).all()
+        groups: dict[UUID | None, set[UUID]] = {}
+        for session_id, request_id in await db.execute(approvals.union_all(questions)):
+            groups.setdefault(session_id, set()).add(request_id)
     if push_pause_remaining(user_id) or pending != batch.requests:
         return
     batch.requests.clear()
-    if not sessions:
+    if not groups:
         return
-    target = (
-        WebPushSessionTarget(type="session", sessionId=sessions[0])
-        if sessions[0] and len(set(sessions)) == 1 else WebPushNotificationCenterTarget(type="actions")
-    )
+
+    def destination(session_id):
+        return (WebPushSessionTarget(type="session", sessionId=session_id) if session_id
+                else WebPushNotificationCenterTarget(type="actions"))
+
     sends = []
     if web is not None:
         sends.append(WebPushService.send(web, web_push_payload(
             title="MatoLoop wartet auf dich", body="Prüfe deine offenen Freigaben und Rückfragen.",
-            tag="pending-requests", target=target,
+            tag="pending-requests", target=destination(next(iter(groups)) if len(groups) == 1 else None),
         )))
     if native is not None:
-        sends.append(NativePushService.send(native, target, requests=pending))
+        for session_id, ids in groups.items():
+            sends.append(NativePushService.send(native, destination(session_id), requests=ids))
     if await _send_pushes(user_id, sends):
         batch.requests.update(pending)
 
@@ -350,6 +360,20 @@ class NotificationService:
         ), created_at=request.created_at)
 
     @staticmethod
+    async def _suppressed(db: AsyncSession, message: Message) -> bool:
+        runtime_data = (message.provider_data or {}).get("_matoloop", {})
+        run_id = runtime_data.get("runId") if isinstance(runtime_data, dict) else None
+        if message.error_code or run_id is None:
+            return False
+        return await db.scalar(select(Message.id).where(
+            Message.session_id == message.session_id,
+            Message.role == "tool",
+            Message.provider_data["_matoloop"]["runId"].as_string() == run_id,
+            Message.provider_data["_matoloop"]["toolName"].as_string().in_(("notify", "silence")),
+            Message.provider_data["_matoloop"]["suppressResponseNotification"].as_boolean().is_(True),
+        ).limit(1)) is not None
+
+    @staticmethod
     async def create_for_message(db: AsyncSession, message: Message) -> UUID | None:
         session = await db.scalar(
             select(ChatSession).where(ChatSession.id == message.session_id)
@@ -362,17 +386,7 @@ class NotificationService:
             or session_is_present(session.user_id, session.id)
         ):
             return None
-        runtime_data = (message.provider_data or {}).get("_matoloop", {})
-        run_id = runtime_data.get("runId") if isinstance(runtime_data, dict) else None
-        if not message.error_code and run_id is not None and await db.scalar(
-            select(Message.id).where(
-                Message.session_id == session.id,
-                Message.role == "tool",
-                Message.provider_data["_matoloop"]["runId"].as_string() == run_id,
-                Message.provider_data["_matoloop"]["toolName"].as_string().in_(("notify", "silence")),
-                Message.provider_data["_matoloop"]["suppressResponseNotification"].as_boolean().is_(True),
-            ).limit(1)
-        ) is not None:
+        if await NotificationService._suppressed(db, message):
             return None
         return await NotificationService.create(
             db,
@@ -395,14 +409,54 @@ class NotificationService:
     async def deliver_after_commit(notification_id: UUID, *, silent: bool = False) -> None:
         async with AsyncSessionFactory() as db:
             item = await db.get(Notification, notification_id)
+            if item and item.kind == "agent.notice" and item.deduplication_key.startswith("tool:"):
+                if await NotificationService._deliver_siri(db, notification_id, notice=item):
+                    return
         if item is not None:
             await NotificationService._dispatch_push(item, silent=silent)
+
+    @staticmethod
+    async def _deliver_siri(db: AsyncSession, result_id: UUID, *, notice: Notification | None = None) -> bool:
+        # A tool notice replaces the automatic completion. Claim the same destination for either path.
+        meta = Message.provider_data["_matoloop"]
+        match = AgentRun.result_message_id == result_id
+        if notice is not None:
+            match = and_(AgentRun.id == UUID(notice.deduplication_key[5:]), AgentRun.notice_id == notice.id)
+        prompt = await db.scalar(select(Message).join(AgentRun, AgentRun.input_message_id == Message.id).where(
+            match, AgentRun.session_id == Message.session_id,
+            Message.role == "user", meta["requestId"].as_string() == AgentRun.id.cast(String),
+            meta["siriReply"].as_string().is_not(None),
+        ).with_for_update(of=Message))
+        if prompt is None:
+            return False
+        data = prompt.provider_data["_matoloop"]
+        device = data["siriReply"]
+        if device in ("off", "claimed"):
+            return True
+        if notice is None:
+            answer = await db.get(Message, result_id)
+            if not answer or answer.session_id != prompt.session_id or await NotificationService._suppressed(db, answer):
+                return True
+        owner = await db.scalar(select(ChatSession.user_id).where(
+            ChatSession.id == prompt.session_id, ChatSession.parent_session_id.is_(None),
+            ChatSession.session_type == "chat", ~deleted_session_clause(),
+        ))
+        if not owner:
+            return True
+        # Claim before network I/O. Even a failed or stale destination never falls back to broadcast.
+        prompt.provider_data = {**prompt.provider_data, "_matoloop": {**data, "siriReply": "claimed"}}
+        session_id = prompt.session_id
+        await db.commit()
+        await NativePushService.send_siri_reply(owner, UUID(device), session_id, result_id, notice=notice is not None)
+        return True
 
     @staticmethod
     async def deliver_message_after_commit(message_id: UUID | None) -> None:
         if message_id is None:
             return
         async with AsyncSessionFactory() as db:
+            if await NotificationService._deliver_siri(db, message_id):
+                return
             item = await db.scalar(select(Notification).where(
                 Notification.deduplication_key == f"message:{message_id}",
                 Notification.kind == "session.response", Notification.read_at.is_(None),
@@ -441,8 +495,35 @@ class NotificationService:
             batch.block_changed.set()
 
     @staticmethod
+    def schedule_push_sync(user_id: UUID) -> None:
+        # Coalesce read bursts, but don't lose a change while an earlier hint is in flight.
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        _sync_needed.add(user_id)
+        if user_id in _push_syncs:
+            return
+
+        async def sync():
+            try:
+                while user_id in _sync_needed:
+                    await asyncio.sleep(3)
+                    _sync_needed.discard(user_id)
+                    delivery = await NativePushService.prepare_delivery(user_id)
+                    if delivery:
+                        await NativePushService.send(delivery, None, sync=True)
+            finally:
+                _push_syncs.pop(user_id, None)
+
+        _push_syncs[user_id] = loop.create_task(sync())
+
+    @staticmethod
     async def stop_pushes() -> None:
         tasks = [batch.task for batch in _push_batches.values() if batch.task is not None]
+        tasks.extend(_push_syncs.values())
+        _sync_needed.clear()
+        _push_syncs.clear()
         _push_batches.clear()
         for task in tasks:
             task.cancel()

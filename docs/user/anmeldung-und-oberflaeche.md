@@ -101,7 +101,7 @@ Session-Freigaben verwaltest du unter **Session > Session-Freigaben**. Computer 
 
 Die Produktionsanwendung lässt sich über deinen Browser als Web-App installieren. Verwende vertrauenswürdiges HTTPS. Für Push muss ein Administrator zuerst [die Instanz einrichten](betrieb-und-datensicherung.md#app-und-push-benachrichtigungen). Aktiviere anschließend Push pro Browser oder installierter App im Benachrichtigungsbereich. Auf iOS/iPadOS benötigst du mindestens Version 16.4 und die Installation über **Zum Home-Bildschirm**.
 
-Solange MatoLoop auf einem deiner Geräte im Fokus ist und noch **zwei Minuten danach** pausieren Web Push und Apple Push für dein gesamtes Konto. Ein kurzer Fensterwechsel löst also keine Meldung aus. Hinweise in der App bleiben davon unberührt. Normale Hinweise aus der Pause und noch nicht verschickte Sammelmeldungen werden nicht nachgeschickt. Wartet MatoLoop am Ende der Pause noch auf Freigaben oder Antworten von dir, erhältst du dafür eine gemeinsame Erinnerung.
+Solange MatoLoop auf einem deiner Geräte im Fokus ist und noch **zwei Minuten danach** pausieren Web Push und sichtbare Apple-Mitteilungen für dein gesamtes Konto. Ausgenommen sind [Antworten auf Siri-Anfragen](#matoloop-mit-siri-und-kurzbefehlen-nutzen) auf dem anfragenden Gerät. Hinweise in der App bleiben davon unberührt. Normale Hinweise aus der Pause und noch nicht verschickte Sammelmeldungen werden nicht nachgeschickt. Wartet MatoLoop am Ende der Pause noch auf Freigaben oder Antworten von dir, erhältst du dafür eine Erinnerung, unter iOS getrennt nach Session.
 
 Tippe auf die Erinnerung, um den betroffenen Chat zu öffnen. Bei mehreren Chats findest du die offenen Anfragen unter **Benachrichtigungen > Wartet auf dich**. Dort bleiben sie erreichbar, auch wenn du den ursprünglichen Hinweis gelesen oder gelöscht hast.
 
@@ -109,37 +109,54 @@ Außerhalb der Pause meldet MatoLoop neue Freigaben und Rückfragen sofort. Unge
 
 Die Zustellung per Web Push ist nicht garantiert; die Hinweise in der App bleiben maßgeblich. Offline steht nur die Anwendungshülle bereit, keine Chats, Dateien oder Anmeldedaten.
 
-In der separat über Xcode installierten iOS-App gibst du beim ersten Start die HTTPS-Adresse deiner Instanz ein. Du kannst sie im App-Menü unter **Serververbindung** ändern. Wenn der Server nicht erreichbar ist, kannst du dort die Adresse ändern oder die Verbindung erneut versuchen. Aktiviere dort **Apple Push auf diesem Gerät**, wenn [deine Instanz Apple Push anbietet](betrieb-und-datensicherung.md#apple-push-fur-die-native-ios-app). Ein Tipp öffnet das zugehörige Ziel. Beim Öffnen der App gleicht MatoLoop den Zähler ungelesener Hinweise und die zugestellten Mitteilungen mit dem Server ab.
+In der separat über Xcode installierten iOS-App gibst du beim ersten Start die HTTPS-Adresse deiner Instanz ein. Du kannst sie im App-Menü unter **Serververbindung** ändern. Wenn der Server nicht erreichbar ist, kannst du dort die Adresse ändern oder die Verbindung erneut versuchen.
 
-**Vorschauen und Direktaktionen** sind zunächst aus. Schalte sie unter **Serververbindung** ein, um Chat-Titel und kurze Texte zu sehen. Der Server verschlüsselt die Vorschau für dein Gerät. Nach der Entschlüsselung können andere Personen sie auf deinem Sperrbildschirm oder deiner Apple Watch sehen. Wähle in den iOS-Mitteilungseinstellungen für Vorschauen am besten **Wenn entsperrt**. Nach Abmeldung oder Serverwechsel musst du die Vorschauen neu einschalten.
+Wenn [deine Instanz Apple Push anbietet](betrieb-und-datensicherung.md#apple-push-fur-die-native-ios-app), aktiviere im **Control Center > Benachrichtigungen** die **Push-Benachrichtigungen** und erlaube Mitteilungen in iOS. MatoLoop bündelt sie getrennt nach Session. Tippe auf eine Mitteilung, um ihr Ziel zu öffnen.
+
+Verschlüsselte Vorschauen und passende Direktaktionen gehören automatisch dazu, auch bei bereits aktivem Push. Kann dein Gerät die Vorschau nicht entschlüsseln, bleibt der Hinweis neutral. Nach der Entschlüsselung können andere Personen Chat-Titel und Texte auf deinem Sperrbildschirm oder deiner Apple Watch sehen. Wähle in den iOS-Mitteilungseinstellungen für Vorschauen am besten **Wenn entsperrt**.
 
 Halte eine Mitteilung gedrückt. Die verfügbaren Aktionen hängen vom Inhalt ab:
 
 - Antworte auf die letzte abgeschlossene Chatantwort oder markiere die angezeigten Hinweise als gelesen. Eine Chatantwort von dir startet einen neuen Auftrag. Bei einer einfachen Rückfrage beantwortest du dagegen genau diese Frage per Texteingabe oder mit **Ja** oder **Nein**. Gib hier keine Zugangsdaten ein.
 - Bei einem eindeutig begrenzten Lesezugriff auf eine einzelne Textdatei kannst du **Für diesen Lauf erlauben** oder **Ablehnen** wählen. Prüfe Datei und Ziel: Auch weitere passende Lesezugriffe in diesem Lauf sind dann erlaubt. Bei Unsicherheit, geschützten Eingaben, Verzeichnissen und umfangreicheren Freigaben prüfe die Details im Chat. **Später im Chat prüfen** lässt die Anfrage offen, ohne eine neue Erinnerung zu planen.
 
-Direktaktionen brauchen ein entsperrtes Gerät, eine gültige Anmeldung und eine Verbindung zum Server, zum Beispiel per VPN. Sie verfallen nach 15 Minuten oder bei einer Änderung der Anfrage. Bei unbestätigter Übertragung prüfe zuerst den Chat, bevor du erneut antwortest. Eine auf einem anderen Gerät erledigte Anfrage kann bis zum nächsten Abgleich sichtbar bleiben.
+Direktaktionen brauchen ein entsperrtes Gerät, eine gültige Anmeldung und eine Verbindung zum Server, zum Beispiel per VPN. Sie verfallen nach 15 Minuten oder bei einer Änderung der Anfrage. Bei unbestätigter Übertragung prüfe zuerst den Chat, bevor du erneut antwortest.
+
+Liest du einen Hinweis oder erledigst du eine Anfrage auf einem anderen Gerät, stößt der Server einen stillen Abgleich an. iOS kann ihn verzögern oder auslassen. Ist dein Gerät gesperrt oder der Server nicht erreichbar, können alte Mitteilungen bis zum nächsten erfolgreichen Abgleich sichtbar bleiben. Öffne MatoLoop mit aktiver Verbindung, um Mitteilungen und Zähler abzugleichen.
 
 !!! warning "Vor einem App-Update speichern"
     Ein von dir bestätigtes App-Update lädt offene Appfenster neu. Ungespeicherte Editorzustände und andere Eingaben im Arbeitsspeicher können verloren gehen.
+
+### Aus anderen Apps direkt in einen Chat teilen
+
+Öffne nach dem Update zuerst die iOS-App mit Verbindung zu deiner Instanz und melde dich bei Bedarf an.
+
+1. Wähle zum Beispiel in Safari, Fotos oder Dateien **Teilen > MatoLoop**.
+2. Prüfe Konto, Server und Inhalte. Wähle **Neuer Chat** (optional mit **Projekt**), **Persönlicher Chat** oder **Bestehende Session**. Du kannst nach dem Namen der Session oder des Projekts suchen. Chats mit laufendem Auftrag oder Sprachgespräch erscheinen nicht in der Liste.
+3. Ergänze bei Bedarf eine Nachricht und tippe auf **Senden**. Den Inhalt und die Antwort findest du im gewählten Chat. **Abbrechen** speichert keinen Entwurf.
+
+Teile höchstens acht Inhalte und insgesamt 20 MB an Dateien. Die Grenzen deiner Instanz gelten zusätzlich. Ist der Versand unklar, verwende **Erneut senden** im selben Dialog. Öffnest du den Teilen-Dialog neu, ist es eine neue Sendung. Prüfe dann zuerst den Chat, um doppelte Nachrichten zu vermeiden.
 
 ### MatoLoop mit Siri und Kurzbefehlen nutzen
 
 Melde dich in der nativen iOS-App an. Dein Gerät muss die Instanz erreichen können, etwa über dein Heimnetz oder VPN. Entsperre es, wenn Siri dich dazu auffordert.
 
-- **„Frage MatoLoop“** – Siri fragt nach deiner Nachricht. Bei einer schnellen Antwort hörst oder siehst du den Text, bei langen Antworten nur einen Auszug. Die Aktion **MatoLoop fragen** gibt den vollständigen Text an den nächsten Kurzbefehlsschritt weiter. Ist nach etwa 15 Sekunden noch keine Antwort da oder braucht MatoLoop eine Freigabe oder Rückmeldung, prüfe den Chat. In diesem Fall erhält der nächste Schritt keinen Antworttext.
-- **„Gib MatoLoop eine Aufgabe“** – diktiere den Auftrag. **Aufgabe übergeben** bestätigt die Annahme, nicht den Abschluss. Du kannst die App schließen. Für Hinweise zu ungelesenen Antworten und Freigaben aktiviere **Apple Push auf diesem Gerät**. Prüfe bei unklarem Versand zuerst den Chat, um doppelte Aufträge zu vermeiden.
-- **„Sprich mit MatoLoop“** – öffnet den persönlichen Chat und startet ein [Echtzeit-Sprachgespräch](anhaenge-und-medien.md#echtzeit-sprachgesprache). **Dein Mikrofon-Audio geht direkt an den eingerichteten Provider.** Warte auf **Ich höre zu**. Der Chat braucht einen leeren Entwurf und ein verfügbares Echtzeitmodell. Wechselst du während des Starts in eine andere App, musst du das Gespräch danach neu starten.
-- **„Diktat in MatoLoop öffnen“** – startet das lokale Diktierfenster. Tippe auf **Mikrofon starten**, prüfe den Text und wähle **Frage senden**. Dafür brauchst du kein Echtzeitmodell.
+- **„Frag mal MatoLoop“** oder **„Frage MatoLoop“** – warte auf Siris Rückfrage und sag zum Beispiel „Was steht morgen an?“. Siri bestätigt die Annahme, ohne auf die Antwort zu warten. Öffne in der Seitenleiste **Chat** über **Automationen**. Dort stehen Frage und Antwort, nicht in einer neuen Session. Für eine Folgefrage rufst du MatoLoop erneut auf.
+- **„Gib MatoLoop eine Aufgabe“** – diktiere den Auftrag. Auch hier bestätigt Siri nur die Annahme. Prüfe bei unklarem Versand zuerst den Chat, um doppelte Aufträge zu vermeiden.
+- **„Sprich mit MatoLoop“** oder **„Starte einen Live-Sprachchat mit MatoLoop“** – öffnet für ein [Echtzeit-Sprachgespräch](anhaenge-und-medien.md#echtzeit-sprachgesprache) den persönlichen Chat. **Dein Mikrofon-Audio geht direkt an den eingerichteten Provider.** Der Entwurf muss leer sein. Warte auf **Ich höre zu**. Wechselst du während des Starts in eine andere App, musst du das Gespräch danach neu starten. Ist kein passendes Echtzeitmodell verfügbar, kannst du stattdessen eine Frage an den Chat schicken.
 - **„Starte einen neuen Chat in MatoLoop“** oder **„Öffne einen Chat in MatoLoop“** – öffnet einen neuen Entwurf oder fragt nach einer vorhandenen Session.
 
-**MatoLoop fragen** und **Aufgabe übergeben** verwenden ohne weitere Auswahl deinen persönlichen Chat. In der App **Kurzbefehle** kannst du stattdessen in der jeweiligen Aktion eine **Session** auswählen. Ist dort bereits eine Anfrage aktiv, warte auf ihren Abschluss oder beantworte die offene Rückfrage im Chat.
+Aktiviere für **Frage an MatoLoop senden** und **Aufgabe übergeben** die **Push-Benachrichtigungen** im **Control Center > Benachrichtigungen**. MatoLoop schickt die Ergebnismitteilung nur an dieses Gerät, auch wenn du am Computer aktiv bist. Ohne gültige Registrierung bleibt das Ergebnis im Chat. Freigaben und Rückfragen folgen weiter den normalen Benachrichtigungsregeln.
+
+Für Ansagen über kompatible AirPods aktiviere in iOS **Einstellungen > Mitteilungen > Mitteilungen ankündigen** für MatoLoop. iOS entscheidet, ob die Mitteilung vorgelesen wird. Für Direktantworten musst du das Gerät entsperren.
+
+Soll ein selbst erstellter Kurzbefehl den Antworttext weiterverarbeiten, verwende **MatoLoop fragen**. Diese Aktion wartet etwa 15 Sekunden und gibt bei einer fertigen Antwort den vollständigen Text zurück. Läuft die Anfrage noch oder ist eine Freigabe oder Eingabe nötig, gibt es keinen Antworttext. Öffne dann den Chat. Bei **MatoLoop fragen** und **Aufgabe übergeben** kannst du auch eine andere **Session** auswählen.
 
 ### CarPlay einrichten
 
-Melde dich vor der Fahrt in der iPhone-App an und aktiviere im Benutzermenü unter **Serververbindung** die Option **CarPlay erlauben**. Erlaube Mikrofon und Spracherkennung. Du brauchst iOS 26.4 oder neuer, die deutsche Spracherkennung auf dem Gerät und unterwegs eine Verbindung zur Instanz, etwa per VPN.
+Melde dich vor der Fahrt in der iPhone-App an und wähle unter **Einstellungen > CarPlay** die Option **CarPlay auf diesem Gerät aktivieren**. Erlaube Mikrofon und Spracherkennung. Du brauchst iOS 26.4 oder neuer, die deutsche Spracherkennung auf dem Gerät und unterwegs eine Verbindung zur Instanz, etwa per VPN.
 
-**Auch Mitfahrende können bei gesperrtem iPhone Aufgaben in deinem persönlichen Chat auslösen und Antworten hören.** Der gesonderte Zugang endet spätestens nach sieben Tagen oder bei abgelaufener Anmeldung. Du kannst ihn unter **Serververbindung** ausschalten. Ohne Netz wird der Zugang lokal entfernt; der Server kann den Widerruf dann nicht sofort bestätigen.
+**Auch Mitfahrende können bei gesperrtem iPhone Aufgaben in deinem persönlichen Chat auslösen und Antworten hören.** Der gesonderte Zugang endet spätestens nach sieben Tagen oder bei abgelaufener Anmeldung. Du kannst ihn unter **Einstellungen > CarPlay** ausschalten. Ohne Netz wird der Zugang lokal entfernt; der Server kann den Widerruf dann nicht sofort bestätigen.
 
 Wähle in CarPlay **MatoLoop > Gespräch starten**. Stelle deine Frage und warte nach der gesprochenen Antwort auf **Ich höre zu**. Sag „Stopp“ oder wähle **Beenden**. Damit beendest du das Gespräch, nicht bereits angenommene Aufträge. Freigaben und persönliche Eingaben bleiben außerhalb von CarPlay.
 

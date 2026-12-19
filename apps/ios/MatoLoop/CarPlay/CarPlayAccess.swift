@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Security
 import Speech
+import UIKit
 
 private final class CarPlayTransport: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -72,11 +73,19 @@ enum CarPlayAccess {
     }
 
     static var isEnabled: Bool { current != nil }
+    static var isAvailable: Bool {
+        guard #available(iOS 26.4, *) else { return false }
+        return UIDevice.current.userInterfaceIdiom == .phone
+    }
 
     // Called only from explicit opt-in on the unlocked phone. Never prompt from a car scene.
     static func enable() async throws {
-        guard #available(iOS 26.4, *), let instance = InstanceStore.current,
-              instance.origin.scheme == "https" else { throw Failure.unavailable }
+        guard isAvailable, let instance = InstanceStore.current, instance.origin.scheme == "https" else {
+            throw Failure.unavailable
+        }
+        guard UIApplication.shared.isProtectedDataAvailable, let login = SessionCookie.read(instance) else {
+            throw Failure.disabled
+        }
         let attempt = UUID()
         generation = attempt
         let api = APIClient(origin: instance.origin)
@@ -89,7 +98,8 @@ enum CarPlayAccess {
         guard SFSpeechRecognizer(locale: Locale(identifier: "de-DE"))?.supportsOnDeviceRecognition == true,
               AVSpeechSynthesisVoice(language: "de-DE") != nil else { throw Failure.unavailable }
         try Task.checkCancellation()
-        guard generation == attempt else { throw Failure.disabled }
+        guard generation == attempt, UIApplication.shared.applicationState != .background,
+              UIApplication.shared.isProtectedDataAvailable, SessionCookie.read(instance) == login else { throw Failure.disabled }
         let access: Access
         do {
             let data = try await api.post("/api/carplay/access", body: ["enabled": true])
@@ -99,6 +109,7 @@ enum CarPlayAccess {
                                  options: .regularExpression) != nil else { throw Failure.disabled }
         let binding = Binding(instance: instance, access: access, id: attempt)
         guard !Task.isCancelled, generation == attempt, InstanceStore.current == instance,
+              UIApplication.shared.isProtectedDataAvailable, SessionCookie.read(instance) == login,
               access.expiresAt > Date().timeIntervalSince1970 else {
             revoke(binding)
             throw Failure.disabled

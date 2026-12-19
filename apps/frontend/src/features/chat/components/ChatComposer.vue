@@ -404,7 +404,7 @@ watchPostEffect(() => {
   voiceShortcut.value = null
   if (voice.active) return
   if (!voiceAvailable.value) {
-    $q.notify({ type: 'warning', message: 'Kein Echtzeitmodell verfügbar. Für lokale Spracheingabe wähle „Lokales Diktat“ im App-Menü.' })
+    $q.notify({ type: 'warning', message: 'Kein Echtzeitmodell verfügbar. Du kannst deine Nachricht über die Tastatur diktieren.' })
   } else if (!showVoiceStart.value || voiceStartDisabled.value) {
     $q.notify({ type: 'warning', message: 'Der Chat ist gerade nicht bereit. Prüfe deinen Entwurf und laufende Aufgaben.' })
   } else {

@@ -6,7 +6,7 @@ import UIKit
 /// Observe in the native app root; a cold launch need not have a view ready when the intent runs.
 @MainActor
 final class AssistantIntentRouter: NSObject, ObservableObject {
-    enum Destination: Equatable { case voice, session(UUID), newChat, conversation(NativeAssistant.Request) }
+    enum Destination: Equatable { case session(UUID), newChat, conversation(NativeAssistant.Request) }
     struct Route: Identifiable, Equatable { let id = UUID(); let destination: Destination }
 
     static let shared = AssistantIntentRouter()
@@ -110,23 +110,42 @@ private struct ShortcutFailure: LocalizedError, CustomLocalizedStringResourceCon
     var errorDescription: String? { message }
 }
 
-@MainActor private enum ShortcutMessage {
+@MainActor private struct ShortcutChat {
     private static var running = false
+    let assistant: NativeAssistant
+    let sessionId: UUID
 
-    static func send(_ input: String, to session: AssistantSessionEntity?, delivery: NativeAssistant.Delivery) async throws -> NativeAssistant.Outcome {
-        guard !running else { throw ShortcutFailure(message: "MatoLoop bearbeitet bereits eine Kurzbefehl-Anfrage.") }
-        running = true
-        defer { running = false }
+    init(_ input: String? = nil, session: AssistantSessionEntity? = nil) async throws {
+        do {
+            try Task.checkCancellation()
+            if let input {
+                let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { throw NativeAssistant.Failure.empty }
+                guard text.utf8.count <= 200_000 else { throw NativeAssistant.Failure.tooLong }
+            }
+            let client = try await NativeAssistant.connect()
+            try Task.checkCancellation()
+            assistant = client
+            if let session {
+                sessionId = try await session.resolve(in: client)
+            } else {
+                sessionId = try await client.prepare().sessionId
+            }
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw ShortcutFailure(message: NativeAssistant.message(for: error)) }
+    }
+
+    func send(_ input: String, delivery: NativeAssistant.Delivery) async throws -> NativeAssistant.Outcome {
+        guard !Self.running else { throw ShortcutFailure(message: "MatoLoop bearbeitet bereits eine Kurzbefehl-Anfrage.") }
+        Self.running = true
+        defer { Self.running = false }
         let outcome: NativeAssistant.Outcome
         do {
-            let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { throw NativeAssistant.Failure.empty }
-            guard text.utf8.count <= 200_000 else { throw NativeAssistant.Failure.tooLong }
-            let assistant = try await NativeAssistant.connect()
-            let target = try await session?.resolve(in: assistant)
-            let request = try await assistant.prepare(sessionId: target)
-            outcome = try await assistant.send(request, text: text, delivery: delivery)
-        } catch {
+            let request = try await assistant.prepare(sessionId: sessionId)
+            outcome = try await assistant.send(request, text: input, delivery: delivery)
+            try Task.checkCancellation()
+        } catch is CancellationError { throw CancellationError() }
+        catch {
             throw ShortcutFailure(message: NativeAssistant.message(for: error))
         }
         switch outcome {
@@ -134,6 +153,35 @@ private struct ShortcutFailure: LocalizedError, CustomLocalizedStringResourceCon
         case .failed, .cancelled: throw ShortcutFailure(message: outcome.text)
         default: return outcome
         }
+    }
+
+    static func spoken(_ answer: String) -> String {
+        answer.count <= 500 ? answer : "\(answer.prefix(300)) … Die vollständige Antwort findest du im Chat."
+    }
+
+    func submit(_ input: String) async throws -> String {
+        let command = input.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+        if ["", "stopp", "stop", "beenden", "abbrechen", "gespräch beenden", "tschüss", "nein", "nein danke",
+            "danke das war s", "danke das wars", "das war s", "das wars"].contains(command) {
+            return "Alles klar."
+        }
+        return try await send(input, delivery: .task).text
+    }
+}
+
+// Keep the installed intent identifier separate from the text-returning Shortcuts action.
+struct MatoLoopDialogIntent: AppIntent {
+    static let title: LocalizedStringResource = "Frage an MatoLoop senden"
+    static let description = IntentDescription("Sendet eine Frage an den persönlichen Chat und bestätigt die Annahme.")
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+
+    @Parameter(title: "Frage", requestValueDialog: "Was möchtest du MatoLoop fragen?")
+    var question: String
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let reply = try await ShortcutChat(question).submit(question)
+        return .result(dialog: "\(reply)")
     }
 }
 
@@ -152,12 +200,11 @@ struct AskMatoLoopIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String?> {
-        let result = try await ShortcutMessage.send(question, to: session, delivery: .question)
+        let result = try await ShortcutChat(question, session: session).send(question, delivery: .question)
         guard case let .answer(text) = result else {
             return .result(value: String?.none, dialog: "\(result.text)")
         }
-        let spoken = text.count <= 500 ? text : "\(text.prefix(300)) … Die vollständige Antwort findest du im Chat."
-        return .result(value: Optional(text), dialog: "\(spoken)")
+        return .result(value: Optional(text), dialog: "\(ShortcutChat.spoken(text))")
     }
 }
 
@@ -175,7 +222,7 @@ struct SubmitMatoLoopTaskIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let result = try await ShortcutMessage.send(task, to: session, delivery: .task)
+        let result = try await ShortcutChat(task, session: session).send(task, delivery: .task)
         return .result(dialog: "\(result.text)")
     }
 }
@@ -213,58 +260,89 @@ struct OpenMatoLoopSessionIntent: AppIntent {
     }
 }
 
-// Existing saved shortcuts must not start transmitting audio after an update.
-struct StartMatoLoopVoiceIntent: AppIntent {
-    static let title: LocalizedStringResource = "Lokales Diktat öffnen"
-    static let openAppWhenRun = true
-    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
-
-    @MainActor
-    func perform() async throws -> some IntentResult {
-        AssistantIntentRouter.shared.open(.voice)
-        return .result()
-    }
-}
-
 struct StartMatoLoopConversationIntent: AppIntent {
     static let title: LocalizedStringResource = "Sprachgespräch starten"
     static let description = IntentDescription("Startet im persönlichen Chat ein Echtzeitgespräch. Dein Mikrofon-Audio geht direkt an den eingerichteten Provider.")
-    static let openAppWhenRun = true
+    @available(iOS 26.0, *)
+    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
+    @Parameter(title: "Alternative Frage für den Chat")
+    var fallbackQuestion: String?
+
     @MainActor
-    func perform() async throws -> some IntentResult {
+    func perform() async throws -> some IntentResult & ProvidesDialog {
         let router = AssistantIntentRouter.shared
         let id = router.beginConversation()
+        var handedOff = false
+        defer { if !handedOff && router.conversationID == id { router.cancelConversation() } }
+        let chat = try await ShortcutChat()
+        let available: Bool
         do {
-            let assistant = try await NativeAssistant.connect()
-            guard router.conversationID == id else { throw CancellationError() }
-            let request = try await assistant.prepare(runId: id)
+            available = try await chat.assistant.canStartConversation(in: chat.sessionId)
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw ShortcutFailure(message: NativeAssistant.message(for: error)) }
+        try Task.checkCancellation()
+        guard router.conversationID == id else { throw CancellationError() }
+        guard available else {
+            router.cancelConversation()
+            let offer: IntentDialog = "Kein Echtzeitmodell verfügbar. Möchtest du stattdessen eine Frage an den Chat schicken?"
+            guard try await $fallbackQuestion.requestConfirmation(for: "Frage senden", dialog: offer) else {
+                return .result(dialog: "Alles klar.")
+            }
             try Task.checkCancellation()
-            guard router.conversationID == id else { throw CancellationError() }
-            router.open(.conversation(request))
-            return .result()
-        } catch {
-            if router.conversationID == id { router.cancelConversation() }
-            if error is CancellationError { throw error }
-            throw ShortcutFailure(message: NativeAssistant.message(for: error))
+            let question = try await $fallbackQuestion.requestValue("Was möchtest du MatoLoop fragen?")
+            let reply = try await chat.submit(question)
+            return .result(dialog: "\(reply)")
         }
+
+        let launch: IntentDialog = "MatoLoop für den Live-Sprachchat öffnen?"
+        if #available(iOS 26.0, *) {
+            if systemContext.currentMode == .background {
+                guard systemContext.currentMode.canContinueInForeground else {
+                    return .result(dialog: "Öffne MatoLoop auf dem iPhone, um den Live-Sprachchat zu starten.")
+                }
+                try await continueInForeground(launch, alwaysConfirm: false)
+            }
+        } else {
+            try await requestToContinueInForeground(launch)
+        }
+        let request = try await chat.assistant.prepare(sessionId: chat.sessionId, runId: id)
+        try Task.checkCancellation()
+        guard router.conversationID == id else { throw CancellationError() }
+        router.open(.conversation(request))
+        handedOff = true
+        return .result(dialog: "Live-Sprachchat wird geöffnet.")
     }
 }
 
+@available(iOS, deprecated: 26.0)
+extension StartMatoLoopConversationIntent: ForegroundContinuableIntent {}
+
 struct MatoLoopShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        AppShortcut(intent: AskMatoLoopIntent(), phrases: ["Frage \(.applicationName)", "\(.applicationName) fragen"],
-                    shortTitle: "MatoLoop fragen", systemImageName: "bubble.left")
-        AppShortcut(intent: StartMatoLoopConversationIntent(), phrases: ["Sprich mit \(.applicationName)", "Sprachgespräch in \(.applicationName) starten"],
-                    shortTitle: "Sprachgespräch starten", systemImageName: "waveform")
-        AppShortcut(intent: SubmitMatoLoopTaskIntent(), phrases: ["Gib \(.applicationName) eine Aufgabe", "Aufgabe an \(.applicationName) übergeben"],
-                    shortTitle: "Aufgabe übergeben", systemImageName: "checklist")
-        AppShortcut(intent: NewMatoLoopChatIntent(), phrases: ["Starte einen neuen Chat in \(.applicationName)", "Neuer Chat in \(.applicationName)"],
-                    shortTitle: "Neuen Chat starten", systemImageName: "square.and.pencil")
-        AppShortcut(intent: OpenMatoLoopSessionIntent(), phrases: ["Session in \(.applicationName) öffnen", "Öffne einen Chat in \(.applicationName)"],
-                    shortTitle: "Session öffnen", systemImageName: "tray")
-        AppShortcut(intent: StartMatoLoopVoiceIntent(), phrases: ["Sprachmodus in \(.applicationName) starten", "Diktat in \(.applicationName) öffnen"],
-                    shortTitle: "Lokales Diktat öffnen", systemImageName: "mic")
+        AppShortcut(intent: MatoLoopDialogIntent(), phrases: [
+            "Frage \(.applicationName)", "\(.applicationName) fragen",
+            "Frag \(.applicationName)", "Frag mal \(.applicationName)",
+            "Eine Frage an \(.applicationName)", "Ich habe eine Frage an \(.applicationName)",
+            "Stelle \(.applicationName) eine Frage", "Kannst du \(.applicationName) mal was fragen"
+        ], shortTitle: "Frage an MatoLoop senden", systemImageName: "bubble.left")
+        AppShortcut(intent: StartMatoLoopConversationIntent(), phrases: [
+            "Sprich mit \(.applicationName)", "Sprachgespräch in \(.applicationName) starten",
+            "Starte ein Sprachgespräch mit \(.applicationName)", "Ich möchte mit \(.applicationName) sprechen",
+            "Starte einen Live-Sprachchat mit \(.applicationName)", "Starte den Sprachassistenten von \(.applicationName)"
+        ], shortTitle: "Sprachgespräch starten", systemImageName: "waveform")
+        AppShortcut(intent: SubmitMatoLoopTaskIntent(), phrases: [
+            "Gib \(.applicationName) eine Aufgabe", "Aufgabe an \(.applicationName) übergeben",
+            "Ich habe eine Aufgabe für \(.applicationName)", "Gib \(.applicationName) einen Auftrag"
+        ], shortTitle: "Aufgabe übergeben", systemImageName: "checklist")
+        AppShortcut(intent: NewMatoLoopChatIntent(), phrases: [
+            "Starte einen neuen Chat in \(.applicationName)", "Neuer Chat in \(.applicationName)",
+            "Erstelle einen neuen Chat in \(.applicationName)"
+        ], shortTitle: "Neuen Chat starten", systemImageName: "square.and.pencil")
+        AppShortcut(intent: OpenMatoLoopSessionIntent(), phrases: [
+            "Session in \(.applicationName) öffnen", "Öffne einen Chat in \(.applicationName)",
+            "Öffne eine Session in \(.applicationName)"
+        ], shortTitle: "Session öffnen", systemImageName: "tray")
     }
 }

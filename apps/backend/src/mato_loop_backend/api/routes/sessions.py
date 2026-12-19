@@ -41,6 +41,7 @@ from mato_loop_backend.agent.run_contracts import AgentRunError
 from mato_loop_backend.agent.run_timing import run_timing_payload
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.api.errors import ApiError
+from mato_loop_backend.auth.sessions import require_login_session
 from mato_loop_backend.chat_history import ChatHistoryError, ChatHistoryService
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session
@@ -74,6 +75,7 @@ from mato_loop_backend.models import (
     MemoryMode,
     Message,
     MessageAttachment,
+    NativePushSubscription,
     Project,
     QueuedAttachment,
     QueuedMessage,
@@ -1342,6 +1344,7 @@ async def _send_message(
     user: UserAccount,
     db: AsyncSession,
     attachments: list[AttachmentInput] | None = None,
+    *, siri_reply: str | None = None,
 ) -> dict[str, Any]:
     try:
         return await session_service.send_message(
@@ -1350,6 +1353,7 @@ async def _send_message(
             user,
             db,
             attachments=attachments,
+            siri_reply=siri_reply,
             owned_session_query=_mutable_session,
             duplicate_submission=_duplicate_submission_response,
             message_serializer=message_payload,
@@ -1358,16 +1362,35 @@ async def _send_message(
         _raise_api_error(exc)
 
 
+async def _siri_reply(request: Request, db: Annotated[AsyncSession, Depends(get_db_session)]) -> str | None:
+    # Missing header: normal push policy. Never redirect a stale device to other installations.
+    value = request.headers.get("X-MatoLoop-Siri-Reply")
+    if value is None or value == "off":
+        return value
+    try:
+        device_id = UUID(value)
+    except ValueError as exc:
+        raise ApiError(422, "validation.invalid", field="X-MatoLoop-Siri-Reply") from exc
+    login = await require_login_session(db, request.cookies.get(get_runtime_config().session_cookie_name))
+    registered = await db.scalar(select(NativePushSubscription.id).where(
+        NativePushSubscription.id == device_id, NativePushSubscription.login_session_id == login.id,
+    ))
+    return str(registered) if registered else "off"
+
+
 @router.post("/{session_id}/messages", status_code=status.HTTP_202_ACCEPTED)
 async def send_message(
     session_id: UUID,
     payload: SendMessageRequest,
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
+    siri_reply: Annotated[str | None, Depends(_siri_reply)] = None,
 ) -> dict[str, Any]:
     if payload.voice_attachment_indices:
         raise ApiError(422, "validation.invalid", field="voiceAttachmentIndices")
-    return await _send_message(session_id, payload, user, db)
+    if siri_reply is not None and payload.enqueue:
+        raise ApiError(422, "validation.invalid", field="enqueue")
+    return await _send_message(session_id, payload, user, db, siri_reply=siri_reply)
 
 
 @router.post("/{session_id}/messages/with-attachments", status_code=status.HTTP_202_ACCEPTED)

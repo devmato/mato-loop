@@ -2320,6 +2320,7 @@ async def send_message(
     owned_session_query,
     duplicate_submission,
     message_serializer: MessageSerializer,
+    siri_reply: str | None = None,
 ) -> dict[str, Any]:
     await db.execute(select(UserAccount.id).where(UserAccount.id == user.id).with_for_update(key_share=True))
     item = await owned_session_query(db, session_id, user.id, for_update=True)
@@ -2380,6 +2381,7 @@ async def send_message(
             run_id=payload.run_id,
             attachments=attachments,
             active_file=await active_file_payload(payload.active_file, item, db),
+            **({"siri_reply": siri_reply} if siri_reply is not None else {}),
             **(
                 {"agent_profile_id_override": requested_profile}
                 if "agent_profile_id" in payload.model_fields_set
@@ -2399,6 +2401,7 @@ async def send_message(
     user_message = await latest_user_message(db, item.id)
     return {
         "runId": str(run.id),
+        **({"siriPush": siri_reply != "off"} if siri_reply is not None else {}),
         "agentProfileId": str(run.agent_profile_id) if run.agent_profile_id else None,
         "modelName": run.model_name,
         **run_timing_payload(run),

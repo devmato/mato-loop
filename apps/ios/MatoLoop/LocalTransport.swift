@@ -44,11 +44,66 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
     let jsName = "MatoDevice"
     let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "open", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getDeviceState", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setPush", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openNotificationSettings", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setCarPlay", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "consumeConversation", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "routerReady", returnType: CAPPluginReturnPromise)
     ]
     @MainActor var present: ((String) -> Void)?
     @MainActor var onRouterReady: (() -> Void)?
+
+    override func load() {
+        super.load()
+        DispatchQueue.main.async {
+            for name in [Push.changed, CarPlayAccess.changed] {
+                NotificationCenter.default.addObserver(self, selector: #selector(self.deviceChanged), name: name, object: nil)
+            }
+        }
+    }
+
+    @objc private func deviceChanged(_ notification: Notification) {
+        notifyListeners("deviceStateChanged", data: [:])
+    }
+
+    @MainActor private func resolveState(_ call: CAPPluginCall) async {
+        let push = Push.shared
+        let permission = await push.permission()
+        call.resolve(["permission": permission, "pushEnabled": push.enabled, "pushRegistered": push.registered,
+                      "pushStatus": push.message(permission: permission), "carPlayAvailable": CarPlayAccess.isAvailable,
+                      "carPlayEnabled": CarPlayAccess.isEnabled])
+    }
+
+    @objc func getDeviceState(_ call: CAPPluginCall) {
+        Task { @MainActor in await self.resolveState(call) }
+    }
+
+    @objc func setPush(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            guard let enabled = call.getBool("enabled") else { call.reject("Missing push state"); return }
+            await Push.shared.setEnabled(enabled)
+            await self.resolveState(call)
+        }
+    }
+
+    @objc func openNotificationSettings(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            guard let url = URL(string: UIApplication.openNotificationSettingsURLString),
+                  await UIApplication.shared.open(url) else { call.reject("Settings unavailable"); return }
+            call.resolve()
+        }
+    }
+
+    @objc func setCarPlay(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            guard let enabled = call.getBool("enabled") else { call.reject("Missing CarPlay state"); return }
+            do {
+                if enabled { try await CarPlayAccess.enable() } else { CarPlayAccess.disable() }
+                await self.resolveState(call)
+            } catch { call.reject("CarPlay unavailable") }
+        }
+    }
 
     @objc func consumeConversation(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
@@ -81,9 +136,13 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
         guard InstanceStore.current == self, UIApplication.shared.isProtectedDataAvailable else { throw APIClient.Failure.changedSession }
         guard next != SessionCookie.read(self) else { return }
         CarPlayAccess.disable()
+        ShareAccess.clear()
         guard SessionCookie.save(next, for: self) else { throw APIClient.Failure.changedSession }
         Push.shared.cookieLost()
-        if next != nil { Push.shared.sync() }
+        if next != nil {
+            Push.shared.sync()
+            Task { await ShareAccess.refresh() }
+        }
     }
 
     func session(from cookies: [HTTPCookie]) throws -> SessionCookie {

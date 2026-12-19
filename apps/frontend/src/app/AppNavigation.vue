@@ -237,8 +237,6 @@
               <SidebarNavItem icon="tune" label="Einstellungen" to="/settings" v-close-popup @click="closeDrawerOnMobile" />
               <template v-if="device">
                 <SidebarNavItem icon="dns" label="Serververbindung" v-close-popup @click="device.open({ screen: 'settings' })" />
-                <SidebarNavItem icon="mic" label="Lokales Diktat" v-close-popup @click="device.open({ screen: 'voice' })" />
-                <SidebarNavItem icon="inbox" label="Geteilte Inhalte" v-close-popup @click="device.open({ screen: 'inbox' })" />
               </template>
               <SidebarNavItem icon="manage_accounts" label="Konto" v-close-popup @click="openAccountDialog" />
               <SidebarNavItem :icon="$q.dark.isActive ? 'light_mode' : 'dark_mode'" :label="$q.dark.isActive ? 'Heller Modus' : 'Dunkler Modus'" v-close-popup @click="$q.dark.toggle()" />

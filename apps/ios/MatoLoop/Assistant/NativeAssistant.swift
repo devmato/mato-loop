@@ -20,16 +20,17 @@ struct NativeAssistant {
         let runId: UUID
     }
 
-    enum Delivery { case preview, question, task }
+    enum Delivery { case question, task }
 
     enum Outcome: Sendable {
-        case accepted, statusUnknown
+        case accepted(push: Bool), statusUnknown
         case answer(String), longAnswer, continuing, approval, input, failed, cancelled, notConfirmed
 
         var text: String {
             switch self {
             case let .answer(text): text
-            case .accepted: "Aufgabe angenommen. Das Ergebnis findest du im Chat."
+            case .accepted(true): "Übergeben. MatoLoop meldet sich, wenn die Antwort da ist."
+            case .accepted(false): "Übergeben. Die Antwort findest du im Chat."
             case .statusUnknown: "Die Anfrage wurde angenommen. Der aktuelle Stand ist nicht abrufbar. Prüfe den Chat, bevor du sie erneut sendest."
             case .longAnswer: "Die Antwort ist fertig. Öffne die Session, um sie zu lesen."
             case .continuing: "Die Anfrage läuft auf dem Server weiter. Öffne die Session für den aktuellen Stand."
@@ -59,7 +60,7 @@ struct NativeAssistant {
     private struct Identity: Decodable { let userId: UUID }
     private struct PersonalChat: Decodable { let sessionId: UUID? }
     private struct SessionPage: Decodable { let items: [Session]; let nextCursor: String? }
-    private struct Accepted: Decodable { let runId: UUID }
+    private struct Accepted: Decodable { let runId: UUID; let siriPush: Bool? }
     private struct Run: Decodable { let id: UUID; let sessionId: UUID; let status: String }
     private struct MessagePage: Decodable {
         struct Message: Decodable {
@@ -131,6 +132,18 @@ struct NativeAssistant {
         return result.sessionId
     }
 
+    func canStartConversation(in sessionId: UUID) async throws -> Bool {
+        struct VoiceState: Decodable {
+            struct Model: Decodable { let id: UUID }
+            let defaultModelId: UUID?
+            let models: [Model]
+        }
+        let data = try await api.get("/api/sessions/\(sessionId.uuidString.lowercased())/voice")
+        try checkOrigin()
+        let state = try JSONDecoder().decode(VoiceState.self, from: data)
+        return state.models.contains { state.defaultModelId == nil || $0.id == state.defaultModelId }
+    }
+
     func prepare(sessionId: UUID? = nil, runId: UUID = UUID()) async throws -> Request {
         try checkOrigin()
         if let sessionId { return Request(scope: scope, sessionId: sessionId, runId: runId) }
@@ -141,42 +154,33 @@ struct NativeAssistant {
         return Request(scope: scope, sessionId: sessionId, runId: runId)
     }
 
-    func send(_ request: Request, text: String, draft: ShareInbox.Draft? = nil, retry: Bool = false,
-              delivery: Delivery = .preview, onAccepted: () -> Void = {}) async throws -> Outcome {
+    func send(_ request: Request, text: String, delivery: Delivery) async throws -> Outcome {
         try Task.checkCancellation()
         guard scope == request.scope else { throw Failure.changedScope }
         try checkOrigin()
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasFiles = draft?.items.contains { $0.kind == .file } ?? false
-        guard !content.isEmpty || hasFiles else { throw Failure.empty }
+        guard !content.isEmpty else { throw Failure.empty }
         guard content.utf8.count <= 200_000 else { throw Failure.tooLong }
         let path = "/api/sessions/\(request.sessionId.uuidString.lowercased())"
         let runPath = "\(path)/runs/\(request.runId.uuidString.lowercased())"
         let payload: [String: Any] = ["content": content, "run_id": request.runId.uuidString.lowercased()]
-        if retry, (try? await readRun(runPath, request)) != nil {
-            onAccepted()
-            return await outcome(runPath, sessionPath: path, request: request, delivery: delivery)
-        }
-        let upload = try hasFiles ? draft.map { try Self.multipart($0, payload: payload) } : nil
+        let siriReply = delivery == .task ? await Push.shared.siriReplyTarget(for: scope.origin) : nil
         try Task.checkCancellation()
         try checkOrigin()
+        var push = false
         do {
-            let data: Data
-            if let upload {
-                data = try await api.post("\(path)/messages/with-attachments", multipartBody: upload.body, boundary: upload.boundary)
-            } else {
-                data = try await api.post("\(path)/messages", body: payload)
-            }
+            let data = try await api.post("\(path)/messages", body: payload, siriReply: siriReply)
             let accepted = try JSONDecoder().decode(Accepted.self, from: data)
             guard accepted.runId == request.runId else { throw Failure.invalidResponse }
+            push = accepted.siriPush == true
         } catch let error as APIClient.Failure where error.isRejection {
             throw error
         } catch {
             // The POST might have committed even if its response was lost. Never replay it automatically.
             guard !Task.isCancelled, (try? await readRun(runPath, request)) != nil else { return .notConfirmed }
         }
-        onAccepted()
-        return await outcome(runPath, sessionPath: path, request: request, delivery: delivery)
+        if delivery == .task { return .accepted(push: push) }
+        return await outcome(runPath, sessionPath: path, request: request)
     }
 
     private func checkOrigin() throws {
@@ -191,10 +195,9 @@ struct NativeAssistant {
         return run
     }
 
-    private func outcome(_ runPath: String, sessionPath: String, request: Request, delivery: Delivery) async -> Outcome {
-        if delivery == .task { return .accepted }
+    private func outcome(_ runPath: String, sessionPath: String, request: Request) async -> Outcome {
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(delivery == .question ? 15 : 5)
+        let deadline = clock.now + .seconds(15)
         while clock.now < deadline, !Task.isCancelled {
             do {
                 switch try await readRun(runPath, request).status {
@@ -207,7 +210,7 @@ struct NativeAssistant {
                             && $0.generationStatus == "completed" && ($0.toolCalls?.isEmpty ?? true)
                             && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     })?.content else { return .longAnswer }
-                    return delivery == .question || text.count <= 500 ? .answer(text) : .longAnswer
+                    return .answer(text)
                 case "waiting_approval": return .approval
                 case "waiting_input": return .input
                 case "failed": return .failed
@@ -220,35 +223,6 @@ struct NativeAssistant {
         return .continuing
     }
 
-    private static func multipart(_ draft: ShareInbox.Draft, payload: [String: Any]) throws -> (body: Data, boundary: String) {
-        let folder = try ShareInbox.folder(for: draft.id)
-        try ShareInbox.validate(draft, in: folder)
-        let boundary = "MatoLoop-\(UUID().uuidString)"
-        var data = Data()
-        func line(_ value: String) { data.append(contentsOf: value.utf8); data.append(contentsOf: [13, 10]) }
-        line("--\(boundary)")
-        line("Content-Disposition: form-data; name=\"payload\"")
-        line("")
-        data.append(try JSONSerialization.data(withJSONObject: payload))
-        line("")
-        for (index, item) in draft.items.enumerated() where item.kind == .file {
-            let safe = item.value.components(separatedBy: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "\"/\\"))).joined(separator: "_")
-            let mime = item.mimeType ?? "application/octet-stream"
-            let safeMime = mime.range(of: #"\A[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+\z"#, options: .regularExpression) == nil
-                ? "application/octet-stream" : mime
-            let dataPart = try ShareInbox.readFile(ShareInbox.file(in: folder, at: index), maximum: item.byteCount ?? 0)
-            guard dataPart.count == item.byteCount else { throw ShareInbox.Failure.invalid }
-            line("--\(boundary)")
-            line("Content-Disposition: form-data; name=\"attachments\"; filename=\"\(safe)\"")
-            line("Content-Type: \(safeMime)")
-            line("")
-            data.append(dataPart)
-            line("")
-        }
-        line("--\(boundary)--")
-        return (data, boundary)
-    }
-
     static func message(for error: Error) -> String {
         switch error {
         case APIClient.Failure.runActive: return "In diesem Chat läuft bereits eine Anfrage. Die neue Nachricht wurde nicht gesendet."
@@ -258,7 +232,6 @@ struct NativeAssistant {
         default: break
         }
         if let failure = error as? Failure, let description = failure.errorDescription { return description }
-        if let failure = error as? ShareInbox.Failure { return failure.userMessage }
         return "MatoLoop ist nicht erreichbar oder du bist nicht angemeldet. Prüfe die Verbindung und deine Anmeldung in der App."
     }
 }

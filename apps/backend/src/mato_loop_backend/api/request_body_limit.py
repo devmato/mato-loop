@@ -105,7 +105,7 @@ def _request_limit(scope: Scope) -> int | None:
         return QUESTION_ANSWERS_REQUEST_LIMIT
     if path == "/api/media/transcriptions":
         return TRANSCRIPTION_REQUEST_LIMIT
-    if path == "/api/sessions/with-attachments":
+    if path in {"/api/sessions/with-attachments", "/api/ios-share/send"}:
         return SESSION_ATTACHMENTS_REQUEST_LIMIT
     if path == "/api/workspace/files":
         return WORKSPACE_UPLOAD_REQUEST_LIMIT

@@ -221,6 +221,35 @@ extension WebClient: WKDownloadDelegate {
 
 struct WebPane: UIViewRepresentable {
     let client: WebClient
-    func makeUIView(context: Context) -> WKWebView { client.view }
-    func updateUIView(_ view: WKWebView, context: Context) {}
+
+    func makeUIView(context: Context) -> UIView {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return client.view }
+        return PhoneWebContainer(webView: client.view)
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
+}
+
+// Keep fixed controls and web dialogs inside the same viewport, without adding CSS insets.
+private final class PhoneWebContainer: UIView {
+    private var pageColor: NSKeyValueObservation?
+
+    init(webView: WKWebView) {
+        super.init(frame: .zero)
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
+            // When hidden, the keyboard guide already ends at the home indicator's safe edge.
+            webView.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor)
+        ])
+        pageColor = webView.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak self] view, _ in
+            self?.backgroundColor = view.underPageBackgroundColor
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 }

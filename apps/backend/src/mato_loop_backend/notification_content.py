@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from markdown_it import MarkdownIt
@@ -27,13 +28,26 @@ def _token_text(token: Token) -> str:
     return ""
 
 
-def notification_body_preview(body: str | None, *, limit: int = 500, omit_code_blocks: bool = False) -> str | None:
+def _spoken_parts(tokens: list[Token]):
+    in_table = False
+    for token in tokens:
+        if token.type == "table_open":
+            in_table = True
+        elif token.type == "table_close":
+            in_table = False
+        elif not in_table and token.type == "inline":
+            yield re.sub(r"(?:https?://|www\.)\S+", "", _token_text(token), flags=re.IGNORECASE)
+
+
+def notification_body_preview(body: str | None, *, limit: int = 500, omit_code_blocks: bool = False,
+                              spoken: bool = False) -> str | None:
     if not body:
         return None
-    text = " ".join(
-        " ".join(_token_text(token) for token in _MARKDOWN.parse(canonical_assistant_content(body))
-                 if not omit_code_blocks or token.type not in {"fence", "code_block"}).split()
+    tokens = _MARKDOWN.parse(canonical_assistant_content(body))
+    parts = _spoken_parts(tokens) if spoken else (
+        _token_text(token) for token in tokens if not omit_code_blocks or token.type not in {"fence", "code_block"}
     )
+    text = " ".join(" ".join(parts).split())
     if len(text) > limit:
         prefix = text[:limit - 1]
         if not text[limit - 1].isspace():

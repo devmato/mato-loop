@@ -8,6 +8,8 @@ enum PushPreview {
         let body: String
         let category: String
         let action: String?
+        let target: [String: String]?
+        let refs: [String]?
     }
 
     private struct Binding: Codable {

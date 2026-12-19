@@ -37,6 +37,38 @@ from mato_loop_backend.web_push import WebPushSessionTarget
 _TOKEN = "01ab" * 16
 
 
+def test_siri_preview_skips_tables_code_and_spoken_urls():
+    text = "**Morgen** trocken.\n\n| Zeit | Grad |\n| --- | --- |\n| 12 Uhr | 8 |\n\n```\nsecret\n```\n\n[Quelle](https://example.org) https://example.org/details"
+    assert push_content.notification_body_preview(text, spoken=True) == "Morgen trocken. Quelle"
+
+
+async def test_siri_push_targets_only_registered_requesting_device_even_during_pause(monkeypatch, configured, tmp_path):
+    owner, device, other, session, message = [uuid4() for _ in range(5)]
+    delivery = apns.PreparedNativePush(owner, configured.settings, configured.key, (other, device))
+    cipher = CredentialCipher(tmp_path / "siri.key")
+    monkeypatch.setattr(apns, "CredentialCipher", lambda: cipher)
+    monkeypatch.setattr(apns, "push_pause_remaining", lambda _: 120)
+    monkeypatch.setattr(apns.NativePushService, "prepare_delivery", AsyncMock(return_value=delivery))
+    snapshot = push_content.Snapshot((), "Antwort im Chat", "Chat", "Private answer", session_id=session)
+    monkeypatch.setattr(apns, "siri_snapshot", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(notifications.NotificationService, "unread_count", AsyncMock(return_value=0))
+    db = AsyncMock(spec=AsyncSession)
+    db.__aenter__.return_value = db
+    db.scalar.return_value = NativePushSubscription(encrypted_token=cipher.encrypt({"token": _TOKEN, "interactive": True}))
+    monkeypatch.setattr(apns, "AsyncSessionFactory", lambda: db)
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.post.return_value = SimpleNamespace(status_code=200, http_version=CurlHttpVersion.V2_0)
+    monkeypatch.setattr(apns, "CurlSession", MagicMock(return_value=client))
+    await apns.NativePushService.send_siri_reply(owner, device, session, message)
+    await apns.NativePushService.send_siri_reply(owner, uuid4(), session, message)
+    db.scalar.return_value = None
+    await apns.NativePushService.send_siri_reply(owner, device, session, message)
+    client.post.assert_awaited_once()
+    payload = client.post.call_args.kwargs["json"]
+    assert payload["subscriptionId"] == str(device) and "Private answer" not in json.dumps(payload)
+
+
 @pytest.fixture
 def configured(monkeypatch, tmp_path):
     key = ec.generate_private_key(ec.SECP256R1())
@@ -99,7 +131,6 @@ async def test_direct_transport_and_stale_token_cleanup(monkeypatch, tmp_path, c
     assert client.post.call_args.kwargs["json"] == {
         "aps": {"alert": {"title": "MatoLoop", "body": "Du hast eine neue Benachrichtigung."}},
         "subscriptionId": str(delivery.subscription_ids[0]),
-        "target": {"type": "session", "sessionId": str(session_id)},
     }
     assert result == apns.NativePushResult(1, int(status == 200))
     assert db.commit.await_count == int(pruned)
@@ -123,9 +154,14 @@ async def test_focus_during_registration_lookup_blocks_only_automatic_push(monke
     client.post.return_value = SimpleNamespace(status_code=200, http_version=CurlHttpVersion.V2_0)
     monkeypatch.setattr(apns, "AsyncSessionFactory", lambda: db)
     monkeypatch.setattr(apns, "CurlSession", MagicMock(return_value=client))
-    monkeypatch.setattr(apns, "CredentialCipher", MagicMock(return_value=MagicMock(decrypt=lambda _: {"token": _TOKEN})))
+    registration = {"token": _TOKEN, "interactive": True}
+    monkeypatch.setattr(apns, "CredentialCipher", MagicMock(return_value=MagicMock(decrypt=lambda _: registration)))
     await apns.NativePushService.send(delivery, None, test=manual_test)
     assert client.post.await_count == int(manual_test)
+    await apns.NativePushService.send(delivery, None, sync=True)
+    sent = client.post.await_args.kwargs
+    assert (sent["headers"]["apns-push-type"], sent["headers"]["apns-priority"]) == ("background", "5")
+    assert sent["json"] == {"aps": {"content-available": 1}, "subscriptionId": str(delivery.subscription_ids[0]), "sync": True}
 
 
 async def test_native_delivery_uses_existing_batch_without_web_push(monkeypatch):
@@ -133,16 +169,19 @@ async def test_native_delivery_uses_existing_batch_without_web_push(monkeypatch)
     notice = Notification(id=uuid4(), user_id=user_id, session_id=uuid4(), kind="session.response")
     db = AsyncMock(spec=AsyncSession)
     db.__aenter__.return_value = db
-    db.scalars.return_value = MagicMock(all=MagicMock(return_value=[notice]))
+    other = Notification(id=uuid4(), user_id=user_id, session_id=uuid4(), kind="session.response")
+    db.scalars.return_value = MagicMock(all=MagicMock(return_value=[notice, other]))
     delivery = object()
     monkeypatch.setattr(notifications, "AsyncSessionFactory", lambda: db)
     monkeypatch.setattr(notifications, "push_pause_remaining", lambda _: 0)
     monkeypatch.setattr(notifications.WebPushService, "prepare_delivery", AsyncMock(return_value=None))
     monkeypatch.setattr(apns.NativePushService, "prepare_delivery", AsyncMock(return_value=delivery))
     monkeypatch.setattr(apns.NativePushService, "send", send := AsyncMock())
-    await notifications._send_pending_push(user_id, {notice.id: True})
-    send.assert_awaited_once_with(delivery, WebPushSessionTarget(type="session", sessionId=notice.session_id),
-                                  silent=True, notices={notice.id})
+    await notifications._send_pending_push(user_id, {notice.id: True, other.id: False})
+    assert send.await_count == 2
+    for item in (notice, other):
+        send.assert_any_await(delivery, WebPushSessionTarget(type="session", sessionId=item.session_id),
+                              silent=item is notice, notices={item.id})
 
 
 async def test_cookie_api_registration_replacement_rotation_and_logout(request, monkeypatch, tmp_path, configured):
@@ -240,6 +279,67 @@ async def test_cookie_api_registration_replacement_rotation_and_logout(request, 
                 **payload, "interactive": True, "previewKey": preview,
             })
             assert registration.status_code == 204 and registration.headers["X-MatoLoop-Push-Version"] == "1"
+            from starlette.requests import Request
+
+            from mato_loop_backend.api.routes.sessions import _siri_reply
+            from mato_loop_backend.models import AgentRun, ChatSession, Message
+
+            def siri_request(index):
+                return Request({"type": "http", "headers": [
+                    (b"x-matoloop-siri-reply", str(registration_id).encode()),
+                    (b"cookie", f"{config.session_cookie_name}={logins[index]}".encode()),
+                ]})
+
+            async with factory() as db:
+                assert await _siri_reply(siri_request(1), db) == "off"
+                bound = await _siri_reply(siri_request(0), db)
+                assert bound == str(registration_id)
+                chat = ChatSession(user_id=users[0].id, title="Chat")
+                db.add(chat)
+                await db.flush()
+                run_id = uuid4()
+                question = Message(session_id=chat.id, role="user", content="Test", provider_data={
+                    "_matoloop": {"requestId": str(run_id), "siriReply": bound},
+                })
+                answer = Message(session_id=chat.id, role="assistant", content="**Vier**", provider_data={
+                    "_matoloop": {"runId": str(run_id)},
+                })
+                db.add_all([question, answer])
+                await db.flush()
+                db.add(AgentRun(id=run_id, session_id=chat.id, status="completed", input_message_id=question.id,
+                                result_message_id=answer.id))
+                await db.commit()
+                spoken = await push_content.siri_snapshot(db, users[0].id, chat.id, answer.id)
+                assert spoken.body == "Vier" and not spoken.category
+                assert await push_content.siri_snapshot(db, users[1].id, chat.id, answer.id) is None
+            with monkeypatch.context() as scoped:
+                scoped.setattr(notifications, "AsyncSessionFactory", factory)
+                scoped.setattr(apns.NativePushService, "send_siri_reply", direct := AsyncMock())
+                scoped.setattr(notifications.NotificationService, "_dispatch_push", ordinary := AsyncMock())
+                await notifications.NotificationService.deliver_message_after_commit(answer.id)
+                await notifications.NotificationService.deliver_message_after_commit(answer.id)
+                direct.assert_awaited_once_with(users[0].id, registration_id, chat.id, answer.id, notice=False)
+                direct.reset_mock()
+                # A requested agent notice replaces the completion, including while another client is active.
+                async with factory() as db:
+                    run_id = uuid4()
+                    prompt = Message(session_id=chat.id, role="user", content="Notify", provider_data={
+                        "_matoloop": {"requestId": str(run_id), "siriReply": bound},
+                    })
+                    final = Message(session_id=chat.id, role="assistant", content="Done")
+                    alert = Notification(user_id=users[0].id, session_id=chat.id, title="Test", body="Done",
+                                         kind="agent.notice", deduplication_key=f"tool:{run_id}")
+                    db.add_all([prompt, final, alert])
+                    await db.flush()
+                    db.add(AgentRun(id=run_id, session_id=chat.id, status="completed", input_message_id=prompt.id,
+                                    result_message_id=final.id, notice_id=alert.id))
+                    await db.commit()
+                    await notifications.NotificationService.deliver_after_commit(alert.id)
+                    await notifications.NotificationService.deliver_message_after_commit(final.id)
+                    direct.assert_awaited_once_with(users[0].id, registration_id, chat.id, alert.id, notice=True)
+                    await db.delete(alert)
+                    await db.commit()
+                ordinary.assert_not_awaited()
             async with factory() as db:
                 device = await db.get(NativePushSubscription, registration_id)
                 assert preview.encode() not in device.encrypted_token
