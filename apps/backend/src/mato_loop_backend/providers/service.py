@@ -571,6 +571,10 @@ class PreparedRequest:
     def request(self) -> ProviderRequest:
         return deepcopy(self._request)
 
+    def marked_messages(self, *markers: str) -> list[dict[str, Any]]:
+        """Copy only the messages needed for recording context updates, in wire order."""
+        return deepcopy([message for message in self._request.messages if any(key in message for key in markers)])
+
     def request_for_transport(self) -> ProviderRequest:
         if any((saved := message.get("_host_context_destination")) and saved != self.replay_binding
                for message in self._request.messages):
@@ -1038,7 +1042,9 @@ class ProviderService:
         )
         if prepared_request is not None and prepared is not prepared_request:
             raise RuntimeError("Chat request inputs changed after context preparation")
-        request = prepared.request_for_transport()
+        # Only the private request snapshot crosses the thread boundary, never the database session.
+        request = (await asyncio.to_thread(prepared.request_for_transport) if prepared_request is not None
+                   else prepared.request_for_transport())
         request.turn_state = turn_state
         request.usage_context = usage_context
         snapshot = None

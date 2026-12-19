@@ -482,7 +482,8 @@ def record_context_updates(records: list[Message], updates: list[dict]) -> None:
 
 def freeze_turn_context(records: list[Message], projection: ContextProjection, turn_metadata: dict[UUID, dict]) -> None:
     record_context_updates(records, projection.context_updates)
-    sent = projection.prepared_request.request.messages if projection.prepared_request is not None else []
+    sent = (projection.prepared_request.marked_messages(_CONTEXT_UPDATE, agent_projection.SKILL_CHECKPOINT_MARKER)
+            if projection.prepared_request is not None else [])
     record_context_updates(records, transmitted_context_updates(sent))
     for record in records:
         updates = turn_metadata.get(record.id, {})

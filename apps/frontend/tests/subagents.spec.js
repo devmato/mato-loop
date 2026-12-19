@@ -471,6 +471,16 @@ describe('read-only subagents', () => {
     expect(store.current.messages).toEqual([message])
   })
 
+  it('refreshes children once when the parent stream opens and replays its snapshot', async () => {
+    await store.loadChildren('parent')
+    const load = vi.spyOn(store, 'loadChildren')
+    chat.watchRun('parent', 'parent-run', { status: 'queued' })
+    const source = EventSourceMock.instances[0]
+    source.onopen()
+    source.emit('run.snapshot', { events: [] })
+    expect(load).toHaveBeenCalledOnce()
+  })
+
   it('keeps the parent stream and draft independent and routes child requests to the main lists', async () => {
     chat.current = { id: 'parent', messages: [] }
     chat.selectedSessionId = 'parent'

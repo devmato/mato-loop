@@ -1680,13 +1680,19 @@ class AgentRuntime:
         # would discard for already populated instances in this same session.
         fields = (Message.content, Message.provider_data, Message.tool_calls, Message.public_reasoning)
         loaded = [item.id for item in previous or () if item in db and all(field.key in vars(item) for field in fields)]
-        # One join rather than searching an array of IDs for every column and row.
-        known = func.unnest(cast(loaded, ARRAY(Message.id.type))).table_valued("id").render_derived()
-        query = query.outerjoin(known, known.c.id == Message.id)
-        reuse = known.c.id.is_not(None)
+        if loaded:
+            # One join rather than searching an array of IDs for every column and row.
+            known = func.unnest(cast(loaded, ARRAY(Message.id.type))).table_valued("id").render_derived()
+            query = query.outerjoin(known, known.c.id == Message.id)
+            reuse = known.c.id.is_not(None)
+            columns = (case((~(covered | reuse), Message.content)), *(case((reuse, None), else_=field) for field in fields[1:]))
+        else:
+            # On the first pass only the body needs conditional loading. Let the ORM load JSON directly.
+            fields = (Message.content,)
+            columns = (case((~covered, Message.content)),)
         query = query.where(host["projectDirectoryNotice"].as_boolean().is_distinct_from(True)).options(
             *(defer(field) for field in fields),
-        ).add_columns(case((~(covered | reuse), Message.content)), *(case((reuse, None), else_=field) for field in fields[1:]))
+        ).add_columns(*columns)
         records = []
         async for message, *values in await db.stream(query.execution_options(yield_per=256)):
             for field, value in zip(fields, values, strict=True):

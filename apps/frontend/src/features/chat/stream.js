@@ -102,7 +102,7 @@ export const streamActions = {
         ? run.status : 'preparing_context'
       source.onopen = () => {
         if (this.eventSource !== source) return
-        if (useSubagentStore().parentId === sessionId) void useSubagentStore().loadChildren()
+        // The initial snapshot or terminal event refreshes the child list.
         this.reconnectAttempts = 0
         if (this.activity.phase === 'reconnecting') {
           this.setActivity(resumedPhase, { ...run, startedAt: run.createdAt })
