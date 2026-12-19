@@ -20,10 +20,12 @@ from mato_loop_backend.models import (
     VoiceDelegation,
     VoiceOperation,
 )
+from mato_loop_backend.providers.adaptive_config import resolve_targets
 from mato_loop_backend.sessions import service
 from mato_loop_backend.sessions.contracts import ActiveFileContext
 from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.sessions.state import session_work_blocked
+from mato_loop_backend.sessions.trust import handoff_model_binding
 from mato_loop_backend.settings import apply_session_ai, load_effective_ai
 from mato_loop_backend.settings.models import TrustLevel
 from mato_loop_backend.voice.approvals import voice_approval_allowed
@@ -131,6 +133,18 @@ async def submit(
             if ai._model_selection_required:
                 raise service.SessionServiceError(409, "session.modelSelectionRequired")
             model_id = ai.default_model_id
+            # Adaptive changes the run's target, not the session's selection.
+            if route := host.get("adaptive"):
+                model = service.model_for_session(ai, model_id)
+                provider = service.provider_for_session(ai, model)
+                if (not provider or provider.adapter_type != "adaptive" or route.get("virtualId") != str(model_id)
+                        or host.get("adaptiveBinding") != handoff_model_binding(model, provider)
+                        or route.get("targetId") != str(run.model_config_id)):
+                    return await _finish(db, operation_id, {"requiresUi": True})
+                try:
+                    model_id = resolve_targets(ai, provider, model)[route["tier"]][0].id
+                except (KeyError, ValueError):
+                    return await _finish(db, operation_id, {"requiresUi": True})
         if (run.model_config_id != model_id or run.agent_profile_id != source.agent_profile_id
                 or host.get("voiceProtection") != voice_protection or host.get("voice") is not True):
             return await _finish(db, operation_id, {"requiresUi": True})

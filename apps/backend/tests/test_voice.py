@@ -365,12 +365,26 @@ def test_internal_voice_preserves_short_words_but_ignores_noise():
     assert not any(voice._noise(text) for text in ("Ja", "Nein!", "Stopp", "Spiele [Musik]", "7"))
 
 
-@pytest.mark.parametrize("external", [False, True])
-async def test_voice_uses_chat_run_and_speaks_result_once_when_idle(voice_db, skill_library, monkeypatch, external):
+@pytest.mark.parametrize("mode", ["internal", "external", "adaptive"])
+async def test_voice_uses_chat_run_and_speaks_result_once_when_idle(voice_db, skill_library, monkeypatch, mode):
     from mato_loop_backend.providers.base import ProviderResult
 
     tree = voice_db
     prompts = ["*puff*", "Wie wird das Wetter?", "In Bonn."]
+    external = mode != "internal"
+    if mode == "adaptive":
+        async with tree.factory() as db:
+            settings = await SettingsStore.load(db, AiProviderSettings)
+            target = {"model_id": str(settings.models[1].id)}
+            owner = LlmProviderConfig(name="Router", adapter_type="adaptive", config={"classifier": target})
+            virtual = ModelConfig(provider_id=owner.id, model_id="auto", config=dict.fromkeys(("fast", "thorough", "expert"), target))
+            settings.providers.append(owner)
+            settings.models.append(virtual)
+            await SettingsStore.save(db, settings)
+            session = await db.get(ChatSession, tree.session.id)
+            session.model_config_id = virtual.id
+            await db.commit()
+        monkeypatch.setattr("mato_loop_backend.agent.adaptive.adaptive_classifier.classify", AsyncMock(return_value=1))
     live, _ = await (begin(tree) if external else _start_internal_voice(tree))
     monkeypatch.setattr(internal_voice, "AsyncSessionFactory", tree.factory)
     monkeypatch.setattr(lemonade, "transcribe_audio", AsyncMock(side_effect=prompts))
@@ -424,6 +438,9 @@ async def test_voice_uses_chat_run_and_speaks_result_once_when_idle(voice_db, sk
         run = await db.get(AgentRun, task.run_id)
         assert run.agent_profile_id == tree.session.agent_profile_id
         settings = await SettingsStore.load(db, AiProviderSettings)
+        if mode == "adaptive":
+            assert run.model_config_id == virtual.id
+            await AgentRuntime._prepare_run(db, run, input_message=await db.get(Message, run.input_message_id))
         assert run.model_config_id == settings.models[1].id
         run.status = "running"
         db.add(Message(session_id=tree.session.id, role="assistant", content="Ich schaue nach.", trust_level=run.trust_level,
