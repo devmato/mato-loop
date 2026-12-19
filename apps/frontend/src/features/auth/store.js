@@ -16,6 +16,8 @@ function identityFrom(data, authenticated = data.authenticated) {
     performanceDiagnosticsEnabled: (data.performanceDiagnosticsEnabled ?? data.performance_diagnostics_enabled) === true,
     hasLocalPassword: data.hasLocalPassword ?? data.has_local_password ?? true,
     modelTrustEnabled: data.modelTrustEnabled ?? data.model_trust_enabled ?? true,
+    blockPublicChatInPrivateSessions: data.blockPublicChatInPrivateSessions ?? data.block_public_chat_in_private_sessions ?? false,
+    hideSessionTrust: data.hideSessionTrust ?? data.hide_session_trust ?? false,
     warnChatInteractivePreview: !authenticated || (data.warnChatInteractivePreview ?? data.warn_chat_interactive_preview) !== false,
     warnFileHtmlPreview: !authenticated || (data.warnFileHtmlPreview ?? data.warn_file_html_preview) !== false
   }
@@ -45,6 +47,8 @@ export const useAuthStore = defineStore('auth', {
     performanceDiagnosticsEnabled: false,
     hasLocalPassword: true,
     modelTrustEnabled: true,
+    blockPublicChatInPrivateSessions: false,
+    hideSessionTrust: false,
     warnChatInteractivePreview: true,
     warnFileHtmlPreview: true
   }),

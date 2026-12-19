@@ -3605,15 +3605,20 @@ async def test_attachment_only_message_starts_run(monkeypatch) -> None:
     assert result["message"]["content"] == ""
 
 
-async def test_session_can_switch_to_public_model(monkeypatch) -> None:
+@pytest.mark.parametrize("separate, block, trust", [(True, False, "private"), (True, True, "private"),
+                                                  (False, True, "private"), (True, True, "public")])
+async def test_session_can_switch_to_public_model(monkeypatch, separate, block, trust) -> None:
     user = _user()
     provider = LlmProviderConfig(name="Cloud", adapter_type="openai-compatible")
     public_model = ModelConfig(provider_id=provider.id, model_id="public")
     settings = AiSettings(providers=[provider], models=[public_model])
+    general = GeneralSettings(modelTrustEnabled=separate, blockPublicChatInPrivateSessions=block)
+    monkeypatch.setattr(SettingsStore, "load_optional", AsyncMock(side_effect=lambda db, kind, **kw: general if kind is GeneralSettings else None))
     session = ChatSession(
         id=uuid4(),
         user_id=user.id,
         title="Privat gestartet",
+        trust_level=trust,
         model_config_id=None,
         memory_mode="disabled",
     )
@@ -3626,12 +3631,13 @@ async def test_session_can_switch_to_public_model(monkeypatch) -> None:
     db.scalar.side_effect = [session.id, session, False, None]
     db.scalars.return_value = MagicMock(all=lambda: [])
 
-    await update_session(
-        session.id,
-        SessionUpdateRequest(model_id=public_model.id),
-        user,
-        db,
-    )
+    payload = SessionUpdateRequest(model_id=public_model.id)
+    if separate and block and trust == "private":
+        with pytest.raises(ApiError, match="session.privateModelRequired"):
+            await update_session(session.id, payload, user, db)
+        db.commit.assert_not_awaited()
+        return
+    await update_session(session.id, payload, user, db)
 
     assert session.model_config_id == public_model.id
 

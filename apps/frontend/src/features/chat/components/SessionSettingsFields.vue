@@ -18,7 +18,7 @@
           <DirectoryField />
         </div>
         <MemoryField v-if="has('memory')" />
-        <TrustField v-if="has('trust') && auth.modelTrustEnabled" />
+        <TrustField v-if="has('trust')" />
         <WebSearchField v-if="has('webSearch')" />
       </div>
     </section>
@@ -41,7 +41,7 @@
       <ComputerField v-if="has('computer')" />
       <DirectoryField v-if="has('computer') && !compact" />
       <MemoryField v-if="has('memory')" />
-      <TrustField v-if="has('trust') && auth.modelTrustEnabled" />
+      <TrustField v-if="has('trust')" />
       <WebSearchField v-if="has('webSearch')" />
     </template>
     <ExecutionAgentDirectoryPickerDialog
@@ -67,7 +67,7 @@ import { useIntegrationStore } from 'stores/integrations'
 import { useProviderStore } from 'stores/providers'
 import { apiErrorMessage } from 'src/utils/api-errors'
 import { modelReasoningEffortOptions, reasoningEffortLabel } from 'src/features/providers/model-runtime'
-import { sessionModel } from '../session-model'
+import { privateChatOnly, sessionModel } from '../session-model'
 import { useSessionTemplateStore } from 'src/features/settings/session-templates-store'
 import { useAuthStore } from 'src/features/auth/store'
 import { useConfirm } from 'src/composables/confirm'
@@ -98,7 +98,7 @@ const auth = useAuthStore()
 const { confirm } = useConfirm()
 const { pending: computerPending, picker: computerPicker, select: selectComputer } = useComputerSelection(props)
 
-const has = (field) => props.fields.includes(field)
+const has = (field) => props.fields.includes(field) && (field !== 'trust' || (auth.modelTrustEnabled && !auth.hideSessionTrust))
 const hasSessionFields = computed(() => SESSION_FIELDS.some(has))
 const hasLlmFields = computed(() => LLM_FIELDS.some(has))
 const templateId = computed(() => props.session?.sessionProfile?.templateId || props.session?.sessionTemplateId || null)
@@ -185,7 +185,10 @@ const executionAgentMessage = computed(() => {
 })
 const effectiveSelection = computed(() => sessionModel(props.session, providers, displayedAgentProfileId.value))
 const effectiveModelId = computed(() => effectiveSelection.value.modelId)
-const modelSelectionOptions = computed(() => providers.selectionOptions(true))
+const modelSelectionOptions = computed(() => {
+  const options = providers.selectionOptions(true)
+  return privateChatOnly(props.session) ? options.filter(option => option.trustLevel === 'private') : options
+})
 const selectedModelOption = computed(() => modelSelectionOptions.value.find((item) => item.value === effectiveModelId.value))
 const selectedModelLabel = computed(() => selectedModelOption.value?.primaryLabel || selectedModelOption.value?.label || 'Modell wählen')
 const selectedModelConfig = computed(() => providers.models.find((model) => model.id === effectiveModelId.value))
@@ -193,9 +196,8 @@ const selectedModelTrustIcon = computed(() => selectedModelConfig.value?.effecti
 const sessionTrust = computed(() => props.session?.trustLevel || selectedModelConfig.value?.effectiveTrustLevel || 'private')
 const reasoningEffortOptions = computed(() => modelReasoningEffortOptions(selectedModelConfig.value))
 const modelAvailable = computed(() => Boolean(selectedModelOption.value && !selectedModelOption.value.disable))
-const modelWarning = computed(() => apiErrorMessage({ error: { code: effectiveSelection.value.modelSelectionRequired
-  ? 'session.modelSelectionRequired' : selectedModelConfig.value?.supportsTools === false
-    ? 'session.modelToolsUnavailable' : 'session.modelUnavailable' } }))
+const modelWarning = computed(() => apiErrorMessage({ error: { code: effectiveSelection.value.modelSelectionError
+  || (selectedModelConfig.value?.supportsTools === false ? 'session.modelToolsUnavailable' : 'session.modelUnavailable') } }))
 const memoryModeOptions = [
   { label: 'Vollständig', value: 'full', icon: 'memory', description: 'Vorherige Chats und Erinnerungen nutzen; neue Erinnerungen speichern' },
   { label: 'Lesen', value: 'read_only', icon: 'visibility', description: 'Vorherige Chats und Erinnerungen nutzen; nichts speichern' },
@@ -355,7 +357,7 @@ const ModelField = defineComponent(() => () => h(AppSelect, selectProps({
   clearable: !props.compact,
   'onUpdate:modelValue': selectModel
 }), {
-  prepend: () => h(QIcon, {
+  prepend: () => selectedModelOption.value && h(QIcon, {
     name: selectedModelTrustIcon.value,
     size: props.compact ? '16px' : undefined,
     role: 'img',

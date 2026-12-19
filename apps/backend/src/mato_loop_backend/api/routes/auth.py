@@ -77,6 +77,8 @@ class AuthStatusResponse(BaseModel):
     performance_diagnostics_enabled: bool = False
     has_local_password: bool = True
     model_trust_enabled: bool = True
+    block_public_chat_in_private_sessions: bool = False
+    hide_session_trust: bool = False
     warn_chat_interactive_preview: bool = True
     warn_file_html_preview: bool = True
 
@@ -89,6 +91,8 @@ def _identity_payload(user: UserAccount, settings: GeneralSettings) -> dict[str,
         "performanceDiagnosticsEnabled": user.is_admin and user.debug_token_hash is not None,
         "hasLocalPassword": user.password_hash is not None,
         "modelTrustEnabled": settings.model_trust_enabled,
+        "blockPublicChatInPrivateSessions": settings.block_public_chat_in_private_sessions,
+        "hideSessionTrust": settings.hide_session_trust,
         "warnChatInteractivePreview": settings.warn_chat_interactive_preview,
         "warnFileHtmlPreview": settings.warn_file_html_preview,
     }
@@ -128,6 +132,8 @@ async def auth_status(
         is_admin=user.is_admin,
         has_local_password=user.password_hash is not None,
         model_trust_enabled=settings.model_trust_enabled,
+        block_public_chat_in_private_sessions=settings.block_public_chat_in_private_sessions,
+        hide_session_trust=settings.hide_session_trust,
         warn_chat_interactive_preview=settings.warn_chat_interactive_preview,
         warn_file_html_preview=settings.warn_file_html_preview,
     )

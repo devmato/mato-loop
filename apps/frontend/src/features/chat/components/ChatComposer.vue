@@ -86,8 +86,8 @@
             </div>
           </div>
         </q-banner>
-        <div v-if="effectiveSelection.modelSelectionRequired" class="text-caption app-muted q-mb-xs" role="status">
-          Das öffentliche Standardmodell wird für diesen privaten Verlauf nicht automatisch verwendet. Wähle ein Modell, um fortzufahren.
+        <div v-if="effectiveSelection.modelSelectionError" class="text-caption app-muted q-mb-xs" role="status">
+          {{ apiErrorMessage({ error: { code: effectiveSelection.modelSelectionError } }) }}
         </div>
         <div class="chat-composer__footer row items-center">
           <SessionSettingsFields
@@ -249,6 +249,7 @@ import { useProviderStore } from 'stores/providers'
 import { useToolSettingsStore } from 'stores/tool-settings'
 import { useConfirm } from 'src/composables/confirm'
 import { recorderErrorMessage, useAudioRecorder } from 'src/features/chat/audio-recorder'
+import { apiErrorMessage } from 'src/utils/api-errors'
 import { clipboardAttachmentFiles } from 'src/features/chat/attachment-drafts'
 import { formatAttachmentDuration } from 'src/features/files/attachments'
 import { sessionModel } from '../session-model'
@@ -424,7 +425,7 @@ const sendDisabled = computed(() => (
   || recording.value
   || finalizing.value
   || sendingRecording.value
-  || (!webSessionCommand.value && (effectiveSelection.value.modelSelectionRequired || (!modelAvailable.value && !props.deferSend)))
+  || (!webSessionCommand.value && (Boolean(effectiveSelection.value.modelSelectionError) || (!modelAvailable.value && !props.deferSend)))
   || !draftHasContent.value
 ))
 const canSendDuringRun = computed(() => props.running && (voiceActivity.value || (

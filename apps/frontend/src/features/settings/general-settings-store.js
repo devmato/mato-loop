@@ -3,12 +3,19 @@ import { api } from 'src/boot/axios'
 import { useAuthStore } from 'stores/auth'
 
 export const useGeneralSettingsStore = defineStore('general-settings', {
-  state: () => ({ publicBaseUrl: null, effectivePublicBaseUrl: '', publicUrlSource: 'automatic', modelTrustEnabled: true, agentAutoUpdateEnabled: false, backgroundCompactionEnabled: true, warnChatInteractivePreview: false, warnFileHtmlPreview: true, debugStorageBudgetMb: null, loading: false, loaded: false, loadFailed: false, saving: false }),
+  state: () => ({
+    publicBaseUrl: null, effectivePublicBaseUrl: '', publicUrlSource: 'automatic',
+    modelTrustEnabled: true, blockPublicChatInPrivateSessions: false, hideSessionTrust: false,
+    agentAutoUpdateEnabled: false, backgroundCompactionEnabled: true, warnChatInteractivePreview: false,
+    warnFileHtmlPreview: true, debugStorageBudgetMb: null, loading: false, loaded: false, loadFailed: false, saving: false
+  }),
   actions: {
     applySettings(data) {
       Object.assign(this, data, { loaded: true })
       Object.assign(useAuthStore(), {
         modelTrustEnabled: this.modelTrustEnabled,
+        blockPublicChatInPrivateSessions: this.blockPublicChatInPrivateSessions,
+        hideSessionTrust: this.hideSessionTrust,
         warnChatInteractivePreview: this.warnChatInteractivePreview,
         warnFileHtmlPreview: this.warnFileHtmlPreview
       })

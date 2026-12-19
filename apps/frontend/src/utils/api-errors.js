@@ -668,6 +668,7 @@ const messages = {
   'session.modelUnavailable': () => 'Das ausgewählte Modell ist nicht verfügbar.',
   'adaptive.classificationFailed': () => 'Adaptive konnte die Aufgabe nicht einstufen. Prüfe den Klassifikator oder wähle ein direktes Modell.',
   'session.modelSelectionRequired': () => 'Der öffentliche Standard wird für diesen privaten Chat nicht automatisch verwendet. Wähle ein Modell, um fortzufahren.',
+  'session.privateModelRequired': () => 'Wähle ein privates Chatmodell, um diese private Session fortzusetzen.',
   'session.modelToolsUnavailable': () => 'Das ausgewählte Modell unterstützt keine Tools und kann nicht als Agentmodell verwendet werden.',
   'session.notFound': () => 'Die Session wurde nicht gefunden.',
   'session.retryUnavailable': () => 'Diese fehlgeschlagene Antwort kann nicht mehr erneut versucht werden.',

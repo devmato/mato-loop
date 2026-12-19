@@ -47,7 +47,14 @@
             <div class="text-caption app-muted">Lege für jeden Provider fest, ob seine Modelle als privat oder öffentlich gelten. Bei aktiver Modelltrennung gelten dafür getrennte Tool-Rechte, Erinnerungen und persönliche Profilangaben.</div>
           </div>
         </div>
-        <q-toggle dense :model-value="generalSettings.modelTrustEnabled" class="col-12 col-sm-auto" color="primary" aria-label="Modelltrennung" :disable="pageLoading || generalSettings.saving || loadFailed" @update:model-value="toggleModelTrust" />
+        <q-toggle dense :model-value="generalSettings.modelTrustEnabled" class="col-12 col-sm-auto" color="primary" aria-label="Modelltrennung" :disable="pageLoading || generalSettings.saving || loadFailed" @update:model-value="toggleModelTrust('modelTrustEnabled', $event)" />
+        <template v-if="generalSettings.modelTrustEnabled">
+          <div v-for="option in sessionTrustOptions" :key="option.key" class="col-12 row items-center no-wrap q-gutter-md">
+            <div class="col">{{ option.label }}</div>
+            <q-toggle dense color="primary" :aria-label="option.label" :model-value="generalSettings[option.key]"
+              :disable="pageLoading || generalSettings.saving || loadFailed" @update:model-value="toggleModelTrust(option.key, $event)" />
+          </div>
+        </template>
       </q-card-section>
     </q-card>
 
@@ -377,6 +384,10 @@ const { confirm } = useConfirm()
 const providers = useProviderStore()
 const auth = useAuthStore()
 const generalSettings = useGeneralSettingsStore()
+const sessionTrustOptions = [
+  { key: 'blockPublicChatInPrivateSessions', label: 'Öffentliche Chatmodelle für private Sessions sperren' },
+  { key: 'hideSessionTrust', label: 'Vertraulichkeit in den Session-Einstellungen ausblenden' }
+]
 const usage = useTokenUsageStore()
 const dialogOpen = ref(false)
 const modelDialogOpen = ref(false)
@@ -498,9 +509,9 @@ async function togglePersonalProviders(enabled) {
   }
 }
 
-async function toggleModelTrust(enabled) {
+async function toggleModelTrust(key, enabled) {
   try {
-    await generalSettings.saveSettings({ modelTrustEnabled: enabled })
+    await generalSettings.saveSettings({ [key]: enabled })
     $q.notify({ type: 'positive', message: 'Einstellung gespeichert.' })
   } catch { /* Central API toast. */ }
 }

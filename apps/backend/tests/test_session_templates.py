@@ -26,6 +26,7 @@ from mato_loop_backend.settings.models import (
     SYSADMIN_PROFILE_ID,
     AiProviderSettings,
     AiSettings,
+    GeneralSettings,
     LlmProviderConfig,
     ModelCapability,
     ModelConfig,
@@ -79,6 +80,11 @@ async def test_template_copy_and_agent_model_resolution(documents):
     plan = apply_session_ai(ai, session)
     build = apply_session_ai(ai, session, BUILD_PROFILE_ID)
     assert (ai.default_model_id, plan.default_model_id, plan.reasoning_effort, build.default_model_id, plan.title_generation_model_id, session_agent_allowed(session, SYSADMIN_PROFILE_ID)) == (personal_model, plan_model, "high", session_model, global_model, False)
+
+    documents[GeneralSettings, None] = GeneralSettings(blockPublicChatInPrivateSessions=True)
+    session.trust_level = "private"
+    restricted = apply_session_ai(await load_effective_ai(AsyncMock(), user_id), session)
+    assert (restricted.default_model_id, restricted._model_selection_required, restricted.title_generation_model_id) == (None, True, global_model)
 
 
 @pytest.mark.parametrize("session_model", [False, True])

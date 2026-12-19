@@ -77,10 +77,20 @@ it('keeps global and personal lists and creation scopes separate when switching 
       await vi.waitFor(() => expect(root.querySelector('[aria-label="Persönliche Provider erlauben"]')).not.toBeNull())
       expect(root.querySelector('.provider-card-list')).toBeNull()
       expect(root.textContent).not.toContain('Provider hinzufügen')
-      api.put.mockResolvedValueOnce({ data: { modelTrustEnabled: false, publicBaseUrl: 'https://mato.test' } }).mockRejectedValueOnce(new Error('offline'))
       const trustToggle = await vi.waitUntil(() => root.querySelector('[aria-label="Modelltrennung"]:not(.disabled)'))
+      for (const [label, key] of [
+        ['Öffentliche Chatmodelle für private Sessions sperren', 'blockPublicChatInPrivateSessions'],
+        ['Vertraulichkeit in den Session-Einstellungen ausblenden', 'hideSessionTrust']
+      ]) {
+        api.put.mockResolvedValueOnce({ data: { [key]: true } })
+        root.querySelector(`[aria-label="${label}"]`).click()
+        await vi.waitFor(() => expect(useAuthStore(pinia)[key]).toBe(true))
+        expect(api.put).toHaveBeenLastCalledWith('/general-settings', { [key]: true })
+      }
+      api.put.mockClear().mockResolvedValueOnce({ data: { modelTrustEnabled: false, publicBaseUrl: 'https://mato.test' } }).mockRejectedValueOnce(new Error('offline'))
       trustToggle.click()
-      await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/general-settings', { modelTrustEnabled: false }))
+      await vi.waitFor(() => expect(root.textContent).not.toContain('private Sessions sperren'))
+      expect(api.put).toHaveBeenCalledWith('/general-settings', { modelTrustEnabled: false })
       await vi.waitUntil(() => !trustToggle.classList.contains('disabled'))
       trustToggle.click()
       await vi.waitFor(() => expect(api.put).toHaveBeenCalledTimes(2))

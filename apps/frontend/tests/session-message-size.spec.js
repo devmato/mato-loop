@@ -63,9 +63,9 @@ it('selects Interactive and warns when its required computer is missing', async 
   ])
 })
 
-it.each([true, false])('edits session trust only with model distinction enabled (%s)', async (enabled) => {
+it.each([[true, false], [false, false], [true, true]])('edits session trust with separation %s and hidden field %s', async (enabled, hidden) => {
   const pinia = createPinia()
-  useAuthStore(pinia).modelTrustEnabled = enabled
+  useAuthStore(pinia).$patch({ modelTrustEnabled: enabled, hideSessionTrust: hidden })
   const update = vi.fn()
   root = document.createElement('div')
   document.body.append(root)
@@ -73,7 +73,7 @@ it.each([true, false])('edits session trust only with model distinction enabled 
     session: { id: 'session', trustLevel: 'public' }, fields: ['trust'], onUpdate: update
   }) }).use(pinia).use(Quasar, quasarOptions)
   app.mount(root)
-  if (!enabled) {
+  if (!enabled || hidden) {
     expect(root.textContent).not.toContain('Vertraulichkeit')
     return
   }
@@ -99,21 +99,26 @@ it.each(['override', 'removed'])('lets the compact model menu return to the inhe
   root = document.createElement('div')
   document.body.append(root)
   app = createApp({ render: () => h(SessionSettingsFields, {
-    session: { agentProfileId: 'agent', sessionProfile: { agentModels: { agent: { modelId, reasoningEffort: 'high' } } } },
+    session: { trustLevel: 'private', agentProfileId: 'agent', sessionProfile: { agentModels: { agent: { modelId, reasoningEffort: 'high' } } } },
     fields: ['model'], compact: true, onUpdate: update
   }) })
   app.use(createPinia()).use(Quasar, { components: { QSelect, QIcon, QItem, QItemLabel, QItemSection } })
   const providers = useProviderStore()
+  useAuthStore().blockPublicChatInPrivateSessions = true
   providers.providers = [{ id: 'provider', name: 'Local', enabled: true }]
   providers.modelDefaults = { defaultModelId: 'default' }
   providers.models = [
-    { id: 'override', providerId: 'provider', modelId: 'chat', enabled: true, reasoningEfforts: ['high'] },
-    { id: 'default', providerId: 'provider', modelId: 'fallback', enabled: true, reasoningEfforts: ['low'] }
+    { id: 'override', providerId: 'provider', modelId: 'chat', effectiveTrustLevel: 'private', enabled: true, reasoningEfforts: ['high'] },
+    { id: 'default', providerId: 'provider', modelId: 'fallback', effectiveTrustLevel: 'private', enabled: true, reasoningEfforts: ['low'] },
+    { id: 'public', providerId: 'provider', modelId: 'cloud', effectiveTrustLevel: 'public', enabled: true }
   ]
   app.mount(root)
   root.querySelector('.composer-model .q-field__native').click()
   const option = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')]
     .find((item) => item.textContent.includes('Standardmodell verwenden')))
+  const labels = [...document.querySelectorAll('[role="option"]')].map(item => item.textContent).join(' ')
+  expect(labels).toContain('fallback')
+  expect(labels).not.toContain('cloud')
   option.click()
   await nextTick()
   expect(update.mock.calls[0][0].session_profile({ agentModels: { agent: { modelId, reasoningEffort: 'high' } } }))

@@ -1251,6 +1251,8 @@ class GeneralSettings(SettingsDocument):
     default_timezone: str = "Europe/Berlin"
     public_base_url: str | None = Field(default=None, max_length=2083, alias="publicBaseUrl")
     model_trust_enabled: StrictBool = Field(default=True, alias="modelTrustEnabled")
+    block_public_chat_in_private_sessions: StrictBool = Field(default=False, alias="blockPublicChatInPrivateSessions")
+    hide_session_trust: StrictBool = Field(default=False, alias="hideSessionTrust")
     agent_auto_update_enabled: StrictBool = Field(default=False, alias="agentAutoUpdateEnabled")
     background_compaction_enabled: StrictBool = Field(default=True, alias="backgroundCompactionEnabled")
     warn_chat_interactive_preview: StrictBool = Field(default=False, alias="warnChatInteractivePreview")
@@ -1442,6 +1444,7 @@ class AiSettings(AiProviderSettings, ModelDefaults):
     """Resolved runtime inventory and defaults; not a persisted settings document."""
     title_vision_fallback_enabled: bool = True
     _model_selection_required: bool = PrivateAttr(default=False)
+    _block_public_chat_in_private_sessions: bool = PrivateAttr(default=False)
     _background_compaction_enabled: bool = PrivateAttr(default=False)
 
 

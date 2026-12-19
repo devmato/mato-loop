@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { expect, it, vi } from 'vitest'
 import { sessionModel } from '../src/features/chat/session-model'
+import { useAuthStore } from '../src/stores/auth'
 import { useProviderStore } from '../src/stores/providers'
 
 vi.mock('src/boot/axios', () => ({ api: {} }))
@@ -21,7 +22,15 @@ it('resolves each agent override above session and effective defaults', () => {
   selections.push(sessionModel({ modelId: 'session', sessionProfile: { modelReselectionAgentIds: ['plan'] } }, providers, 'plan'))
   expect(selections).toEqual([
     { modelId: 'plan-model', reasoningEffort: 'high' }, { modelId: 'session', reasoningEffort: null }, { modelId: 'global', reasoningEffort: 'low' }, { modelId: 'build-model', reasoningEffort: 'high' }, { modelId: 'session', reasoningEffort: 'low' },
-    { modelId: null, reasoningEffort: null, modelSelectionRequired: true },
-    { modelId: null, reasoningEffort: null, modelSelectionRequired: true }
+    { modelId: null, reasoningEffort: null, modelSelectionError: 'session.modelSelectionRequired' },
+    { modelId: null, reasoningEffort: null, modelSelectionError: 'session.modelSelectionRequired' }
   ])
+
+  providers.models[0].availability = 'available'
+  session.trustLevel = 'private'
+  const auth = useAuthStore()
+  auth.hideSessionTrust = true
+  expect(sessionModel(session, providers, 'plan').modelId).toBe('plan-model')
+  auth.blockPublicChatInPrivateSessions = true
+  expect(sessionModel(session, providers, 'plan').modelSelectionError).toBe('session.privateModelRequired')
 })

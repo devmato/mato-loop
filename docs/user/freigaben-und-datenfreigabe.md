@@ -65,12 +65,17 @@ Unter **Administration > Provider > Einstellungen > Modelltrennung** aktivierst 
 - Gespeicherte Einstufungen und öffentliche Regeln bleiben zum Wiedereinschalten erhalten.
 - Laufende Läufe behalten ihre eingefrorene Einstufung.
 
+Bei aktiver Modelltrennung kannst du zwei Schalter unabhängig voneinander einschalten. Beide sind standardmäßig aus:
+
+- **Öffentliche Chatmodelle für private Sessions sperren**: Für eine **private** Session kannst du im Chat nur private Modelle wählen, auch beim Profilwechsel. Die Sperre gilt nicht für Hilfsmodelle, eigene Modellvorgaben von Automationen oder Wiederholungen mit dem ursprünglichen Modell.
+- **Vertraulichkeit in den Session-Einstellungen ausblenden**: Entfernt nur die Auswahlliste. Die automatische Einstufung beim ersten Senden bleibt bestehen. Dieser Schalter allein sperrt weder Modelle noch Änderungen über die API.
+
 ### Was du mit der Modellwahl freigibst
 
 !!! warning "Die Modelltrennung isoliert den Verlauf nicht"
     Die Modelltrennung ist ein Best-Effort-Schutz für neue Zugriffe. Sie trennt die Daten innerhalb einer Session nicht nach Modell.
 
-    Wählst du ein Chatmodell oder wechselst du bewusst zu einem Agentenprofil mit eigenem Modell, kann dieses Modell ohne weitere Rückfrage den bisherigen Kontext **dieser Session** erhalten. Das gilt auch beim Wechsel von einem privaten zu einem öffentlichen Modell oder zu einem anderen Provider. Soll der neue Provider den Verlauf nicht erhalten, starte eine neue, leere Session.
+    Wählst du ein Chatmodell oder wechselst du bewusst zu einem Agentenprofil mit eigenem Modell, kann dieses Modell ohne weitere Rückfrage den bisherigen Kontext **dieser Session** erhalten. Das gilt für jeden erlaubten Wechsel, auch zu einem öffentlichen Modell oder einem anderen Provider. Soll der neue Provider den Verlauf nicht erhalten, starte eine neue, leere Session.
 
 Zum Verlauf gehören neben Nachrichten und Zusammenfassungen auch bereits übermittelte Tool-Ergebnisse (einschließlich Shell- und Subagenten-Ergebnissen), Dokumentauszüge, Bilder, eingeblendete Erinnerungen und Ausschnitte anderer Sessions. Frühere Angaben zu Profil, Tools, Computer, Repository-Regeln und Skills können ebenfalls enthalten sein. Kontext- und Medienlimits begrenzen, was das Modell tatsächlich erhält.
 
@@ -94,7 +99,9 @@ Beim gezielten Lesen kann der freigegebene Ausschnitt auch gewöhnliche Tool-Erg
 
 Neue Erinnerungen aus privaten Sessions sind beim Abruf nur für private Modelle sichtbar; öffentliche Sessions erzeugen für beide Modellbereiche sichtbare Erinnerungen. Bereits erzeugte Erinnerungen werden beim Umstellen nicht verändert. **Privat → Öffentlich** betrifft auch den bisherigen Verlauf und verlangt eine Bestätigung. **Öffentlich → Privat** holt bereits übertragene Daten nicht zurück.
 
-Ohne Modelltrennung ist das Dropdown ausgeblendet. Alle Modelle und Sessions gelten wirksam als privat; Session-Zugriffe nutzen normale Leserechte und neue Erinnerungen sind privat eingestuft. Gespeicherte Einstufungen bleiben für das erneute Aktivieren erhalten.
+Wenn du die Session bewusst auf **Öffentlich** umstellst, kannst du auch bei aktiver Modellsperre ein öffentliches Chatmodell wählen. Das geht in der Oberfläche nur, wenn die Auswahlliste sichtbar ist.
+
+Ohne Modelltrennung ist das Dropdown ausgeblendet und die Modellsperre unwirksam. Alle Modelle und Sessions gelten wirksam als privat; Session-Zugriffe nutzen normale Leserechte und neue Erinnerungen sind privat eingestuft. Gespeicherte Einstufungen und Schalterstellungen bleiben für das erneute Aktivieren erhalten.
 
 ### Pseudonymisierung prüfen
 

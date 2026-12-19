@@ -2663,6 +2663,10 @@ async def update_session(
 
         if not session_agent_allowed(item, target_profile_id):
             raise SessionServiceError(422, "agentProfile.selectedUnavailable")
+    if "trust_level" in fields:
+        if payload.trust_level is None:
+            raise SessionServiceError(422, "validation.required", field="trustLevel")
+        item.trust_level = payload.trust_level.value
     if fields & {"model_id", "agent_profile_id", "session_profile"}:
         ai = await load_effective_ai(db, user.id)
         requested_model_id = (
@@ -2679,6 +2683,10 @@ async def update_session(
                     item.session_profile = configuration.model_dump(mode="json")
         ai = apply_session_ai(ai, item, target_profile_id)
         effective_model_id = ai.default_model_id
+        if ai._model_selection_required and ai._block_public_chat_in_private_sessions and item.trust_level == "private":
+            choice = payload.session_profile and payload.session_profile.agent_models.get(target_profile_id)
+            if payload.model_id or (choice and choice.model_id):
+                raise SessionServiceError(409, "session.privateModelRequired")
         if not ai._model_selection_required and not model_available(ai, effective_model_id):
             raise SessionServiceError(409, "session.modelUnavailable")
         if not ai._model_selection_required and not model_supports_tools(ai, effective_model_id):
@@ -2693,10 +2701,6 @@ async def update_session(
         )
     if "memory_mode" in fields and payload.memory_mode is not None:
         item.memory_mode = payload.memory_mode.value
-    if "trust_level" in fields:
-        if payload.trust_level is None:
-            raise SessionServiceError(422, "validation.required", field="trustLevel")
-        item.trust_level = payload.trust_level.value
     if "web_search_policy" in fields and payload.web_search_policy is not None:
         item.web_search_policy = payload.web_search_policy.value
     if create_worktree:

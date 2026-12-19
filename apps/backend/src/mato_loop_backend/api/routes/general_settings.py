@@ -30,6 +30,8 @@ def _payload(settings: GeneralSettings, request: Request) -> dict:
         "effectivePublicBaseUrl": effective,
         "publicUrlSource": source,
         "modelTrustEnabled": settings.model_trust_enabled,
+        "blockPublicChatInPrivateSessions": settings.block_public_chat_in_private_sessions,
+        "hideSessionTrust": settings.hide_session_trust,
         "agentAutoUpdateEnabled": settings.agent_auto_update_enabled,
         "backgroundCompactionEnabled": settings.background_compaction_enabled,
         "warnChatInteractivePreview": settings.warn_chat_interactive_preview,
@@ -63,7 +65,10 @@ async def update_general_settings(
         settings.model_trust_enabled = payload.model_trust_enabled
     if "agent_auto_update_enabled" in payload.model_fields_set:
         settings.agent_auto_update_enabled = payload.agent_auto_update_enabled
-    for field in ("background_compaction_enabled", "warn_chat_interactive_preview", "warn_file_html_preview"):
+    for field in (
+        "block_public_chat_in_private_sessions", "hide_session_trust",
+        "background_compaction_enabled", "warn_chat_interactive_preview", "warn_file_html_preview",
+    ):
         if field in payload.model_fields_set:
             setattr(settings, field, getattr(payload, field))
     if "debug_storage_budget_mb" in payload.model_fields_set:

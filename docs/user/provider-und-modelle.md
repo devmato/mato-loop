@@ -167,7 +167,7 @@ Unter **Kontextlimit** siehst du das verwendete Fenster und, falls bekannt, das 
 
 Reasoning-Stufen erscheinen nur für unterstützte Modelle. Verfügbare Stufen und Standards hängen vom Provider und dessen erkanntem Modellprofil ab; synchronisiere nach Provideränderungen.
 
-**Vor einem Modell- oder Profilwechsel:** Das gewählte Chatmodell kann auch private Inhalte aus dem bisherigen Verlauf dieser Session erhalten. Die **Modelltrennung** verhindert das nicht. Prüfe deshalb, [was du mit der Modellwahl freigibst](freigaben-und-datenfreigabe.md#was-du-mit-der-modellwahl-freigibst). Bleibt die Auswahl bei einem privaten Verlauf leer, wähle das Chatmodell selbst, bevor du fortfährst.
+**Vor einem Modell- oder Profilwechsel:** Das gewählte Chatmodell kann auch private Inhalte aus dem bisherigen Verlauf dieser Session erhalten. Prüfe deshalb, [was du mit der Modellwahl freigibst](freigaben-und-datenfreigabe.md#was-du-mit-der-modellwahl-freigibst). Bleibt die Auswahl bei einem privaten Verlauf leer, wähle das Chatmodell selbst. Bei aktiver Sperre für öffentliche Chatmodelle muss es ein privates Modell sein.
 
 Unter **Administration > Provider > Einstellungen > Modelltrennung** legst du die Vertrauenslevel fest. **Grundeinstellungen** enthält weiterhin einen direkten Link zu diesem Bereich. Dort steht die öffentliche Adresse an erster Stelle. **Kennungen und Secrets pseudonymisieren** bleibt unabhängig einstellbar. Modelle können den Providerwert übernehmen oder überschreiben.
 

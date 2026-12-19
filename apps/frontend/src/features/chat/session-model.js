@@ -1,3 +1,11 @@
+import { useAuthStore } from 'stores/auth'
+
+export function privateChatOnly(session) {
+  if (session?.trustLevel !== 'private') return false
+  const auth = useAuthStore()
+  return auth.modelTrustEnabled && auth.blockPublicChatInPrivateSessions
+}
+
 export function sessionModel(session, providers, agentId = session?.agentProfileId) {
   const override = session?.sessionProfile?.agentModels?.[agentId] || {}
   const defaults = providers.modelDefaults
@@ -10,9 +18,11 @@ export function sessionModel(session, providers, agentId = session?.agentProfile
   const modelId = index === -1 ? null : choices[index].modelId
   const option = providers.selectionOptions(true).find((item) => item.value === modelId && !item.disable)
   const privateHistory = session?.trustLevel === 'private'
+  const privateOnly = privateChatOnly(session)
   if (option?.trustLevel === 'public' && (session?.sessionProfile?.modelReselectionAgentIds?.includes(agentId)
-    || (privateHistory && (index >= 2 || choices.slice(0, index).some(retired))))) {
-    return { modelId: null, reasoningEffort: null, modelSelectionRequired: true }
+    || privateOnly || (privateHistory && (index >= 2 || choices.slice(0, index).some(retired))))) {
+    const modelSelectionError = privateOnly ? 'session.privateModelRequired' : 'session.modelSelectionRequired'
+    return { modelId: null, reasoningEffort: null, modelSelectionError }
   }
   const effortIndex = choices.findIndex((choice) => choice.reasoningEffort && !retired(choice))
   let reasoningEffort = effortIndex === -1 ? null : choices[effortIndex].reasoningEffort

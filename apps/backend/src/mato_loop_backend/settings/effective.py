@@ -67,7 +67,8 @@ def apply_session_ai(settings: AiSettings, session: ChatSession, profile_id: UUI
         and (
             agent_id in configuration.model_reselection_agent_ids
             or (session.trust_level == TrustLevel.PRIVATE
-                and (selected >= 2 or any(index not in valid for index in range(selected))))
+                and (settings._block_public_chat_in_private_sessions
+                     or selected >= 2 or any(index not in valid for index in range(selected))))
         )
     )
     if effective._model_selection_required:
@@ -208,6 +209,7 @@ async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal
 
     general = await SettingsStore.load_optional(db, GeneralSettings) or GeneralSettings()
     instance._background_compaction_enabled = general.background_compaction_enabled
+    instance._block_public_chat_in_private_sessions = general.model_trust_enabled and general.block_public_chat_in_private_sessions
     if not general.model_trust_enabled:
         for provider in instance.providers:
             provider.trust_level = TrustLevel.PRIVATE
