@@ -15,6 +15,7 @@ from mato_loop_backend.providers.adapters import supports_native_media
 from mato_loop_backend.providers.adaptive_config import (
     AdaptiveRoutes,
     AdaptiveTarget,
+    direct_chat_target,
     model_enabled,
     resolve_bindings,
     resolve_targets,
@@ -68,6 +69,7 @@ ModelDiscovery = Callable[..., Awaitable[list[DiscoveredModel]]]
 DEFAULT_MODEL_FIELDS: dict[str, tuple[str, ModelCapability]] = {
     "realtime_model_id": ("realtimeModelId", ModelCapability.REALTIME_AUDIO),
     "default_model_id": ("defaultModelId", ModelCapability.CHAT),
+    "subagent_model_id": ("subagentModelId", ModelCapability.CHAT),
     "compaction_model_id": ("compactionModelId", ModelCapability.CHAT),
     "title_generation_model_id": ("titleGenerationModelId", ModelCapability.CHAT),
     "dreaming_model_id": ("dreamingModelId", ModelCapability.CHAT),
@@ -163,9 +165,15 @@ def model_reference_available(
 ) -> bool:
     capability = DEFAULT_MODEL_FIELDS[field][1]
     value = available_model(settings, model_id, capability)
+    if value is None:
+        return False
+    owner = provider(settings, value.provider_id)
+    if field == "subagent_model_id":
+        return value.supports_tools and (
+            owner.adapter_type == "adaptive" or direct_chat_target(owner, value)
+        )
     return bool(
-        value
-        and (field == "default_model_id" or provider(settings, value.provider_id).adapter_type != "adaptive")
+        (field == "default_model_id" or owner.adapter_type != "adaptive")
         and not (
             field
             in {"default_model_id", "dreaming_model_id"}
@@ -180,9 +188,7 @@ def model_reference_available(
         )
         and not (
             field == "audio_analysis_model_id"
-            and not supports_native_media(
-                provider(settings, value.provider_id), value, ModelInputModality.AUDIO,
-            )
+            and not supports_native_media(owner, value, ModelInputModality.AUDIO)
         )
         and not (
             capability not in {ModelCapability.CHAT, ModelCapability.REALTIME_AUDIO}
@@ -270,7 +276,7 @@ async def clear_invalid_model_defaults(
         changed = False
         for field in DEFAULT_MODEL_FIELDS:
             value = getattr(document, field)
-            if field == "default_model_id" and value not in retired_ids:
+            if field in {"default_model_id", "subagent_model_id"} and value not in retired_ids:
                 continue
             if value in candidate_ids and not model_reference_available(settings, field, value):
                 setattr(document, field, None)

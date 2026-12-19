@@ -98,6 +98,7 @@ const inheritedDreamingChoice = computed(() => ({
   reasoningEffort: store.inherited.dreamingReasoningEffort
 }))
 const fields = [
+  { key: 'subagentModelId', label: 'Subagenten' },
   { key: 'compactionModelId', label: 'Komprimierung' }, { key: 'titleGenerationModelId', label: 'Titel' },
   { key: 'dreamingModelId', label: 'Memory / Dreaming', tools: true },
   { key: 'visionModelId', label: 'Bildanalyse', options: 'visionModelOptions' }, { key: 'videoModelId', label: 'Videoanalyse', options: 'videoModelOptions' },
@@ -108,10 +109,17 @@ const fields = [
   { key: 'realtimeModelId', label: 'Echtzeit-Sprachmodus', capability: 'realtime_audio' },
   { key: 'audioGenerationModelId', label: 'Audioerzeugung', capability: 'audio_generation' }, { key: 'audioTranscriptionModelId', label: 'Transkription', capability: 'audio_transcription' }
 ]
-const options = (field) => [{ label: 'Automatische Auswahl', value: null }, ...(field.options ? providers[field.options] : providers.selectionOptions(field.tools, field.capability || 'chat', true))]
+function options(field) {
+  if (field.key === 'subagentModelId') {
+    const label = store.inherited.subagentModelId ? 'Globale Einstellung übernehmen' : 'Sessionmodell übernehmen'
+    return [{ label, value: null }, ...providers.selectionOptions(true).filter((option) => !option.disable)]
+  }
+  return [{ label: 'Automatische Auswahl', value: null }, ...(field.options ? providers[field.options] : providers.selectionOptions(field.tools, field.capability || 'chat', true))]
+}
 const effectiveLabel = (field) => {
   const modelId = form.value[field.key] || store.inherited[field.key]
     || (field.key === 'imageEditingModelId' ? form.value.imageGenerationModelId || store.inherited.imageGenerationModelId : null)
+  if (field.key === 'subagentModelId' && !modelId) return 'Effektiv: Sessionmodell'
   return `Effektiv: ${options(field).find((item) => item.value && item.value === modelId)?.label || 'Auswahl zur Laufzeit'}`
 }
 function setChoice(choice) {

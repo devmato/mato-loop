@@ -98,6 +98,41 @@ async def test_profile_defaults_inherit_independently_below_session_choices(docu
     assert (selected.default_model_id, selected.reasoning_effort, other.default_model_id, selected.title_generation_model_id) == (models[3 if session_model else 1].id, "high", models[3 if session_model else 2].id, models[0].id)
 
 
+async def test_subagent_default_allows_personal_adaptive_and_inherits_on_reset(documents):
+    user = UserAccount(id=uuid4(), is_admin=True)
+    db = AsyncMock(spec=AsyncSession)
+    shared = LlmProviderConfig(name="Shared", adapter_type="openai-compatible")
+    chat = ModelConfig(provider_id=shared.id, model_id="chat")
+    documents[AiProviderSettings, None] = AiProviderSettings(
+        providers=[shared], models=[chat], personal_providers_enabled=True,
+    )
+    personal = LlmProviderConfig(
+        name="Personal", adapter_type="adaptive", config={"classifier": {"model_id": str(chat.id)}},
+    )
+    adaptive = ModelConfig(
+        provider_id=personal.id, model_id="adaptive",
+        config={tier: {"model_id": str(chat.id)} for tier in ("fast", "thorough", "expert")},
+    )
+    documents[UserAiSettings, user.id] = UserAiSettings(providers=[personal], models=[adaptive])
+    await save_defaults(ModelDefaults(subagent_model_id=chat.id), user, db, "instance")
+    selected = await save_defaults(ModelDefaults(subagentModelId=adaptive.id), user, db, "personal")
+    reset = await save_defaults(ModelDefaults(subagent_model_id=None), user, db, "personal")
+    assert (selected["effective"]["subagentModelId"], reset["effective"]["subagentModelId"]) == (
+        str(adaptive.id), str(chat.id),
+    )
+
+
+async def test_subagent_default_rejects_chat_without_tools(documents):
+    provider = LlmProviderConfig(name="Shared", adapter_type="openai-compatible")
+    chat = ModelConfig(provider_id=provider.id, model_id="chat", supports_tools=False)
+    documents[AiProviderSettings, None] = AiProviderSettings(providers=[provider], models=[chat])
+    with pytest.raises(ApiError, match="provider.modelCapabilityUnavailable") as error:
+        await save_defaults(
+            ModelDefaults(subagent_model_id=chat.id), UserAccount(id=uuid4()), AsyncMock(spec=AsyncSession), "personal",
+        )
+    assert error.value.field == "subagentModelId"
+
+
 async def test_image_editing_default_inherits_instance_override_and_validates_capability(documents):
     user = UserAccount(id=uuid4(), is_admin=True)
     db = AsyncMock(spec=AsyncSession)

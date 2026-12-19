@@ -4,8 +4,10 @@ from __future__ import annotations
 import time
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import JSON, String, and_, func, or_, select
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from mato_loop_backend.agent.run_contracts import AgentRunError
 from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
@@ -31,6 +33,46 @@ def apply_run_target(ai: AiSettings, run: AgentRun, metadata: dict) -> None:
         ai.default_model_id = run.model_config_id
         effort = route.get("reasoningEffort")
         ai.reasoning_effort = ReasoningEffort(effort) if effort else None
+
+
+async def _previous_turns(db: AsyncSession, message: Message):
+    reply = aliased(Message)
+    meta = reply.provider_data["_matoloop"]
+    marker = meta["runId"].as_string()
+    # Forks keep run markers but not run rows. A local run's status always wins.
+    local = and_(AgentRun.session_id == message.session_id, AgentRun.status == "completed")
+    local_ids = select(AgentRun.id.cast(String)).where(AgentRun.session_id == message.session_id).correlate(None)
+    copied = and_(
+        AgentRun.id.is_(None), marker.is_not(None), marker.not_in(local_ids),
+        meta["historicalError"].is_(None), meta["origin"].as_string().is_distinct_from("host"),
+        meta["continuationSegment"].as_boolean().is_not(True),
+        or_(reply.tool_calls.is_(None), reply.tool_calls == JSON.NULL, reply.tool_calls == []),
+    )
+
+    host = Message.provider_data["_matoloop"]
+    run_id = func.coalesce(AgentRun.id.cast(String), marker)
+    # Retries reuse the input and record their own run ID in its tool limit snapshot.
+    original = func.coalesce(
+        Message.id == AgentRun.input_message_id,
+        or_(host["requestId"].as_string() == run_id, host["maxToolCallsByRun"].has_key(run_id)),
+    )
+    # Keep corrections in order, but never include them without the original request.
+    text = func.string_agg(Message.content, aggregate_order_by("\n\n", Message.created_at, Message.id))
+    prompt = select(text).where(
+        Message.session_id == message.session_id, Message.role == "user", Message.created_at <= reply.created_at,
+        host["source"]["noteOnly"].as_boolean().is_distinct_from(True), host["shellJobSessionId"].as_string().is_(None),
+        or_(original, host["continuationRunId"].as_string() == run_id),
+    ).having(func.bool_or(original)).correlate(reply, AgentRun).scalar_subquery()
+
+    result = await db.execute(
+        select(prompt, reply.content).select_from(reply).outerjoin(AgentRun, AgentRun.result_message_id == reply.id)
+        .where(
+            reply.session_id == message.session_id, reply.created_at < message.created_at,
+            reply.role == "assistant", reply.generation_status == "completed",
+            reply.error_code.is_(None), reply.content != "", or_(local, copied),
+        ).order_by(reply.created_at.desc(), reply.id.desc()).limit(5)
+    )
+    return [(ask, answer) for ask, answer in result.tuples().all() if ask is not None]
 
 
 async def resolve_adaptive(
@@ -62,13 +104,7 @@ async def resolve_adaptive(
     else:
         classifier, effort = targets["classifier"]
         classifier_provider = model_provider(ai, classifier.provider_id)
-        previous = None
-        if len(message.content) <= 200:
-            previous = await db.scalar(select(Message.content).where(
-                Message.session_id == session.id, Message.role == "user",
-                Message.created_at < message.created_at,
-                Message.provider_data["_matoloop"]["source"]["noteOnly"].as_boolean().is_distinct_from(True),
-            ).order_by(Message.created_at.desc(), Message.id.desc()).limit(1))
+        previous = await _previous_turns(db, message)
         attached = await db.scalar(select(MessageAttachment.id).where(
             MessageAttachment.message_id == message.id,
         ).limit(1))
@@ -78,7 +114,7 @@ async def resolve_adaptive(
             tier = await adaptive_classifier.classify(
                 db, user_id=session.user_id, session_id=session.id,
                 model=classifier, provider=classifier_provider, reasoning_effort=effort,
-                request=message.content, previous_task=previous if previous and len(previous) <= 1000 else None,
+                request=message.content, previous_turns=previous,
                 has_attachments=attached is not None, diagnostics=diagnostics,
             )
         except (ValueError, TimeoutError) as exc:

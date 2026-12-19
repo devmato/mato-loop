@@ -19,11 +19,15 @@ Aktiviere pro Chatmodell **Skriptmodus erlauben (experimentell)**, wenn das Mode
 Mit **MatoLoop Adaptive** wählst du im Chat ein virtuelles Modell. Vor jedem neuen Auftrag bestimmt MatoLoop einmal, welches deiner direkten Modelle antwortet. An der Antwort siehst du das tatsächlich verwendete Modell. Während der Bearbeitung wechselt Adaptive nicht automatisch die Stufe.
 
 1. Richte zuerst die direkten Chatmodelle ein. Für die drei Zielstufen brauchst du Modelle mit Tool-Unterstützung. Persönliche Provider können auch gemeinsame Modelle verwenden, gemeinsame Provider nur gemeinsame Modelle.
-2. Wähle **Provider hinzufügen > MatoLoop Adaptive**. Vergib einen Namen und wähle als **Klassifikationsmodell** ein direktes Chatmodell oder ein [Entscheidungsmodell](#entscheidungsmodell-einrichten). Es erhält den Auftragstext und bei kurzen Anfragen gegebenenfalls den vorherigen Nutzerauftrag, aber keine Anhänge, Tool-Ergebnisse oder Erinnerungen. Nur Chatmodelle prüfen eine mittlere Einstufung ein zweites Mal. Adaptive braucht keinen eigenen API-Key.
+2. Wähle **Provider hinzufügen > MatoLoop Adaptive**. Vergib einen Namen und wähle als **Klassifikationsmodell** ein direktes Chatmodell oder ein [Entscheidungsmodell](#entscheidungsmodell-einrichten). **Auch dieser Anbieter erhält frühere Aufträge und Antworten**, selbst wenn du sie mit einem anderen Modell erarbeitet hast. Prüfe deshalb seine Datenschutzeinstellungen. Nur Chatmodelle prüfen eine mittlere Einstufung ein zweites Mal. Adaptive braucht keinen eigenen API-Key.
 3. Wähle **Modell hinzufügen**, vergib einen Anzeigenamen und belege **Schnell**, **Gründlich** und **Experte**. Du kannst dasselbe Modell mehrfach mit unterschiedlichen unterstützten Reasoning-Stufen verwenden. Bei unklarem Bezug verwendet Adaptive **Gründlich**.
 4. Wähle das virtuelle Modell im Chat, in einer Sessionvorlage oder als Standardmodell. **Jedes der drei Ziele kann den erhaltenen Sessionverlauf bekommen.** Vor der Auswahl gilt das virtuelle Modell bei aktiver Modelltrennung nur dann als privat, wenn alle Ziele und der Klassifikator privat sind. Für neue Zugriffe gelten die Rechte des ausführenden Modells.
 
-Unter **Tokenverbrauch** findest du die **Adaptive-Klassifikation** getrennt von den Chatantworten. Fehlt ein Ziel oder schlägt die Einstufung fehl, verwendet MatoLoop kein Ersatzmodell. Prüfe die Zuordnungen und Reasoning-Stufen oder wähle direkt ein Chatmodell. Die Klassifikation verarbeitet höchstens 8.192 Zeichen. Für **Memory / Dreaming** brauchst du ein direktes Modell, wenn dein Standardmodell virtuell ist.
+Das Klassifikationsmodell erhält den aktuellen Auftrag (höchstens 8.192 Zeichen) und bis zu fünf abgeschlossene Dialogwechsel derselben Session (zusammen höchstens 4.000 weitere Zeichen). Dazu zählen auch mitkopierte Dialoge und Korrekturen, die du während des jeweiligen Auftrags gesendet hast. So kann sich „setz das um“ auch in einer Sessionkopie auf den zuletzt vorgeschlagenen Plan beziehen.
+
+Neuere Dialogwechsel haben Vorrang. Ist schon der letzte zu lang, verwendet MatoLoop nach Möglichkeit Anfang und Ende. Anhänge, Tool-Ergebnisse, interne Überlegungen und Erinnerungen werden nicht separat mitgeschickt. Angaben daraus können aber im Antworttext stehen.
+
+Unter **Tokenverbrauch** findest du die **Adaptive-Klassifikation** getrennt von den Chatantworten. Fehlt ein Ziel oder schlägt die Einstufung fehl, verwendet MatoLoop kein Ersatzmodell. Prüfe die Zuordnungen und Reasoning-Stufen oder wähle direkt ein Chatmodell. Für **Memory / Dreaming** brauchst du ein direktes Modell, wenn dein Standardmodell virtuell ist.
 
 ### Entscheidungsmodell einrichten
 
@@ -149,7 +153,7 @@ Neu erkannte Modelle beginnen normalerweise deaktiviert; bestimmte hostseitig er
 
 Bei OpenAI-kompatiblen Providern erkennt MatoLoop explizite Fähigkeitslisten und Fähigkeitsobjekte. `chat_completion` und `function_calling` werden als **Chat** und `image_to_image` als **Bildbearbeitung** übernommen; `vision` allein bedeutet nicht Bildbearbeitung. Unbekannte Fähigkeiten werden ignoriert. Fehlende oder unvollständige Angaben kannst du am Modell unter **Modellfähigkeiten** korrigieren, auch bei automatisch entdeckten Modellen. Verbindliche Providerangaben, etwa von Azure Speech oder Lemonade, bleiben schreibgeschützt. Automatisch übernommene Fähigkeiten folgen späteren Providerangaben, solange du sie nicht geändert hast. Eigene Änderungen bleiben bei der Synchronisierung erhalten. Ältere Modelle ohne gespeicherten Vergleichswert behalten ihre vorhandenen Fähigkeiten; ergänze fehlende Fähigkeiten dort bei Bedarf einmal selbst. Erkannte Fähigkeiten ersetzen keine Tool-Berechtigungen und erteilen keine Aktionsrechte.
 
-Wird ein Modell gelöscht, deaktiviert oder bei der Synchronisierung entfernt, verschwindet es aus der Modellauswahl. Betroffene Zuordnungen fallen auf die jeweils geerbte Vorgabe zurück. Für private Verläufe wird dabei kein öffentliches Chatmodell automatisch ausgewählt. Deaktivierte Modelle bleiben in der Provider-Verwaltung sichtbar, damit du sie wieder aktivieren kannst. Alte Zuordnungen werden dabei nicht wiederhergestellt.
+Wird ein Modell gelöscht, deaktiviert oder bei der Synchronisierung entfernt, verschwindet es aus der Modellauswahl. Betroffene Zuordnungen fallen auf die jeweils geerbte Vorgabe zurück. Für private Verläufe wird dabei kein öffentliches Chatmodell automatisch ausgewählt. Bei Subagenten gilt das [gewählte Hauptmodell als freigegebener Ersatz](freigaben-und-datenfreigabe.md#was-du-mit-der-modellwahl-freigibst). Deaktivierte Modelle bleiben in der Provider-Verwaltung sichtbar, damit du sie wieder aktivieren kannst. Alte Zuordnungen werden dabei nicht wiederhergestellt.
 
 ## Laufzeiteinstellungen
 
@@ -168,14 +172,19 @@ Unter **Administration > Provider > Einstellungen > Modelltrennung** legst du di
 Gemeinsame Zuordnungen stehen unter **Administration > Standardmodelle > Verwaltung**, erlaubte persönliche Vorgaben unter **Einstellungen > Standardmodelle**. Die administrative Einstellungsseite steuert die persönliche Freigabe. Zwecke sind:
 
 - Agent und Reasoning-Vorgabe.
+- Subagenten.
 - Kontextkomprimierung und Titelgenerierung.
 - Memory / Dreaming mit eigener Reasoning-Vorgabe.
 - Bild-, Video- und Audioanalyse.
 - Bild-, Sprach- und Audiogenerierung sowie Transkription.
 
+Unter **Subagenten** übernimmt **Sessionmodell übernehmen** das tatsächlich arbeitende Modell des Hauptagenten samt Reasoning. Alternativ wählst du ein Chatmodell mit Tool-Unterstützung oder **MatoLoop Adaptive**. Eine persönliche Auswahl ersetzt die globale Vorgabe. Mit **Globale Einstellung übernehmen** setzt du sie zurück, wenn eine globale Modellvorgabe besteht.
+
+Mit Adaptive wird jeder neue Subagentenauftrag anhand seiner Anweisung und des eigenen Subagentenverlaufs eingestuft, nicht anhand des Hauptchats. Korrekturen im laufenden Auftrag behalten das separat gewählte Modell bei. **Bei einem Folgeauftrag kann ein anderes Modell den bisherigen Subagentenverlauf erhalten.**
+
 Ohne eigenes Modell für die Kontextkomprimierung fasst das Chatmodell den Verlauf zusammen. Wählst du dafür ein öffentliches Hilfsmodell, kann es auch privaten Verlauf erhalten.
 
-Das Dropdown **Agentenprofil** zeigt unter **Standard** alle bisherigen Modellvorgaben. Wähle ein Profil, um nur dessen **Agentmodell** und **Reasoning-Stufe** anzupassen. Alle Modell- und Reasoning-Dropdowns bieten **Automatische Auswahl** als erste Option. Sie übernimmt die geerbte Vorgabe und ist ohne eigenen Wert vorausgewählt. Wähle diese Option erneut, um einen eigenen Wert zurückzusetzen. Der Hinweis **Effektiv** zeigt die bekannte Vorgabe; **Auswahl zur Laufzeit** bedeutet, dass der bestehende Fallback erst bei der Verwendung entscheidet. Änderungen werden mit **Speichern** übernommen. Hilfs- und Medienmodelle bleiben von Profilvorgaben unberührt. Die weiteren Einstellungen eines Agentenprofils verlinken direkt auf dessen Modellauswahl.
+Das Dropdown **Agentenprofil** zeigt unter **Standard** alle Modellvorgaben. Wähle ein Profil, um nur dessen **Agentmodell** und **Reasoning-Stufe** anzupassen. Außer bei **Subagenten** setzt **Automatische Auswahl** den eigenen Wert auf die geerbte Vorgabe zurück. Der Hinweis **Effektiv** zeigt die bekannte Vorgabe; **Auswahl zur Laufzeit** bedeutet, dass der bestehende Fallback erst bei der Verwendung entscheidet. Änderungen werden mit **Speichern** übernommen. Hilfs- und Medienmodelle bleiben von Profilvorgaben unberührt. Die weiteren Einstellungen eines Agentenprofils verlinken direkt auf dessen Modellauswahl.
 
 Die **Reasoning-Stufe** neben **Memory / Dreaming** gilt für Memory-Extraktion, den Abgleich mit vorhandenen Erinnerungen und Session-Zusammenfassungen. Du kannst nur unterstützte Stufen auswählen; ein Modellwechsel setzt eine unpassende eigene Stufe zurück. Ohne unterstützte geerbte Vorgabe verwendet **Automatische Auswahl** wie beim Agentmodell den Modell-/Providerstandard, nicht eine fest vorgegebene Stufe. Höhere Stufen können Laufzeit und Tokenverbrauch erhöhen; bessere Ergebnisse sind nicht garantiert.
 

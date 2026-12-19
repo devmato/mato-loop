@@ -20,13 +20,16 @@ afterEach(() => { app?.unmount(); root?.remove(); vi.clearAllMocks() })
 it('edits and resets profile overrides while retaining the standard models', async () => {
   const defaults = {
     configured: { defaultModelId: 'default', titleGenerationModelId: 'title', imageGenerationModelId: 'images', imageEditingModelId: null, profileModels: {} },
-    inherited: { defaultModelId: 'default', imageEditingModelId: 'edits', profileModels: { plan: { modelId: 'profile', reasoningEffort: 'low' } } },
+    inherited: { defaultModelId: 'default', subagentModelId: 'profile', imageEditingModelId: 'edits', profileModels: { plan: { modelId: 'profile', reasoningEffort: 'low' } } },
     profiles: [{ id: 'plan', name: 'Plan' }], personalSettingsEnabled: true
   }
   const inventory = {
-    providers: [{ id: 'provider', name: 'Provider', enabled: true }],
+    providers: [{ id: 'provider', name: 'Provider', enabled: true }, { id: 'adaptive', name: 'Adaptive', adapterType: 'adaptive', enabled: true }],
     models: [
       ...['default', 'profile', 'title'].map((id) => ({ id, name: id, modelId: id, providerId: 'provider', enabled: true, supportsTools: true, reasoningEffort: 'high', reasoningEfforts: ['none', 'low', 'high'] })),
+      { id: 'auto', name: 'Auto', providerId: 'adaptive', enabled: true, supportsTools: true },
+      { id: 'text', name: 'Text', providerId: 'provider', enabled: true, supportsTools: false },
+      { id: 'decision', name: 'Decision', providerId: 'provider', enabled: true, capabilities: ['decision'] },
       ...[['images', ['image_generation']], ['edits', ['image_editing']]].map(([id, capabilities]) => ({ id, name: id, modelId: id, providerId: 'provider', enabled: true, capabilities }))
     ]
   }
@@ -52,6 +55,14 @@ it('edits and resets profile overrides while retaining the standard models', asy
   expect(root.textContent).toContain('Komprimierung')
   expect(root.textContent).toContain('Memory / Dreaming')
   expect(root.textContent).toContain('Bilder')
+  const subagents = [...root.querySelectorAll('.q-field')].find((field) => field.textContent.includes('Subagenten'))
+  expect(subagents.textContent).toContain('Effektiv: profile · Provider')
+  subagents.querySelector('[role="combobox"]').click()
+  await vi.waitUntil(() => document.querySelector('[role="option"]'))
+  const choices = new Map([...document.querySelectorAll('[role="option"]')].map((item) => [item.querySelector('.q-item__label').textContent, item]))
+  expect(new Set(choices.keys())).toEqual(new Set(['Globale Einstellung übernehmen', 'default', 'profile', 'title', 'Auto']))
+  choices.get('Auto').click()
+  await vi.waitFor(() => expect(document.querySelector('[role="listbox"]')).toBeNull())
   const editingField = page.fields.find((field) => field.key === 'imageEditingModelId')
   expect(page.options(editingField).map((option) => option.value)).toEqual([null, 'edits'])
   expect(page.effectiveLabel(editingField)).toBe('Effektiv: edits · Provider')
@@ -62,7 +73,7 @@ it('edits and resets profile overrides while retaining the standard models', asy
   page.profileId = 'plan'
   await page.save()
   expect(api.put.mock.calls[0][1]).toMatchObject({
-    defaultModelId: 'default', titleGenerationModelId: 'title',
+    defaultModelId: 'default', subagentModelId: 'auto', titleGenerationModelId: 'title',
     dreamingModelId: 'default', dreamingReasoningEffort: 'high',
     imageGenerationModelId: 'images', imageEditingModelId: 'edits',
     profileModels: { plan: { modelId: 'profile', reasoningEffort: 'high' } }

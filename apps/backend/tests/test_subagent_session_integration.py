@@ -113,6 +113,52 @@ async def tree(request, tmp_path, monkeypatch):
     await engine.dispose()
 
 
+async def test_adaptive_history_uses_only_completed_pairs_in_the_child_session(tree):
+    from mato_loop_backend.agent.adaptive import _previous_turns
+
+    session, _, first = tree.records[1]
+    for i in range(7):
+        when = first.created_at + timedelta(minutes=i + 1)
+        ask = Message(session_id=session.id, role="user", content=f"Ask {i}", created_at=when)
+        reply = Message(session_id=session.id, role="assistant", content=f"Reply {i}",
+                        created_at=when + timedelta(seconds=1))
+        tree.db.add_all([ask, reply])
+        await tree.db.flush()
+        tree.db.add(AgentRun(session_id=session.id, status="failed" if i == 6 else "completed",
+                             input_message_id=ask.id, result_message_id=reply.id))
+    current = Message(session_id=session.id, role="user", content="Go", created_at=when + timedelta(minutes=1))
+    assert list(await _previous_turns(tree.db, current)) == [(f"Ask {i}", f"Reply {i}") for i in range(5, 0, -1)]
+
+
+async def test_adaptive_history_keeps_forked_turns_and_their_own_corrections(tree, monkeypatch):
+    from mato_loop_backend.agent.adaptive import _previous_turns
+    from mato_loop_backend.sessions import fork
+
+    monkeypatch.setattr(fork, "SessionStorage", lambda: tree.storage)
+    session, run, first = tree.records[0]
+    first.provider_data = {"_matoloop": {"requestId": str(run.id)}}
+    reply = await tree.db.get(Message, run.result_message_id)
+    reply.provider_data = {"_matoloop": {"runId": str(run.id)}}
+    other = str(uuid4())
+
+    def add(role, text, ms, **host):
+        tree.db.add(Message(session_id=session.id, role=role, content=text, provider_data={"_matoloop": host},
+                            created_at=first.created_at + timedelta(milliseconds=ms)))
+
+    add("user", "Parallel", 100, requestId=other)
+    add("assistant", "Working", 200, runId=other, continuationSegment=True)
+    add("user", "Only the title", 300, continuationRunId=str(run.id))
+    add("user", "Not this task", 400, continuationRunId=other)
+    add("assistant", "Other result", 500, runId=other)
+    add("assistant", "Error", 600, runId=other, historicalError={"code": "agent.failed"})
+    await tree.db.flush()
+    copy = await fork.fork_session(tree.db, session.id, tree.user.id)
+    current = Message(session_id=copy.id, role="user", content="Go", created_at=first.created_at + timedelta(minutes=1))
+    assert list(await _previous_turns(tree.db, current)) == [
+        ("Task\n\nOnly the title", "Result"), ("Parallel\n\nNot this task", "Other result"),
+    ]
+
+
 async def test_preloaded_text_message_can_pass_voice_transcription(tree):
     _, run, message = tree.records[0]
     await AgentRuntime._transcribe_voice_messages(tree.db, run)

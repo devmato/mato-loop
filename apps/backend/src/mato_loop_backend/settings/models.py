@@ -1387,6 +1387,7 @@ class ModelDefaults(BaseModel):
     default_model_id: UUID | None = None
     reasoning_effort: ReasoningEffort | None = None
     profile_models: dict[UUID, ChatModelOverride] = Field(default_factory=dict)
+    subagent_model_id: UUID | None = None
     compaction_model_id: UUID | None = None
     title_generation_model_id: UUID | None = None
     title_vision_fallback_enabled: StrictBool | None = None

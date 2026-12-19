@@ -506,6 +506,51 @@ async def switch_parent_model(parent, session, db, *, available=True):
         }))
 
 
+async def test_delegated_adaptive_uses_child_prompt_and_revalidates_on_resume(monkeypatch, delegated_runtime):
+    from mato_loop_backend.agent import adaptive
+    from mato_loop_backend.sessions.trust import handoff_model_binding
+    from mato_loop_backend.settings import load_effective_ai
+
+    session, parent, objects, databases, delegate = delegated_runtime
+    ai = await load_effective_ai(databases[0], session.user_id)
+    target = ModelConfig(provider_id=ai.providers[0].id, model_id="worker", trust_level=TrustLevel.PRIVATE,
+                         pseudonymization_enabled=False)
+    direct = {"model_id": str(ai.models[0].id)}
+    owner = LlmProviderConfig(name="Router", adapter_type="adaptive", config={"classifier": direct})
+    virtual = ModelConfig(provider_id=owner.id, model_id="auto", config={
+        "fast": direct, "thorough": direct, "expert": {"model_id": str(target.id)},
+    })
+    ai.models.extend([target, virtual])
+    ai.providers.append(owner)
+    ai.subagent_model_id = virtual.id
+    classify = AsyncMock(return_value=3)
+    monkeypatch.setattr(adaptive.adaptive_classifier, "classify", classify)
+    monkeypatch.setattr(adaptive, "load_effective_ai", load_effective_ai)
+
+    async def prepare(db, run, *, input_message):
+        child = objects[ChatSession, run.session_id]
+        assert input_message.provider_data["_matoloop"]["adaptiveBinding"] == handoff_model_binding(virtual, owner)
+        db.execute.return_value = Mock()
+        db.execute.return_value.tuples.return_value.all.return_value = []
+        await adaptive.resolve_adaptive(db, child, run, input_message, ai, virtual, owner)
+
+    monkeypatch.setattr(AgentRuntime, "_prepare_run", staticmethod(prepare))
+    monkeypatch.setattr(AgentRuntime, "_execute_loop", AsyncMock())
+    await delegate(tasks=[{"description": "Audit", "prompt": "Check access control"}])
+    child, = subagents._children[parent.id].values()
+    await finish_delegated_children(session, parent, databases[0])
+    run = objects[AgentRun, child.run_id]
+    assert (run.status, run.model_config_id, run.trust_level, run.pseudonymization_enabled) == (
+        "completed", target.id, "private", False,
+    )
+    assert objects[ChatSession, child.session_id].model_config_id == virtual.id
+    assert classify.await_args.kwargs["request"] == "Check access control"
+    assert classify.await_args.kwargs["session_id"] == child.session_id
+    target.enabled = False
+    result = await delegate(tasks=[{"description": "Again", "session_id": str(child.session_id), "prompt": "Repeat"}])
+    assert result.metadata["errorCode"] == "session.modelUnavailable"
+
+
 @pytest.mark.parametrize("available", [True, False])
 async def test_finished_child_inherits_selected_parent_model_without_fallback(monkeypatch, delegated_runtime, available):
     session, parent, objects, databases, delegate = delegated_runtime
@@ -853,13 +898,21 @@ async def test_later_child_pause_is_delivered_once_without_detaching_the_child(m
         await asyncio.gather(task, return_exceptions=True)
 
 
-@pytest.mark.parametrize("switch", [False, True])
+@pytest.mark.parametrize("switch", [False, True, "independent"])
 async def test_active_parent_receives_child_questions_and_resumes_same_run(monkeypatch, delegated_runtime, switch):
     from mato_loop_backend.tools.contracts import ToolCallSuperseded
 
     session, parent, objects, databases, delegate = delegated_runtime
     if switch:
         await switch_parent_model(parent, session, databases[0])
+    if switch == "independent":
+        from mato_loop_backend.settings import load_effective_ai
+
+        ai = await load_effective_ai(databases[0], session.user_id)
+        worker = ModelConfig(provider_id=ai.providers[0].id, model_id="worker", trust_level=TrustLevel.PRIVATE,
+                             pseudonymization_enabled=False)
+        ai.models.append(worker)
+        ai.subagent_model_id = worker.id
     release_sibling = asyncio.Event()
     notify = AsyncMock(return_value=None)
     monkeypatch.setattr("mato_loop_backend.notifications.NotificationService.create_for_question", notify)
@@ -874,7 +927,7 @@ async def test_active_parent_receives_child_questions_and_resumes_same_run(monke
                             "options": [{"label": "A"}, {"label": "B"}], "allow_custom": False}],
             ))
         assert await AgentRuntime._await_continuations(run.id)
-        assert await subagents.apply_delegated_continuation(AgentRuntime, db, run, child) == switch
+        assert await subagents.apply_delegated_continuation(AgentRuntime, db, run, child) == (switch is True)
 
     monkeypatch.setattr(AgentRuntime, "_execute_loop", execute)
     # The fixture delegates directly instead of scheduling the main run.
@@ -913,9 +966,9 @@ async def test_active_parent_receives_child_questions_and_resumes_same_run(monke
         await asyncio.wait_for(answered_task, timeout=1)
         child_run = objects[AgentRun, answered_run_id]
         ceiling = await subagents.delegation_snapshot(db, child_run, objects[ChatSession, child_run.session_id])
-        assert (child_run.model_config_id, child_run.trust_level, child_run.pseudonymization_enabled, ceiling["toolNames"]) == (
-            parent.model_config_id, "public", True, ["question"],
-        )
+        expected = (worker.id, "private", False) if switch == "independent" else (parent.model_config_id, "public", True)
+        assert (child_run.model_config_id, child_run.trust_level, child_run.pseudonymization_enabled) == expected
+        assert ceiling["toolNames"] == ["question"]
         assert objects[AgentRun, answered_run_id].status == "completed"
         assert UUID(sibling["runId"]) in AgentRuntime._instruction_waits
         notify.assert_not_awaited()

@@ -76,11 +76,13 @@ Zum Verlauf gehören neben Nachrichten und Zusammenfassungen auch bereits überm
 
 Auch dauerhaft gespeicherte Kontextnotizen, der Status offener Rückfragen und Freigabeanfragen sowie nach dem Wechsel eintreffende Shell-Ergebnisse dieser Session können für das neue Modell sichtbar sein. Der Wechsel ändert weder die Vertraulichkeit der Session noch erteilt er Zugriffsrechte. Geschützte Eingaben bleiben verborgen. Andere Sessions, private Erinnerungen und Profilfelder werden nicht neu zugänglich.
 
-Subagenten arbeiten in eigenen Sessions. Der Hauptchat erhält ihre Ergebnisse und Rückfragen, nicht automatisch ihren gesamten Verlauf. Wechselst du das Modell, läuft die aktuelle Arbeit zunächst weiter. Bei der nächsten Anweisung an den Subagenten kann das neu gewählte Modell dessen bisherigen Verlauf einschließlich Bildern erhalten. Die bisherigen Berechtigungsgrenzen bleiben bestehen.
+Subagenten arbeiten in eigenen Sessions. Der Hauptchat erhält ihre Ergebnisse und Rückfragen, nicht automatisch ihren gesamten Verlauf. Ohne [eigene Modellvorgabe](provider-und-modelle.md#standardmodelle-und-sessionvorlagen) übernimmt ein Subagent einen Modellwechsel des Hauptagenten bei der nächsten Anweisung. Mit eigener Vorgabe bleibt das Modell bis zum Ende des laufenden Auftrags gebunden. Ein neues Modell kann den bisherigen Subagentenverlauf einschließlich Bildern erhalten. Die Berechtigungsgrenzen bleiben bestehen.
+
+**Mit der Wahl des Hauptmodells gibst du es auch als Ersatz für Subagenten frei.** Entfällt ihre eigene Vorgabe und greift keine andere, kann das Hauptmodell beim Folgeauftrag den bisherigen Subagentenverlauf erhalten. Das gilt auch beim Wechsel von einem privaten zu einem öffentlichen Modell.
 
 **Ein Widerruf löscht keine bereits übermittelten Inhalte.** Entziehst du den Zugriff auf einen Computer oder Ordner oder deaktivierst du einen Skill, können frühere Pfade, Dateiauszüge, Repository-Regeln und Skilltexte im Verlauf bleiben. Sie erteilen keine Rechte und setzen aufgehobene Regeln nicht wieder in Kraft. Für neue Zugriffe gelten die aktuellen Rechte, auch wenn der Agent in derselben Session weitere Seiten eines geschützten Skill-Ergebnisses abruft.
 
-Für einen privaten Verlauf setzt MatoLoop nicht automatisch ein öffentliches Standardmodell als Chatmodell ein. **Hilfsmodelle** dürfen dagegen die für ihren eingestellten Zweck benötigten Daten ohne weitere Rückfrage verarbeiten. So kann auch ein öffentliches Modell für die Kontextkomprimierung privaten Verlauf erhalten. Prüfe deshalb auch deine [Standardmodelle](provider-und-modelle.md#standardmodelle-und-sessionvorlagen).
+Für einen privaten Verlauf wählt MatoLoop kein anderes, nicht freigegebenes öffentliches Chatmodell als Ersatz. **Hilfsmodelle** dürfen dagegen die für ihren eingestellten Zweck benötigten Daten ohne weitere Rückfrage verarbeiten. So kann auch ein öffentliches Modell für die Kontextkomprimierung privaten Verlauf erhalten. Prüfe deshalb auch deine [Standardmodelle](provider-und-modelle.md#standardmodelle-und-sessionvorlagen).
 
 ### Vertraulichkeit der Session festlegen
 

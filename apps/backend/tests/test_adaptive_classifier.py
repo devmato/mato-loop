@@ -30,7 +30,7 @@ def inputs():
     return dict(
         db=db, provider=provider, model=model, user_id=uuid4(), session_id=uuid4(),
         reasoning_effort=ReasoningEffort.LOW, request='Compare "A" and "B".',
-        previous_task=None, has_attachments=True,
+        previous_turns=[], has_attachments=True,
     )
 
 
@@ -61,7 +61,9 @@ async def test_only_checked_tier_gets_an_independent_call(monkeypatch, inputs, t
 async def test_both_calls_use_destination_protection_and_helper_accounting(monkeypatch, inputs):
     inputs["model"].pseudonymization_enabled = True
     address = "routing" + "@example.org"
-    inputs.update(request=f"Include {address} too.", previous_task=f"Compare entries for {address}.")
+    inputs.update(request=f"Include {address} too.", previous_turns=[
+        ("Compare entries", f"Send to {address} too."), ("List", "Here they are."),
+    ])
     send = AsyncMock(side_effect=[
         ProviderResult(content='{"tier":2}'),
         ProviderResult(content='```json\n{"work":"bounded","harm":"normal"}\n```'),
@@ -79,7 +81,7 @@ async def test_both_calls_use_destination_protection_and_helper_accounting(monke
         assert wire.usage_context == UsageContext(inputs["user_id"], "adaptive_classifier", inputs["session_id"])
         assert not wire.tools and not wire.media and wire.reasoning_effort == ReasoningEffort.LOW
         data = json.loads(wire.messages[-1]["content"])
-        assert data["previous_task"].startswith("Compare entries")
+        assert [turn["user"] for turn in data["previous_task"]] == ["List", "Compare entries"]
         assert address not in str(data)
     inputs["db"].commit.assert_not_awaited()
 
@@ -120,7 +122,7 @@ async def test_native_decision_uses_one_protected_request(monkeypatch, inputs, a
     provider.adapter_type = adapter
     model = ModelConfig(provider_id=provider.id, model_id="local-test", capabilities={ModelCapability.DECISION},
                         pseudonymization_enabled=True)
-    inputs.update(model=model, reasoning_effort=None, previous_task="Send to routing@example.org", diagnostics={})
+    inputs.update(model=model, reasoning_effort=None, previous_turns=[("Plan", "Send to routing@example.org")], diagnostics={})
     requests = []
 
     options = ("expert", "fast", "thorough", "missing")
@@ -151,6 +153,7 @@ async def test_native_decision_uses_one_protected_request(monkeypatch, inputs, a
     body = json.loads(request.content)
     assert set(body) == {"model", "state", "questions"} and body["model"] == model.model_id
     assert list(body["questions"]) == ["tier"]
+    assert body["state"]["previous_task"][0]["user"] == "Plan"
     assert tuple(body["questions"]["tier"]["criteria"]) == options
     assert "routing@example.org" not in str(body) and body["state"]["has_attachments"] is True
     assert start.await_args.args[0].purpose == "adaptive_classifier"
@@ -184,6 +187,14 @@ async def test_decision_does_not_send_without_configured_credential(monkeypatch,
     with pytest.raises(ValueError, match="Classification failed"):
         await adaptive_classifier.classify(**inputs)
     send.assert_not_awaited()
+
+
+def test_long_plan_keeps_both_ends_without_splitting_an_identifier():
+    plan = "Start " + "a " * 990 + "routingaddress" + "@example.org" + " b" * 1800 + " End"
+    turn, = adaptive_classifier._history([("Plan", plan), ("Older", "Ignored")], True)
+    assert len(turn["user"]) + len(turn["assistant"]) <= 4000
+    assert turn["assistant"].startswith("Start ") and turn["assistant"].endswith(" End")
+    assert "routing" not in turn["assistant"]
 
 
 async def test_cancellation_is_not_a_classifier_failure(monkeypatch, inputs):

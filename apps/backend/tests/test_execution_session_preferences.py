@@ -141,6 +141,8 @@ async def test_adaptive_preflight_binds_the_run_not_the_session(monkeypatch, tie
     db = AsyncMock(spec=AsyncSession)
     db.get.return_value = session
     db.scalar.return_value = None
+    db.execute.return_value = Mock()
+    db.execute.return_value.tuples.return_value.all.return_value = [("Plan it", "Change the label")]
     classify = AsyncMock(return_value=tier)
     monkeypatch.setattr(adaptive.adaptive_classifier, "classify", classify)
     monkeypatch.setattr(adaptive, "load_effective_ai", AsyncMock(return_value=ai))
@@ -168,6 +170,7 @@ async def test_adaptive_preflight_binds_the_run_not_the_session(monkeypatch, tie
         adaptive.apply_run_target(ai, run, message.provider_data["_matoloop"])
         assert ai.reasoning_effort == {1: "none", 3: "high"}.get(tier)
     classify.assert_awaited_once()
+    assert classify.await_args.kwargs["previous_turns"] == [("Plan it", "Change the label")]
 
 
 def test_execution_session_models_define_agent_foreign_keys_and_jsonb_operations() -> None:

@@ -25,6 +25,7 @@ from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.models import AgentRun, ChatSession, Message, WebSearchPolicy
 from mato_loop_backend.sessions.state import is_session_deleted
+from mato_loop_backend.sessions.trust import handoff_model_binding
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
     IntegrationSettings,
@@ -321,6 +322,13 @@ async def apply_delegated_continuation(
             or metadata.get("delegationSource", {}).get("sessionId") != str(session.parent_session_id)):
         raise AgentRunError("session.runInactive")
     source = metadata["delegationSource"]
+    # A correction narrows the ceiling, but cannot reroute an independent run.
+    original = await db.get(Message, run.input_message_id)
+    if original is None or original.session_id != session.id:
+        raise AgentRunError("session.runInactive")
+    if (original.provider_data or {}).get("_matoloop", {}).get("subagentModelId"):
+        await db.commit()
+        return False
     model_id = UUID(source["modelId"])
     session.model_config_id = model_id
     session.reasoning_effort = source["reasoningEffort"]
@@ -531,11 +539,12 @@ async def run_tasks(
             committed = False
             from mato_loop_backend.agent.adaptive import apply_run_target
             from mato_loop_backend.agent.run_support import _model_for_id, _provider_for_model
+            from mato_loop_backend.providers.settings_service import model_reference_available
             from mato_loop_backend.settings import apply_session_ai, load_effective_ai
 
             session_ai = apply_session_ai(await load_effective_ai(child_db, session.user_id), session, parent.agent_profile_id or session.agent_profile_id)
             apply_run_target(session_ai, parent, input_metadata)
-            # Every child inherits the parent's actual selection, not the current default.
+            # Validate the delegating model even when the child uses a different one.
             if any(not task.stop for task in arguments.tasks):
                 model = _model_for_id(session_ai, parent.model_config_id)
                 provider = _provider_for_model(session_ai, model) if model else None
@@ -544,6 +553,25 @@ async def run_tasks(
                 if (effective_model_trust(provider, model) != parent.trust_level
                         or effective_model_pseudonymization(provider, model) != parent.pseudonymization_enabled):
                     return ToolResult.error("session.queueContextChanged", field="session_id")
+            model_id, model_name = parent.model_config_id, parent.model_name
+            effort = session_ai.reasoning_effort
+            trust, protected = parent.trust_level, parent.pseudonymization_enabled
+            selection = {}
+            override = session_ai.subagent_model_id
+            if override and any(not task.stop and not active for task, _, _, active in targets):
+                if not model_reference_available(session_ai, "subagent_model_id", override):
+                    return ToolResult.error("session.modelUnavailable", field="session_id")
+                model = _model_for_id(session_ai, override)
+                provider = _provider_for_model(session_ai, model) if model else None
+                if provider is None:
+                    return ToolResult.error("session.modelUnavailable", field="session_id")
+                model_id, model_name = model.id, model.name or model.model_id
+                effort = model.reasoning_effort
+                trust = effective_model_trust(provider, model).value
+                protected = effective_model_pseudonymization(provider, model)
+                selection["subagentModelId"] = str(model.id)
+                if provider.adapter_type == "adaptive":
+                    selection["adaptiveBinding"] = handoff_model_binding(model, provider)
             storage = SessionStorage()
             try:
                 for task, _child_session, previous, active in targets:
@@ -574,9 +602,9 @@ async def run_tasks(
                             parent_session_id=session.id, spawned_by_run_id=parent.id,
                             spawned_by_tool_call_id=tool_call_id, spawn_index=next_index,
                             agent_profile_id=parent.agent_profile_id or session.agent_profile_id,
-                            model_config_id=parent.model_config_id,
+                            model_config_id=model_id,
                             trust_level=session.trust_level,
-                            reasoning_effort=session_ai.reasoning_effort,
+                            reasoning_effort=effort,
                             preferred_execution_agent_id=parent.execution_agent_id,
                             current_directory=parent.current_directory_snapshot,
                             memory_mode="disabled",
@@ -603,8 +631,8 @@ async def run_tasks(
                         child_snapshot = intersect_snapshots(child_snapshot, old_ceiling)
                         child_snapshot["integrationIds"] = integration_ceiling_ids(child_snapshot)
                         if not active:
-                            child_session.model_config_id = parent.model_config_id
-                            child_session.reasoning_effort = session_ai.reasoning_effort
+                            child_session.model_config_id = model_id
+                            child_session.reasoning_effort = effort
                     prompt = task.prompt
                     if input_files:
                         prompt += "\n\nRead-only input files on the selected computer: " + json.dumps(input_files, ensure_ascii=False)
@@ -612,6 +640,7 @@ async def run_tasks(
                         id=uuid4(), session_id=child_session.id, role="user", content=prompt,
                         trust_level=parent.trust_level, source_type="app",
                         provider_data={"_matoloop": {
+                            **(selection if not active else {}),
                             "delegationCeiling": child_snapshot,
                             "delegationSource": {
                                 "sessionId": str(session.id), "runId": str(parent.id), "toolCallId": tool_call_id,
@@ -635,9 +664,8 @@ async def run_tasks(
                         automation_origin=bool(parent.automation_origin),
                         input_message_id=message.id, status="queued",
                         agent_profile_id=child_session.agent_profile_id,
-                        model_config_id=parent.model_config_id, model_name=parent.model_name,
-                        trust_level=parent.trust_level,
-                        pseudonymization_enabled=parent.pseudonymization_enabled,
+                        model_config_id=model_id, model_name=model_name,
+                        trust_level=trust, pseudonymization_enabled=protected,
                         execution_agent_id=source.execution_agent_id,
                         execution_agent_revision=source.execution_agent_revision,
                         current_directory_snapshot=source.current_directory_snapshot,
