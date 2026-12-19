@@ -1613,7 +1613,8 @@ async def test_normal_run_push_uses_canonical_session_target(
     delivery_db = AsyncMock(spec=AsyncSession)
     delivery_db.__aenter__.return_value = delivery_db
     notice = Notification(**db.scalar.await_args.args[0].compile().params)
-    delivery_db.scalar.return_value = notice
+    # A normal run has no Siri request; the next lookup returns the unread notification.
+    delivery_db.scalar.side_effect = [None, notice]
     delivery_db.scalars.return_value = Mock(all=Mock(return_value=[notice]))
     from mato_loop_backend import notifications
 
