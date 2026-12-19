@@ -241,7 +241,7 @@ def internal_voice_inventory():
         config={"base_url": "https://models.example/v1"},
     )
     asr = ModelConfig(provider_id=lemonade.id, model_id="asr", capabilities={ModelCapability.AUDIO_TRANSCRIPTION})
-    chat = ModelConfig(provider_id=compatible.id, model_id="chat", supports_tools=False)
+    chat = ModelConfig(provider_id=compatible.id, model_id="chat", supports_tools=True)
     tts = ModelConfig(provider_id=compatible.id, model_id="tts", capabilities={ModelCapability.SPEECH_GENERATION})
     azure_asr = ModelConfig(
         provider_id=azure.id, model_id=azure_speech.MODEL_ID,
@@ -325,7 +325,7 @@ async def test_internal_realtime_provider_crud(monkeypatch, internal_voice_inven
     assert defaults.realtime_model_id is None
 
 
-@pytest.mark.parametrize("invalid_target", ["nonstreaming-chat", "implicit-tts", "lemonade-tts", "decision"])
+@pytest.mark.parametrize("invalid_target", ["nonstreaming-chat", "no-tools", "implicit-tts", "lemonade-tts", "decision"])
 async def test_internal_realtime_rejects_unsupported_components(
     monkeypatch, internal_voice_inventory, invalid_target,
 ) -> None:
@@ -338,6 +338,8 @@ async def test_internal_realtime_rejects_unsupported_components(
         next(item for item in settings.models if item.id == payload.chat_model_id).capabilities = {ModelCapability.DECISION}
     elif invalid_target == "nonstreaming-chat":
         next(item for item in settings.models if item.id == payload.chat_model_id).supports_streaming = False
+    elif invalid_target == "no-tools":
+        next(item for item in settings.models if item.id == payload.chat_model_id).supports_tools = False
     else:
         tts = next(item for item in settings.models if item.id == payload.tts_model_id)
         if invalid_target == "implicit-tts":
@@ -836,8 +838,13 @@ def test_sync_refreshes_explicit_capabilities_without_overwriting_manual_values(
     ({"output_modalities": ["decisions"]}, "decision"),
     ({"output_modalities": ["text", "decisions"]}, "chat"),
     ({"output_modalities": ["decisions"], "capabilities": {"chat": True}}, "chat"),
+    ({"capabilities": {"tts": True}}, "speech_generation"),
+    ({"architecture": {"input_modalities": ["text"], "output_modalities": ["audio"]}}, "speech_generation"),
+    ({"output_modalities": ["audio", "text"], "input_modalities": ["text"]}, "chat"),
+    ({"speech_voices": ["jane"]}, "speech_generation"),
+    ({"speech_voices": ["jane"], "capabilities": ["chat"]}, "chat"),
 ])
-def test_sync_recognizes_decision_only_output_without_name_inference(metadata, expected):
+def test_sync_recognizes_model_capabilities_without_name_inference(metadata, expected):
     from mato_loop_backend.providers.settings_service import ProviderSettingsService
 
     provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
@@ -846,6 +853,8 @@ def test_sync_recognizes_decision_only_output_without_name_inference(metadata, e
     ProviderSettingsService._reconcile_discovered_models(settings, provider, [discovered])
     model, = settings.models
     assert model.capabilities == {expected}
+    if "speech_voices" in metadata:
+        assert model.discovery_metadata["speech_voices"] == ["jane"]
     if expected == "decision":
         assert model.discovery_metadata["discovered_capabilities"] == ["decision"]
         assert not model.supports_tools and not model.supports_streaming

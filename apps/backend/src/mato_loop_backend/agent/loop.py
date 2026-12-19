@@ -242,11 +242,12 @@ async def execute_loop_body(
         agent_run_support._snapshot_tool_call_limit(input_message, run.id, tool_call_limit)
         run.input_message_id = input_message.id
         await db.commit()
-    run_pseudonymization_enabled = (
+    model_protection = (
         run.pseudonymization_enabled
         if run.pseudonymization_enabled is not None
         else effective_model_pseudonymization(provider, model)
     )
+    run_pseudonymization_enabled = model_protection or input_metadata.get("voiceProtection") is True
 
     memory_state: memory_policy.EffectiveMemory | None = None
 
@@ -343,7 +344,8 @@ async def execute_loop_body(
                 if provider is None or not model.supports_tools:
                     raise AgentRunError("session.modelUnavailable")
                 model_trust_level = TrustLevel(run.trust_level)
-                run_pseudonymization_enabled = run.pseudonymization_enabled
+                model_protection = run.pseudonymization_enabled
+                run_pseudonymization_enabled = model_protection or input_metadata.get("voiceProtection") is True
                 model_reasoning_profile = reasoning_profile(model.model_id, model.discovery_metadata)
                 can_disable_reasoning = model_reasoning_profile is not None and ReasoningEffort.NONE in model_reasoning_profile.options
                 agent_identity = await load_effective_agent_identity(db, chat_session.user_id, prompt_agent_profile)
@@ -438,7 +440,7 @@ async def execute_loop_body(
                                  and effective_model_trust(current_provider, current_model) == model_trust_level)
         if (delegated or input_metadata.get("adaptive")) and (
             not current_model_matches or current_model.model_id != model.model_id
-            or effective_model_pseudonymization(current_provider, current_model) != run_pseudonymization_enabled
+            or effective_model_pseudonymization(current_provider, current_model) != model_protection
         ):
             raise AgentRunError("session.queueContextChanged")
         memory_state = memory_policy.effective_memory(
@@ -664,11 +666,13 @@ async def execute_loop_body(
         )
         profile_update = ""
         profile_anchor = input_message if preserve_user_turn else current_user
+        live_voice = False
         if profile_anchor is not None:
             turn_profile = "\n\n".join(filter(None, (turn_profile,
                 profile_tool_context((), tool_call_limit if model.supports_tools else None),
                 "Profile permits temporary file writes: " + ("yes" if tool_settings._temporary_files_enabled else "no"))))
             metadata = (profile_anchor.provider_data or {}).get("_matoloop", {})
+            live_voice = not delegated and not preserve_user_turn and metadata.get("voice") is True
             if "agentProfileInstructions" not in metadata:
                 turn_metadata.setdefault(profile_anchor.id, {})["agentProfileInstructions"] = turn_profile
             elif metadata["agentProfileInstructions"] != turn_profile:
@@ -687,6 +691,7 @@ async def execute_loop_body(
             tool_context_parts=tool_context_parts,
             model_trust_level=model_trust_level,
             plain_text=bool(noninteractive and noninteractive.plain_text),
+            live_voice=live_voice,
             delegated=delegated,
             agent_identity=agent_identity,
             persona=agent_identity.persona,

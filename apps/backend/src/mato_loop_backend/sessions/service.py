@@ -2146,7 +2146,7 @@ async def continue_run(
     attachments: list[AttachmentInput] | None,
     owned_session_query,
     message_serializer: MessageSerializer,
-    allow_pending_interactions: bool = True,
+    voice: bool = False,
 ) -> dict[str, Any]:
     session = await owned_session_query(db, session_id, user.id, for_update=True)
     if session is None:
@@ -2176,7 +2176,7 @@ async def continue_run(
     ).with_for_update().execution_options(populate_existing=True))
     if run is None or run.status not in ACTIVE_RUN_STATUSES:
         raise SessionServiceError(409, "session.runInactive")
-    if not allow_pending_interactions and run.status in {"waiting_input", "waiting_approval"}:
+    if voice and run.status in {"waiting_input", "waiting_approval"}:
         return {"requiresUi": True}
     requested_profile = getattr(payload, "agent_profile_id", None)
     if requested_profile is not None:
@@ -2203,6 +2203,7 @@ async def continue_run(
             source_type="app",
             provider_data={"_matoloop": {
                 "continuationRunId": str(run_id),
+                **({"voice": True} if voice else {}),
                 **({"requestedAgentProfileId": str(requested_profile)} if requested_profile is not None else {}),
                 **({"activeFile": active_file} if active_file is not None else {}),
             }},
@@ -2227,7 +2228,7 @@ async def continue_run(
                 logger.exception("Could not discard failed continuation attachment")
         raise
     finally:
-        AgentRuntime.finish_continuation(run_id, reservation, accepted=accepted)
+        AgentRuntime.finish_continuation(run_id, reservation, accepted=accepted, voice=voice)
     await db.refresh(message, ["attachments"])
     return {"message": message_serializer(message), "runId": str(run_id)}
 
@@ -2244,7 +2245,7 @@ async def start_message(db: AsyncSession, item: ChatSession, content: str, profi
         agent = await db.get(ExecutionAgent, item.preferred_execution_agent_id) if item.preferred_execution_agent_id else None
         directory_policy = (execution_filesystem_policy(agent, directory)
                             if directory and agent and agent.user_id == item.user_id and agent.revoked_at is None else None)
-        model = model_for_session(ai, ai.default_model_id)
+        model = model_for_session(ai, runtime_options.get("model_id_override") or ai.default_model_id)
         provider = provider_for_session(ai, model)
         await add_directory_grant(
             db, item.id, item.preferred_execution_agent_id, directory, directory_policy,

@@ -3488,7 +3488,7 @@ async def test_direct_message_is_persisted_once_on_active_run(monkeypatch) -> No
     assert message.provider_data["_matoloop"]["continuationRunId"] == str(run.id)
     assert result == {"message": {"id": str(message_id), "content": "Another thought"}, "runId": str(run.id)}
     db.commit.assert_awaited_once()
-    finish.assert_called_once_with(run.id, reservation, accepted=True)
+    finish.assert_called_once_with(run.id, reservation, accepted=True, voice=False)
 
     db.scalar.side_effect = [message]
     duplicate = await session_service.continue_run(

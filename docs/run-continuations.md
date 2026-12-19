@@ -2,6 +2,8 @@
 
 A direct message to the main session interrupts its wait for delegated work and expires open child approvals/questions without granting consent or submitting unfinished answers. The affected children skip their superseded tool batches and pause in the same run for a new parent instruction. The parent learns of the pause through an appended host update or a `task` response for an existing child. The parent uses `task` with their `session_id` to continue them, or `stop=true` to cancel and join them without restarting. Other child work continues. The parent stays active after intermediate answers and receives persisted child results before it finishes. Explicit stops and parent failures still cancel and join all its children.
 
+Internal live speech is conversational, not a correction to every child: it wakes the parent without expiring child approvals or questions. If the parent itself needs a decision, the normal approval or chat interaction takes precedence over a new speech turn.
+
 A correction to an active child uses the same continuation mechanism as a direct user message, with persisted parent-agent provenance. Only that child's superseded approvals/questions expire. A provider request can be interrupted; an active tool call may finish before the correction is processed. Delivery does not confirm completion and cannot undo effects. A finished child instead starts a follow-up run in the same child session; no two runs execute there concurrently.
 
 An [ordinary child question](questions.md) is already waiting for a parent instruction. It wakes an idle parent without waiting for any sibling to finish. A direct user message does not discard it; the parent can answer using the new information or stop the child.

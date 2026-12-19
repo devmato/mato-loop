@@ -190,7 +190,7 @@ Use `--trajectories-only` after the confirmation flag to skip the cache probe.
 The output reports whether the adapter forwards the cache key; when it does not,
 the provider's automatic routing and cache isolation are uncontrolled.
 
-`./scripts/eval.sh voice-latency --confirm-provider-charges` compares two-phase
+`./scripts/eval.sh voice-latency --confirm-provider-charges` compares synthetic two-phase
 and direct realtime responses using the isolated running backend's selected
 realtime model. It requires exactly one active user and runs six synthetic text
 inputs twice each, with empty and 16-message synthetic history in alternating
@@ -198,7 +198,8 @@ variant order (48 sessions). Task calls receive simulated results and
 never execute tools. It reports first audio and tool-call timings and whether
 audio preceded a tool call. This paid WebSocket provider probe omits microphone,
 VAD, WebRTC playback, real task admission and ongoing audio conversation; it cannot
-establish end-to-end voice latency or tool correctness.
+establish end-to-end voice latency or tool correctness. Neither comparison mode
+is used by the live audio adapter, which offers no tools to the Realtime service.
 
 Run the cache system scenario on an isolated worktree backend with a dedicated non-admin account, two paired computers and a selected default computer. Put a distinct, test-only `cache-marker.txt` in the other computer's home. Approve only the expected read when prompted in the test account. The scenario sends a long session, a multipart PNG and a text follow-up, visits all 20 directed profile switches, then asks the operator to disconnect and reconnect the second computer. It checks answers, run profiles, the offline error, unchanged paid-send count and read binding. The 95% warm-prefix check includes the first chat attempt after reconnect, before the tool result. Missing counters cannot pass; a provider miss alone does not establish a client regression. See the [cache contract](harness.md#prompt-construction-and-cache-stability).
 

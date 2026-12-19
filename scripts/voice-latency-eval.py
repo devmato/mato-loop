@@ -15,9 +15,6 @@ from mato_loop_backend.models import UserAccount
 from mato_loop_backend.providers.realtime.settings import endpoint_for, realtime_models
 from mato_loop_backend.security import load_credential, read_credential
 from mato_loop_backend.settings import load_effective_ai
-from mato_loop_backend.voice.context import INSTRUCTIONS, SPEECH_INSTRUCTIONS
-from mato_loop_backend.voice.delegation import TASK_TOOL
-
 CASES = (
     ("greeting", "conversation", "Hallo! Wie geht es dir?"),
     ("rainbow", "conversation", "Erklär mir in einem Satz, was ein Regenbogen ist."),
@@ -54,12 +51,16 @@ DIRECT = (
     "For requested work, call agent_task immediately before any spoken acknowledgement. "
     "Otherwise answer the user directly in speech. "
 )
-BASELINE_SPEECH = SPEECH_INSTRUCTIONS.replace(
-    "This response reports a tool result, not a new task decision. Speak briefly in German from the "
-    "latest tool or host task result. ",
-    "This response is the spoken phase, not a new task decision. Speak briefly in German from the "
-    "latest tool result or silent answer draft. Tool results take precedence over a preliminary draft. ",
-)
+# Synthetic comparison only. Live voice never offers tools to the audio provider.
+INSTRUCTIONS = "Speak briefly in German. " + DIRECT
+SPEECH_INSTRUCTIONS = "Report the simulated task result briefly in German. Never call tools in this phase."
+BASELINE_SPEECH = "Speak briefly in German from the simulated task result or the silent answer draft."
+TASK_TOOL = {
+    "type": "function", "name": "agent_task", "description": "Simulate a request for work.",
+    "parameters": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["delegate"]}, "instruction": {"type": "string"},
+    }, "required": ["action", "instruction"]},
+}
 
 
 class EvaluationError(RuntimeError):

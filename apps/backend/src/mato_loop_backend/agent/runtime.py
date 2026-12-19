@@ -159,6 +159,7 @@ class AgentRuntime:
     _redirected_runs: set[UUID] = set()
     _continuations: dict[UUID, set[asyncio.Event]] = {}
     _pending_continuations: set[UUID] = set()
+    _voice_continuations: set[UUID] = set()
     _continuation_wakeups: dict[UUID, asyncio.Event] = {}
     _waiting_interactions: dict[UUID, tuple[UUID | None, asyncio.Future[Any]]] = {}
     _instruction_waits: dict[UUID, asyncio.Event] = {}
@@ -284,6 +285,7 @@ class AgentRuntime:
         *,
         run_id: UUID | None = None,
         voice_connection_id: UUID | None = None,
+        voice_protection: bool = False,
         attachments: list[AttachmentInput] | None = None,
         automation_run: AutomationRun | None = None,
         model_id_override: UUID | None = None,
@@ -451,6 +453,7 @@ class AgentRuntime:
             trust_level=trust_level.value,
             provider_data={"_matoloop": {
                 "requestId": str(run_id),
+                **({"voice": True, "voiceProtection": voice_protection} if voice_connection_id is not None else {}),
                 **({"adaptiveBinding": handoff_model_binding(model, provider)} if provider.adapter_type == "adaptive" else {}),
                 "executionAgentId": str(execution_agent.id) if execution_agent else None,
                 **({"codingCommand": command_data} if command_data else {}),
@@ -526,7 +529,7 @@ class AgentRuntime:
                         category="user_upload",
                     )
                 )
-            if shell_continuation is None and voice_connection_id is None and chat_session.title == "Neue Session":
+            if shell_continuation is None and chat_session.title == "Neue Session":
                 initial_content = content.strip() or ", ".join(
                     attachment.filename or "attachment"
                     for attachment in created_attachments
@@ -734,13 +737,19 @@ class AgentRuntime:
         return None
 
     @classmethod
-    def finish_continuation(cls, run_id: UUID, reservation: asyncio.Event, *, accepted: bool) -> None:
+    def finish_continuation(cls, run_id: UUID, reservation: asyncio.Event, *, accepted: bool, voice: bool = False) -> None:
         if accepted:
+            if voice and run_id not in cls._pending_continuations:
+                cls._voice_continuations.add(run_id)
+            elif not voice:
+                cls._voice_continuations.discard(run_id)
             cls._pending_continuations.add(run_id)
             cls._continuation_wakeups.setdefault(run_id, asyncio.Event()).set()
             if instruction := cls._instruction_waits.pop(run_id, None):
                 instruction.set()
             for waiting_run_id, (parent_run_id, waiter) in tuple(cls._waiting_interactions.items()):
+                if voice and parent_run_id == run_id:
+                    continue
                 if parent_run_id == run_id:
                     cls._instruction_waits.setdefault(waiting_run_id, asyncio.Event())
                 if (waiting_run_id == run_id or parent_run_id == run_id) and not waiter.done():
@@ -762,6 +771,7 @@ class AgentRuntime:
             await asyncio.gather(*(reservation.wait() for reservation in reservations))
         if run_id in cls._pending_continuations:
             cls._pending_continuations.discard(run_id)
+            cls._voice_continuations.discard(run_id)
             if wakeup := cls._continuation_wakeups.get(run_id):
                 wakeup.clear()
             return True
@@ -1587,6 +1597,7 @@ class AgentRuntime:
             cls._interrupted_runs.discard(run_id)
             cls._continuations.pop(run_id, None)
             cls._pending_continuations.discard(run_id)
+            cls._voice_continuations.discard(run_id)
             cls._continuation_wakeups.pop(run_id, None)
             cls._instruction_waits.pop(run_id, None)
             cls._provider_active_runs.discard(run_id)

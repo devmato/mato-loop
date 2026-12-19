@@ -114,7 +114,7 @@ async def request_question(
     cls._waiting_interactions[run_id] = (parent_run_id, waiter)
     if run_id in cls._pending_continuations:
         waiter.set_result("superseded")
-    elif parent_run_id in cls._pending_continuations:
+    elif parent_run_id in cls._pending_continuations and parent_run_id not in cls._voice_continuations:
         cls._instruction_waits.setdefault(run_id, asyncio.Event())
         waiter.set_result("superseded")
     try:

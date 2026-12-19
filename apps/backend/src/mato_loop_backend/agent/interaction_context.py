@@ -69,8 +69,9 @@ def run_records(records, run, sent_order=(), *, other_runs=()):
                 continue
         else:
             source = metadata.get("source")
-            if metadata.get("voice") or (item.role == "user" and isinstance(source, dict)
-                                         and source.get("type") == "sessionHandoff" and source.get("noteOnly") is True):
+            other_voice = metadata.get("voice") and metadata.get("continuationRunId") != run_id
+            if other_voice or (item.role == "user" and isinstance(source, dict)
+                               and source.get("type") == "sessionHandoff" and source.get("noteOnly") is True):
                 excluded.add(index)
                 continue
             if item.role == "user":

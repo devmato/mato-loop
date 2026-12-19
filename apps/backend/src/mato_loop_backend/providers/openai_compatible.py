@@ -79,8 +79,13 @@ class DiscoveredModel(BaseModel):
         if value.get("input_modalities") is None and isinstance(architecture.get("input_modalities"), list):
             value = {**value, "input_modalities": architecture["input_modalities"]}
         outputs = value.get("output_modalities", architecture.get("output_modalities"))
-        if outputs == ["decisions"] and value.get("capabilities") is None:
-            return {**value, "capabilities": {ModelCapability.DECISION}}
+        if value.get("capabilities") is None:
+            if outputs == ["decisions"]:
+                return {**value, "capabilities": {ModelCapability.DECISION}}
+            if (outputs == ["audio"] and value.get("input_modalities") == ["text"]) or (
+                outputs is None and isinstance(value.get("speech_voices"), list) and value["speech_voices"]
+            ):
+                return {**value, "capabilities": {ModelCapability.SPEECH_GENERATION}}
         return value
 
     @field_validator("capabilities", mode="before")
@@ -94,6 +99,8 @@ class DiscoveredModel(BaseModel):
                 "function_calling": ModelCapability.CHAT,
                 "systemone": ModelCapability.DECISION,
                 "image_to_image": ModelCapability.IMAGE_EDITING,
+                "text_to_speech": ModelCapability.SPEECH_GENERATION,
+                "tts": ModelCapability.SPEECH_GENERATION,
             }
             known = {item.value for item in ModelCapability}
             capabilities = {
@@ -181,11 +188,11 @@ class DiscoveredModel(BaseModel):
                 and isinstance(value, (str, int, float, bool, type(None)))
             }
         voices = (self.__pydantic_extra__ or {}).get("speech_voices")
-        if isinstance(voices, list):
-            metadata["speech_voices"] = sorted({
-                voice for voice in voices[:5000]
-                if isinstance(voice, str) and 0 < len(voice) <= 500
-            })
+        if isinstance(voices, list) and voices:
+            names = {voice.strip() for voice in voices[:5000]
+                     if isinstance(voice, str) and 0 < len(voice.strip()) <= 500}
+            if names:
+                metadata["speech_voices"] = sorted(names)
         if self.discovered_max_output_tokens is not None:
             metadata["top_provider"] = {
                 "max_completion_tokens": self.discovered_max_output_tokens

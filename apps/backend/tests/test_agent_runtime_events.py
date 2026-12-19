@@ -1035,6 +1035,9 @@ async def test_delegated_waits_expire_and_pause_for_parent_instructions(monkeypa
         assert event["payload"]["subagentSessionId"] != str(session.id)
     if action != "cancel":
         try:
+            AgentRuntime.finish_continuation(parent.id, asyncio.Event(), accepted=True, voice=True)
+            assert await AgentRuntime._await_continuations(parent.id)
+            assert all(not AgentRuntime._waiting_interactions[UUID(item["runId"])][1].done() for item in starts)
             AgentRuntime.finish_continuation(parent.id, asyncio.Event(), accepted=True)
             await asyncio.wait_for(expired.wait(), timeout=1)
             tracked = [subagents._children[parent.id][UUID(item["runId"])] for item in starts]

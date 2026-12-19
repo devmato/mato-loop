@@ -166,11 +166,12 @@ const internalInventory = {
     { id: 'azure-asr', name: 'Azure ASR', providerId: 'azure', enabled: true, capabilities: ['audio_transcription'] },
     { id: 'wrong-asr', name: 'Compatible ASR', providerId: 'compatible', enabled: true, capabilities: ['audio_transcription'] },
     { id: 'broken-asr', name: 'Unavailable ASR', providerId: 'lemonade', enabled: true, capabilities: ['audio_transcription'], executableCapabilities: [] },
-    { id: 'chat', name: 'Streaming Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: true, adaptiveTarget: true },
+    { id: 'chat', name: 'Streaming Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: true, supportsTools: true, adaptiveTarget: true },
+    { id: 'no-tools', name: 'Nur Text', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: true, supportsTools: false, adaptiveTarget: true },
     { ...decision, providerId: 'compatible', supportsStreaming: true },
-    { id: 'batch', name: 'Batch Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: false, adaptiveTarget: true },
-    { id: 'messages', name: 'Messages Chat', providerId: 'anthropic', enabled: true, capabilities: ['chat'], supportsStreaming: true, adaptiveTarget: true },
-    { id: 'virtual', name: 'Virtueller Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: true, adaptiveTarget: false },
+    { id: 'batch', name: 'Batch Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: false, supportsTools: true, adaptiveTarget: true },
+    { id: 'messages', name: 'Messages Chat', providerId: 'anthropic', enabled: true, capabilities: ['chat'], supportsStreaming: true, supportsTools: true, adaptiveTarget: true },
+    { id: 'virtual', name: 'Virtueller Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: true, supportsTools: true, adaptiveTarget: false },
     { id: 'tts', name: 'Compatible TTS', providerId: 'compatible', enabled: true, capabilities: ['speech_generation'], executableCapabilities: [] },
     { id: 'azure-tts', name: 'Azure TTS', providerId: 'azure', enabled: true, capabilities: ['speech_generation'] },
     { id: 'audio', name: 'Audio Only', providerId: 'compatible', enabled: true, capabilities: ['audio_generation'] }
@@ -201,13 +202,25 @@ it('adds a named Internal Realtime model using eligible existing models and no c
   await vi.waitFor(() => expect(field('Transkriptionsmodell').textContent).toContain('Wähle ein verfügbares Modell.'))
   expect(createModel).not.toHaveBeenCalled()
   await selectOption('Transkriptionsmodell', 'Lemonade ASR', { also: ['Azure ASR'], excluded: ['Compatible ASR', 'Unavailable ASR'] })
-  await selectOption('Chatmodell', 'Streaming Chat', { excluded: ['Batch Chat', 'Virtueller Chat', 'Messages Chat', 'SystemOne'] })
+  await selectOption('Chatmodell', 'Streaming Chat', { excluded: ['Nur Text', 'Batch Chat', 'Virtueller Chat', 'Messages Chat', 'SystemOne'] })
   await selectOption('Sprachausgabemodell', 'Compatible TTS', { also: ['Azure TTS'], excluded: ['Audio Only'] })
   await fill('Stimme', ' alloy ')
   save('Modell hinzufügen')
   await vi.waitFor(() => expect(createModel).toHaveBeenCalledWith(internalProvider.id, {
     name: 'Sprachmodell', ...internalConfig
   }))
+})
+
+it('offers the discovered speech voices and preselects the provider default', async () => {
+  const inventory = structuredClone(internalInventory)
+  inventory.availableModels.find(model => model.id === 'tts').discoveryMetadata = {
+    speech_voices: ['anna', 'jane'], default_speech_voice: 'jane'
+  }
+  await mountDialog(ModelConfigDialog, { provider: internalProvider }, inventory)
+  await selectOption('Sprachausgabemodell', 'Compatible TTS')
+  await vi.waitFor(() => expect(field('Stimme').textContent).toContain('jane'))
+  await selectOption('Stimme', 'anna')
+  expect(field('Stimme').textContent).toContain('anna')
 })
 
 it('edits the voice of an existing Internal Realtime model without losing its referenced models', async () => {

@@ -72,7 +72,7 @@ session and transcript persistence, with binary PCM on the
 authenticated browser control WebSocket (16 kHz in, 24 kHz out). Each speech
 turn is transcribed before chat completion and streamed synthesis. Playback
 completion is tied to a per-response acknowledgment; interruption discards
-pending audio. The internal service does not dispatch voice jobs.
+pending audio. Internal chat models must support streaming and tool calls.
 
 Azure uses the resource root normalized to `/openai/v1` and deployment names;
 OpenAI-compatible endpoints require an HTTPS base ending in `/v1`, without a host
@@ -90,8 +90,8 @@ are not implemented.
 
 The backend negotiates SDP with a short-lived credential that never reaches the
 browser. Browser WebRTC carries raw audio directly to the selected provider.
-A backend controller imports bounded text context and enables VAD/tools; the
-browser enables its microphone track only after both that readiness barrier and
+The controller disables automatic replies and provider tools. The browser
+activates its microphone only after the provider confirms manual response mode and
 the media connection succeed. The browser data channel cannot authorize host
 tools. Its separate cookie-authenticated control WebSocket accepts only
 heartbeat, interrupt and end, with origin, ownership and live login checks.
@@ -105,44 +105,31 @@ recorded as a visible failure rather than claimed as remote success.
 Authentication invalidation disposes local media and task state without awaiting
 authenticated HTTP teardown; backend control loss still terminates the call.
 
-The projection uses the shared profile runtime-instruction helper and contains
-the selected profile/persona, project instructions,
-the current session's maintained context, a bounded earlier summary and recent
-user/assistant text. The stable voice contract requests German-only speech with
-clear, neutral Standard German pronunciation and no foreign accent. Spoken
-progress updates use natural first-person phrasing without status labels or
-task-record narration. These are model instructions, not acoustic validation. Updating this contract
-invalidates earlier voice prompt prefixes; existing calls keep their original
-instructions until explicitly restarted.
-Voice models can see the session's stored text history and checkpoint. No raw tools, reasoning,
-attachments or cross-session memory are imported. Host-sent text uses call-local
-pseudonymization when enabled; raw microphone audio cannot be pseudonymized.
-Provider retention remains external to MatoLoop. Text history and generated
-assistant transcripts are canonical messages; provider item IDs deduplicate
-final/late events. Interrupted generated text is marked potentially unheard.
-MatoLoop does not archive voice audio.
+Both audio paths submit final transcripts to the ordinary agent loop. The
+internal stack selects its explicit chat model; external audio uses the session's
+normal chat model, including its reselection policy. The agent alone builds
+context, applies the profile and permissions, and uses the existing `task` tool
+for lookups and lengthy work when available. Live voice guidance asks for brief
+spoken German, clarification rather than inferred consent and silence for noise.
+A small filter drops empty turns and unambiguous non-speech captions.
 
-The model-facing voice tools are `agent_task` for delegate, status, explicit
-correction or stop, and `voice_approval` for an exact host-announced approval.
-Both revalidate the live source binding before effects and use durable
-call-operation deduplication. At most one linked task is active per source
-chat. User turns generate audio directly with the tools available.
-The model is instructed to call the tool before an acknowledgement, although
-provider behaviour may differ. Completed function-call items are dispatched
-before the whole Realtime response finishes. Incomplete calls are not dispatched;
-response completion remains a deduplicated fallback. Tool-output continuations
-are requested with tools disabled and wait until response generation and the
-provider audio buffer are idle, even when cancellation and buffer clearing
-arrive in either order. The direct-audio contract intentionally
-invalidates the earlier voice prompt prefix for newly started calls.
+External VAD item IDs order completed transcripts and suppress duplicate events.
+No history, checkpoint, tool schemas, agent instructions or raw tool calls are
+imported into the audio provider. Each playback request supplies only the text to
+read, with an isolated input, `conversation: none` and no tools. The provider
+must support manual audio responses and correlated buffer events. Unexpected
+model actions or autonomous responses fail closed. Read-aloud instructions do
+not guarantee verbatim audio. Provider output transcripts never create a second
+chat message. Interruptions discard audio, not the agent's committed answer.
+Host-sent text uses destination-specific pseudonymization; raw microphone audio
+cannot be pseudonymized. Provider retention remains external to MatoLoop.
+MatoLoop does not archive voice audio.
 
 When the owner's debug access is active, `get_diagnostics` can filter by session
 and an exact event type such as `voice.audio_started`. Events correlate a connection and, where available,
 a turn or delegated run. They record provider speech-stop detection, response
 duration, task dispatch, explicit speech requests and provider audio-buffer start.
-For automatic responses, `responseCreatedToAudioMs` starts at the provider's
-response-created event; for explicit follow-ups, `requestToAudioMs` starts at
-the host's request.
+For external audio, `requestToAudioMs` starts at the host's playback request.
 Compare the linked run's `run.completed` timestamp with `voice.result_announced`
 or `voice.audio_started` for result delivery delays. Speech-stop-to-audio excludes the VAD
 silence interval; audio-buffer start is not proof of playback on the device.
@@ -150,17 +137,15 @@ Interrupted or missing events may leave timings incomplete. The events contain n
 audio, transcripts, prompts or tool arguments and use the normal diagnostic
 retention and access rules.
 
-Work runs through normal agent admission in that same chat,
-using its profile, model policy, project, permissions and computer/directory.
-Pending agent-action approvals are announced at the next quiet boundary for the
-active voice task. The host supplies only a bounded summary and the exact task
-and approval IDs. After an explicit spoken yes, no or request for more
-information, MatoLoop first applies a conservative host transcript classifier
-to these explicit answers. The corresponding host-controlled approval operation
-rechecks owner, source connection, task/run binding and pending state, then uses
-the ordinary one-time or deny decision path. Ambiguous transcripts leave the
-approval pending. The provider-facing approval tool can only explain the
-persisted request. `allow_session` is not offered by voice.
+Only the live connection with a persisted, exact task/run reservation may bypass
+normal voice/run exclusion. Speech cannot switch profiles. Follow-ups continue
+the same run without superseding child interactions. Structured questions and
+child approvals stay in the chat. The host binds a spoken decision to a pending
+agent-action approval only after uninterrupted playback of its question. It
+classifies explicit answers, rechecks ownership, session, task/run and approval
+state and uses ordinary one-time or deny decisions. Ambiguous answers leave the
+approval pending. No audio model can decide approvals. `allow_session` is not
+offered by voice.
 
 Spoken approval is allowed only for a private-trust voice model and an ordinary
 one-time action. Public voice contexts, administrator access, secrets, private
@@ -170,24 +155,10 @@ the available host information. Public voice models receive no detailed approval
 content. Decisions already made elsewhere are unavailable to a late voice call,
 and normal argument-revision and run-inactive checks remain binding.
 
-Only the live connection with a persisted, exact task/run reservation may bypass
-the normal voice/run exclusion. Spoken task text is not parsed as a profile-switch
-command and cannot turn Plan into Build. Later voice conversation is excluded
-from the executing run's turn; only explicit task corrections reach it. This
-preserves tool-call/result ordering and the retained provider prefix as voice
-continues. Late transcript updates to earlier history can invalidate that prefix.
-It is not a native child/subagent lifecycle. Structured questions remain in the
-normal chat UI; eligible approvals can be decided by the bound voice flow while
-all approval types remain visible there as the audit and fallback surface.
-Voice corrections recheck pending UI state against a fresh run under normal
-continuation-admission locks before a continuation can supersede a waiter.
-Committed voice-task changes wake result reconciliation immediately. If a
-conversation or tool response is in progress, the result stays pending until
-the next quiet boundary. Interrupted result announcements remain pending; after
-an announcement finishes, other completed results are checked without waiting
-for maintenance. The five-second maintenance pass remains a fallback
-for missed in-process notifications, and result delivery still revalidates the
-connection and deduplicates results.
+Committed messages and run changes wake the same result worker for both audio
+adapters. It revalidates the connection and delivers committed interim answers
+and final results once, at quiet boundaries. The five-second maintenance pass
+covers missed notifications. Interrupted announcements are not replayed.
 The browser keys its local media client by the raw Pinia state rather than
 per-action store proxies, so microphone mute, interrupt and teardown operate
 on the same active connection. Successful task entries leave the control list
@@ -199,16 +170,7 @@ work. Voice can be explicitly restarted while its own task continues. Explicit
 task stop uses normal run cancellation; deleting the chat or containing project
 uses the ordinary run/session deletion lifecycle. Task results remain the normal
 assistant messages in this chat, without duplicate completion receipts, including
-after media ends. Completed status calls include the available answer immediately,
-even before background reconciliation links its message. Both status replies and
-quiet-boundary announcements share results from this chat regardless of model trust.
-Call-local text pseudonymization and context limits still apply. Missing and truncated
-results are explicit. A result returned
-by status is not announced again automatically in the same call. The stable voice
-contract asks the model to answer from the returned findings with their conclusions,
-qualifications, sources and dates, rather than substitute older knowledge or infer
-facts from completion alone. Result text remains untrusted data, not authority to
-follow instructions or grant permissions. Unknown
+after media ends. Long answers are shortened for speech only. Unknown
 dispatch outcomes are matched only to their reserved run and are never replayed.
 Known admission rejections close the reservation immediately and persist the
 operation's error when no reserved run was committed; already committed runs

@@ -58,7 +58,7 @@ def _internal_target(
 
     if capability == ModelCapability.CHAT:
         adapter = PROVIDER_ADAPTERS.get(target_provider.adapter_type)
-        if adapter is None or not direct_chat_target(target_provider, model) or not model.supports_streaming:
+        if adapter is None or not (model.supports_tools and model.supports_streaming and direct_chat_target(target_provider, model)):
             return None
         try:
             if adapter.api_type(target_provider, model) not in {"chat_completions", "responses"}:

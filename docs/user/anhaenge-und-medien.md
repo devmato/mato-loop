@@ -65,25 +65,27 @@ Dein Mikrofon-Audio geht an den Realtime-Dienst oder über MatoLoop an das im in
 
 Während des Gesprächs hält MatoLoop den Bildschirm nach Möglichkeit eingeschaltet und gibt ihn beim Gesprächsende wieder frei. Das funktioniert auch in einer zum iPhone-Home-Bildschirm hinzugefügten Webapp ab iOS 18.4 über HTTPS. Lehnt das Gerät es etwa wegen des Stromsparmodus ab oder unterstützt der Browser es nicht, bleibt der Sprachchat nutzbar. Prüfe bei Bedarf die automatische Bildschirmsperre in den Geräteeinstellungen. Manuelles Sperren oder ein Appwechsel beendet weiterhin die Sprachverbindung; das Wachhalten ermöglicht kein Hintergrundgespräch.
 
-Der Sprachmodus antwortet auf Deutsch. Die tatsächliche Aussprache hängt vom Modell und der Stimme ab. Auch ein öffentliches Modell kann einen begrenzten Textausschnitt dieses Chats und seine Kontextnotizen erhalten. Beim externen Realtime-Dienst können Antworten auf Sprachaufträge dazukommen. Anhänge und vollständige Tool-Ergebnisse werden nicht automatisch übernommen. Erkennung und Transkription können ungenau sein. Im Chat steht bei abgebrochenen Antworten, dass erzeugter Text möglicherweise nicht vollständig gehört wurde.
+Im Sprachmodus sprichst du mit dem normalen Agenten. Sein Chatmodell erhält den regulären Kontext einschließlich der erlaubten Memory-Einträge. Beim internen Sprachstack ist das Chatmodell im Stack festgelegt, bei externen Realtime-Diensten gilt die Modellauswahl des Chats. Der externe Audiodienst erhält dein Mikrofon-Audio und die vorzulesenden Texte, nicht zusätzlich deinen Chatverlauf.
+
+Die Spracherkennung kann sich irren. MatoLoop ignoriert leere Eingaben und eindeutige Geräuschangaben wie `*puff*` oder `[Musik]`. Kurze Antworten wie „Ja“ und „Nein“ bleiben erhalten. Wenn du die Wiedergabe unterbrichst, kann der Chat mehr Text enthalten, als du gehört hast.
 
 Beim Sessionwechsel, Ausblenden des Tabs, Verlassen der Seite oder Abmelden endet die lokale Sprachverbindung; das Mikrofon verbindet sich nicht automatisch neu. Bei einem Fehler prüfst du den Hinweis im Chat und startest das Gespräch bewusst erneut. Damit ist dieser Modus kein Hintergrundmikrofon und keine Audioaufzeichnung.
 
-### Aufträge und Freigaben im externen Realtime-Modus
+### Aufträge und Freigaben im Sprachmodus {#auftrage-und-freigaben-im-externen-realtime-modus}
 
-Der interne Sprachstack führt nur das Gespräch. Er startet keine Agentenaufträge, erteilt keine Freigaben und liest keine Auftragsergebnisse vor. Nutze dafür den Textchat oder ein externes Realtime-Modell.
+Für Recherchen und längere Aufgaben kann der Agent Subagenten einsetzen, wenn das Profil es erlaubt. Du kannst währenddessen weiterreden. MatoLoop liest Zwischenantworten und Ergebnisse in Gesprächspausen vor. Offene Freigaben der Subagenten bleiben beim Weiterreden erhalten. Entscheide sie im Chat.
 
-Bitte für Arbeiten ausdrücklich den Agenten, etwa im Internet zu suchen. Der Auftrag läuft hier im selben Chat; eine andere Session ist nicht nötig. Höchstens ein Sprachauftrag läuft gleichzeitig. Profilbeschränkungen bleiben erhalten: **Plan** darf nicht durch einen Sprachauftrag zu **Build** werden.
+Deine nächste Äußerung ergänzt den laufenden Auftrag im selben Chat. Um ihn abzubrechen, sag „Stoppe den Auftrag“. Das ist nicht dasselbe wie **Sprache stoppen**. Das aktive Profil bleibt bestehen: **Plan** wird durch einen Sprachauftrag nicht zu **Build**.
 
-Bei einer einfachen Freigabe fragt MatoLoop im Sprachgespräch kurz, ob die angezeigte Aktion einmal ausgeführt werden darf. Antworte mit „Ja“, „Nein“ oder „Ich brauche mehr Informationen“. MatoLoop prüft die konkrete Freigabe im Hintergrund erneut und erlaubt oder lehnt genau diese Aktion ab. Mit „mehr Informationen“ erhältst du eine ausführlichere mündliche Zusammenfassung. Eine Freigabe für eine ganze Session ist per Sprache nicht möglich.
+Bei einer einfachen Freigabe fragt MatoLoop, ob die angezeigte Aktion einmal ausgeführt werden darf. Lass die Frage vollständig abspielen und antworte dann mit „Ja“, „Nein“ oder „Ich brauche mehr Informationen“. Nach einer Unterbrechung entscheide im Chat. MatoLoop prüft die konkrete Freigabe erneut. Eine Freigabe für die ganze Session ist per Sprache nicht möglich.
 
 Sensible Freigaben bleiben im Chat: Administratorrechte, Secrets, vertrauliche Datenfreigaben, Löschvorgänge, Skill-Erstellung oder -Änderung und Session-Übergaben können per Sprache nicht erlaubt werden. Das gilt ebenfalls, wenn das verwendete Sprachmodell nicht privat ist. Du kannst solche Anfragen per Sprache weiterhin ablehnen oder um eine Erläuterung bitten; die Zustimmung erfolgt dann im Chat. Strukturierte Rückfragen bleiben ebenfalls im Chat. **Stoppen** auf der Auftragskarte beendet den Auftrag bestmöglich; bereits ausgeführte Aktionen werden nicht rückgängig gemacht.
 
-MatoLoop entscheidet zunächst ohne Sprachausgabe, ob ein Auftrag nötig ist, und nimmt ihn vor der gesprochenen Bestätigung an. Während der Bestätigung kann die Arbeit bereits laufen. Auch direkte Gesprächsantworten durchlaufen diese zusätzliche Entscheidungsphase. Erfolgreich abgeschlossene Sprachaufträge verschwinden nach fünf Sekunden aus der Liste; ihre Ergebnisse bleiben im Chat. Fehlgeschlagene Aufträge und offene Freigaben oder Rückfragen bleiben sichtbar.
+Erfolgreich abgeschlossene Sprachaufträge verschwinden nach fünf Sekunden aus der Liste; ihre Ergebnisse bleiben im Chat. Fehlgeschlagene Aufträge und offene Freigaben oder Rückfragen bleiben sichtbar.
 
 Angenommene Aufträge laufen nach Gesprächsende oder Verbindungsverlust weiter. Ergebnisse erscheinen direkt im Chat, auch wenn der Sprachmodus bereits beendet ist. Das Löschen dieses Chats oder seines Projekts beendet die laufenden Aufträge nach den normalen Sessionregeln. Ein Backend-Neustart unterbricht aktive Arbeit nach den normalen Sessionregeln.
 
-Der Sprachagent erhält verfügbare Ergebnisse automatisch oder bei einer Statusabfrage und soll deine Frage anhand dieser Ergebnisse beantworten, einschließlich wichtiger Einschränkungen, Quellen und Informationsstand. Private Ergebnisse bleiben im Chat, wenn sie nicht an den gewählten Sprachprovider übermittelt werden dürfen; der Sprachmodus weist dann darauf hin. Fehlende Antworttexte oder gekürzte Auszüge werden ausdrücklich gekennzeichnet.
+Lange Antworten werden zum Vorlesen gekürzt. Prüfe wichtige Details im Chat: Die Sprachausgabe eines Realtime-Modells kann vom Originaltext abweichen.
 
 ## Mediengenerierung
 

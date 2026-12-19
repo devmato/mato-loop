@@ -32,20 +32,6 @@ class VoiceApprovalArguments(BaseModel):
     approval_id: UUID
 
 
-class VoiceApprovalExplanation(VoiceApprovalArguments):
-    action: Literal["explain"]
-
-
-APPROVAL_TOOL = {
-    "type": "function",
-    "name": "voice_approval",
-    "description": (
-        "Explain the exact pending approval supplied by the host when asked. "
-        "Only the host can act on a spoken decision."
-    ),
-    "parameters": VoiceApprovalExplanation.model_json_schema(),
-}
-
 SENSITIVE_CAPABILITIES = {
     "integration.private_data.release",
     "memory.write",

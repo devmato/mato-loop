@@ -16,7 +16,7 @@
               Wähle für jede Stufe ein Chatmodell mit Tool-Unterstützung aus.
             </div>
             <div v-else-if="isInternalRealtime" class="text-body2 app-muted">
-              Kombiniere vorhandene Modelle für den Echtzeit-Sprachmodus.
+              Das Chatmodell muss Streaming und Tool-Aufrufe unterstützen.
             </div>
             <div v-else-if="isDecision" class="text-body2 app-muted">
               Dieses Modell kann in MatoLoop Adaptive die Stufe einer Anfrage bestimmen. Es antwortet nicht im Chat.
@@ -102,7 +102,14 @@
                 :display-value="form.config[key] && !hasInternalModelOption(key, form.config[key]) ? 'Modell nicht verfügbar' : undefined"
                 :rules="[value => validateInternalModel(key, value)]"
               />
+              <AppSelect
+                v-if="speechVoices.length"
+                v-model="form.config.voice"
+                outlined label="Stimme" :options="speechVoices"
+                lazy-rules :rules="[value => speechVoices.includes(value) || 'Wähle eine verfügbare Stimme.']"
+              />
               <q-input
+                v-else
                 v-model="form.config.voice"
                 dense outlined hide-bottom-space label="Stimme" maxlength="100"
                 hint="Gib eine vom Sprachausgabemodell unterstützte Stimme an."
@@ -194,6 +201,14 @@ const internalModelOptions = computed(() => Object.fromEntries(internalModelFiel
   return [key, targets.filter(({ model, provider }) => canUseInternalTarget(model, provider, capability))
     .map(({ model, provider }) => modelOption(model, provider))]
 })))
+const speechMetadata = computed(() => providers.virtualTargets
+  .find(({ model }) => model.id === form.config.ttsModelId)?.model.discoveryMetadata)
+const speechVoices = computed(() => speechMetadata.value?.speech_voices || [])
+watch(() => form.config?.ttsModelId, (id) => {
+  if (!id || !speechVoices.value.length || speechVoices.value.includes(form.config.voice)) return
+  const preferred = speechMetadata.value?.default_speech_voice
+  form.config.voice = speechVoices.value.includes(preferred) ? preferred : speechVoices.value[0] || ''
+})
 const isDiscovered = computed(() => props.model?.origin === 'discovered')
 const capabilitiesAreAuthoritative = computed(() => (
   isDiscovered.value && (
@@ -280,7 +295,7 @@ function selectCapabilities(values) {
 }
 
 function canUseInternalTarget(model, provider, capability) {
-  if (capability === 'chat') return model.supportsStreaming === true && provider.adapterType !== 'anthropic'
+  if (capability === 'chat') return model.supportsStreaming === true && model.supportsTools === true && provider.adapterType !== 'anthropic'
   if (capability === 'audio_transcription') {
     return ['lemonade', 'azure-speech'].includes(provider.adapterType) && modelCanExecuteCapability(model, capability)
   }

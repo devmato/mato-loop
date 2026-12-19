@@ -642,6 +642,7 @@ async def run_tasks(
                         provider_data={"_matoloop": {
                             **(selection if not active else {}),
                             "delegationCeiling": child_snapshot,
+                            **({"voiceProtection": True} if input_metadata.get("voiceProtection") else {}),
                             "delegationSource": {
                                 "sessionId": str(session.id), "runId": str(parent.id), "toolCallId": tool_call_id,
                                 **({"modelId": str(parent.model_config_id), "modelName": parent.model_name,

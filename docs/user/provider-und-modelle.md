@@ -97,20 +97,24 @@ Er ist von Azure Speech und normalen OpenAI-kompatiblen Chatmodellen getrennt.
 
 1. Füge unter **Provider** den Typ **Realtime** hinzu und wähle unter **Dienst** entweder **Azure** oder **OpenAI-kompatibel**. Verwende bei Azure den HTTPS-Ressourcenendpunkt ohne Pfad oder mit `/openai/v1`; für kompatible Server den HTTPS-Endpunkt mit abschließendem `/v1`, beispielsweise `https://api.openai.com/v1` oder `https://voice.example.com/custom/v1`. Es gibt keine Beschränkung auf OpenAI als Anbieter. Der Server muss Realtime-GA mit Client-Secrets, WebRTC-Aufrufen, Controller-Verbindung und Auflegen unterstützen; Chat- oder Transkriptionskompatibilität allein genügt nicht. Bestehende Realtime-Verbindungen erscheinen in derselben Maske; ihr Dienst, ihre Zugangsdaten und Modelle bleiben erhalten. Der Dienst einer gespeicherten Verbindung ist festgelegt.
 2. Hinterlege den API-Key im Passwortfeld. MatoLoop speichert ihn verschlüsselt, nicht im Chat. Ohne gültigen Schlüssel ist kein Gespräch möglich. Entra ID wird hier noch nicht unterstützt.
-3. Füge das Modell manuell hinzu und aktiviere es. Bei Azure ist die **Modell-ID** der Name deines Realtime-Deployments. Verwende nur ein Deployment mit Realtime-GA-, WebRTC- und Tool-Unterstützung; Region, Quoten und Zugriff müssen dazu passen.
+3. Füge das Modell manuell hinzu und aktiviere es. Bei Azure ist die **Modell-ID** der Name deines Realtime-Deployments. Der Dienst muss automatische Antworten abschalten und Audio für einzeln übergebene Texte erzeugen können. Die Tools verwendet nur das Chatmodell der Session.
 4. Trage unter **Realtime-Stimme** eine unterstützte Stimme ein. Unter **Transkriptionsmodell** gehört eine vom Realtime-Dienst unterstützte Modell-ID hinein, zum Beispiel `gpt-4o-mini-transcribe`, nicht der Name deines Realtime-Deployments. Prüfe, welche Stimmen und Transkriptionsmodelle dein Dienst unterstützt.
 5. Wähle das Modell unter **Standardmodelle > Echtzeit-Sprachmodus**. Die Headset-Taste im Chat startet das Gespräch direkt mit diesem Modell und dessen Stimme. Ist kein Standard gesetzt, verwendet MatoLoop das erste verfügbare Realtime-Modell.
 
-Das Mikrofon-Audio wird direkt an den Provider übertragen und kann nicht textlich pseudonymisiert werden. MatoLoop speichert den Textverlauf, keine Audioaufnahme; für die Aufbewahrung beim Provider gelten dessen Einstellungen. Gespräch und Transkription können Kosten verursachen. Die Auswahl des Realtime-Modells ändert nicht das normale Agentmodell für übergebene Aufgaben.
+Das Mikrofon-Audio geht direkt an den Realtime-Dienst und kann nicht textlich pseudonymisiert werden. Für jede Antwort verarbeitet das normale Chatmodell der Session das Transkript. Den Antworttext erhält der Realtime-Dienst zum Vorlesen. Für Transkription, Chatmodell und Wiedergabe können Kosten anfallen. MatoLoop speichert den Textverlauf, keine Audioaufnahme. Für die Aufbewahrung beim Provider gelten dessen Einstellungen.
 
 ### Internen Sprachstack einrichten
 
-1. Konfiguriere und aktiviere die drei Modelle bei ihren jeweiligen Providern: **Transkription** über Lemonade oder Azure Speech, ein **Chatmodell mit Streaming** und **Sprachausgabe** über Azure Speech oder einen OpenAI-kompatiblen Dienst, der `/audio/speech` mit rohem 24-kHz-Mono-PCM unterstützt. Setze beim OpenAI-kompatiblen Modell die Fähigkeit **Spracherzeugung**, falls sie nicht erkannt wurde.
+1. Konfiguriere und aktiviere die drei Modelle bei ihren jeweiligen Providern: **Transkription** über Lemonade oder Azure Speech, ein **Chatmodell mit Streaming und Tool-Unterstützung** und **Sprachausgabe** über Azure Speech oder einen OpenAI-kompatiblen Dienst, der `/audio/speech` mit rohem 24-kHz-Mono-PCM unterstützt. Setze beim OpenAI-kompatiblen Modell die Fähigkeit **Spracherzeugung**, falls sie nicht erkannt wurde.
 2. Lege unter **Provider > Realtime > Interner Sprachstack** eine Verbindung ohne eigene Adresse oder Zugangsdaten an.
-3. Wähle dort **Modell hinzufügen**, vergib einen Namen und wähle die drei vorhandenen Modelle sowie eine unterstützte **Stimme**. Du kannst mehrere solcher Sprachmodelle unter demselben Provider anlegen.
+3. Wähle dort **Modell hinzufügen**, vergib einen Namen und wähle die drei vorhandenen Modelle. Unter **Stimme** wählst du eine gemeldete Stimme aus. Meldet der Dienst keine Stimmen, trage die genaue Stimmkennung ein. Du kannst mehrere solcher Sprachmodelle unter demselben Provider anlegen.
 4. Wähle das gewünschte Modell unter **Standardmodelle > Echtzeit-Sprachmodus** und starte den [Sprachmodus](anhaenge-und-medien.md#echtzeit-sprachgesprache) über das Headset.
 
-„Intern“ bedeutet, dass MatoLoop die Komponenten verbindet, nicht dass alle Dienste lokal laufen. Mikrofon-Audio geht zur gewählten Transkription, Text an das Chat- bzw. Sprachausgabemodell. Der Stack unterstützt direkte Gespräche, aber keine Sprachaufträge. Ist eine Komponente nicht verfügbar, repariere ihre Konfiguration, bevor du den Stack erneut startest.
+„Intern“ bedeutet, dass MatoLoop die Komponenten verbindet, nicht dass alle Dienste lokal laufen. Mikrofon-Audio geht zur gewählten Transkription. Das Chatmodell arbeitet mit dem normalen Chatkontext. Welche Werkzeuge es nutzen darf, bestimmt das aktive Agentenprofil. Das Sprachausgabemodell erhält den vorzulesenden Text.
+
+Ist ein bestehender Sprachstack wegen fehlender Tool-Unterstützung nicht verfügbar, bearbeite ihn unter **Provider** und wähle ein geeignetes **Chatmodell**. Transkription und Sprachausgabe müssen keine Tools unterstützen.
+
+Synchronisiere den OpenAI-kompatiblen Provider nach Änderungen erneut. MatoLoop erkennt `speech_generation`, `text_to_speech` und `tts`. Ohne explizite Fähigkeiten berücksichtigt es reine Text-zu-Audio-Modelle und gemeldete Stimmen (`speech_voices`). Mit `default_speech_voice` kann der Dienst eine Stimme vorauswählen.
 
 ### Kimi Code (Abonnement)
 

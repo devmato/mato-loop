@@ -315,6 +315,7 @@ def general_system_prompt(
     delegated: bool = False,
     model_trust_level: TrustLevel = TrustLevel.PRIVATE,
     plain_text: bool = False,
+    live_voice: bool = False,
 ) -> str:
     identity = agent_identity or AgentIdentitySettings()
     file_tools_available = not offered_tool_names.isdisjoint({
@@ -413,6 +414,11 @@ def general_system_prompt(
             "Use todo_write on request or for complex work, not by call count. Keep it current and concise. "
             "Complete items only after work and checks; leave blockers open."
         )
+    if live_voice:
+        tool_context_parts.append(
+            "Live voice: reply briefly in natural German for speech. Transcription may be wrong. "
+            "Ask before acting on unclear requests; never infer consent. For noise alone reply only with an ellipsis."
+        )
     if delegated:
         parts.append(
             "You are completing one delegated task in a separate session. Follow the task prompt within "
@@ -425,11 +431,15 @@ def general_system_prompt(
             "Do not claim success without confirming evidence. You cannot delegate."
         )
     elif "task" in offered_tool_names:
-        tool_context_parts.append(
+        delegation = (
+            "Use task for lookups and lengthy work so you can keep talking. Briefly acknowledge accepted work, "
+            "then report results as they arrive. " if live_voice else
             "Default to direct work. Delegate independent work only if parallelism or isolating substantial "
             "context clearly outweighs coordination costs. Do small, coupled or sequential work yourself; "
             "do not merely pass your next steps to children. "
-            "When delegating a follow-up, prefer reusing a subagent whose prior work is directly relevant, "
+        )
+        tool_context_parts.append(
+            delegation + "When delegating a follow-up, prefer reusing a subagent whose prior work is directly relevant, "
             "unless an independent review is needed. "
             "English handoff: question, scope, stop condition, format/length, acceptance criteria, paths/IDs, skills; "
             "no parent transcript. Preserve quotes/IDs; avoid write conflicts/duplicate work; verify results. "
