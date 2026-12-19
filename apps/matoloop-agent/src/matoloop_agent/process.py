@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import asyncio
 import fnmatch
 import getopt
@@ -125,26 +126,22 @@ _ALWAYS_WRITES = {
     "umount",
 }
 _ALWAYS_DELETES = {"rm", "rmdir", "shred", "truncate", "unlink"}
+_DELETE_ACTIONS = {"rm", "clean", "delete", "remove", "uninstall", "autoremove", "purge", "unlink"}
 _WRITE_SUBCOMMANDS = {
-    "apt": {"autoremove", "full-upgrade", "install", "purge", "remove", "upgrade"},
-    "apt-get": {"autoremove", "dist-upgrade", "install", "purge", "remove", "upgrade"},
+    "apt": {"autoremove", "full-upgrade", "install", "purge", "remove", "update", "upgrade"},
+    "apt-get": {"autoremove", "dist-upgrade", "install", "purge", "remove", "update", "upgrade"},
     "bun": {"add", "install", "link", "remove", "update"},
     "cargo": {"add", "build", "clean", "fix", "install", "remove", "update"},
     "docker": {
         "build",
         "commit",
-        "compose",
-        "container",
         "cp",
         "create",
-        "exec",
-        "image",
         "import",
         "kill",
         "load",
         "login",
         "logout",
-        "network",
         "pause",
         "pull",
         "push",
@@ -155,11 +152,9 @@ _WRITE_SUBCOMMANDS = {
         "run",
         "start",
         "stop",
-        "system",
         "tag",
         "unpause",
         "update",
-        "volume",
     },
     "git": {
         "add",
@@ -231,53 +226,22 @@ _WRITE_SUBCOMMANDS = {
     },
     "yarn": {"add", "install", "link", "remove", "set", "unlink", "upgrade"},
 }
-_DOCKER_READ_SUBCOMMANDS = {
-    "compose": {"config", "events", "images", "logs", "ls", "port", "ps", "top", "version"},
-    "container": {"diff", "inspect", "logs", "ls", "port", "ps", "stats", "top", "wait"},
-    "image": {"history", "inspect", "ls"},
-    "network": {"inspect", "ls"},
-    "volume": {"inspect", "ls"},
-    "system": {"df", "events", "info"},
+# Nested Git operations, separated into writes and deletions. Stash pop requires both.
+_GIT_NESTED = {
+    "remote": (
+        {"add", "rename", "set-branches", "set-head", "set-url", "update"},
+        {"prune", "remove", "rm"},
+    ),
+    "stash": (
+        {None, "apply", "branch", "create", "export", "import", "push", "save", "store"},
+        {"clear", "drop"},
+    ),
+    "worktree": ({"add", "lock", "move", "repair", "unlock"}, {"prune", "remove"}),
 }
+_DOCKER_LIFECYCLE = {"create", "kill", "pause", "restart", "rm", "run", "start", "stop", "unpause"}
 _DOCKER_WRITE_SUBCOMMANDS = {
-    "compose": {
-        "build",
-        "cp",
-        "create",
-        "down",
-        "exec",
-        "kill",
-        "pause",
-        "pull",
-        "push",
-        "restart",
-        "rm",
-        "run",
-        "scale",
-        "start",
-        "stop",
-        "unpause",
-        "up",
-        "watch",
-    },
-    "container": {
-        "attach",
-        "commit",
-        "cp",
-        "create",
-        "exec",
-        "kill",
-        "pause",
-        "prune",
-        "rename",
-        "restart",
-        "rm",
-        "run",
-        "start",
-        "stop",
-        "unpause",
-        "update",
-    },
+    "compose": _DOCKER_LIFECYCLE | {"build", "cp", "down", "pull", "push", "scale", "up", "watch"},
+    "container": _DOCKER_LIFECYCLE | {"attach", "commit", "cp", "prune", "rename", "update"},
     "image": {"build", "import", "load", "prune", "pull", "push", "rm", "tag"},
     "network": {"connect", "create", "disconnect", "prune", "rm"},
     "volume": {"create", "prune", "rm", "update"},
@@ -340,7 +304,9 @@ _OPTIONS_WITH_VALUES = {
     "tail": {"-c", "--bytes", "-n", "--lines", "--pid", "-s", "--sleep-interval"},
 }
 _OUTPUT_REDIRECT = re.compile(r"^\s*(?:\d+)?\s*(&>>|&>|>>|>\||<>|>&|>|<<-?|<<<|<&|<)")
-_INTERPRETERS = {"bash", "dash", "node", "perl", "python", "python3", "ruby", "sh"}
+_NODE = {"node", "nodejs"}
+_NODE_INLINE = {"-e", "--eval", "-p", "--print"}
+_INTERPRETERS = {"bash", "dash", "perl", "python", "python3", "ruby", "sh"} | _NODE
 _DYNAMIC_SHELL_NODES = {
     "expansion",
     "simple_expansion",
@@ -376,13 +342,12 @@ _PREFIX_ARITY = {
     ("yarn",): 2,
     ("yarn", "run"): 3,
 }
+_MAX_PREFIX_KEY = max(map(len, _PREFIX_ARITY))
 
 
 def _option_present(arguments: list[str], options: set[str]) -> bool:
     return any(
-        argument in options
-        or any(option.startswith("--") and argument.startswith(option + "=") for option in options)
-        for argument in arguments
+        (arg.partition("=")[0] if arg.startswith("--") else arg) in options for arg in arguments
     )
 
 
@@ -610,7 +575,7 @@ def _docker_command(arguments: list[str]) -> tuple[list[str], list[str]] | None:
             return None
         semantic.append(arguments[0])
         arguments = arguments[1:]
-        if len(semantic) == 3 or semantic[1] not in _DOCKER_READ_SUBCOMMANDS:
+        if len(semantic) == 3 or semantic[1] not in _DOCKER_WRITE_SUBCOMMANDS:
             return semantic, arguments
         if semantic[1] == "compose":
             value_options |= {
@@ -751,20 +716,28 @@ def _docker_run_host_paths(arguments: list[str]) -> list[str] | None:
     return None
 
 
-def _container_command_categories(tokens: list[str], depth: int) -> set[str]:
+def _container_command_categories(
+    tokens: list[str], depth: int, stdin: Node | None = None
+) -> set[str]:
     # ponytail: bound wrapper nesting; unfamiliar shell forms keep the former write class.
     if depth > 8 or not tokens or any(c in tokens[0] for c in "$`*?[]{}~"):
         return {"write"}
     executable = Path(tokens[0]).name
+    if executable == "env":
+        # Preserve the wrapper's write floor and detect deletion in its command.
+        for i, arg in enumerate(tokens[1:], 1):
+            if "=" not in arg and not arg.startswith("-"):
+                return {"write"} | _container_command_categories(tokens[i:], depth + 1, stdin)
+        return {"write"}
     if executable == "xargs":
         payload = _xargs_payload(tokens[1:])
         return (
             {"write"} if payload is None else _container_command_categories(payload[0], depth + 1)
         )
     if executable not in {"sh", "bash", "dash"}:
-        if tokens[0] == "." or executable in {"env", "sudo", "eval", "exec", "command", "source"}:
+        if tokens[0] == "." or executable in {"sudo", "eval", "exec", "command", "source"}:
             return {"write"}
-        return _command_categories(tokens, depth=depth)
+        return _command_categories(tokens, depth=depth, stdin=stdin)
     if len(tokens) < 3 or not re.fullmatch(r"-[elux]*c[elux]*", tokens[1]) or "\\\n" in tokens[2]:
         return {"write"}
     source = tokens[2].encode("utf-8")
@@ -775,10 +748,7 @@ def _container_command_categories(tokens: list[str], depth: int) -> set[str]:
             raise
         return {"write"}
     categories: set[str] = set()
-    if any(
-        _nodes(root, kind)
-        for kind in {"expansion", "simple_expansion", "variable_assignment", "ansi_c_string"}
-    ):
+    if _nodes(root, "expansion", "simple_expansion", "variable_assignment", "ansi_c_string"):
         categories.add("write")
     for redirect in _nodes(root, "file_redirect"):
         match = _OUTPUT_REDIRECT.match(_node_text(source, redirect))
@@ -801,7 +771,7 @@ def _container_command_categories(tokens: list[str], depth: int) -> set[str]:
     if len(commands) > 64:
         categories.add("write")
     for command in commands:
-        words = _command_words(command)
+        words, stdin = _command_parts(command)
         inner = _command_tokens(source, words)
         if inner is None or len(inner) != len(words):
             categories.add("write")
@@ -814,7 +784,7 @@ def _container_command_categories(tokens: list[str], depth: int) -> set[str]:
             "dash",
         } and _unresolved_wrapper_words(source, words):
             categories.add("write")
-        categories.update(_container_command_categories(inner, depth + 1))
+        categories.update(_container_command_categories(inner, depth + 1, stdin))
     return categories or {"read"}
 
 
@@ -831,7 +801,7 @@ def _clearing_redirect(source: bytes, redirect: Node, operator: str) -> bool:
     )
     if body is None:
         return True
-    tokens = _command_tokens(source, _command_words(body)) if body.type == "command" else None
+    tokens = _command_tokens(source, _command_parts(body)[0]) if body.type == "command" else None
     return tokens in ([":"], ["true"], ["printf", ""])
 
 
@@ -920,8 +890,69 @@ def _curl_options(arguments: list[str]) -> Iterator[tuple[str, str, int]]:
                     break
 
 
+def _python_effects(code: str) -> set[str]:
+    # Inspect literal code only, never import it or follow names into user files.
+    if len(code) > 32_768:
+        return {"write"}
+    try:
+        tree = ast.parse(code)
+    except (ValueError, SyntaxError, RecursionError):
+        return {"write"}
+    effects = set()
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        fn = call.func
+        name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
+        owner = getattr(fn.value, "id", None) if isinstance(fn, ast.Attribute) else None
+        if name in {"unlink", "rmdir", "removedirs", "rmtree", "truncate"} or (
+            name == "remove" and owner == "os"
+        ):
+            effects.add("delete")
+        elif name in {"write_text", "write_bytes", "mkdir", "makedirs", "touch", "rename", "chmod"}:
+            effects.add("write")
+        elif name in {"copyfile", "copy2", "copytree", "move", "symlink_to", "hardlink_to"}:
+            effects.add("write")
+        elif (owner, name) in {("shutil", "copy"), ("os", "replace")}:
+            effects.add("write")
+        elif name == "open":
+            # open(path, mode) and Path(...).open(mode) have different positions.
+            pos = 0 if isinstance(fn, ast.Attribute) and owner not in {"io", "builtins"} else 1
+            default = call.args[pos] if len(call.args) > pos else None
+            mode = next((kw.value for kw in call.keywords if kw.arg == "mode"), default)
+            if isinstance(mode, ast.Constant) and isinstance(mode.value, str):
+                if any(c in mode.value for c in "wax+"):
+                    effects.add("write")
+    return effects or {"read"}
+
+
+def _node_inline(executable: str, arguments: list[str]) -> bool:
+    return executable in _NODE and len(arguments) >= 2 and arguments[0] in _NODE_INLINE
+
+
+def _node_effects(code: str) -> set[str]:
+    # Only match call sites, not examples in literal strings or comments.
+    code = re.sub(
+        r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|//[^\n]*|/\*.*?(?:\*/|\Z)""",
+        " ",
+        code,
+        flags=re.S,
+    )
+    calls = {name.removesuffix("Sync") for name in re.findall(r"\b(\w+)\s*\(", code)}
+    effects = set()
+    if calls & {"unlink", "rm", "rmdir", "truncate"}:
+        effects.add("delete")
+    if calls & {"writeFile", "appendFile", "createWriteStream", "mkdir", "rename", "copyFile"}:
+        effects.add("write")
+    return effects or {"read"}
+
+
 def _command_categories(
-    tokens: list[str], *, depth: int = 0, curl_discard_outputs: frozenset[int] = frozenset()
+    tokens: list[str],
+    *,
+    depth: int = 0,
+    curl_discard_outputs: frozenset[int] = frozenset(),
+    stdin: Node | None = None,
 ) -> set[str]:
     executable = Path(tokens[0]).name
     arguments = tokens[1:]
@@ -946,8 +977,42 @@ def _command_categories(
         )
     if executable.startswith("python"):
         python = _python_command(arguments)
-        if python is not None and python[0] == "m" and python[1][:1] == ["pip"]:
-            return _command_categories(python[1], depth=depth)
+        if python is not None:
+            mode, args = python
+            if mode == "m" and args[0] == "pip":
+                return _command_categories(args, depth=depth)
+            if mode == "c":
+                return _python_effects(args[0])
+            if stdin is not None and (not mode or mode == "script" and args[:1] == ["-"]):
+                return _python_effects(stdin.text.decode())
+    if _node_inline(executable, arguments):
+        return _node_effects(arguments[1])
+    if executable in _NODE and stdin is not None and (not arguments or arguments[0] == "-"):
+        return _node_effects(stdin.text.decode())
+    if executable == "tar" and arguments:
+        if "--delete" in arguments:
+            return {"delete"}
+        if "--remove-files" in arguments:
+            return {"write", "delete"}
+        modes = {"--create", "--extract", "--get", "--append", "--update", "--concatenate"}
+        # Old-style tar options omit the leading dash; -f consumes the archive name.
+        for i, arg in enumerate(arguments):
+            if arg in modes or arg == "--catenate":
+                return {"write"}
+            if i == 0 or arg.startswith("-"):
+                flags = arg.removeprefix("-").partition("f")[0]
+                if flags.isalpha() and set(flags) & set("cxruA"):
+                    return {"write"}
+    if executable == "unzip" and arguments:
+        if not re.fullmatch(r"-[qC]*[lptcvZ][qC]*", arguments[0]):
+            return {"write"}
+    if executable in {"awk", "gawk", "mawk"}:
+        program = _subcommand(arguments, {"-F", "-v", "-f"})
+        code = re.sub(r'"(?:\\.|[^"\\])*"|\([^()]*\)|#[^\n]*', " ", program or "")
+        for statement in re.split(r"[;{}\n]", code):
+            output = re.search(r"\bprintf?\b", statement)
+            if output and ">" in statement[output.end() :]:
+                return {"write"}
     if executable in _ALWAYS_DELETES:
         return {"delete"}
     if executable in _ALWAYS_WRITES:
@@ -967,23 +1032,22 @@ def _command_categories(
                 else _container_command_categories(payload[0], depth + 1)
             )
         group = semantic[1]
-        if semantic[1:] in (["save"], ["export"], ["image", "save"], ["container", "export"]) and (
-            _option_present(remaining, {"--output", "-o"})
-            or _short_option_present(remaining, {"-o"})
+        if semantic[1:] in (
+            ["save"],
+            ["export"],
+            ["image", "save"],
+            ["container", "export"],
+            ["compose", "config"],
         ):
-            return {"write"}
-        if group in _DOCKER_READ_SUBCOMMANDS:
-            if semantic[2] in _DOCKER_WRITE_SUBCOMMANDS[group]:
-                return {"delete"} if semantic[2] in {"rm", "prune", "down"} else {"write"}
-            writes = (
-                group == "compose"
-                and semantic[2] == "config"
-                and (
-                    _option_present(remaining, {"--output", "-o", "--lock-image-digests"})
-                    or _short_option_present(remaining, {"-o"})
-                )
-            )
-            return {"write"} if writes else {"read"}
+            outputs = {"--output", "-o"}
+            if group == "compose":
+                outputs.add("--lock-image-digests")
+            if _option_present(remaining, outputs) or _short_option_present(remaining, outputs):
+                return {"write"}
+        if group in _DOCKER_WRITE_SUBCOMMANDS:
+            if semantic[2] not in _DOCKER_WRITE_SUBCOMMANDS[group]:
+                return {"read"}
+            return {"delete"} if semantic[2] in {"rm", "prune", "down"} else {"write"}
         if group in {"rm", "rmi"}:
             return {"delete"}
         return {"write"} if group in _WRITE_SUBCOMMANDS["docker"] else {"read"}
@@ -1009,137 +1073,49 @@ def _command_categories(
                 )
             ):
                 return {"write", "delete"}
-            return (
-                {"delete"}
-                if subcommand
-                in {
-                    "rm",
-                    "clean",
-                    "delete",
-                    "remove",
-                    "uninstall",
-                    "autoremove",
-                    "purge",
-                    "unlink",
-                }
-                else {"write"}
-            )
-        if executable == "git":
+            return {"delete"} if subcommand in _DELETE_ACTIONS else {"write"}
+        if executable == "git" and subcommand:
+            remaining = arguments[arguments.index(subcommand) + 1 :]
             if subcommand == "branch":
-                remaining = arguments[arguments.index(subcommand) + 1 :]
-                if any(
-                    option in remaining
-                    for option in {
-                        "--contains",
-                        "--format",
-                        "--list",
-                        "--merged",
-                        "--no-contains",
-                        "--no-merged",
-                        "--show-current",
-                    }
-                ):
+                if set(remaining) & {
+                    "--contains",
+                    "--format",
+                    "--list",
+                    "--merged",
+                    "--no-contains",
+                    "--no-merged",
+                    "--show-current",
+                }:
                     return {"read"}
                 if _git_deletion_requested(subcommand, remaining):
                     return {"delete"}
-                writes = any(
-                    option in remaining
-                    for option in {
-                        "-c",
-                        "-C",
-                        "-d",
-                        "-D",
-                        "-m",
-                        "-M",
-                        "--copy",
-                        "--delete",
-                        "--edit-description",
-                        "--move",
-                        "--set-upstream-to",
-                        "--unset-upstream",
-                    }
-                ) or any(not argument.startswith("-") for argument in remaining)
-                return {"write"} if writes else {"read"}
-            if subcommand == "tag":
-                remaining = arguments[arguments.index(subcommand) + 1 :]
-                if any(option in remaining for option in {"-l", "--list"}):
+                flags = {"-c", "-C", "-d", "-D", "-m", "-M", "--copy", "--delete", "--move"}
+                flags.update({"--edit-description", "--set-upstream-to", "--unset-upstream"})
+            elif subcommand == "tag":
+                if set(remaining) & {"-l", "--list"}:
                     return {"read"}
                 if _option_present(remaining, {"-d", "--delete"}):
                     return {"delete"}
-                writes = any(
-                    option in remaining
-                    for option in {"-a", "-d", "-f", "-s", "--delete", "--force", "--sign"}
-                ) or any(not argument.startswith("-") for argument in remaining)
+                flags = {"-a", "-f", "-s", "--force", "--sign"}
+            if subcommand in {"branch", "tag"}:
+                writes = any(arg in flags or not arg.startswith("-") for arg in remaining)
                 return {"write"} if writes else {"read"}
             if subcommand == "config":
-                if any(
-                    option in arguments
-                    for option in {"--unset", "--unset-all", "--rename-section", "--remove-section"}
-                ):
+                options = set(arguments)
+                if options & {"--unset", "--unset-all", "--rename-section", "--remove-section"}:
                     return {"write"} if "--rename-section" in arguments else {"delete"}
-                if any(
-                    option in arguments
-                    for option in {"--get", "--get-all", "--get-regexp", "--list", "-l"}
-                ):
+                if options & {"--get", "--get-all", "--get-regexp", "--list", "-l"}:
                     return {"read"}
-                values = [
-                    argument
-                    for argument in arguments[arguments.index(subcommand) + 1 :]
-                    if not argument.startswith("-")
-                ]
+                values = [arg for arg in remaining if not arg.startswith("-")]
                 return {"write"} if len(values) > 1 else {"read"}
-            if subcommand == "remote":
-                nested = _subcommand(arguments[arguments.index(subcommand) + 1 :], set())
-                if nested in {"prune", "remove", "rm"}:
-                    return {"delete"}
-                return (
-                    {"write"}
-                    if nested
-                    in {
-                        "add",
-                        "prune",
-                        "remove",
-                        "rename",
-                        "rm",
-                        "set-branches",
-                        "set-head",
-                        "set-url",
-                        "update",
-                    }
-                    else {"read"}
-                )
-            if subcommand == "stash":
-                nested = _subcommand(arguments[arguments.index(subcommand) + 1 :], set())
-                if nested in {"clear", "drop"}:
-                    return {"delete"}
-                if nested == "pop":
+            if subcommand in _GIT_NESTED:
+                nested = _subcommand(remaining, set())
+                if subcommand == "stash" and nested == "pop":
                     return {"write", "delete"}
-                return (
-                    {"write"}
-                    if nested
-                    in {
-                        None,
-                        "apply",
-                        "branch",
-                        "clear",
-                        "create",
-                        "drop",
-                        "pop",
-                        "push",
-                        "save",
-                        "store",
-                        "export",
-                        "import",
-                    }
-                    else {"read"}
-                )
-            if subcommand == "worktree":
-                nested = _subcommand(arguments[arguments.index(subcommand) + 1 :], set())
-                if nested in {"prune", "remove"}:
+                writes, deletes = _GIT_NESTED[subcommand]
+                if nested in deletes:
                     return {"delete"}
-                return (
-                    {"write"} if nested in {"add", "lock", "move", "repair", "unlock"} else {"read"}
-                )
+                return {"write"} if nested in writes else {"read"}
     if executable == "curl":
         categories = set()
         for option, value, index in _curl_options(arguments):
@@ -1248,6 +1224,8 @@ def _path_operands(tokens: list[str], depth: int = 0) -> list[tuple[str, str, bo
                 return []
             return [(python[1][0], "script", True)]
     if executable in _INTERPRETERS or executable.startswith("python"):
+        if _node_inline(executable, arguments):
+            return []
         if any(argument in {"-c", "--command", "-e", "--eval"} for argument in arguments):
             return []
         script = next((argument for argument in arguments if not argument.startswith("-")), None)
@@ -1270,12 +1248,12 @@ def _path_operands(tokens: list[str], depth: int = 0) -> list[tuple[str, str, bo
     return operands
 
 
-def _nodes(root: Node, node_type: str) -> list[Node]:
+def _nodes(root: Node, *node_types: str) -> list[Node]:
     result: list[Node] = []
     stack = [root]
     while stack:
         node = stack.pop()
-        if node.type == node_type:
+        if node.type in node_types:
             result.append(node)
         stack.extend(reversed(node.children))
     return result
@@ -1349,7 +1327,7 @@ def _command_tokens(source: bytes, words: list[Node]) -> list[str] | None:
     return tokens or None
 
 
-def _command_words(node: Node) -> list[Node]:
+def _command_parts(node: Node) -> tuple[list[Node], Node | None]:
     words = [
         child
         for index, child in enumerate(node.children)
@@ -1361,19 +1339,26 @@ def _command_words(node: Node) -> list[Node]:
         and node.parent.child_by_field_name("body") == node
     ):
         redirects.extend(node.parent.children_by_field_name("redirect"))
+    stdin = None
     for redirect in redirects:
         # Repeated destinations after the first word are argv, not redirect targets.
         if redirect.type == "file_redirect":
             words.extend(redirect.children_by_field_name("destination")[1:])
         else:
             words.extend(redirect.children_by_field_name("argument"))
-    return sorted(words, key=lambda word: word.start_byte)
+            if redirect.type == "heredoc_redirect":
+                fd = redirect.child_by_field_name("descriptor")
+                if fd is None or fd.text == b"0":
+                    stdin = next(
+                        (c for c in redirect.named_children if c.type == "heredoc_body"), None
+                    )
+    return sorted(words, key=lambda word: word.start_byte), stdin
 
 
 def _unresolved_wrapper_words(source: bytes, words: list[Node]) -> bool:
-    if any(
-        _nodes(word, kind) for word in words for kind in _DYNAMIC_SHELL_NODES | {"ansi_c_string"}
-    ) or (words and b"\\\n" in source[words[0].start_byte : words[-1].end_byte]):
+    if any(_nodes(word, "ansi_c_string", *_DYNAMIC_SHELL_NODES) for word in words) or (
+        words and b"\\\n" in source[words[0].start_byte : words[-1].end_byte]
+    ):
         return True
     stack = list(words)
     while stack:
@@ -1404,6 +1389,8 @@ def _command_prefix(tokens: list[str]) -> list[str] | None:
         if command is not None and command[0] in _DOCKER_EXEC_COMMANDS:
             return None
         return command[0] if command is not None and len(command[0]) > 1 else None
+    if _node_inline(executable, arguments):
+        return None
     if executable in {"eval", "exec"} or (
         (executable in _INTERPRETERS or executable.startswith("python"))
         and any(option in arguments for option in {"-c", "--command", "-e", "--eval"})
@@ -1424,7 +1411,7 @@ def _command_prefix(tokens: list[str]) -> list[str] | None:
         return [executable]
 
     semantic = [executable, *(token for token in arguments if not token.startswith("-"))]
-    for length in range(len(semantic), 0, -1):
+    for length in range(min(len(semantic), _MAX_PREFIX_KEY), 0, -1):
         arity = _PREFIX_ARITY.get(tuple(semantic[:length]))
         if arity is not None:
             return semantic[:arity]
@@ -1584,7 +1571,7 @@ class ProcessRunner:
         units = []
         dynamic_types = _DYNAMIC_SHELL_NODES
         for node in command_nodes:
-            words = _command_words(node)
+            words, stdin = _command_parts(node)
             tokens = _command_tokens(source, words)
             serializable = tokens is not None
             if tokens is None:
@@ -1638,7 +1625,7 @@ class ProcessRunner:
                     if _has_ansi_quoting(word):
                         unsupported_target_quoting = True
                         continue
-                    static = not any(_nodes(word, kind) for kind in _DYNAMIC_SHELL_NODES)
+                    static = not _nodes(word, *dynamic_types)
                     if static and path == "/dev/null":
                         discard(path)
                         discard_indices.add(index)
@@ -1651,7 +1638,9 @@ class ProcessRunner:
                             literal=static and word.type in {"raw_string", "string"},
                         )
             categories = (
-                _command_categories(tokens, curl_discard_outputs=frozenset(discard_indices))
+                _command_categories(
+                    tokens, curl_discard_outputs=frozenset(discard_indices), stdin=stdin
+                )
                 if tokens
                 else {"read"}
             )
@@ -1701,6 +1690,10 @@ class ProcessRunner:
                 extraction_complete = False
             else:
                 prefix = _command_prefix(tokens)
+                if stdin is not None and (
+                    tokens[0] in _INTERPRETERS or tokens[0].startswith("python")
+                ):
+                    prefix = None
                 if prefix is not None and not any(
                     any(c in "$`*?[]{}~" or ord(c) < 32 or 127 <= ord(c) <= 159 for c in token)
                     for token in prefix
@@ -1709,10 +1702,7 @@ class ProcessRunner:
                 commands.append(command_unit)
             units.append((command_unit, words, "write" if unit_writes else "read", output_indices))
 
-        if any(
-            _nodes(root, kind)
-            for kind in {"function_definition", "variable_assignment", *dynamic_types}
-        ):
+        if _nodes(root, "function_definition", "variable_assignment", *dynamic_types):
             extraction_complete = False
 
         metadata_safe = (
@@ -1760,9 +1750,7 @@ class ProcessRunner:
                 _node_text(source, destination_node) if destination_node is not None else ""
             )
             ansi_quoted = destination_node is not None and _has_ansi_quoting(destination_node)
-            dynamic = destination_node is not None and any(
-                _nodes(destination_node, kind) for kind in dynamic_types
-            )
+            dynamic = destination_node is not None and _nodes(destination_node, *dynamic_types)
             if ansi_quoted:
                 unsupported_target_quoting = True
             try:
@@ -1845,8 +1833,7 @@ class ProcessRunner:
             literal_paths = {
                 token
                 for word, token in zip(words, tokens, strict=False)
-                if word.type in {"raw_string", "string"}
-                and not any(_nodes(word, kind) for kind in dynamic_types)
+                if word.type in {"raw_string", "string"} and not _nodes(word, *dynamic_types)
             }
             if (
                 metadata_safe

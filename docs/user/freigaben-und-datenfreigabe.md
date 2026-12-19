@@ -48,7 +48,9 @@ Normale Shell-Anfragen verwenden unter **Freigabe für** standardmäßig **Diese
 
 Gemischte Befehle benötigen alle betroffenen Kategorien: `touch neu.txt; rm alt.txt` benötigt Schreiben und Löschen. Erkannte Lösch- und Leerungsbefehle werden separat eingestuft; normales Schreiben oder Überschreiben bleibt Schreiben. Administratorbefehle und Befehle mit expliziten Umgebungswerten behalten ihre exakte Befehls-/Kontextbindung. Vorhandene optionale Präfixregeln ersetzen keine Löschfreigabe.
 
-Die Shell-Analyse erkennt bekannte Wirkungen, untersucht aber nicht vollständig, was beliebige Programme oder Skripte intern tun. Shell-Rechte sind keine Betriebssystem-Sandbox. Das Modell soll angebotene Datei-Tools für unterstütztes Lesen, Suchen und Ändern verwenden; Shell dient unter anderem Builds, Tests, Git und Prozesssteuerung. Ein Toolwechsel darf keine verweigerte Aktion umgehen.
+Unter Linux und macOS erkennt die Shell-Analyse auch typische Schreib- und Löschaktionen in direkt übergebenem Python- und Node.js-Code, beim Entpacken von Archiven und bei Dateiausgaben mit `awk`. Sie führt den Code zur Prüfung nicht aus und liest keine externen Skripte ein. **Lesen** bedeutet nur, dass keine Änderung erkannt wurde. Shell-Rechte sind keine Betriebssystem-Sandbox.
+
+Das Modell soll angebotene Datei-Tools für unterstütztes Lesen, Suchen und Ändern verwenden; Shell dient unter anderem Builds, Tests, Git und Prozesssteuerung. Ein Toolwechsel darf keine verweigerte Aktion umgehen.
 
 Unterstützt ein Computer-Agent eine benötigte Protokollfunktion noch nicht, erscheint ein allgemeiner Aktualisierungshinweis. Aktualisiere ihn über den vorhandenen Computer-Updateweg. Bis dahin bleibt die betroffene Funktion gesperrt, während kompatible Aktionen weiter nutzbar sind. Die getrennten Shell-Kategorien benötigen einen entsprechend aktualisierten Agenten.
 

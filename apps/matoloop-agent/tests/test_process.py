@@ -590,6 +590,21 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
                 ("git stash drop", ["delete"]),
                 ("docker compose down", ["delete"]),
                 ("docker image prune -f", ["delete"]),
+                ("docker exec app env MODE=test rm /old", ["write", "delete"]),
+                ("apt-get update", ["write"]),
+                ("tar -czf out.tgz src", ["write"]),
+                ("tar -tf out.tgz", ["read"]),
+                ("unzip out.zip -d dest", ["write"]),
+                ("unzip -l out.zip", ["read"]),
+                ("awk '{print $1 > \"labels\"}' data", ["write"]),
+                ("awk '$1 > 0 {print $2}' data", ["read"]),
+                ("python3 -Ic 'import os; os.remove(\"old\")'", ["delete"]),
+                ("python -c 'print(\"p.unlink()\")'", ["read"]),
+                ("python - <<'PY'\np.write_text('ok'); p.unlink()\nPY", ["write", "delete"]),
+                ("cat <<'PY'\np.unlink()\nPY", ["read"]),
+                ('node -e \'fs.appendFileSync("log", "ok")\'', ["write"]),
+                ("node -e 'fs.unlinkSync(\"old\")'", ["delete"]),
+                ("node -e 'console.log(\"fs.unlinkSync()\")'", ["read"]),
                 ("curl -X DELETE https://example.invalid -o output", ["write", "delete"]),
                 ("touch new.txt; rm old.txt", ["write", "delete"]),
                 ("cat input; touch new.txt; rm old.txt", ["read", "write", "delete"]),
@@ -1138,6 +1153,12 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
             interpreter = runner.inspect_shell("python -c pass", os.fspath(root))
             self.assertEqual(interpreter["classification"], "read")
             self.assertNotIn("prefix", interpreter["commands"][0])
+
+            for command in ("node -p '1+2'", "node --print '1+2'", "nodejs --eval '1+2'"):
+                with self.subTest(command=command):
+                    result = runner.inspect_shell(command, os.fspath(root))
+                    prefix = result["commands"][0].get("prefix")
+                    self.assertEqual((result["targets"], prefix), ([], None))
 
             for command in ("./git status", "git -c alias.check=!true check"):
                 with self.subTest(command=command):
