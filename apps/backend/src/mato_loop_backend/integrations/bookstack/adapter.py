@@ -1004,11 +1004,21 @@ def _page_write_conflict(
     from mato_loop_backend.tools.contracts import ToolResult
 
     observed = getattr(token, "updated_at", None)
-    if observed is None:
-        return ToolResult.error("integration.staleReference", field="page_token")
-    if existing.updated_at is None or existing.updated_at != observed:
-        return ToolResult.error("integration.staleReference", field="page_token")
-    return None
+    if existing.updated_at is None:
+        reason = "currentPageRevisionUnavailable"
+        hint = "BookStack did not return a revision for the current page. Do not retry replacing its content."
+    elif observed != existing.updated_at:
+        reason = "pageRevisionMissing" if observed is None else "pageRevisionChanged"
+        hint = (
+            "Call knowledge_read_page again. Reapply the requested changes to the Markdown "
+            "in that result and pass its page.pageToken verbatim as page_token. "
+            "Do not reuse the previous write arguments."
+        )
+    else:
+        return None
+    return ToolResult.error(
+        "integration.staleReference", field="page_token", params={"reason": reason, "hint": hint}
+    )
 
 
 async def knowledge_update_page(
@@ -2174,7 +2184,7 @@ BOOKSTACK_SHARED_TOOLS = (
         name="knowledge_read_page",
         description=(
             "Read the Markdown content of a previously returned page. "
-            "Always call this before knowledge_update_page to get the current content."
+            "For a Markdown update, use both page.markdown and page.pageToken from this result."
         ),
         arguments_model=KnowledgeReadPageArguments,
         handler=knowledge_read_page,
@@ -2203,12 +2213,12 @@ BOOKSTACK_SHARED_TOOLS = (
         name="knowledge_update_page",
         description=(
             "Update title or Markdown content of a previously returned page. "
-            "Provided Markdown replaces the whole page content, so it must contain the "
-            "complete page, not only the changed part. Call knowledge_read_page "
-            "immediately before this tool and edit the Markdown it returns. Never "
-            "reconstruct page content from memory or from an earlier tool result. "
-            "The response returns the stored Markdown; compare it against the intended "
-            "change before reporting success."
+            "To replace Markdown, first call knowledge_read_page. Copy page.pageToken "
+            "from that result verbatim into page_token, not a token from search, a book "
+            "listing, or an earlier update. Apply the change to page.markdown and send "
+            "the complete edited page. If the reference is stale, read the page again "
+            "and build both arguments from the new result. This tool confirms the update; "
+            "read the page again if you need to verify its stored Markdown."
         ),
         arguments_model=KnowledgeUpdatePageArguments,
         handler=knowledge_update_page,

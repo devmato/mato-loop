@@ -1774,6 +1774,7 @@ async def test_page_update_rejects_markdown_based_on_an_outdated_page(
     payload = json.loads(result.content)["error"]
     assert payload["code"] == "integration.staleReference"
     assert payload["field"] == "page_token"
+    assert "page.pageToken verbatim as page_token" in payload["params"]["hint"]
     client.update_page.assert_not_awaited()
 
 

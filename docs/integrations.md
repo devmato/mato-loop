@@ -200,7 +200,7 @@ Setup is documented in the [handbook](user/integrationen.md#microsoft-365-postfa
 
 Each HTTPS installation uses encrypted token ID/secret and book-level read/write/delete resources. Books, chapters, pages and shelves are supported; content is Markdown. Models receive binding-scoped opaque keys/tokens. Operations recheck current book membership so a moved page cannot reuse old book authority.
 
-Page replacement requires an immediate full read and matching observed revision. Missing/changed revisions fail closed; oversized content is rejected rather than truncated for writeback. BookStack lacks conditional writes, so a race between check and save remains possible. Renaming alone has no content-revision requirement. Creation has no remote idempotency guarantee; unknown outcomes require inspection.
+For page replacement, use the token and Markdown from the same full page read. If the revision changed, read again and reapply the edit to the current Markdown instead of retrying the old replacement. Missing or changed revisions fail closed; oversized content is rejected rather than truncated for writeback. BookStack lacks conditional writes, so a race between check and save remains possible. Renaming alone has no content-revision requirement. Creation has no remote idempotency guarantee; unknown outcomes require inspection.
 
 Search/listing filters denied books. Resource discovery rejects accounts with more than 500 visible books rather than retaining incomplete policy state. Shelves are organizational containers, not independent policy resources: replacements preserve inaccessible books, incremental/full replacement forms cannot be combined, and shelf deletion retains books.
 
