@@ -1707,6 +1707,13 @@ async def test_provider_deletion_clears_sessions_and_credentials_in_its_scope(
     )
 
 
+def test_lemonade_nemochonk_reasoning_without_advertised_levels() -> None:
+    provider = LlmProviderConfig(name="Lemonade", adapter_type="lemonade")
+    model = ModelConfig(provider_id=provider.id, model_id="NemoChonk-Nano-95B-A7B-Preview-Loom")
+    item = _settings_payload(AiSettings(providers=[provider], models=[model]))["models"][0]
+    assert (item["reasoningEfforts"], item["reasoningEffort"]) == (["low", "high", "max"], "high")
+
+
 def test_provider_payload_contains_discovery_fields_in_camel_case() -> None:
     provider = LlmProviderConfig(
         name="Local",

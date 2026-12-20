@@ -52,9 +52,13 @@ _GUFO_FLASH_NEXT = ReasoningProfile(
     supports_disable=True,
 )
 
-_FLASH_NEXT_ALIASES = {
+_MODEL_PROFILES = {
     "halogen-qwen3.8-flash-next": _HALOGEN_FLASH_NEXT,
     "gufo-flash-next": _GUFO_FLASH_NEXT,
+    "nemochonk-nano-95b-a7b-preview-loom": ReasoningProfile(
+        efforts=(ReasoningEffort.LOW, ReasoningEffort.HIGH, ReasoningEffort.MAX),
+        default_effort=ReasoningEffort.HIGH,
+    ),
 }
 
 
@@ -63,7 +67,7 @@ def reasoning_profile(
 ) -> ReasoningProfile | None:
     name = model_id.rsplit("/", 1)[-1].casefold().replace("_", "-")
     is_kimi = name in {"k3.1-pro", "k3.1-pro-highspeed", "k3", "k3-256k", "kimi-for-coding"}
-    built_in = _FLASH_NEXT_ALIASES.get(name)
+    built_in = _MODEL_PROFILES.get(name)
     if name == "qwen4-35b-a3b":
         # The chat template accepts a switch, not graded effort. Leave the server default untouched.
         built_in = ReasoningProfile(efforts=(), default_effort=None, supports_disable=True)

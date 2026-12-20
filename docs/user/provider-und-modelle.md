@@ -138,6 +138,8 @@ Bei Qwen-Image-Turbo über Gufo lässt du die Schrittzahl weg oder verwendest ac
 
 MatoLoop erkennt installierte Chat-, [Entscheidungs-](#entscheidungsmodell-einrichten) und Medienmodelle eines Lemonade-Servers. Synchronisiere die Modellliste, um die Fähigkeiten und gemeldeten Ausgabelimits zu aktualisieren. Das Label `chat` kennzeichnet Chatmodelle auch bei neuen Backends wie Loom. Ohne dieses Label erkennt MatoLoop weiterhin bekannte Chat-Backends. Entscheidungsmodelle bleiben davon ausgenommen. Laden, Entladen und Speicherbelegung verwaltest du in Lemonade.
 
+Für `NemoChonk-Nano-95B-A7B-Preview-Loom` kannst du auch dann zwischen **Niedrig**, **Hoch** und **Maximum** wählen, wenn Lemonade keine Reasoning-Stufen meldet. Der Modellstandard ist **Hoch**.
+
 Synchronisiere den Provider, damit Modelle mit dem Lemonade-Label `edit` die Fähigkeit **Bildbearbeitung** erhalten. Wähle ein solches Modell unter **Standardmodelle > Bilder** oder als **Abweichendes Modell für Bildbearbeitung**. Für einen Chat-Aufruf muss das Agentenprofil **Bilder bearbeiten** erlauben. Quellbilder werden an Lemonade übertragen und nicht textlich pseudonymisiert.
 
 ### Azure Speech
