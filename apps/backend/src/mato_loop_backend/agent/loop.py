@@ -106,9 +106,6 @@ from mato_loop_backend.providers.token_counting import ChatUsageSample
 from mato_loop_backend.sessions.state import is_session_deleted
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
-    AgentRuntimeSettings,
-    InstanceLimits,
-    MemorySettings,
     SettingsStore,
     UserProfileSettings,
     apply_session_ai,
@@ -407,11 +404,7 @@ async def execute_loop_body(
             if shell_delivery_allowed:
                 await deliver_round(db, chat_session, run)
                 apply_run_session_settings(chat_session, run)
-        runtime_settings = await SettingsStore.load(db, AgentRuntimeSettings)
-        instance_limits = await SettingsStore.load(db, InstanceLimits)
-        memory_settings = await SettingsStore.load(
-            db, MemorySettings, user_id=chat_session.user_id
-        )
+        runtime_settings, instance_limits, memory_settings = await SettingsStore.load_turn_settings(db, chat_session.user_id)
         integration_settings = await load_effective_integrations(
             db, chat_session.user_id
         )

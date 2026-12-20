@@ -124,6 +124,19 @@ async def source(request):
         await engine.dispose()
 
 
+async def test_turn_settings_keep_memory_scoped_and_fresh(source):
+    from mato_loop_backend.settings import InstanceLimits
+
+    db, owner = source.db, source.user.id
+    runtime = await SettingsStore.load(db, AgentRuntimeSettings)
+    limits = await SettingsStore.load(db, InstanceLimits)
+    assert await SettingsStore.load_turn_settings(db, owner) == (runtime, limits, source.settings)
+    assert await SettingsStore.load_turn_settings(db, uuid4()) == (runtime, limits, MemorySettings())
+    updated = MemorySettings(enabled=False)
+    await SettingsStore.save(db, updated, user_id=owner)
+    assert await SettingsStore.load_turn_settings(db, owner) == (runtime, limits, updated)
+
+
 @pytest.mark.usefixtures("skill_library")
 async def test_retry_then_interrupted_stream_keeps_one_persisted_turn(source, monkeypatch):
     from runtime_helpers import _runtime_setup

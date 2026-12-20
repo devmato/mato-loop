@@ -69,6 +69,14 @@ def _search_result(*, empty: bool = False) -> ToolResult:
     )
 
 
+async def _mock_turn_settings(db, user_id):
+    return (
+        await SettingsStore.load(db, AgentRuntimeSettings),
+        await SettingsStore.load(db, InstanceLimits),
+        await SettingsStore.load(db, MemorySettings, user_id=user_id),
+    )
+
+
 async def _runtime_setup(
     monkeypatch,
     results: list[ProviderResult],
@@ -279,6 +287,7 @@ async def _runtime_setup(
         events.append(event)
 
     monkeypatch.setattr(SettingsStore, "load", load_settings)
+    monkeypatch.setattr(SettingsStore, "load_turn_settings", _mock_turn_settings)
     monkeypatch.setattr(SettingsStore, "load_optional", load_optional)
     monkeypatch.setattr(AgentRuntime, "_records", AsyncMock(return_value=records))
     monkeypatch.setattr(AutomationService, "session_definitions", AsyncMock(return_value=[]))

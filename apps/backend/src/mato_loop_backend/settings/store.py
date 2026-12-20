@@ -7,12 +7,40 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.models.setting import SettingRecord
-from mato_loop_backend.settings.models import SettingsDocument, SettingsScope
+from mato_loop_backend.settings.models import (
+    AgentRuntimeSettings,
+    InstanceLimits,
+    MemorySettings,
+    SettingsDocument,
+    SettingsScope,
+)
 
 SettingsType = TypeVar("SettingsType", bound=SettingsDocument)
 
 
 class SettingsStore:
+    @staticmethod
+    async def load_turn_settings(
+        session: AsyncSession, user_id: UUID,
+    ) -> tuple[AgentRuntimeSettings, InstanceLimits, MemorySettings]:
+        """Read the independent turn settings in one fresh, scoped query."""
+        global_keys = (AgentRuntimeSettings.settings_key, InstanceLimits.settings_key)
+        SettingsStore._validate_scope(AgentRuntimeSettings, None)
+        SettingsStore._validate_scope(InstanceLimits, None)
+        SettingsStore._validate_scope(MemorySettings, user_id)
+        rows = await session.scalars(
+            select(SettingRecord).where(
+                (SettingRecord.user_id.is_(None) & SettingRecord.key.in_(global_keys))
+                | ((SettingRecord.user_id == user_id) & (SettingRecord.key == MemorySettings.settings_key))
+            ).execution_options(populate_existing=True)
+        )
+        data = {row.key: row.data for row in rows}
+
+        def loaded(kind: type[SettingsType]) -> SettingsType:
+            return kind.model_validate(data[kind.settings_key]) if kind.settings_key in data else kind()
+
+        return loaded(AgentRuntimeSettings), loaded(InstanceLimits), loaded(MemorySettings)
+
     @staticmethod
     async def load(
         session: AsyncSession,

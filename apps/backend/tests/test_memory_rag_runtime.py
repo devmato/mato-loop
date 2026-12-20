@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from runtime_helpers import _mock_turn_settings
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent import loop as agent_loop
@@ -421,6 +422,7 @@ async def _runtime_setup(
         )
     )
     monkeypatch.setattr(SettingsStore, "load", load_settings)
+    monkeypatch.setattr(SettingsStore, "load_turn_settings", _mock_turn_settings)
     monkeypatch.setattr(AgentRuntime, "_records", AsyncMock(return_value=records))
     monkeypatch.setattr("mato_loop_backend.automations.AutomationService.session_definitions", AsyncMock(return_value=[]))
     monkeypatch.setattr(AgentRuntime, "_finalize_run_files", AsyncMock())

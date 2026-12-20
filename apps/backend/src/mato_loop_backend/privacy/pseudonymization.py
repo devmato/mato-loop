@@ -275,6 +275,8 @@ class RequestPseudonymizer:
 
     def retain_transmitted(self, body: dict[str, Any]) -> None:
         """Discard restoration authority for fields omitted by the transport serializer."""
+        if not self._originals:
+            return
         body = dict(body)
         if "input" in body:
             body["input"] = [item for item in body["input"] if item.get("type") != "reasoning"]

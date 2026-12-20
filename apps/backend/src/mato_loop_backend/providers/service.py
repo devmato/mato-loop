@@ -947,27 +947,29 @@ class ProviderService:
                     index + len(provider_messages) - len(messages): effort
                     for index, effort in request.configuration_updates.items()
                 }
-        reasoning_token_estimates: dict[int, int] = {}
-        if api_type == "responses":
-            body = _responses_body(request, reasoning_token_estimates=reasoning_token_estimates)
-        elif api_type == "messages":
-            body = anthropic.messages_body(request)
-        else:
-            body = _chat_body(request)
-        if pseudonymizer is not None:
-            pseudonymizer.retain_transmitted(body)
-        # Snapshot shared message and tool data once. Only copies leave PreparedRequest.
+        # Snapshot shared inputs before yielding. The worker only reads the private request.
         request, inputs = deepcopy((request, inputs))
-        return PreparedRequest(
-            request, adapter, api_type, pseudonymizer,
-            estimate_request_input_tokens(
-                body, model.characters_per_token,
+        characters_per_token = model.characters_per_token
+
+        def estimate() -> int:
+            reasoning_token_estimates: dict[int, int] = {}
+            if api_type == "responses":
+                body = _responses_body(request, reasoning_token_estimates=reasoning_token_estimates)
+            elif api_type == "messages":
+                body = anthropic.messages_body(request)
+            else:
+                body = _chat_body(request)
+            if pseudonymizer is not None:
+                pseudonymizer.retain_transmitted(body)
+            return estimate_request_input_tokens(
+                body, characters_per_token,
                 reasoning_token_estimates=reasoning_token_estimates,
                 document_tokens=tuple(document_tokens.values()),
-            ),
-            binding,
-            inputs,
-            document_tokens,
+            )
+
+        return PreparedRequest(
+            request, adapter, api_type, pseudonymizer, await asyncio.to_thread(estimate),
+            binding, inputs, document_tokens,
         )
 
     @staticmethod

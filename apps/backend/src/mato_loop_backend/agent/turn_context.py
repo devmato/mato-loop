@@ -384,12 +384,10 @@ async def build_turn_context(
                 projection.estimated_input_tokens = final_count
                 projection.input_token_source = "server"
                 projection.counted_input_fingerprint = prepared.input_token_fingerprint
-        else:
-            calibrated = usage_estimate(prepared)
-            if calibrated != prepared.estimated_input_tokens:
-                projection.estimated_input_tokens = calibrated
-                projection.input_token_source = "usage-calibrated"
-                projection.counted_input_fingerprint = prepared.input_token_fingerprint
+        elif usage_calibration == "applied" and projection.estimated_input_tokens != prepared.estimated_input_tokens:
+            # fit_observations already calibrated the final candidate, without the base headroom.
+            projection.input_token_source = "usage-calibrated"
+            projection.counted_input_fingerprint = prepared.input_token_fingerprint
         projection.prepared_request = prepared
         projection.media_evictions = set(media_evictions)
         projection.preparation.update(preparation, usageCalibration="server-count" if counting_available else usage_calibration)
