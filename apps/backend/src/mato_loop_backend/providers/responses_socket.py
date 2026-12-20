@@ -6,6 +6,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any
 
@@ -141,15 +142,18 @@ async def _watch_idle(key: bytes, channel: Channel) -> aiohttp.WSMessage | None:
             await channel.client.close()
 
 
-async def _frames(ws: aiohttp.ClientWebSocketResponse, channel: Channel | None) -> AsyncIterator[aiohttp.WSMessage]:
-    if channel and channel.reader:
-        # Hand off the outstanding receive instead of cancelling it or starting a second reader.
-        frame = await channel.reader
-        channel.reader = None
+async def _frames(ws: aiohttp.ClientWebSocketResponse, channel: Channel | None, timeout: float) -> AsyncIterator[aiohttp.WSMessage]:
+    while True:
+        # Bound each receive, never the whole generation or the consumer of a yielded frame.
+        async with asyncio.timeout(timeout):
+            if channel and channel.reader:
+                # Hand off the outstanding receive without starting a second reader.
+                frame = await channel.reader
+                channel.reader = None
+            else:
+                frame = await ws.receive()
         if frame is None or frame.type in _END_FRAMES:
             return
-        yield frame
-    async for frame in ws:
         yield frame
 
 
@@ -248,8 +252,9 @@ async def events(
             opened_at = channel.opened_at if channel else time.monotonic()
             stage = "send"
             await ws.send_json(message)
-            stage = "receive"
-            async for frame in _frames(ws, channel):
+        stage = "receive"
+        async with aclosing(_frames(ws, channel, timeout)) as frames:
+            async for frame in frames:
                 if diagnostic is not None:
                     diagnostic["receivedEvent"] = True
                 if frame.type != aiohttp.WSMsgType.TEXT:

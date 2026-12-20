@@ -983,6 +983,7 @@ class ProviderService:
         on_reasoning: ReasoningDeltaCallback | None = None,
         on_warning: Callable[[str], Awaitable[None]] | None = None,
         on_retry: Callable[[int, int, int | None, str, float], Awaitable[None]] | None = None,
+        can_retry_stream: Callable[[], bool] | None = None,
         on_transport_event: Callable[[str, dict], None] | None = None,
         on_tool_signal: Callable[[], None] | None = None,
         timeout: float = 300,
@@ -1250,6 +1251,7 @@ class ProviderService:
             return not stream_started or bool(
                 (request.responses_websocket_attempt or codex_turn)
                 and on_retry and usage_context and usage_context.purpose == "chat"
+                and can_retry_stream and can_retry_stream()
             )
 
         tool_signaled = False

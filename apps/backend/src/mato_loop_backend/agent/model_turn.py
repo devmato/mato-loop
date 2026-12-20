@@ -239,6 +239,7 @@ async def complete_model_turn(
             prepared_request=prepared,
             on_delta=on_delta, on_reasoning=on_reasoning,
             on_warning=on_warning, on_retry=on_provider_retry,
+            can_retry_stream=lambda: not visible_response.content.strip(),
             on_transport_event=on_transport_event if diagnostics_active else None,
             on_tool_signal=lambda: mark_first_signal("firstToolCallMs"),
             turn_state=provider_turn_state,

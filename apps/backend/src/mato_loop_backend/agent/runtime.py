@@ -88,6 +88,7 @@ from mato_loop_backend.permissions.policy import (
     execution_directory_scope,
 )
 from mato_loop_backend.providers.base import (
+    ProviderError,
     ToolCall,
 )
 from mato_loop_backend.providers.media import MediaService
@@ -1372,25 +1373,7 @@ class AgentRuntime:
                         cancelled_run.completed_at = datetime.now(UTC)
                         if user_cancelled:
                             transition_run_status(cancelled_run, "cancelled")
-                            reasoning = dict(visible_response.reasoning or {}) or None
-                            if reasoning is not None:
-                                reasoning["status"] = "interrupted"
-                            metadata = agent_run_support._run_metadata(
-                                cancelled_run, redirected=run_id in cls._redirected_runs
-                            )
-                            if visible_response.warnings:
-                                metadata["warnings"] = list(visible_response.warnings)
-                            interrupted_message = Message(
-                                session_id=session_id,
-                                role="assistant",
-                                content=canonical_assistant_content(visible_response.content),
-                                model_name=cancelled_run.model_name,
-                                generation_status="interrupted",
-                                trust_level=cancelled_run.trust_level,
-                                public_reasoning=reasoning,
-                                provider_data={"_matoloop": metadata},
-                                created_at=datetime.now(UTC),
-                            )
+                            interrupted_message = cls._interrupted_message(cancelled_run, visible_response)
                             db.add(interrupted_message)
                             await db.flush()
                             cancelled_run.result_message_id = interrupted_message.id
@@ -1430,31 +1413,7 @@ class AgentRuntime:
                             },
                         )
                     elif interrupted_message is not None:
-                        await run_events.publish(
-                            run_id,
-                            {
-                                "type": "message.interrupted",
-                                "message": {
-                                    "id": str(interrupted_message.id),
-                                    "role": "assistant",
-                                    "content": interrupted_message.content,
-                                    "createdAt": interrupted_message.created_at.isoformat(),
-                                    "modelName": interrupted_message.model_name,
-                                    "generationStatus": "interrupted",
-                                    "redirected": run_id in cls._redirected_runs,
-                                    "toolCalls": None,
-                                    "reasoning": interrupted_message.public_reasoning,
-                                    "warnings": list(visible_response.warnings),
-                                    "activeDurationMs": cancelled_run.active_duration_ms,
-                                    "runId": str(cancelled_run.id),
-                                    "agentProfileId": (
-                                        str(cancelled_run.agent_profile_id)
-                                        if cancelled_run.agent_profile_id
-                                        else None
-                                    ),
-                                },
-                            },
-                        )
+                        await cls._publish_interruption(cancelled_run, interrupted_message)
                     if user_cancelled:
                         await run_events.publish(
                             run_id,
@@ -1506,6 +1465,7 @@ class AgentRuntime:
 
                     logger.exception("Agent run %s failed", run_id)
                     public_error = agent_run_support._public_run_error(exc)
+                    interrupted_message = None
                     error_message = None
                     try:
                         await db.rollback()
@@ -1518,6 +1478,10 @@ class AgentRuntime:
                         failed_run.error = public_error.code
                         failed_run.completed_at = datetime.now(UTC)
                         if failed_run.result_message_id is None:
+                            if isinstance(exc, ProviderError) and visible_response.content.strip():
+                                # Keep the error as the retry target, separate from the visible draft.
+                                interrupted_message = cls._interrupted_message(failed_run, visible_response)
+                                db.add(interrupted_message)
                             error_message = await cls._persist_error_message(
                                 db, failed_run, public_error, before_execution=before_execution,
                             )
@@ -1567,6 +1531,8 @@ class AgentRuntime:
                             },
                         )
                     if error_message is not None:
+                        if interrupted_message is not None:
+                            await cls._publish_interruption(failed_run, interrupted_message)
                         await run_events.publish(
                             run_id,
                             {
@@ -1749,6 +1715,31 @@ class AgentRuntime:
         }
         db.add_all(list(inserted.values()))
         await db.flush()
+
+    @classmethod
+    def _interrupted_message(cls, run: AgentRun, response: _VisibleResponse) -> Message:
+        metadata = agent_run_support._run_metadata(run, redirected=run.id in cls._redirected_runs)
+        if response.warnings:
+            metadata["warnings"] = list(response.warnings)
+        return Message(
+            session_id=run.session_id,
+            role="assistant",
+            content=canonical_assistant_content(response.content),
+            model_name=run.model_name,
+            generation_status="interrupted",
+            trust_level=run.trust_level,
+            public_reasoning={**response.reasoning, "status": "interrupted"} if response.reasoning else None,
+            provider_data={"_matoloop": metadata},
+            created_at=datetime.now(UTC),
+        )
+
+    @staticmethod
+    async def _publish_interruption(run: AgentRun, message: Message) -> None:
+        from mato_loop_backend.sessions.serialization import message_payload
+
+        payload = message_payload(message, attribution=(run.id, run.agent_profile_id))
+        payload["activeDurationMs"] = run.active_duration_ms
+        await run_events.publish(run.id, {"type": "message.interrupted", "message": payload})
 
     @staticmethod
     async def _persist_error_message(

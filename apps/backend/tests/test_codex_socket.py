@@ -16,7 +16,8 @@ from mato_loop_backend.providers.openai_compatible import _responses_replay_item
 @pytest.mark.usefixtures("skill_library", "skip_provider_backoff")
 @pytest.mark.parametrize("adapter_type", ["openai-codex", "github-copilot"])
 @pytest.mark.parametrize(("pseudonymization", "outcome"), [
-    (False, "disconnect"), (True, "disconnect"), (False, "incomplete"), (True, "incomplete"),
+    (False, "disconnect"), (True, "disconnect"), (False, "visible_disconnect"),
+    (False, "incomplete"), (True, "incomplete"),
     (False, "unclassified"), (False, "unclassified_repeated"), (False, "unclassified_after_tool"),
 ])
 async def test_interrupted_tool_round_resumes_without_replaying_tools(
@@ -80,7 +81,8 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
                 if len(requests) == 1 or outcome in {"disconnect", "incomplete", "unclassified_after_tool"}:
                     await socket.send_json({"type": "response.output_item.done", "item": call})
                 if len(requests) == 2:
-                    await socket.send_json({"type": "response.output_text.delta", "delta": "Interrupted draft"})
+                    kind = "output_text" if outcome == "visible_disconnect" else "reasoning_summary_text"
+                    await socket.send_json({"type": f"response.{kind}.delta", "delta": "Interrupted draft"})
                     if outcome == "incomplete":
                         await socket.send_json({"type": "response.incomplete", "response": {"status": "incomplete"}})
                     elif outcome.startswith("unclassified"):
@@ -101,11 +103,13 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     await runner.setup()
     try:
         await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
-        abort = {"incomplete": 2, "unclassified_repeated": 3, "unclassified_after_tool": 2}.get(outcome)
+        abort = {"incomplete": 2, "unclassified_repeated": 3, "unclassified_after_tool": 2, "visible_disconnect": 2}.get(outcome)
         if abort:
             with pytest.raises(ProviderError) as error:
                 await AgentRuntime._execute_loop(db, run)
-            assert error.value.public_code == ("provider.invalidResponse" if outcome == "incomplete" else "provider.requestFailed")
+            assert error.value.public_code == {
+                "incomplete": "provider.invalidResponse", "visible_disconnect": "provider.connectionInterrupted",
+            }.get(outcome, "provider.requestFailed")
         else:
             await AgentRuntime._execute_loop(db, run)
     finally:
@@ -284,6 +288,20 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
     finally:
         await codex_socket.close_idle()
         await runner.cleanup()
+
+
+async def test_active_stream_can_outlast_receive_timeout(monkeypatch):
+    async def receive():
+        await asyncio.sleep(0.1)
+        return SimpleNamespace(type=codex_socket.aiohttp.WSMsgType.TEXT, data=json.dumps(next(events)))
+
+    events = iter([{"type": "response.output_text.delta", "delta": "a"}] * 4 + [{"type": "response.completed"}])
+    client = AsyncMock()
+    client.ws_connect.return_value.receive.side_effect = receive
+    monkeypatch.setattr(codex_socket.aiohttp, "ClientSession", Mock(return_value=client))
+    stream = codex_socket.events(url="https://test.invalid/responses", headers={}, scope={},
+                                 body={"input": []}, timeout=0.4, replay=_responses_replay_items)
+    assert [event["type"] async for event in stream][-1] == "response.completed"
 
 
 async def test_idle_socket_close_does_not_consume_a_model_attempt(unused_tcp_port):

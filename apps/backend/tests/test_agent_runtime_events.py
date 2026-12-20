@@ -1490,8 +1490,10 @@ def test_unknown_runtime_exception_has_safe_descriptor() -> None:
     assert secret not in str(error.payload())
 
 
-@pytest.mark.parametrize("preflight,previously_started", [(False, False), (True, False), (True, True)])
-async def test_run_failure_persists_structured_message_before_terminal_event(monkeypatch, preflight, previously_started) -> None:
+@pytest.mark.parametrize("preflight,previously_started,partial", [
+    (False, False, False), (True, False, False), (True, True, False), (False, False, True),
+])
+async def test_run_failure_persists_structured_message_before_terminal_event(monkeypatch, preflight, previously_started, partial) -> None:
     monkeypatch.setattr(AgentRuntime, "_finalize_run_files", AsyncMock())
     run = AgentRun(
         id=uuid4(),
@@ -1510,7 +1512,9 @@ async def test_run_failure_persists_structured_message_before_terminal_event(mon
     db.add.side_effect = lambda message: setattr(message, "id", uuid4())
     events = []
 
-    async def fail(*_args) -> None:
+    async def fail(_db, _run, visible_response) -> None:
+        if partial:
+            visible_response.content_parts.append("Teilantwort")
         raise ProviderError(
             "secret provider response",
             code="provider.rawSecretResponse",
@@ -1540,16 +1544,20 @@ async def test_run_failure_persists_structured_message_before_terminal_event(mon
     assert run.status == "failed"
     assert run.error == message.error_code
     assert message_payload(message)["origin"] == "host"
-    assert events[1]["message"]["state"] == "error"
+    if partial:
+        draft = db.add.call_args_list[-2].args[0]
+        assert (draft.content, draft.generation_status, events[1]["message"]["id"]) == ("Teilantwort", "interrupted", str(draft.id))
+    assert events[-2]["message"]["state"] == "error"
     assert (message.provider_data["_matoloop"].get("beforeExecution") is True) is (preflight and not previously_started)
     assert [event["type"] for event in events] == [
         "run.started",
+        *(["message.interrupted"] if partial else []),
         "message.completed",
         "run.failed",
     ]
     assert events[-1]["runId"] == str(run.id)
-    assert events[1]["message"]["content"] == message_payload(message)["content"]
-    assert events[1]["message"]["createdAt"] == message.created_at.isoformat()
+    assert events[-2]["message"]["content"] == message_payload(message)["content"]
+    assert events[-2]["message"]["createdAt"] == message.created_at.isoformat()
     assert "secret" not in str(events)
 
 
