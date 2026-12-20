@@ -17,6 +17,7 @@
       <q-card-section class="q-gutter-md">
         <ChatModelFields :model-value="modelChoice" :inherited="inheritedChoice" :disabled="blocked || profileUnavailable" @update:model-value="setChoice" />
         <template v-if="!profileId">
+          <AppSelect v-model="subagentChoice" outlined dense emit-value map-options label="Subagenten" :options="subagentOptions" :disable="blocked" :hint="subagentHint" />
           <template v-for="field in fields" :key="field.key">
             <ChatModelFields v-if="field.key === 'dreamingModelId'" direct-only :model-value="dreamingChoice" :inherited="inheritedDreamingChoice" model-label="Memory / Dreaming" :disabled="blocked" @update:model-value="setDreamingChoice" />
             <AppSelect v-else :model-value="form[field.key] ?? null" outlined dense emit-value map-options :label="field.label" :options="options(field)" :disable="blocked" :hint="form[field.key] ? undefined : effectiveLabel(field)" @update:model-value="form[field.key] = $event" />
@@ -97,8 +98,26 @@ const inheritedDreamingChoice = computed(() => ({
   modelId: store.inherited.dreamingModelId || form.value.defaultModelId || store.inherited.defaultModelId,
   reasoningEffort: store.inherited.dreamingReasoningEffort
 }))
+const subagentOptions = computed(() => [
+  ...(!admin ? [{ label: 'Globale Einstellung übernehmen', value: null }] : []),
+  { label: 'Sessionmodell übernehmen', value: 'session', caption: 'Adaptive wählt für jeden neuen Auftrag ein Modell.' },
+  { label: 'Aktives Modell übernehmen', value: 'active', caption: 'Dasselbe Modell und Reasoning wie beim Hauptagenten verwenden.' },
+  ...providers.selectionOptions(true).filter((option) => !option.disable)
+])
+const subagentChoice = computed({
+  get: () => form.value.subagentModelId ?? form.value.subagentInheritance ?? (admin ? 'session' : null),
+  set(value) {
+    const inherit = value === 'session' || value === 'active'
+    form.value.subagentModelId = inherit ? null : value
+    form.value.subagentInheritance = inherit ? value : null
+  }
+})
+const subagentHint = computed(() => {
+  if (subagentChoice.value != null) return undefined
+  const inherited = store.inherited.subagentModelId ?? store.inherited.subagentInheritance ?? 'session'
+  return `Effektiv: ${subagentOptions.value.find((option) => option.value === inherited)?.label || 'Modell nicht verfügbar'}`
+})
 const fields = [
-  { key: 'subagentModelId', label: 'Subagenten' },
   { key: 'compactionModelId', label: 'Komprimierung' }, { key: 'titleGenerationModelId', label: 'Titel' },
   { key: 'dreamingModelId', label: 'Memory / Dreaming', tools: true },
   { key: 'visionModelId', label: 'Bildanalyse', options: 'visionModelOptions' }, { key: 'videoModelId', label: 'Videoanalyse', options: 'videoModelOptions' },
@@ -110,16 +129,11 @@ const fields = [
   { key: 'audioGenerationModelId', label: 'Audioerzeugung', capability: 'audio_generation' }, { key: 'audioTranscriptionModelId', label: 'Transkription', capability: 'audio_transcription' }
 ]
 function options(field) {
-  if (field.key === 'subagentModelId') {
-    const label = store.inherited.subagentModelId ? 'Globale Einstellung übernehmen' : 'Sessionmodell übernehmen'
-    return [{ label, value: null }, ...providers.selectionOptions(true).filter((option) => !option.disable)]
-  }
   return [{ label: 'Automatische Auswahl', value: null }, ...(field.options ? providers[field.options] : providers.selectionOptions(field.tools, field.capability || 'chat', true))]
 }
 const effectiveLabel = (field) => {
   const modelId = form.value[field.key] || store.inherited[field.key]
     || (field.key === 'imageEditingModelId' ? form.value.imageGenerationModelId || store.inherited.imageGenerationModelId : null)
-  if (field.key === 'subagentModelId' && !modelId) return 'Effektiv: Sessionmodell'
   return `Effektiv: ${options(field).find((item) => item.value && item.value === modelId)?.label || 'Auswahl zur Laufzeit'}`
 }
 function setChoice(choice) {

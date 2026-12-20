@@ -99,6 +99,8 @@ async def save_defaults(payload: ModelDefaults, user: Annotated[UserAccount, Dep
         validate_chat_model(ai, ChatModelOverride(reasoning_effort=payload.dreaming_reasoning_effort), dreaming_model_id)
     except SessionServiceError as exc:
         raise ApiError(exc.status_code, exc.code, field="dreamingReasoningEffort") from exc
+    if scope == "instance" and payload.subagent_model_id is None and "subagent_inheritance" not in payload.model_fields_set:
+        payload.subagent_inheritance = instance.subagent_inheritance or "session"
     for field in ModelDefaults.model_fields:
         if field in {"profile_models", "speech_generation_voices"} and field not in payload.model_fields_set:
             continue

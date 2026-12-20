@@ -560,20 +560,36 @@ async def run_tasks(
             trust, protected = parent.trust_level, parent.pseudonymization_enabled
             selection = {}
             override = session_ai.subagent_model_id
-            if override and any(not task.stop and not active for task, _, _, active in targets):
+            new_run = any(not task.stop and not active for task, _, _, active in targets)
+            route = input_metadata.get("adaptive")
+            inherit_adaptive = override is None and session_ai.subagent_inheritance != "active" and route is not None
+            # Use the virtual model that routed this run, not a possibly changed chat default.
+            if new_run and inherit_adaptive:
+                if route.get("targetId") != str(parent.model_config_id):
+                    return ToolResult.error("session.queueContextChanged", field="session_id")
+                try:
+                    override = UUID(str(route.get("virtualId")))
+                except ValueError:
+                    return ToolResult.error("session.queueContextChanged", field="session_id")
+            if new_run and override:
                 if not model_reference_available(session_ai, "subagent_model_id", override):
                     return ToolResult.error("session.modelUnavailable", field="session_id")
                 model = _model_for_id(session_ai, override)
                 provider = _provider_for_model(session_ai, model) if model else None
                 if provider is None:
                     return ToolResult.error("session.modelUnavailable", field="session_id")
+                if provider.adapter_type == "adaptive":
+                    binding = handoff_model_binding(model, provider)
+                    if inherit_adaptive and input_metadata.get("adaptiveBinding", binding) != binding:
+                        return ToolResult.error("session.queueContextChanged", field="session_id")
+                    selection["adaptiveBinding"] = binding
+                elif inherit_adaptive:
+                    return ToolResult.error("session.queueContextChanged", field="session_id")
                 model_id, model_name = model.id, model.name or model.model_id
                 effort = model.reasoning_effort
                 trust = effective_model_trust(provider, model).value
                 protected = effective_model_pseudonymization(provider, model)
                 selection["subagentModelId"] = str(model.id)
-                if provider.adapter_type == "adaptive":
-                    selection["adaptiveBinding"] = handoff_model_binding(model, provider)
             storage = SessionStorage()
             try:
                 for task, _child_session, previous, active in targets:

@@ -184,9 +184,15 @@ Gemeinsame Zuordnungen stehen unter **Administration > Standardmodelle > Verwalt
 - Bild-, Video- und Audioanalyse.
 - Bild-, Sprach- und Audiogenerierung sowie Transkription.
 
-Unter **Subagenten** übernimmt **Sessionmodell übernehmen** das tatsächlich arbeitende Modell des Hauptagenten samt Reasoning. Alternativ wählst du ein Chatmodell mit Tool-Unterstützung oder **MatoLoop Adaptive**. Eine persönliche Auswahl ersetzt die globale Vorgabe. Mit **Globale Einstellung übernehmen** setzt du sie zurück, wenn eine globale Modellvorgabe besteht.
+Unter **Subagenten** bestimmst du, wie MatoLoop das Modell für Teilaufträge auswählt:
 
-Mit Adaptive wird jeder neue Subagentenauftrag anhand seiner Anweisung und des eigenen Subagentenverlaufs eingestuft, nicht anhand des Hauptchats. Korrekturen im laufenden Auftrag behalten das separat gewählte Modell bei. **Bei einem Folgeauftrag kann ein anderes Modell den bisherigen Subagentenverlauf erhalten.**
+- **Sessionmodell übernehmen** (Standard): Bei **MatoLoop Adaptive** bewertet dasselbe Adaptive-Profil jeden neuen Teilauftrag separat. Bei einem festen Modell übernimmt der Subagent das Modell und die Reasoning-Stufe des Hauptagenten.
+- **Aktives Modell übernehmen**: Der Subagent verwendet das tatsächlich arbeitende Modell samt Reasoning. Auch bei Adaptive erfolgt keine neue Einstufung.
+- **Eigenes Modell**: Wähle direkt ein Chatmodell mit Tool-Unterstützung oder ein eigenes Adaptive-Profil aus der Liste.
+
+Deine persönliche Auswahl ersetzt die globale Vorgabe. Mit **Globale Einstellung übernehmen** setzt du sie zurück.
+
+Adaptive bewertet die Anweisung und den eigenen Subagentenverlauf, nicht den Hauptchat. Korrekturen im laufenden Auftrag behalten das separat gewählte Modell bei. **Bei einem Folgeauftrag kann ein anderes Modell den bisherigen Subagentenverlauf erhalten.**
 
 Ohne eigenes Modell für die Kontextkomprimierung fasst das Chatmodell den Verlauf zusammen. Wählst du dafür ein öffentliches Hilfsmodell, kann es auch privaten Verlauf erhalten.
 

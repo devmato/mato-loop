@@ -506,7 +506,8 @@ async def switch_parent_model(parent, session, db, *, available=True):
         }))
 
 
-async def test_delegated_adaptive_uses_child_prompt_and_revalidates_on_resume(monkeypatch, delegated_runtime):
+@pytest.mark.parametrize("inherit", [True, False])
+async def test_delegated_adaptive_uses_child_prompt_and_revalidates_on_resume(monkeypatch, delegated_runtime, inherit):
     from mato_loop_backend.agent import adaptive
     from mato_loop_backend.sessions.trust import handoff_model_binding
     from mato_loop_backend.settings import load_effective_ai
@@ -522,7 +523,14 @@ async def test_delegated_adaptive_uses_child_prompt_and_revalidates_on_resume(mo
     })
     ai.models.extend([target, virtual])
     ai.providers.append(owner)
-    ai.subagent_model_id = virtual.id
+    if inherit:
+        session.model_config_id = virtual.id
+        objects[Message, parent.input_message_id].provider_data["_matoloop"].update(
+            adaptive={"virtualId": str(virtual.id), "targetId": str(parent.model_config_id), "tier": "fast"},
+            adaptiveBinding=handoff_model_binding(virtual, owner),
+        )
+    else:
+        ai.subagent_model_id = virtual.id
     classify = AsyncMock(return_value=3)
     monkeypatch.setattr(adaptive.adaptive_classifier, "classify", classify)
     monkeypatch.setattr(adaptive, "load_effective_ai", load_effective_ai)
@@ -549,6 +557,23 @@ async def test_delegated_adaptive_uses_child_prompt_and_revalidates_on_resume(mo
     target.enabled = False
     result = await delegate(tasks=[{"description": "Again", "session_id": str(child.session_id), "prompt": "Repeat"}])
     assert result.metadata["errorCode"] == "session.modelUnavailable"
+
+
+async def test_active_subagent_inherits_adaptive_target_and_effort(monkeypatch, delegated_runtime):
+    from mato_loop_backend.settings import load_effective_ai
+
+    session, parent, objects, databases, delegate = delegated_runtime
+    ai = await load_effective_ai(databases[0], session.user_id)
+    ai.subagent_inheritance = "active"
+    objects[Message, parent.input_message_id].provider_data["_matoloop"]["adaptive"] = {
+        "virtualId": str(uuid4()), "targetId": str(parent.model_config_id), "reasoningEffort": "low",
+    }
+    monkeypatch.setattr(AgentRuntime, "_execute_loop", AsyncMock())
+    await delegate(tasks=[{"description": "Audit", "prompt": "Check access control"}])
+    child, = subagents._children[parent.id].values()
+    await finish_delegated_children(session, parent, databases[0])
+    selected = objects[ChatSession, child.session_id]
+    assert (selected.model_config_id, selected.reasoning_effort) == (parent.model_config_id, "low")
 
 
 @pytest.mark.parametrize("available", [True, False])

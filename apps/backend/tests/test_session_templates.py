@@ -17,7 +17,11 @@ from mato_loop_backend.providers.codex.oauth import CODEX_IMAGE_MODEL_ID
 from mato_loop_backend.sessions.service import SessionServiceError
 from mato_loop_backend.sessions.templates import available_templates, load_template
 from mato_loop_backend.settings import SettingsStore, load_effective_ai
-from mato_loop_backend.settings.effective import apply_session_ai, session_agent_allowed
+from mato_loop_backend.settings.effective import (
+    apply_session_ai,
+    initialize_subagent_default,
+    session_agent_allowed,
+)
 from mato_loop_backend.settings.models import (
     BUILD_PROFILE_ID,
     GENERAL_PROFILE_ID,
@@ -104,6 +108,17 @@ async def test_profile_defaults_inherit_independently_below_session_choices(docu
     assert (selected.default_model_id, selected.reasoning_effort, other.default_model_id, selected.title_generation_model_id) == (models[3 if session_model else 1].id, "high", models[3 if session_model else 2].id, models[0].id)
 
 
+@pytest.mark.parametrize("existing, expected", [(True, "active"), (False, "session")])
+async def test_subagent_inheritance_initialized_only_once(documents, existing, expected):
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = uuid4() if existing else None
+    documents[ModelDefaultsSettings, None] = ModelDefaultsSettings(subagent_model_id=None)
+    await initialize_subagent_default(db)
+    db.scalar.return_value = uuid4()
+    await initialize_subagent_default(db)
+    assert (await load_effective_ai(db, uuid4())).subagent_inheritance == expected
+
+
 async def test_subagent_default_allows_personal_adaptive_and_inherits_on_reset(documents):
     user = UserAccount(id=uuid4(), is_admin=True)
     db = AsyncMock(spec=AsyncSession)
@@ -121,11 +136,16 @@ async def test_subagent_default_allows_personal_adaptive_and_inherits_on_reset(d
     )
     documents[UserAiSettings, user.id] = UserAiSettings(providers=[personal], models=[adaptive])
     await save_defaults(ModelDefaults(subagent_model_id=chat.id), user, db, "instance")
+    inherited = await save_defaults(ModelDefaults(subagentInheritance="session"), user, db, "personal")
+    assert inherited["effective"]["subagentModelId"] is None and inherited["effective"]["subagentInheritance"] == "session"
     selected = await save_defaults(ModelDefaults(subagentModelId=adaptive.id), user, db, "personal")
     reset = await save_defaults(ModelDefaults(subagent_model_id=None), user, db, "personal")
     assert (selected["effective"]["subagentModelId"], reset["effective"]["subagentModelId"]) == (
         str(adaptive.id), str(chat.id),
     )
+    await save_defaults(ModelDefaults(subagent_inheritance="active"), user, db, "instance")
+    selected = await save_defaults(ModelDefaults(subagentModelId=adaptive.id), user, db, "personal")
+    assert selected["effective"]["subagentInheritance"] is None
 
 
 async def test_subagent_default_rejects_chat_without_tools(documents):

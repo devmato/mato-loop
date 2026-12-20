@@ -71,6 +71,10 @@ Die Prüfung erfolgt beim Verbinden und nach Änderungen der Einstellung oder Se
 
 Diese Hinweise betreffen nur den Wechsel von den jeweils beschriebenen früheren Funktionen. Es sind keine zusätzlichen Schritte bei jedem Update. Prüfe nach dem Upgrade die wirksamen Rechte; ein Downgrade stellt entfernte Daten nicht automatisch wieder her.
 
+### Modellwahl für Subagenten
+
+Bei bestehenden Installationen heißt die bisherige globale Übernahme des Hauptmodells jetzt **Aktives Modell übernehmen**. Eigene Modellzuweisungen und die Vererbung der globalen Vorgabe bleiben erhalten. Soll Adaptive jeden Teilauftrag separat bewerten, wähle unter [Standardmodelle](provider-und-modelle.md#standardmodelle-und-sessionvorlagen) bei **Subagenten** die Option **Sessionmodell übernehmen** und speichere die Änderung.
+
 ### Arcane-Integration
 
 Die Integration verwendet die API von Arcane 3.x. Aktualisiere einen Arcane-2.x-Manager und seine Agents vor dem Wechsel nach der [Arcane-Migrationsanleitung](https://getarcane.app/docs/get-started/migrate-v3.html). Prüfe danach die Verbindung und die erlaubten Umgebungen in MatoLoop.

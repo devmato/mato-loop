@@ -50,6 +50,7 @@ from mato_loop_backend.models import (
 from mato_loop_backend.notifications import NotificationService
 from mato_loop_backend.projects.coding import CodingScheduler
 from mato_loop_backend.settings import InstanceLimits, SettingsStore
+from mato_loop_backend.settings.effective import initialize_subagent_default
 from mato_loop_backend.skill_migration import initialize_skill_library
 from mato_loop_backend.voice.service import voice_coordinator
 
@@ -115,6 +116,7 @@ async def _application_lifespan(_app: FastAPI):
     # Migration failures must prevent serving a partially converted library.
     async with AsyncSessionFactory() as db:
         await initialize_skill_library(db)
+        await initialize_subagent_default(db)
         await db.execute(delete(ChatSession).where(ChatSession.session_type == "ephemeral"))
         await db.commit()
     debug_mcp_stack = AsyncExitStack()

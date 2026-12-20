@@ -172,6 +172,16 @@ async def load_effective_agent_identity(
     )
 
 
+async def initialize_subagent_default(db: AsyncSession) -> None:
+    """Preserve active-model inheritance on upgrade, including untouched instance defaults."""
+    defaults = await SettingsStore.load(db, ModelDefaultsSettings, for_update=True)
+    if defaults.subagent_model_id is not None or "subagent_inheritance" in defaults.model_fields_set:
+        return
+    existing = await db.scalar(select(UserAccount.id).limit(1))
+    defaults.subagent_inheritance = "active" if existing is not None else "session"
+    await SettingsStore.save(db, defaults)
+
+
 async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal: bool = True) -> AiSettings:
     from mato_loop_backend.providers.settings_service import without_retired_defaults
 
@@ -198,7 +208,13 @@ async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal
 
     if personal_defaults is not None:
         personal_defaults = without_retired_defaults(instance, personal_defaults)
-        for field in set(ModelDefaults.model_fields) - {"profile_models", "speech_generation_voices"}:
+        # A personal choice replaces the entire global selection, not just one field.
+        if personal_defaults.subagent_inheritance or personal_defaults.subagent_model_id:
+            instance.subagent_inheritance = personal_defaults.subagent_inheritance
+            instance.subagent_model_id = personal_defaults.subagent_model_id
+        for field in set(ModelDefaults.model_fields) - {
+            "profile_models", "speech_generation_voices", "subagent_model_id", "subagent_inheritance",
+        }:
             if (value := getattr(personal_defaults, field)) is not None:
                 setattr(instance, field, value)
         instance.speech_generation_voices.update(personal_defaults.speech_generation_voices)

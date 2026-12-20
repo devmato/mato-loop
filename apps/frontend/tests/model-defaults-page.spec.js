@@ -55,12 +55,12 @@ it('edits and resets profile overrides while retaining the standard models', asy
   expect(root.textContent).toContain('Komprimierung')
   expect(root.textContent).toContain('Memory / Dreaming')
   expect(root.textContent).toContain('Bilder')
-  const subagents = [...root.querySelectorAll('.q-field')].find((field) => field.textContent.includes('Subagenten'))
-  expect(subagents.textContent).toContain('Effektiv: profile · Provider')
-  subagents.querySelector('[role="combobox"]').click()
+  const subagents = () => [...root.querySelectorAll('.q-field')].find((field) => field.textContent.includes('Subagenten'))
+  expect(subagents().textContent).toContain('Effektiv: profile · Provider')
+  subagents().querySelector('[role="combobox"]').click()
   await vi.waitUntil(() => document.querySelector('[role="option"]'))
   const choices = new Map([...document.querySelectorAll('[role="option"]')].map((item) => [item.querySelector('.q-item__label').textContent, item]))
-  expect(new Set(choices.keys())).toEqual(new Set(['Globale Einstellung übernehmen', 'default', 'profile', 'title', 'Auto']))
+  expect(new Set(choices.keys())).toEqual(new Set(['Globale Einstellung übernehmen', 'Sessionmodell übernehmen', 'Aktives Modell übernehmen', 'default', 'profile', 'title', 'Auto']))
   choices.get('Auto').click()
   await vi.waitFor(() => expect(document.querySelector('[role="listbox"]')).toBeNull())
   const editingField = page.fields.find((field) => field.key === 'imageEditingModelId')
@@ -73,7 +73,7 @@ it('edits and resets profile overrides while retaining the standard models', asy
   page.profileId = 'plan'
   await page.save()
   expect(api.put.mock.calls[0][1]).toMatchObject({
-    defaultModelId: 'default', subagentModelId: 'auto', titleGenerationModelId: 'title',
+    defaultModelId: 'default', subagentModelId: 'auto', subagentInheritance: null, titleGenerationModelId: 'title',
     dreamingModelId: 'default', dreamingReasoningEffort: 'high',
     imageGenerationModelId: 'images', imageEditingModelId: 'edits',
     profileModels: { plan: { modelId: 'profile', reasoningEffort: 'high' } }
@@ -91,6 +91,16 @@ it('edits and resets profile overrides while retaining the standard models', asy
   }
   await page.save()
   expect(api.put.mock.calls[1][1]).toMatchObject({ defaultModelId: 'default', titleGenerationModelId: 'title', profileModels: {} })
+  page.profileId = null
+  await nextTick()
+  for (const [label, mode] of [['Aktives Modell übernehmen', 'active'], ['Sessionmodell übernehmen', 'session'], ['Globale Einstellung übernehmen', null]]) {
+    subagents().querySelector('[role="combobox"]').click()
+    const option = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find((item) => item.textContent.includes(label)))
+    option.click()
+    await vi.waitFor(() => expect(document.querySelector('[role="listbox"]')).toBeNull())
+    await page.save()
+    expect(api.put.mock.lastCall[1]).toMatchObject({ subagentModelId: null, subagentInheritance: mode })
+  }
 })
 
 it('selects and persists a discovered speech voice and resets it to inheritance', async () => {

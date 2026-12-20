@@ -1394,6 +1394,7 @@ class ModelDefaults(BaseModel):
     reasoning_effort: ReasoningEffort | None = None
     profile_models: dict[UUID, ChatModelOverride] = Field(default_factory=dict)
     subagent_model_id: UUID | None = None
+    subagent_inheritance: Literal["session", "active"] | None = None
     compaction_model_id: UUID | None = None
     title_generation_model_id: UUID | None = None
     title_vision_fallback_enabled: StrictBool | None = None
@@ -1409,6 +1410,12 @@ class ModelDefaults(BaseModel):
     audio_generation_model_id: UUID | None = None
     audio_transcription_model_id: UUID | None = None
     realtime_model_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_subagent_choice(self) -> Self:
+        if self.subagent_model_id is not None and self.subagent_inheritance is not None:
+            raise ValueError("Choose either a subagent model or an inheritance mode")
+        return self
 
 
 class ModelDefaultsSettings(SettingsDocument, ModelDefaults):
