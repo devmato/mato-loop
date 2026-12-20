@@ -1851,6 +1851,7 @@ async def test_lemonade_discovery_maps_capabilities_and_filters_missing(monkeypa
                         "id": "chat-vision",
                         "labels": ["Vision", "tool_calling"],
                         "recipe": " LlamaCpp ",
+                        "max_output_tokens": 8192,
                         "downloaded": True,
                         "max_context_window": 8192,
                         "recipe_options": {"ctx_size": 4096},
@@ -1867,6 +1868,7 @@ async def test_lemonade_discovery_maps_capabilities_and_filters_missing(monkeypa
                         "id": "chat-parallel",
                         "labels": [],
                         "recipe": "llamacpp",
+                        "max_completion_tokens": 4096,
                         "downloaded": True,
                         "context_length": 6000,
                         "max_context_window": 12000,
@@ -1887,9 +1889,16 @@ async def test_lemonade_discovery_maps_capabilities_and_filters_missing(monkeypa
                     },
                     {
                         "id": "decision-only",
-                        "labels": ["Classification", "SystemOne"],
+                        "labels": ["Classification", "SystemOne", "chat"],
                         "recipe": "llamacpp",
                         "downloaded": True,
+                    },
+                    {
+                        "id": "nano",
+                        "recipe": "loom",
+                        "labels": ["chat", "custom"],
+                        "max_output_tokens": 65_536,
+                        "max_completion_tokens": 131_072,
                     },
                     {
                         "id": "missing",
@@ -1920,6 +1929,7 @@ async def test_lemonade_discovery_maps_capabilities_and_filters_missing(monkeypa
         "music",
         "omni",
         "decision-only",
+        "nano",
     ]
     assert models[0].capabilities == {ModelCapability.CHAT}
     assert models[0].metadata["supports_image_input"] is True
@@ -1934,6 +1944,8 @@ async def test_lemonade_discovery_maps_capabilities_and_filters_missing(monkeypa
     assert models[3].capabilities == {ModelCapability.AUDIO_GENERATION}
     assert ModelCapability.CHAT not in models[4].capabilities
     assert models[5].capabilities == {ModelCapability.DECISION}
+    assert models[6].capabilities == {ModelCapability.CHAT}
+    assert [models[i].discovered_max_output_tokens for i in (0, 2, 6)] == [8192, 4096, 65_536]
     assert "capabilities" not in models[1].metadata
 
 

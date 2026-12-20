@@ -13,6 +13,7 @@ from pydantic import (
     StrictInt,
     StringConstraints,
     ValidationError,
+    field_validator,
 )
 
 from mato_loop_backend.providers.base import ProviderError
@@ -49,10 +50,17 @@ class _LemonadeModel(BaseModel):
     downloaded: StrictBool | None = None
     context_length: StrictInt | None = Field(default=None, ge=1, le=10_000_000)
     max_context_window: StrictInt | None = Field(default=None, ge=1, le=10_000_000)
+    max_output_tokens: StrictInt | None = None
+    max_completion_tokens: StrictInt | None = None
     recipe_options: dict[str, Any] = Field(default_factory=dict)
     image_defaults: dict[str, _SafeScalar] | None = None
     supports_tools: StrictBool | None = None
     supports_parallel_tool_calls: StrictBool | None = None
+
+    @field_validator("max_output_tokens", "max_completion_tokens", mode="before")
+    @classmethod
+    def valid_output_cap(cls, value: Any) -> int | None:
+        return value if type(value) is int and value > 0 else None
 
 
 class _ModelListResponse(BaseModel):
@@ -92,7 +100,7 @@ def _capabilities(model: _LemonadeModel) -> set[ModelCapability]:
         capabilities.add(ModelCapability.AUDIO_TRANSCRIPTION)
     if recipe.replace("-", "") in _AUDIO_RECIPES:
         capabilities.add(ModelCapability.AUDIO_GENERATION)
-    if recipe in _CHAT_RECIPES:
+    if "chat" in labels or recipe in _CHAT_RECIPES:
         capabilities.add(ModelCapability.CHAT)
     return capabilities
 
@@ -148,6 +156,10 @@ def _metadata(model: _LemonadeModel) -> dict[str, Any]:
         ),
         "supports_parallel_tool_calls": model.supports_parallel_tool_calls or False,
     }
+    # Normalize Lemonade's two limit names to the cap consumed by DiscoveredModel.
+    limits = [n for n in (model.max_output_tokens, model.max_completion_tokens) if n is not None]
+    if limits:
+        metadata["top_provider"] = {"max_completion_tokens": min(limits)}
     return {key: value for key, value in metadata.items() if value is not None}
 
 
