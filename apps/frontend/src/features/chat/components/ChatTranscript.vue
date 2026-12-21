@@ -59,6 +59,7 @@
                 v-bind="messageProps?.(message)"
                 :message="message"
                 :message-size="messageSize"
+                :show-events="preferences.chatEventsEnabled"
                 :read-only="readOnly"
                 :read-only-run="readOnly ? source : null"
                 :history-only="Boolean(historyWindow)"

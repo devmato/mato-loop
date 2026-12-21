@@ -96,6 +96,7 @@ class UserPreferencesRequest(BaseModel):
     sessions_page_size: int = Field(default=8, alias="sessionsPageSize", ge=1, le=100, strict=True)
     message_size: Literal["standard", "small"] = Field(default="standard", alias="messageSize")
     composer_status_enabled: bool = Field(default=False, alias="composerStatusEnabled", strict=True)
+    chat_events_enabled: bool = Field(default=True, alias="chatEventsEnabled", strict=True)
     session_tabs_position: Literal["top", "bottom"] = Field(default="bottom", alias="sessionTabsPosition")
     session_tabs_order: Literal["project", "added"] = Field(default="project", alias="sessionTabsOrder")
     session_tabs_limit: int = Field(default=DEFAULT_SESSION_TABS_LIMIT, alias="sessionTabsLimit", ge=1, le=MAX_SESSION_TABS_LIMIT, strict=True)
@@ -117,6 +118,7 @@ def _user_preferences_payload(settings: UserPreferences) -> dict:
         "preferredLanguage": settings.preferred_language,
         "messageSize": settings.message_size,
         "composerStatusEnabled": settings.composer_status_enabled,
+        "chatEventsEnabled": settings.chat_events_enabled,
         "sessionsPosition": settings.sessions_position,
         "sessionsPageSize": settings.sessions_page_size,
         "sessionTabsEnabled": settings.session_tabs_enabled,

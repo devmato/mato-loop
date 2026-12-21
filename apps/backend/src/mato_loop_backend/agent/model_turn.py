@@ -69,6 +69,7 @@ async def complete_model_turn(
     model_request: int,
     user_message: Message | None,
     hold_response: bool,
+    model_selection: dict[str, str | bool] | None = None,
     provider_turn_state: ProviderTurnState | None = None,
     before_transport: Callable[[], Awaitable[None]] | None = None,
 ) -> ModelTurn | None:
@@ -139,6 +140,7 @@ async def complete_model_turn(
 
     await run_support._publish_run_phase(
         run.id, "waiting_model", modelRequest=model_request, userMessageId=user_message_id,
+        modelSelection=model_selection,
     )
     diagnostics_active = (
         session.session_type != "ephemeral"
@@ -163,7 +165,7 @@ async def complete_model_turn(
         await run_support._publish_run_phase(
             run.id, "waiting_model", modelRequest=model_request,
             providerAttempt=attempt, providerAttemptTotal=total, providerRetryDelay=delay,
-            userMessageId=user_message_id,
+            userMessageId=user_message_id, modelSelection=model_selection,
         )
         if diagnostics_active:
             schedule_diagnostic_event(
@@ -321,6 +323,7 @@ async def persist_model_response(
     rejected_batch_code: str | None,
     rejected_final_response: bool,
     completion_cause: str | None,
+    model_selection: dict[str, str | bool],
     performance: dict[str, Any],
     memory_overview_runtime_state: dict[str, Any] | None,
     streamed_reasoning_state: dict[str, Any],
@@ -358,6 +361,7 @@ async def persist_model_response(
         **runtime_state,
         **({'chatUsageSample': chat_usage_sample} if chat_usage_sample else {}),
         **run_support._run_metadata(run),
+        "modelSelection": model_selection,
         **({"dispatchedToolCallIds": routed_ids} if (routed_ids := [call.id for call in calls if call.via_dispatch]) else {}),
         **({"completionCause": completion_cause} if completion_cause else {}),
         "performance": performance,
@@ -435,6 +439,7 @@ async def persist_model_response(
             "id": str(assistant.id), "role": "assistant", "content": assistant.content,
             "createdAt": assistant.created_at.isoformat(),
             "modelName": assistant.model_name, "truncated": False,
+            "modelSelection": model_selection,
             "generationStatus": assistant.generation_status,
             **tool_calls_payload(assistant, compact=True), "reasoning": public_reasoning,
             "research": public_research, "warnings": message_warnings,

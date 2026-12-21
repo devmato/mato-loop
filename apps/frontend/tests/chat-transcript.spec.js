@@ -650,6 +650,24 @@ describe('chat transcript', () => {
     })
   })
 
+  it('marks the first adaptive target, skips repeats and combines profile and model switches', () => {
+    const reply = { role: 'assistant', content: 'Antwort', modelName: 'Mini', agentProfileId: 'plan' }
+    const transcript = buildChatTranscript([
+      { id: 'one', role: 'user', adaptiveSelection: true },
+      { ...reply, id: 'first' },
+      { id: 'two', role: 'user' },
+      { ...reply, id: 'repeat', modelSelection: { id: 'a', adaptive: true } },
+      { id: 'three', role: 'user' }
+    ], [], {
+      running: true,
+      liveMessage: { ...reply, id: 'live', modelSelection: { id: 'b', adaptive: false }, modelName: 'Pro', agentProfileId: 'build' }
+    })
+    expect(transcript.messages.flatMap(message => message.timelineEvents || [])).toEqual([
+      expect.objectContaining({ key: 'selection-first', adaptive: true, modelName: 'Mini' }),
+      expect.objectContaining({ key: 'selection-live', adaptive: false, modelName: 'Pro', profileId: 'build' })
+    ])
+  })
+
   it('places persisted context summaries chronologically and marks host fallbacks', () => {
     const transcript = buildChatTranscript([
       {
@@ -679,6 +697,7 @@ describe('chat transcript', () => {
       '44444444-4444-4444-8444-444444444444'
     ])
     const summaryEntry = transcript.messages[1].workHistory.entries.find((entry) => entry.type === 'context-summary')
+    expect(transcript.messages[1].timelineEvents).toMatchObject([{ summary: summaryEntry, createdAt: '2026-08-27T10:00:02Z' }])
     expect(summaryEntry).toMatchObject({
       warning: true,
       text: 'Goal\nWeiterarbeiten',
@@ -723,7 +742,10 @@ describe('chat transcript', () => {
         createdAt: '2026-09-01T10:00:01Z'
       }]
     }
-    const live = { id: 'live-session', role: 'assistant', content: '', agentProfileId: 'profile-live' }
+    const live = {
+      id: 'live-session', role: 'assistant', content: '', agentProfileId: 'profile-live',
+      modelName: 'Mini', modelSelection: { id: 'mini', adaptive: true }
+    }
     const messages = buildChatTranscript(source, [], { ...options, liveMessage: live }).messages
 
     expect(messages[1]).toMatchObject({
@@ -732,6 +754,7 @@ describe('chat transcript', () => {
     })
 
     const streaming = buildChatTranscript(source, [], { ...options, liveMessage: { ...live, content: 'Antwort' } }).messages
+    expect(streaming.at(-1).timelineEvents.map(event => event.key)).toEqual(['context-summary-summary', 'selection-live-session'])
     expect(streaming.at(-1).agentProfileId).toBe('profile-live')
     expect(streaming.at(-1).content).toBe('Antwort')
   })

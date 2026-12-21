@@ -18,6 +18,7 @@ const quiet = { suppressErrorToast: true }
 export const streamActions = {
     watchRun(sessionId, runId, run = {}) {
       this.streamUserMessageId = null
+      this.streamModelSelection = null
       if (this.current?.id === sessionId && this.current.latestRunId !== runId) {
         if (this.current.todos?.every((todo) => ['completed', 'cancelled'].includes(todo.status))) {
           this.current.todos = []
@@ -153,6 +154,7 @@ export const streamActions = {
         const payload = JSON.parse(event.data)
         this.runAgentProfileId = payload.agentProfileId
         this.streamModelName = payload.modelName
+        this.streamModelSelection = null
         this.updateCachedSession(sessionId, (session) => ({ ...session, agentProfileId: payload.agentProfileId }))
         if (this.current?.id === sessionId) {
           this.current.agentProfileId = payload.agentProfileId
@@ -167,6 +169,7 @@ export const streamActions = {
         const payload = JSON.parse(event.data)
         if (payload.phase === 'waiting_model') {
           this.streamUserMessageId = payload.userMessageId || null
+          this.streamModelSelection = payload.modelSelection || null
         }
         this.setActivity(payload.phase, payload)
         if (payload.phase !== 'compacting_context') this.streamContextSummary = null

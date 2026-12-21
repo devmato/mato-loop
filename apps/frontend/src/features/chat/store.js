@@ -56,6 +56,7 @@ export const useChatStore = defineStore('chat', {
     streamContextSummary: null,
     runWarnings: [],
     streamModelName: null,
+    streamModelSelection: null,
     processOutputs: {},
     completedToolCallId: null,
     eventSource: null,

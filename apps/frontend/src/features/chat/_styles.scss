@@ -860,6 +860,30 @@ body.q-ios-padding .subagent-inspector {
   max-width: 100%;
 }
 
+.chat-event {
+  display: grid;
+  grid-template-columns: minmax(1rem, 1fr) auto minmax(1rem, 1fr);
+  align-items: center;
+  gap: 12px;
+  overflow-wrap: anywhere;
+  list-style: none;
+
+  &::before,
+  &::after {
+    content: '';
+    border-top: 1px solid currentColor;
+    opacity: 0.3;
+  }
+
+  &::-webkit-details-marker {
+    display: none;
+  }
+}
+
+.chat-compaction[open] .chat-compaction__arrow {
+  transform: rotate(180deg);
+}
+
 .chat-message--compact-history {
   display: flow-root;
 }

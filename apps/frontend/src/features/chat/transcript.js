@@ -242,6 +242,8 @@ export function buildChatTranscript(
   for (const summary of summaryMessages) {
     const summaryTime = Date.parse(summary.createdAt || '')
     const index = transcriptMessages.findIndex((message) => {
+      // An undated live tail follows every summary already adopted by this turn.
+      if (liveMessage && message.id === liveMessage.id && message === transcriptMessages.at(-1)) return true
       const messageTime = Date.parse(message.createdAt || '')
       if (!Number.isFinite(summaryTime) || !Number.isFinite(messageTime)) return false
       const messageId = String(message._timelineId || message.id)
@@ -258,6 +260,38 @@ export function buildChatTranscript(
   let turnStartedAt = null
   let turnRenderId = null
   let continuedHistoryId = null
+  let adaptiveInput = false
+  let previousModel = null
+  let previousProfileId = null
+
+  // Compare actual responses before folding tool rounds into a single visible turn.
+  function timelineEvents(section) {
+    const events = []
+    for (const step of section) {
+      if (step.contextSummaryEntry) {
+        events.push({ key: step.id, summary: step.contextSummaryEntry, createdAt: step.createdAt })
+        continue
+      }
+      if (step.origin === 'host' || step.kind === 'runtime_error') continue
+      // The initial live name may still be the virtual model, not the selected target.
+      if (liveMessage && step.id === liveMessage.id && !step.modelSelection) continue
+      const { id, adaptive = adaptiveInput } = step.modelSelection || {}
+      const sameModel = id && previousModel?.id ? id === previousModel.id : step.modelName === previousModel?.name
+      const modelChanged = step.modelName && (previousModel ? !sameModel || adaptive !== previousModel.adaptive : adaptive)
+      const profileChanged = step.agentProfileId && previousProfileId && step.agentProfileId !== previousProfileId
+      if (modelChanged || profileChanged) {
+        events.push({
+          key: `selection-${step.id}`,
+          profileId: profileChanged ? step.agentProfileId : null,
+          modelName: modelChanged ? step.modelName : null,
+          adaptive
+        })
+      }
+      if (step.modelName) previousModel = { id, name: step.modelName, adaptive }
+      previousProfileId = step.agentProfileId || previousProfileId
+    }
+    return events
+  }
 
   function flushAssistantSection() {
     if (!assistantSection.length) return
@@ -350,6 +384,7 @@ export function buildChatTranscript(
       : trustLevels.includes('public') ? 'public' : null
     const finalModelName = assistantSection.findLast((message) => message.modelName)?.modelName || null
     const hasContent = assistantSection.some(hasMessageText)
+    const events = timelineEvents(assistantSection)
 
     for (const message of assistantSection) {
       if (message !== finalAnswer && message.kind !== 'runtime_error') {
@@ -381,6 +416,7 @@ export function buildChatTranscript(
       finalMessage.fileChanges = fileChanges
       finalMessage.providedFiles = providedFiles
       visibleMessages[0].showAgentLabel = true
+      if (events.length) visibleMessages[0].timelineEvents = events
       visibleMessages.forEach((message, index) => {
         message.currentTurn = currentTurn
         message.continuesAssistantTurn = index < visibleMessages.length - 1
@@ -431,6 +467,7 @@ export function buildChatTranscript(
     delete message._timelineId
     groupedMessages.push(message)
     if (message.role === 'user') {
+      if (!continuationRunId) adaptiveInput = Boolean(message.adaptiveSelection)
       turnStartedAt = message.createdAt || null
       turnRenderId = message.renderId || message.id
     }

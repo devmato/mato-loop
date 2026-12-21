@@ -888,8 +888,14 @@ async def execute_loop_body(
         try:
             if noninteractive:
                 noninteractive.on_phase(None)
+            route = input_metadata.get("adaptive")
+            model_selection = {
+                "id": str(model.id),
+                "adaptive": isinstance(route, dict) and route.get("targetId") == str(model.id),
+            }
             model_turn = await complete_model_turn(
                 cls, db, run, chat_session, visible_response,
+                model_selection=model_selection,
                 projection=projection,
                 model=model,
                 trust_level=model_trust_level,
@@ -1183,6 +1189,7 @@ async def execute_loop_body(
             privacy_repair_notice_pending = False
         assistant, continued = await persist_model_response(
             cls, db, run, chat_session, visible_response,
+            model_selection=model_selection,
             chat_usage_sample=provider_turn_state.chat_usage.snapshot() if provider_turn_state.chat_usage else None,
             result=result,
             calls=normalized_calls,

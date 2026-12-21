@@ -470,6 +470,20 @@ def tool_calls_payload(item: Message, *, compact: bool) -> dict[str, Any]:
     return payload
 
 
+def _public_model_selection(role: str, metadata: dict) -> dict:
+    # Older turns recorded the adaptive route only on their input message.
+    if role == "user" and isinstance(metadata.get("adaptive"), dict):
+        return {"adaptiveSelection": True}
+    selection = metadata.get("modelSelection")
+    if role != "assistant" or not isinstance(selection, dict) or not isinstance(selection.get("id"), str):
+        return {}
+    try:
+        model_id = str(UUID(selection["id"]))
+    except ValueError:
+        return {}
+    return {"modelSelection": {"id": model_id, "adaptive": selection.get("adaptive") is True}}
+
+
 def message_payload(
     item: Message,
     *,
@@ -555,6 +569,7 @@ def message_payload(
         **compact_fields,
         **({"commandPrompt": command_prompt} if isinstance(command_prompt, str) else {}),
         "modelName": item.model_name,
+        **_public_model_selection(item.role, runtime_data),
         "generationStatus": item.generation_status or "completed",
         "voice": runtime_data.get("voice") is True,
         **({"voiceTask": runtime_data["voiceTask"]} if isinstance(runtime_data.get("voiceTask"), dict) else {}),

@@ -8,11 +8,13 @@ Am Chatende scrollt der Verlauf bei neuen Inhalten automatisch mit, auch bei Fre
 
 Ein Link zu einer weit zurückliegenden Nachricht öffnet direkt den zugehörigen Gesprächsabschnitt, wenn dieser in einen Ladeabschnitt passt. Scrolle nach unten oder drücke **Bild ab**, um neuere Nachrichten nachzuladen. Verlässt du den Tab am Chatende, öffnet er sich beim nächsten Mal wieder ganz unten. Bei längerer Wartezeit siehst du graue Textplatzhalter, bis der Verlauf an der richtigen Stelle erscheint. Sobald die Session zum Senden bereit ist, kannst du weiterschreiben, auch wenn ältere Nachrichten noch nachladen.
 
-Unter **Einstellungen > Grundeinstellungen > Nachrichtengröße** wählst du **Standard** oder **Klein**. Speichere die Auswahl; sie gilt für dein Konto in allen Sessions. **Klein** reduziert die Schriftgröße und die Abstände der Chatnachrichten sowie die Schriftgröße im Eingabefeld am Desktop. Auf dem Handy behält das Eingabefeld seine bisherige Schriftgröße.
+Unter **Einstellungen > Grundeinstellungen > Chat & Anzeige** wählst du bei **Nachrichtengröße** zwischen **Standard** und **Klein**. Speichere die Auswahl; sie gilt für dein Konto in allen Sessions. **Klein** reduziert die Schriftgröße und die Abstände der Chatnachrichten sowie die Schriftgröße im Eingabefeld am Desktop. Auf dem Handy behält das Eingabefeld seine bisherige Schriftgröße.
+
+Trennlinien im Chat markieren Profil- und Modellwechsel sowie Kontextverdichtungen. Bei **Adaptive** siehst du das erste gewählte Modell und spätere Wechsel. Klicke auf **Kontext verdichtet**, um den Zeitpunkt und die übernommene Zusammenfassung zu sehen. Wenn du die Trennlinien ausblenden möchtest, deaktiviere unter **Chat & Anzeige** die Option **Ereignisse im Chatverlauf anzeigen** und klicke auf **Speichern**. Das gilt auch für bestehende Sessions. Der Arbeitsverlauf bleibt erhalten.
 
 Tippe auf einem Touch-Gerät ins Eingabefeld, um die Bildschirmtastatur zu öffnen. Beim Öffnen einer Session oder Wischen im Verlauf wird das Feld nicht automatisch fokussiert.
 
-Unter **Einstellungen > Grundeinstellungen > Position der Sessions** wählst du, ob der Bereich **Sessions** über oder unter den Projekten erscheint. Standard ist **Unter den Projekten**. Speichere die Auswahl; sie gilt für dein Konto auf allen Geräten. Sessions innerhalb eines Projekts bleiben beim jeweiligen Projekt.
+Unter **Einstellungen > Grundeinstellungen > Sessions & Navigation** wählst du bei **Position der Sessions**, ob der Bereich **Sessions** über oder unter den Projekten erscheint. Standard ist **Unter den Projekten**. Speichere die Auswahl; sie gilt für dein Konto auf allen Geräten. Sessions innerhalb eines Projekts bleiben beim jeweiligen Projekt.
 
 Mit **Einstellungen > Grundeinstellungen > Sessions pro Ladeschritt** legst du fest, wie viele Sessions die Seitenleiste zuerst und bei **Mehr anzeigen** lädt (1–100, Standard 8). Der Wert gilt für dein Konto auch innerhalb von Projekten. Änderungen wirken beim nächsten Laden; bereits nachgeladene Sessions bleiben bei Aktualisierungen sichtbar. Die Anzahl geladener Chatnachrichten ändert sich nicht.
 

@@ -591,6 +591,7 @@ const transcript = computed(() => {
       userMessageId: chat.streamUserMessageId,
       liveText: hasStreamText.value ? readStreamText : null,
       modelName: chat.streamModelName,
+      modelSelection: chat.streamModelSelection,
       research: { linkedSources: chat.streamResearchSources },
       agentProfileId: chat.runAgentProfileId || chat.current?.activeRun?.agentProfileId || null,
       streaming: hasStreamText.value,

@@ -1478,6 +1478,7 @@ async def test_provider_retry_publishes_waiting_model_phase(monkeypatch) -> None
             "providerAttempt": 2,
             "providerAttemptTotal": 3,
             "providerRetryDelay": 2.0,
+            "modelSelection": {"id": str(requests[0]["model"].id), "adaptive": False},
             "userMessageId": str(AgentRuntime._records.return_value[0].id),
         }
     ]

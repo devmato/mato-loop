@@ -13,6 +13,22 @@
     :data-render-id="message.renderId || message.id"
     tabindex="-1"
   >
+    <template v-if="showEvents">
+      <template v-for="event in message.timelineEvents" :key="event.key">
+        <details v-if="event.summary" class="chat-compaction q-mb-md" @toggle="emit('resized')">
+          <summary class="chat-event text-caption app-muted text-center cursor-pointer" @click="emit('resize-start')">
+            <span>Kontext verdichtet{{ event.summary.warning ? ' · Ersatzfassung' : '' }} <q-icon class="chat-compaction__arrow" name="expand_more" /></span>
+          </summary>
+          <div class="work-history__reasoning-detail">
+            <time v-if="event.createdAt" class="text-caption" :datetime="event.createdAt">{{ formatAbsoluteDateTime(event.createdAt) }}</time>
+            <p class="work-history__reasoning-block">{{ event.summary.text }}</p>
+          </div>
+        </details>
+        <div v-else class="chat-event text-caption app-muted text-center q-mb-md">
+          <span>{{ selectionLabel(event) }}</span>
+        </div>
+      </template>
+    </template>
     <div v-if="readOnly && message.role === 'user'" class="chat-message__label row items-center wrap q-gutter-x-sm">Auftrag</div>
     <span v-else-if="message.role === 'user'" class="app-sr-only">Benutzernachricht</span>
     <span v-else-if="message.showAgentLabel" class="app-sr-only">Assistentenantwort</span>
@@ -216,6 +232,7 @@ import MessageContent from './MessageContent.vue'
 const props = defineProps({
   message: { type: Object, required: true },
   messageSize: { type: String, default: 'standard' },
+  showEvents: Boolean,
   subagents: { type: Array, default: () => [] },
   runPresentation: { type: Object, default: null },
   trustedImageOrigins: { type: Array, default: () => [] },
@@ -239,6 +256,17 @@ const emptyRun = Object.freeze({ running: false, warnings: emptyItems })
 const chat = useChatStore()
 const auth = useAuthStore()
 const agentProfiles = useAgentProfileStore()
+
+function selectionLabel({ profileId, modelName, adaptive }) {
+  const parts = []
+  if (profileId) {
+    const name = agentProfiles.byId(profileId)?.name
+    parts.push(name ? `Profil: ${name}` : 'Profil gewechselt')
+  }
+  if (modelName) parts.push(adaptive ? `Adaptive · ${modelName}` : `Modell: ${modelName}`)
+  return parts.join(' · ')
+}
+
 const $q = useQuasar()
 const live = computed(() => props.readOnly ? props.readOnlyRun || emptyRun : chat)
 const content = computed(() => chatMessageText(props.message))

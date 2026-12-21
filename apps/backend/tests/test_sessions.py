@@ -2145,14 +2145,17 @@ def test_message_payload_enriches_legacy_tool_calls_without_trusting_invalid_dis
 
 def test_assistant_message_and_run_payload_expose_attribution() -> None:
     run_id, profile_id = uuid4(), uuid4()
+    selection = {"id": str(uuid4()), "adaptive": True}
     message = Message(
         id=uuid4(), session_id=uuid4(), role="assistant", content="Antwort",
         provider_data={"_matoloop": {
             "runId": str(run_id), "agentProfileId": str(profile_id),
+            "modelSelection": {**selection, "internal": "not public"},
         }},
     )
 
     payload = message_payload(message)
+    assert payload["modelSelection"] == selection
     assert payload["runId"] == str(run_id)
     assert payload["agentProfileId"] == str(profile_id)
     assert run_payload(AgentRun(
