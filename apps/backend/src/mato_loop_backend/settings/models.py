@@ -1559,7 +1559,8 @@ class AgentRuntimeSettings(SettingsDocument):
     compaction_target_ratio: float = Field(default=0.6, ge=0.1, le=0.9)
     safety_reserve_tokens: int = Field(default=4_096, ge=0, le=131_072)
     protected_recent_turns: int = Field(default=2, ge=1, le=100)
-    max_compaction_requests: int = Field(default=3, ge=1, le=20)
+    # Allow a chat prefix, a fitted transcript and four progressively smaller requests.
+    max_compaction_requests: int = Field(default=6, ge=1, le=20)
     historical_tool_output_tokens: int = Field(default=2_000, ge=0, le=100_000)
 
     @model_validator(mode="after")

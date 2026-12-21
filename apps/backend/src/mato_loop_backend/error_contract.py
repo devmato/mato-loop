@@ -91,6 +91,7 @@ _MESSAGES = {
     "agent.emptyResponse": "The model returned no usable response.",
     "agent.endTurnMustBeExclusive": "End the turn without other tool calls in the same response.",
     "agent.simulatedToolCall": "The model printed a tool call instead of sending it. The call was not executed.",
+    "agent.compactionFailed": "The earlier conversation could not be summarized safely.",
     "agent.contextWindowExceeded": "The request does not fit in the model's context window.",
     "agent.outputLimitReached": "The model response was interrupted at its output limit.",
     "agent.failed": "The agent run failed.",

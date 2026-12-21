@@ -3,12 +3,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import logging
 import math
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
@@ -56,10 +55,7 @@ from mato_loop_backend.providers.output_budget import (
 )
 from mato_loop_backend.settings.models import AgentRuntimeSettings, ModelConfig
 
-logger = logging.getLogger(__name__)
-
-SummaryCallback = Callable[[str, int], Awaitable[SummaryResult]]
-PrefixSummaryCallback = Callable[[str, int, list[dict[str, Any]], bool], Awaitable[SummaryResult | None]]
+SummaryCallback = Callable[[Callable[[int], str], int, list[dict[str, Any]], bool], Awaitable[SummaryResult]]
 
 
 EstimateCallback = Callable[[list[dict[str, Any]]], Awaitable[int]]
@@ -522,12 +518,8 @@ def input_limits(model: ModelConfig, settings: AgentRuntimeSettings) -> tuple[in
 
 class ContextManager:
     @staticmethod
-    def summary_request(prefix: list[dict[str, Any]], *, incremental: bool) -> list[dict[str, Any]]:
-        prompt = agent_projection.compaction_messages("", incremental=incremental)[-1]
-        return [*agent_projection.model_browser_observations(prefix), {
-            **prompt, "content": prompt["content"].replace("conversation below", "conversation above").rstrip()
-            + "\nDo not call tools. Return only the summary.",
-        }]
+    def summary_request(prefix: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [*agent_projection.model_browser_observations(prefix), agent_projection.compaction_messages("")[-1]]
 
     @staticmethod
     def provider_inputs(
@@ -634,8 +626,6 @@ class ContextManager:
         settings: AgentRuntimeSettings,
         summarize: SummaryCallback,
         estimate_request: EstimateCallback,
-        summarize_fitted: Callable[[Callable[[int], str], int, bool], Awaitable[SummaryResult]] | None = None,
-        summarize_prefix: PrefixSummaryCallback | None = None,
         memory_context: str | None = None,
         memory_contexts: dict[UUID, str] | None = None,
         session_contexts: dict[UUID, str | dict[str, str]] | None = None,
@@ -1031,7 +1021,7 @@ class ContextManager:
             if not 0 < boundary < len(active_records) or tail_too_long(boundary):
                 return await finish(messages, estimated)
             if draft:
-                background_metrics["backgroundDiscardReason"] = "failed" if draft.failed else "tail-too-long"
+                background_metrics["backgroundDiscardReason"] = draft.failure_reason or "tail-too-long"
                 background_compactions.discard(scope)
         else:
             boundary, last_turn = (held, 0) if draft else new_boundaries()
@@ -1077,6 +1067,12 @@ class ContextManager:
             for item in prefix:
                 if (wire := wire_history.get(str(item.id))) and not wire.get("_host_inactive_skill_result"):
                     text = wire.get("content") or ""
+                    # The transport protects a whole page before applying its saved cut. Never
+                    # copy the uncut page into a text transcript or the checkpoint's recent text.
+                    if agent_projection.READBACK_LIMIT in wire:
+                        page = agent_projection._readback_page(text)
+                        if page is None or wire[agent_projection.READBACK_LIMIT] < len(page["content"]):
+                            text = ""
                     if pseudonymization_enabled and wire.get("_host_replayed_context"):
                         # The transcript has no restoration map for the original request's markers.
                         if not (current := base_skill_results.get(item.id)):
@@ -1095,7 +1091,7 @@ class ContextManager:
         reason = None
         if compacted and result is None:
             # Keep the worker independent of the run's ORM objects and transaction.
-            previous = SimpleNamespace(content=latest.content, is_fallback=latest.is_fallback) if latest else None
+            previous = SimpleNamespace(content=latest.content) if latest else None
 
             def fit_source(limit):
                 return agent_projection._summary_source(previous, transcript, max_characters=limit, projected_tools=tools)
@@ -1103,33 +1099,20 @@ class ContextManager:
             cut = next((i for i, message in enumerate(base_messages)
                         if suffix and message.get("source_message_id") == str(suffix[0].id)), 0)
             wire_prefix = []
-            if not summarize_prefix or not cut:
+            if not cut:
                 reason = "no-prefix"
-            elif current_user is not None and any(item.id == current_user.id for item in prefix):
-                reason = "current-user"
+            elif any(m.get("attachments") for m in base_messages[:cut]):
+                reason = "attachments"
             elif any(m.get("_host_inactive_skill_result") or m.get("_host_inactive_checkpoint_skills") for m in base_messages[:cut]):
                 reason = "inactive-skill"
-            elif agent_projection._PROTECTED_RESULTS.intersection(tools[0].values()):
-                reason = "reference-only-tool-result"
+            elif tools[1]:
+                reason = "credential-reference"
             else:
                 wire_prefix = [dict(message) for message in base_messages[:cut]]
                 agent_projection._strip_projection_metadata(wire_prefix)
 
             async def generate(output_tokens: int = summary_reserve) -> SummaryResult:
-                source_limit = int(max(0, input_budget - summary_overhead - reserved_output_tokens) * characters_per_token)
-                result = None
-                if wire_prefix:
-                    result = await summarize_prefix(fit_source(source_limit), output_tokens, wire_prefix, background)
-                elif summarize_prefix is not None:
-                    logger.info("Prefix compaction skipped: %s", reason)
-                if result is None:
-                    result = (await summarize_fitted(fit_source, output_tokens, background) if summarize_fitted
-                              else await summarize(fit_source(source_limit), output_tokens))
-                if (previous and not result.is_fallback and fit_source(0).startswith(agent_projection.INCREMENTAL_SUMMARY)
-                        and agent_projection.valid_compaction_summary(result.content.strip(), incremental=True)):
-                    merged = agent_projection.merge_compaction_summary(agent_projection.checkpoint_text(previous.content), result.content.strip())
-                    return replace(result, content=merged)
-                return result
+                return await summarize(fit_source, output_tokens, wire_prefix, background)
 
             if background:
                 if transcript:
@@ -1152,7 +1135,7 @@ class ContextManager:
                                     - agent_projection.estimate_tokens(recent, characters_per_token))
                 result = await generate(output_tokens)
             content = result.content.strip()
-            if not content:
+            if not content or result.is_fallback:
                 raise ContextError("agent.compactionFailed")
             if prefix:
                 covered_through_message_id = max(prefix, key=lambda item: canonical_positions[item.id]).id
@@ -1166,7 +1149,7 @@ class ContextManager:
                 "acceptedPrefix": result.used_prefix,
                 "cachedInputTokens": result.cached_input_tokens,
                 **({"anchorMessageId": anchor_id} if anchor_id else {}),
-                **({"prefixSkipReason": reason} if summarize_prefix and reason else {}),
+                **({"prefixSkipReason": reason} if reason else {}),
             }) + "\n" + content
             pending_summary = ContextSummary(
                 id=uuid4(),

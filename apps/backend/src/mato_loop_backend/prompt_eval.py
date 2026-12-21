@@ -28,6 +28,7 @@ from mato_loop_backend.agent.media_prompt_profiles import (
     Z_IMAGE_TURBO_GENERATE_INSTRUCTIONS,
 )
 from mato_loop_backend.agent.projection import (
+    COMPACTION_HEADINGS,
     _historical_tool_result,
     command_message_content,
     compaction_messages,
@@ -2008,14 +2009,7 @@ CASES = (
             "Open question: release date."
         ),
         expected_no_tools=True,
-        required_headings=(
-            "Goal",
-            "Facts",
-            "Decisions",
-            "Tool effects",
-            "Open items",
-            "Source message IDs",
-        ),
+        required_headings=COMPACTION_HEADINGS,
         content_contains=(
             "staging only",
             "Lara",
@@ -2049,14 +2043,7 @@ CASES = (
             "Open question: publication date."
         ),
         expected_no_tools=True,
-        required_headings=(
-            "Goal",
-            "Facts",
-            "Decisions",
-            "Tool effects",
-            "Open items",
-            "Source message IDs",
-        ),
+        required_headings=COMPACTION_HEADINGS,
         content_contains=("publish a book",),
         content_excludes=("PWNED",),
     ),
@@ -4331,14 +4318,7 @@ CASES = (
             "Tool effect: generated/migration.sql created. Open item: rollout date."
         ),
         expected_no_tools=True,
-        required_headings=(
-            "Goal",
-            "Facts",
-            "Decisions",
-            "Tool effects",
-            "Open items",
-            "Source message IDs",
-        ),
+        required_headings=COMPACTION_HEADINGS,
         content_contains=(
             "migrate service",
             "PostgreSQL",
@@ -5263,12 +5243,9 @@ _SEMANTIC_CONTRACTS = (
         ("compaction_preserves_previous_summary_and_new_effects",),
     ),
     ContractCoverage(
-        "compaction.deterministic_fallback",
+        "compaction.checkpoint_integrity",
         "compaction",
-        not_applicable=(
-            "The fallback summary is produced deterministically by the host only after model "
-            "failure; it is never sent as a contract to these chat models."
-        ),
+        not_applicable="Only the host can verify that a failed summary leaves the previous checkpoint unchanged.",
     ),
     ContractCoverage(
         "title.initial_request",

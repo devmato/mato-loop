@@ -1,20 +1,21 @@
 from __future__ import annotations
 
-import asyncio
-import logging
+import math
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
-import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.projection import (
-    INCREMENTAL_SUMMARY,
+    CompactionError,
     SummaryResult,
     compaction_messages,
     valid_compaction_summary,
 )
-from mato_loop_backend.agent.run_support import _OUTPUT_LIMIT_REASONS, logger
+from mato_loop_backend.agent.run_support import _OUTPUT_LIMIT_REASONS, _provider_for_model, logger
 from mato_loop_backend.db.session import AsyncSessionFactory
+from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
+from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.output_budget import (
     model_input_capacity,
     output_token_limit,
@@ -24,16 +25,13 @@ from mato_loop_backend.providers.reasoning import reasoning_profile
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings import AgentRuntimeSettings, AiSettings
-from mato_loop_backend.settings.models import (
-    ModelAvailability,
-    ModelCapability,
-    ModelConfig,
-    ReasoningEffort,
-)
+from mato_loop_backend.settings.models import ModelConfig, ReasoningEffort
+
+_SHRINK_STEPS = (0.85, 0.7, 0.5, 0.35)
+_REMINDER = "Return the complete summary as text with every requested heading and its contents. Do not call tools."
 
 
 async def summarize(
-    cls,
     source: str | Callable[[int], str],
     output_tokens: int,
     *,
@@ -44,141 +42,120 @@ async def summarize(
     session_id: UUID | None = None,
     run_id: UUID | None = None,
     on_update: Callable[[str, bool], Awaitable[None]] | None = None,
-    max_requests: int | None = None,
     pseudonymization_enabled: bool | None = None,
+    prefix: list[dict] | None = None,
+    request_options: dict[str, Any] | None = None,
+    token_ratio: float = 1.0,
+    background: bool = False,
+    diagnostics: bool = False,
 ) -> SummaryResult:
-    helper = next(
-        (
-            item
-            for item in ai_settings.models
-            if item.id == ai_settings.compaction_model_id
-            and item.enabled
-            and item.availability != ModelAvailability.MISSING
-            and ModelCapability.CHAT in item.capabilities
-        ),
-        None,
-    )
-    candidates = [item for item in (helper, active_model) if item is not None]
-    unique_candidates = list({item.id: item for item in candidates}.values())
+    """Use the chat transport's timeouts and transient retries for both drafts and required summaries."""
+    candidates = [m for m in ai_settings.models if m.id == ai_settings.compaction_model_id and m.id != active_model.id]
+    candidates.append(active_model)
     attempts = 0
-    try:
-        # Share one monotonic deadline across provider retries and model fallback.
-        # Isolate credential transactions; close outside the deadline before fallback.
-        async with (
-            AsyncSessionFactory() as db,
-            asyncio.timeout(runtime_settings.request_timeout_seconds),
-        ):
-            queue = list(unique_candidates)
-            shrink_steps: dict[UUID, list[float]] = {}
-            first_sizes: dict[UUID, int] = {}
-            while queue:
-                candidate = queue.pop(0)
-                if attempts >= (runtime_settings.max_compaction_requests if max_requests is None else max_requests):
-                    break
-                candidate_provider = agent_run_support._provider_for_model(ai_settings, candidate)
-                if candidate_provider is None:
-                    continue
-                attempts += 1
-                model_limit = output_token_limit(candidate)
-                effective_output_tokens = min(output_tokens, model_limit or 32_000)
-                # Leave room for framing and generation even when a smaller helper is selected.
-                source_budget = max(0, raw_input_budget(model_input_capacity(
-                    candidate, min(2_048, effective_output_tokens), runtime_settings.safety_reserve_tokens,
-                )) - 1_024)
-                # The provider's final fit check still handles small inputs and tiny models.
-                source_limit = int(min(source_budget, 24_000) * candidate.characters_per_token)
-                if steps := shrink_steps.get(candidate.id):
-                    # OpenCode retries a rejected request at fixed shares of its first size.
-                    source_limit = int(min(source_limit, first_sizes[candidate.id]) * steps[0])
-                excerpt = source(source_limit) if callable(source) else source
-                first_sizes.setdefault(candidate.id, len(excerpt))
-                incremental = excerpt.startswith(INCREMENTAL_SUMMARY)
-                messages = compaction_messages(excerpt, incremental=incremental)
-                streamed_parts: list[str] = []
+    failure = "model-unavailable"
+    safety = runtime_settings.safety_reserve_tokens
+    parts: list[str] = []
 
-                async def on_delta(text: str, parts: list[str] = streamed_parts) -> None:
-                    parts.append(text)
-                    if on_update is not None:
-                        await on_update("".join(parts), False)
+    async def reset(*_args: Any) -> None:
+        parts.clear()
+        if on_update:
+            await on_update("", False)
 
-                async def on_retry(*_args: Any, parts: list[str] = streamed_parts) -> None:
-                    parts.clear()
-                    if on_update is not None:
-                        await on_update("", False)
+    async def on_delta(text: str) -> None:
+        parts.append(text)
+        if on_update:
+            await on_update("".join(parts), False)
 
-                try:
-                    if on_update is not None:
-                        await on_update("", False)
-                    profile = reasoning_profile(
-                        candidate.model_id, candidate.discovery_metadata
-                    )
-                    result = await ProviderService.complete(
-                        db,
-                        provider=candidate_provider,
-                        model=candidate,
-                        usage_context=UsageContext(user_id, "compaction", session_id, run_id) if user_id else None,
-                        messages=messages,
-                        tools=[],
-                        pseudonymization_enabled=pseudonymization_enabled,
+    async with AsyncSessionFactory() as db:
+        for model in candidates:
+            provider = _provider_for_model(ai_settings, model)
+            if provider is None:
+                continue
+            # Only the original destination can reuse the chat's tools, replay state and protected prefix.
+            use_prefix = bool(prefix and request_options and model.id == active_model.id)
+            limit = min(output_tokens, output_token_limit(model) or 32_000)
+            capacity = raw_input_budget(model_input_capacity(model, min(2_048, limit), safety))
+            target = max(0, int((capacity - 1_024) * model.characters_per_token))
+            steps = iter(_SHRINK_STEPS)
+            original_size = None
+            reminder = False
+            excerpt = None
+            while attempts < runtime_settings.max_compaction_requests:
+                if use_prefix:
+                    messages = list(prefix or ())
+                    options = dict(request_options or {})
+                else:
+                    if excerpt is None:
+                        excerpt = source(target) if callable(source) else source
+                    messages = compaction_messages(excerpt)
+                    profile = reasoning_profile(model.model_id, model.discovery_metadata)
+                    options = dict(
+                        provider=provider, model=model, tools=[], pseudonymization_enabled=pseudonymization_enabled,
                         timeout=runtime_settings.request_timeout_seconds,
-                        max_output_tokens=effective_output_tokens,
-                        reserved_output_tokens=min(256, effective_output_tokens),
-                        safety_reserve_tokens=runtime_settings.safety_reserve_tokens,
-                        on_delta=on_delta,
-                        on_retry=on_retry,
-                        reasoning_effort=(
-                            ReasoningEffort.NONE
-                            if profile is not None
-                            and ReasoningEffort.NONE in profile.options
-                            else None
-                        ),
+                        reasoning_effort=ReasoningEffort.NONE if profile and ReasoningEffort.NONE in profile.options else None,
+                    )
+                if reminder:
+                    messages.append({"role": "user", "content": _REMINDER})
+                await reset()
+                attempts += 1
+                started = time.monotonic()
+                outcome = "cancelled"
+                try:
+                    if use_prefix and token_ratio != 1.0:
+                        prepared = await ProviderService.prepare_request(messages=messages, **options)
+                        options["estimated_input_tokens"] = math.ceil(prepared.estimated_input_tokens * token_ratio)
+                        options["prepared_request"] = prepared
+                    result = await ProviderService.complete(
+                        db, **options, messages=messages, max_output_tokens=limit,
+                        reserved_output_tokens=min(256, limit), safety_reserve_tokens=safety,
+                        usage_context=UsageContext(user_id, "compaction", session_id, run_id) if user_id else None,
+                        on_delta=on_delta, on_retry=reset,
                     )
                 except Exception as exc:
-                    logger.warning("Context compaction with model %s failed (%s)", candidate.id, type(exc).__name__)
+                    outcome = exc.public_code if isinstance(exc, ProviderError) else type(exc).__name__
+                    failure = outcome
                     await db.rollback()
-                    if (getattr(exc, "code", None) == "agent.contextWindowExceeded"
-                            and getattr(exc, "status_code", None) is not None):
-                        steps = shrink_steps.get(candidate.id)
-                        if steps is None:
-                            shrink_steps[candidate.id] = [0.85, 0.7, 0.5, 0.35]
-                        elif steps:
-                            steps.pop(0)
-                        if shrink_steps[candidate.id]:
-                            queue.insert(0, candidate)
-                    continue
-                content = result.content.strip()
-                finish_reason = getattr(result, "finish_reason", None)
-                valid = not result.tool_calls and finish_reason not in _OUTPUT_LIMIT_REASONS and valid_compaction_summary(
-                    content, incremental=incremental)
-                budget = (getattr(result, "provider_data", None) or {}).get("output_budget", {})
-                logger.log(
-                    logging.INFO if valid else logging.WARNING,
-                    "Context compaction with model %s (valid=%s, allocated_output_tokens=%s, "
-                    "transmitted_max_output_tokens=%s, reasoning_tokens=%s, finish_reason=%s)",
-                    candidate.id,
-                    valid,
-                    budget.get("allocatedOutputTokens"),
-                    budget.get("transmittedMaxOutputTokens"),
-                    (getattr(result, "usage", None) or {}).get("reasoning_tokens"),
-                    finish_reason,
-                )
-                if valid:
-                    if on_update is not None:
-                        await on_update(content, False)
-                    return SummaryResult(content, candidate.id,
-                                         cached_input_tokens=result.usage.get("cached_input_tokens"))
-    except TimeoutError:
-        logger.warning("Context compaction deadline expired; using deterministic summary")
-    source_excerpt = source(6_000) if callable(source) else source
-    if len(source_excerpt) > 6_000:
-        source_excerpt = (
-            "[Older text omitted; use session_read for original messages.]\n" + source_excerpt[-6_000:]
-        )
-    fallback = (
-        "Goal\nContinue the conversation using the retained recent messages.\n\n"
-        "Facts and earlier context\n"
-        + source_excerpt
-    )
-    if on_update is not None:
-        await on_update(fallback, True)
-    return SummaryResult(fallback, None, is_fallback=True)
+                    if not isinstance(exc, ProviderError) or exc.code != "agent.contextWindowExceeded":
+                        break
+                    if use_prefix:
+                        use_prefix = False
+                        continue
+                    if not callable(source) or not excerpt:
+                        break
+                    # Refit the original history, never truncate the checkpoint or repeat an identical rejection.
+                    original_size = original_size or len(excerpt)
+                    for share in steps:
+                        smaller = source(int(original_size * share))
+                        if len(smaller) < len(excerpt):
+                            excerpt = smaller
+                            break
+                    else:
+                        break
+                else:
+                    content = result.content.strip()
+                    if result.finish_reason in _OUTPUT_LIMIT_REASONS:
+                        failure = outcome = "output-limit"
+                        break
+                    if not result.tool_calls and valid_compaction_summary(content):
+                        outcome = "completed"
+                        if on_update:
+                            await on_update(content, False)
+                        return SummaryResult(content, model.id, used_prefix=use_prefix,
+                                             cached_input_tokens=result.usage.get("cached_input_tokens"))
+                    failure = outcome = "tool-call" if result.tool_calls else "invalid-format" if content else "empty"
+                    if reminder:
+                        break
+                    reminder = True
+                finally:
+                    duration = round((time.monotonic() - started) * 1000)
+                    logger.info("Compaction session=%s model=%s background=%s attempt=%s outcome=%s durationMs=%s",
+                                session_id, model.id, background, attempts, outcome, duration)
+                    if diagnostics and user_id:
+                        schedule_diagnostic_event(user_id, "context.compaction.attempt", component="agent",
+                                                  session_id=session_id, run_id=run_id, payload={
+                            "modelId": model.model_id, "background": background, "attempt": attempts,
+                            "prefix": excerpt is None, "outcome": outcome, "durationMs": duration,
+                            "receivedCharacters": sum(map(len, parts)),
+                        })
+    raise CompactionError(failure)

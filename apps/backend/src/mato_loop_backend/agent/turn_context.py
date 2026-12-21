@@ -23,26 +23,20 @@ from mato_loop_backend.agent.interaction_context import is_current_user_record
 from mato_loop_backend.agent.memory_context import MemoryContextSnapshot, MemoryTurn
 from mato_loop_backend.agent.noninteractive import noninteractive_policy
 from mato_loop_backend.agent.projection import (
-    INCREMENTAL_SUMMARY,
     ContextError,
     ContextProjection,
     SummaryResult,
     ToolPreviewCache,
     checkpoint_text,
-    valid_compaction_summary,
 )
 from mato_loop_backend.agent.prompts import memory_context_prompt
-from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
 from mato_loop_backend.events import run_events
 from mato_loop_backend.media.attachments import AttachmentService
 from mato_loop_backend.models import AgentRun, ChatSession, Message
 from mato_loop_backend.providers.adapters import native_modalities
-from mato_loop_backend.providers.base import ProviderError
-from mato_loop_backend.providers.output_budget import allocate_output_tokens, output_token_limit
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.token_counting import ChatUsageSample
-from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings import AgentRuntimeSettings, AiSettings, InstanceLimits
 from mato_loop_backend.settings.models import (
     ModelConfig,
@@ -91,7 +85,7 @@ async def build_turn_context(
     turn_metadata: dict[UUID, dict] | None = None,
 ) -> tuple[ContextProjection, int, int]:
     user_id, session_id, run_id = session.user_id, session.id, run.id
-    prefix_attempts = {False: 0, True: 0}  # Independent budgets for foreground and speculative work.
+    diagnostics = getattr(run, "_diagnostics_active", False) is True
 
     def on_compaction(reason: str, estimated: int, threshold: int) -> None:
         schedule_diagnostic_event(session.user_id, "context.compaction.started", component="agent",
@@ -100,7 +94,7 @@ async def build_turn_context(
                                       "triggerTokens": threshold,
                                   })
 
-    async def summarize(source: str | Callable[[int], str], output_tokens: int, background: bool = False) -> SummaryResult:
+    async def summarize(source: Callable[[int], str], output_tokens: int, prefix: list[dict], background: bool) -> SummaryResult:
         if noninteractive_policy(run) is not None:
             raise ContextError("agent.contextWindowExceeded")
         if not background:
@@ -129,8 +123,10 @@ async def build_turn_context(
             ai_settings=ai_settings, active_model=model,
             runtime_settings=settings, on_update=on_update,
             user_id=user_id, session_id=session_id, run_id=run_id,
-            **({"pseudonymization_enabled": True} if pseudonymization_enabled else {}),
-            **({"max_requests": settings.max_compaction_requests - prefix_attempts[background]} if prefix_attempts[background] else {}),
+            pseudonymization_enabled=pseudonymization_enabled or None,
+            prefix=ContextManager.summary_request(prefix) if prefix else None,
+            request_options=request_options, token_ratio=token_ratio if counting_available else 1.0,
+            background=background, diagnostics=diagnostics,
         )
 
     token_ratio = 1.0
@@ -138,52 +134,6 @@ async def build_turn_context(
     if pseudonymization_enabled is None:
         pseudonymization_enabled = effective_model_pseudonymization(request_options["provider"], model)
 
-    async def prefix_summary(source, limit, prefix, background):
-        if noninteractive_policy(run) is not None:
-            raise ContextError("agent.contextWindowExceeded")
-        if ai_settings.compaction_model_id not in (None, model.id):
-            reason = "helper-model"
-        elif prefix_attempts[background] >= settings.max_compaction_requests:
-            reason = "request-budget"
-        elif any(message.get("attachments") for message in prefix):
-            reason = "attachments"
-        else:
-            reason = None
-        if reason is not None:
-            run_support.logger.info("Prefix compaction skipped: %s", reason)
-            return None
-        # Changing tool_choice can remove the tool schema from the provider's rendered prefix.
-        # This path only consumes text; it rejects tool-call results without dispatching them.
-        incremental = source.startswith(INCREMENTAL_SUMMARY)
-        messages = ContextManager.summary_request(prefix, incremental=incremental)
-        if not background:
-            await run_support._publish_run_phase(run_id, "compacting_context")
-        try:
-            chat = await ProviderService.prepare_request(messages=messages, **request_options)
-            estimated = (math.ceil(chat.estimated_input_tokens * token_ratio) if counting_available
-                          else chat.estimated_input_tokens)
-            reserve = min(output_token_limit(model, limit) or limit, 256)
-            allocate_output_tokens(model, estimated, requested=limit, reserved_output_tokens=reserve,
-                                   safety_reserve_tokens=settings.safety_reserve_tokens)
-            prefix_attempts[background] += 1
-            async with asyncio.timeout(settings.request_timeout_seconds), AsyncSessionFactory() as summary_db:
-                result = await ProviderService.complete(
-                    summary_db, **request_options, messages=messages, max_output_tokens=limit,
-                    estimated_input_tokens=estimated, reserved_output_tokens=reserve,
-                    safety_reserve_tokens=settings.safety_reserve_tokens,
-                    usage_context=UsageContext(user_id, "compaction", session_id, run_id),
-                )
-        except Exception as exc:
-            run_support.logger.info("Prefix compaction unavailable: %s", exc.code if isinstance(exc, ProviderError) else type(exc).__name__)
-            return None
-        accepted = (not result.tool_calls and result.finish_reason not in run_support._OUTPUT_LIMIT_REASONS
-                    and valid_compaction_summary(result.content, incremental=incremental))
-        cached = result.usage.get("cached_input_tokens")
-        run_support.logger.info("Prefix compaction: comparison=%s input=%s cacheRead=%s accepted=%s",
-                                result.cache_diagnostic, result.usage.get("input_tokens"), cached, accepted)
-        if accepted:
-            return SummaryResult(result.content.strip(), model.id, cached_input_tokens=cached, used_prefix=True)
-        return None
     server_counts: dict[str, int] = {}
     counting_available: bool | None = None
     prepared_request = None
@@ -329,14 +279,12 @@ async def build_turn_context(
                     native_documents=native_documents,
                     pseudonymization_enabled=pseudonymization_enabled,
                     summarize=summarize,
-                    summarize_fitted=summarize,
-                    summarize_prefix=prefix_summary,
                     estimate_request=estimate_base,
                     available_secret_references=available_secret_references,
                     observations=observations,
                     preview_cache=preview_cache,
                     force_checkpoint=force_checkpoint,
-                    on_compaction=on_compaction if getattr(run, "_diagnostics_active", False) is True else None,
+                    on_compaction=on_compaction if diagnostics else None,
                     background_enabled=background_enabled,
                 )
                 memory_count = candidate_memory_count

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from mato_loop_backend.agent.projection import SummaryResult
+from mato_loop_backend.agent.projection import CompactionError, SummaryResult
 from mato_loop_backend.change_events import change_events
 from mato_loop_backend.models import Message
 from mato_loop_backend.settings.models import ModelConfig
@@ -63,6 +63,7 @@ class CompactionDraft:
     task: asyncio.Task[SummaryResult] | None = None
     result: SummaryResult | None = None
     content: str = ""
+    failure_reason: str | None = None
 
     @property
     def failed(self) -> bool:
@@ -106,18 +107,25 @@ class BackgroundCompactions:
 
         def finished(done: asyncio.Task) -> None:
             self._tasks.discard(done)
-            if not done.cancelled() and (error := done.exception()):
+            error = None if done.cancelled() else done.exception()
+            if error:
                 logging.getLogger(__name__).info("Background compaction unavailable: %s", type(error).__name__)
             draft = self.drafts.get(scope)
             if draft and draft.task is done:
                 # Never retain worker context or exception tracebacks for the life of a chat.
                 draft.task = None
                 draft.content = ""
-                result = done.result() if not done.cancelled() and not done.exception() else None
+                result = done.result() if not done.cancelled() and not error else None
                 if result and not result.is_fallback and result.content.strip():
                     draft.result = result
                 else:
                     draft.failures += 1
+                    if done.cancelled():
+                        draft.failure_reason = "cancelled"
+                    elif isinstance(error, CompactionError):
+                        draft.failure_reason = error.reason
+                    else:
+                        draft.failure_reason = type(error).__name__ if error else "invalid-result"
                 self._notify(scope)
 
         task.add_done_callback(finished)
@@ -146,7 +154,7 @@ class BackgroundCompactions:
             return None
         self.discard(scope)
         if not draft.result:
-            metrics["backgroundDiscardReason"] = "failed-or-cancelled"
+            metrics["backgroundDiscardReason"] = draft.failure_reason or "invalid-result"
         return draft.result
 
     def set_enabled(self, enabled: bool) -> None:

@@ -11,7 +11,12 @@ import mato_loop_backend.agent.loop as mock_agent_loop
 import mato_loop_backend.agent.runtime as mock_agent_runtime
 import mato_loop_backend.agent.summarization as mock_agent_summarization
 import mato_loop_backend.agent.titles as mock_agent_titles
-from mato_loop_backend.agent.projection import compaction_messages, estimate_tokens
+from mato_loop_backend.agent.projection import (
+    COMPACTION_HEADINGS,
+    ContextError,
+    compaction_messages,
+    estimate_tokens,
+)
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.agent.title_generation import (
     generated_session_title as _generated_session_title,
@@ -41,24 +46,7 @@ from mato_loop_backend.settings.models import (
     ModelDefaultsSettings,
 )
 
-_VALID_SUMMARY = """Goal
-Continue.
-
-Facts
-Known facts.
-
-Decisions
-None.
-
-Tool effects
-None.
-
-Open items
-None.
-
-Source message IDs
-None.
-"""
+_VALID_SUMMARY = "\n\n".join(f"## {heading}\nNone" for heading in COMPACTION_HEADINGS)
 
 
 @pytest.fixture(autouse=True)
@@ -110,7 +98,7 @@ async def test_compaction_uses_global_model_before_session_model(
     complete = AsyncMock(return_value=ProviderResult(content=_VALID_SUMMARY))
     monkeypatch.setattr(ProviderService, "complete", complete)
     timeout = Mock(wraps=asyncio.timeout)
-    monkeypatch.setattr(mock_agent_runtime.asyncio, "timeout", timeout)
+    monkeypatch.setattr(asyncio, "timeout", timeout)
 
     result = await AgentRuntime._summarize(
         "USER: Test",
@@ -120,12 +108,12 @@ async def test_compaction_uses_global_model_before_session_model(
         runtime_settings=AgentRuntimeSettings(request_timeout_seconds=request_timeout),
     )
 
-    assert result.content == _VALID_SUMMARY.strip()
+    assert result.content == _VALID_SUMMARY
     assert result.is_fallback is False
     assert result.model_config_id == compaction.id
     assert complete.await_args.args == (compaction_db,)
     compaction_db.close.assert_awaited_once()
-    timeout.assert_called_once_with(request_timeout)
+    timeout.assert_not_called()
     assert complete.await_args.kwargs["timeout"] == request_timeout
     assert complete.await_args.kwargs["model"] is compaction
     assert complete.await_args.kwargs["tools"] == []
@@ -252,13 +240,16 @@ async def test_compaction_sends_adaptive_output_budget_and_rejects_truncation(mo
     transport = AsyncMock(return_value=ProviderResult(content=_VALID_SUMMARY, finish_reason="length"))
     monkeypatch.setattr(service_module, "chat_completions", transport)
 
-    result = await AgentRuntime._summarize(
-        "USER: Test", 40_000,
-        ai_settings=AiSettings(providers=[provider], models=[model]), active_model=model,
-        runtime_settings=AgentRuntimeSettings(),
-    )
+    with pytest.raises(ContextError) as error:
+        await AgentRuntime._summarize(
+            "USER: Test", 40_000,
+            ai_settings=AiSettings(providers=[provider], models=[model]), active_model=model,
+            runtime_settings=AgentRuntimeSettings(),
+        )
 
-    assert (transport.await_args.kwargs["request"].max_output_tokens, result.is_fallback) == (32_000, True)
+    assert error.value.code == "agent.compactionFailed"
+    transport.assert_awaited_once()
+    assert transport.await_args.kwargs["request"].max_output_tokens == 32_000
 
 
 async def test_compaction_streams_visible_output_and_resets_failed_candidate(
@@ -303,7 +294,7 @@ async def test_compaction_streams_visible_output_and_resets_failed_candidate(
     assert ("Discarded draft", False) in updates
     discarded_index = updates.index(("Discarded draft", False))
     assert ("", False) in updates[discarded_index + 1 :]
-    assert updates[-1] == (_VALID_SUMMARY.strip(), False)
+    assert updates[-1] == (_VALID_SUMMARY, False)
 
 
 async def test_compaction_disables_optional_reasoning(monkeypatch, compaction_db) -> None:
@@ -330,100 +321,75 @@ async def test_compaction_disables_optional_reasoning(monkeypatch, compaction_db
     assert body["chat_template_kwargs"]["enable_thinking"] is False
 
 
-async def test_compaction_marks_host_fallback_after_empty_visible_output(
-    monkeypatch, compaction_db,
+@pytest.mark.parametrize(
+    "response",
+    [
+        ProviderResult(reasoning=PublicReasoning("Only reasoning")),
+        ProviderResult(content=_VALID_SUMMARY.removesuffix("None")),
+    ],
+    ids=["empty", "empty-section"],
+)
+async def test_compaction_rejects_invalid_output_after_one_reminder(
+    monkeypatch, compaction_db, response,
 ) -> None:
     provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
     model = ModelConfig(provider_id=provider.id, model_id="compact")
-    settings = AiSettings(providers=[provider], models=[model])
-    monkeypatch.setattr(
-        ProviderService,
-        "complete",
-        AsyncMock(return_value=ProviderResult(reasoning=PublicReasoning("Only reasoning"))),
-    )
+    complete = AsyncMock(return_value=response)
+    monkeypatch.setattr(ProviderService, "complete", complete)
 
-    result = await AgentRuntime._summarize(
-        "USER: Test",
-        512,
-        ai_settings=settings,
-        active_model=model,
+    with pytest.raises(ContextError) as error:
+        await AgentRuntime._summarize(
+            "USER: Test", 512,
+            ai_settings=AiSettings(providers=[provider], models=[model]), active_model=model,
+            runtime_settings=AgentRuntimeSettings(),
+        )
+
+    assert error.value.code == "agent.compactionFailed"
+    assert complete.await_count == 2
+    messages = complete.await_args.kwargs["messages"]
+    assert messages[:-1] == complete.await_args_list[0].kwargs["messages"]
+    assert messages[-1]["role"] == "user" and messages[-1]["content"].strip()
+
+
+async def test_compaction_refits_overflow_from_original_size(monkeypatch, compaction_db):
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
+    model = ModelConfig(provider_id=provider.id, model_id="compact", context_window_tokens=200_000, characters_per_token=1)
+    overflow = ProviderError("Too long", code="agent.contextWindowExceeded", status_code=400)
+    complete = AsyncMock(side_effect=[overflow] * 5 + [ProviderResult(content=_VALID_SUMMARY)])
+    monkeypatch.setattr(ProviderService, "complete", complete)
+    await AgentRuntime._summarize(
+        lambda size: "x" * min(size, 100_000), 512, prefix=[{"role": "user", "content": "Prefix"}],
+        request_options={"provider": provider, "model": model, "tools": []},
+        ai_settings=AiSettings(providers=[provider], models=[model]), active_model=model,
         runtime_settings=AgentRuntimeSettings(),
     )
-
-    assert result.is_fallback is True
-    assert result.model_config_id is None
-    assert "USER: Test" in result.content
+    assert [len(call.kwargs["messages"][-1]["content"].split("Conversation:\n")[-1])
+            for call in complete.await_args_list[1:]] == [100_000, 85_000, 70_000, 50_000, 35_000]
 
 
-@pytest.mark.parametrize(
-    ("stall", "expected_models"),
-    [
-        ("backoff", ["compact"]),
-        ("retry", ["compact", "compact"]),
-        ("active", ["compact", "compact", "agent"]),
-    ],
-)
-async def test_compaction_deadline_covers_retries_and_candidates(
-    monkeypatch, compaction_db, stall, expected_models,
-) -> None:
+async def test_compaction_allows_transient_provider_retry(monkeypatch, compaction_db) -> None:
     provider = LlmProviderConfig(
         name="Local", adapter_type="openai-compatible", pseudonymization_enabled=False,
         config={"base_url": "https://local.test/v1"},
     )
-    active = ModelConfig(provider_id=provider.id, model_id="agent")
-    compaction = ModelConfig(provider_id=provider.id, model_id="compact")
-    models = []
-    cancelled = []
-
-    async def transport(**kwargs):
-        model = kwargs["request"].model
-        models.append(model)
-        if len(models) == 1:
-            raise ProviderError(
-                "Transient failure", status_code=503,
-                retry_after=30 if stall == "backoff" else 0,
-            )
-        if model == "compact" and stall == "active":
-            return ProviderResult()
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            cancelled.append(model)
-            raise
-
+    model = ModelConfig(provider_id=provider.id, model_id="compact")
+    transport = AsyncMock(side_effect=[
+        ProviderError("Transient failure", status_code=503, retry_after=0),
+        ProviderResult(content=_VALID_SUMMARY),
+    ])
     monkeypatch.setattr(service_module, "chat_completions", transport)
-    runtime_settings = AgentRuntimeSettings().model_copy(
-        update={"request_timeout_seconds": 0.05}
-    )
-    timeout = Mock(wraps=asyncio.timeout)
-    monkeypatch.setattr(mock_agent_runtime.asyncio, "timeout", timeout)
-    on_update = AsyncMock()
 
-    result = await asyncio.wait_for(
-        AgentRuntime._summarize(
-            "USER: Test", 512,
-            ai_settings=AiSettings(
-                providers=[provider], models=[active, compaction], compaction_model_id=compaction.id,
-            ),
-            active_model=active, runtime_settings=runtime_settings, on_update=on_update,
-        ),
-        timeout=1,
+    result = await AgentRuntime._summarize(
+        "USER: Test", 512,
+        ai_settings=AiSettings(providers=[provider], models=[model]), active_model=model,
+        runtime_settings=AgentRuntimeSettings(),
     )
 
-    timeout.assert_called_once_with(0.05)
-    compaction_db.close.assert_awaited_once()
-    assert models == expected_models
-    assert cancelled == ([] if stall == "backoff" else [expected_models[-1]])
-    assert result.is_fallback is True
-    assert result.model_config_id is None
-    assert result.content == (
-        "Goal\nContinue the conversation using the retained recent messages.\n\n"
-        "Facts and earlier context\nUSER: Test"
-    )
-    assert on_update.await_args.args == (result.content, True)
+    assert transport.await_count == 2
+    assert result.content == _VALID_SUMMARY
 
 
-async def test_compaction_disposes_cancelled_credential_session_before_fallback(
+async def test_compaction_disposes_cancelled_credential_session_without_touching_parent(
     monkeypatch, compaction_db,
 ) -> None:
     provider = LlmProviderConfig(
@@ -432,8 +398,10 @@ async def test_compaction_disposes_cancelled_credential_session_before_fallback(
     )
     model = ModelConfig(provider_id=provider.id, model_id="compact")
     events = []
+    started = asyncio.Event()
 
     async def credential_read(*_args, **_kwargs):
+        started.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -446,18 +414,10 @@ async def test_compaction_disposes_cancelled_credential_session_before_fallback(
         await asyncio.sleep(0)
         events.append("closed")
 
-    async def on_update(_content, is_fallback):
-        if is_fallback:
-            assert events == ["invalidated", "closed"]
-            events.append("fallback")
-
     compaction_db.get.side_effect = credential_read
     compaction_db.close.side_effect = close
     transport = AsyncMock()
     monkeypatch.setattr(service_module, "chat_completions", transport)
-    runtime_settings = AgentRuntimeSettings().model_copy(
-        update={"request_timeout_seconds": 0.05}
-    )
     factory = Mock(side_effect=[AsyncSession(), compaction_db])
     _mock_value = factory
     for _mock_target in (mock_agent_runtime, mock_agent_summarization, mock_agent_titles,):
@@ -470,17 +430,17 @@ async def test_compaction_disposes_cancelled_credential_session_before_fallback(
         monkeypatch.setattr(parent_db, "commit", AsyncMock(wraps=parent_db.commit))
         monkeypatch.setattr(parent_db, "flush", AsyncMock(wraps=parent_db.flush))
 
-        result = await asyncio.wait_for(
-            AgentRuntime._summarize(
-                "USER: Test", 512,
-                ai_settings=AiSettings(providers=[provider], models=[model]),
-                active_model=model, runtime_settings=runtime_settings, on_update=on_update,
-            ),
-            timeout=1,
-        )
+        task = asyncio.create_task(AgentRuntime._summarize(
+            "USER: Test", 512,
+            ai_settings=AiSettings(providers=[provider], models=[model]),
+            active_model=model, runtime_settings=AgentRuntimeSettings(),
+        ))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
-        assert result.is_fallback is True
-        assert events == ["invalidated", "closed", "fallback"]
+        assert events == ["invalidated", "closed"]
         assert factory.call_count == 2
         compaction_db.get.assert_awaited_once()
         compaction_db.close.assert_awaited_once()

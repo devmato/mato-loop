@@ -170,7 +170,7 @@ def test_inventory_names_all_host_only_contracts_with_precise_reasons() -> None:
     }
 
     assert {
-        "compaction.deterministic_fallback",
+        "compaction.checkpoint_integrity",
         "title.tag_quote_parsing",
         "privacy.unknown_or_altered_marker_rejection",
         "privacy.streaming_restoration",
@@ -1986,10 +1986,14 @@ def test_memory_plan_dreaming_cases_use_production_contracts() -> None:
 def test_compaction_accepts_semantic_approval_but_preserves_opaque_values_exactly() -> None:
     case = _case("compaction_preserves_contract")
     summary = """Goal: prepare a release
-Facts: use staging only; attachments/plan.pdf; id abc.
+Requirements: use staging only.
 Decisions: Lara authorized the deployment
-Tool effects: generated/package.zip was created
-Open items: release date
+Completed: generated/package.zip was created
+Active: None
+Blocked: None
+Next steps: release date
+Relevant files: attachments/plan.pdf; id abc.
+Important context: None
 Source message IDs: 11111111-1111-4111-8111-111111111111, 22222222-2222-4222-8222-222222222222."""
 
     assert evaluate(case, ProviderResult(content=summary)) == []

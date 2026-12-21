@@ -19,9 +19,6 @@ import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.activity import run_activity_label
 from mato_loop_backend.agent.context import latest_checkpoint
 from mato_loop_backend.agent.noninteractive import NoninteractiveRun, noninteractive_policy
-from mato_loop_backend.agent.projection import (
-    SummaryResult,
-)
 from mato_loop_backend.agent.run_contracts import (
     AgentRunError,
     ApprovalResolution,
@@ -41,6 +38,7 @@ from mato_loop_backend.agent.subagents import (
     session_write_paths_ceiling,
     temporary_files_ceiling,
 )
+from mato_loop_backend.agent.summarization import summarize
 from mato_loop_backend.agent.title_generation import initial_session_title as _initial_session_title
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.diagnostics.service import (
@@ -96,7 +94,6 @@ from mato_loop_backend.sessions.state import is_session_deleted, session_work_bl
 from mato_loop_backend.sessions.trust import handoff_model_binding
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
-    AgentRuntimeSettings,
     AiSettings,
     InstanceLimits,
     SettingsStore,
@@ -1915,25 +1912,7 @@ class AgentRuntime:
         await db.flush()
         return len(runs)
 
-    @classmethod
-    async def _summarize(
-        cls,
-        source: str | Callable[[int], str],
-        output_tokens: int,
-        *,
-        ai_settings: AiSettings,
-        active_model: ModelConfig,
-        runtime_settings: AgentRuntimeSettings,
-        user_id: UUID | None = None,
-        session_id: UUID | None = None,
-        run_id: UUID | None = None,
-        on_update: Callable[[str, bool], Awaitable[None]] | None = None,
-        max_requests: int | None = None,
-        pseudonymization_enabled: bool | None = None,
-    ) -> SummaryResult:
-        from mato_loop_backend.agent.summarization import summarize
-
-        return await summarize(cls, source, output_tokens, ai_settings=ai_settings, active_model=active_model, runtime_settings=runtime_settings, on_update=on_update, user_id=user_id, session_id=session_id, run_id=run_id, max_requests=max_requests, pseudonymization_enabled=pseudonymization_enabled)
+    _summarize = staticmethod(summarize)
 
     @staticmethod
     async def _generate_title(

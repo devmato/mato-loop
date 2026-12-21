@@ -37,6 +37,7 @@ from mato_loop_backend.agent.projection import (
     _HOST_TOOL_PREVIEW_REFERENCE,
     _SHORTENED_TOOL_OUTPUT,
     CHECKPOINT_HEADER,
+    COMPACTION_HEADINGS,
     MAX_ATTACHMENT_EXCERPT_CHARACTERS,
     ContextError,
     SummaryResult,
@@ -287,8 +288,7 @@ async def test_shell_completion_fits_with_exit_code_and_readback():
             '"status":"failed"' in content, 'shell_job with action="status"' in content) == (False, True, True, True, True)
 
 
-@pytest.mark.parametrize("use_prefix", [True, False])
-async def test_compaction_includes_shell_job_tool_output_in_both_inputs(use_prefix):
+async def test_compaction_includes_shell_job_tool_output_in_both_inputs():
     session = _session()
     records = [_message(session.id, role, content) for role, content in [
         ("user", "Inspect the job."), ("assistant", ""), ("tool", '{"output":{"stdout":"private job bytes"}}'),
@@ -300,14 +300,13 @@ async def test_compaction_includes_shell_job_tool_output_in_both_inputs(use_pref
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     summarize = AsyncMock(return_value=SummaryResult("Summary", None))
-    summarize_prefix = AsyncMock(return_value=SummaryResult("Summary", None, used_prefix=True) if use_prefix else None)
     await _build_context(
         db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
         model=_model(context_window_tokens=12_000), settings=_settings(), force_checkpoint=True,
-        summarize=summarize, summarize_prefix=summarize_prefix, estimator_trust_level=TrustLevel.PRIVATE,
+        summarize=summarize, estimator_trust_level=TrustLevel.PRIVATE,
     )
-    assert (summarize_prefix.await_count, "private job bytes" in str(summarize_prefix.await_args.args[2]),
-            summarize.await_count, "private job bytes" in str(summarize.await_args)) == (1, True, int(not use_prefix), not use_prefix)
+    source, _, prefix, _ = summarize.await_args.args
+    assert "private job bytes" in str(prefix) and "private job bytes" in source(20_000)
 
 
 @pytest.mark.usefixtures("skill_library")
@@ -1693,7 +1692,7 @@ async def test_compaction_fallback_uses_reauthorized_skill_text_instead_of_saved
 
     records.extend([_message(session.id, "assistant", "Done."), _message(session.id, "user", "Continue.")])
     await build(force_checkpoint=True)
-    source = summarize.await_args.args[0]
+    source = summarize.await_args.args[0](20_000)
     assert contact not in saved and contact in source and saved not in source
 
 
@@ -3451,12 +3450,12 @@ def test_agent_profile_uses_one_persona_before_task_instructions() -> None:
 
 
 def test_compaction_prompt_preserves_opaque_values_verbatim() -> None:
-    prompt = compaction_messages("Tool result: generated/package.zip, id abc", incremental=True)[1]["content"]
+    prompt = compaction_messages("Tool result: generated/package.zip, id abc")[1]["content"]
 
     assert "Do not add facts or promote claims to confirmed facts" in prompt
     assert "Preserve attribution and relevant uncertainty" in prompt
     assert "Copy every relevant path, ID, filename, and other opaque value verbatim" in prompt
-    assert "Return only the sections whose content changes" in prompt
+    assert "one complete handoff" in prompt
     assert "Preserve the current plan, later user corrections" in prompt
     assert "distinguishing planned work from completed and verified work" in prompt
 
@@ -3959,7 +3958,10 @@ async def test_repository_instructions_fit_small_model_request_budget(monkeypatc
     ("responses", service_module._responses_body, "input"),
 ])
 async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, api_type, serialize, history_key):
+    from mato_loop_backend.agent.runtime import AgentRuntime
+
     session = _session()
+    session.user_id = uuid4()
     run = AgentRun(id=uuid4(), session_id=session.id)
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
@@ -3981,18 +3983,18 @@ async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, 
     for record in records:
         record.trust_level = "public"
     complete = AsyncMock(return_value=ProviderResult(
-        content="Goal\nFacts\nDecisions\nTool effects\nOpen items\nSource message IDs",
+        content="\n".join(f"## {name}\nComplete." for name in COMPACTION_HEADINGS),
         usage={"cached_input_tokens": 4900},
     ))
     monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
     monkeypatch.setattr(ProviderService, "complete", complete)
-    monkeypatch.setattr(turn_context, "AsyncSessionFactory", lambda: db)
+    monkeypatch.setattr("mato_loop_backend.agent.summarization.AsyncSessionFactory", lambda: db)
     monkeypatch.setattr(turn_context.run_support, "_publish_run_phase", AsyncMock())
     monkeypatch.setattr(turn_context.run_events, "publish", AsyncMock())
 
     async def build(history):
         projection, _, _ = await build_turn_context(
-            None, db, run, session, ai_settings=AiSettings(providers=[provider], models=[model]), model=model,
+            AgentRuntime, db, run, session, ai_settings=AiSettings(providers=[provider], models=[model]), model=model,
             trust_level=TrustLevel.PUBLIC, settings=_settings(protected_recent_turns=1, compaction_trigger_ratio=0.67), instance_limits=InstanceLimits(),
             records=history, system_prompt="System", runtime_instructions="",
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)],
@@ -4996,7 +4998,7 @@ async def test_existing_summary_is_recompacted_for_smaller_context_window() -> N
     )
 
     assert projection.compacted is True
-    source = summarize.await_args.args[0]
+    source = summarize.await_args.args[0](20_000)
     assert source.startswith("PREVIOUS SUMMARY\n")
     assert checkpoint_text(summary.content) in source
     replacement = db.add.call_args.args[0]
@@ -5176,7 +5178,7 @@ async def test_compaction_preserves_history_and_records_stable_summary_boundary(
     assert summary.covered_through_message_id == records[1].id
     assert checkpoint_text(summary.content) == "<summary>\nVerdichteter Verlauf\n</summary>"
     db.commit.assert_awaited_once()
-    source = summarize.await_args.args[0]
+    source = summarize.await_args.args[0](projection.input_budget_tokens)  # One character per token in this model.
     assert str(records[0].id) in source
     assert str(records[2].id) not in source
     assert str(records[1].attachments[0].id) not in source
@@ -5197,7 +5199,7 @@ def _record_prompt(reply, model, tokens=1_000):
 @pytest.mark.parametrize("changed,discard", [
     (None, None), ("provider", None), ("model", None), ("overflow", None),
     ("history", "history-changed"), ("anchor", "anchor-missing"), ("gap", "unsafe-prefix"),
-    ("failure", "failed-or-cancelled"), ("cancelled", "failed-or-cancelled"),
+    ("failure", "TimeoutError"), ("cancelled", "cancelled"),
     ("oversized", "oversized"), ("tail", "tail-too-long"), ("budget", "no-room"),
 ])
 async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(changed, discard):
@@ -5228,7 +5230,7 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
         return await ContextManager.build(
             db, chat_session=session, records=records, system_prompt="System",
             model=model, settings=_settings(), estimate_request=estimate,
-            summarize=AsyncMock(), summarize_prefix=summarize_prefix, background_enabled=True,
+            summarize=summarize_prefix, background_enabled=True,
             canonical_records=canonical, force_checkpoint=changed == "overflow" and len(records) > 4,
         )
 
@@ -5284,14 +5286,14 @@ async def test_pending_compaction_requires_complete_authorized_history(change):
     skills = {result.id: '{"authorizedSkill":{"instructions":"restricted text"}}'}
     started, release = asyncio.Event(), asyncio.Event()
 
-    async def summarize(source, limit):
+    async def summarize(source, limit, prefix, background):
         if not started.is_set():
             started.set()
             await release.wait()
             if change == "revoked":
                 skills.clear()
             return SummaryResult("Prepared", None)
-        assert "restricted text" not in source
+        assert "restricted text" not in source(20_000) and "restricted text" not in str(prefix)
         return SummaryResult("Fallback", None)
 
     build = partial(_build_context, db, chat_session=session, records=records, model=model, settings=_settings(),
@@ -5335,8 +5337,8 @@ async def test_background_compaction_refreshes_on_new_prefix_and_limits_failures
     async def build():
         return await ContextManager.build(
             db, chat_session=session, records=records, system_prompt="System", model=model,
-            settings=_settings(), estimate_request=AsyncMock(return_value=10_000), summarize=AsyncMock(),
-            summarize_prefix=summarize, background_enabled=True,
+            settings=_settings(), estimate_request=AsyncMock(return_value=10_000),
+            summarize=summarize, background_enabled=True,
         )
 
     try:
@@ -5484,13 +5486,13 @@ async def test_large_old_tool_output_moves_behind_checkpoint_without_mutating_hi
 
     assert projection.compacted and all(message["role"] != "tool" for message in projection.messages)
     assert result.content == original_content
-    source = summarize.await_args.args[0]
+    source = summarize.await_args.args[0](20_000)
     covered = next(index for index, record in enumerate(records)
                    if record.id == projection.context_summary.covered_through_message_id)
     assert records.index(result) <= covered
     assert original_content not in source and "CONFIDENTIAL_ARGUMENT" not in source
     assert str(result.id) in source
-    assert "CONFIDENTIAL_QUOTE" not in source + projection.context_summary.content
+    assert "x" * 100 in source and "CONFIDENTIAL_QUOTE" in source
     assert projection.estimated_input_tokens <= projection.input_budget_tokens
 
 
@@ -5547,14 +5549,14 @@ async def test_fitted_compaction_receives_the_decision_behind_a_short_continue()
     db.scalar.return_value = None
     inputs = []
 
-    async def summarize_fitted(fit_source, _output_tokens, _background):
+    async def summarize_fitted(fit_source, _output_tokens, _prefix, _background):
         inputs.append(fit_source(7_500))
         return SummaryResult("Continue the approved Shell job work.", None)
 
     await _build_context(
         db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
         model=_model(context_window_tokens=12_000), settings=_settings(),
-        summarize=AsyncMock(), summarize_fitted=summarize_fitted,
+        summarize=summarize_fitted,
     )
 
     assert inputs and all(value in inputs[0] for value in (answer, decision, "\nlos", result))
@@ -5581,7 +5583,8 @@ async def test_context_window_must_leave_an_input_budget() -> None:
     db.scalar.assert_not_awaited()
 
 
-async def test_empty_compaction_result_raises_stable_context_error() -> None:
+@pytest.mark.parametrize("result", [SummaryResult("   ", None), SummaryResult("Excerpt", None, is_fallback=True)])
+async def test_unusable_compaction_never_advances_checkpoint(result) -> None:
     session = _session()
     records = [
         _message(session.id, "user", "x" * 1_000),
@@ -5600,7 +5603,7 @@ async def test_empty_compaction_result_raises_stable_context_error() -> None:
             tool_schemas=[],
             model=_model(context_window_tokens=900),
             settings=_settings(),
-            summarize=AsyncMock(return_value=SummaryResult("   ", None)),
+            summarize=AsyncMock(return_value=result),
         )
 
     assert exc_info.value.code == "agent.compactionFailed"
@@ -5886,7 +5889,7 @@ def _session_read_segment(session_id, source_id, messages) -> list[Message]:
     return [assistant, result]
 
 
-async def test_compaction_does_not_make_revocable_session_facts_durable() -> None:
+async def test_compaction_keeps_delivered_session_evidence_and_followup() -> None:
     session = _session()
     source_id, message_id = uuid4(), uuid4()
     fact = "Keep SQLite; deleting a project with issues must return 409."
@@ -5904,9 +5907,9 @@ async def test_compaction_does_not_make_revocable_session_facts_durable() -> Non
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
 
-    async def summarize_source(source, _limit):
-        assert fact not in source
-        return SummaryResult("Facts\nPrior session evidence can be read from its original source.", None)
+    async def summarize_source(source, _limit, prefix, _background):
+        assert fact in str(prefix) and records[3].content in source(20_000)
+        return SummaryResult("Decisions\n" + fact, None)
 
     summarize = AsyncMock(side_effect=summarize_source)
     kwargs = dict(
@@ -5916,9 +5919,8 @@ async def test_compaction_does_not_make_revocable_session_facts_durable() -> Non
     projection = await _build_context(db, **kwargs)
 
     assert projection.compacted
-    assert fact not in projection.context_summary.content
-    assert records[0].content in summarize.await_args.args[0] + projection.context_summary.content
-    assert fact not in projection.messages[1]["content"]
+    assert fact in projection.context_summary.content
+    assert records[0].content in summarize.await_args.args[0](20_000) + projection.context_summary.content
     record_tool_previews(records, projection)
     db.scalar.return_value = projection.context_summary
     reloaded = await _build_context(db, **kwargs)
@@ -5970,9 +5972,9 @@ async def test_long_single_turn_compacts_reloads_and_keeps_honest_coverage() -> 
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
 
-    async def summarize_goal(source, _limit):
+    async def summarize_goal(source, _limit, _prefix, _background):
         # A small input may omit tool outcomes. Preserve the observed goal without inventing results.
-        assert request.content in source
+        assert request.content in source(20_000)
         return SummaryResult(f"Goal\n{request.content}", None)
 
     summarize = AsyncMock(side_effect=summarize_goal)
@@ -5996,7 +5998,7 @@ async def test_long_single_turn_compacts_reloads_and_keeps_honest_coverage() -> 
         boundary = next(i for i, item in enumerate(records) if item.id == summary.covered_through_message_id)
         assert boundary == len(records) - 7
         assert boundary > previous_boundary
-        source = summarize.await_args.args[0]
+        source = summarize.await_args.args[0](20_000)
         if cycle:
             assert f"MESSAGE {request.id}" not in source
             assert f"MESSAGE {records[previous_boundary - 2].id}" not in source
@@ -6098,8 +6100,8 @@ async def test_background_compaction_reuses_completed_batches_across_turns(follo
     async def build():
         return await ContextManager.build(
             db, chat_session=session, records=records, system_prompt="System",
-            model=model, settings=_settings(protected_recent_turns=2), estimate_request=estimate, summarize=AsyncMock(),
-            summarize_fitted=fitted, background_enabled=True,
+            model=model, settings=_settings(protected_recent_turns=2), estimate_request=estimate,
+            summarize=fitted, background_enabled=True,
         )
 
     try:
@@ -6144,8 +6146,9 @@ async def test_long_turn_compaction_keeps_pending_call_out_of_summary() -> None:
 
     assert projection.compacted
     assert projection.context_summary.covered_through_message_id == records[24].id
-    assert str(pending[0].id) not in summarize.await_args.args[0]
-    assert str(pending[1].id) not in summarize.await_args.args[0]
+    source = summarize.await_args.args[0](20_000)
+    assert str(pending[0].id) not in source
+    assert str(pending[1].id) not in source
     assert projection.messages[-3]["tool_calls"] == pending[0].tool_calls
     assert projection.messages[-1]["tool_call_id"] == "check-10-1"
     assert "tool.executionInterrupted" in projection.messages[-1]["content"]

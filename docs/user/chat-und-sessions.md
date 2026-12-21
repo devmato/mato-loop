@@ -53,6 +53,8 @@ Bei langen Chats bereitet MatoLoop eine Zusammenfassung im Hintergrund vor. Klic
 
 Während der Vorbereitung arbeitet der Agent weiter. Braucht er die Zusammenfassung, bevor sie fertig ist, wartet er auf sie. Eine längere Chatpause allein macht einen fertigen Entwurf nicht ungültig. Nach einem Neustart von MatoLoop muss der Agent ihn bei Bedarf neu erstellen.
 
+Scheitert die erforderliche Verdichtung, stoppt der Lauf. Die letzte gültige Zusammenfassung bleibt erhalten. Prüfe vor [**Erneut versuchen**](#nachrichten-erneut-versuchen-oder-zurucknehmen), welche Aktionen bereits ausgeführt wurden. Ein neuer Versuch macht sie nicht rückgängig.
+
 Unter **Administration > Grundeinstellungen > Gesprächskontext im Hintergrund verdichten** lässt sich die standardmäßig aktive Vorbereitung für alle Benutzer ausschalten, um zusätzliche Modellaufrufe zu vermeiden. Die Verdichtung bei Bedarf bleibt aktiv.
 
 Die **Tokenstatistik** summiert die vom Anbieter gemeldeten Werte. Wähle **Aktuelles Modell** für das gewählte Modell und seinen Anbieter oder **Ganze Session** für alle Modelle. Fehlende Tokenwerte erscheinen als Strich; die Anzahl erfasster Aufrufe zeigt, wie vollständig die Statistik ist.

@@ -127,7 +127,7 @@ Permissions bind actual operations to typed owner/resource scopes. Run grants en
 
 ## Context and Compaction
 
-Provider input is a transient, budgeted projection. Compaction summarizes a completed prefix without editing canonical messages or re-executing tools. Tool calls and results stay paired; omitted evidence retains authorized retrieval references. Pins are never silently dropped to fit. Failed summary generation uses an explicitly marked fallback, not invented evidence. [Harness context contracts](harness.md#history-and-request-context) own fitting, compaction and output allocation.
+Provider input is a transient, budgeted projection. [Compaction](harness.md#compaction) summarizes a completed prefix without editing canonical messages or re-executing tools. Tool calls and results stay paired; omitted evidence retains authorized retrieval references. Pins are never silently dropped to fit. Only a complete model-generated handoff advances the checkpoint. The harness owns [history fitting](harness.md#history-and-request-context) and [output allocation](harness.md#model-context-settings).
 
 [Prompt construction and cache stability](harness.md#prompt-construction-and-cache-stability) defines assembly order, turn-local replay, deterministic serialization and adapter-local routing. Cache reuse never overrides current authorization, privacy or required context changes.
 
