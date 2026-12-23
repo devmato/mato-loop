@@ -34,6 +34,7 @@
   <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
   <key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
   <key>NSCameraUsageDescription</key><string>MatoLoop verwendet die Kamera, wenn du Fotos als Anhang aufnehmen möchtest.</string>
+  <key>NSPhotoLibraryAddUsageDescription</key><string>MatoLoop fügt Bilder zu deiner Fotomediathek hinzu, wenn du sie in Fotos sicherst.</string>
   <key>NSMicrophoneUsageDescription</key><string>MatoLoop verwendet das Mikrofon für deine Spracheingabe und Sprachnachrichten.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>MatoLoop wandelt deine Spracheingabe auf dem Gerät in Text um.</string>
   <key>NSLocalNetworkUsageDescription</key><string>MatoLoop verbindet sich mit deiner selbst gehosteten Instanz im lokalen Netzwerk.</string>

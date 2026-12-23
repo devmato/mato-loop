@@ -1,5 +1,6 @@
 import Capacitor
 import SwiftUI
+import UIKit
 import WebKit
 
 enum WebDestination: Equatable {
@@ -26,6 +27,8 @@ enum WebDestination: Equatable {
     private var ready = false
     private var queuedDestination: WebDestination?
     private var downloads: [WKDownload: URL] = [:]
+    private var pendingExports: [URL] = []
+    private var exporting: (picker: UIDocumentPickerViewController, file: URL)?
 
     init(_ instance: Instance) {
         self.instance = instance
@@ -110,6 +113,15 @@ enum WebDestination: Equatable {
         present = nil
         streams.shutdown()
         local.shutdown()
+        for file in downloads.values { discardDownload(file) }
+        downloads.removeAll()
+        for file in pendingExports { discardDownload(file) }
+        pendingExports.removeAll()
+        if let exporting {
+            self.exporting = nil
+            exporting.picker.dismiss(animated: false)
+            discardDownload(exporting.file)
+        }
         capacitor = nil
         SessionCookie.save(nil, for: instance)
         // No other instance will use this identifier, even if WebKit delays deletion.
@@ -145,11 +157,16 @@ enum WebDestination: Equatable {
         guard let url = action.request.url else { return .cancel }
         if action.targetFrame?.isMainFrame == false { return .allow }
         guard action.sourceFrame.isMainFrame else { return .cancel }
-        if action.shouldPerformDownload && (isLocalPage(url) || isOwnBlob(url)) { return .download }
         if isOwnBlob(url) { return .download }
         if isLocalPage(url) {
             if url.path.hasPrefix("/api/auth/external/") { beginExternalLogin(url); return .cancel }
-            if url.path.hasPrefix("/api/") { return .download }
+            if url.path.hasPrefix("/api/") {
+                guard (action.request.httpMethod ?? "GET") == "GET", isLocalPage(action.sourceFrame.request.url) else { return .cancel }
+                // WKDownload does not go through the app's authenticated API transport reliably.
+                Task { await downloadAPIFile(url) }
+                return .cancel
+            }
+            if action.shouldPerformDownload { return .download }
             if url.path.hasPrefix("/docs/") { openExternal(instance.origin.appendingPathComponent("docs/")); return .cancel }
             guard !url.path.hasPrefix("/_capacitor_") else { return .cancel }
             if action.targetFrame == nil { webView.load(action.request); return .cancel }
@@ -190,32 +207,102 @@ enum WebDestination: Equatable {
     }
 }
 
-extension WebClient: WKDownloadDelegate {
-    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
-        let name = (suggestedFilename as NSString).lastPathComponent
-        guard !name.isEmpty, name != ".", name != "..", name.utf8.count < 256 else { return nil }
+extension WebClient: WKDownloadDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+    private func downloadAPIFile(_ url: URL) async {
+        guard active else { return }
+        do {
+            let (temporaryFile, filename) = try await local.download(url)
+            defer { try? FileManager.default.removeItem(at: temporaryFile) }
+            guard active else { return }
+            let file = try downloadDestination(filename)
+            do { try FileManager.default.moveItem(at: temporaryFile, to: file) }
+            catch { discardDownload(file); throw error }
+            exportDownload(file)
+        } catch { showDownloadError() }
+    }
+
+    private func downloadDestination(_ filename: String) throws -> URL {
+        let name = (filename as NSString).lastPathComponent
+        guard !name.isEmpty, name != "/", name != ".", name != "..", name.utf8.count < 256 else { throw URLError(.cannotCreateFile) }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false) }
-        catch { return nil }
-        let file = directory.appendingPathComponent(name, isDirectory: false)
-        downloads[download] = file
-        return file
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        return directory.appendingPathComponent(name, isDirectory: false)
+    }
+
+    private func discardDownload(_ file: URL) {
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+    }
+
+    private var downloadPresenter: UIViewController? {
+        guard active, var presenter = bridgedViewController else { return nil }
+        while let next = presenter.presentedViewController { presenter = next }
+        return presenter
+    }
+
+    private func showDownloadError() {
+        guard let presenter = downloadPresenter, !(presenter is UIAlertController) else { return }
+        let alert = UIAlertController(title: "Download fehlgeschlagen", message: "Die Datei konnte nicht heruntergeladen werden. Versuch es erneut.", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        presenter.present(alert, animated: true)
+    }
+
+    private func exportDownload(_ file: URL) {
+        guard active else { discardDownload(file); return }
+        pendingExports.append(file)
+        presentNextExport()
+    }
+
+    private func presentNextExport() {
+        guard exporting == nil, !pendingExports.isEmpty else { return }
+        guard let presenter = downloadPresenter else {
+            for file in pendingExports { discardDownload(file) }
+            pendingExports.removeAll()
+            return
+        }
+        let file = pendingExports.removeFirst()
+        let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+        picker.delegate = self
+        picker.presentationController?.delegate = self
+        exporting = (picker, file)
+        presenter.present(picker, animated: true)
+    }
+
+    private func finishExport(_ picker: UIDocumentPickerViewController) {
+        guard let exporting, exporting.picker === picker else { return }
+        discardDownload(exporting.file)
+        let next = { [weak self] in
+            guard let self, self.exporting?.picker === picker else { return }
+            self.exporting = nil
+            presentNextExport()
+        }
+        if let transition = picker.transitionCoordinator, transition.animate(alongsideTransition: nil, completion: { _ in next() }) { return }
+        if picker.presentingViewController != nil, !picker.isBeingDismissed { picker.dismiss(animated: true, completion: next) }
+        else { next() }
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { finishExport(controller) }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finishExport(controller) }
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        if let picker = presentationController.presentedViewController as? UIDocumentPickerViewController { finishExport(picker) }
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
+        guard active else { return nil }
+        do {
+            let file = try downloadDestination(suggestedFilename)
+            downloads[download] = file
+            return file
+        } catch { showDownloadError(); return nil }
     }
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let file = downloads.removeValue(forKey: download) else { return }
-        let cleanup: () -> Void = { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-        guard active, let window = view.window, var presenter = window.rootViewController else { cleanup(); return }
-        while let next = presenter.presentedViewController { presenter = next }
-        let share = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-        share.popoverPresentationController?.sourceView = view
-        share.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-        share.completionWithItemsHandler = { _, _, _, _ in cleanup() }
-        presenter.present(share, animated: true)
+        exportDownload(file)
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        if let file = downloads.removeValue(forKey: download) { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        if let file = downloads.removeValue(forKey: download) { discardDownload(file) }
+        showDownloadError()
     }
 }
 

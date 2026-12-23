@@ -129,6 +129,10 @@ Liest du einen Hinweis oder erledigst du eine Anfrage auf einem anderen Gerät, 
 !!! warning "Vor einem App-Update speichern"
     Ein von dir bestätigtes App-Update lädt offene Appfenster neu. Ungespeicherte Editorzustände und andere Eingaben im Arbeitsspeicher können verloren gehen.
 
+### Dateien und Bilder auf iPhone oder iPad sichern
+
+Tippe bei einer Chat-Datei oder in der Bildansicht auf **Herunterladen** und wähle den Speicherort in der Dateien-App. Möchtest du ein Bild stattdessen in deiner Fotomediathek ablegen, wähle im Kontextmenü **In Fotos sichern**. Erlaube MatoLoop bei Nachfrage, Fotos hinzuzufügen.
+
 ### Aus anderen Apps direkt in einen Chat teilen
 
 Öffne nach dem Update zuerst die iOS-App mit Verbindung zu deiner Instanz und melde dich bei Bedarf an.

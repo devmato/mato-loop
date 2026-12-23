@@ -210,16 +210,40 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    private func apiURL(_ local: URL) throws -> URL {
+        guard isLocalPage(local), !local.path.contains("\\"), !local.path.split(separator: "/").contains(".."),
+              let parts = URLComponents(url: local, resolvingAgainstBaseURL: false),
+              let remote = URL(string: instance.origin.absoluteString + parts.percentEncodedPath + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")),
+              instance.contains(remote), remote.path.hasPrefix("/api/"), !remote.path.hasPrefix("/api/carplay/"),
+              !remote.path.hasPrefix("/api/notifications/native-push/subscriptions") else { throw APIClient.Failure.invalidURL }
+        return remote
+    }
+
+    func download(_ local: URL) async throws -> (file: URL, filename: String) {
+        let remote = try apiURL(local)
+        guard InstanceStore.current == instance, UIApplication.shared.isProtectedDataAvailable,
+              let cookie = SessionCookie.read(instance) else { throw APIClient.Failure.changedSession }
+        var request = URLRequest(url: remote, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("\(instance.cookieName)=\(cookie.value)", forHTTPHeaderField: "Cookie")
+        let (file, response) = try await network.download(for: request)
+        guard !Task.isCancelled, InstanceStore.current == instance, UIApplication.shared.isProtectedDataAvailable,
+              SessionCookie.read(instance) == cookie,
+              let http = response as? HTTPURLResponse, http.url == remote, http.statusCode == 200 else {
+            try? FileManager.default.removeItem(at: file)
+            throw URLError(.badServerResponse)
+        }
+        return (file, http.suggestedFilename ?? "Datei")
+    }
+
     private func forward(_ task: WKURLSchemeTask, _ local: URL) async throws {
         let source = task.request
         let method = source.httpMethod ?? "GET"
         let read = method == "GET" || method == "HEAD"
         guard InstanceStore.current == instance, UIApplication.shared.isProtectedDataAvailable,
-              read || (["POST", "PUT", "PATCH", "DELETE"].contains(method) && source.value(forHTTPHeaderField: "X-MatoLoop-Client") == "ios"),
-              let parts = URLComponents(url: local, resolvingAgainstBaseURL: false),
-              let remote = URL(string: instance.origin.absoluteString + parts.percentEncodedPath + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")),
-              instance.contains(remote), remote.path.hasPrefix("/api/"), !remote.path.hasPrefix("/api/carplay/"),
-              !remote.path.hasPrefix("/api/notifications/native-push/subscriptions") else { throw APIClient.Failure.invalidURL }
+              read || (["POST", "PUT", "PATCH", "DELETE"].contains(method) && source.value(forHTTPHeaderField: "X-MatoLoop-Client") == "ios") else {
+            throw APIClient.Failure.invalidURL
+        }
+        let remote = try apiURL(local)
         let previous = SessionCookie.read(instance)
         var request = URLRequest(url: remote, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method
