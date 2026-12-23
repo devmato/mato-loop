@@ -84,7 +84,7 @@ from mato_loop_backend.settings import (
     load_agent_profile_tools,
     load_effective_ai,
 )
-from mato_loop_backend.settings.effective import default_agent_profile_id
+from mato_loop_backend.settings.effective import default_agent_profile_id, session_model_trust
 from mato_loop_backend.settings.models import (
     BUILD_PROFILE_ID,
     PLAN_PROFILE_ID,
@@ -1232,7 +1232,7 @@ async def duplicate_submission_response(
         "message": message_serializer(message),
     }
     if requested_session_id is not None:
-        return response
+        return {**response, "sessionTrustLevel": item.trust_level}
     return {
         "session": await session_serializer(db, item, last_message_at=message.created_at),
         **response,
@@ -2403,6 +2403,7 @@ async def send_message(
         "runId": str(run.id),
         **({"siriPush": siri_reply != "off"} if siri_reply is not None else {}),
         "agentProfileId": str(run.agent_profile_id) if run.agent_profile_id else None,
+        "sessionTrustLevel": item.trust_level,
         "modelName": run.model_name,
         **run_timing_payload(run),
         "message": message_serializer(user_message),
@@ -2636,6 +2637,10 @@ async def update_session(
         item.control_center = {
             **(item.control_center or {}), "todos_collapsed": payload.todos_collapsed,
         }
+    selection_settings = None
+    if fields & {"model_id", "agent_profile_id", "session_profile"}:
+        selection_settings = await load_effective_ai(db, user.id)
+        previous_trust = session_model_trust(selection_settings, item)
     if "session_profile" in fields and payload.session_profile is not None:
         from mato_loop_backend.sessions.templates import validate_session_profile
 
@@ -2670,8 +2675,8 @@ async def update_session(
         if payload.trust_level is None:
             raise SessionServiceError(422, "validation.required", field="trustLevel")
         item.trust_level = payload.trust_level.value
-    if fields & {"model_id", "agent_profile_id", "session_profile"}:
-        ai = await load_effective_ai(db, user.id)
+    if selection_settings is not None:
+        ai = selection_settings
         requested_model_id = (
             payload.model_id if "model_id" in fields else item.model_config_id
         )
@@ -2684,12 +2689,10 @@ async def update_session(
                 if target_profile_id in configuration.model_reselection_agent_ids:
                     configuration.model_reselection_agent_ids.remove(target_profile_id)
                     item.session_profile = configuration.model_dump(mode="json")
-        ai = apply_session_ai(ai, item, target_profile_id)
+        ai = apply_session_ai(ai, item, target_profile_id, previous=previous_trust)
         effective_model_id = ai.default_model_id
         if ai._model_selection_error == "session.privateModelRequired":
-            choice = payload.session_profile and payload.session_profile.agent_models.get(target_profile_id)
-            if payload.model_id or (choice and choice.model_id):
-                raise SessionServiceError(409, ai._model_selection_error)
+            raise SessionServiceError(409, ai._model_selection_error)
         elif not ai._model_selection_error:
             if not model_available(ai, effective_model_id):
                 raise SessionServiceError(409, "session.modelUnavailable")

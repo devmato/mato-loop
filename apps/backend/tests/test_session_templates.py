@@ -21,6 +21,7 @@ from mato_loop_backend.settings.effective import (
     apply_session_ai,
     initialize_subagent_default,
     session_agent_allowed,
+    session_model_trust,
 )
 from mato_loop_backend.settings.models import (
     BUILD_PROFILE_ID,
@@ -36,6 +37,7 @@ from mato_loop_backend.settings.models import (
     ModelConfig,
     ModelDefaults,
     ModelDefaultsSettings,
+    TrustLevel,
     UserAiSettings,
     UserModelDefaultsSettings,
 )
@@ -91,6 +93,13 @@ async def test_template_copy_and_agent_model_resolution(documents):
     assert (restricted.default_model_id, restricted._model_selection_error, restricted.title_generation_model_id) == (
         None, "session.privateModelRequired", global_model,
     )
+
+    # A private per-profile override must also block the public session default on a profile switch.
+    session.trust_level = "public"
+    ai = await load_effective_ai(AsyncMock(), user_id)
+    next(model for model in ai.models if model.id == plan_model).trust_level = TrustLevel.PRIVATE
+    switched = apply_session_ai(ai, session, BUILD_PROFILE_ID, previous=session_model_trust(ai, session))
+    assert (switched.default_model_id, switched._model_selection_error) == (None, "session.privateModelRequired")
 
 
 @pytest.mark.parametrize("session_model", [False, True])

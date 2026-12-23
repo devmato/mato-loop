@@ -67,10 +67,13 @@ Unter **Administration > Provider > Einstellungen > Modelltrennung** aktivierst 
 - Gespeicherte Einstufungen und öffentliche Regeln bleiben zum Wiedereinschalten erhalten.
 - Laufende Läufe behalten ihre eingefrorene Einstufung.
 
-Bei aktiver Modelltrennung kannst du zwei Schalter unabhängig voneinander einschalten. Beide sind standardmäßig aus:
+Bei aktiver Modelltrennung findest du direkt unter dem Schalter diese Einstellungen. Schaltest du die Modelltrennung aus, werden sie ausgeblendet und bleiben gespeichert.
 
-- **Öffentliche Chatmodelle für private Sessions sperren**: Für eine **private** Session kannst du im Chat nur private Modelle wählen, auch beim Profilwechsel. Die Sperre gilt nicht für Hilfsmodelle, eigene Modellvorgaben von Automationen oder Wiederholungen mit dem ursprünglichen Modell.
-- **Vertraulichkeit in den Session-Einstellungen ausblenden**: Entfernt nur die Auswahlliste. Die automatische Einstufung beim ersten Senden bleibt bestehen. Dieser Schalter allein sperrt weder Modelle noch Änderungen über die API.
+- **Wechsel von privaten zu öffentlichen Modellen**: Mit **Warnen** (Standard) bestätigst du den Wechsel einmal im Chat. **Erlauben** wechselt ohne Rückfrage. **Verhindern** blendet öffentliche Modelle aus und sperrt sie auch im Backend, sobald die Session oder das aktuelle Modell privat ist. Das gilt auch beim Profilwechsel. Zu einem privaten Modell kannst du immer ohne Warnung wechseln.
+- **Vertrauensstufe der Session bei Modellwechsel**: **Nur auf privat umstellen** (Standard) stuft die Session beim Wechsel von einem öffentlichen zu einem privaten Modell als privat ein. Beim Rückwechsel bleibt sie privat. **Beibehalten** lässt die bisherige Einstufung unverändert. **An Modell anpassen** übernimmt die neue Stufe in beide Richtungen. **Beim Wechsel auf öffentlich wird damit auch der bisherige Verlauf für öffentliche Modelle in anderen Sessions auffindbar.**
+- **Vertrauensstufe in den Session-Einstellungen ausblenden**: Verbirgt nur die manuelle Auswahl. Die automatische Einstufung bleibt aktiv.
+
+Die automatische Anpassung greift nur, wenn du zwischen privat und öffentlich wechselst, auch über ein anderes Agentenprofil. Das Öffnen einer Session oder der Wechsel zwischen zwei gleich eingestuften Modellen ändert nichts. Hilfsmodelle, eigene Modellvorgaben von Automationen und Wiederholungen mit dem ursprünglichen Modell sind von den Wechselregeln ausgenommen.
 
 ### Was du mit der Modellwahl freigibst
 
@@ -81,7 +84,7 @@ Bei aktiver Modelltrennung kannst du zwei Schalter unabhängig voneinander einsc
 
 Zum Verlauf gehören neben Nachrichten und Zusammenfassungen auch bereits übermittelte Tool-Ergebnisse (einschließlich Shell- und Subagenten-Ergebnissen), Dokumentauszüge, Bilder, eingeblendete Erinnerungen und Ausschnitte anderer Sessions. Frühere Angaben zu Profil, Tools, Computer, Repository-Regeln und Skills können ebenfalls enthalten sein. Kontext- und Medienlimits begrenzen, was das Modell tatsächlich erhält.
 
-Auch dauerhaft gespeicherte Kontextnotizen, der Status offener Rückfragen und Freigabeanfragen sowie nach dem Wechsel eintreffende Shell-Ergebnisse dieser Session können für das neue Modell sichtbar sein. Der Wechsel ändert weder die Vertraulichkeit der Session noch erteilt er Zugriffsrechte. Geschützte Eingaben bleiben verborgen. Andere Sessions, private Erinnerungen und Profilfelder werden nicht neu zugänglich.
+Auch dauerhaft gespeicherte Kontextnotizen, der Status offener Rückfragen und Freigabeanfragen sowie nach dem Wechsel eintreffende Shell-Ergebnisse dieser Session können für das neue Modell sichtbar sein. Der Wechsel erteilt keine zusätzlichen Zugriffsrechte. Geschützte Eingaben bleiben verborgen. Andere Sessions, private Erinnerungen und Profilfelder werden nicht neu zugänglich.
 
 Subagenten arbeiten in eigenen Sessions. Der Hauptchat erhält ihre Ergebnisse und Rückfragen, nicht automatisch ihren gesamten Verlauf. Je nach [Modellvorgabe](provider-und-modelle.md#standardmodelle-und-sessionvorlagen) übernimmt ein Subagent das aktive Modell bei der nächsten Anweisung oder verwendet ein separat gewähltes Modell bis zum Auftragsende. Auch ein vom Hauptchat übernommenes Adaptive-Profil wählt für jeden neuen Teilauftrag separat. Ein neues Modell kann den bisherigen Subagentenverlauf einschließlich Bildern erhalten. Die Berechtigungsgrenzen bleiben bestehen.
 
@@ -93,13 +96,13 @@ Für einen privaten Verlauf wählt MatoLoop kein anderes, nicht freigegebenes ö
 
 ### Vertraulichkeit der Session festlegen
 
-Unter **Session > Session-Einstellungen > Vertraulichkeit** stufst du den gesamten Verlauf als **Privat** oder **Öffentlich** ein. Beim ersten Senden übernimmt die Session die wirksame Einstufung des gewählten Modells, sofern du sie nicht vorher ausdrücklich gesetzt hast. Spätere Modellwechsel ändern sie nicht. Die Einstufung erscheint nicht mehr an einzelnen Nachrichten und teilt die Session nicht mit anderen Nutzern.
+Unter **Session > Session-Einstellungen > Vertrauensstufe** stufst du den gesamten Verlauf als **Privat** oder **Öffentlich** ein. Beim ersten Senden übernimmt die Session die wirksame Einstufung des gewählten Modells, sofern du sie nicht vorher ausdrücklich gesetzt hast. Spätere Wechsel richten sich nach den [Einstellungen zur Modelltrennung](#vertrauenslevel-und-datenfreigabe). Die Einstufung teilt die Session nicht mit anderen Nutzern.
 
 Private Modelle können eigene Sessions beider Einstufungen mit normalen Leserechten nutzen. Öffentliche Modelle erhalten automatisch nur öffentliche Sessions, einschließlich Titel und Vorschauen. Das gezielte Lesen einer anderen privaten Session oder eine Suche/Auflistung einschließlich privater Sessions benötigt **Vertrauliche Daten lesen**. Öffentliche Modelle sollen private Sessions nur auf ausdrückliche Nutzeranfrage einbeziehen. Die eigene aktuelle Session bleibt durch deine Modellwahl freigegeben.
 
 Beim gezielten Lesen kann der freigegebene Ausschnitt auch gewöhnliche Tool-Ergebnisse und Dateiverweise enthalten. Die Freigabe für diese Session erlaubt weder die Suche in weiteren privaten Chats noch das Öffnen der genannten Dateien. Dafür gelten eigene Berechtigungen.
 
-Neue Erinnerungen aus privaten Sessions sind beim Abruf nur für private Modelle sichtbar; öffentliche Sessions erzeugen für beide Modellbereiche sichtbare Erinnerungen. Bereits erzeugte Erinnerungen werden beim Umstellen nicht verändert. **Privat → Öffentlich** betrifft auch den bisherigen Verlauf und verlangt eine Bestätigung. **Öffentlich → Privat** holt bereits übertragene Daten nicht zurück.
+Neue Erinnerungen aus privaten Sessions sind beim Abruf nur für private Modelle sichtbar; öffentliche Sessions erzeugen für beide Modellbereiche sichtbare Erinnerungen. Bereits erzeugte Erinnerungen werden beim Umstellen nicht verändert. Eine manuelle Umstellung von **Privat → Öffentlich** verlangt eine Bestätigung. **Öffentlich → Privat** holt bereits übertragene Daten nicht zurück.
 
 Wenn du die Session bewusst auf **Öffentlich** umstellst, kannst du auch bei aktiver Modellsperre ein öffentliches Chatmodell wählen. Das geht in der Oberfläche nur, wenn die Auswahlliste sichtbar ist.
 

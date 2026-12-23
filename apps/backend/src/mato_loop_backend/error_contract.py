@@ -508,7 +508,7 @@ _MESSAGES = {
     "session.modelUnavailable": "The selected model is unavailable.",
     "adaptive.classificationFailed": "The task could not be classified. Check the classifier or select a direct model.",
     "session.modelSelectionRequired": "Choose a model explicitly before continuing. No replacement was selected automatically.",
-    "session.privateModelRequired": "Choose a private chat model to continue this private session.",
+    "session.privateModelRequired": "Choose a private chat model to continue this session.",
     "session.messageNotFound": "The chat message was not found.",
     "session.automationOutputLinked": "The chat session is an automation output target.",
     "session.automationOutputRequired": "The chat session is required by an automation.",

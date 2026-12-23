@@ -47,12 +47,21 @@
             <div class="text-caption app-muted">Lege für jeden Provider fest, ob seine Modelle als privat oder öffentlich gelten. Bei aktiver Modelltrennung gelten dafür getrennte Tool-Rechte, Erinnerungen und persönliche Profilangaben.</div>
           </div>
         </div>
-        <q-toggle dense :model-value="generalSettings.modelTrustEnabled" class="col-12 col-sm-auto" color="primary" aria-label="Modelltrennung" :disable="pageLoading || generalSettings.saving || loadFailed" @update:model-value="toggleModelTrust('modelTrustEnabled', $event)" />
+        <q-toggle dense :model-value="generalSettings.modelTrustEnabled" class="col-12 col-sm-auto" color="primary" aria-label="Modelltrennung" :disable="trustSettingsDisabled" @update:model-value="saveModelTrust('modelTrustEnabled', $event)" />
         <template v-if="generalSettings.modelTrustEnabled">
-          <div v-for="option in sessionTrustOptions" :key="option.key" class="col-12 row items-center no-wrap q-gutter-md">
-            <div class="col">{{ option.label }}</div>
-            <q-toggle dense color="primary" :aria-label="option.label" :model-value="generalSettings[option.key]"
-              :disable="pageLoading || generalSettings.saving || loadFailed" @update:model-value="toggleModelTrust(option.key, $event)" />
+          <div v-for="group in modelSwitchSettings" :key="group.key" class="col-12 row items-center q-col-gutter-sm">
+            <div class="col-12 col-sm">
+              <div class="text-weight-medium">{{ group.label }}</div>
+              <div class="text-caption app-muted">{{ group.hint }}</div>
+            </div>
+            <AppSelect class="col-12 col-sm-5" outlined emit-value map-options :aria-label="group.label"
+              :model-value="generalSettings[group.key]" :options="group.options"
+              :disable="trustSettingsDisabled" @update:model-value="saveModelTrust(group.key, $event)" />
+          </div>
+          <div class="col-12 row items-center no-wrap q-gutter-md">
+            <div class="col">{{ hideSessionTrustLabel }}</div>
+            <q-toggle dense color="primary" :aria-label="hideSessionTrustLabel" :model-value="generalSettings.hideSessionTrust"
+              :disable="trustSettingsDisabled" @update:model-value="saveModelTrust('hideSessionTrust', $event)" />
           </div>
         </template>
       </q-card-section>
@@ -384,9 +393,28 @@ const { confirm } = useConfirm()
 const providers = useProviderStore()
 const auth = useAuthStore()
 const generalSettings = useGeneralSettingsStore()
-const sessionTrustOptions = [
-  { key: 'blockPublicChatInPrivateSessions', label: 'Öffentliche Chatmodelle für private Sessions sperren' },
-  { key: 'hideSessionTrust', label: 'Vertraulichkeit in den Session-Einstellungen ausblenden' }
+const hideSessionTrustLabel = 'Vertrauensstufe in den Session-Einstellungen ausblenden'
+const modelSwitchSettings = [
+  {
+    key: 'publicModelSwitch',
+    label: 'Wechsel von privaten zu öffentlichen Modellen',
+    hint: '„Verhindern“ sperrt den Wechsel zu einem öffentlichen Modell, wenn die Session oder das aktuelle Modell privat ist.',
+    options: [
+      { value: 'allow', label: 'Erlauben' },
+      { value: 'warn', label: 'Warnen' },
+      { value: 'block', label: 'Verhindern' }
+    ]
+  },
+  {
+    key: 'sessionTrustOnSwitch',
+    label: 'Vertrauensstufe der Session bei Modellwechsel',
+    hint: 'Beim Wechsel zwischen privat und öffentlich gilt die neue Einstufung für den gesamten bisherigen Verlauf.',
+    options: [
+      { value: 'keep', label: 'Beibehalten' },
+      { value: 'private', label: 'Nur auf privat umstellen' },
+      { value: 'follow', label: 'An Modell anpassen' }
+    ]
+  }
 ]
 const usage = useTokenUsageStore()
 const dialogOpen = ref(false)
@@ -405,6 +433,7 @@ const modelToggleLoading = reactive({})
 const modelSearch = reactive({})
 const pageLoading = ref(true)
 const loadFailed = ref(false)
+const trustSettingsDisabled = computed(() => pageLoading.value || generalSettings.saving || loadFailed.value)
 const providerListLoaded = ref(false)
 const listedProviders = ref([])
 const listedModels = ref([])
@@ -509,9 +538,9 @@ async function togglePersonalProviders(enabled) {
   }
 }
 
-async function toggleModelTrust(key, enabled) {
+async function saveModelTrust(key, value) {
   try {
-    await generalSettings.saveSettings({ [key]: enabled })
+    await generalSettings.saveSettings({ [key]: value })
     $q.notify({ type: 'positive', message: 'Einstellung gespeichert.' })
   } catch { /* Central API toast. */ }
 }

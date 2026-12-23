@@ -78,23 +78,31 @@ it('keeps global and personal lists and creation scopes separate when switching 
       expect(root.querySelector('.provider-card-list')).toBeNull()
       expect(root.textContent).not.toContain('Provider hinzufügen')
       const trustToggle = await vi.waitUntil(() => root.querySelector('[aria-label="Modelltrennung"]:not(.disabled)'))
-      for (const [label, key] of [
-        ['Öffentliche Chatmodelle für private Sessions sperren', 'blockPublicChatInPrivateSessions'],
-        ['Vertraulichkeit in den Session-Einstellungen ausblenden', 'hideSessionTrust']
+      for (const [label, key, value] of [
+        ['Verhindern', 'publicModelSwitch', 'block'],
+        ['An Modell anpassen', 'sessionTrustOnSwitch', 'follow'],
+        ['Vertrauensstufe in den Session-Einstellungen ausblenden', 'hideSessionTrust', true]
       ]) {
-        api.put.mockResolvedValueOnce({ data: { [key]: true } })
-        root.querySelector(`[aria-label="${label}"]`).click()
-        await vi.waitFor(() => expect(useAuthStore(pinia)[key]).toBe(true))
-        expect(api.put).toHaveBeenLastCalledWith('/general-settings', { [key]: true })
+        api.put.mockResolvedValueOnce({ data: { [key]: value } })
+        if (key === 'hideSessionTrust') root.querySelector(`[aria-label="${label}"]`).click()
+        else {
+          const index = key === 'publicModelSwitch' ? 0 : 1
+          root.querySelectorAll('[role="combobox"]')[index].click()
+          const option = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes(label)))
+          option.click()
+        }
+        await vi.waitFor(() => expect(useAuthStore(pinia)[key]).toBe(value))
+        expect(api.put).toHaveBeenLastCalledWith('/general-settings', { [key]: value })
       }
       api.put.mockClear().mockResolvedValueOnce({ data: { modelTrustEnabled: false, publicBaseUrl: 'https://mato.test' } }).mockRejectedValueOnce(new Error('offline'))
       trustToggle.click()
-      await vi.waitFor(() => expect(root.textContent).not.toContain('private Sessions sperren'))
+      await vi.waitFor(() => expect(root.querySelector('[role="combobox"]')).toBeNull())
+      expect(root.textContent).not.toContain('Vertrauensstufe in den Session-Einstellungen ausblenden')
       expect(api.put).toHaveBeenCalledWith('/general-settings', { modelTrustEnabled: false })
       await vi.waitUntil(() => !trustToggle.classList.contains('disabled'))
       trustToggle.click()
       await vi.waitFor(() => expect(api.put).toHaveBeenCalledTimes(2))
-      expect(useAuthStore(pinia).modelTrustEnabled).toBe(false)
+      expect(useAuthStore(pinia)).toMatchObject({ modelTrustEnabled: false, publicModelSwitch: 'block', sessionTrustOnSwitch: 'follow', hideSessionTrust: true })
       tabs.find((tab) => tab.textContent.includes('Verwaltung')).click()
       await vi.waitFor(() => expect(root.textContent).toContain('Team'))
     } else {

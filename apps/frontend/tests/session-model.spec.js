@@ -31,7 +31,7 @@ it('resolves each agent override above session and effective defaults', () => {
   const auth = useAuthStore()
   auth.hideSessionTrust = true
   expect(sessionModel(session, providers, 'plan').modelId).toBe('plan-model')
-  auth.blockPublicChatInPrivateSessions = true
+  auth.publicModelSwitch = 'block'
   expect(sessionModel(session, providers, 'plan').modelSelectionError).toBe('session.privateModelRequired')
   auth.modelTrustEnabled = false
   expect(sessionModel(session, providers, 'plan').modelId).toBe('plan-model')

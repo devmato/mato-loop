@@ -74,7 +74,7 @@ it.each([[true, false], [false, false], [true, true]])('edits session trust with
   }) }).use(pinia).use(Quasar, quasarOptions)
   app.mount(root)
   if (!enabled || hidden) {
-    expect(root.textContent).not.toContain('Vertraulichkeit')
+    expect(root.textContent).not.toContain('Vertrauensstufe')
     return
   }
   root.querySelector('.q-field__native').click()
@@ -99,12 +99,12 @@ it.each(['override', 'removed'])('lets the compact model menu return to the inhe
   root = document.createElement('div')
   document.body.append(root)
   app = createApp({ render: () => h(SessionSettingsFields, {
-    session: { trustLevel: 'private', agentProfileId: 'agent', sessionProfile: { agentModels: { agent: { modelId, reasoningEffort: 'high' } } } },
+    session: { trustLevel: modelId === 'override' ? 'public' : 'private', agentProfileId: 'agent', sessionProfile: { agentModels: { agent: { modelId, reasoningEffort: 'high' } } } },
     fields: ['model'], compact: true, onUpdate: update
   }) })
   app.use(createPinia()).use(Quasar, { components: { QSelect, QIcon, QItem, QItemLabel, QItemSection } })
   const providers = useProviderStore()
-  useAuthStore().blockPublicChatInPrivateSessions = true
+  useAuthStore().publicModelSwitch = 'block'
   providers.providers = [{ id: 'provider', name: 'Local', enabled: true }]
   providers.modelDefaults = { defaultModelId: 'default' }
   providers.models = [

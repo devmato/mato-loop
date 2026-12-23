@@ -272,7 +272,7 @@ def test_send_message_http_response_accepts_nested_message(monkeypatch) -> None:
 
     user = _user()
     session = ChatSession(
-        id=uuid4(), user_id=user.id, title="Test", preferred_execution_agent_id=uuid4()
+        id=uuid4(), user_id=user.id, title="Test", preferred_execution_agent_id=uuid4(), trust_level="private"
     )
     run = AgentRun(
         id=uuid4(),
@@ -329,6 +329,7 @@ def test_send_message_http_response_accepts_nested_message(monkeypatch) -> None:
     assert response.json() == {
         "runId": str(run.id),
         "agentProfileId": None,
+        "sessionTrustLevel": "private",
         "modelName": None,
         "activeDurationMs": 0,
         "activeDurationRunning": False,
@@ -3608,21 +3609,31 @@ async def test_attachment_only_message_starts_run(monkeypatch) -> None:
     assert result["message"]["content"] == ""
 
 
-@pytest.mark.parametrize("separate, block, trust", [(True, False, "private"), (True, True, "private"),
-                                                  (False, True, "private"), (True, True, "public")])
-async def test_session_can_switch_to_public_model(monkeypatch, separate, block, trust) -> None:
+@pytest.mark.parametrize("separate, switch, mode, trust, source, target, expected", [
+    (True, "block", "keep", "private", None, "public", "blocked"),
+    (True, "block", "follow", "public", "private", "public", "blocked"),
+    (True, "block", "private", "public", None, "public", "public"),
+    (False, "block", "follow", "private", "private", "public", "private"),
+    (True, "allow", "follow", "private", "private", "public", "public"),
+    (True, "warn", "private", "private", "private", "public", "private"),
+    (True, "warn", "private", "public", "public", "private", "private"),
+    (True, "warn", "keep", "public", "public", "private", "public"),
+    (True, "warn", "follow", "private", "public", "public", "private"),
+])
+async def test_session_model_switch(monkeypatch, separate, switch, mode, trust, source, target, expected) -> None:
     user = _user()
     provider = LlmProviderConfig(name="Cloud", adapter_type="openai-compatible")
-    public_model = ModelConfig(provider_id=provider.id, model_id="public")
-    settings = AiSettings(providers=[provider], models=[public_model])
-    general = GeneralSettings(modelTrustEnabled=separate, blockPublicChatInPrivateSessions=block)
+    selected = ModelConfig(provider_id=provider.id, model_id="selected", trust_level=target)
+    original = ModelConfig(provider_id=provider.id, model_id="original", trust_level=source)
+    settings = AiSettings(providers=[provider], models=[original, selected])
+    general = GeneralSettings(modelTrustEnabled=separate, publicModelSwitch=switch, sessionTrustOnSwitch=mode)
     monkeypatch.setattr(SettingsStore, "load_optional", AsyncMock(side_effect=lambda db, kind, **kw: general if kind is GeneralSettings else None))
     session = ChatSession(
         id=uuid4(),
         user_id=user.id,
         title="Privat gestartet",
         trust_level=trust,
-        model_config_id=None,
+        model_config_id=original.id if source else None,
         memory_mode="disabled",
     )
     monkeypatch.setattr(
@@ -3634,15 +3645,15 @@ async def test_session_can_switch_to_public_model(monkeypatch, separate, block, 
     db.scalar.side_effect = [session.id, session, False, None]
     db.scalars.return_value = MagicMock(all=lambda: [])
 
-    payload = SessionUpdateRequest(model_id=public_model.id)
-    if separate and block and trust == "private":
+    payload = SessionUpdateRequest(model_id=selected.id)
+    if expected == "blocked":
         with pytest.raises(ApiError, match="session.privateModelRequired"):
             await update_session(session.id, payload, user, db)
         db.commit.assert_not_awaited()
         return
     await update_session(session.id, payload, user, db)
 
-    assert session.model_config_id == public_model.id
+    assert (session.model_config_id, session.trust_level) == (selected.id, expected)
 
 
 async def test_session_can_override_reasoning_effort() -> None:

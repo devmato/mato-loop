@@ -107,7 +107,10 @@ from mato_loop_backend.settings import (
     load_effective_integrations,
     load_effective_tools,
 )
-from mato_loop_backend.settings.effective import filter_agent_profile_integrations
+from mato_loop_backend.settings.effective import (
+    filter_agent_profile_integrations,
+    session_model_trust,
+)
 from mato_loop_backend.settings.models import (
     BUILD_PROFILE_ID,
     INTERACTIVE_PROFILE_ID,
@@ -388,9 +391,15 @@ class AgentRuntime:
             raise AgentRunError("agentProfile.selectedUnavailable") from exc
         if not profile.enabled:
             raise AgentRunError("agentProfile.selectedUnavailable")
-        ai_settings = prepared_session_ai if prepared_session_ai is not None else apply_session_ai(
-            await load_effective_ai(db, chat_session.user_id), chat_session, profile.id
-        )
+        if prepared_session_ai is not None:
+            ai_settings = prepared_session_ai
+        else:
+            settings = await load_effective_ai(db, chat_session.user_id)
+            switching = (agent_profile_id_override is not None and profile_id != chat_session.agent_profile_id
+                         and model_id_override is None and automation_run is None)
+            ai_settings = apply_session_ai(
+                settings, chat_session, profile.id, previous=session_model_trust(settings, chat_session) if switching else None,
+            )
         model_id = model_id_override or ai_settings.default_model_id
         if model_id_override is None and ai_settings._model_selection_error:
             raise AgentRunError(ai_settings._model_selection_error)
@@ -805,7 +814,9 @@ class AgentRuntime:
             raise AgentRunError("agentProfile.selectedUnavailable") from exc
         if not profile.enabled:
             raise AgentRunError("agentProfile.selectedUnavailable")
-        ai = apply_session_ai(await load_effective_ai(db, session.user_id), session, profile_id)
+        ai = apply_session_ai(await load_effective_ai(db, session.user_id), session, profile_id, previous=run.trust_level)
+        if ai._model_selection_error:
+            raise AgentRunError(ai._model_selection_error)
         model = agent_run_support._model_for_id(ai, ai.default_model_id)
         provider = agent_run_support._provider_for_model(ai, model) if model is not None else None
         if model is None or provider is None:
@@ -836,7 +847,7 @@ class AgentRuntime:
         await db.commit()
         await run_events.publish(run.id, {
             "type": "run.profile.updated", "runId": str(run.id),
-            "agentProfileId": str(profile_id), "modelName": run.model_name,
+            "agentProfileId": str(profile_id), "modelName": run.model_name, "sessionTrustLevel": session.trust_level,
         })
         return True
 

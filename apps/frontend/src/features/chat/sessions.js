@@ -11,6 +11,10 @@ import { noteSessionTranscriptAvailable } from 'src/utils/performance-diagnostic
 import { errorDescriptor } from 'src/utils/api-errors'
 import { SESSION_PAGE_SIZE, ACTIVE_TITLE_GENERATION_STATUSES, compareMessages, mergeMessages, sessionStateAfterMutation } from 'src/features/chat/model'
 import { useSessionTabsStore } from './session-tabs-store'
+import { modelSwitchPolicy } from './session-model'
+import { useConfirm } from 'src/composables/confirm'
+import { useProviderStore } from 'src/features/providers/store'
+import { useSessionTemplateStore } from 'src/features/settings/session-templates-store'
 import { MAX_SESSION_TABS_LIMIT, useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 
 const summarySyncs = new WeakMap()
@@ -870,6 +874,30 @@ export const sessionsActions = {
     },
     async updateActive(patch, { draftOnly = false } = {}) {
       if (this.loading || this.sessionVerifying || this.cachedTranscript) return
+      if (['session_profile', 'model_id', 'agent_profile_id', 'session_template_id'].some(key => Object.hasOwn(patch, key))) {
+        const session = this.activeContext
+        const agent = this.activeAgentProfileId
+        const template = patch.session_template_id && useSessionTemplateStore().templates.find(item => item.id === patch.session_template_id)
+        const target = template ? { ...template, sessionProfile: template } : { ...session }
+        if (Object.hasOwn(patch, 'model_id')) target.modelId = patch.model_id
+        if (patch.session_profile) target.sessionProfile = typeof patch.session_profile === 'function'
+          ? patch.session_profile(session.sessionProfile) : patch.session_profile
+        const profile = template?.startAgentId || patch.agent_profile_id || agent
+        const policy = modelSwitchPolicy(session, useProviderStore(), agent)
+        if (policy.blocked(target, profile)) return
+        const { warn, trustLevel } = policy.transition(target, profile)
+        if (warn) {
+          let message = session.id ? 'Das öffentliche Modell kann den bisherigen Verlauf dieser Session erhalten.'
+            : 'Deine Nachrichten werden an ein öffentliches Modell gesendet.'
+          if (trustLevel === 'public' && session.trustLevel === 'private') {
+            message += ' Die gesamte Session wird öffentlich und ist für öffentliche Modelle in anderen Sessions auffindbar.'
+          }
+          const accepted = await useConfirm().confirm(message, 'Zu einem öffentlichen Modell wechseln?', { okLabel: 'Modell wechseln' })
+          if (!accepted || session !== this.activeContext || agent !== this.activeAgentProfileId) return
+        }
+        // Existing sessions are classified by the server when the selection takes effect.
+        if (!this.current && trustLevel && session.trustLevel) session.trustLevel = trustLevel
+      }
       if (this.current) {
         const sessionId = this.current.id
         const profileSelection = Object.hasOwn(patch, 'agent_profile_id') || Object.hasOwn(patch, 'session_template_id')

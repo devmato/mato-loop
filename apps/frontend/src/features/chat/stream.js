@@ -155,9 +155,11 @@ export const streamActions = {
         this.runAgentProfileId = payload.agentProfileId
         this.streamModelName = payload.modelName
         this.streamModelSelection = null
-        this.updateCachedSession(sessionId, (session) => ({ ...session, agentProfileId: payload.agentProfileId }))
+        const selection = { agentProfileId: payload.agentProfileId }
+        if (payload.sessionTrustLevel) selection.trustLevel = payload.sessionTrustLevel
+        this.updateCachedSession(sessionId, session => ({ ...session, ...selection }))
         if (this.current?.id === sessionId) {
-          this.current.agentProfileId = payload.agentProfileId
+          Object.assign(this.current, selection)
           if (this.current.activeRun?.id === runId) {
             this.current.activeRun.agentProfileId = payload.agentProfileId
             this.current.activeRun.modelName = payload.modelName

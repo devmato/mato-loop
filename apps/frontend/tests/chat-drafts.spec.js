@@ -12,9 +12,13 @@ const { api } = vi.hoisted(() => ({
 }))
 
 vi.mock('src/boot/axios', () => ({ api }))
+const confirmSwitch = vi.hoisted(() => vi.fn())
+vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm: confirmSwitch }) }))
 vi.mock('src/utils/notifications', async (importOriginal) => ({ ...await importOriginal(), notifyError: vi.fn() }))
 
 import { useChatStore } from '../src/features/chat/store'
+import { useAuthStore } from '../src/stores/auth'
+import { useProviderStore } from '../src/stores/providers'
 import { buildChatTranscript, chatMessageText } from '../src/features/chat/transcript'
 import { useUserPreferencesStore } from '../src/features/settings/user-preferences-store'
 import { buildAttachmentFormData, MAX_ATTACHMENT_DRAFT_BYTES } from '../src/features/chat/attachments'
@@ -864,6 +868,30 @@ describe('chat drafts', () => {
     resolvePatch({ data: { id: 'session-1', agentProfileId: 'agent-b' } })
     await saving
     expect(chat.activeAgentProfileId).toBe('agent-c')
+  })
+
+  it('warns once before switching to a public profile and respects cancellation and blocking', async () => {
+    const chat = useChatStore()
+    const auth = useAuthStore()
+    const providers = useProviderStore()
+    providers.providers = [{ id: 'provider', enabled: true }]
+    providers.models = ['private', 'public'].map(id => ({ id, providerId: 'provider', enabled: true, effectiveTrustLevel: id }))
+    chat.current = { id: 'session', agentProfileId: 'a', trustLevel: 'private', modelId: 'private',
+      sessionProfile: { agentModels: { b: { modelId: 'public' } } } }
+    chat.selectedSessionId = 'session'
+    auth.sessionTrustOnSwitch = 'follow'
+    confirmSwitch.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const select = () => chat.updateActive({ agent_profile_id: 'b' }, { draftOnly: true })
+    await select()
+    expect(chat.activeAgentProfileId).toBe('a')
+    expect(confirmSwitch.mock.calls[0][0]).toContain('gesamte Session wird öffentlich')
+    auth.publicModelSwitch = 'block'
+    await select()
+    expect(chat.activeAgentProfileId).toBe('a')
+    auth.publicModelSwitch = 'warn'
+    await select()
+    expect(chat.activeAgentProfileId).toBe('b')
+    expect(confirmSwitch).toHaveBeenCalledTimes(2)
   })
 
   it('applies queued model and reasoning edits to the latest saved profile', async () => {

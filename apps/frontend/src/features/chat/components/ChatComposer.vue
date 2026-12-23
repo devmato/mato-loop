@@ -253,7 +253,7 @@ import { recorderErrorMessage, useAudioRecorder } from 'src/features/chat/audio-
 import { apiErrorMessage } from 'src/utils/api-errors'
 import { clipboardAttachmentFiles } from 'src/features/chat/attachment-drafts'
 import { formatAttachmentDuration } from 'src/features/files/attachments'
-import { sessionModel } from '../session-model'
+import { modelSwitchPolicy, sessionModel } from '../session-model'
 import CommandList from 'src/features/commands/CommandList.vue'
 import { parseWebSessionCommand } from 'src/features/commands/web-session'
 import VoicePanel from 'src/features/voice/VoicePanel.vue'
@@ -563,9 +563,11 @@ function handleComposerKeydown(event) {
     if (agentProfiles.loading) return
     const { agentIds, keyboardAgentIds } = props.session?.sessionProfile ?? {}
     const switchIds = keyboardAgentIds ?? agentIds
-    const agents = agentProfiles.agents.filter((agent) => !switchIds || switchIds.includes(agent.id))
-    if (agents.length < 2) return
     const current = chat.activeAgentProfileId || agentProfiles.defaultAgentProfileId
+    const policy = modelSwitchPolicy(props.session, providers, current)
+    const agents = agentProfiles.agents.filter(agent => (!switchIds || switchIds.includes(agent.id))
+      && !policy.blocked(props.session, agent.id))
+    if (agents.length < 2) return
     const index = agents.findIndex((agent) => agent.id === current)
     if (keyboardAgentIds && index === -1) return
     void chat.updateActive({ agent_profile_id: agents[(index + 1) % agents.length].id }, { draftOnly: true })

@@ -5,7 +5,7 @@ import { useAuthStore } from 'stores/auth'
 export const useGeneralSettingsStore = defineStore('general-settings', {
   state: () => ({
     publicBaseUrl: null, effectivePublicBaseUrl: '', publicUrlSource: 'automatic',
-    modelTrustEnabled: true, blockPublicChatInPrivateSessions: false, hideSessionTrust: false,
+    modelTrustEnabled: true, publicModelSwitch: 'warn', sessionTrustOnSwitch: 'private', hideSessionTrust: false,
     agentAutoUpdateEnabled: false, backgroundCompactionEnabled: true, warnChatInteractivePreview: false,
     warnFileHtmlPreview: true, debugStorageBudgetMb: null, loading: false, loaded: false, loadFailed: false, saving: false
   }),
@@ -14,7 +14,8 @@ export const useGeneralSettingsStore = defineStore('general-settings', {
       Object.assign(this, data, { loaded: true })
       Object.assign(useAuthStore(), {
         modelTrustEnabled: this.modelTrustEnabled,
-        blockPublicChatInPrivateSessions: this.blockPublicChatInPrivateSessions,
+        publicModelSwitch: this.publicModelSwitch,
+        sessionTrustOnSwitch: this.sessionTrustOnSwitch,
         hideSessionTrust: this.hideSessionTrust,
         warnChatInteractivePreview: this.warnChatInteractivePreview,
         warnFileHtmlPreview: this.warnFileHtmlPreview

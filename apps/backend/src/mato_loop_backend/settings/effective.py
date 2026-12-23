@@ -45,28 +45,54 @@ from mato_loop_backend.settings.store import SettingsStore
 if TYPE_CHECKING:
     from mato_loop_backend.models import ChatSession
 
-def apply_session_ai(settings: AiSettings, session: ChatSession, profile_id: UUID | None = None) -> AiSettings:
-    from mato_loop_backend.providers.reasoning import reasoning_profile
-    from mato_loop_backend.providers.settings_service import available_model, retired_model
+def _session_choices(settings: AiSettings, session: ChatSession, configuration: SessionProfileSnapshot, agent_id: UUID):
+    from mato_loop_backend.providers.settings_service import retired_model
 
-    effective = settings.model_copy(deep=True)
-    configuration = SessionProfileSnapshot.model_validate(session.session_profile or {})
-    agent_id = profile_id or session.agent_profile_id
     override = configuration.agent_models.get(agent_id) or ChatModelOverride()
     profile_override = settings.profile_models.get(agent_id) or ChatModelOverride()
     choices = (override, ChatModelOverride(model_id=session.model_config_id, reasoning_effort=session.reasoning_effort),
                profile_override, ChatModelOverride(model_id=settings.default_model_id, reasoning_effort=settings.reasoning_effort))
     valid = [index for index, choice in enumerate(choices) if choice.model_id is None or not retired_model(settings, choice.model_id)]
     selected = next((index for index in valid if choices[index].model_id is not None), None)
-    effective.default_model_id = choices[selected].model_id if selected is not None else None
-    model = available_model(settings, effective.default_model_id)
+    return choices, valid, selected
+
+
+def _chat_destination(settings: AiSettings, model_id: UUID | None):
+    from mato_loop_backend.providers.settings_service import available_model
+
+    model = available_model(settings, model_id)
     provider = next((item for item in settings.providers if model and item.id == model.provider_id), None)
+    return model, provider
+
+
+def session_model_trust(settings: AiSettings, session: ChatSession) -> TrustLevel | None:
+    configuration = SessionProfileSnapshot.model_validate(session.session_profile or {})
+    choices, _, selected = _session_choices(settings, session, configuration, session.agent_profile_id)
+    if selected is None:
+        return None
+    model, provider = _chat_destination(settings, choices[selected].model_id)
+    return effective_model_trust(provider, model) if model and provider else None
+
+
+def apply_session_ai(
+    settings: AiSettings, session: ChatSession, profile_id: UUID | None = None, *, previous: TrustLevel | None = None,
+) -> AiSettings:
+    """Resolve chat settings. Only an explicit switch supplies the previous model class."""
+    from mato_loop_backend.providers.reasoning import reasoning_profile
+
+    effective = settings.model_copy(deep=True)
+    configuration = SessionProfileSnapshot.model_validate(session.session_profile or {})
+    agent_id = profile_id or session.agent_profile_id
+    choices, valid, selected = _session_choices(settings, session, configuration, agent_id)
+    effective.default_model_id = choices[selected].model_id if selected is not None else None
+    model, provider = _chat_destination(settings, effective.default_model_id)
+    target = effective_model_trust(provider, model) if model and provider else None
     effective._model_selection_error = None
-    if selected is not None and provider and model and effective_model_trust(provider, model) == TrustLevel.PUBLIC:
+    if selected is not None and target == TrustLevel.PUBLIC:
         private = session.trust_level == TrustLevel.PRIVATE
         # A default or a fallback after retirement is not an explicit session choice.
         fallback = selected >= 2 or any(index not in valid for index in range(selected))
-        if private and settings._block_public_chat_in_private_sessions:
+        if settings._public_model_switch == "block" and (private or previous == TrustLevel.PRIVATE):
             effective._model_selection_error = "session.privateModelRequired"
         elif agent_id in configuration.model_reselection_agent_ids or (private and fallback):
             effective._model_selection_error = "session.modelSelectionRequired"
@@ -87,6 +113,11 @@ def apply_session_ai(settings: AiSettings, session: ChatSession, profile_id: UUI
             profile = None
         if profile is None or effective.reasoning_effort not in profile.options:
             effective.reasoning_effort = None
+    if previous is not None and target is not None and previous != target:
+        if settings._session_trust_on_switch == "follow" or (
+            settings._session_trust_on_switch == "private" and target == TrustLevel.PRIVATE
+        ):
+            session.trust_level = target.value
     return effective
 
 
@@ -224,7 +255,8 @@ async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal
 
     general = await SettingsStore.load_optional(db, GeneralSettings) or GeneralSettings()
     instance._background_compaction_enabled = general.background_compaction_enabled
-    instance._block_public_chat_in_private_sessions = general.model_trust_enabled and general.block_public_chat_in_private_sessions
+    instance._public_model_switch = general.public_model_switch if general.model_trust_enabled else "allow"
+    instance._session_trust_on_switch = general.session_trust_on_switch if general.model_trust_enabled else "keep"
     if not general.model_trust_enabled:
         for provider in instance.providers:
             provider.trust_level = TrustLevel.PRIVATE

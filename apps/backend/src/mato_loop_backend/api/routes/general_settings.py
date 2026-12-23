@@ -30,7 +30,8 @@ def _payload(settings: GeneralSettings, request: Request) -> dict:
         "effectivePublicBaseUrl": effective,
         "publicUrlSource": source,
         "modelTrustEnabled": settings.model_trust_enabled,
-        "blockPublicChatInPrivateSessions": settings.block_public_chat_in_private_sessions,
+        "publicModelSwitch": settings.public_model_switch,
+        "sessionTrustOnSwitch": settings.session_trust_on_switch,
         "hideSessionTrust": settings.hide_session_trust,
         "agentAutoUpdateEnabled": settings.agent_auto_update_enabled,
         "backgroundCompactionEnabled": settings.background_compaction_enabled,
@@ -66,7 +67,7 @@ async def update_general_settings(
     if "agent_auto_update_enabled" in payload.model_fields_set:
         settings.agent_auto_update_enabled = payload.agent_auto_update_enabled
     for field in (
-        "block_public_chat_in_private_sessions", "hide_session_trust",
+        "public_model_switch", "session_trust_on_switch", "hide_session_trust",
         "background_compaction_enabled", "warn_chat_interactive_preview", "warn_file_html_preview",
     ):
         if field in payload.model_fields_set:

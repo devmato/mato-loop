@@ -1255,6 +1255,10 @@ class UserAgentProfilesSettings(SettingsDocument):
     profiles: list[CustomAgentProfile] = Field(default_factory=list, max_length=20)
 
 
+PublicModelSwitch = Literal["allow", "warn", "block"]
+SessionTrustOnSwitch = Literal["keep", "private", "follow"]
+
+
 class GeneralSettings(SettingsDocument):
     settings_key = "general"
 
@@ -1262,7 +1266,8 @@ class GeneralSettings(SettingsDocument):
     default_timezone: str = "Europe/Berlin"
     public_base_url: str | None = Field(default=None, max_length=2083, alias="publicBaseUrl")
     model_trust_enabled: StrictBool = Field(default=True, alias="modelTrustEnabled")
-    block_public_chat_in_private_sessions: StrictBool = Field(default=False, alias="blockPublicChatInPrivateSessions")
+    public_model_switch: PublicModelSwitch = Field(default="warn", alias="publicModelSwitch")
+    session_trust_on_switch: SessionTrustOnSwitch = Field(default="private", alias="sessionTrustOnSwitch")
     hide_session_trust: StrictBool = Field(default=False, alias="hideSessionTrust")
     agent_auto_update_enabled: StrictBool = Field(default=False, alias="agentAutoUpdateEnabled")
     background_compaction_enabled: StrictBool = Field(default=True, alias="backgroundCompactionEnabled")
@@ -1272,6 +1277,15 @@ class GeneralSettings(SettingsDocument):
 
     model_config = ConfigDict(populate_by_name=True)
     _normalize_public_url = field_validator("public_base_url", mode="before")(normalize_public_base_url)
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_public_model_switch(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or "public_model_switch" in value or "publicModelSwitch" in value:
+            return value
+        if value.get("block_public_chat_in_private_sessions") is True or value.get("blockPublicChatInPrivateSessions") is True:
+            return {**value, "public_model_switch": "block"}
+        return value
 
     @property
     def debug_storage_budget_bytes(self) -> int:
@@ -1462,7 +1476,8 @@ class AiSettings(AiProviderSettings, ModelDefaults):
     """Resolved runtime inventory and defaults; not a persisted settings document."""
     title_vision_fallback_enabled: bool = True
     _model_selection_error: Literal["session.privateModelRequired", "session.modelSelectionRequired"] | None = PrivateAttr(default=None)
-    _block_public_chat_in_private_sessions: bool = PrivateAttr(default=False)
+    _public_model_switch: PublicModelSwitch = PrivateAttr(default="allow")
+    _session_trust_on_switch: SessionTrustOnSwitch = PrivateAttr(default="keep")
     _background_compaction_enabled: bool = PrivateAttr(default=False)
 
 

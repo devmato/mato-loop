@@ -67,7 +67,7 @@ import { useIntegrationStore } from 'stores/integrations'
 import { useProviderStore } from 'stores/providers'
 import { apiErrorMessage } from 'src/utils/api-errors'
 import { modelReasoningEffortOptions, reasoningEffortLabel } from 'src/features/providers/model-runtime'
-import { privateChatOnly, sessionModel } from '../session-model'
+import { modelSwitchPolicy, sessionModel } from '../session-model'
 import { useSessionTemplateStore } from 'src/features/settings/session-templates-store'
 import { useAuthStore } from 'src/features/auth/store'
 import { useConfirm } from 'src/composables/confirm'
@@ -103,7 +103,7 @@ const hasSessionFields = computed(() => SESSION_FIELDS.some(has))
 const hasLlmFields = computed(() => LLM_FIELDS.some(has))
 const templateId = computed(() => props.session?.sessionProfile?.templateId || props.session?.sessionTemplateId || null)
 const templateOptions = computed(() => {
-  const options = templates.templates.map((item) => ({
+  const options = templates.templates.filter(item => !switchPolicy.value.blocked({ ...item, sessionProfile: item }, item.startAgentId)).map((item) => ({
     label: `${item.name}${item.scope === 'personal' ? ' (Persönlich)' : ''}`,
     value: item.id
   }))
@@ -115,8 +115,12 @@ const templateOptions = computed(() => {
 const displayedAgentProfileId = computed(() => (
   props.agentProfileId || props.session?.agentProfileId || agentProfiles.defaultAgentProfileId
 ))
+const switchPolicy = computed(() => modelSwitchPolicy(props.session, providers, displayedAgentProfileId.value))
 const agentProfileOptions = computed(() => {
-  const options = agentProfiles.agents.filter((agent) => !props.session?.sessionProfile?.agentIds || props.session.sessionProfile.agentIds.includes(agent.id)).map((agent) => ({
+  const options = agentProfiles.agents.filter(agent => (
+    (!props.session?.sessionProfile?.agentIds || props.session.sessionProfile.agentIds.includes(agent.id))
+    && !switchPolicy.value.blocked(props.session, agent.id)
+  )).map((agent) => ({
     label: agent.name,
     value: agent.id,
     icon: 'smart_toy',
@@ -185,10 +189,8 @@ const executionAgentMessage = computed(() => {
 })
 const effectiveSelection = computed(() => sessionModel(props.session, providers, displayedAgentProfileId.value))
 const effectiveModelId = computed(() => effectiveSelection.value.modelId)
-const modelSelectionOptions = computed(() => {
-  const options = providers.selectionOptions(true)
-  return privateChatOnly(props.session) ? options.filter(option => option.trustLevel === 'private') : options
-})
+const modelSelectionOptions = computed(() => switchPolicy.value.options)
+const allowInheritedModel = computed(() => !switchPolicy.value.blocked({ ...props.session, sessionProfile: null }, displayedAgentProfileId.value))
 const selectedModelOption = computed(() => modelSelectionOptions.value.find((item) => item.value === effectiveModelId.value))
 const selectedModelLabel = computed(() => selectedModelOption.value?.primaryLabel || selectedModelOption.value?.label || 'Modell wählen')
 const selectedModelConfig = computed(() => providers.models.find((model) => model.id === effectiveModelId.value))
@@ -345,7 +347,7 @@ const AgentField = defineComponent(() => () => h(AppSelect, selectProps({
 }))
 const ModelField = defineComponent(() => () => h(AppSelect, selectProps({
   modelValue: effectiveModelId.value,
-  options: props.compact ? [{ label: 'Standardmodell verwenden', value: null }, ...modelSelectionOptions.value] : modelSelectionOptions.value,
+  options: props.compact && allowInheritedModel.value ? [{ label: 'Standardmodell verwenden', value: null }, ...modelSelectionOptions.value] : modelSelectionOptions.value,
   label: props.compact ? undefined : 'Modell',
   'aria-label': 'Modell auswählen',
   dropdownIcon: props.compact ? 'expand_more' : undefined,
@@ -354,7 +356,7 @@ const ModelField = defineComponent(() => () => h(AppSelect, selectProps({
   class: props.compact ? 'composer-select composer-model col-auto rounded-borders q-px-sm' : undefined,
   hint: props.compact ? undefined : modelAvailable.value ? 'Modell für diesen Agenten in dieser Session.' : modelWarning.value,
   persistentHint: !props.compact,
-  clearable: !props.compact,
+  clearable: !props.compact && allowInheritedModel.value,
   'onUpdate:modelValue': selectModel
 }), {
   prepend: () => selectedModelOption.value && h(QIcon, {
@@ -448,8 +450,8 @@ const MemoryField = defineComponent(() => () => h(AppSelect, selectProps({
 const TrustField = defineComponent(() => () => h(AppSelect, selectProps({
   modelValue: sessionTrust.value,
   options: [{ label: 'Privat', value: 'private' }, { label: 'Öffentlich', value: 'public' }],
-  label: 'Vertraulichkeit',
-  hint: 'Gilt für den gesamten Verlauf und neue Erinnerungen. Die Modellwahl bleibt unabhängig.',
+  label: 'Vertrauensstufe',
+  hint: 'Gilt für den gesamten Verlauf und neue Erinnerungen.',
   'onUpdate:modelValue': selectTrust
 })))
 const WebSearchField = defineComponent(() => () => h(AppSelect, selectProps({

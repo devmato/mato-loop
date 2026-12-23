@@ -393,9 +393,11 @@ Native Anthropic Messages requests use [five-minute prompt caching](https://plat
 
 ### Model selection and session history
 
-Selecting a chat model, including explicitly switching to a profile with its own model, authorizes that destination to receive **this session's retained history** without another prompt. It does not reclassify the session. Model separation is a best-effort control on new access, not isolation between models in one conversation. A separate provider configuration, account or endpoint does not isolate that history either.
+Selecting a chat model, including explicitly switching to a profile with its own model, authorizes that destination to receive **this session's retained history** without a separate data grant. Model separation is a best-effort control on new access, not isolation between models in one conversation. A separate provider configuration, account or endpoint does not isolate that history either.
 
-With model separation enabled, `blockPublicChatInPrivateSessions` restricts the session and profile chat selection to private models for private sessions. It does not govern explicit run overrides, original-model retries or helpers. `hideSessionTrust` only hides the session classification field. Both instance settings default to off.
+With model separation enabled, `publicModelSwitch` allows a private-to-public switch (`allow`), warns once in the UI (`warn`, default), or excludes public chat models whenever the session or current model is private (`block`). The backend enforces the block, including profile changes that take effect at send time. An enabled legacy `blockPublicChatInPrivateSessions` maps to `block`.
+
+When a deliberate chat selection changes model class, `sessionTrustOnSwitch` preserves the session classification (`keep`), changes it only to private (`private`, default), or adopts the new class in both directions (`follow`). The classification covers the entire session, not existing memories. Opening a session, resolving the same class, explicit run overrides, original-model retries and helpers do not trigger this rule. `hideSessionTrust` only hides the manual control. Disabling model separation preserves these settings but suspends their effects.
 
 The selected model can also receive this session's maintained context, safe status details for pending requests, and eligible background shell results that finish after a switch. This does not transfer permissions or expose protected input.
 

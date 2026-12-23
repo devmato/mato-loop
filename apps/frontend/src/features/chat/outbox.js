@@ -633,7 +633,11 @@ export const outboxActions = {
             const updateActivity = session => {
               if (!message.createdAt) return session
               const latest = previous => Date.parse(previous) > Date.parse(message.createdAt) ? previous : message.createdAt
-              return { ...session, lastUserMessageAt: latest(session.lastUserMessageAt), lastMessageAt: latest(session.lastMessageAt) }
+              return {
+                ...session, lastUserMessageAt: latest(session.lastUserMessageAt), lastMessageAt: latest(session.lastMessageAt),
+                ...(data.sessionTrustLevel ? { trustLevel: data.sessionTrustLevel } : {}),
+                ...(data.agentProfileId ? { agentProfileId: data.agentProfileId } : {})
+              }
             }
             this.updateCachedSession(entry.sessionId, updateActivity)
             if (this.current?.id === entry.sessionId && this.selectedSessionId === entry.sessionId) {
