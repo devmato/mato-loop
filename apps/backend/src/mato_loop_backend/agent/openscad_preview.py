@@ -21,7 +21,6 @@ from mato_loop_backend.providers.base import (
     MAX_PROVIDER_IMAGE_BYTES,
     select_provider_media,
 )
-from mato_loop_backend.settings.models import TrustLevel
 
 
 async def verify_preview(
@@ -32,7 +31,6 @@ async def verify_preview(
     session: ChatSession,
     records: list[Message],
     projected_messages: list[dict[str, Any]],
-    tool_trust_level: TrustLevel,
     analyze_image_batch: Callable[..., Awaitable[str]] | None,
 ) -> str:
     try:
@@ -45,12 +43,6 @@ async def verify_preview(
     if isinstance(render_payload, dict):
         verification = {"status": "unavailable"}
         requests = [item for item in records if is_current_user_record(item)][-3:]
-        source_trust = (
-            TrustLevel.PRIVATE
-            if tool_trust_level == TrustLevel.PRIVATE
-            or any(item.trust_level == TrustLevel.PRIVATE.value for item in requests)
-            else TrustLevel.PUBLIC
-        )
         references = []
         reference_inputs = []
         if contact_sheet is not None and analyze_image_batch is not None:
@@ -58,7 +50,7 @@ async def verify_preview(
             image_bytes = len(contact_sheet)
             parallel = {str(item.id) for item in records if getattr(item, "_parallel_history", False)}
             attachment_records = {
-                str(attachment.id): (attachment, record.trust_level)
+                str(attachment.id): attachment
                 for record in records if str(record.id) not in parallel
                 for attachment in model_attachments(record)
             }
@@ -69,12 +61,11 @@ async def verify_preview(
                 max_bytes=max(0, MAX_PROVIDER_IMAGE_BYTES - image_bytes),
             )
             for selected_reference in selected_references:
-                record = attachment_records.get(
+                attachment = attachment_records.get(
                     str(selected_reference.attachment.get("id") or "")
                 )
-                if record is None:
+                if attachment is None:
                     continue
-                attachment, attachment_trust = record
                 try:
                     reference = await attachment_service.read_image(
                         attachment, session.id, current_only=True
@@ -93,8 +84,6 @@ async def verify_preview(
                         ),
                     }
                 )
-                if attachment_trust == TrustLevel.PRIVATE.value:
-                    source_trust = TrustLevel.PRIVATE
             try:
                 remaining_request_characters = OPENSCAD_VISION_REQUEST_MAX_CHARACTERS
                 recent_requests = []
@@ -124,7 +113,6 @@ async def verify_preview(
                             ensure_ascii=False,
                         )
                     ],
-                    source_trust,
                     OPENSCAD_VISION_SYSTEM_PROMPT,
                     max_output_tokens=512,
                 )

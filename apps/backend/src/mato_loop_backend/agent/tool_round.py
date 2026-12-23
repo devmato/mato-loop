@@ -657,7 +657,7 @@ async def execute_tool_batch(
             if call.name in {"read", "webfetch", "render_openscad"}:
                 tool_context.media, analyze_image_batch = media_model_handlers(
                     db=db, run=run, session=session, ai_settings=ai_settings,
-                    model=model, provider=provider, model_trust_level=trust_level,
+                    model=model, provider=provider,
                     runtime_settings=runtime_settings, tool_settings=tool_settings, question=media_question,
                     tool_phase={"tool": call.name, "toolLabel": tool_label, "toolDisplay": display,
                                 "toolCallId": call.id, "index": index, "total": len(calls)},
@@ -777,7 +777,7 @@ async def execute_tool_batch(
                 payload = json.loads(content)
                 payload["error"].setdefault("params", {})["reason"] = approval_resolution["denial_reason"]
                 content = json.dumps(payload, ensure_ascii=False)
-            if metadata.get("privateIntegrationData") is True:
+            if metadata.get("privateIntegrationData") is True and session.parent_session_id is not None:
                 session.private_integration_data_used = True
             attachments = tool_result.attachments
             file_actions = tool_result.file_actions
@@ -790,7 +790,7 @@ async def execute_tool_batch(
                 content = await verify_preview(
                     content, attachments, run=run, session=session,
                     records=records, projected_messages=projection.messages,
-                    tool_trust_level=tool_trust, analyze_image_batch=analyze_image_batch,
+                    analyze_image_batch=analyze_image_batch,
                 )
                 # Preview bytes are consumed by inline verification, not session artifacts.
                 attachments = ()

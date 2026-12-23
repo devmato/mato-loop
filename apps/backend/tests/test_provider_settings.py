@@ -1394,7 +1394,7 @@ async def test_removing_private_override_does_not_expose_history_to_public_sessi
 
     await ProviderSettingsService.delete_model(db, settings, None, private.id)
 
-    assert apply_session_ai(settings, session)._model_selection_required
+    assert apply_session_ai(settings, session)._model_selection_error == "session.modelSelectionRequired"
 
 
 @pytest.mark.parametrize("scope", ["instance", "personal"])

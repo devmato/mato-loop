@@ -17,6 +17,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 import mato_loop_backend.agent.runtime as mock_agent_runtime
 import mato_loop_backend.agent.summarization as mock_agent_summarization
 import mato_loop_backend.agent.titles as mock_agent_titles
+import mato_loop_backend.apns as mock_apns
 import mato_loop_backend.notifications as mock_notifications
 import mato_loop_backend.sessions.message_queue as message_queue
 import mato_loop_backend.tools.personal_integrations as personal_integrations
@@ -96,10 +97,9 @@ async def native_database(request, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "data_dir", tmp_path)
     monkeypatch.setattr(config, "embedding_enabled", False)
     monkeypatch.setattr(config, "web_push_enabled", False)
-    _mock_value = factory
-    for _mock_target in (mock_agent_runtime, mock_agent_summarization, mock_agent_titles, mock_web_push, mock_notifications, message_queue):
-        monkeypatch.setattr(_mock_target, 'AsyncSessionFactory', _mock_value)
-    monkeypatch.setattr(subagents, "AsyncSessionFactory", factory)
+    for module in (mock_agent_runtime, mock_agent_summarization, mock_agent_titles, mock_web_push,
+                   mock_apns, mock_notifications, message_queue, subagents):
+        monkeypatch.setattr(module, "AsyncSessionFactory", factory)
     async with admin.begin() as db:
         await db.execute(CreateSchema(schema))
     try:

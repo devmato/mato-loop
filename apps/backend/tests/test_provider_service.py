@@ -363,8 +363,8 @@ async def test_complete_validates_and_transports_direct_audio_and_video(monkeypa
 
     monkeypatch.setattr(service_module, "chat_completions", fake_chat_completions)
     inputs = [
-        ProviderMediaInput(0, b"RIFFaudio", "audio/wav", "private", "audio"),
-        ProviderMediaInput(0, b"video", "video/mp4", "private", "video"),
+        ProviderMediaInput(0, b"RIFFaudio", "audio/wav", "audio"),
+        ProviderMediaInput(0, b"video", "video/mp4", "video"),
     ]
 
     await ProviderService.complete(
@@ -413,9 +413,7 @@ async def test_complete_rejects_native_media_on_unsupported_transport(
             model=model,
             messages=[{"role": "user", "content": "Test"}],
             tools=[],
-            media_inputs=[
-                ProviderMediaInput(0, b"media", mime_type, "public", modality)
-            ],
+            media_inputs=[ProviderMediaInput(0, b"media", mime_type, modality)],
         )
 
     assert exc_info.value.public_code == "provider.modelCapabilityUnavailable"
@@ -435,7 +433,7 @@ async def test_complete_rejects_unconfigured_or_oversized_native_media(
         model_id="audio",
         input_modalities={"text", "audio"},
     )
-    media = ProviderMediaInput(0, b"audio", "audio/wav", "public", "audio")
+    media = ProviderMediaInput(0, b"audio", "audio/wav", "audio")
 
     with pytest.raises(ProviderError) as unsupported:
         await ProviderService.complete(
@@ -1232,11 +1230,7 @@ async def test_projection_accepts_bounded_transient_images() -> None:
     projected, media = await service_module._provider_projection(
         [{"role": "user", "content": "PDF page 1"}],
         modalities=frozenset({"image"}),
-        media_inputs=[
-            ProviderMediaInput(
-                0, data, trust_level=TrustLevel.PUBLIC.value, mime_type="image/png"
-            )
-        ],
+        media_inputs=[ProviderMediaInput(0, data, "image/png")],
     )
 
     assert projected == [{"role": "user", "content": "PDF page 1"}]
@@ -1244,23 +1238,12 @@ async def test_projection_accepts_bounded_transient_images() -> None:
     assert media[0].message_index == 0
     assert base64.b64decode(media[0].data_url.split(",", 1)[1]) == data
 
-    _projected, private_media = await service_module._provider_projection(
-        [{"role": "user", "content": "PDF page 1"}],
-        modalities=frozenset({"image"}),
-        media_inputs=[
-            ProviderMediaInput(
-                0, data, trust_level=TrustLevel.PRIVATE.value, mime_type="image/png"
-            )
-        ],
-    )
-    assert len(private_media) == 1
-
     with pytest.raises(ProviderError) as exc_info:
         await service_module._provider_projection(
             [{"role": "user", "content": "Frames"}],
             modalities=frozenset({"image"}),
             media_inputs=[
-                ProviderMediaInput(0, data, "image/png", TrustLevel.PUBLIC.value)
+                ProviderMediaInput(0, data, "image/png")
                 for _ in range(service_module.MAX_PROVIDER_IMAGES + 1)
             ],
         )
@@ -1279,7 +1262,7 @@ async def test_projection_combines_persisted_and_direct_images_with_shared_limit
         {"role": "assistant", "content": "Ephemeral tool-result image; not saved."},
     ]
     original = deepcopy(messages)
-    image = ProviderMediaInput(1, data, "image/png", "private")
+    image = ProviderMediaInput(1, data, "image/png")
     provider = LlmProviderConfig(
         name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False,
         config={"base_url": "https://llm.test/v1", "api_type": api_type},
@@ -1309,7 +1292,7 @@ async def test_projection_combines_persisted_and_direct_images_with_shared_limit
     monkeypatch.setattr(service_module, "MAX_PROVIDER_IMAGE_BYTES", len(data) * 2)
     with pytest.raises(ProviderError) as error:
         await ProviderService.prepare_request(**{
-            **options, "media_inputs": [replace(image, trust_level="invalid")],
+            **options, "media_inputs": [replace(image, message_index=len(messages))],
         })
     assert error.value.code == "provider.configurationInvalid"
     with pytest.raises(ProviderError) as error:
@@ -1342,14 +1325,7 @@ async def test_projection_accepts_and_downsizes_mpo_images_for_provider() -> Non
     _projected, media = await service_module._provider_projection(
         [{"role": "user", "content": "Großes Bild"}],
         modalities=frozenset({"image"}),
-        media_inputs=[
-            ProviderMediaInput(
-                0,
-                buffer.getvalue(),
-                trust_level=TrustLevel.PUBLIC.value,
-                mime_type="image/jpeg",
-            )
-        ],
+        media_inputs=[ProviderMediaInput(0, buffer.getvalue(), "image/jpeg")],
     )
 
     normalized = base64.b64decode(media[0].data_url.split(",", 1)[1])
@@ -2421,7 +2397,7 @@ async def test_output_budget_large_native_media_has_only_explicit_caps(
         messages=[{"role": "user", "content": "Inspect"}], tools=[], max_output_tokens=helper,
         media_inputs=[ProviderMediaInput(
             0, b"a" * (17 * 1024 * 1024),
-            "audio/wav" if modality == "audio" else "video/mp4", "private", modality,
+            "audio/wav" if modality == "audio" else "video/mp4", modality,
         )],
     )
     budget = result.provider_data["output_budget"]
@@ -2680,7 +2656,7 @@ async def test_prepare_is_local_and_matches_transmitted_request(monkeypatch, ada
         tool_choice="required", prompt_cache_key="test-session",
         target_trust_level=TrustLevel.PRIVATE, reasoning_effort=ReasoningEffort.NONE,
         media_inputs=[ProviderMediaInput(
-            message_index=1, data=_png_bytes(), mime_type="image/png", trust_level="private",
+            message_index=1, data=_png_bytes(), mime_type="image/png",
         )],
     )
     prepared = await ProviderService.prepare_request(**options)

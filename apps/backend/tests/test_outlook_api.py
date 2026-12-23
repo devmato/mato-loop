@@ -11,7 +11,9 @@ import httpx
 import pytest
 from fastapi import Depends, FastAPI, Response
 from sqlalchemy import create_engine, delete, select
+from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
 from mato_loop_backend import outlook
 from mato_loop_backend.agent import loop, runtime
@@ -27,7 +29,6 @@ from mato_loop_backend.auth.sessions import (
 )
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session
-from mato_loop_backend.db.session import engine as db_engine
 from mato_loop_backend.integrations.microsoft365 import adapter
 from mato_loop_backend.models import (
     AgentRun,
@@ -516,7 +517,8 @@ async def test_outlook_revision_uses_shared_runtime_and_removes_internal_session
         previousDraft="Let me check.",
         replyInstructions="Check earlier mail and make it warmer.",
     )
-    async with AsyncSessionFactory() as db:
+    engine = create_async_engine(get_runtime_config().database_url, poolclass=NullPool)
+    async with engine.connect() as connection, AsyncSessionFactory(bind=connection) as db:
         db.add(UserAccount(id=owner, username=f"outlook-{owner}", is_active=True))
         await db.commit()
         try:
@@ -535,7 +537,6 @@ async def test_outlook_revision_uses_shared_runtime_and_removes_internal_session
         finally:
             await db.execute(delete(UserAccount).where(UserAccount.id == owner))
             await db.commit()
-            await db_engine.dispose()
     if scenario == "cancel":
         fetch.assert_not_awaited()
         return

@@ -113,7 +113,6 @@ async def _fork_session(
         **{key: deepcopy(getattr(source, key)) for key in (
             "model_config_id", "session_profile", "agent_profile_id", "reasoning_effort", "memory_mode",
             "trust_level", "web_search_policy", "preferred_execution_agent_id", "current_directory",
-            "private_integration_data_used",
             "workspace_mode", "coding_workspace",
         )},
     )

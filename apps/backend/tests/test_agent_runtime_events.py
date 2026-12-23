@@ -418,6 +418,18 @@ async def test_delegated_children_parallel_normal_lifecycle(monkeypatch, delegat
         assert metadata["delegationCeiling"]["toolNames"] == ["question", "web_search", "write_file"]
 
 
+async def test_private_integration_marks_child_update_not_parent(monkeypatch, delegated_runtime):
+    session, parent, objects, databases, delegate = delegated_runtime
+    session.trust_level = "public"
+    monkeypatch.setattr(AgentRuntime, "_execute_loop", AsyncMock())
+    await delegate(tasks=[{"description": "Check", "prompt": "Check the calendar"}])
+    child, = subagents._children[parent.id].values()
+    objects[ChatSession, child.session_id].private_integration_data_used = True
+    await finish_delegated_children(session, parent, databases[0])
+    update = databases[0].add.call_args.args[0]
+    assert update.trust_level == TrustLevel.PRIVATE and not session.private_integration_data_used
+
+
 async def test_parallel_children_use_exact_parent_temp_inputs_without_approval(monkeypatch, delegated_runtime):
     session, parent, objects, databases, delegate = delegated_runtime
     agent = ExecutionAgent(id=parent.execution_agent_id, user_id=session.user_id, home_directory="/work",

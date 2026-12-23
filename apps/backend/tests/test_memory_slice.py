@@ -1234,7 +1234,8 @@ async def test_dreaming_queue_fits_sources_using_loaded_runtime_safety(monkeypat
     ]
     db = AsyncMock(spec=AsyncSession)
     db.execute.return_value = Mock(all=Mock(return_value=[(session.id, session.user_id)]))
-    db.scalar.side_effect = [session, False, MemoryDreamState(session_id=session.id), None]
+    db.execute.return_value.one_or_none.return_value = (MemoryDreamState(session_id=session.id), messages[-1].id)
+    db.scalar.side_effect = [session, None]
     monkeypatch.setattr(DreamingService, "_next_messages", AsyncMock(return_value=messages))
     monkeypatch.setattr(
         "mato_loop_backend.memory.dreaming.load_effective_ai",

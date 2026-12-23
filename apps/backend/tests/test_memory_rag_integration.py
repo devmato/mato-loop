@@ -297,6 +297,20 @@ async def test_episode_rag_is_immediate_without_embedding_or_dreaming() -> None:
             query=marker, semantic_enabled=False, anchor_only=True, distinct_sessions=False,
         )
         assert [item.anchor_message_id for item in remaining.references] == [detail.id]
+
+        # A stale chunk can still match the vector exactly, even after its source was cleared.
+        vector = [1.0] + [0.0] * (ACTIVE_EMBEDDING_PROFILE.dimensions - 1)
+        for item in await db.scalars(select(MessageSearchChunk).where(
+            MessageSearchChunk.message_id.in_([message.id, detail.id])
+        )):
+            item.status = MemoryEmbeddingStatus.READY.value
+            item.vector = vector
+        await db.flush()
+        semantic = await EpisodeRetrievalService.retrieve(
+            db, owner_id=user.id, current_session_id=current_session.id, readable_by=TrustLevel.PUBLIC,
+            query=uuid4().hex, query_embedding=vector, max_semantic_distance=0.0, anchor_only=True, distinct_sessions=False,
+        )
+        assert [item.anchor_message_id for item in semantic.references] == [detail.id]
         await db.rollback()
 
 
@@ -646,6 +660,11 @@ async def test_project_session_index_uses_latest_eligible_message() -> None:
         assert len(result.items) == 10
         assert result.items[0].latest_message_id == corrected_anchor.id
         assert result.has_more
+        recent = await EpisodeRetrievalService.recent(
+            db, owner_id=owner.id, current_session_id=current.id, project_id=project.id,
+            full_sessions_only=True, readable_by=TrustLevel.PRIVATE, limit=1,
+        )
+        assert [ref.anchor_message_id for ref in recent.references] == [corrected_anchor.id]
         await db.rollback()
 
 

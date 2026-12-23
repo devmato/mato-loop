@@ -82,7 +82,7 @@ async def count_chat_tokens(
     key = (provider.id, base_url, provider.credential_id, request.model)
     if _unavailable_until.get(key, 0) > time.monotonic():
         return None
-    payload = chat_token_count_payload(request)
+    payload = await asyncio.to_thread(chat_token_count_payload, request)
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     retry_after = 60
     try:

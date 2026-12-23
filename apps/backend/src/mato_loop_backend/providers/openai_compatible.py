@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -1027,12 +1028,12 @@ async def chat_completions(
     headers = {"Content-Type": "application/json", **(extra_headers or {})}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    body = _chat_body(
-        request, direct_thinking_options=_direct_thinking_options(base_url)
+    body = await asyncio.to_thread(
+        _chat_body, request, direct_thinking_options=_direct_thinking_options(base_url)
     )
     url = f"{base_url.rstrip('/')}/chat/completions"
     if request.observe_body:
-        request.observe_body(body)
+        await request.observe_body(body)
     diagnostic = request.begin_http_diagnostic()
     async with httpx.AsyncClient(timeout=request.timeout, headers={"User-Agent": f"MatoLoop/{__version__}"}) as client:
         if not request.stream:
@@ -1156,11 +1157,11 @@ async def responses_api(
     redact_errors: bool = False,
     read_reported_usage: ReportedUsageReader | None = None,
 ) -> ProviderResult:
-    body = _responses_body(request, extra_body)
+    body = await asyncio.to_thread(_responses_body, request, extra_body)
     codex = request.continuation_scope.get("adapterType") == "openai-codex"
     redact_errors = redact_errors or codex
     if request.observe_body:
-        request.observe_body(body)
+        await request.observe_body(body)
     async with httpx.AsyncClient(timeout=request.timeout, headers={"User-Agent": f"MatoLoop/{__version__}"}) as client:
         if not request.stream:
             diagnostic = request.begin_http_diagnostic()

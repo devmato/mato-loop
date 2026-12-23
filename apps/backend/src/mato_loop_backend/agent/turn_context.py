@@ -163,14 +163,14 @@ async def build_turn_context(
 
     async def count_request(prepared) -> int | None:
         nonlocal token_ratio
-        fingerprint = prepared.input_token_fingerprint if counting_available else None
+        fingerprint = await prepared.token_fingerprint() if counting_available else None
         if fingerprint in server_counts:
             return server_counts[fingerprint]
         counted = await ProviderService.count_input_tokens(
             db, provider=request_options["provider"], prepared=prepared,
         )
         if counted is not None:
-            fingerprint = fingerprint or prepared.input_token_fingerprint
+            fingerprint = fingerprint or await prepared.token_fingerprint()
             if fingerprint is not None:
                 server_counts[fingerprint] = counted
                 token_ratio = counted / max(1, prepared.estimated_input_tokens)
@@ -200,7 +200,7 @@ async def build_turn_context(
             if counted is not None:
                 return counted
         if counting_available:
-            fingerprint = prepared.input_token_fingerprint
+            fingerprint = await prepared.token_fingerprint()
             if fingerprint in server_counts:
                 return server_counts[fingerprint]
             return math.ceil(prepared.estimated_input_tokens * token_ratio)
@@ -331,11 +331,11 @@ async def build_turn_context(
                     raise ContextError("agent.contextWindowExceeded")
                 projection.estimated_input_tokens = final_count
                 projection.input_token_source = "server"
-                projection.counted_input_fingerprint = prepared.input_token_fingerprint
+                projection.counted_input_fingerprint = await prepared.token_fingerprint()
         elif usage_calibration == "applied" and projection.estimated_input_tokens != prepared.estimated_input_tokens:
             # fit_observations already calibrated the final candidate, without the base headroom.
             projection.input_token_source = "usage-calibrated"
-            projection.counted_input_fingerprint = prepared.input_token_fingerprint
+            projection.counted_input_fingerprint = await prepared.token_fingerprint()
         projection.prepared_request = prepared
         projection.media_evictions = set(media_evictions)
         projection.preparation.update(preparation, usageCalibration="server-count" if counting_available else usage_calibration)

@@ -18,7 +18,6 @@ from mato_loop_backend.providers.settings_service import provider as model_provi
 from mato_loop_backend.settings import (
     AiSettings,
     ReasoningEffort,
-    TrustLevel,
     effective_model_pseudonymization,
     effective_model_trust,
     load_effective_ai,
@@ -135,8 +134,6 @@ async def resolve_adaptive(
     target, effort = targets[role]
     provider = model_provider(ai, target.provider_id)
     trust = effective_model_trust(provider, target)
-    if continuation and host.get("shellJobSessionId") and session.trust_level == TrustLevel.PUBLIC and trust != TrustLevel.PUBLIC:
-        raise AgentRunError("session.queueContextChanged")
     run.model_config_id = target.id
     run.model_name = target.name or target.model_id
     run.trust_level = trust.value

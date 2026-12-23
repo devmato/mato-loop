@@ -467,9 +467,11 @@ async def test_checkpoint_history_load_preserves_serialized_requests(request, re
                 history = await AgentRuntime._records(db, session_id, for_context=for_context)
                 if for_context and readback:
                     # The next round can see new rows and partially expired instances.
+                    db.expire(history[0], ["content"])
                     db.expire(history[-2], ["provider_data"])
                     db.expunge(history[-1])
                     history = await AgentRuntime._records(db, session_id, for_context=True, previous=history)
+                    assert history[0].content == "Search the source."
                 history = run_records(history, run)
                 covered = next(item for item in history if item.id == output_id)
                 projection = await _build_context(

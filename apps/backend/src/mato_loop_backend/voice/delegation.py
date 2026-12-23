@@ -131,8 +131,8 @@ async def submit(
         model_id = voice_model_id
         if model_id is None:
             ai = apply_session_ai(await load_effective_ai(db, source.user_id), source)
-            if ai._model_selection_required:
-                raise service.SessionServiceError(409, "session.modelSelectionRequired")
+            if ai._model_selection_error:
+                raise service.SessionServiceError(409, ai._model_selection_error)
             model_id = ai.default_model_id
             # Adaptive changes the run's target, not the session's selection.
             if route := host.get("adaptive"):

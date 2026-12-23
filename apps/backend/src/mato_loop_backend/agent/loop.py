@@ -395,10 +395,7 @@ async def execute_loop_body(
         if shell_continuation or run.execution_agent_id is not None and not delegated and not run.automation_origin:
             current_model = agent_run_support._model_for_id(ai_settings, run.model_config_id or ai_settings.default_model_id)
             current_provider = agent_run_support._provider_for_model(ai_settings, current_model) if current_model else None
-            shell_delivery_allowed = (
-                current_provider is not None and current_model is not None
-                and (chat_session.trust_level != TrustLevel.PUBLIC.value or model_trust_level == TrustLevel.PUBLIC)
-            )
+            shell_delivery_allowed = current_provider is not None and current_model is not None
             if not shell_delivery_allowed and shell_continuation:
                 raise AgentRunError("session.queueContextChanged")
             if shell_delivery_allowed:
@@ -783,7 +780,7 @@ async def execute_loop_body(
         ):
             media, _ = media_model_handlers(
                 db=db, run=run, session=chat_session, ai_settings=ai_settings,
-                model=model, provider=provider, model_trust_level=model_trust_level,
+                model=model, provider=provider,
                 runtime_settings=runtime_settings, tool_settings=tool_settings,
                 tool_phase={}, next_model_request=next_helper_request,
                 count_model_request=count_helper_request,
@@ -802,7 +799,7 @@ async def execute_loop_body(
                 media_user, AttachmentService(settings=instance_limits),
                 supports_images=media.pdf_images_enabled,
                 native_pdfs=fitting_documents(costs, remaining),
-                trust=model_trust_level, handler=media.pdf_vision,
+                handler=media.pdf_vision,
             )
             pdf_prepared = True
             if reload_pdf_attachments:

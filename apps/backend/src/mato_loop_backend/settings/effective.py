@@ -61,17 +61,16 @@ def apply_session_ai(settings: AiSettings, session: ChatSession, profile_id: UUI
     effective.default_model_id = choices[selected].model_id if selected is not None else None
     model = available_model(settings, effective.default_model_id)
     provider = next((item for item in settings.providers if model and item.id == model.provider_id), None)
-    # An inherited default is not consent to send existing private history to a public model.
-    effective._model_selection_required = bool(
-        provider and model and effective_model_trust(provider, model) == TrustLevel.PUBLIC
-        and (
-            agent_id in configuration.model_reselection_agent_ids
-            or (session.trust_level == TrustLevel.PRIVATE
-                and (settings._block_public_chat_in_private_sessions
-                     or selected >= 2 or any(index not in valid for index in range(selected))))
-        )
-    )
-    if effective._model_selection_required:
+    effective._model_selection_error = None
+    if selected is not None and provider and model and effective_model_trust(provider, model) == TrustLevel.PUBLIC:
+        private = session.trust_level == TrustLevel.PRIVATE
+        # A default or a fallback after retirement is not an explicit session choice.
+        fallback = selected >= 2 or any(index not in valid for index in range(selected))
+        if private and settings._block_public_chat_in_private_sessions:
+            effective._model_selection_error = "session.privateModelRequired"
+        elif agent_id in configuration.model_reselection_agent_ids or (private and fallback):
+            effective._model_selection_error = "session.modelSelectionRequired"
+    if effective._model_selection_error:
         effective.default_model_id = None
         effective.reasoning_effort = None
         return effective

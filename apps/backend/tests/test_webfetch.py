@@ -674,10 +674,7 @@ async def test_scan_pdf_requires_vision_and_uses_rendered_pages(monkeypatch) -> 
     async def responder(target: str, headers: dict[str, str]) -> bytes:
         return _response(document, headers={"Content-Type": "application/pdf"})
 
-    async def vision(
-        pages: list[tuple[int, bytes]], private_content: bool
-    ) -> dict[int, str]:
-        assert private_content is True
+    async def vision(pages: list[tuple[int, bytes]]) -> dict[int, str]:
         seen.extend(pages)
         return {1: "Recognized scan text"}
 

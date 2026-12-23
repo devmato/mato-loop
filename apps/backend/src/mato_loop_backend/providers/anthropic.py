@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -406,9 +407,9 @@ async def operation(
 
     async def execute() -> ProviderResult:
         input_prefix: list[str] = []
-        body = messages_body(request, input_prefix=input_prefix if request.enable_thinking else None)
+        body = await asyncio.to_thread(messages_body, request, input_prefix=input_prefix if request.enable_thinking else None)
         if request.observe_body:
-            request.observe_body(body)
+            await request.observe_body(body)
         diagnostic = request.begin_http_diagnostic()
         async with httpx.AsyncClient(timeout=request.timeout, headers=headers) as client:
             url = f"{BASE_URL}/messages"

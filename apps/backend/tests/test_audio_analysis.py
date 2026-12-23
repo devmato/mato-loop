@@ -15,10 +15,7 @@ from mato_loop_backend.agent.audio_analysis import (
 from mato_loop_backend.media.audio_processing import split_wav_audio
 from mato_loop_backend.media.processing import AttachmentProcessingError
 from mato_loop_backend.providers.settings_service import model_reference_available
-from mato_loop_backend.settings import (
-    AiSettings,
-    TrustLevel,
-)
+from mato_loop_backend.settings import AiSettings
 from mato_loop_backend.settings.models import (
     LlmProviderConfig,
     ModelConfig,
@@ -37,7 +34,7 @@ def wav_bytes(seconds=1, channels=2, rate=8_000):
 
 async def analyze(data, **kwargs):
     return await analyze_audio(
-        data, processed=await prepare_audio(data, "audio/wav", "recording.wav"), source_trust=TrustLevel.PRIVATE,
+        data, processed=await prepare_audio(data, "audio/wav", "recording.wav"),
         focus="Find approximate sung lyrics: only you",
         **kwargs,
     )

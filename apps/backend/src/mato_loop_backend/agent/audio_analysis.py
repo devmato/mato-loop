@@ -23,11 +23,7 @@ from mato_loop_backend.media.processing import (
 )
 from mato_loop_backend.providers.base import MAX_PROVIDER_AUDIO_BYTES
 from mato_loop_backend.providers.media import resolve_media_target
-from mato_loop_backend.settings.models import (
-    AiSettings,
-    ModelCapability,
-    TrustLevel,
-)
+from mato_loop_backend.settings.models import AiSettings, ModelCapability
 
 logger = logging.getLogger(__name__)
 MAX_AUDIO_ANALYSIS_BYTES = 64 * 1024 * 1024
@@ -49,7 +45,7 @@ class NativeAudioResult(BaseModel):
     segments: list[AudioEvent] = Field(min_length=1, max_length=100)
 
 
-NativeAudioHandler = Callable[[bytes, str, int, TrustLevel, str | None], Awaitable[str]]
+NativeAudioHandler = Callable[[bytes, str, int, str | None], Awaitable[str]]
 
 
 def resolve_audio_target(
@@ -73,7 +69,7 @@ async def prepare_audio(data: bytes, mime_type: str, filename: str) -> Processin
 
 
 async def analyze_audio(
-    data: bytes, *, processed: ProcessingResult, source_trust: TrustLevel,
+    data: bytes, *, processed: ProcessingResult,
     analysis_mode: AudioAnalysisMode, focus: str | None,
     native_handler: NativeAudioHandler | None,
     transcription_handler: TranscriptionHandler | None,
@@ -112,7 +108,7 @@ async def analyze_audio(
     for chunk in chunks:
         duration = chunk.end_ms - chunk.start_ms
         content = (await native_handler(
-            chunk.data, native_mime, duration, source_trust, focus,
+            chunk.data, native_mime, duration, focus,
         )).strip()
         if content.startswith("```") and content.endswith("```"):
             content = content.split("\n", 1)[-1].rsplit("```", 1)[0].strip()

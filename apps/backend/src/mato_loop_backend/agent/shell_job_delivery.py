@@ -19,7 +19,6 @@ from mato_loop_backend.models import (
 )
 from mato_loop_backend.sessions.message_queue import SHELL_RESULT
 from mato_loop_backend.sessions.state import session_work_blocked
-from mato_loop_backend.settings import TrustLevel
 from mato_loop_backend.voice.admission import active_connection, active_session_task
 
 
@@ -100,8 +99,6 @@ class ShellContinuation:
 
     def message(self, run: AgentRun, session: ChatSession) -> Message:
         self.validate_workspace(run)
-        if session.trust_level == TrustLevel.PUBLIC.value and run.trust_level != TrustLevel.PUBLIC.value:
-            raise AgentRunError("session.queueContextChanged")
         return _message(run, session, self.results)
 
 
@@ -192,9 +189,7 @@ async def deliver_round(db: AsyncSession, session: ChatSession, run: AgentRun) -
     if await db.scalar(select(ChatSession.id).where(ChatSession.id == session.id).with_for_update()) is None:
         return
     await db.refresh(session)
-    if ((session.trust_level == TrustLevel.PUBLIC.value and run.trust_level != TrustLevel.PUBLIC.value)
-            or await session_work_blocked(db, session)
-            or await active_connection(db, session.id) or await active_session_task(db, session)):
+    if await session_work_blocked(db, session) or await active_connection(db, session.id) or await active_session_task(db, session):
         await db.commit()
         return
     agent_revision = await db.scalar(select(ExecutionAgent.revision).where(

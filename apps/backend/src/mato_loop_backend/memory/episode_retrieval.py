@@ -100,7 +100,6 @@ def _candidate_filters(
         ChatSession.session_type == "chat",
         ChatSession.parent_session_id.is_(None),
         ~deleted_session_clause(),
-        *_eligible_message_filters(),
         *session_visibility_filters(readable_by),
     ]
     if current_session_id is not None:
@@ -110,6 +109,18 @@ def _candidate_filters(
     if project_id is not None:
         filters.append(ChatSession.project_id == project_id)
     return filters
+
+
+def _latest_message(*filters):
+    # Scan ix_messages_session_created backwards until the first eligible message.
+    return (
+        select(Message.id.label("message_id"), Message.created_at)
+        .where(Message.session_id == ChatSession.id, *filters)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+        .correlate(ChatSession)
+        .lateral()
+    )
 
 
 def _candidate_query():
@@ -180,17 +191,7 @@ class EpisodeRetrievalService:
     ) -> ProjectSessionIndex:
         if limit <= 0:
             raise ValueError("project session index limit must be positive")
-        latest_message = (
-            select(
-                Message.id.label("message_id"),
-                Message.created_at.label("created_at"),
-            )
-            .where(Message.session_id == ChatSession.id, *_eligible_filters())
-            .order_by(Message.created_at.desc(), Message.id.desc())
-            .limit(1)
-            .correlate(ChatSession)
-            .lateral()
-        )
+        latest_message = _latest_message(*_eligible_filters())
         rows = (
             await db.execute(
                 select(
@@ -303,17 +304,11 @@ class EpisodeRetrievalService:
     ) -> EpisodeRetrieval:
         if limit <= 0:
             raise ValueError("episode retrieval limit must be positive")
+        latest = _latest_message(*_eligible_message_filters())
         recent_candidates = (
-            select(
-                Message.id.label("message_id"),
-                func.row_number()
-                .over(
-                    partition_by=Message.session_id,
-                    order_by=(Message.created_at.desc(), Message.id.desc()),
-                )
-                .label("session_position"),
-            )
-            .join(ChatSession, ChatSession.id == Message.session_id)
+            select(latest.c.message_id, latest.c.created_at)
+            .select_from(ChatSession)
+            .join(latest, true())
             .where(
                 *_candidate_filters(
                     owner_id=owner_id,
@@ -323,6 +318,8 @@ class EpisodeRetrievalService:
                     project_id=project_id,
                 )
             )
+            .order_by(latest.c.created_at.desc(), latest.c.message_id.desc())
+            .limit(limit)
             .subquery()
         )
         rows = (
@@ -333,9 +330,7 @@ class EpisodeRetrievalService:
                     recent_candidates.c.message_id == Message.id,
                 )
                 .join(ChatSession, ChatSession.id == Message.session_id)
-                .where(recent_candidates.c.session_position == 1)
                 .order_by(Message.created_at.desc(), Message.id.desc())
-                .limit(limit)
             )
         ).all()
         references = [
@@ -430,21 +425,34 @@ class EpisodeRetrievalService:
         if overlap is not None:
             lexical_rank = lexical_rank + func.ts_rank_cd(MessageSearchChunk.search_vector, overlap, 32)
 
-        def candidate_statement(score, conditions, *, descending: bool):
+        def candidate_statement(score, conditions, *, descending: bool, max_distance: float | None = None):
             def ordering(value, created_at, chunk_id):
                 return (value.desc() if descending else value, created_at.desc(), chunk_id.desc())
 
-            ranked = (
-                select(
-                    MessageSearchChunk.id.label("chunk_id"), Message.created_at, score.label("score"),
-                    func.row_number().over(
-                        partition_by=Message.session_id,
-                        order_by=ordering(score, Message.created_at, MessageSearchChunk.id),
-                    ).label("session_position"),
-                )
+            matches = (
+                select(MessageSearchChunk.id.label("chunk_id"), Message.id.label("message_id"), score.label("score"))
                 .join(Message, Message.id == MessageSearchChunk.message_id)
                 .join(ChatSession, ChatSession.id == Message.session_id)
                 .where(*filters, *conditions)
+            )
+            if max_distance is not None:
+                # OFFSET 0 prevents PostgreSQL from inlining the distance into both the
+                # cutoff and the sort. Check message content only for matching IDs.
+                scored = matches.offset(0).subquery()
+                matches = (
+                    select(scored.c.chunk_id, scored.c.score)
+                    .join(Message, Message.id == scored.c.message_id)
+                    .where(scored.c.score <= max_distance)
+                )
+            hits = matches.where(*_eligible_message_filters()).add_columns(Message.session_id, Message.created_at).subquery()
+            ranked = (
+                select(
+                    hits.c.chunk_id, hits.c.created_at, hits.c.score,
+                    func.row_number().over(
+                        partition_by=hits.c.session_id,
+                        order_by=ordering(hits.c.score, hits.c.created_at, hits.c.chunk_id),
+                    ).label("session_position"),
+                )
                 .subquery()
             )
             # Apply both limits to narrow rows before fetching any passage text.
@@ -485,10 +493,10 @@ class EpisodeRetrievalService:
                     MessageSearchChunk.profile_fingerprint
                     == ACTIVE_EMBEDDING_PROFILE.fingerprint,
                 ]
-                if max_semantic_distance is not None:
-                    semantic_filters.append(distance <= max_semantic_distance)
                 async with db.begin_nested():
-                    semantic_rows = await db.execute(candidate_statement(distance, semantic_filters, descending=False))
+                    semantic_rows = await db.execute(candidate_statement(
+                        distance, semantic_filters, descending=False, max_distance=max_semantic_distance,
+                    ))
                 semantic = [_Candidate(*row) for row in semantic_rows]
                 semantic_used = True
                 if timings is not None:
@@ -505,7 +513,7 @@ class EpisodeRetrievalService:
             name_query = exact_name_tsquery(exact_names)
             row = (await db.execute(
                 _candidate_query()
-                .where(MessageSearchChunk.search_vector.op("@@")(name_query), *filters)
+                .where(MessageSearchChunk.search_vector.op("@@")(name_query), *filters, *_eligible_message_filters())
                 .order_by(
                     func.ts_rank_cd(MessageSearchChunk.search_vector, lexical_overlap_tsquery(cleaned_query)).desc(),
                     func.to_tsvector("simple", func.coalesce(ChatSession.title, "")).op("@@")(name_query).desc(),

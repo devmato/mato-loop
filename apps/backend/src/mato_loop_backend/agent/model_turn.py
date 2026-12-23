@@ -181,7 +181,7 @@ async def complete_model_turn(
     prepared = projection.prepared_request
     if prepared is None:
         raise RuntimeError("Chat context must be prepared before dispatch")
-    request_messages = prepared.source_messages
+    request_messages = await asyncio.to_thread(lambda: prepared.source_messages)
     correlation_id = f"model:{model_request}"
     tool_names = {
         call["id"]: call["name"]

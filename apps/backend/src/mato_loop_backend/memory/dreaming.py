@@ -460,15 +460,18 @@ def _message_time_context(message: Message) -> dict[str, Any]:
     return result
 
 
-def _serialize_messages(messages: list[Message]) -> str:
-    return "\n\n".join(
+def _serialize_message(item: Message) -> str:
+    calendar = _message_time_context(item).get("calendarDays")
+    return (
         f"MESSAGE {item.id} [{item.role.upper()}] "
         f"AT {item.created_at.astimezone(ZoneInfo('Europe/Berlin')).isoformat() if item.created_at else 'unknown'}"
-        + (" CALENDAR_DAYS " + json.dumps(_message_time_context(item)["calendarDays"], sort_keys=True)
-           if "calendarDays" in _message_time_context(item) else "")
+        + (" CALENDAR_DAYS " + json.dumps(calendar, sort_keys=True) if calendar else "")
         + f"\n{item.content}"
-        for item in messages
     )
+
+
+def _serialize_messages(messages: list[Message]) -> str:
+    return "\n\n".join(map(_serialize_message, messages))
 
 
 def _personal_evidence(message: Message) -> bool:
@@ -562,11 +565,14 @@ async def _corroborate_candidate(
 
 def _fit_message_batch(
     messages: list[Message], model: ModelConfig, *, safety_reserve_tokens: int,
+    extra_characters: int = 0,
 ) -> list[Message]:
     limit = _source_character_limit(model, safety_reserve_tokens=safety_reserve_tokens)
+    used = max(len("NEW MESSAGES\n"), extra_characters)
     last_complete_index = -1
     for index, message in enumerate(messages):
-        if len("NEW MESSAGES\n" + _serialize_messages(messages[: index + 1])) > limit:
+        used += len(_serialize_message(message)) + (2 if index else 0)
+        if used > limit:
             break
         if message.role == "assistant":
             last_complete_index = index
@@ -1289,7 +1295,7 @@ class DreamingService:
         not_due = select(MemoryDreamState.session_id).where(
             MemoryDreamState.session_id == ChatSession.id,
             MemoryDreamState.next_scheduled_at > now,
-        ).exists()
+        ).correlate(ChatSession).exists()
         filters = (
             ChatSession.memory_mode == MemoryMode.FULL.value,
             ChatSession.session_type == "chat",
@@ -1306,14 +1312,20 @@ class DreamingService:
             statement = statement.where(ChatSession.id == session_id)
         if user_id is not None:
             statement = statement.where(ChatSession.user_id == user_id)
+        answers = select(Message.id).where(
+            Message.session_id == ChatSession.id, Message.role == "assistant",
+            Message.generation_status == "completed", Message.error_code.is_(None), Message.content != "",
+        )
         if scheduled:
-            statement = statement.where(select(Message.id).where(
-                Message.session_id == ChatSession.id,
-                Message.role == "assistant",
-                Message.generation_status == "completed",
-                Message.error_code.is_(None),
-                Message.content != "",
-            ).exists())
+            statement = statement.where(answers.exists())
+        latest_answer = answers.order_by(Message.created_at.desc(), Message.id.desc()).limit(1).scalar_subquery()
+        # Keep this a separate statement after FOR UPDATE so it sees concurrent admissions.
+        recheck = (
+            select(MemoryDreamState, latest_answer).select_from(ChatSession)
+            .outerjoin(MemoryDreamState, MemoryDreamState.session_id == ChatSession.id)
+            .where(~active, ~pending, *((~not_due,) if scheduled else ()))
+            .execution_options(populate_existing=True)
+        )
         candidates = (await db.execute(statement.order_by(ChatSession.updated_at, ChatSession.id))).all()
         await db.commit()
         runs: list[MemoryDreamRun] = []
@@ -1337,12 +1349,13 @@ class DreamingService:
                 .execution_options(populate_existing=True),
             )
             run = None
-            if session is not None and not await db.scalar(
-                select(or_(active, pending, not_due) if scheduled else or_(active, pending))
-                .select_from(ChatSession).where(ChatSession.id == candidate_id)
-            ):
+            progress = None
+            if session is not None:
+                progress = (await db.execute(recheck.where(ChatSession.id == candidate_id))).one_or_none()
+            if progress is not None:
                 run = await DreamingService._enqueue_session(
                     db, session, trigger, config.memory, config.model, runtime, now, explicit=session_id is not None,
+                    state=progress[0], latest_answer_id=progress[1],
                 )
             await db.commit()
             if run is not None:
@@ -1355,10 +1368,10 @@ class DreamingService:
     async def _enqueue_session(
         db: AsyncSession, session: ChatSession, trigger: MemoryDreamTrigger, memory: MemorySettings,
         model: ModelConfig, runtime: AgentRuntimeSettings, now: datetime, *, explicit: bool,
+        state: MemoryDreamState | None, latest_answer_id: UUID | None,
     ) -> MemoryDreamRun | None:
         from mato_loop_backend.memory.session_summaries import prepare_summary
 
-        state = await db.scalar(select(MemoryDreamState).where(MemoryDreamState.session_id == session.id))
         next_check = now + timedelta(minutes=memory.dreaming_interval_minutes)
 
         def schedule_check(at: datetime) -> None:
@@ -1368,15 +1381,18 @@ class DreamingService:
                 db.add(state)
             state.next_scheduled_at = at
 
-        messages = await DreamingService._next_messages(
-            db, session.id, state.last_processed_message_id if state else None, memory.dreaming_max_batch_messages,
-        ) if memory.memory_extraction_enabled else []
-        while messages and messages[-1].role != "assistant":
-            messages.pop()
-        messages = _fit_message_batch(messages, model, safety_reserve_tokens=runtime.safety_reserve_tokens)
-        summary, summary_messages = await prepare_summary(
-            db, session, memory, model, explicit=explicit, runtime=runtime,
-        )
+        # Both procedures require an assistant-ended batch, but advance independently.
+        checkpoint = state.last_processed_message_id if state else None
+        messages = []
+        if memory.memory_extraction_enabled and latest_answer_id is not None and latest_answer_id != checkpoint:
+            messages = await DreamingService._next_messages(db, session.id, checkpoint, memory.dreaming_max_batch_messages)
+            messages = _fit_message_batch(messages, model, safety_reserve_tokens=runtime.safety_reserve_tokens)
+        summary, summary_messages = None, []
+        if (memory.session_summaries_enabled and latest_answer_id is not None
+                and str(latest_answer_id) != (session.session_summary or {}).get("coveredThroughMessageId")):
+            summary, summary_messages = await prepare_summary(
+                db, session, memory, model, explicit=explicit, runtime=runtime,
+            )
         memory_pending = bool(messages)
         if not messages:
             messages = summary_messages

@@ -26,7 +26,7 @@ from mato_loop_backend.media.video_processing import (
     extract_video_frames,
 )
 from mato_loop_backend.providers.base import MAX_PROVIDER_VIDEO_BYTES
-from mato_loop_backend.settings.models import AiSettings, TrustLevel
+from mato_loop_backend.settings.models import AiSettings
 
 logger = logging.getLogger(__name__)
 
@@ -51,11 +51,11 @@ class VisualSegment:
 
 
 NativeVideoHandler = Callable[
-    [bytes, str, bytes | None, TrustLevel, str | None],
+    [bytes, str, bytes | None, str | None],
     Awaitable[NativeVideoResult],
 ]
 FrameVisionHandler = Callable[
-    [list[VideoFrame], list[TranscriptSegment], int, TrustLevel, str | None],
+    [list[VideoFrame], list[TranscriptSegment], int, str | None],
     Awaitable[list[VisualSegment]],
 ]
 
@@ -94,7 +94,6 @@ async def analyze_video(
     data: bytes,
     *,
     info: MediaInfo,
-    source_trust: TrustLevel,
     native_handler: NativeVideoHandler | None,
     frame_handler: FrameVisionHandler | None,
     transcription_handler: TranscriptionHandler | None,
@@ -119,7 +118,7 @@ async def analyze_video(
     transcript_segments: list[TranscriptSegment] = []
 
     if native_handler is not None:
-        native = await native_handler(data, info.mime_type, audio, source_trust, focus)
+        native = await native_handler(data, info.mime_type, audio, focus)
         if not native.analysis.strip():
             logger.warning("Native video analysis returned empty content")
             raise VideoAnalysisError("video.emptyAnalysis")
@@ -182,9 +181,7 @@ async def analyze_video(
             round((time.monotonic() - transcription_started_at) * 1_000),
         )
     vision_started_at = time.monotonic()
-    visual_segments = await frame_handler(
-        frames, transcript_segments, info.duration_ms, source_trust, focus
-    )
+    visual_segments = await frame_handler(frames, transcript_segments, info.duration_ms, focus)
     logger.info(
         "Video frame analysis completed in %d ms",
         round((time.monotonic() - vision_started_at) * 1_000),

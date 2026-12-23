@@ -88,7 +88,9 @@ async def test_template_copy_and_agent_model_resolution(documents):
     documents[GeneralSettings, None] = GeneralSettings(blockPublicChatInPrivateSessions=True)
     session.trust_level = "private"
     restricted = apply_session_ai(await load_effective_ai(AsyncMock(), user_id), session)
-    assert (restricted.default_model_id, restricted._model_selection_required, restricted.title_generation_model_id) == (None, True, global_model)
+    assert (restricted.default_model_id, restricted._model_selection_error, restricted.title_generation_model_id) == (
+        None, "session.privateModelRequired", global_model,
+    )
 
 
 @pytest.mark.parametrize("session_model", [False, True])
@@ -265,7 +267,9 @@ async def test_unavailable_personal_profile_model_inherits_valid_default(documen
     ai = await load_effective_ai(db, user_id)
     fresh = apply_session_ai(ai, ChatSession(agent_profile_id=PLAN_PROFILE_ID))
     private = apply_session_ai(ai, ChatSession(agent_profile_id=PLAN_PROFILE_ID, trust_level="private"))
-    assert (fresh.default_model_id, private.default_model_id, private._model_selection_required) == (profile.id, None, True)
+    assert (fresh.default_model_id, private.default_model_id, private._model_selection_error) == (
+        profile.id, None, "session.modelSelectionRequired",
+    )
 
 
 @pytest.mark.parametrize("invalid", ["profile", "model", "tools", "reasoning"])

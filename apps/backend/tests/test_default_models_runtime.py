@@ -902,7 +902,7 @@ async def test_title_generation_routes_current_images_in_one_request(
     image_inputs = complete.await_args.kwargs["media_inputs"]
     if title_supports_images or fallback_enabled:
         assert len(image_inputs) == 1
-        assert image_inputs[0].trust_level == "private"
+        assert image_inputs[0].data == b"verified image"
         attachment_service.read_image.assert_awaited_once_with(image, session.id, current_only=True)
     else:
         assert image_inputs == []

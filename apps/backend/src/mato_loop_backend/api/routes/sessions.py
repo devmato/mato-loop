@@ -734,8 +734,7 @@ async def session_defaults(
         "modelUnavailableReason": (
             None
             if model and model.supports_tools
-            else "session.modelSelectionRequired" if ai._model_selection_required
-            else (
+            else ai._model_selection_error or (
                 "session.modelToolsUnavailable"
                 if model is not None
                 else "session.modelUnavailable"

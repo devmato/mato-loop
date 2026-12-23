@@ -92,19 +92,12 @@ def test_video_sampling_matches_requested_detail(question, expected):
 async def test_native_video_analysis_includes_audio(monkeypatch) -> None:
     monkeypatch.setattr(video_analysis, "extract_video_audio", lambda _data, *, info: b"wav")
 
-    async def native(video, mime_type, audio, trust, focus):
-        assert (video, mime_type, audio, trust, focus) == (
-            b"video",
-            "video/mp4",
-            b"wav",
-            TrustLevel.PRIVATE,
-            None,
-        )
+    async def native(video, mime_type, audio, focus):
+        assert (video, mime_type, audio, focus) == (b"video", "video/mp4", b"wav", None)
         return NativeVideoResult("Chronological analysis", True)
 
     result = await analyze_video(
         b"video", info=media_info(),
-        source_trust=TrustLevel.PRIVATE,
         native_handler=native,
         frame_handler=None,
         transcription_handler=None,
@@ -126,7 +119,6 @@ async def test_audio_extraction_failure_returns_specific_error(monkeypatch) -> N
     with pytest.raises(VideoAnalysisError, match="video.audioExtractionFailed"):
         await analyze_video(
             b"video", info=media_info(),
-            source_trust=TrustLevel.PRIVATE,
             native_handler=None,
             frame_handler=None,
             transcription_handler=None,
@@ -142,7 +134,6 @@ async def test_frame_extraction_timeout_returns_timeout_error(monkeypatch) -> No
     with pytest.raises(VideoAnalysisError, match="video.analysisTimeout"):
         await analyze_video(
             b"video", info=media_info(audio=False),
-            source_trust=TrustLevel.PRIVATE,
             native_handler=None,
             frame_handler=lambda *_args: None,
             transcription_handler=None,
@@ -159,11 +150,10 @@ async def test_frame_fallback_combines_timestamps_and_transcript(monkeypatch) ->
         lambda _data: [AudioSegment(0, 2_000, b"wav")],
     )
 
-    async def describe(received, transcripts, duration_ms, trust, focus):
+    async def describe(received, transcripts, duration_ms, focus):
         assert received == frames
         assert [segment.text for segment in transcripts] == ["Gesprochener Text\nGesprochener Text"]
         assert duration_ms == 2_000
-        assert trust == TrustLevel.PUBLIC
         assert focus == "setup steps"
         return [
             VisualSegment(0, 1_000, "At 0 ms the sequence starts. At 1000 ms it ends.")
@@ -175,7 +165,6 @@ async def test_frame_fallback_combines_timestamps_and_transcript(monkeypatch) ->
 
     result = await analyze_video(
         b"video", info=media_info(),
-        source_trust=TrustLevel.PUBLIC,
         native_handler=None,
         frame_handler=describe,
         transcription_handler=transcribe,

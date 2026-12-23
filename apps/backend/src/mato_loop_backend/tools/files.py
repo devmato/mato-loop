@@ -468,9 +468,7 @@ async def _read_document(
         visual_status = "failed" if failed_pages else "available" if images else "unavailable"
         if images and not media.pdf_images_enabled:
             try:
-                descriptions = await media.pdf_vision(
-                    images, context.model_trust_level.value == "private", focus=media.question,
-                )
+                descriptions = await media.pdf_vision(images, focus=media.question)
             except (WebFetchError, ProviderError):
                 visual_status = "failed"
         result = ToolResult.json({

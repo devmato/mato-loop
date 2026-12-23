@@ -28,7 +28,7 @@ from mato_loop_backend.media.attachments import (
 )
 from mato_loop_backend.models import ChatSession, Message
 from mato_loop_backend.sessions.serialization import message_payload
-from mato_loop_backend.settings import InstanceLimits, TrustLevel
+from mato_loop_backend.settings import InstanceLimits
 
 
 def wav_bytes(*, frames: int = 80, sample_rate: int = 8_000) -> bytes:
@@ -148,7 +148,7 @@ async def test_pdf_upload_preview_persists_images_or_uses_vision(
     db.scalar.side_effect = [session.id, *[value for i in range(len(expected)) for value in (session, i)]]
     db.scalars.return_value = Mock(all=lambda: [attachment])
     monkeypatch.setattr(pdf_attachments, "AsyncSessionFactory", lambda: nullcontext(db))
-    options = dict(supports_images=supports_images, trust=TrustLevel.PRIVATE, handler=vision)
+    options = dict(supports_images=supports_images, handler=vision)
     if quota_failure:
         write_page = service.create_pdf_preview
 

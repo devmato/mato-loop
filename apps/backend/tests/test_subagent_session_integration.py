@@ -217,7 +217,7 @@ async def test_message_queue_persists_deduplicates_and_dispatches_fifo_with_uplo
     assert (missing.status_code, missing.json()["error"]["code"]) == (404, "session.messageNotFound")
 
 
-@pytest.mark.parametrize("blocker", [None, "workspace", "preflight", "active", "public_model"])
+@pytest.mark.parametrize("blocker", [None, "workspace", "preflight", "active", "public_model", "private_model"])
 async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, monkeypatch, blocker):
     from mato_loop_backend.agent.shell_job_delivery import deliver_round
     from mato_loop_backend.execution import DirectoryResult, ExecutionClient, shell_jobs
@@ -234,7 +234,7 @@ async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, mon
     session.agent_profile_id = PLAN_PROFILE_ID
     session.preferred_execution_agent_id = agent.id
     session.current_directory = "/changed" if blocker == "workspace" else "/work"
-    session.trust_level = "private"
+    session.trust_level = "public" if blocker in {"active", "private_model"} else "private"
     origin.execution_agent_id = agent.id
     origin.execution_agent_revision = agent.revision
     origin.current_directory_snapshot = "/work"
@@ -263,7 +263,7 @@ async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, mon
     provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible", trust_level="private")
     model = ModelConfig(provider_id=provider.id, model_id="model",
                         trust_level="public" if blocker == "public_model" else None)
-    if blocker == "public_model":
+    if blocker in {"public_model", "private_model"}:
         session.model_config_id = model.id
         await db.commit()
     monkeypatch.setattr(mock_agent_runtime, "load_effective_ai", AsyncMock(return_value=AiSettings(
@@ -311,6 +311,8 @@ async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, mon
     [call] = schedule.call_args_list
     if blocker == "public_model":
         assert (call.args[0].trust_level, (await db.get(ChatSession, session_id)).trust_level) == ("public", "private")
+    if blocker == "private_model":
+        assert (call.args[0].trust_level, (await db.get(ChatSession, session_id)).trust_level) == ("private", "public")
     anchor = await db.get(Message, call.args[0].input_message_id)
     host = anchor.provider_data["_matoloop"]
     assert (before, anchor.role, host["origin"], [

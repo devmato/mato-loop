@@ -434,8 +434,7 @@ def _direct_provider_media(
 ) -> list[ProviderMedia]:
     media: list[ProviderMedia] = []
     for item in inputs:
-        if (item.trust_level not in {"public", "private"}
-                or type(item.message_index) is not int or not 0 <= item.message_index < message_count
+        if (type(item.message_index) is not int or not 0 <= item.message_index < message_count
                 or not isinstance(item.data, bytes) or not item.data or not isinstance(item.mime_type, str)):
             raise ProviderError("Invalid direct media input", code="provider.configurationInvalid")
         if item.modality != "image":
@@ -611,6 +610,12 @@ class PreparedRequest:
         return (self.api_type, model.characters_per_token, route,
                 self._inputs[-1] or self.replay_binding), sources
 
+    async def token_fingerprint(self) -> str | None:
+        # Only the first lookup serializes the private snapshot.
+        if "input_token_fingerprint" in vars(self):
+            return self.input_token_fingerprint
+        return await asyncio.to_thread(lambda: self.input_token_fingerprint)
+
     @cached_property
     def input_token_fingerprint(self) -> str | None:
         if self.has_media or self.api_type not in {"responses", "chat_completions"}:
@@ -738,7 +743,8 @@ class ProviderService:
             if provider.credential_id else None
         )
         payload = read_credential(credential) if credential else {}
-        return await count_chat_tokens(provider, prepared.request_for_transport(), api_key=payload.get("api_key"))
+        request = await asyncio.to_thread(prepared.request_for_transport)
+        return await count_chat_tokens(provider, request, api_key=payload.get("api_key"))
 
     @staticmethod
     async def discover_models(
@@ -1046,8 +1052,7 @@ class ProviderService:
         if prepared_request is not None and prepared is not prepared_request:
             raise RuntimeError("Chat request inputs changed after context preparation")
         # Only the private request snapshot crosses the thread boundary, never the database session.
-        request = (await asyncio.to_thread(prepared.request_for_transport) if prepared_request is not None
-                   else prepared.request_for_transport())
+        request = await asyncio.to_thread(prepared.request_for_transport)
         request.turn_state = turn_state
         request.usage_context = usage_context
         snapshot = None
@@ -1055,10 +1060,10 @@ class ProviderService:
         if usage_context and usage_context.purpose in {"chat", "compaction"} and usage_context.session_id:
             from mato_loop_backend.providers import cache_diagnostics
 
-            def observe_body(body):
+            async def observe_body(body):
                 nonlocal snapshot, replayed_thinking_blocks
-                snapshot = cache_diagnostics.fingerprint(
-                    body, cache_tool_results, moving_tail=prepared.api_type == "messages",
+                snapshot = await asyncio.to_thread(
+                    cache_diagnostics.fingerprint, body, cache_tool_results, moving_tail=prepared.api_type == "messages",
                 )
                 if prepared.api_type == "messages":
                     replayed_thinking_blocks = sum(
@@ -1078,7 +1083,7 @@ class ProviderService:
             guarded_input_tokens(estimated_input_tokens)
         input_tokens = max(final_input_tokens, estimated_input_tokens or 0)
         if (estimated_input_tokens is not None and counted_input_fingerprint is not None
-                and counted_input_fingerprint == prepared.input_token_fingerprint):
+                and counted_input_fingerprint == await prepared.token_fingerprint()):
             input_tokens = final_input_tokens = estimated_input_tokens
         unknown_media = any(item.modality != "image" and item.status == "ready" for item in request.media)
         limit = output_token_limit(model, max_output_tokens)

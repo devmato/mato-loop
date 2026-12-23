@@ -303,10 +303,6 @@ def _address_is_public(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -
     )
 
 
-def _target_is_private(target: _Target) -> bool:
-    return any(not _address_is_public(address) for address in target.addresses)
-
-
 async def _resolve_addresses(
     host: str, port: int
 ) -> tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]:
@@ -608,7 +604,6 @@ async def _convert_pdf(
     body: bytes,
     vision_handler: PdfVisionHandler | None,
     *,
-    private_content: bool,
     requested_pages: tuple[int, ...],
 ) -> tuple[str, int, tuple[tuple[int, bytes], ...], tuple[int, ...]]:
     if b"%PDF-" not in body[:1_024]:
@@ -637,7 +632,7 @@ async def _convert_pdf(
         batch_numbers = missing[offset : offset + PDF_VISION_BATCH_PAGES]
         rendered = [(number, await render(number)) for number in batch_numbers]
         assert vision_handler is not None
-        extracted = await vision_handler(rendered, private_content)
+        extracted = await vision_handler(rendered)
         if set(extracted) != set(batch_numbers) or any(
             not isinstance(text, str) for text in extracted.values()
         ):
@@ -727,7 +722,6 @@ async def _build_result(
         content, page_count, rendered, unavailable_pages = await _convert_pdf(
             response.body,
             vision_handler,
-            private_content=_target_is_private(target),
             requested_pages=pdf_pages,
         )
         return WebFetchResult(

@@ -423,6 +423,21 @@ async def test_summary_only_processing_leaves_memory_progress_untouched(source, 
     assert (runs[0].status, runs[0].summary_status, state.last_processed_message_id, memories, complete.await_count) == ("completed", "completed", None, [], 1)
 
 
+async def test_scheduled_summary_catches_up_after_extraction(source, monkeypatch):
+    p = source
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible")
+    model = ModelConfig(provider_id=provider.id, model_id="test")
+    ai = AiSettings(providers=[provider], models=[model], default_model_id=model.id)
+    monkeypatch.setattr("mato_loop_backend.memory.dreaming.load_effective_ai", AsyncMock(return_value=ai))
+    p.settings.automatic_dreaming_enabled = True
+    p.settings.session_summaries_enabled_since = p.messages[0].created_at - timedelta(seconds=1)
+    p.db.add(MemoryDreamState(session_id=p.session.id, last_processed_message_id=p.messages[-1].id))
+    await SettingsStore.save(p.db, p.settings, user_id=p.user.id)
+    await p.db.flush()
+    run, = await DreamingService.enqueue(p.db, trigger=MemoryDreamTrigger.SCHEDULED, user_id=p.user.id)
+    assert run.memory_completed_at is not None and run.summary_status == "pending"
+
+
 async def test_scheduled_scan_defers_session_without_new_work(source, monkeypatch):
     p = source
     provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible")

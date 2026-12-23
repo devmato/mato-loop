@@ -24,7 +24,6 @@ from mato_loop_backend.providers.base import (
     MAX_PROVIDER_IMAGES,
     ProviderError,
 )
-from mato_loop_backend.settings.models import TrustLevel
 from mato_loop_backend.web.fetch import WebFetchError
 
 logger = logging.getLogger(__name__)
@@ -74,7 +73,6 @@ async def prepare_pdf_attachments(
     *,
     supports_images: bool,
     native_pdfs: set[str] | None = None,
-    trust: TrustLevel,
     handler: PdfVisionHandler | None,
 ) -> tuple[dict[str, dict], bool]:
     """Return PDF observations or errors and whether the attachments need reloading."""
@@ -143,7 +141,7 @@ async def prepare_pdf_attachments(
             if supports_images:
                 to_store.extend((source, number, image) for number, image in rendered)
             elif rendered and handler is not None:
-                descriptions = await handler(rendered, trust == TrustLevel.PRIVATE, focus=message.content)
+                descriptions = await handler(rendered, focus=message.content)
         except AttachmentError:
             pass
         except (AttachmentProcessingError, WebFetchError, ProviderError):

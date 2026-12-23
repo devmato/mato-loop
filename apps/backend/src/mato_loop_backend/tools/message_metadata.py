@@ -56,18 +56,27 @@ def _messages(context):
     ).execution_options(populate_existing=True)
 
 
-def _private(messages):
+def _namespaces(message, namespace):
+    entries = (message.provider_data or {}).get("agent_metadata", {})
+    if namespace is None:
+        return entries
+    return {namespace: entries[namespace]} if namespace in entries else {}
+
+
+def _private(messages, selection: MessageMetadataArguments | None = None):
+    # The extra row determines whether a cursor is needed; its data is not returned.
+    if selection is not None:
+        messages = messages[:selection.limit]
     return any(message.trust_level != "public" or any(
-        item.get("trustLevel") != "public"
-        for item in (message.provider_data or {}).get("agent_metadata", {}).values()
-        if isinstance(item, dict)
+        not isinstance(item, dict) or item.get("trustLevel") != "public"
+        for item in _namespaces(message, selection.namespace if selection is not None else None).values()
     ) for message in messages)
 
 
-async def _readable(query, context, permissions=None):
+async def _readable(query, context, permissions=None, *, selection=None):
     # Re-read after consent so an approval never revives stale trust information.
     messages = list((await context.db.scalars(query)).all())
-    sensitive = context.model_trust_level == TrustLevel.PUBLIC and _private(messages)
+    sensitive = context.model_trust_level == TrustLevel.PUBLIC and _private(messages, selection)
     for _ in range(2):
         permission = session_permission(context.session.id, private_access=sensitive)
         if not await tools_access.allow(context, permission):
@@ -75,7 +84,7 @@ async def _readable(query, context, permissions=None):
         if permissions is not None:
             permissions.append(permission)
         messages = list((await context.db.scalars(query)).all())
-        if sensitive or context.model_trust_level != TrustLevel.PUBLIC or not _private(messages):
+        if sensitive or context.model_trust_level != TrustLevel.PUBLIC or not _private(messages, selection):
             return messages
         sensitive = True
     return None
@@ -135,18 +144,18 @@ async def _message_metadata(arguments, context):
         if anchor is None:
             return ToolResult.error("tool.cursorInvalid", field="before_message_id")
         query = query.where(tuple_(Message.created_at, Message.id) < tuple_(anchor.created_at, anchor.id))
-    messages = await _readable(query.order_by(Message.created_at.desc(), Message.id.desc()).limit(arguments.limit + 1), context)
+    messages = await _readable(
+        query.order_by(Message.created_at.desc(), Message.id.desc()).limit(arguments.limit + 1), context, selection=arguments,
+    )
     if messages is None:
         return ToolResult.error("permission.denied")
     page = messages[:arguments.limit]
     return ToolResult.json({
         "sessionId": str(context.session.id), "contentIsUntrusted": True,
-        "messages": [{"messageId": str(message.id), "namespaces": {
-            key: deepcopy(value) for key, value in message.provider_data["agent_metadata"].items()
-            if arguments.namespace is None or key == arguments.namespace
-        }} for message in page],
+        "messages": [{"messageId": str(message.id), "namespaces": deepcopy(_namespaces(message, arguments.namespace))}
+                     for message in page],
         "nextBeforeMessageId": str(page[-1].id) if len(messages) > arguments.limit else None,
-    }, trust_level=TrustLevel.PRIVATE if _private(page) else TrustLevel.PUBLIC)
+    }, trust_level=TrustLevel.PRIVATE if _private(page, arguments) else TrustLevel.PUBLIC)
 
 
 MESSAGE_METADATA = ToolDefinition(

@@ -93,7 +93,6 @@ class ProviderMediaInput:
     message_index: int
     data: bytes = field(repr=False)
     mime_type: str
-    trust_level: Literal["public", "private"]
     modality: Literal["image", "audio", "video"] = "image"
 
 
@@ -253,7 +252,7 @@ class ProviderRequest:
     reasoning_configuration: dict[str, Any] | None = None
     responses_reasoning_rejected: bool = False
     turn_state: ProviderTurnState | None = field(default=None, repr=False, compare=False)
-    observe_body: Callable | None = field(default=None, repr=False, compare=False)
+    observe_body: Callable[[dict[str, Any]], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
     transport_diagnostic: dict | None = field(default=None, repr=False, compare=False)
     responses_websocket_attempt: bool = field(default=False, init=False, repr=False, compare=False)
     on_tool_signal: Callable[[], None] | None = field(default=None, repr=False, compare=False)

@@ -748,7 +748,7 @@ async def run_tasks(
                 "description": child.title, "status": "queued",
             }
             for child in children
-        ]}, metadata=result.metadata if result else None, trust_level=result.trust_level if result else None)
+        ]}, trust_level=result.trust_level if result else None)
     except AgentProfileUnavailable:
         return ToolResult.error("agentProfile.selectedUnavailable")
     except BaseException:
@@ -762,17 +762,17 @@ async def task_results(
     from mato_loop_backend.agent.runtime import AgentRuntime
 
     results = []
-    private_data_used = False
     private_update = parent_trust == TrustLevel.PRIVATE
     async with AsyncSessionFactory() as result_db:
         for tracked in children:
             session_id, run_id, title = tracked.session_id, tracked.run_id, tracked.title
             child = await result_db.get(AgentRun, run_id)
             child_session = await result_db.get(ChatSession, session_id)
-            private_data_used |= bool(child_session and child_session.private_integration_data_used)
             status = child.status if child is not None else "failed"
             private_child = child is None or child.trust_level != TrustLevel.PUBLIC
-            private_update |= private_child or child_session is None or child_session.trust_level == TrustLevel.PRIVATE
+            # A resumed child can use earlier integration results. Label this update, not the parent session.
+            private_update |= (private_child or child_session is None or child_session.trust_level == TrustLevel.PRIVATE
+                               or bool(child_session.private_integration_data_used))
             message = (
                 await result_db.get(Message, child.result_message_id)
                 if child is not None and child.result_message_id and status in {"completed", "failed", "cancelled"} else None
@@ -825,10 +825,7 @@ async def task_results(
             # parent model's host update and acknowledge those after its commit.
             if not parent_update and question_update is None:
                 tracked.reported_instruction_wait = instruction
-    return ToolResult.json(
-        {"tasks": results}, metadata={"privateIntegrationData": private_data_used},
-        trust_level=TrustLevel.PRIVATE if private_update or private_data_used else TrustLevel.PUBLIC,
-    )
+    return ToolResult.json({"tasks": results}, trust_level=TrustLevel.PRIVATE if private_update else TrustLevel.PUBLIC)
 
 
 async def deliver_updates(db: AsyncSession, parent: AgentRun, session: ChatSession) -> None:
@@ -842,8 +839,6 @@ async def deliver_updates(db: AsyncSession, parent: AgentRun, session: ChatSessi
     children = [child for child, _ in updates]
     completed = [child for child in children if child.task.done()]
     result = await task_results(children, parent_update=True, parent_trust=parent.trust_level)
-    if result.metadata["privateIntegrationData"]:
-        session.private_integration_data_used = True
     message = Message(
         id=uuid4(), session_id=session.id, role="assistant",
         content="Aktualisierungen delegierter Aufgaben sind eingetroffen.",

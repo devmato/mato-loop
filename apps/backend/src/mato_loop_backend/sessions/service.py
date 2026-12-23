@@ -2686,14 +2686,15 @@ async def update_session(
                     item.session_profile = configuration.model_dump(mode="json")
         ai = apply_session_ai(ai, item, target_profile_id)
         effective_model_id = ai.default_model_id
-        if ai._model_selection_required and ai._block_public_chat_in_private_sessions and item.trust_level == "private":
+        if ai._model_selection_error == "session.privateModelRequired":
             choice = payload.session_profile and payload.session_profile.agent_models.get(target_profile_id)
             if payload.model_id or (choice and choice.model_id):
-                raise SessionServiceError(409, "session.privateModelRequired")
-        if not ai._model_selection_required and not model_available(ai, effective_model_id):
-            raise SessionServiceError(409, "session.modelUnavailable")
-        if not ai._model_selection_required and not model_supports_tools(ai, effective_model_id):
-            raise SessionServiceError(409, "session.modelToolsUnavailable")
+                raise SessionServiceError(409, ai._model_selection_error)
+        elif not ai._model_selection_error:
+            if not model_available(ai, effective_model_id):
+                raise SessionServiceError(409, "session.modelUnavailable")
+            if not model_supports_tools(ai, effective_model_id):
+                raise SessionServiceError(409, "session.modelToolsUnavailable")
     if "agent_profile_id" in fields:
         agent_profile_id = target_profile_id
         await validate_agent_profile(db, user.id, agent_profile_id)

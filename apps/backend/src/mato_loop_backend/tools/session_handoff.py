@@ -118,8 +118,8 @@ async def _target_model(db, session):
     )
 
     ai = apply_session_ai(await load_effective_ai(db, session.user_id), session)
-    if ai._model_selection_required:
-        raise SessionServiceError(409, "session.modelSelectionRequired")
+    if ai._model_selection_error:
+        raise SessionServiceError(409, ai._model_selection_error)
     if not model_available(ai, ai.default_model_id):
         raise SessionServiceError(409, "session.modelUnavailable")
     model = model_for_session(ai, ai.default_model_id)

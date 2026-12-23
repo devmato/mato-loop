@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import ARRAY, case, cast, delete, func, select, tuple_, update
+from sqlalchemy import ARRAY, Boolean, case, cast, delete, func, select, tuple_, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
@@ -392,8 +392,8 @@ class AgentRuntime:
             await load_effective_ai(db, chat_session.user_id), chat_session, profile.id
         )
         model_id = model_id_override or ai_settings.default_model_id
-        if model_id_override is None and ai_settings._model_selection_required:
-            raise AgentRunError("session.modelSelectionRequired")
+        if model_id_override is None and ai_settings._model_selection_error:
+            raise AgentRunError(ai_settings._model_selection_error)
         model = agent_run_support._model_for_id(ai_settings, model_id)
         provider = agent_run_support._provider_for_model(ai_settings, model) if model is not None else None
         trust_level = effective_model_trust(provider, model) if provider and model else TrustLevel.PUBLIC
@@ -588,8 +588,8 @@ class AgentRuntime:
         from mato_loop_backend.sessions.service import SessionServiceError
 
         ai_settings = apply_session_ai(await load_effective_ai(db, chat_session.user_id), chat_session)
-        if before_execution and ai_settings._model_selection_required:
-            raise AgentRunError("session.modelSelectionRequired")
+        if before_execution and ai_settings._model_selection_error:
+            raise AgentRunError(ai_settings._model_selection_error)
         model_id = ai_settings.default_model_id if before_execution else failed_run.model_config_id
         agent_id = chat_session.preferred_execution_agent_id if before_execution else failed_run.execution_agent_id
         model = agent_run_support._model_for_id(ai_settings, model_id)
@@ -1644,13 +1644,21 @@ class AgentRuntime:
         # Recheck membership and order in SQL. Don't transfer large fields the ORM
         # would discard for already populated instances in this same session.
         fields = (Message.content, Message.provider_data, Message.tool_calls, Message.public_reasoning)
-        loaded = [item.id for item in previous or () if item in db and all(field.key in vars(item) for field in fields)]
+        # A checkpoint can omit the body while all three metadata fields remain loaded.
+        loaded = [item for item in previous or () if item in db and "id" in vars(item)
+                  and all(field.key in vars(item) for field in fields[1:])]
         if loaded:
             # One join rather than searching an array of IDs for every column and row.
-            known = func.unnest(cast(loaded, ARRAY(Message.id.type))).table_valued("id").render_derived()
+            known = func.unnest(
+                cast([item.id for item in loaded], ARRAY(Message.id.type)),
+                cast(["content" in vars(item) for item in loaded], ARRAY(Boolean)),
+            ).table_valued("id", "has_body").render_derived()
             query = query.outerjoin(known, known.c.id == Message.id)
             reuse = known.c.id.is_not(None)
-            columns = (case((~(covered | reuse), Message.content)), *(case((reuse, None), else_=field) for field in fields[1:]))
+            columns = (
+                case((known.c.has_body.is_not(True) & ~covered, Message.content)),
+                *(case((reuse, None), else_=field) for field in fields[1:]),
+            )
         else:
             # On the first pass only the body needs conditional loading. Let the ORM load JSON directly.
             fields = (Message.content,)
@@ -1724,6 +1732,7 @@ class AgentRuntime:
             content=canonical_assistant_content(response.content),
             model_name=run.model_name,
             generation_status="interrupted",
+            attachments=[],
             trust_level=run.trust_level,
             public_reasoning={**response.reasoning, "status": "interrupted"} if response.reasoning else None,
             provider_data={"_matoloop": metadata},

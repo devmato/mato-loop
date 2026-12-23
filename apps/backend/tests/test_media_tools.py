@@ -286,7 +286,7 @@ async def test_read_media_uses_authorized_source_and_fallback(tmp_path, monkeypa
     assert handler.await_args.args[0] == data and handler.await_args.args[-1] == ctx.media.question
     if kind == "video":
         probe.assert_called_once_with(data)
-        assert handler.await_args.args[2:4] == (info, "overview")
+        assert handler.await_args.args[1:3] == (info, "overview")
     if location != "files":
         ctx.execution_client.read_bytes.assert_awaited_once_with(f"/work/{filename}", limit=64 * 1024 * 1024)
 

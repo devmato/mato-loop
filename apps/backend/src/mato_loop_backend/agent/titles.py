@@ -189,14 +189,7 @@ async def generate_title(
                     except AttachmentError:
                         continue
                     image_bytes += len(image)
-                    image_inputs.append(
-                        ProviderMediaInput(
-                            1,
-                            image,
-                            attachment.mime_type,
-                            input_message.trust_level,
-                        )
-                    )
+                    image_inputs.append(ProviderMediaInput(1, image, attachment.mime_type))
             title = None
             model_limit = output_token_limit(model)
             output_budget = initial_title_output_budget(model_limit)

@@ -14,8 +14,7 @@ PDF_VISION_BATCH_PAGES = 4
 
 class PdfVisionHandler(Protocol):
     def __call__(
-        self, pages: list[tuple[int, bytes]], private_content: bool,
-        *, focus: str | None = None,
+        self, pages: list[tuple[int, bytes]], *, focus: str | None = None,
     ) -> Awaitable[dict[int, str]]: ...
 
 

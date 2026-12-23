@@ -59,11 +59,11 @@ class ToolMedia:
     audio_target: Callable[[AudioAnalysisMode], ResolvedAnalysisModel | None] | None = None
     video_target: Callable[[int], tuple[ResolvedAnalysisModel | None, bool]] | None = None
     audio_analysis: Callable[
-        [bytes, ProcessingResult, TrustLevel, AudioAnalysisMode, str | None],
+        [bytes, ProcessingResult, AudioAnalysisMode, str | None],
         Awaitable[dict[str, Any]],
     ] | None = None
     video_analysis: Callable[
-        [bytes, TrustLevel, MediaInfo, VideoAnalysisMode, str | None],
+        [bytes, MediaInfo, VideoAnalysisMode, str | None],
         Awaitable[dict[str, Any]],
     ] | None = None
 

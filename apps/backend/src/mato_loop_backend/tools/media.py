@@ -600,9 +600,9 @@ async def read_audio_video(
         return ToolResult.unavailable("media_model_changed")
     try:
         if kind == "audio":
-            result = await media.audio_analysis(source.data, processed, source.trust_level, mode, media.question)
+            result = await media.audio_analysis(source.data, processed, mode, media.question)
         else:
-            result = await media.video_analysis(source.data, source.trust_level, info, mode, media.question)
+            result = await media.video_analysis(source.data, info, mode, media.question)
     except TimeoutError:
         return ToolResult.error(f"{kind}.analysisTimeout")
     except (AudioAnalysisError, AttachmentProcessingError, VideoAnalysisError) as exc:

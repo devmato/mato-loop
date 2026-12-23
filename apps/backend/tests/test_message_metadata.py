@@ -96,6 +96,18 @@ async def test_read_paginates_and_filters_namespace(monkeypatch):
     assert (len(body["messages"]), body["nextBeforeMessageId"], list(body["messages"][0]["namespaces"])) == (2, str(page[1].id), ["processed"])
 
 
+async def test_public_read_ignores_unreturned_private_metadata(monkeypatch):
+    context = tool_context(monkeypatch)
+    context.model_trust_level = TrustLevel.PUBLIC
+    hidden = {"data": {"text": "hidden"}, "trustLevel": "private"}
+    visible = assistant(context, agent_metadata={"note": {"data": {}, "trustLevel": "public"}, "other": hidden})
+    messages(context, visible, assistant(context, agent_metadata={"note": hidden}))
+    result = await metadata._message_metadata(metadata.MessageMetadataArguments(namespace="note", limit=1), context)
+    assert (metadata.tools_access.allow.call_args.args[1].capability, result.trust_level, "hidden" in result.content) == (
+        "session.read", TrustLevel.PUBLIC, False,
+    )
+
+
 async def test_public_model_sensitive_read_revalidates_after_consent(monkeypatch):
     context = tool_context(monkeypatch)
     context.model_trust_level = TrustLevel.PUBLIC

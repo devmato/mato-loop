@@ -1186,7 +1186,7 @@ async def test_openscad_uses_current_request_with_public_active_vision_model(mon
         "local-model",
     ]
     assert requests[1]["target_trust_level"] == TrustLevel.PUBLIC
-    assert requests[1]["media_inputs"][0].trust_level == source_trust.value
+    assert requests[1]["media_inputs"][0].data == b"png"
     assert json.loads(requests[1]["messages"][1]["content"])["recentRequests"] == [
         {"messageId": str(records[0].id), "content": "Aktuelle Frage"},
     ]
@@ -2969,7 +2969,7 @@ async def test_pdf_vision_prefers_active_model_then_configured_fallback(
 
     async def execute(_call, context, _tool):
         assert context.media.pdf_vision is not None
-        extracted = await context.media.pdf_vision([(1, b"jpeg")], False)
+        extracted = await context.media.pdf_vision([(1, b"jpeg")])
         return ToolResult.json({"content": extracted[1]})
 
     tool_registry._execute_definition.side_effect = execute
@@ -2978,14 +2978,13 @@ async def test_pdf_vision_prefers_active_model_then_configured_fallback(
 
     assert len(requests) == 3
     assert requests[1]["target_trust_level"] == TrustLevel.PUBLIC
-    assert requests[1]["media_inputs"][0].trust_level == ("private" if private_active else "public")
     assert requests[1]["model"].model_id == expected_model
     assert requests[1]["tool_choice"] == "none"
     assert requests[1]["media_inputs"][0].message_index == 1
     assert requests[1]["media_inputs"][0].data == b"jpeg"
 
 
-async def test_private_pdf_pages_use_public_active_vision_model(monkeypatch) -> None:
+async def test_pdf_pages_use_public_active_vision_model_over_private_fallback(monkeypatch) -> None:
     db, run, requests, _, _ = await _runtime_setup(
         monkeypatch,
         [
@@ -3010,7 +3009,7 @@ async def test_private_pdf_pages_use_public_active_vision_model(monkeypatch) -> 
 
     async def execute(_call, context, _tool):
         assert context.media.pdf_vision is not None
-        extracted = await context.media.pdf_vision([(1, b"jpeg")], True)
+        extracted = await context.media.pdf_vision([(1, b"jpeg")])
         return ToolResult.json({"content": extracted[1]})
 
     tool_registry._execute_definition.side_effect = execute
@@ -3019,7 +3018,7 @@ async def test_private_pdf_pages_use_public_active_vision_model(monkeypatch) -> 
 
     assert requests[1]["model"].model_id == "local-model"
     assert requests[1]["target_trust_level"] == TrustLevel.PUBLIC
-    assert requests[1]["media_inputs"][0].trust_level == TrustLevel.PRIVATE.value
+    assert requests[1]["media_inputs"][0].data == b"jpeg"
 
 
 async def test_text_only_read_uses_configured_vision_for_image(monkeypatch, tmp_path):
@@ -3079,11 +3078,11 @@ async def test_native_media_uses_loaded_runtime_safety(monkeypatch, kind) -> Non
                 audio.writeframes(b"\x00\x00" * 80)
             data = buffer.getvalue()
             return ToolResult.json(await context.media.audio_analysis(
-                data, await prepare_audio(data, "audio/wav", "audio.wav"), TrustLevel.PUBLIC,
+                data, await prepare_audio(data, "audio/wav", "audio.wav"),
                 "overview", context.media.question,
             ))
         return ToolResult.json(await context.media.video_analysis(
-            b"video", TrustLevel.PUBLIC, MediaInfo("mp4", "video/mp4", 8_000, 640, 360, 0, None),
+            b"video", MediaInfo("mp4", "video/mp4", 8_000, 640, 360, 0, None),
             "overview", context.media.question,
         ))
 
@@ -3127,7 +3126,7 @@ async def test_video_frames_are_analyzed_in_provider_sized_batches(monkeypatch) 
     async def execute(_call, context, _tool):
         assert context.media.video_analysis is not None
         result = await context.media.video_analysis(
-            b"video", TrustLevel.PUBLIC, info, "overview", None
+            b"video", info, "overview", None
         )
         assert [
             (segment["startMs"], segment["endMs"])

@@ -80,17 +80,15 @@ async def prepare_summary(
     from mato_loop_backend.memory.dreaming import (
         DreamingService,
         _fit_message_batch,
-        _serialize_messages,
-        _source_character_limit,
     )
 
     if not settings.session_summaries_enabled:
         return None, []
-    latest = await db.scalar(select(Message).where(
+    latest = (await db.execute(select(Message.id, Message.created_at).where(
         Message.session_id == session.id, Message.role.in_(["user", "assistant"]),
         Message.chat_session.has(~deleted_session_clause()),
         Message.generation_status == "completed", Message.error_code.is_(None), Message.content != "",
-    ).order_by(Message.created_at.desc(), Message.id.desc()).limit(1))
+    ).order_by(Message.created_at.desc(), Message.id.desc()).limit(1))).first()
     if latest is None:
         return None, []
     if not explicit and (
@@ -105,12 +103,10 @@ async def prepare_summary(
         db, session.id, UUID(checkpoint) if checkpoint else None, settings.dreaming_max_batch_messages,
     )
     runtime = runtime or await SettingsStore.load(db, AgentRuntimeSettings)
-    messages = _fit_message_batch(messages, model, safety_reserve_tokens=runtime.safety_reserve_tokens)
-    limit = _source_character_limit(model, safety_reserve_tokens=runtime.safety_reserve_tokens)
-    while messages and len(_serialize_messages(messages)) + len(json.dumps(previous)) + len(SUMMARY_PROMPT) > limit:
-        messages.pop()
-    while messages and messages[-1].role != "assistant":
-        messages.pop()
+    messages = _fit_message_batch(
+        messages, model, safety_reserve_tokens=runtime.safety_reserve_tokens,
+        extra_characters=len(json.dumps(previous)) + len(SUMMARY_PROMPT),
+    )
     if not messages:
         return None, []
     manifest = {
