@@ -5,8 +5,8 @@ import json
 import os
 import shutil
 import signal
+import socket
 import sys
-import tempfile
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -18,9 +18,9 @@ from .protocol import ARGUMENT_MODELS, AdministratorArguments
 
 
 async def sudo_options(password: str | None, timeout: float) -> tuple[str, list[str]]:
-    from .process import EXECUTION_PATH, ProcessRunner
+    from .process import ProcessRunner
 
-    sudo = shutil.which("sudo", path=EXECUTION_PATH)
+    sudo = shutil.which("sudo", path="/usr/bin:/bin")
     if sudo is None:
         raise AgentError("process.sudoUnavailable", "Sudo is unavailable")
     sudo = os.fspath(ProcessRunner._resolve_executable(Path(sudo)))
@@ -91,48 +91,57 @@ async def run_administrator(
             "arguments": request.arguments,
         }
     ).encode()
-    request_file = tempfile.TemporaryFile()
-    request_file.write(payload)
-    request_file.flush()
-    request_file.seek(0)
-    # sudo may skip reading a password when its timestamp is valid. Keep worker data
-    # separate from sudo stdin so a cached login cannot consume or corrupt the request.
-    request_path = f"/proc/{os.getpid()}/fd/{request_file.fileno()}"
+    if len(payload) > 262_144:
+        raise AgentError("request.invalid", "Invalid administrator worker request")
+    return await _run_worker(config, request, sudo, options, payload, timeout, stream)
+
+
+async def _run_worker(config, request, sudo, options, payload, timeout, stream) -> dict:
+    # sudo closes extra descriptors and may leave the password unread on stdin.
+    # Use stdout as a private duplex socket, with no pathname or public listener.
+    parent, child = socket.socketpair()
     try:
-        return await _run_worker(config, request, sudo, options, request_path, timeout, stream)
-    finally:
-        request_file.close()
-
-
-async def _run_worker(config, request, sudo, options, request_path, timeout, stream) -> dict:
-    process = await asyncio.create_subprocess_exec(
-        sudo,
-        *options,
-        "--",
-        sys.executable,
-        "-I",
-        "-m",
-        "matoloop_agent.administrator",
-        request_path,
-        cwd="/",
-        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        start_new_session=True,
-        limit=config.max_message_bytes + 1,
-    )
-    if "-S" in options:
-        try:
-            process.stdin.write((request.sudo_password + "\n").encode())
-            await process.stdin.drain()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-    process.stdin.close()
+        with child:
+            process = await asyncio.create_subprocess_exec(
+                sudo,
+                *options,
+                "--",
+                sys.executable,
+                "-I",
+                "-m",
+                "matoloop_agent.administrator",
+                cwd="/",
+                env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+                stdin=asyncio.subprocess.PIPE,
+                stdout=child,
+                stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=True,
+            )
+    except BaseException:
+        parent.close()
+        raise
 
     async def receive() -> dict | None:
+        if "-S" in options:
+            process.stdin.write((request.sudo_password + "\n").encode())
+        process.stdin.close()
+        reader, writer = await asyncio.open_connection(
+            sock=parent, limit=config.max_message_bytes + 1
+        )
+        try:
+            if await reader.readline() == b"ready\n":
+                writer.write(payload)
+                writer.write_eof()
+                await writer.drain()
+                return await read_response(reader)
+            await process.wait()
+            return None
+        finally:
+            writer.close()
+
+    async def read_response(reader: asyncio.StreamReader) -> dict | None:
         response = None
-        while line := await process.stdout.readline():
+        while line := await reader.readline():
             message = json.loads(line)
             if "event" in message:
                 if message["event"] not in {"stdout", "stderr"} or not isinstance(
@@ -166,7 +175,7 @@ async def _run_worker(config, request, sudo, options, request_path, timeout, str
     except TimeoutError as exc:
         await _stop_worker(process)
         raise AgentError("process.timedOut", "Administrator operation timed out") from exc
-    except (ValueError, KeyError, TypeError) as exc:
+    except (ValueError, KeyError, TypeError, OSError) as exc:
         await _stop_worker(process)
         raise AgentError("process.startFailed", "Administrator worker failed") from exc
     if response is None and process.returncode == 1:
@@ -256,9 +265,13 @@ async def _worker_main(payload: dict) -> dict:
 
 def main() -> None:
     try:
-        with open(sys.argv[1], "rb") as request_file:
-            raw = request_file.read(262_145)
-        if len(raw) > 262_144 or os.geteuid() != 0:
+        if os.geteuid() != 0:
+            raise AgentError("request.invalid", "Invalid administrator worker request")
+        with socket.socket(fileno=os.dup(sys.stdout.fileno())) as channel:
+            channel.sendall(b"ready\n")
+            with channel.makefile("rb") as request_file:
+                raw = request_file.read(262_145)
+        if len(raw) > 262_144:
             raise AgentError("request.invalid", "Invalid administrator worker request")
         response = {"result": asyncio.run(_worker_main(json.loads(raw)))}
     except AgentError as exc:

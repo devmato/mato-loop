@@ -108,7 +108,7 @@ class MacOSPlatform(PosixPlatform):
         if platform.machine() != "arm64" or os.geteuid() == 0:
             raise RuntimeError("macOS Agent requires a native Apple Silicon user session")
         runtime = super().build_runtime(config, access_key, transfer_client=transfer_client)
-        operations = set(runtime.operations) - {"administrator.run", "maintenance.update"}
+        operations = set(runtime.operations) - {"maintenance.update"}
         if not self._maintenance_available(config):
             operations -= {"maintenance.start", "maintenance.update.interrupt"}
         return replace(runtime, operations=tuple(sorted(operations)))

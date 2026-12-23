@@ -16,7 +16,11 @@ still held open are closed and reported as truncated. Detached children are not
 managed background jobs, and a successful launch does not prove service readiness.
 Redirect detached service output to files and check readiness separately.
 
-Standalone agent with a portable connection and dispatch core. Linux provides bounded filesystem, process, POSIX terminal, transfer, OpenSCAD, browser, credential-storage, and session-cache operations. Native macOS on Apple Silicon provides POSIX files, Bash shell, PTYs, search, transfer, optional browser, and cache operations without administrator execution. The Windows adapter advertises its native filesystem, PowerShell, search, transfer, browser, and cache operations. It connects outbound to the MatoLoop backend and has no backend package or database dependency.
+Standalone agent with a portable connection and dispatch core. Linux provides bounded filesystem, process, POSIX terminal, transfer, OpenSCAD, browser, credential-storage, and session-cache operations. Native macOS on Apple Silicon provides POSIX files, Bash shell, PTYs, search, transfer, optional browser, and cache operations. The Windows adapter advertises its native filesystem, PowerShell, search, transfer, browser, and cache operations. It connects outbound to the MatoLoop backend and has no backend package or database dependency.
+
+Linux and macOS Agents running as a regular user advertise `administrator.run` when system `sudo` is available. Only individually authorized operations run in a short-lived worker. An anonymous Unix socket pair carries the request and response independently of sudo's password input, even with cached authentication.
+
+POSIX moves use atomic no-replace rename after path and size checks. Cross-device moves and moves requiring destination ownership changes use the copy path. Copies recreate symbolic links without following them and retain owner execute permission on private files, not set-ID bits. Copies are not full metadata backups.
 
 Platform adapters compose host operations behind the common core. Linux and macOS use normalized absolute POSIX paths; Windows uses forward-slash drive-letter paths such as `C:/Users/Ada/workspace` on the wire. Native Windows paths are converted at the Windows adapter boundary. macOS reports `platform: darwin`; the protocol, database, and existing Computer UI are shared. Unsupported capabilities are not advertised.
 
@@ -139,8 +143,7 @@ workspaces are never removed.
 The configured shell is `/bin/bash`, using the existing shell inspector. POSIX files
 and interactive PTYs are available. The installer supplies pinned, checksum-verified
 arm64 ripgrep privately at `tools/bin/rg` for file search; no Homebrew setup is needed.
-OpenSCAD and administrator execution are not advertised. The Linux administrator
-implementation relies on `/proc` and is not a macOS elevation mechanism.
+OpenSCAD is not advertised. Installation and maintenance do not require sudo.
 
 macOS privacy controls (TCC) still govern Desktop, Documents, Downloads, and other
 protected folders. A shell or MatoLoop approval does not grant OS access. If access
@@ -158,7 +161,8 @@ as on Windows; opening a browser never installs it automatically.
 Linux/container checks do not verify launchd, TCC, or native Chromium on Apple Silicon.
 Before declaring native acceptance, check on an arm64 Mac: fresh install and pairing,
 login/logout autostart, CLI status and backend-pinned update/rollback, WebUI maintenance,
-POSIX file mutations/search, Bash and PTY interaction, protected-folder denial, optional
+POSIX file mutations/search, app bundle moves, approved sudo operations with and without
+cached authentication, Bash and PTY interaction, protected-folder denial, optional
 Browser setup/replay and sandboxed readiness, automation/viewer/file staging and chat
 isolation, and uninstall with workspace preservation. Native acceptance is not implied
 by the implementation or by passing Linux suites.

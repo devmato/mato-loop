@@ -61,6 +61,8 @@ class PosixPlatform:
         }
         if shutil.which("git") is None:
             operations = {op for op in operations if not op.startswith("git.")}
+        if os.geteuid() == 0 or shutil.which("sudo", path="/usr/bin:/bin") is None:
+            operations.discard("administrator.run")
         if process.shell is None:
             operations -= {"shell.run", INTERACTIVE_SHELL_RUN_OPERATION}
         if not terminal.available:

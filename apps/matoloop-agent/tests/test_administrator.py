@@ -159,11 +159,14 @@ class AdministratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((tree.exists(), self.file.read_text()), (False, "batchSize: 100\n"))
 
     async def test_repeated_cancellation_waits_for_privileged_write_result(self):
-        reader = asyncio.StreamReader()
-        process = Mock(stdout=reader, wait=AsyncMock(), returncode=0)
+        process = Mock(wait=AsyncMock(), returncode=0)
         started = asyncio.Event()
 
         async def spawn(*args, **kwargs):
+            process.channel = kwargs["stdout"].dup()
+            self.addCleanup(process.channel.close)
+            process.channel.setblocking(False)
+            process.channel.sendall(b"ready\n")
             started.set()
             return process
 
@@ -180,18 +183,21 @@ class AdministratorTests(unittest.IsolatedAsyncioTestCase):
                     request,
                     "sudo",
                     [],
-                    "request",
+                    b"request",
                     30,
                     None,
                 )
             )
             await started.wait()
+            self.assertEqual(
+                await asyncio.get_running_loop().sock_recv(process.channel, 32), b"request"
+            )
             for _ in range(2):
                 running.cancel()
                 await asyncio.sleep(0)
                 await asyncio.sleep(0)
-            reader.feed_data(b'{"result":{"written":true}}\n')
-            reader.feed_eof()
+            process.channel.sendall(b'{"result":{"written":true}}\n')
+            process.channel.close()
             self.assertEqual(await running, {"written": True})
 
     def test_elevated_classification_uses_the_same_parser_without_file_access(self):

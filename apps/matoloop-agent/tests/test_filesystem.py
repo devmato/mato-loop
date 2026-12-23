@@ -226,8 +226,8 @@ class FilesystemTests(unittest.TestCase):
         limited = Filesystem(config(self.root, self.root / "data", maxTransferBytes=4))
         original = limited._usage_at
 
-        def grow(parent: int, name: str, forbidden) -> tuple[int, int]:
-            usage = original(parent, name, forbidden)
+        def grow(*args, **kwargs):
+            usage = original(*args, **kwargs)
             growing.write_bytes(b"12345")
             return usage
 

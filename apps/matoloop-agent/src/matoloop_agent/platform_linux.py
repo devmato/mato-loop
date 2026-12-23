@@ -148,8 +148,6 @@ class LinuxPlatform(PosixPlatform):
             operations.discard("maintenance.start")
         if not {"maintenance.start", "maintenance.update"}.intersection(operations):
             operations.discard("maintenance.update.interrupt")
-        if shutil.which("sudo") is None or os.geteuid() == 0:
-            operations.discard("administrator.run")
         if not openscad.render_available:
             operations -= {"integration.openscad.render", "integration.openscad.render6"}
         return replace(runtime, openscad=openscad, operations=tuple(sorted(operations)))

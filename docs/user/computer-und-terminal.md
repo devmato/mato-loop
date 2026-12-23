@@ -52,7 +52,9 @@ Die Installation verwaltet eigene Werkzeuge unter `~/Library/Application Support
 !!! warning "Nur während deiner Anmeldung aktiv"
     Der Benutzer-LaunchAgent startet bei der Anmeldung und endet bei der Abmeldung. Er ist kein Systemdienst für den Betrieb ohne angemeldeten Benutzer. Eine eigene App oder ein Tray-Symbol ist nicht erforderlich.
 
-Dateien, Bash-Shell (`/bin/bash`) und interaktive Terminals verwenden POSIX-Pfade. Der Installer richtet die benötigte arm64-Version von ripgrep für die Dateisuche automatisch unter `~/Library/Application Support/MatoLoop Agent/tools/bin/rg` ein und prüft ihre feste SHA-256-Prüfsumme. Homebrew ist dafür nicht nötig. Browser-Unterstützung ist [optional einzurichten](browser.md#browser-einrichten). Administratorausführung und OpenSCAD werden nicht angeboten.
+Dateien, Bash-Shell (`/bin/bash`) und interaktive Terminals verwenden POSIX-Pfade. Der Installer richtet die benötigte arm64-Version von ripgrep für die Dateisuche automatisch unter `~/Library/Application Support/MatoLoop Agent/tools/bin/rg` ein und prüft ihre feste SHA-256-Prüfsumme. Homebrew ist dafür nicht nötig. Browser-Unterstützung ist [optional einzurichten](browser.md#browser-einrichten). OpenSCAD wird nicht angeboten.
+
+Mit sudo kannst du einzelne Shell-Befehle und unterstützte Dateiaktionen mit Administratorrechten ausführen lassen. Dein Konto benötigt dafür die passenden sudo-Rechte. Gib ein benötigtes Passwort nur über die geschützte Eingabe ein. Es ersetzt nicht die Freigabe der konkreten Aktion. Der Agent selbst läuft weiterhin unter deinem Benutzerkonto.
 
 !!! warning "macOS-Datenschutz bleibt wirksam"
     TCC kann den Zugriff auf Schreibtisch, Dokumente, Downloads und andere geschützte Ordner verweigern. Eine MatoLoop-Freigabe ersetzt keine macOS-Berechtigung; der LaunchAgent kann andere Rechte haben als dein Terminal. Wähle einen zugänglichen Arbeitsordner oder prüfe die passenden Datenschutzrechte in den macOS-Systemeinstellungen. Umgehe die Schutzregeln nicht.

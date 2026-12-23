@@ -143,8 +143,8 @@ systemd. The Agent runs only while that user is logged in. An independent launch
 maintenance job survives stopping the Agent and uses the existing authenticated
 completion endpoint. Activation waits for launchd to unregister the old service
 before loading the new one; rollback still restores the previous installation.
-CLI and WebUI maintenance need no sudo or Homebrew; macOS
-does not advertise administrator execution. See the [installation and native acceptance
+CLI and WebUI maintenance need no sudo or Homebrew. Separately authorized administrator
+operations are independent of maintenance. See the [installation and native acceptance
 checklist](../apps/matoloop-agent/README.md#native-macos-installation-apple-silicon).
 
 The Windows installer's `-Home` option is an alias for `-HomeDirectory`; it never

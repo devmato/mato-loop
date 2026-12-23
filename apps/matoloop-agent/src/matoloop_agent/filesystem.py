@@ -1118,17 +1118,20 @@ class Filesystem:
         forbidden: set[tuple[int, int]] | None = None,
         *,
         check_bytes: bool = True,
-    ) -> tuple[int, int]:
+        owner: os.stat_result | None = None,
+    ) -> tuple[int, int, bool]:
         metadata = self._metadata(parent_fd, name)
         if forbidden and (metadata.st_dev, metadata.st_ino) in forbidden:
             raise AgentError("path.invalidDestination", "Destination is inside the source")
+        same_owner = owner is None or (metadata.st_uid, metadata.st_gid) == (
+            owner.st_uid,
+            owner.st_gid,
+        )
         kind = _kind(metadata)
-        if kind == "file":
+        if kind in {"file", "symlink"}:
             if check_bytes and metadata.st_size > self.max_transfer_bytes:
                 raise AgentError("operation.tooLarge", "Source exceeds operation limits")
-            return 1, metadata.st_size
-        if kind == "symlink":
-            return 1, metadata.st_size
+            return 1, metadata.st_size, same_owner
         if kind != "directory":
             raise AgentError(
                 "path.unsupportedType", "Only regular files and directories are supported"
@@ -1138,16 +1141,17 @@ class Filesystem:
         try:
             for child in os.listdir(child_fd):
                 _relative_parts(child)
-                child_entries, child_size = self._usage_at(
-                    child_fd, child, forbidden, check_bytes=check_bytes
+                child_entries, child_size, child_matches = self._usage_at(
+                    child_fd, child, forbidden, check_bytes=check_bytes, owner=owner
                 )
+                same_owner &= child_matches
                 entries += child_entries
                 size += child_size
                 if entries > self.max_entries or (check_bytes and size > self.max_transfer_bytes):
                     raise AgentError("operation.tooLarge", "Source exceeds operation limits")
         finally:
             os.close(child_fd)
-        return entries, size
+        return entries, size, same_owner
 
     def _delete_at(self, parent_fd: int, name: str, recursive: bool) -> None:
         metadata = self._metadata(parent_fd, name)
@@ -1194,6 +1198,22 @@ class Filesystem:
         usage[0] += 1
         if usage[0] > self.max_entries:
             raise AgentError("operation.tooLarge", "Source exceeds operation limits")
+        if stat.S_ISLNK(metadata.st_mode):
+            target = os.readlink(source, dir_fd=source_parent)
+            usage[1] += len(os.fsencode(target))
+            if usage[1] > self.max_transfer_bytes:
+                raise AgentError("operation.tooLarge", "Source exceeds operation limits")
+            os.symlink(target, destination, dir_fd=destination_parent)
+            if os.geteuid() == 0:
+                owner = os.fstat(destination_parent)
+                os.chown(
+                    destination,
+                    owner.st_uid,
+                    owner.st_gid,
+                    dir_fd=destination_parent,
+                    follow_symlinks=False,
+                )
+            return metadata.st_dev, metadata.st_ino
         if stat.S_ISREG(metadata.st_mode):
             source_fd, opened = self._open_regular(source_parent, source)
             try:
@@ -1220,6 +1240,9 @@ class Filesystem:
                         destination_handle.write(chunk)
                     destination_handle.flush()
                     self._set_ownership(destination_handle.fileno(), os.fstat(destination_parent))
+                    # Keep copies private; never inherit set-ID bits or grant access to others.
+                    if opened.st_mode & stat.S_IXUSR:
+                        os.fchmod(destination_handle.fileno(), 0o700)
                     os.fsync(destination_handle.fileno())
             except BaseException:
                 try:
@@ -1294,11 +1317,33 @@ class Filesystem:
                     source_metadata.st_ino,
                 ) == (destination_metadata.st_dev, destination_metadata.st_ino):
                     raise AgentError("path.invalidDestination", "Destination is the source")
+                parent = os.fstat(destination_parent)
                 forbidden = {
                     (os.fstat(destination_root).st_dev, os.fstat(destination_root).st_ino),
-                    (os.fstat(destination_parent).st_dev, os.fstat(destination_parent).st_ino),
+                    (parent.st_dev, parent.st_ino),
                 }
-                self._usage_at(source_parent, source_parts[-1], forbidden)
+                # Root-created trees must inherit destination ownership, including descendants.
+                _, _, same_owner = self._usage_at(
+                    source_parent,
+                    source_parts[-1],
+                    forbidden,
+                    owner=parent if move and os.geteuid() == 0 else None,
+                )
+                if move and same_owner:
+                    try:
+                        _rename_no_replace(
+                            source_parent,
+                            source_parts[-1],
+                            destination_parent,
+                            destination_parts[-1],
+                        )
+                    except OSError as exc:
+                        if exc.errno != errno.EXDEV:
+                            raise
+                    else:
+                        _fsync(destination_parent)
+                        _fsync(source_parent)
+                        return {"path": destination_path}
                 temporary = f".copy-{uuid4().hex}.tmp"
                 source_temporary = f".move-{uuid4().hex}.tmp"
                 source_quarantined = False

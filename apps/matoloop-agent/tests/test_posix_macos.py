@@ -144,6 +144,27 @@ class MacOSPosixTests(unittest.IsolatedAsyncioTestCase):
             search = FilesystemSearch(self.filesystem)
         self.assertEqual(search.executable, executable)
 
+    def test_move_preserves_bundle_identity_and_copy_preserves_link_and_executable(self) -> None:
+        source = self.root / "Tool.app"
+        source.mkdir()
+        executable = source / "tool"
+        executable.write_bytes(b"executable")
+        executable.chmod(0o755)
+        (source / "Current").symlink_to("tool")
+        inode = source.stat().st_ino
+        moved = self.root / "Moved.app"
+        copied = self.root / "Copied.app"
+        self.filesystem.copy_or_move(str(source), str(moved), move=True)
+        self.filesystem.copy_or_move(str(moved), str(copied), move=False)
+        self.assertEqual(
+            (
+                moved.stat().st_ino,
+                os.readlink(copied / "Current"),
+                (copied / "tool").stat().st_mode & 0o7777,
+            ),
+            (inode, "tool", 0o700),
+        )
+
     def test_copy_move_reject_existing_same_inode_before_source_quarantine(self) -> None:
         source = self.root / "source"
         destination = self.root / "alias"
